@@ -8,6 +8,8 @@ import { resolveSessionGettingStartedMachineSetupSatisfied } from './gettingStar
 import { useSessionGettingStartedActiveServerProfile } from './useSessionGettingStartedActiveServerProfile';
 
 const readNoPresenceDeadlines = () => [];
+// The inventory only issues a replacement receipt if selection visibility holds.
+const observeSetupMembership = { selectAttachedRows: () => [] };
 
 /** The getting-started selection is unknown until loaded; offline machines count, revoked ones do not. */
 export function useHasMachineForGettingStartedGuidance(enabled = true): boolean | null {
@@ -27,5 +29,5 @@ export function useHasMachineForGettingStartedGuidance(enabled = true): boolean 
     const targets = React.useMemo(() => enabled
         ? [...new Set([...selection.allowedServerIds, selection.activeServerId])].map(serverId => ({ serverId }))
         : [], [enabled, selection.activeServerId, selection.allowedServerIds]);
-    return useMachinePresenceSnapshot(readNoPresenceDeadlines, readSetup, targets);
+    return useMachinePresenceSnapshot(readNoPresenceDeadlines, readSetup, targets, undefined, undefined, undefined, observeSetupMembership);
 }

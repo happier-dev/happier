@@ -98,6 +98,8 @@ describe('always-on Machine resource attention', () => {
         const sentences = await import('@/components/machines/summary/machineResourceSentences');
         const reachability = await import('@/sync/domains/machines/reachability/machineReachability');
         const { useMachinesRailSignal } = await import('@/components/navigation/shell/appRail/useMachinesRailSignal');
+        const collectors = await import('@/components/machines/attention/collectMachineAttention');
+        const facts = vi.spyOn(collectors, 'readMachineAttentionRowInputs');
         const parse = vi.spyOn(sentences, 'readMachinePublishedResources');
         const presence = vi.spyOn(reachability, 'resolveMachineFleetPresence');
         const hook = await renderHook(() => useMachinesRailSignal());
@@ -105,6 +107,18 @@ describe('always-on Machine resource attention', () => {
             const before = hook.getCurrent();
             expect(before.level).toBe('needs_you');
             expect(before.detail).toBeTruthy();
+            facts.mockClear();
+            const foreignRow = storage.getState().machineRecordsByServerId[foreign.serverId]!['rail-399']!;
+            await act(async () => storage.getState().applyMachines([{
+                ...foreignRow, metadataVersion: foreignRow.metadataVersion + 1,
+                metadata: { ...foreignRow.metadata!, happyCliVersion: 'foreign edit' },
+            }], false, { sourceServerId: foreign.serverId, sourceAccountId: foreign.accountId }));
+            await act(async () => storage.getState().applyMachines([resourceMachine('foreign-join', 'calm')], false,
+                { sourceServerId: foreign.serverId, sourceAccountId: foreign.accountId }));
+            expect(storage.getState().machineRecordsByServerId[foreign.serverId]!['foreign-join']).toBeTruthy();
+            expect(hook.getCurrent()).toBe(before);
+            expect(facts).not.toHaveBeenCalled();
+
             parse.mockClear(); presence.mockClear();
             const row = storage.getState().machineRecordsByServerId[serverId]!['rail-399']!;
             await act(async () => storage.getState().applyMachines([{
@@ -122,7 +136,7 @@ describe('always-on Machine resource attention', () => {
             expect(hook.getCurrent()).toBe(before);
             expect({ titleParses: parse.mock.calls.length, presenceVisits: presence.mock.calls.length })
                 .toEqual({ titleParses: 0, presenceVisits: 0 });
-        } finally { await hook.unmount(); parse.mockRestore(); presence.mockRestore(); }
+        } finally { await hook.unmount(); facts.mockRestore(); parse.mockRestore(); presence.mockRestore(); }
     });
 
     it('keeps named attention quiet while preserving renamed Machines and action details', async () => {

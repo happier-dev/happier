@@ -105,9 +105,8 @@ export function useMachinePresenceSummaries(
             return selected;
         };
     }, [store, targetServerId, ids, hasMachine]);
-    const readSnapshot = React.useCallback((nowMs: number): readonly MachinePresenceSummary[] => {
-        const resolveScopeId = captureServerProfileScopeResolver();
-        const next = readMachines(resolveScopeId).map((machine, index): MachinePresenceSummary => {
+    const readSnapshot = React.useMemo(() => createOrderedPresenceProjection(
+        readMachines, cached.current, (machine, previous, nowMs, resolveScopeId): MachinePresenceSummary => {
             const name = machine ? getMachineDisplayName(machine).trim() || null : null;
             const sentenceName = machine ? getMachineSentenceName(machine, name ?? undefined) : null;
             const homeDir = machine?.metadata?.homeDir?.trim() || null;
@@ -120,17 +119,16 @@ export function useMachinePresenceSummaries(
             const lastSeenAt = reachability === 'unreachable' && machine && presenceOnline === false
                 && typeof activeAt === 'number' && activeAt > 0
                 ? activeAt : null;
-            const previous = cached.current[index];
             return previous && previous.name === name && previous.sentenceName === sentenceName && previous.homeDir === homeDir
                 && previous.reachability === reachability && previous.lastSeenAt === lastSeenAt && previous.machineIsKnown === machineIsKnown
                 && previous.nativeState === nativeState && previous.nativeReady === nativeReady && previous.presenceOnline === presenceOnline
                 ? previous : { name, sentenceName, homeDir, reachability, lastSeenAt, machineIsKnown, nativeState, nativeReady, presenceOnline };
-        });
-        if (next.length !== cached.current.length || next.some((value, index) => value !== cached.current[index])) cached.current = next;
-        return cached.current;
-    }, [readMachines, scope, ids, targetServerId]);
+        },
+    ), [readMachines, scope]);
+    const publish = React.useCallback((nowMs: number, changed?: ChangedActivityRows<Machine>) =>
+        cached.current = readSnapshot(nowMs, changed), [readSnapshot]);
     const targets = React.useMemo(() => [{ serverId: targetServerId, machineIds: ids }], [targetServerId, ids]);
-    return useMachinePresenceSnapshot(readMachines, readSnapshot, targets, areEqual);
+    return useMachinePresenceSnapshot(readMachines, publish, targets, areEqual, undefined, undefined, rawInventorySelection);
 }
 
 type PresenceMachine = Parameters<typeof isMachineOnline>[0];
@@ -145,6 +143,63 @@ type PresenceRowSelection<Row> = Readonly<{
     fromInventory?: (machine: Machine) => Row;
     selectAttachedRows?: (serverId: string, machineIds: Iterable<string>) => Iterable<Row>;
 }>;
+
+const rawInventorySelection: PresenceRowSelection<Machine> = { fromInventory: machine => machine };
+
+/**
+ * Ordered caller output, indexed once per membership. Duplicate caller slots
+ * share a Machine input but keep their output positions.
+ */
+function createOrderedPresenceProjection<T>(
+    readMachines: (resolveScopeId: ProfileScopeResolver) => readonly (Machine | null)[],
+    initial: readonly T[],
+    project: (machine: Machine | null, previous: T | undefined, nowMs: number, resolveScopeId: ProfileScopeResolver,
+        changed: ChangedActivityRows<Machine> | undefined, index: number) => T,
+) {
+    let output = initial;
+    const slots = new Map<string, number[]>();
+    return (nowMs: number, changed?: ChangedActivityRows<Machine>) => {
+        const resolve = captureServerProfileScopeResolver();
+        if (changed) {
+            let next: T[] | undefined;
+            for (const machine of changed) {
+                for (const index of slots.get(machine.id) ?? []) {
+                    const value = project(machine, output[index], nowMs, resolve, changed, index);
+                    if (value === output[index]) continue;
+                    next ??= output.slice();
+                    next[index] = value;
+                }
+            }
+            if (next) output = next;
+        } else {
+            slots.clear();
+            const next = readMachines(resolve).map((machine, index) => {
+                if (machine) {
+                    const indices = slots.get(machine.id);
+                    if (indices) indices.push(index);
+                    else slots.set(machine.id, [index]);
+                }
+                return project(machine, output[index], nowMs, resolve, undefined, index);
+            });
+            if (next.length !== output.length || next.some((value, index) => value !== output[index])) output = next;
+        }
+        return output;
+    };
+}
+
+/** Share ordered projection and raw-row replacement with consumers of per-Machine facts. */
+export function useOrderedMachinePresence<T>(
+    readMachines: (resolveScopeId?: ProfileScopeResolver) => readonly (Machine | null)[],
+    targets: readonly MachinePresenceTarget[],
+    projectRow: Parameters<typeof createOrderedPresenceProjection<T>>[2],
+): readonly T[] {
+    const held = React.useRef<readonly T[]>([]);
+    const readSnapshot = React.useMemo(() => createOrderedPresenceProjection(readMachines, held.current, projectRow),
+        [readMachines, projectRow]);
+    const read = React.useCallback((nowMs: number, changed?: ChangedActivityRows<Machine>) =>
+        held.current = readSnapshot(nowMs, changed), [readSnapshot]);
+    return useMachinePresenceSnapshot(readMachines, read, targets, undefined, undefined, undefined, rawInventorySelection);
+}
 
 type ReadPresenceSnapshot<Row, Inputs, Value> = (nowMs: number, changedActivity?: ReadonlySet<Row>,
     demandedInputs?: Inputs, replacement?: PresenceInventoryReplacement<Row>) => Value;
@@ -266,25 +321,18 @@ export function useMachineCliUpdateFacts(
     const cached = React.useRef<MachineCliUpdateFactsSnapshot>({ machineIds: [], facts: [] });
     const readMachines = React.useMemo(() => createVisiblePresenceInventoryReader(store, targetServerId), [store, targetServerId]);
     const readSnapshot = React.useMemo(() => {
-        type Rows = ReturnType<typeof readMachines>;
         const readConnection = createFleetPresenceRowReader(scope);
-        const projected = new WeakMap<Rows[number], Readonly<{ connection: ReturnType<typeof readConnection>; fact: MachineCliUpdateFact }>>();
-        let observedRows: Rows | undefined;
-        let orderedRows: Rows = [];
-        return (nowMs: number, changedActivity?: ChangedActivityRows): MachineCliUpdateFactsSnapshot => {
-            const resolveScopeId = captureServerProfileScopeResolver();
-            const machines = readMachines(resolveScopeId);
-            const previous = cached.current;
-            const previousById = observedRows !== machines ? new Map(previous.facts.map(fact => [fact.id, fact])) : undefined;
-            if (observedRows !== machines) {
-                observedRows = machines;
-                orderedRows = [...machines].sort((left, right) => left.id.localeCompare(right.id));
-            }
-            const facts = orderedRows.map((machine, index): MachineCliUpdateFact => {
+        const projected = new WeakMap<Machine, Readonly<{ connection: ReturnType<typeof readConnection>; fact: MachineCliUpdateFact }>>();
+        const project = createOrderedPresenceProjection(
+            resolveScopeId => [...readMachines(resolveScopeId)].sort((left, right) => left.id.localeCompare(right.id)),
+            cached.current.facts,
+            (row, oldFact, nowMs, resolveScopeId, changedActivity): MachineCliUpdateFact => {
+                // readMachines supplies only Machine rows for this projection.
+                const machine = row!;
                 const connection = readConnection(machine, nowMs, resolveScopeId, changedActivity);
                 const retained = projected.get(machine);
                 if (retained?.connection === connection) return retained.fact;
-                const before = retained?.fact ?? (previousById ? previousById.get(machine.id) : previous.facts[index]);
+                const before = retained?.fact ?? (oldFact?.id === machine.id ? oldFact : undefined);
                 const metadata = machine.metadata;
                 const metadataPresent = Boolean(metadata);
                 const platform = metadata?.platform ?? null;
@@ -301,20 +349,21 @@ export function useMachineCliUpdateFacts(
                     ? before : { id: machine.id, metadataPresent, platform, happyCliVersion, cliUpdate, online, fleetPresence, executionEligible };
                 projected.set(machine, { connection, fact });
                 return fact;
-            });
-            const idsChanged = previousById !== undefined && (facts.length !== previous.machineIds.length
-                || facts.some((fact, index) => fact.id !== previous.machineIds[index]));
-            if (idsChanged || facts.some((fact, index) => fact !== previous.facts[index])) {
-                cached.current = {
-                    machineIds: idsChanged ? facts.map(fact => fact.id) : previous.machineIds,
-                    facts,
-                };
+            },
+        );
+        return (nowMs: number, changed?: ChangedActivityRows<Machine>): MachineCliUpdateFactsSnapshot => {
+            const previous = cached.current;
+            const facts = project(nowMs, changed);
+            if (facts !== previous.facts) {
+                const idsChanged = !changed && (facts.length !== previous.machineIds.length
+                    || facts.some((fact, index) => fact.id !== previous.machineIds[index]));
+                cached.current = { machineIds: idsChanged ? facts.map(fact => fact.id) : previous.machineIds, facts };
             }
             return cached.current;
         };
     }, [readMachines, scope]);
     const targets = React.useMemo(() => [{ serverId: targetServerId }], [targetServerId]);
-    return useMachinePresenceSnapshot(readMachines, readSnapshot, targets);
+    return useMachinePresenceSnapshot(readMachines, readSnapshot, targets, undefined, undefined, undefined, rawInventorySelection);
 }
 
 export type MachinePresenceMembership = Readonly<{
@@ -358,7 +407,8 @@ function createMachinePresenceMembershipSource(store: ReturnType<typeof getStora
     let cached = EMPTY_MEMBERSHIP;
     const readMachines = createVisiblePresenceInventoryReader(store, targetServerId);
     const readConnection = createFleetPresenceRowReader(scope);
-    const tally = createMachineFleetPresenceCounts<Machine>();
+    // Membership holds one Home, so a replacement updates the same tally key.
+    const tally = createMachineFleetPresenceCounts<string>();
     let online = new Set<string>();
     let selectable = new Set<string>();
     const readSnapshot = (nowMs: number, changedActivity?: ChangedActivityRows<Machine>) => {
@@ -370,7 +420,7 @@ function createMachinePresenceMembershipSource(store: ReturnType<typeof getStora
         let selectableChanged = false;
         for (const machine of changedActivity ?? readMachines(resolveScopeId)) {
             const { presence, executionEligible } = readConnection(machine, nowMs, resolveScopeId, changedActivity);
-            tally.update(machine, presence);
+            tally.update(machine.id, presence);
             onlineChanged = updateMembership(nextOnline, machine.id, presence.online === true) || onlineChanged;
             selectableChanged = updateMembership(nextSelectable, machine.id, executionEligible) || selectableChanged;
         }
@@ -390,7 +440,8 @@ function createMachinePresenceMembershipSource(store: ReturnType<typeof getStora
         }
         return cached;
     };
-    return createMachinePresenceSnapshotSource(readMachines, readSnapshot, [{ serverId: targetServerId }]);
+    return createMachinePresenceSnapshotSource(readMachines, readSnapshot, [{ serverId: targetServerId }],
+        undefined, undefined, undefined, undefined, rawInventorySelection);
 }
 
 type SharedMembershipSource = Readonly<{ source: ReturnType<typeof createMachinePresenceMembershipSource> }> & { mounted: number };
@@ -461,11 +512,11 @@ function createPresenceInputReader(targets: readonly MachinePresenceTarget[], ac
     let skippedProjection = 0;
     const readRaw = (state: PresenceState) => [state.machines, state.machineListByServerId, state.machineRecordsByServerId,
         state.machineListStatusByServerId, state.machinePresenceByServerId, state.machinePresenceById];
-    const acceptReplacement = (state: PresenceState) => {
+    const acceptReplacement = (state: PresenceState, affectsTargets: boolean) => {
         rawInputs = readRaw(state);
         // The next broad projection must compare to the last exact publication,
         // even if its raw rows happen to match the older full projection.
-        skippedProjection++;
+        if (affectsTargets) skippedProjection++;
     };
     const read = (state: PresenceState) => {
         const nextRawInputs = readRaw(state);
@@ -513,7 +564,24 @@ function createPresenceInputReader(targets: readonly MachinePresenceTarget[], ac
         inputs = nextInputs;
         return inputs;
     };
-    return { read, acceptReplacement };
+    const homeInputsChanged = (state: PresenceState, previous: PresenceState) => {
+        const resolveScopeId = captureServerProfileScopeResolver();
+        return targets.some(target => {
+            if (target.machineIds?.length === 0) return false;
+            const serverId = target.serverId?.trim() || activeServerId;
+            if (areServerProfileIdentifiersEquivalent(serverId, activeServerId, resolveScopeId)
+                && (state.machines !== previous.machines || state.machinePresenceById !== previous.machinePresenceById)) return true;
+            const keysFor = (snapshot: PresenceState) =>
+                resolveServerScopedMachineInventoryKeys({ serverId, machineListByServerId: snapshot.machineListByServerId }, resolveScopeId);
+            const keys = keysFor(state);
+            return !samePresenceInputs(keys, keysFor(previous)) || keys.some(key =>
+                state.machineListByServerId[key] !== previous.machineListByServerId[key]
+                || state.machineRecordsByServerId[key] !== previous.machineRecordsByServerId[key]
+                || state.machineListStatusByServerId[key] !== previous.machineListStatusByServerId[key]
+                || state.machinePresenceByServerId[key] !== previous.machinePresenceByServerId[key]);
+        });
+    };
+    return { read, acceptReplacement, homeInputsChanged };
 }
 
 function samePresenceInputs(left: readonly unknown[], right: readonly unknown[]): boolean {
@@ -660,10 +728,13 @@ export function createMachinePresenceSnapshotSource<T, Row extends PresenceMachi
         const stopStore = store.subscribe((state, previousState) => {
             const receipt = (readInventoryRow || selectAttachedRows) && readMachineInventoryReplacement(state.machineRecordsByServerId, previousState.machineRecordsByServerId);
             if (receipt) {
-                readInputs.acceptReplacement(state);
                 const { serverId, machineIds } = receipt;
-                if (!observedTargets.some(target => target.machineIds?.length !== 0
-                    && areServerProfileIdentifiersEquivalent(target.serverId?.trim() || activeServerId, serverId))) return;
+                const resolveScopeId = captureServerProfileScopeResolver();
+                const affectsTargets = observedTargets.some((target, index) => target.machineIds?.length !== 0
+                    && areServerProfileIdentifiersEquivalent(target.serverId?.trim() || activeServerId, serverId, resolveScopeId)
+                    && (!requestedIds[index] || receipt.rows.some(({ current }) => requestedIds[index]!.has(current.id))));
+                readInputs.acceptReplacement(state, affectsTargets);
+                if (!affectsTargets) return;
                 if (!readInventoryRow) {
                     // Presentation rows can hold the older content object while retaining the admitted
                     // activity. A real presentation change arrives through the owner's new row input.
@@ -690,6 +761,12 @@ export function createMachinePresenceSnapshotSource<T, Row extends PresenceMachi
                 if (previousByRow.size === 0) return;
                 inventoryReplacement = { serverId, previousByRow };
                 try { refresh(true); } finally { inventoryReplacement = undefined; }
+                return;
+            }
+            // A skipped local projection must be reconciled at the next local
+            // structural transition. A join on a different Home cannot do that work.
+            if (rowSelection && !readInputs.homeInputsChanged(state, previousState)) {
+                readInputs.acceptReplacement(state, false);
                 return;
             }
             const next = readInputs.read(state);

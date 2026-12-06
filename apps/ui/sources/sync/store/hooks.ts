@@ -234,7 +234,7 @@ import {
 import { resolveVisibleMachinesForActiveServerFromState } from './domains/machines/resolveMachinesForActiveServerFromState';
 import { areMachineLaunchInputsEqual } from './domains/areStoredMachinesEqual';
 import { readManagedControllerCandidateIds } from './domains/machines/machineInventory';
-import { machineInventoryPresentation } from './machineInventoryPresentation';
+import { machineInventoryPresentation, type MachineInventoryPresentationPurpose } from './machineInventoryPresentation';
 import { linkMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { isMachineVisibleForSelection, isMachineVisibleForLaunchSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import type { SessionsDomainSlice, StorageState } from './types';
@@ -2703,7 +2703,7 @@ export function useManagedControllerCandidateIds(serverId: string): ReadonlySet<
 }
 
 /** One Home's visible list, with the facts semantics and presentation hold of `useMachineListByServerId`. */
-export function useMachineListForServer(serverId: string, enabled = true, presented = true, purpose: 'facts' | 'launch' = 'facts'): Machine[] | null {
+export function useMachineListForServer(serverId: string, enabled = true, presented = true, purpose: MachineInventoryPresentationPurpose = 'facts'): Machine[] | null {
   const owner = machineInventoryPresentation(getStorage());
   const select = React.useCallback((state: StorageState) => enabled ? owner.home(state, serverId, purpose) : null, [enabled, owner, purpose, serverId]);
   return usePresentedMachineInventory(select, presented || !enabled);

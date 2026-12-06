@@ -536,6 +536,39 @@ describe('machine inventory lifecycle boundary', () => {
             expect(rpc.mock.calls.filter(([request]) => request.method === 'capabilities.detect')).toHaveLength(0);
         } finally { resolve.mockRestore(); active.mockRestore(); capture.mockRestore(); await hook.unmount(); }
     });
+    it('re-reads only the changed Machine in a mounted 400-row Agent inventory', async () => {
+        const home = await network.addHome('https://fleet-agent-content.test', 'fleet-agent-content');
+        const other = await network.addHome('https://foreign-agent-content.test', 'foreign-agent-content');
+        const scope = { serverId: home.id, accountId: 'fleet-agent-content' };
+        const foreign = { serverId: other.id, accountId: 'foreign-agent-content' };
+        const rows = Array.from({ length: 400 }, (_, index) =>
+            createMachineFixture({ id: `agent-content-${index}`, active: true, activeAt: Date.now() }));
+        await publishMachineInventoryForTest(scope, rows);
+        await publishMachineInventoryForTest(foreign, [rows[0]!]);
+        const ids = rows.map(row => row.id);
+        const fleet = await import('@/sync/domains/machines/administration/fleetUnion');
+        const visits = vi.spyOn(fleet, 'isMachineSelectableForFleet');
+        const hook = await renderHook(() => useMachineAgentsByMachine({ serverId: home.id, machineIds: ids, load: false }));
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().size).toBe(400));
+            const snapshot = hook.getCurrent();
+            const push = (target: typeof scope, name: string) => act(async () => {
+                const row = storage.getState().machineRecordsByServerId[target.serverId]![ids[0]!]!;
+                storage.getState().applyMachines([{ ...row, metadataVersion: row.metadataVersion + 1,
+                    metadata: { ...row.metadata!, displayName: name } }], false,
+                { sourceServerId: target.serverId, sourceAccountId: target.accountId });
+            });
+            visits.mockClear();
+            await push(scope, 'Current Home rename');
+            expect(visits.mock.calls.map(([, row]) => row.id)).toEqual([ids[0]]);
+            expect(hook.getCurrent()).toBe(snapshot);
+            visits.mockClear();
+            await push(foreign, 'Foreign Home rename');
+            expect(visits).not.toHaveBeenCalled();
+            expect(hook.getCurrent()).toBe(snapshot);
+        } finally { await hook.unmount(); visits.mockRestore(); }
+    });
+
     it('projects only the changed Machine for a mounted fleet summary during installation arrivals', async () => {
         const server = await network.addHome('https://fleet-arrival-cost.test', 'fleet-arrival-account');
         const scope = { serverId: server.id, accountId: 'fleet-arrival-account' };

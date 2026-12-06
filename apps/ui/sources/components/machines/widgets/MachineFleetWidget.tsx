@@ -240,7 +240,8 @@ function FleetBody(props: MachineWidgetBodyProps) {
   }, [fleet, order]);
   // Summaries are kept live (one batched demand) for the online machines whose rows show metrics:
   // Small rows are compact, Wide lists its two rows, and the larger sizes list every online machine.
-  const showMetrics = metrics.length > 0 && size !== 'small';
+  const hasFleetRows = fleet.length > 1;
+  const showMetrics = hasFleetRows && metrics.length > 0 && size !== 'small';
   const demand = React.useMemo(() => {
     if (!showMetrics) return [];
     const rows = size === 'wide' ? selectListedFleetRows(ordered, needsByKey, needs.length) : fleet;
@@ -272,7 +273,7 @@ function FleetBody(props: MachineWidgetBodyProps) {
   // No machine yet (58d AF1): the empty state is the ways to add one, each opening the one Add chooser.
   if (fleet.length === 0) return <MachineAddWays serverId={serverId} testIDPrefix={props.testID} />;
   // With one machine, Vitals says it all: this widget invites a second one instead of a list of one (lab FL).
-  if (fleet.length === 1) {
+  if (!hasFleetRows) {
     return <>{freshness}<MachineWidgetState kind="empty" title={t('machines.widgets.body.fleet.oneMachineTitle')}
       reason={t('machines.widgets.body.fleet.oneMachineBody')} action={{ label: t('machines.widgets.body.fleet.addMachine'), onPress: openIndex }}
       testID={props.testID} /></>;

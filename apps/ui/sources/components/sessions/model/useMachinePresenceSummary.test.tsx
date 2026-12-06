@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMachineFixture, createSessionListRenderableSessionFixture, renderHook, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
+import { publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import * as serverProfiles from '@/sync/domains/server/serverProfiles';
 import {
@@ -17,7 +17,7 @@ const home = createHomeGovernanceHarness();
 const serverId = 'srv_presence';
 installHomeGovernanceBoundaries(home);
 const { storage } = await import('@/sync/domains/state/storageStore');
-const { useMachinePresenceSummary, useMachinePresenceSummaries, useMachinePresenceMembership, useMachinePresenceSnapshot } = await import('@/sync/domains/machines/reachability/useMachinePresenceSummary');
+const { useMachinePresenceSummary, useMachinePresenceSummaries, useMachinePresenceMembership, useMachinePresenceSnapshot, useMachineCliUpdateFacts } = await import('@/sync/domains/machines/reachability/useMachinePresenceSummary');
 const { useServerCredentialAccountScopeBinding, useServerCredentialAccountScopeBindings } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
 
 beforeEach(async () => {
@@ -455,6 +455,101 @@ describe('reactive Machine presence', () => {
         expect(five.rowVisits).toBe(one.rowVisits);
         expect(five.shared).toBe(true);
     });
+    it('visits one of 400 shared Home memberships on a content push and none for foreign changes', async () => {
+        const scope = { serverId, accountId: 'account-a' };
+        const foreign = { serverId: 'presence-other-home', accountId: 'account-b' };
+        const rows = Array.from({ length: 400 }, (_, index) =>
+            createMachineFixture({ id: `exact-membership-${index}`, activeAt: Date.now() }));
+        await publishMachineInventoryForTest(scope, rows);
+        await publishMachineInventoryForTest(foreign, [rows[0]!]);
+        const presence = await import('@/sync/domains/machines/reachability/machineReachability');
+        const visits = vi.spyOn(presence, 'readMachineRequestReachabilityObservation');
+        const publish = (next: typeof rows, target = scope, replace = false) => act(async () => {
+            storage.getState().applyMachines(next, replace, { sourceServerId: target.serverId, sourceAccountId: target.accountId });
+        });
+        const hook = await renderHook(() => [useMachinePresenceMembership(serverId), useMachinePresenceMembership(serverId)]);
+        try {
+            await waitForHomeGovernance(() => expect(hook.getCurrent()[0]!.selectableMachineIds).toHaveLength(400));
+            const initial = hook.getCurrent()[0]!;
+            const ownRow = () => storage.getState().machineRecordsByServerId[serverId]![rows[0]!.id]!;
+            visits.mockClear();
+            const current = ownRow();
+            await publish([{ ...current, metadataVersion: current.metadataVersion + 1,
+                metadata: { ...current.metadata!, displayName: 'Renamed' } }]);
+            expect(visits.mock.calls.map(([, id]) => id)).toEqual([current.id]);
+            expect(hook.getCurrent()[0]).toBe(initial);
+            expect(hook.getCurrent()[1]).toBe(initial);
+
+            visits.mockClear();
+            const other = storage.getState().machineRecordsByServerId[foreign.serverId]![current.id]!;
+            await publish([{ ...other, metadataVersion: other.metadataVersion + 1,
+                metadata: { ...other.metadata!, displayName: 'Foreign rename' } }], foreign);
+            await publish([createMachineFixture({ id: 'foreign-membership-join', activeAt: Date.now() })], foreign);
+            expect(visits).not.toHaveBeenCalled();
+            expect(hook.getCurrent()[0]).toBe(initial);
+
+            const locked = ownRow();
+            await publish([{ ...locked, metadataVersion: locked.metadataVersion + 1, metadata: null,
+                availability: { kind: 'locked', reason: 'encryption_material_unavailable' } }]);
+            const next = hook.getCurrent()[0]!;
+            expect(next.onlineMachineIds).toBe(initial.onlineMachineIds);
+            expect(next.selectableMachineIds).toHaveLength(399);
+            expect(next.selectableMachineIds).not.toContain(locked.id);
+            expect(next.counts).toEqual({ online: 400, offline: 0, unknown: 0 });
+            expect(hook.getCurrent()[1]).toBe(next);
+
+            const join = createMachineFixture({ id: 'own-membership-join', activeAt: Date.now() });
+            await act(async () => publishMachineInventoryForTest(scope, [...rows.slice(1), ownRow(), join]));
+            expect(hook.getCurrent()[0]!.selectableMachineIds).toContain(join.id);
+            expect(hook.getCurrent()[0]!.counts.online).toBe(401);
+            await publish([...rows.slice(1), ownRow()], scope, true);
+            expect(hook.getCurrent()[0]!.selectableMachineIds).not.toContain(join.id);
+            expect(hook.getCurrent()[0]!.counts.online).toBe(400);
+        } finally { await hook.unmount(); visits.mockRestore(); }
+    });
+
+    it('updates only the changed summary and CLI update fact across 400 selected Machines', async () => {
+        const scope = { serverId, accountId: 'account-a' };
+        const foreign = { serverId: 'summary-other-home', accountId: 'account-b' };
+        const rows = Array.from({ length: 400 }, (_, index) =>
+            createMachineFixture({ id: `exact-summary-${index}`, activeAt: Date.now() }));
+        const ids = rows.map(row => row.id);
+        await publishMachineInventoryForTest(scope, rows);
+        await publishMachineInventoryForTest(foreign, [rows[0]!]);
+        const presence = await import('@/sync/domains/machines/reachability/machineReachability');
+        const summaries = vi.spyOn(presence, 'resolveMachineReachability');
+        const facts = vi.spyOn(presence, 'readMachineRequestReachabilityObservation');
+        const hook = await renderHook(() => ({ summaries: useMachinePresenceSummaries(serverId, ids),
+            updates: useMachineCliUpdateFacts(serverId) }));
+        try {
+            await waitForHomeGovernance(() => expect(hook.getCurrent().updates.facts.filter(fact => fact.online)).toHaveLength(400));
+            const initial = hook.getCurrent();
+            summaries.mockClear(); facts.mockClear();
+            const row = storage.getState().machineRecordsByServerId[serverId]![ids[0]!]!;
+            await act(async () => storage.getState().applyMachines([{ ...row, metadataVersion: row.metadataVersion + 1,
+                metadata: { ...row.metadata!, displayName: 'New name', happyCliVersion: '1.2.3' } }], false,
+            { sourceServerId: serverId, sourceAccountId: scope.accountId }));
+            expect(summaries.mock.calls.map(([, machine]) => machine.id)).toEqual([row.id]);
+            expect(facts.mock.calls.map(([, id]) => id)).toEqual([row.id]);
+            const next = hook.getCurrent();
+            expect(next.summaries[0]!.name).toBe('New name');
+            expect(next.summaries.slice(1).every((summary, index) => summary === initial.summaries[index + 1])).toBe(true);
+            expect(next.updates.facts[0]!.happyCliVersion).toBe('1.2.3');
+            expect(next.updates.facts.slice(1).every((fact, index) => fact === initial.updates.facts[index + 1])).toBe(true);
+
+            summaries.mockClear(); facts.mockClear();
+            const other = storage.getState().machineRecordsByServerId[foreign.serverId]![row.id]!;
+            await act(async () => storage.getState().applyMachines([{ ...other, metadataVersion: other.metadataVersion + 1,
+                metadata: { ...other.metadata!, displayName: 'Foreign rename' } }], false,
+            { sourceServerId: foreign.serverId, sourceAccountId: foreign.accountId }));
+            await act(async () => storage.getState().applyMachines([createMachineFixture({ id: 'foreign-summary-join' })], false,
+                { sourceServerId: foreign.serverId, sourceAccountId: foreign.accountId }));
+            expect(summaries).not.toHaveBeenCalled();
+            expect(facts).not.toHaveBeenCalled();
+            expect(hook.getCurrent()).toBe(next);
+        } finally { await hook.unmount(); summaries.mockRestore(); facts.mockRestore(); }
+    });
+
     it('observes only the requested Machine name/home and remains inert without a retained target', async () => {
         const previous = storage.getState();
         const machine = createMachineFixture({ id: 'machine', activeAt: Date.now(), metadata: {

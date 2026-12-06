@@ -11,6 +11,8 @@ import { AppLaunchState, LaunchCurtain } from './AppLaunchState';
 const glyphModuleEvaluated = vi.hoisted(() => vi.fn());
 /** The live mark's scene, as the renderer receives it. */
 const liveScene = vi.hoisted(() => ({ current: null as GlyphSurfaceProps['scene'] | null }));
+const gpu = vi.hoisted(() => ({ prepare: vi.fn(), paint: vi.fn(), still: vi.fn(), ready: true,
+    atlas: Promise.resolve() }));
 const reducedMotion = vi.hoisted(() => ({ value: false }));
 
 vi.mock('react-native', async () =>
@@ -24,6 +26,12 @@ vi.mock('@/text', async () =>
 );
 vi.mock('@/hooks/ui/useReducedMotionPreference', () => ({
     useReducedMotionPreference: () => reducedMotion.value,
+}));
+// The GPU/font boundary can settle immediately or late. The real Web surface, sampler and clock still run.
+vi.mock('@/components/atmosphere/glyph/glyphPainter.web', () => ({
+    createWebGlyphPainter: () => { gpu.prepare(); return { ready: gpu.ready, paint: gpu.paint, dispose: () => {} }; },
+    warmWebGlyphAtlas: () => gpu.atlas,
+    paintWebStill: gpu.still,
 }));
 vi.mock('@/components/atmosphere/glyph/GlyphSurface.web', async importOriginal => {
     glyphModuleEvaluated();
@@ -42,6 +50,11 @@ afterEach(() => {
     reducedMotion.value = false;
     glyphModuleEvaluated.mockClear();
     liveScene.current = null;
+    gpu.prepare.mockClear();
+    gpu.paint.mockClear();
+    gpu.still.mockClear();
+    gpu.ready = true;
+    gpu.atlas = Promise.resolve();
     vi.restoreAllMocks();
     vi.useRealTimers();
 });
@@ -82,16 +95,12 @@ it('opens on the empty canvas and loads the live mark\'s renderer at once, durin
     expect(screen.findHostByTestId('launch-curtain-live')).not.toBeNull();
 });
 
-it('draws nothing through the grace, then decodes the grey mark in on its first frame after it', async () => {
-    const now = vi.spyOn(performance, 'now').mockReturnValue(1_000);
+it('decodes the grey mark from the first frame the renderer requests', async () => {
     await renderHeldLaunch();
     const scene = liveScene.current!;
     expect(scene).toBeTypeOf('function');
     const sceneAt = (seconds: number) => (scene as Exclude<typeof scene, readonly unknown[]>)(seconds, 'ready');
 
-    now.mockReturnValue(1_000 + PLANET_MOMENT_TIMINGS.L4.GRACE * 1_000 - 10);
-    expect(sceneAt(41.24)).toEqual([]);
-    now.mockReturnValue(1_000 + PLANET_MOMENT_TIMINGS.L4.GRACE * 1_000 + 10);
     // The renderer's clock is its own: the decode starts at its first frame after the grace, whatever that clock reads.
     const [mark, ...rest] = sceneAt(41.26);
     expect(mark).toMatchObject({ kind: 'planet', assemble: { startS: 41.26 } });
@@ -114,4 +123,43 @@ it('carries the HTML shell\'s planet into its Still frame, so the planet fades w
     });
 
     expect(shellPlanet.parentElement === stillHost).toBe(true);
+});
+
+it.each(['held', 'late', 'still', 'fast'] as const)('starts no transparent paints for a %s web launch', async (launch) => {
+    vi.useFakeTimers({ toFake: ['performance', 'requestAnimationFrame', 'cancelAnimationFrame', 'setTimeout', 'clearTimeout'] });
+    gpu.ready = launch !== 'still';
+    let resolveAtlas: (() => void) | undefined;
+    if (launch === 'late') gpu.atlas = new Promise<void>(resolve => { resolveAtlas = resolve; });
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    const curtainHost = document.createElement('div');
+    Object.defineProperty(curtainHost, 'animate', { value: () => ({ finished: new Promise(() => {}), cancel: () => {} }) });
+    const screen = await renderHeldLaunch({ createNodeMock: element => element.type === 'canvas'
+        ? document.createElement('canvas') : element.props.testID === 'launch-curtain' ? curtainHost : null });
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(gpu.prepare).toHaveBeenCalledTimes(1);
+    const paintCount = () => gpu.paint.mock.calls.length + gpu.still.mock.calls.length;
+    const graceMs = PLANET_MOMENT_TIMINGS.L4.GRACE * 1_000;
+    try {
+        expect(paintCount()).toBe(0);
+        if (launch === 'fast') {
+            await screen.update(<LaunchCurtain />);
+            await advance(16);
+            await advance(graceMs + 100);
+            expect(paintCount()).toBe(0);
+            return;
+        }
+        await advance(graceMs - 1);
+        expect(paintCount()).toBe(0);
+        await advance(1);
+        if (launch === 'late') {
+            expect(paintCount()).toBe(0);
+            await act(async () => { resolveAtlas?.(); });
+        }
+        expect(paintCount()).toBe(1);
+        expect(launch === 'still' ? gpu.still : gpu.paint).toHaveBeenCalledTimes(1);
+        if (launch !== 'still') {
+            const frame = gpu.paint.mock.calls[0]![0];
+            expect(frame.sprites.glyph.length).toBeGreaterThan(0);
+        }
+    } finally { await screen.unmount(); }
 });

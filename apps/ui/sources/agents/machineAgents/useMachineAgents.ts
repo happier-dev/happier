@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { followSignal, useLayoutPresentationActive, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { shallow } from 'zustand/shallow';
 import { buildMachineAgentsDetectRequest, buildMachineAgentInventoryKey, projectAcpCatalogForMachineInventory } from '@happier-dev/protocol/capabilities';
 import { findMachineAgentInventoryItemForTargetV1, type MachineAgentInventoryTargetV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
@@ -13,6 +12,7 @@ import { getMachineCapabilitiesCacheState, prefetchMachineCapabilities, prefetch
 import { captureDaemonMergedProjectionReader, loadDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { getMachineContributionRegistryProjectionRevision } from '@/sync/ops/machineContributionRegistryProjectionRevision';
 import { useDaemonMergedProjectionInputs, type DaemonMergedProjectionInputsState } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { getStorage } from '@/sync/domains/state/storage';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
@@ -21,7 +21,7 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 import { serverAccountScopedResourceKey, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { isMachineSelectableForFleet, resolveFleetMachineAvailability } from '@/sync/domains/machines/administration/fleetUnion';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
-import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { useOrderedMachinePresence } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { resolveServerScopedMachines, selectMachineInventoryRowsById } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { captureServerProfileScopeResolver, type ProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
@@ -98,19 +98,20 @@ function readInventoryMachines(serverId: string, activeServerId: string, machine
 /** Agent targets may include ephemeral Machines; reuse presence timing, not the persistent-picker filter. */
 function useInventoryMachineFacts(serverId: string, machineIds: readonly string[], lifetime: ServerAccountScopeLifetime | null) {
     const activeServerId = useActiveServerSnapshot(machineIds.length > 0).serverId;
-    const cached = React.useRef<readonly Readonly<{ online: boolean; installedAgentIds?: readonly string[] }>[]>([]);
     const readMachines = React.useCallback((resolveScopeId: ProfileScopeResolver = captureServerProfileScopeResolver()) =>
         readInventoryMachines(serverId || activeServerId, activeServerId, machineIds, resolveScopeId), [activeServerId, machineIds, serverId]);
-    const readFacts = React.useCallback((nowMs: number) => {
-        const resolveScopeId = captureServerProfileScopeResolver();
+    type Facts = Readonly<{ online: boolean; installedAgentIds?: readonly string[] }>;
+    const readFact = React.useCallback((machine: Machine | null, previous: Facts | undefined, nowMs: number,
+        resolveScopeId: ProfileScopeResolver): Facts => {
         const scope = lifetime?.isCurrent() ? lifetime.scope : null;
-        return cached.current = retainDeep(cached.current, readMachines(resolveScopeId).map(machine => ({
+        const next = {
             online: Boolean(machine && isMachineSelectableForFleet(scope, machine, nowMs, resolveScopeId)),
             installedAgentIds: machine?.metadata?.agentInventory?.installedAgentIds,
-        })));
-    }, [lifetime, readMachines]);
+        };
+        return previous ? retainDeep(previous, next) : next;
+    }, [lifetime]);
     const targets = React.useMemo(() => [{ serverId: serverId || activeServerId, machineIds }], [serverId, activeServerId, machineIds]);
-    return useMachinePresenceSnapshot(readMachines, readFacts, targets, shallow);
+    return useOrderedMachinePresence(readMachines, targets, readFact);
 }
 
 function observe(input: Readonly<{ lifetime: ServerAccountScopeLifetime; machineId: string; revision: number; projection: DaemonMergedProjectionInputsState;

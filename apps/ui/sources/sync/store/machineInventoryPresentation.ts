@@ -1,3 +1,4 @@
+import { hasSameMachineDisplayNameSource } from '@/utils/sessions/machineDisplayNames';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { linkMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { selectVisibleMachineInventory } from '@/sync/domains/machines/identity/filterVisibleMachines';
@@ -8,7 +9,7 @@ import { readMachineInventoryListReplacement } from './domains/machines';
 import { compareVisibleMachineOrder, resolveMachinesForActiveServerFromState, resolveVisibleMachinesForActiveServerFromState } from './domains/machines/resolveMachinesForActiveServerFromState';
 import type { StorageState } from './types';
 
-type Purpose = 'facts' | 'launch';
+export type MachineInventoryPresentationPurpose = 'facts' | 'launch' | 'name';
 type Lists = Record<string, Machine[] | null>;
 type ProjectedInventory = Readonly<{
     input: readonly Machine[];
@@ -92,16 +93,24 @@ function createProjection(equal: (previous: Machine, next: Machine) => boolean) 
     };
 }
 
+function createProjections() {
+    return {
+        facts: createProjection(areMachineFactsEqual),
+        launch: createProjection(areMachineLaunchInputsEqual),
+        name: createProjection(hasSameMachineDisplayNameSource),
+    };
+}
+
 function createOwner() {
     let serverId: string | undefined;
     let accountId: string | undefined;
-    let projections = { facts: createProjection(areMachineFactsEqual), launch: createProjection(areMachineLaunchInputsEqual) };
-    const projection = (state: StorageState, purpose: Purpose) => {
+    let projections = createProjections();
+    const projection = (state: StorageState, purpose: MachineInventoryPresentationPurpose) => {
         const scope = state.profileScope;
         if (serverId !== scope?.serverId || accountId !== scope?.accountId) {
             serverId = scope?.serverId;
             accountId = scope?.accountId;
-            projections = { facts: createProjection(areMachineFactsEqual), launch: createProjection(areMachineLaunchInputsEqual) };
+            projections = createProjections();
         }
         return projections[purpose];
     };
@@ -124,10 +133,10 @@ function createOwner() {
                 return value;
             };
         },
-        lists(state: StorageState, purpose: Purpose): Lists {
+        lists(state: StorageState, purpose: MachineInventoryPresentationPurpose): Lists {
             return projection(state, purpose).all(state.machineListByServerId);
         },
-        home(state: StorageState, serverId: string, purpose: Purpose): Machine[] | null {
+        home(state: StorageState, serverId: string, purpose: MachineInventoryPresentationPurpose): Machine[] | null {
             const selected = projection(state, purpose);
             const inventory = state.machineListByServerId;
             for (const key of resolveServerScopedMachineInventoryKeys({ serverId, machineListByServerId: inventory })) {
@@ -136,7 +145,7 @@ function createOwner() {
             }
             return null;
         },
-        active(state: StorageState, purpose: Purpose): Machine[] {
+        active(state: StorageState, purpose: MachineInventoryPresentationPurpose): Machine[] {
             const selected = projection(state, purpose);
             return selected.active(state);
         },

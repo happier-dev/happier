@@ -28,10 +28,10 @@ import {
     subscribeAppliedActiveServerRuntimeAvailability,
 } from '@/sync/runtime/orchestration/connectionManager';
 import { useHomeViewSelectionSettings } from '@/hooks/server/useHomeViewSelectionSettings';
-import { partitionMachineFleetPresence, resolveMachineFleetPresence, type MachineReachabilityScope } from '@/sync/domains/machines/reachability/machineReachability';
+import { createMachineFleetPresenceCounts, resolveMachineFleetPresence, type MachineReachabilityScope } from '@/sync/domains/machines/reachability/machineReachability';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { isMachineSelectableForFleet } from '@/sync/domains/machines/administration/fleetUnion';
-import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { useMachinePresenceSnapshot, type PresenceInventoryReplacement } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { resolveServerScopedMachineInventory, resolveServerScopedMachines } from '@/sync/domains/machines/resolveServerScopedMachines';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
@@ -52,10 +52,6 @@ function isMachineReadyForConnectionHealth(machine: Readonly<{ daemonState?: unk
         return true;
     }
     return status === 'running';
-}
-
-function resolveObservedMachinePresence(machines: readonly Machine[], scope: MachineReachabilityScope | null | undefined, nowMs: number) {
-    return partitionMachineFleetPresence(machines, machine => resolveMachineFleetPresence(scope, machine, nowMs));
 }
 
 type ConnectionHealthMachineGroupSummary = Readonly<{
@@ -85,6 +81,85 @@ function areSelectedHomesConnectionMachineFactsEqual(
             && group.unknownCount === other.unknownCount
             && group.readyCount === other.readyCount;
     });
+}
+
+const inventorySelection = { fromInventory: (machine: Machine) => machine };
+
+type ConnectionInventory = Readonly<{
+    accountScope: MachineReachabilityScope | null;
+    machines: readonly Machine[];
+    status: ConnectionHealthMachineGroupSummary['status'];
+}>;
+
+function createConnectionMachineFactsReader(readInventories: () => readonly ConnectionInventory[], includeUnavailable: boolean) {
+    const groups = new Map<number, {
+        scope: MachineReachabilityScope | null;
+        status: ConnectionHealthMachineGroupSummary['status'];
+        counted: boolean;
+        counts: ReturnType<typeof createMachineFleetPresenceCounts<string>>;
+        ready: Set<string>;
+    }>();
+    const rowGroups = new Map<Machine, Set<number>>();
+    const members = new Map<string, Map<number, Machine>>();
+    return (nowMs: number, changed?: ReadonlySet<Machine>, _inputs?: readonly unknown[],
+        replacement?: PresenceInventoryReplacement<Machine>): SelectedHomesConnectionMachineFacts => {
+        const resolveScopeId = captureServerProfileScopeResolver();
+        const update = (machine: Machine, groupIndex: number) => {
+            const group = groups.get(groupIndex)!;
+            const presence = resolveMachineFleetPresence(group.scope, machine, nowMs, resolveScopeId);
+            group.counts.update(machine.id, presence);
+            if (presence.member && presence.online && isMachineReadyForConnectionHealth(machine)
+                && isMachineSelectableForFleet(group.scope, machine, nowMs, resolveScopeId, presence.reachability)) group.ready.add(machine.id);
+            else group.ready.delete(machine.id);
+
+            let locations = members.get(machine.id);
+            if (presence.member) {
+                if (!locations) members.set(machine.id, locations = new Map());
+                locations.set(groupIndex, machine);
+            } else if (locations?.delete(groupIndex) && locations.size === 0) members.delete(machine.id);
+        };
+        if (changed) {
+            for (const machine of changed) {
+                const previous = replacement?.previousByRow.get(machine) ?? machine;
+                const indices = rowGroups.get(previous);
+                if (!indices) continue;
+                if (previous !== machine) {
+                    rowGroups.delete(previous);
+                    rowGroups.set(machine, indices);
+                }
+                for (const index of indices) update(machine, index);
+            }
+        } else {
+            groups.clear();
+            rowGroups.clear();
+            members.clear();
+            for (const [index, inventory] of readInventories().entries()) {
+                const { accountScope, machines, status } = inventory;
+                const counted = includeUnavailable || (status !== 'loading' && status !== 'signedOut');
+                groups.set(index, { scope: accountScope, status, counted, counts: createMachineFleetPresenceCounts<string>(), ready: new Set() });
+                if (!counted) continue;
+                for (const machine of machines) {
+                    let indices = rowGroups.get(machine);
+                    if (!indices) rowGroups.set(machine, indices = new Set());
+                    indices.add(index);
+                    update(machine, index);
+                }
+            }
+        }
+        const machineGroups = [...groups.values()].map(({ status, counted, counts, ready }) => {
+            if (!counted) return { status, machineCount: null, onlineCount: null };
+            const { online, offline, unknown } = counts.read();
+            return { status, machineCount: online + offline + unknown, onlineCount: online, unknownCount: unknown, readyCount: ready.size };
+        });
+        let primary: Machine | undefined;
+        if (members.size === 1) {
+            const locations = members.values().next().value;
+            // Inventory order determines the representative when Homes hold the same id.
+            let last = -1;
+            for (const [index, machine] of locations ?? []) if (index > last) { last = index; primary = machine; }
+        }
+        return { machineGroups, primaryMachineLabel: readPrimaryMachineLabel(primary) };
+    };
 }
 
 function useSelectedHomesConnectionMachineFacts(
@@ -121,36 +196,7 @@ function useSelectedHomesConnectionMachineFacts(
     const readMachines = React.useCallback((): readonly Machine[] => (
         readGroupInventories().flatMap((group) => group.machines)
     ), [readGroupInventories]);
-    const readSnapshot = React.useCallback((nowMs: number): SelectedHomesConnectionMachineFacts => {
-        const groups = readGroupInventories();
-        const byId = new Map<string, Machine>();
-        const machineGroups: ConnectionHealthMachineGroupSummary[] = groups.map((group) => {
-            if (group.status === 'loading' || group.status === 'signedOut') {
-                return {
-                    machineCount: null,
-                    onlineCount: null,
-                    status: group.status,
-                };
-            }
-            const presence = resolveObservedMachinePresence(group.machines, group.accountScope, nowMs);
-            const current = [...presence.online, ...presence.offline, ...presence.unknown];
-            for (const machine of current) {
-                byId.set(machine.id, machine);
-            }
-            return {
-                machineCount: current.length,
-                onlineCount: presence.online.length,
-                unknownCount: presence.unknown.length,
-                readyCount: presence.online.filter((machine) => (
-                    isMachineSelectableForFleet(group.accountScope, machine, nowMs)
-                    && isMachineReadyForConnectionHealth(machine)
-                )).length,
-                status: group.status,
-            };
-        });
-        const primaryMachineLabel = byId.size === 1 ? readPrimaryMachineLabel([...byId.values()][0]) : null;
-        return { machineGroups, primaryMachineLabel };
-    }, [readGroupInventories]);
+    const readSnapshot = React.useMemo(() => createConnectionMachineFactsReader(readGroupInventories, false), [readGroupInventories]);
     const targets = React.useMemo(
         () => visibleMachineServerIds.map((serverId) => ({ serverId })),
         [visibleMachineServerIds],
@@ -159,7 +205,7 @@ function useSelectedHomesConnectionMachineFacts(
         readMachines,
         readSnapshot,
         targets,
-        areSelectedHomesConnectionMachineFactsEqual,
+        areSelectedHomesConnectionMachineFactsEqual, undefined, undefined, inventorySelection,
     );
 }
 
@@ -286,23 +332,21 @@ function useAppliedHomeMachineFacts(serverId: string, accountScope: ServerAccoun
         }, captureServerProfileScopeResolver());
         return machines ?? [];
     }, [serverId]);
-    const published = React.useRef<AppliedHomeMachineFacts | null>(null);
-    const readSnapshot = React.useCallback((nowMs: number): AppliedHomeMachineFacts => {
-        const presence = resolveObservedMachinePresence(readMachines(), accountScope, nowMs);
-        const current = [...presence.online, ...presence.offline, ...presence.unknown];
-        const next: AppliedHomeMachineFacts = {
-            machineCount: current.length,
-            onlineCount: presence.online.length,
-            unknownCount: presence.unknown.length,
-            readyCount: presence.online.filter(machine => isMachineSelectableForFleet(accountScope, machine, nowMs)
-                && isMachineReadyForConnectionHealth(machine)).length,
-            primaryMachineLabel: current.length === 1 ? readPrimaryMachineLabel(current[0]) : null,
+    const readSnapshot = React.useMemo(() => {
+        // The applied Home's list status is presented separately by its transport owner.
+        const read = createConnectionMachineFactsReader(() => [{ machines: readMachines(), accountScope, status: 'idle' }], true);
+        return (nowMs: number, changed?: ReadonlySet<Machine>, inputs?: readonly unknown[],
+            replacement?: PresenceInventoryReplacement<Machine>): AppliedHomeMachineFacts => {
+            const { machineGroups: [group], primaryMachineLabel } = read(nowMs, changed, inputs, replacement);
+            return {
+                machineCount: group?.machineCount ?? 0, onlineCount: group?.onlineCount ?? 0,
+                unknownCount: group?.unknownCount ?? 0, readyCount: group?.readyCount ?? 0, primaryMachineLabel,
+            };
         };
-        if (published.current === null || !areAppliedHomeMachineFactsEqual(published.current, next)) published.current = next;
-        return published.current;
     }, [accountScope, readMachines]);
     const targets = React.useMemo(() => [{ serverId }], [serverId]);
-    return useMachinePresenceSnapshot(readMachines, readSnapshot, targets);
+    return useMachinePresenceSnapshot(readMachines, readSnapshot, targets, areAppliedHomeMachineFactsEqual,
+        undefined, undefined, inventorySelection);
 }
 
 /**

@@ -119,6 +119,8 @@ const loadGlyphSurface = () => Platform.OS === 'web'
   : import('@/components/atmosphere/glyph/GlyphSurface');
 
 const { GRACE } = PLANET_MOMENT_TIMINGS.L4;
+const waitingForGrace: GlyphMotion = { kind: 'elapsed', durationS: 0, paused: true };
+const liveLoadingMotion: GlyphMotion = { kind: 'sequence', continues: () => true };
 
 /**
  * The live Loading mark. Its renderer starts loading as it mounts: on the web curtain that is its grace, so the
@@ -132,6 +134,13 @@ function LiveMark({ theme, ink, leaving, appearIn }: Readonly<{
   const [surface, setSurface] = React.useState<React.ComponentType<GlyphSurfaceProps> | null>(null);
   const [ready, setReady] = React.useState(false);
   const [mountedAt] = React.useState(() => performance.now());
+  const [graceElapsed, setGraceElapsed] = React.useState(!appearIn);
+  React.useEffect(() => {
+    if (graceElapsed || leaving) return;
+    const remaining = GRACE * 1_000 - (performance.now() - mountedAt);
+    const timer = setTimeout(() => setGraceElapsed(true), Math.max(0, remaining));
+    return () => clearTimeout(timer);
+  }, [graceElapsed, leaving, mountedAt]);
   React.useEffect(() => {
     let mounted = true;
     void loadGlyphSurface().then(({ GlyphSurface }) => {
@@ -149,15 +158,14 @@ function LiveMark({ theme, ink, leaving, appearIn }: Readonly<{
     return (seconds, readiness) => {
       if (leavingRef.current) leftAt ??= seconds;
       const tone = ink && { ink, colour: leftAt === null ? 0 : loadingMarkColour(seconds - leftAt, leaveS) };
-      // Without a live renderer the Still frame stands in, at once.
+      // A prepared surface without live rendering shows the Still frame.
       if (readiness === 'still') return load(0, undefined, 1, undefined, tone);
-      if (appearIn && performance.now() - mountedAt < GRACE * 1_000) return [];
       startedAt ??= seconds;
       // Appearing in, the decode starts on the renderer's own clock at its first frame after the grace.
       return appearIn ? load(seconds, undefined, 1, startedAt, tone) : load(seconds - startedAt, undefined, 1, undefined, tone);
     };
-  }, [appearIn, ink, mountedAt]);
-  const motion = React.useMemo<GlyphMotion>(() => ({ kind: 'sequence', continues: () => true }), []);
+  }, [appearIn, ink]);
+  const motion = graceElapsed ? liveLoadingMotion : waitingForGrace;
   const onReady = React.useCallback<NonNullable<GlyphSurfaceProps['onReady']>>((status) => {
     setReady(status === 'ready');
     if (Platform.OS !== 'web') releaseNativeSplash();

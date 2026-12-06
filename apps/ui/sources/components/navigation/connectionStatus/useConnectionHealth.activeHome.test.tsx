@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 
 import { createMachineFixture, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -72,6 +73,38 @@ describe('useActiveHomeConnectionHealth', () => {
         expect(hook.getCurrent().active).toMatchObject({ machineCount: 2, onlineCount: 1 });
         expect(hook.getCurrent().selected).toMatchObject({ machineCount: 2, onlineCount: 1 });
         expect(storage.getState().machineListByServerId[appliedHomeId]).toHaveLength(3);
+    });
+
+    it('updates one readiness contribution across 400 Machines in each chrome consumer, and none for foreign changes', async () => {
+        const scope = { serverId: appliedHomeId, accountId: 'health-account' };
+        const foreign = { serverId: 'foreign-health-home', accountId: 'staged-account' };
+        const rows = Array.from({ length: 400 }, (_, index) =>
+            createMachineFixture({ id: `health-count-${index}`, activeAt: Date.now(), daemonState: { status: 'running' } }));
+        await publishMachineInventoryForTest(scope, rows);
+        await publishMachineInventoryForTest({ serverId: stagedHomeId, accountId: 'staged-account' }, []);
+        await publishMachineInventoryForTest(foreign, [rows[0]!]);
+        const reachability = await import('@/sync/domains/machines/reachability/machineReachability');
+        const visits = vi.spyOn(reachability, 'resolveMachineFleetPresence');
+        const hook = await renderHook(() => ({ active: useActiveHomeConnectionHealth(), selected: useConnectionHealth() }));
+        try {
+            await flushHookEffects();
+            expect(hook.getCurrent().active).toMatchObject({ kind: 'healthy', machineCount: 400, onlineCount: 400 });
+            const push = (row: typeof rows[number], target = scope) => act(async () =>
+                storage.getState().applyMachines([row], false, { sourceServerId: target.serverId, sourceAccountId: target.accountId }));
+            visits.mockClear();
+            const current = storage.getState().machineRecordsByServerId[appliedHomeId]![rows[0]!.id]!;
+            await push({ ...current, daemonStateVersion: current.daemonStateVersion + 1, daemonState: { status: 'stopped' } });
+            expect(visits.mock.calls.map(([, machine]) => machine.id)).toEqual([current.id, current.id]);
+            const next = hook.getCurrent();
+            expect(next.active).toMatchObject({ kind: 'machine_not_ready', machineCount: 400, onlineCount: 400 });
+            expect(next.selected).toMatchObject({ kind: 'machine_not_ready', machineCount: 400, onlineCount: 400 });
+            visits.mockClear();
+            const other = storage.getState().machineRecordsByServerId[foreign.serverId]![current.id]!;
+            await push({ ...other, daemonStateVersion: other.daemonStateVersion + 1, daemonState: { status: 'stopped' } }, foreign);
+            await push(createMachineFixture({ id: 'foreign-health-join' }), foreign);
+            expect(visits).not.toHaveBeenCalled();
+            expect(hook.getCurrent()).toBe(next);
+        } finally { await hook.unmount(); visits.mockRestore(); }
     });
 
     it('withdraws retained chrome presence without reporting offline and restores fresh offline truth', async () => {

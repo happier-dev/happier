@@ -611,6 +611,60 @@ describe('machine resource visibility and demand', () => {
         await hook.unmount();
     });
 
+    it('reads only the changed monitoring target in a 400-Machine demand, and none on a foreign write', async () => {
+        const { useMachineResourceLiveDemand } = await import('./useMachineResourceLiveDemand');
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { machineResourceStore } = await import('./machineResourceStore');
+        const resolver = await import('@/sync/domains/machines/resolveServerScopedMachine');
+        const monitoring = await import('./useMachineMonitoringMode');
+        const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
+        const demand = vi.spyOn(machineResourceStore, 'demand');
+        const resolve = vi.spyOn(resolver, 'resolveServerScopedMachine');
+        const mode = vi.spyOn(monitoring, 'readMachineMonitoringMode');
+        const rows = Array.from({ length: 400 }, (_, index) =>
+            createMachineFixture({ id: `monitor-${index}`, activeAt: Date.now() }));
+        await publishMachineInventoryForTest({ serverId: homeA, accountId: 'owner' }, rows);
+        await publishMachineInventoryForTest({ serverId: homeB, accountId: 'owner-b' }, [rows[0]!]);
+        boundary.rpc.mockImplementation(() => new Promise(() => {}));
+        const keys = rows.map(row => ({ serverId: homeA, machineId: row.id }));
+        const hook = await renderHook(() => useMachineResourceLiveDemand(keys, { detail: 'summary' }));
+        try {
+            await waitForHomeGovernance(() => expect(demand).toHaveBeenCalledTimes(400));
+            const current = (home: string) => storage.getState().machineRecordsByServerId[home]![rows[0]!.id]!;
+            const push = (row: typeof rows[number], serverId = homeA) => act(async () => {
+                storage.getState().applyMachines([row], false, { sourceServerId: serverId, sourceAccountId: serverId === homeA ? 'owner' : 'owner-b' });
+            });
+            const report = current(homeA);
+            resolve.mockClear(); mode.mockClear(); demand.mockClear();
+            await push({ ...report, daemonStateVersion: report.daemonStateVersion + 1,
+                daemonState: { ...report.daemonState, status: 'running' } });
+            expect(resolve.mock.calls.filter(([, , id]) => id.startsWith('monitor-')).length).toBeLessThanOrEqual(1);
+            expect(mode).not.toHaveBeenCalled();
+            expect(demand).not.toHaveBeenCalled();
+
+            resolve.mockClear();
+            const foreign = current(homeB);
+            await push({ ...foreign, metadataVersion: foreign.metadataVersion + 1,
+                metadata: { ...foreign.metadata!, displayName: 'Other Home' } }, homeB);
+            await push(createMachineFixture({ id: 'foreign-monitor-join', activeAt: Date.now() }), homeB);
+            expect(resolve).not.toHaveBeenCalled();
+            expect(mode).not.toHaveBeenCalled();
+            expect(demand).not.toHaveBeenCalled();
+
+            const off = current(homeA);
+            await push({ ...off, metadataVersion: off.metadataVersion + 1, metadata: {
+                ...off.metadata!, resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'off' } }),
+            } });
+            expect(resolve.mock.calls.filter(([, , id]) => id.startsWith('monitor-')).length).toBeLessThanOrEqual(1);
+            expect(mode).toHaveBeenCalledTimes(1);
+            expect(demand).not.toHaveBeenCalled();
+            const on = current(homeA);
+            await push({ ...on, metadataVersion: on.metadataVersion + 1, metadata: report.metadata });
+            expect(demand.mock.calls.map(([input]) => input.machineId)).toEqual([off.id]);
+        } finally { await hook.unmount(); demand.mockRestore(); resolve.mockRestore(); mode.mockRestore(); }
+    });
+
     it('re-reads only the machines that join the demanded set when another machine comes or goes', async () => {
         const { useMachineResourceLiveDemand } = await import('./useMachineResourceLiveDemand');
         const sampledAt = Date.now();

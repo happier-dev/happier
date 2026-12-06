@@ -87,6 +87,27 @@ it('observes authoritative presence pushes without a timer or heartbeat rerender
     expect(vi.getTimerCount()).toBe(0);
 });
 
+it('samples only the publishing row in a 400-Machine presence clock', async () => {
+    const reachability = await import('@/sync/domains/machines/reachability/machinePresence');
+    const visits = vi.spyOn(reachability, 'resolveMachinePresence');
+    const machines = Array.from({ length: 400 }, () => ({ active: true, activeAt: Date.now(), presenceProtocolVersion: 1 as const }));
+    const foreign = { ...machines[0]! };
+    for (const machine of [...machines, foreign]) publishMachineActivity(machine, machine, []);
+    const clock = await renderHook(() => useMachinePresenceNowMs(machines));
+    try {
+        expect(isMachineOnline(machines[0]!, clock.getCurrent())).toBe(true);
+        visits.mockClear();
+        await act(async () => publishMachineActivity(machines[0]!, { active: false, activeAt: Date.now() }, []));
+        expect(visits.mock.calls.map(([machine]) => machine)).toEqual([machines[0]]);
+        expect(isMachineOnline(machines[0]!, clock.getCurrent())).toBe(false);
+        const snapshot = clock.getCurrent();
+        visits.mockClear();
+        await act(async () => publishMachineActivity(foreign, { active: false, activeAt: Date.now() }, []));
+        expect(visits).not.toHaveBeenCalled();
+        expect(clock.getCurrent()).toBe(snapshot);
+    } finally { await clock.unmount(); visits.mockRestore(); }
+});
+
 it('keeps its sampled instant stable without borrowing a neighboring clock deadline', async () => {
     vi.useFakeTimers();
     vi.stubEnv('EXPO_PUBLIC_HAPPIER_MACHINE_ONLINE_GRACE_MS', '1000');

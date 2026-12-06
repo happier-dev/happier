@@ -5,7 +5,8 @@ import { useLocalSearchParams } from '@/components/appShell/workspace/destinatio
 import { storage } from '@/sync/domains/state/storageStore';
 import type { StorageState } from '@/sync/store/types';
 import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
-import { useMachineListForServerSelection, useServerScopedMachinePresentation } from '@/sync/store/hooks';
+import { useMachineListForServer, useServerScopedMachinePresentation } from '@/sync/store/hooks';
+import { readMachineInventoryReplacement } from '@/sync/store/domains/machines';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { areServerProfileIdentifiersEquivalent, getActiveServerId, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
@@ -20,21 +21,18 @@ import { useManagedEnrolledMachine } from '@/components/settings/machines/manage
 import { useMachineLastSeenSnapshotOnOpen } from '@/hooks/machine/useMachineLastSeenOnOpen';
 
 /** The Home that lists this machine: the focused Home first, else the first Home that has it. */
-export function resolveMachineServerIdFromList(params: Readonly<{
-    activeServerId: string;
-    machineId: string | undefined;
-    machineListByServerId: Readonly<Record<string, readonly Pick<Machine, 'id'>[] | null | undefined>>;
-}>): string {
-    const machineId = String(params.machineId ?? '').trim();
+function resolveListedMachineHome(state: StorageState, activeServerId: string, machineId: string): string {
     if (!machineId) return '';
-    const activeServerMachines = params.machineListByServerId[params.activeServerId];
-    if (Array.isArray(activeServerMachines) && activeServerMachines.some((machine) => machine.id === machineId)) {
-        return params.activeServerId;
-    }
-    for (const [serverId, machines] of Object.entries(params.machineListByServerId)) {
-        if (Array.isArray(machines) && machines.some((machine) => machine.id === machineId)) return serverId;
-    }
-    return '';
+    const lists = state.machineListByServerId;
+    const containsMachine = (serverId: string) => {
+        const list = lists[serverId];
+        if (!Array.isArray(list)) return false;
+        const index = state.machineRecordsByServerId[serverId];
+        const machine = index ? index[machineId] : list.find(row => row.id === machineId);
+        return Boolean(machine && isMachineVisibleForSelection(machine));
+    };
+    if (containsMachine(activeServerId)) return activeServerId;
+    return Object.keys(lists).find(id => id !== activeServerId && containsMachine(id)) ?? '';
 }
 
 const noopServerIdSubscribe = () => () => {};
@@ -57,18 +55,21 @@ function useMachinePageNaming(input: Readonly<{ activeServerId: string; requeste
         if (requestedServerId) return readEmptyServerId;
         let lastLists: StorageState['machineListByServerId'] | undefined;
         let serverId = '';
+        let lastRecords: StorageState['machineRecordsByServerId'] | undefined;
         return () => {
-            const lists = storage.getState().machineListByServerId ?? {};
-            if (lists === lastLists) return serverId;
+            const state = storage.getState();
+            const { machineListByServerId: lists, machineRecordsByServerId: records } = state;
+            if (lists === lastLists && records === lastRecords) return serverId;
+            const receipt = lastRecords && readMachineInventoryReplacement(records, lastRecords);
             lastLists = lists;
-            const visible = Object.fromEntries(Object.entries(lists).map(([key, machines]) => [key,
-                Array.isArray(machines) ? machines.filter(isMachineVisibleForSelection) : machines]));
-            serverId = resolveMachineServerIdFromList({ activeServerId, machineId, machineListByServerId: visible });
+            lastRecords = records;
+            // Each exact receipt preserves membership, including selection visibility.
+            if (!receipt) serverId = resolveListedMachineHome(state, activeServerId, machineId.trim());
             return serverId;
         };
     }, [activeServerId, machineId, requestedServerId]);
     const subscribeServerId = React.useCallback((listener: () => void) => (
-        storage.subscribe(listener, { machineListByServerId: true })
+        storage.subscribe(listener, { machineListByServerId: true, machineRecordsByServerId: true })
     ), []);
     const listedServerId = React.useSyncExternalStore(
         requestedServerId ? noopServerIdSubscribe : subscribeServerId,
@@ -78,11 +79,13 @@ function useMachinePageNaming(input: Readonly<{ activeServerId: string; requeste
     const serverId = requestedServerId || listedServerId || activeServerId;
     const managedEnrolled = useManagedEnrolledMachine({ serverId, enrolledMachineId: machineId || undefined });
     const managedName = managedEnrolled.machine?.launch?.name;
-    const listedName = useMachineListForServerSelection(serverId, React.useCallback((machines: readonly Machine[]) => (
-        machines.some((candidate) => candidate.id === machineId) ? resolveMachineDisplayNames(machines.map(candidate =>
-            candidate.id === machineId ? { ...candidate, managedName } : candidate)).get(machineId) ?? null : null
-    // `language`: names re-derive in the active locale.
-    ), [machineId, language, managedName]));
+    const machines = useMachineListForServer(serverId, true, true, 'name');
+    const listedName = React.useMemo(() => {
+        void language;
+        if (!machines?.some(candidate => candidate.id === machineId)) return null;
+        return resolveMachineDisplayNames(machines.map(candidate => candidate.id === machineId
+            ? { ...candidate, managedName } : candidate)).get(machineId) ?? null;
+    }, [machines, machineId, language, managedName]);
     return { serverId, listedName, managedName, managedEnrolled };
 }
 

@@ -116,6 +116,45 @@ describe('Inbox Machine reachability data', () => {
         } finally { census.stop(); await hook.unmount(); }
     });
 
+    it('visits one of 400 reboot subjects for a local content push and none for foreign changes', async () => {
+        const scope = { serverId, accountId: 'account-a' };
+        const foreign = { serverId: 'foreign-inbox-machine-content', accountId: 'foreign-account' };
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const rows = Array.from({ length: 400 }, (_, index) =>
+            createMachineFixture({ id: `reboot-content-${index}`, installationId: 'installation-a', active: false, activeAt: 1 }));
+        await publishMachineInventoryForTest(scope, rows);
+        await publishMachineInventoryForTest(foreign, [rows[0]!]);
+        actionOperationStore.mergeSnapshots({ serverId, snapshots: rows.map(row => reboot(row.id, row.id)) });
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        const reachability = await import('@/sync/domains/machines/reachability/machineReachability');
+        const visits = vi.spyOn(reachability, 'resolveMachineReachability');
+        const hook = await renderHook(() => useInboxMachineReachability(lifetime));
+        try {
+            const first = hook.getCurrent();
+            expect(first).toHaveLength(400);
+            const update = (target: typeof scope, id: string, name: string) => {
+                const state = storage.getState();
+                const row = state.machineRecordsByServerId[target.serverId]![id]!;
+                state.applyMachines([{ ...row, metadataVersion: row.metadataVersion + 1,
+                    metadata: { ...row.metadata!, displayName: name } }], false,
+                { sourceServerId: target.serverId, sourceAccountId: target.accountId });
+            };
+            visits.mockClear();
+            const id = rows[0]!.id;
+            await act(async () => update(scope, id, 'New reboot label'));
+            expect(visits.mock.calls.map(([, row]) => row.id)).toEqual([id]);
+            const next = hook.getCurrent();
+            const changes = next.filter((entry, index) => entry !== first[index]);
+            expect(changes).toEqual([expect.objectContaining({ machineId: id, name: 'New reboot label' })]);
+            visits.mockClear();
+            await act(async () => update(foreign, id, 'Foreign reboot label'));
+            await act(async () => storage.getState().applyMachines([createMachineFixture({ id: 'foreign-inbox-join' })],
+                false, { sourceServerId: foreign.serverId, sourceAccountId: foreign.accountId }));
+            expect(visits).not.toHaveBeenCalled();
+            expect(hook.getCurrent()).toBe(next);
+        } finally { visits.mockRestore(); await hook.unmount(); }
+    });
+
     it('keeps known dispatch distinct from transport loss, and withdraws expectation with unreadable Machine facts or retired Account', async () => {
         const machine = createMachineFixture({ id: 'readable-reboot', installationId: 'installation-a', activeAt: Date.now() });
         recordMachineRequestFailed({ serverId, accountId: 'account-a', machineId: machine.id });

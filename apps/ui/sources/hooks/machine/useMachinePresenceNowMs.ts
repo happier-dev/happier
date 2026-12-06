@@ -9,35 +9,55 @@ import { readMachineStatusNextRefreshAtMs } from '@/utils/sessions/machineUtils'
 export function useMachinePresenceNowMs(machines: readonly Parameters<typeof readMachineStatusNextRefreshAtMs>[0][]): number {
     const presentation = useLayoutPresentationSignal();
     const source = React.useMemo(() => {
-        let previous: string | undefined;
+        type Row = typeof machines[number];
         let sampledAtMs = Date.now();
-        const getSnapshot = () => {
-            const nowMs = Date.now();
-            const presence = machines.map(machine => resolveMachinePresence(machine, nowMs)).join(',');
-            if (previous !== undefined && previous !== presence) sampledAtMs = Math.max(nowMs, sampledAtMs + 1);
-            previous = presence;
-            return sampledAtMs;
-        };
+        const facts = new Map(machines.map(row => [row, resolveMachinePresence(row, sampledAtMs)]));
+        const getSnapshot = () => sampledAtMs;
         return { getSnapshot, subscribe: (listener: () => void) => followSignal(presentation, presented => {
             if (!presented) return;
             const token = {};
-            const reconcileDeadline = () => {
-                let next: number | null = null;
-                for (const machine of machines) {
-                    const deadline = readMachineStatusNextRefreshAtMs(machine, Date.now());
-                    if (deadline !== null) next = next === null ? deadline : Math.min(next, deadline);
+            const changed = new Set(facts.keys());
+            const deadlines = new Map<Row, number>();
+            let wakeAt: number | null = null;
+            const refresh = (atWake = false) => {
+                const nowMs = Date.now();
+                let nextWake = atWake ? null : wakeAt;
+                if (atWake) {
+                    for (const [row, deadline] of deadlines) {
+                        if (deadline <= nowMs) changed.add(row);
+                        else if (nextWake === null || deadline < nextWake) nextWake = deadline;
+                    }
                 }
-                if (next === null) sessionListRuntimeClock.clearWake(token);
-                else sessionListRuntimeClock.requestWake(token, next);
+                let presenceChanged = false;
+                for (const row of changed) {
+                    const presence = resolveMachinePresence(row, nowMs);
+                    if (presence !== facts.get(row)) {
+                        facts.set(row, presence);
+                        presenceChanged = true;
+                    }
+                    const deadline = readMachineStatusNextRefreshAtMs(row, nowMs);
+                    if (deadline === null) deadlines.delete(row);
+                    else {
+                        deadlines.set(row, deadline);
+                        if (nextWake === null || deadline < nextWake) nextWake = deadline;
+                    }
+                }
+                changed.clear();
+                if (deadlines.size === 0) nextWake = null;
+                if (atWake || wakeAt !== nextWake) {
+                    wakeAt = nextWake;
+                    if (wakeAt === null) sessionListRuntimeClock.clearWake(token);
+                    else sessionListRuntimeClock.requestWake(token, wakeAt);
+                }
+                if (presenceChanged) {
+                    sampledAtMs = Math.max(nowMs, sampledAtMs + 1);
+                    listener();
+                }
             };
-            const stops = machines.map(machine => subscribeMachineActivity(machine, () => { reconcileDeadline(); listener(); }));
-            const stopClock = sessionListRuntimeClock.subscribeWake(token, () => {
-                sampledAtMs = Date.now();
-                reconcileDeadline();
-                listener();
-            });
-            reconcileDeadline();
-            listener();
+            const onActivity = () => refresh();
+            const stops = [...facts.keys()].map(row => subscribeMachineActivity(row, onActivity, () => { changed.add(row); }));
+            const stopClock = sessionListRuntimeClock.subscribeWake(token, () => refresh(true));
+            refresh();
             return () => { for (const stop of stops) stop(); stopClock(); };
         }) };
     }, [machines, presentation]);

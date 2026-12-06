@@ -1258,6 +1258,41 @@ describe('Machines widget presentation', () => {
     } finally { identities.mockRestore(); await screen.unmount(); }
   });
 
+  it('only owns Fleet demand while the body presents meters, across one and two Machines', async () => {
+    const serverId = getActiveServerSnapshot().serverId;
+    const publish = (machines: readonly ReturnType<typeof createMachineFixture>[]) =>
+      publishMachineInventoryForTest({ serverId, accountId: 'owner' }, machines);
+    const [one, two] = ['fleet-first', 'fleet-second'].map(id => createMachineFixture({
+      id, active: true, activeAt: Date.now(), daemonStateVersion: 1, daemonState: { resources },
+    }));
+    await publish([one!]);
+    boundary.rpc.mockImplementation(() => new Promise(() => {}));
+    const { machineResourceStore } = await import('@/sync/domains/machines/resources/machineResourceStore');
+    const demand = vi.spyOn(machineResourceStore, 'demand');
+    const widget = (size: 'medium' | 'small', metrics: readonly string[]) =>
+      <WidgetPresentationProvider value={{ size, footprint: getWidgetSizeFootprintV1('home', size)! }}>
+        <MachineFleetWidget input={{ metrics }} serverId={serverId} testID="fleet" />
+      </WidgetPresentationProvider>;
+    const screen = await renderScreen(widget('medium', ['cpu']));
+    const demandIds = () => demand.mock.calls.map(([input]) => input.machineId).sort();
+    try {
+      expect(screen.findByTestId('fleet.machine.fleet-first')).toBeNull();
+      expect(demandIds()).toEqual([]);
+      await act(async () => publish([one!, two!]));
+      expect(screen.findByTestId('fleet.machine.fleet-first')).not.toBeNull();
+      expect(demandIds()).toEqual(['fleet-first', 'fleet-second']);
+      demand.mockClear();
+      await act(async () => publish([one!]));
+      expect(screen.findByTestId('fleet.machine.fleet-first')).toBeNull();
+      await act(async () => publish([one!, two!]));
+      expect(demandIds()).toEqual(['fleet-first', 'fleet-second']);
+      await screen.update(widget('medium', []));
+      demand.mockClear();
+      await screen.update(widget('small', ['cpu']));
+      expect(demandIds()).toEqual([]);
+    } finally { demand.mockRestore(); await screen.unmount(); }
+  });
+
   it.each([4, 40])('asks Vitals only of the machines whose row shows metrics, not all %i online machines', async (count) => {
     const serverId = getActiveServerSnapshot().serverId;
     const machines = Array.from({ length: count }, (_, index) => createMachineFixture({ id: `online-${index}`, active: true,

@@ -145,6 +145,54 @@ it('keeps the page target quiet for other Machines and redraws once for its own 
     }
 });
 
+it('skips page naming and Home membership scans for local and foreign content at 400 rows', async () => {
+    const store = getStorage();
+    const previous = store.getState();
+    const serverId = getActiveServerSnapshot().serverId;
+    const foreignId = 'foreign-page-inventory';
+    const rows = Array.from({ length: 400 }, (_, index) => {
+        const id = index === 399 ? 'page-machine' : `page-peer-${index}`;
+        return createMachineFixture({ id, metadata: { ...createMachineFixture().metadata!, displayName: id } });
+    });
+    const push = (machines: Machine[], home: string, replace: boolean) => {
+        store.getState().applyMachines(machines, replace, { sourceServerId: home });
+    };
+    push(rows, serverId, true);
+    store.getState().markMachineListSettled(serverId);
+    push([rows[399]!], foreignId, true);
+    store.getState().markMachineListSettled(foreignId);
+    const names = await import('@/utils/sessions/machineDisplayNames');
+    const naming = vi.spyOn(names, 'resolveMachineDisplayNames');
+    const visibility = await import('@/sync/domains/machines/identity/filterVisibleMachines');
+    const original = visibility.isMachineVisibleForSelection;
+    let routeVisits = 0;
+    const visible = vi.spyOn(visibility, 'isMachineVisibleForSelection').mockImplementation(machine => {
+        if (new Error().stack?.includes('useMachinePageTarget.ts')) routeVisits += 1;
+        return original(machine);
+    });
+    const hook = await renderHook(useMachinePageTarget);
+    try {
+        expect(hook.getCurrent().machineName).toBe('page-machine');
+        expect(hook.getCurrent().serverId).toBe(serverId);
+        routeVisits = 0;
+        naming.mockClear();
+        const replaceMetadata = (home: string, id: string, data: Partial<NonNullable<Machine['metadata']>>) => {
+            const row = store.getState().machineRecordsByServerId[home]![id]!;
+            push([{ ...row, metadataVersion: row.metadataVersion + 1, metadata: { ...row.metadata!, ...data } }], home, false);
+        };
+        await act(async () => replaceMetadata(serverId, 'page-peer-0', { homeDir: '/new-unrelated-path' }));
+        expect(naming).not.toHaveBeenCalled();
+        expect(routeVisits).toBe(0);
+        await act(async () => replaceMetadata(foreignId, 'page-machine', { displayName: 'Foreign rename' }));
+        expect(naming).not.toHaveBeenCalled();
+        expect(routeVisits).toBe(0);
+        expect(hook.getCurrent().machineName).toBe('page-machine');
+        await act(async () => replaceMetadata(serverId, 'page-peer-0', { displayName: 'page-machine' }));
+        expect(hook.getCurrent().machineName).not.toBe('page-machine');
+        expect(hook.getCurrent().serverId).toBe(serverId);
+    } finally { naming.mockRestore(); visible.mockRestore(); await hook.unmount(); store.setState(previous); }
+});
+
 it('joins the admitted managed name for page titles and sentences, including same-name peers and pushed renames', async () => {
     const store = getStorage();
     const previous = store.getState();
