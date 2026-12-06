@@ -59,7 +59,7 @@ export const ProfileRecordV1Schema = lazyZodSchema(() => z.strictObject({
   }
 })));
 export type ProfileRecordV1 = z.infer<typeof ProfileRecordV1Schema>;
-export const StoredProfileRecordV1Schema = createStoredReadSchema(ProfileRecordV1Schema);
+export const StoredProfileRecordV1Schema: typeof ProfileRecordV1Schema = createStoredReadSchema(ProfileRecordV1Schema);
 
 /** Code-owned current presets admit only private attachments, never a changed definition. */
 export function hasChangedCurrentBuiltinProfileDefinitionV1(record: ProfileRecordV1): boolean {
@@ -86,7 +86,7 @@ export const ProfileRecordContentV1Schema = lazyZodSchema(() => z.discriminatedU
   z.strictObject({ t: z.literal('encrypted'), c: z.string().check(z.minLength(1)) }),
 ]));
 export type ProfileRecordContentV1 = z.infer<typeof ProfileRecordContentV1Schema>;
-export const StoredProfileRecordContentV1Schema = createStoredReadSchema(ProfileRecordContentV1Schema);
+export const StoredProfileRecordContentV1Schema: typeof ProfileRecordContentV1Schema = createStoredReadSchema(ProfileRecordContentV1Schema);
 
 export function hasUnrepresentedProfileSavedSecretReferencesV1(raw: unknown, projected: unknown): boolean {
   const admitted = new Set(listSavedSecretReferenceCarrierPathsV1(projected));

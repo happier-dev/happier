@@ -65,7 +65,7 @@ import {
 } from './widgetLayoutItemV1.js';
 
 export const WIDGET_SURFACE_ARTIFACT_KIND_V1 = 'widget-area-layout.v1';
-export const WidgetAreaSurfaceRefV1Schema = lazyZodSchema(() =>
+export const WidgetAreaSurfaceRefV1Schema: typeof WidgetSurfaceRefV1Schema = lazyZodSchema(() =>
   WidgetSurfaceRefV1Schema.check(
     z.refine(
       (surface) =>
@@ -85,7 +85,7 @@ export const WidgetAreaLayoutV1Schema = lazyZodSchema(() =>
   }),
 );
 export type WidgetAreaLayoutV1 = z.infer<typeof WidgetAreaLayoutV1Schema>;
-export const WidgetAreaLayoutV1StoredSchema = createStoredReadSchema(
+export const WidgetAreaLayoutV1StoredSchema: typeof WidgetAreaLayoutV1Schema = createStoredReadSchema(
   WidgetAreaLayoutV1Schema,
 );
 /** Host-owned defaults, passed by the page owner; never an Action-request layout authority. */

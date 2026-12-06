@@ -141,6 +141,58 @@ test('picked DTO support preserves optional and readonly selected fields', t => 
   assert.doesNotMatch(dto, /excluded/u);
 });
 
+test('named nested Protocol object schemas produce identical Action DTO inputs and results', () => {
+  const repoRoot = process.cwd();
+  const protocol = resolve(repoRoot, 'packages/protocol/src');
+  const path = resolve(protocol, 'actions/actionSpecs.ts');
+  const inputSnapshot = captureActionSchemaInputs(repoRoot);
+  const bindings = [
+    ['actions/actionSpecs.ts', 'PluginActionInputById', 'FixtureInputs', true],
+    ['actions/actionSpecs.ts', 'PluginActionResultById', 'FixtureResults', false],
+  ];
+  const derive = child => {
+    inputSnapshot.set(path, `
+      import { z } from 'zod/mini';
+      import type { ProtocolComposableSchema, ProtocolJsonValue, ProtocolObjectProjection, ProtocolObjectSchema } from '../plugins/actions/protocolComposableSchema.js';
+      const input = z.strictObject({ payload: z.custom<ProtocolObjectProjection<{ readonly child: ${child} }, 'input'>>() });
+      const output = z.strictObject({ payload: z.custom<ProtocolObjectProjection<{ readonly child: ${child} }, 'output'>>() });
+      export const ACTION_SPECS = [{ id: 'fixture.open', inputSchema: input, outputSchema: output }] as const;
+    `);
+    return deriveActionDtoBindings({ repoRoot, keys: ['fixture.open'], bindings, inputSnapshot });
+  };
+  const shape = `{
+    readonly value: ProtocolComposableSchema<string, number>;
+    readonly label: ProtocolComposableSchema<string | undefined, string | undefined>;
+  }`;
+  const baseline = derive(`ProtocolComposableSchema<
+    ProtocolObjectProjection<${shape}, 'input'>, ProtocolObjectProjection<${shape}, 'output'>
+  >`);
+  const named = derive(`ProtocolObjectSchema<${shape}, { readonly policy: 'closed' }>`);
+  assert.deepEqual(named.declarations, baseline.declarations);
+  const dto = named.declarations.map(([, declaration]) => declaration).join('\n');
+  assert.match(dto, /value: string/u);
+  assert.match(dto, /value: number/u);
+  assert.match(dto, /label\?: string/u);
+  assert.doesNotMatch(dto, /ProtocolValidationError/u);
+
+  const preserved = derive(`ProtocolObjectSchema<${shape}, {
+    readonly policy: 'additive-open/preserve';
+    readonly additionalProperties: ProtocolComposableSchema<boolean>;
+  }>`);
+  const preservedBaseline = derive(`ProtocolComposableSchema<
+    ProtocolObjectProjection<${shape}, 'input'> & Readonly<Record<string, string | boolean>>,
+    ProtocolObjectProjection<${shape}, 'output'> & Readonly<Record<string, string | number | boolean>>
+  >`);
+  assert.deepEqual(preserved.declarations, preservedBaseline.declarations);
+
+  const jsonPreserved = derive(`ProtocolObjectSchema<${shape}, { readonly policy: 'additive-open/preserve' }>`);
+  const jsonPreservedBaseline = derive(`ProtocolComposableSchema<
+    ProtocolObjectProjection<${shape}, 'input'> & Readonly<Record<string, ProtocolJsonValue>>,
+    ProtocolObjectProjection<${shape}, 'output'> & Readonly<Record<string, ProtocolJsonValue>>
+  >`);
+  assert.deepEqual(jsonPreserved.declarations, jsonPreservedBaseline.declarations);
+});
+
 test('Action DTO support omits private symbol keys and retains named wire fields', t => {
   const root = mkdtempSync(resolve(tmpdir(), 'happier-dto-private-symbol-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

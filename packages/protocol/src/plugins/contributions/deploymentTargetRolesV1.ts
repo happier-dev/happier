@@ -171,8 +171,8 @@ export function hasDeploymentTargetPreparationCoordinatesV1(value: DeploymentTar
 const preparationInput = lazyZodSchema(() => DeploymentTargetPreparationBaseV1Schema.check(
     z.refine(hasDeploymentTargetPreparationCoordinatesV1,
         { message: 'Preparation requires the actual provider Account and complete coordinates for an existing link.' })));
-export const DeploymentTargetInspectInputV1Schema = preparationInput;
-export const DeploymentTargetLinkRoleInputV1Schema = preparationInput;
+export const DeploymentTargetInspectInputV1Schema: typeof preparationInput = preparationInput;
+export const DeploymentTargetLinkRoleInputV1Schema: typeof preparationInput = preparationInput;
 export type DeploymentTargetInspectInputV1 = z.infer<typeof DeploymentTargetInspectInputV1Schema>;
 export type DeploymentTargetLinkRoleInputV1 = z.infer<typeof DeploymentTargetLinkRoleInputV1Schema>;
 /**
@@ -268,8 +268,8 @@ export const DeploymentTargetDeployInputV1Schema = lazyZodSchema(() => z.extend(
 export const DeploymentTargetUploadDeployInputV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetLifecycleInputV1Schema, {
     sourceIntent: DeploymentPlatformSourceIntentV1Schema, sourceMethod: z.literal('upload'),
 }));
-export const DeploymentTargetObserveInputV1Schema = DeploymentTargetLifecycleInputV1Schema;
-export const DeploymentTargetCancelInputV1Schema = DeploymentTargetLifecycleInputV1Schema;
+export const DeploymentTargetObserveInputV1Schema: typeof DeploymentTargetLifecycleInputV1Schema = DeploymentTargetLifecycleInputV1Schema;
+export const DeploymentTargetCancelInputV1Schema: typeof DeploymentTargetLifecycleInputV1Schema = DeploymentTargetLifecycleInputV1Schema;
 export const DeploymentTargetTeardownInputV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetLifecycleInputV1Schema, {
     ownedTelemetryDestinations: z.optional(DeploymentOwnedTelemetryDestinationsV1Schema),
 }));
@@ -287,7 +287,7 @@ export type DeploymentTargetPriorDeploymentRefV1 = z.infer<typeof DeploymentTarg
 export const DeploymentTargetRollbackInputV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetLifecycleInputV1Schema, {
     priorDeployment: DeploymentTargetPriorDeploymentRefV1Schema,
 }));
-export const DeploymentTargetPromoteInputV1Schema = DeploymentTargetRollbackInputV1Schema;
+export const DeploymentTargetPromoteInputV1Schema: typeof DeploymentTargetRollbackInputV1Schema = DeploymentTargetRollbackInputV1Schema;
 export type DeploymentTargetDeployInputV1 = z.infer<typeof DeploymentTargetDeployInputV1Schema>;
 export type DeploymentTargetUploadDeployInputV1 = z.infer<typeof DeploymentTargetUploadDeployInputV1Schema>;
 export type DeploymentTargetObserveInputV1 = z.infer<typeof DeploymentTargetObserveInputV1Schema>;
@@ -308,7 +308,7 @@ const deploymentTargetDomainAddInput = lazyZodSchema(() => z.extend(DeploymentTa
 export type DeploymentTargetDomainAddInputV1 = z.infer<typeof deploymentTargetDomainAddInput>;
 export const DeploymentTargetGeneratedDomainAddInputV1ProtocolSchema =
     projectZodProtocolSchema(deploymentTargetDomainAddInput);
-export const DeploymentTargetDomainResultV1Schema = lazyZodSchema(() => DeploymentDomainProviderResultV1Schema);
+export const DeploymentTargetDomainResultV1Schema: typeof DeploymentDomainProviderResultV1Schema = lazyZodSchema(() => DeploymentDomainProviderResultV1Schema);
 export type DeploymentTargetDomainResultV1 = z.infer<typeof DeploymentTargetDomainResultV1Schema>;
 export const DeploymentTargetDomainResultV1ProtocolSchema = projectZodProtocolSchema(DeploymentTargetDomainResultV1Schema);
 

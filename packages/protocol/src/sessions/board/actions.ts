@@ -388,7 +388,7 @@ export function sessionBoardActionUsesLayoutV1(actionId: SessionBoardActionIdV1,
 }
 
 /** Lane 05 owns the continuation; Board only narrows its Action id. */
-export const SessionBoardApprovalRequestCreatedResultV1Schema =
+export const SessionBoardApprovalRequestCreatedResultV1Schema: typeof ActionApprovalRequestCreatedResultSchema =
   lazyZodSchema(() => ActionApprovalRequestCreatedResultSchema.check(z.superRefine((value, context) => {
     if (!SessionBoardActionIdV1Schema.safeParse(value.actionId).success) {
       context.addIssue({ code: 'custom', path: ['actionId'], message: 'Approval must reference a Board Action' });

@@ -13,7 +13,7 @@ export const McpServerCatalogV1Schema = lazyZodSchema(() => z.strictObject({
   pluginServers: z.optional(McpServerPluginSettingsMapV1Schema),
 }).check(z.superRefine(refineMcpServerCatalogV1)));
 export type McpServerCatalogV1 = z.infer<typeof McpServerCatalogV1Schema>;
-export const StoredMcpServerCatalogV1Schema = createStoredReadSchema(McpServerCatalogV1Schema);
+export const StoredMcpServerCatalogV1Schema: typeof McpServerCatalogV1Schema = createStoredReadSchema(McpServerCatalogV1Schema);
 export const McpServerCatalogContentV1Schema = lazyZodSchema(() => z.discriminatedUnion('t', [
   z.strictObject({ t: z.literal('plain'), v: McpServerCatalogV1Schema }),
   z.strictObject({ t: z.literal('encrypted'), c: z.string().check(z.minLength(1)) }),
@@ -27,7 +27,7 @@ export const StoredMcpServerCatalogContentV1Schema = lazyZodSchema(() => z.discr
 ]));
 export type StoredMcpServerCatalogContentV1 = z.infer<typeof StoredMcpServerCatalogContentV1Schema>;
 /** Account conversion carries retained JSON, rather than newly authored declarations. */
-export const McpServerCatalogMigrationContentV1Schema = StoredMcpServerCatalogContentV1Schema;
+export const McpServerCatalogMigrationContentV1Schema: typeof StoredMcpServerCatalogContentV1Schema = StoredMcpServerCatalogContentV1Schema;
 export type McpServerCatalogDiagnosticV1 = Readonly<{ path: string; reason: 'invalid-stored-content' | 'unclassified-reference' }>;
 export const McpServerCatalogDiagnosticV1Schema = lazyZodSchema(() => z.strictObject({
   path: z.string(), reason: z.enum(['invalid-stored-content', 'unclassified-reference']),

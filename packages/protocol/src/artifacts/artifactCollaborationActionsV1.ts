@@ -183,9 +183,9 @@ export const DocEditAcceptHostInputV1Schema = lazyZodSchema(() => z.strictObject
   'Preparation must use the same Home and complete reviewed revision')));
 export type DocEditAcceptHostInputV1 = z.infer<typeof DocEditAcceptHostInputV1Schema>;
 /** Same packet shape at HTTP; preparation.body is encoded Artifact content, never opened E2EE text. */
-export const DocEditAcceptTransportInputV1Schema = DocEditAcceptHostInputV1Schema;
+export const DocEditAcceptTransportInputV1Schema: typeof DocEditAcceptHostInputV1Schema = DocEditAcceptHostInputV1Schema;
 export type DocEditAcceptTransportInputV1 = z.infer<typeof DocEditAcceptTransportInputV1Schema>;
-export const DocEditDeclineTransportInputV1Schema = DocEditDeclineInputV1Schema;
+export const DocEditDeclineTransportInputV1Schema: typeof DocEditDeclineInputV1Schema = DocEditDeclineInputV1Schema;
 export const DOC_EDIT_PROPOSAL_HTTP_PATHS_V1 = {
   accept: '/v1/artifacts/doc-edit-proposals/accept',
   decline: '/v1/artifacts/doc-edit-proposals/decline',

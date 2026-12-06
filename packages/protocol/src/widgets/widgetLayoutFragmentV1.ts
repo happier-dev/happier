@@ -37,7 +37,7 @@ export const WidgetLayoutFragmentV1Schema = lazyZodSchema(() => z.strictObject({
     if (new Set(paths).size !== paths.length) context.addIssue({ code: 'custom', path: ['inputs'], message: 'Duplicate group input path' });
 })));
 export type WidgetLayoutFragmentV1 = z.infer<typeof WidgetLayoutFragmentV1Schema>;
-export const WidgetLayoutFragmentV1StoredSchema = createStoredReadSchema(WidgetLayoutFragmentV1Schema);
+export const WidgetLayoutFragmentV1StoredSchema: typeof WidgetLayoutFragmentV1Schema = createStoredReadSchema(WidgetLayoutFragmentV1Schema);
 
 export function captureWidgetLayoutFragmentGroupV1(raw: WidgetLayoutGroupV1): WidgetLayoutFragmentGroupV1 {
     const { kind: _kind, id: _id, area: _area, children, ...options } = WidgetLayoutGroupV1Schema.parse(raw);

@@ -82,7 +82,7 @@ export const ProjectAccountRowPayloadV1Schema = lazyDefinition(() => z.union([
     z.strictObject({ key: ProjectAccountSessionDefaultsKeyV1Schema, value: ProjectSessionDefaultsV1Schema }),
 ]));
 export type ProjectAccountRowPayloadV1 = z.infer<typeof ProjectAccountRowPayloadV1Schema>;
-export const StoredProjectAccountRowPayloadV1Schema = createStoredReadSchema(ProjectAccountRowPayloadV1Schema);
+export const StoredProjectAccountRowPayloadV1Schema: typeof ProjectAccountRowPayloadV1Schema = createStoredReadSchema(ProjectAccountRowPayloadV1Schema);
 function createProjectAccountRowContentSchema<Payload extends z.core.$ZodType>(payload: Payload) {
     return z.discriminatedUnion('t', [
         z.strictObject({ t: z.literal('plain'), v: payload }),
@@ -91,7 +91,7 @@ function createProjectAccountRowContentSchema<Payload extends z.core.$ZodType>(p
 }
 export const ProjectAccountRowContentV1Schema = lazyDefinition(() => createProjectAccountRowContentSchema(ProjectAccountRowPayloadV1Schema));
 export type ProjectAccountRowContentV1 = z.infer<typeof ProjectAccountRowContentV1Schema>;
-export const StoredProjectAccountRowContentV1Schema = createStoredReadSchema(ProjectAccountRowContentV1Schema);
+export const StoredProjectAccountRowContentV1Schema: typeof ProjectAccountRowContentV1Schema = createStoredReadSchema(ProjectAccountRowContentV1Schema);
 
 /** Opened private payloads must belong to the exact requested physical row. */
 export function assertProjectAccountRowPayloadBindingV1(key: ProjectAccountRowKeyV1, input: unknown): ProjectAccountRowPayloadV1 {

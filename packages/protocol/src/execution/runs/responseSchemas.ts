@@ -187,7 +187,7 @@ export function withExecutionRunStartFailureDetails(
 
 export const ExecutionRunStatusSchema = ExecutionRunStatusSchemaBase;
 export type ExecutionRunStatus = ExecutionRunStatusBase;
-export const ExecutionRunListRequestSchema = ExecutionRunListRequestSchemaBase;
+export const ExecutionRunListRequestSchema: typeof ExecutionRunListRequestSchemaBase = ExecutionRunListRequestSchemaBase;
 export type ExecutionRunListRequest = ExecutionRunListRequestBase;
 
 export const ExecutionRunErrorSchema: z.ZodMiniObject<{

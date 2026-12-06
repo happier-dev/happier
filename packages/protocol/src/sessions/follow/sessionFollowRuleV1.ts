@@ -75,13 +75,13 @@ export const SessionFollowRuleDefinitionV1Schema = lazyZodSchema(() => z.strictO
   v: z.literal(1), enabled: z.boolean(), filter: SessionListFilterDaemonRuleV1Schema, policy: FollowPolicyV1Schema,
 }));
 export type SessionFollowRuleDefinitionV1 = z.infer<typeof SessionFollowRuleDefinitionV1Schema>;
-export const SessionFollowRuleDefinitionStoredReadV1Schema = createStoredReadSchema(SessionFollowRuleDefinitionV1Schema);
+export const SessionFollowRuleDefinitionStoredReadV1Schema: typeof SessionFollowRuleDefinitionV1Schema = createStoredReadSchema(SessionFollowRuleDefinitionV1Schema);
 export const SessionFollowRuleContentV1Schema = lazyZodSchema(() => z.discriminatedUnion('t', [
   z.strictObject({ t: z.literal('plain'), v: SessionFollowRuleDefinitionV1Schema }),
   z.strictObject({ t: z.literal('encrypted'), c: z.string().check(z.minLength(1)) }),
 ]));
 export type SessionFollowRuleContentV1 = z.infer<typeof SessionFollowRuleContentV1Schema>;
-export const SessionFollowRuleContentStoredReadV1Schema = createStoredReadSchema(SessionFollowRuleContentV1Schema);
+export const SessionFollowRuleContentStoredReadV1Schema: typeof SessionFollowRuleContentV1Schema = createStoredReadSchema(SessionFollowRuleContentV1Schema);
 const ruleSourcesSchema = lazyZodSchema(() => z.array(z.strictObject({
   sourceSessionId: asProtocolZod(SessionIdSchema), delivered: SessionFollowFrontierV1Schema,
   /** Daemon-selected pending presence; not a cursor, filter or enrollment. */
@@ -170,5 +170,5 @@ export const AccountEncryptionMigrateSessionFollowRulesDirectiveV1Schema = lazyZ
   }
 })));
 export type AccountEncryptionMigrateSessionFollowRulesDirectiveV1 = z.infer<typeof AccountEncryptionMigrateSessionFollowRulesDirectiveV1Schema>;
-export const AccountEncryptionMigrateSessionFollowRulesResultV1Schema = ListSessionFollowRulesResponseV1Schema;
+export const AccountEncryptionMigrateSessionFollowRulesResultV1Schema: typeof ListSessionFollowRulesResponseV1Schema = ListSessionFollowRulesResponseV1Schema;
 export type AccountEncryptionMigrateSessionFollowRulesResultV1 = z.infer<typeof AccountEncryptionMigrateSessionFollowRulesResultV1Schema>;

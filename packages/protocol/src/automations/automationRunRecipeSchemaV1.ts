@@ -100,7 +100,7 @@ export const AutomationRunTemplateV1Schema = lazyZodSchema(() => z.strictObject(
   ])),
 }));
 export type AutomationRunTemplateV1 = z.infer<typeof AutomationRunTemplateV1Schema>;
-export const AutomationRunTemplateV1ReadSchema = createStoredReadSchema(AutomationRunTemplateV1Schema);
+export const AutomationRunTemplateV1ReadSchema: typeof AutomationRunTemplateV1Schema = createStoredReadSchema(AutomationRunTemplateV1Schema);
 
 /**
  * The immutable private Event evidence consumed by the one Run materializer.
@@ -536,8 +536,8 @@ export const AutomationStoredActionDefinitionRecipeV1Schema = lazyZodSchema(() =
 ));
 export type AutomationStoredActionDefinitionRecipeV1 = z.infer<typeof AutomationStoredActionDefinitionRecipeV1Schema>;
 
-export const AutomationRunExecutionRecipeV1ReadSchema = createStoredReadSchema(AutomationRunExecutionRecipeV1Schema);
-export const AutomationStoredDefinitionExecutionRecipeV1ReadSchema = createStoredReadSchema(AutomationStoredDefinitionExecutionRecipeV1Schema);
+export const AutomationRunExecutionRecipeV1ReadSchema: typeof AutomationRunExecutionRecipeV1Schema = createStoredReadSchema(AutomationRunExecutionRecipeV1Schema);
+export const AutomationStoredDefinitionExecutionRecipeV1ReadSchema: typeof AutomationStoredDefinitionExecutionRecipeV1Schema = createStoredReadSchema(AutomationStoredDefinitionExecutionRecipeV1Schema);
 
 export type AutomationStoredDefinitionExecutionRecipeSerializedV1Result =
   | Readonly<{

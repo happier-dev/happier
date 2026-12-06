@@ -130,7 +130,7 @@ export const AutomationStoredWorkflowDefinitionV2Schema = lazyZodSchema(() => z.
 }));
 export type AutomationStoredWorkflowDefinitionV2 = z.infer<typeof AutomationStoredWorkflowDefinitionV2Schema>;
 export type WorkflowTriggerContextV1 = AutomationStoredWorkflowDefinitionV2;
-export const AutomationStoredWorkflowDefinitionV2ReadSchema = createStoredReadSchema(AutomationStoredWorkflowDefinitionV2Schema);
+export const AutomationStoredWorkflowDefinitionV2ReadSchema: typeof AutomationStoredWorkflowDefinitionV2Schema = createStoredReadSchema(AutomationStoredWorkflowDefinitionV2Schema);
 
 /**
  * The current Automation definition recipe for managed workflows.
@@ -196,7 +196,7 @@ export const AutomationStoredWorkflowDefinitionRecipeV2Schema = defineStoredRead
 export type AutomationStoredWorkflowDefinitionRecipeV2 = z.infer<
   typeof AutomationStoredWorkflowDefinitionRecipeV2Schema
 >;
-export const AutomationStoredWorkflowDefinitionRecipeV2ReadSchema =
+export const AutomationStoredWorkflowDefinitionRecipeV2ReadSchema: typeof AutomationStoredWorkflowDefinitionRecipeV2Schema =
   createStoredReadSchema(AutomationStoredWorkflowDefinitionRecipeV2Schema);
 
 export type AutomationStoredWorkflowDefinitionRecipeV2Result =

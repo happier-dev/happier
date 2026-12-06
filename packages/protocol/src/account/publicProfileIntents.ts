@@ -64,4 +64,4 @@ export const PublicProfilePreparedMutationResultV1Schema = lazyZodSchema(() => z
   z.extend(PublicProfileMutationResultV1Schema._zod.def.options[0], { omittedPrivateProjectCount }),
   PublicProfileMutationResultV1Schema._zod.def.options[1],
 ]));
-export const PublicProfileUpdateResultV1Schema = PublicProfilePreparedMutationResultV1Schema;
+export const PublicProfileUpdateResultV1Schema: typeof PublicProfilePreparedMutationResultV1Schema = PublicProfilePreparedMutationResultV1Schema;

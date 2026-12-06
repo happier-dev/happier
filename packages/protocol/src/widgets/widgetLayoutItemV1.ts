@@ -48,7 +48,7 @@ export const WidgetLayoutItemsV1Schema = lazyZodSchema(() => z.array(WidgetLayou
     }
   }
 })));
-export const WidgetLayoutItemsV1StoredSchema = createStoredReadSchema(WidgetLayoutItemsV1Schema);
+export const WidgetLayoutItemsV1StoredSchema: typeof WidgetLayoutItemsV1Schema = createStoredReadSchema(WidgetLayoutItemsV1Schema);
 export const WidgetLayoutItemIntentV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('group_create'), groupId: id, instanceIds: z.array(id).check(z.minLength(1)), width: z.optional(WidgetGroupWidthV1Schema), title: z.optional(id), context: z.optional(WidgetInputBindingsV1Schema) }),
   z.strictObject({ kind: z.literal('group_add'), group: WidgetLayoutGroupV1Schema, toIndex: z.optional(index) }),

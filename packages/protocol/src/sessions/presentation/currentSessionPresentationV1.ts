@@ -33,7 +33,7 @@ export const SessionCompanionPresentationItemRefV1Schema = lazyZodSchema(() => z
 export type SessionCompanionPresentationItemRefV1 = z.infer<
   typeof SessionCompanionPresentationItemRefV1Schema
 >;
-export const SessionCompanionPresentationItemRefV1StoredSchema = createStoredReadSchema(SessionCompanionPresentationItemRefV1Schema);
+export const SessionCompanionPresentationItemRefV1StoredSchema: typeof SessionCompanionPresentationItemRefV1Schema = createStoredReadSchema(SessionCompanionPresentationItemRefV1Schema);
 
 /**
  * Reversible viewer-local Session presentation intents. Durable Board writes

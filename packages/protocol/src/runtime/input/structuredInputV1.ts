@@ -390,7 +390,7 @@ const HappierStructuredInputV1ObjectSchema = lazyZodSchema(() => z.looseObject({
   discussionSelectionSourceV1: z.optional(z.omit(DiscussionSelectionSourceV1Schema, { draftCorrelationId: true })),
 }));
 
-export const HappierStructuredInputV1Schema = lazyZodSchema(() => HappierStructuredInputV1ObjectSchema.check(z.superRefine(rejectOversizedComposerAttachmentEnvelope)));
+export const HappierStructuredInputV1Schema: typeof HappierStructuredInputV1ObjectSchema = lazyZodSchema(() => HappierStructuredInputV1ObjectSchema.check(z.superRefine(rejectOversizedComposerAttachmentEnvelope)));
 
 export type HappierStructuredInputV1 = z.infer<typeof HappierStructuredInputV1Schema>;
 

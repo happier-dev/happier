@@ -127,7 +127,7 @@ export const TargetActionApprovalRequestV1Schema = lazyZodSchema(() => z.strictO
   }
 })));
 export type TargetActionApprovalRequestV1 = z.infer<typeof TargetActionApprovalRequestV1Schema>;
-export const StoredTargetActionApprovalRequestV1Schema = createStoredReadSchema(TargetActionApprovalRequestV1Schema);
+export const StoredTargetActionApprovalRequestV1Schema: typeof TargetActionApprovalRequestV1Schema = createStoredReadSchema(TargetActionApprovalRequestV1Schema);
 
 /** One canonical public invocation retained by the target approval subject. */
 export function projectTargetActionApprovalInvocationV1(

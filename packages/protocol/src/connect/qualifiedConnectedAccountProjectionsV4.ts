@@ -74,7 +74,7 @@ function createQualifiedConnectedAccountRevisionSemanticsV4Schema<
   ]);
 }
 
-export const QualifiedConnectedAccountServiceRefSchema = ConnectedAccountServiceIdentityV1Schema;
+export const QualifiedConnectedAccountServiceRefSchema: typeof ConnectedAccountServiceIdentityV1Schema = ConnectedAccountServiceIdentityV1Schema;
 export const QualifiedConnectedServiceUsageSourceV4Schema = lazyZodSchema(() => z.discriminatedUnion('bindingKind', [
   z.strictObject({ ref: asProtocolZod(QualifiedConnectedAccountRefSchema), bindingKind: z.literal('account') }),
   z.strictObject({ ref: asProtocolZod(QualifiedConnectedAccountRefSchema), bindingKind: z.literal('group_member'), groupId: ConnectedServiceAuthGroupIdSchema, groupGeneration: z.optional(z.number().check(z.int(), z.nonnegative())) }),

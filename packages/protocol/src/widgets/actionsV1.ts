@@ -110,12 +110,12 @@ export const WidgetTransferFailureDetailsV1Schema: z.ZodMiniObject<{
 export type WidgetTransferFailureDetailsV1 = z.infer<typeof WidgetTransferFailureDetailsV1Schema>;
 const surfaceInput = z.strictObject({ surface: WidgetSurfaceRefV1Schema });
 const refInput = z.strictObject({ ref: WidgetInstanceRefV1Schema });
-const groupSurface = WidgetSurfaceRefV1Schema.check(z.refine(surface => supportsWidgetGroupsV1(surface.owner.kind), 'Group-capable surface required'));
+const groupSurface: typeof WidgetSurfaceRefV1Schema = WidgetSurfaceRefV1Schema.check(z.refine(surface => supportsWidgetGroupsV1(surface.owner.kind), 'Group-capable surface required'));
 const groupRef = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(InstanceRefSchema, { surface: groupSurface })));
 const groupRefInput = z.strictObject({ ref: groupRef });
 const bindingsInput = z.strictObject({ ref: WidgetInstanceRefV1Schema, bindings: WidgetInputBindingsV1Schema });
-const areaSurface = WidgetSurfaceRefV1Schema.check(z.refine(surface => surface.owner.kind === 'project' || surface.owner.kind === 'pluginArea' || surface.owner.kind === 'corePage', 'Area surface required'));
-const layoutSurface = areaSurface;
+const areaSurface: typeof WidgetSurfaceRefV1Schema = WidgetSurfaceRefV1Schema.check(z.refine(surface => surface.owner.kind === 'project' || surface.owner.kind === 'pluginArea' || surface.owner.kind === 'corePage', 'Area surface required'));
+const layoutSurface: typeof areaSurface = areaSurface;
 const layoutInput = z.strictObject({ surface: layoutSurface });
 const layoutMutationInput = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(layoutInput, { expectedRevision: z.nullable(ArtifactRevisionV1Schema) }));
 const layoutName = z.string().check(z.trim(), z.minLength(1));

@@ -332,7 +332,7 @@ function validateVoiceJsonBounds(value: unknown, context: z.core.$RefinementCtx)
   }
 }
 
-export const VoiceProviderSettingFieldSchema = lazyZodSchema(() => PluginSettingFieldV2Schema.check(z.superRefine((field, context) => {
+export const VoiceProviderSettingFieldSchema: typeof PluginSettingFieldV2Schema = lazyZodSchema(() => PluginSettingFieldV2Schema.check(z.superRefine((field, context) => {
   if (field.secret === true || field.availability !== undefined || field.analytics !== undefined) {
     context.addIssue({ code: 'custom', message: 'Voice settings are bounded non-secret fields without gates or analytics.' });
   }

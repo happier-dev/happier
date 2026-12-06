@@ -108,7 +108,7 @@ const LocalServicePreviewResourceShapeV1Schema = lazyZodSchema(() => z.strictObj
     policy: z.optional(LocalServicePreviewPolicyV1Schema),
     browserTarget: z.optional(BrowserLocalServicePreviewTargetV1Schema),
   }));
-export const LocalServicePreviewResourceV1Schema = lazyZodSchema(() => LocalServicePreviewResourceShapeV1Schema.check(z.superRefine(refineLocalServicePreviewServiceBindingV1)));
+export const LocalServicePreviewResourceV1Schema: typeof LocalServicePreviewResourceShapeV1Schema = lazyZodSchema(() => LocalServicePreviewResourceShapeV1Schema.check(z.superRefine(refineLocalServicePreviewServiceBindingV1)));
 export type LocalServicePreviewResourceV1 = z.infer<typeof LocalServicePreviewResourceV1Schema>;
 
 // The authority-bearing subset stays bound to one registered resource. Display and

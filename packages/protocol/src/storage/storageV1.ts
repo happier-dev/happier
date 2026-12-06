@@ -365,7 +365,7 @@ export const PileApplyResultV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type PileApplyResultV1 = z.infer<typeof PileApplyResultV1Schema>;
 /** Retained presentation receipts drop additive fields; known correlation remains validated. */
-export const PileApplyResultStoredV1Schema = createStoredReadSchema(PileApplyResultV1Schema);
+export const PileApplyResultStoredV1Schema: typeof PileApplyResultV1Schema = createStoredReadSchema(PileApplyResultV1Schema);
 export const TrashEntryV1Schema = lazyZodSchema(() => z.strictObject({
   entryId: z.string().check(z.minLength(1)), batchId: z.string().check(z.minLength(1)), volumeId: z.string().check(z.minLength(1)), originalPath: z.string().check(z.minLength(1)),
   title: z.string(), categoryId: z.optional(HappierStorageCategoryIdV1Schema), size: StorageSizeV1Schema,

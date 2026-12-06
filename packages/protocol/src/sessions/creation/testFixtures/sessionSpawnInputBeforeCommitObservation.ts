@@ -98,7 +98,7 @@ function refineDiscussionParticipantSpawn(input: {
     message: 'A Discussion participant is prepared without starting a trigger', input: context.value, continue: true });
 }
 
-export const SessionSpawnNewInputV2Schema = lazyZodSchema(() => SessionSpawnNewInputV2BaseSchema.check(
+export const SessionSpawnNewInputV2Schema: typeof SessionSpawnNewInputV2BaseSchema = lazyZodSchema(() => SessionSpawnNewInputV2BaseSchema.check(
   z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn),
 ));
 

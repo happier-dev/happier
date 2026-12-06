@@ -62,7 +62,7 @@ export const CollectionSpaceV1Schema = lazyZodSchema(() => z.discriminatedUnion(
 ]).check(z.refine(space => belongsToKind(space.id, space.entityKind))));
 export const CollectionSpacesV1Schema = lazyZodSchema(() => z.strictObject({ v: z.literal(1), spaces: z.array(CollectionSpaceV1Schema)
     .check(z.refine(spaces => new Set(spaces.map(space => space.id)).size === spaces.length)) }));
-export const CollectionSpacesStoredReadV1Schema = createStoredReadSchema(CollectionSpacesV1Schema);
+export const CollectionSpacesStoredReadV1Schema: typeof CollectionSpacesV1Schema = createStoredReadSchema(CollectionSpacesV1Schema);
 export const CollectionSpaceSelectionV1Schema = lazyZodSchema(() => z.strictObject({ v: z.literal(1), byAccountScope: z.record(IdSchema,
     z.strictObject({ sessionWork: z.optional(z.strictObject({ spaceId: IdSchema })), workflow: z.optional(z.strictObject({ spaceId: IdSchema })),
         workflowRun: z.optional(z.strictObject({ spaceId: IdSchema })), discussion: z.optional(z.strictObject({ spaceId: IdSchema })), deploymentEnvironment: z.optional(z.strictObject({ spaceId: IdSchema })), review: z.optional(z.strictObject({ spaceId: IdSchema })) })) }));

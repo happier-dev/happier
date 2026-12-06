@@ -417,7 +417,7 @@ export const ExecutionRunScmDiffSummaryInputV1Schema = lazyZodSchema(() => (<T e
 })).check(z.refine(input => input.outputs?.length !== 0 || Boolean(input.resultId), 'Discussion requires a saved result')));
 export type ExecutionRunScmDiffSummaryInputV1 = z.infer<typeof ExecutionRunScmDiffSummaryInputV1Schema>;
 
-export const ExecutionRunScmDiffSummaryResultV1Schema = lazyZodSchema(() => ScmDiffSummaryGenerateOutputSchema);
+export const ExecutionRunScmDiffSummaryResultV1Schema: typeof ScmDiffSummaryGenerateOutputSchema = lazyZodSchema(() => ScmDiffSummaryGenerateOutputSchema);
 export type ExecutionRunScmDiffSummaryResultV1 = z.infer<typeof ExecutionRunScmDiffSummaryResultV1Schema>;
 
 /**
@@ -994,7 +994,7 @@ export function refineExecutionRunStartRequest(
   }
 }
 
-export const ExecutionRunStartRequestSchema = lazyZodSchema(() => ExecutionRunStartRequestBaseSchema.check(z.superRefine(refineExecutionRunStartRequest)));
+export const ExecutionRunStartRequestSchema: typeof ExecutionRunStartRequestBaseSchema = lazyZodSchema(() => ExecutionRunStartRequestBaseSchema.check(z.superRefine(refineExecutionRunStartRequest)));
 export type ExecutionRunStartRequest = z.infer<typeof ExecutionRunStartRequestSchema>;
 
 /** Live ingress may leave selection to the task owner. Stored Run recipes retain their concrete target. */

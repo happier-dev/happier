@@ -683,5 +683,5 @@ export const MachineSetupElevatedEffectV1Schema = z.object({ kind: z.literal('se
         .refine(plans => plans.length === 1 || plans.every(entry => entry.plan.basis.kind !== 'reboot'),
             { message: 'Reboot cannot share an elevated batch' }),
 }).strict();
-export const MachineElevatedEffectV1Schema = MachineSetupElevatedEffectV1Schema;
+export const MachineElevatedEffectV1Schema: typeof MachineSetupElevatedEffectV1Schema = MachineSetupElevatedEffectV1Schema;
 export type MachineElevatedEffectV1 = z.infer<typeof MachineElevatedEffectV1Schema>;

@@ -10,7 +10,7 @@ import { ActionExecuteFailureSchema, createActionExecuteFailureError, parseActio
 
 export { ProjectSessionDefaultsGetInputV1Schema, type ProjectSessionDefaultsGetInputV1 } from './projectSessionDefaultsSelectionV1.js';
 
-export const ProjectSessionDefaultsRowV1Schema = lazyZodSchema(() => ProjectSessionDefaultsLeafV1Schema);
+export const ProjectSessionDefaultsRowV1Schema: typeof ProjectSessionDefaultsLeafV1Schema = lazyZodSchema(() => ProjectSessionDefaultsLeafV1Schema);
 export type ProjectSessionDefaultsRowV1 = z.infer<typeof ProjectSessionDefaultsRowV1Schema>;
 export const ProjectSessionDefaultsGetOutputV1Schema = lazyZodSchema(() => z.strictObject({
   context: ManagedSessionDefaultsContextV1Schema,

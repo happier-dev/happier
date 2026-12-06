@@ -100,7 +100,7 @@ export type SessionServerStartDispatchRequestV1 = z.infer<
 >;
 
 /** The target returns only canonical Session create-or-rejoin truth. */
-export const SessionServerStartDispatchResultV1Schema = SessionSpawnNewResultV1Schema;
+export const SessionServerStartDispatchResultV1Schema: typeof SessionSpawnNewResultV1Schema = SessionSpawnNewResultV1Schema;
 export type SessionServerStartDispatchResultV1 = SessionSpawnNewResultV1;
 
 /**

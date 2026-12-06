@@ -143,7 +143,7 @@ export const UsageRecapExportResultBaseSchema = lazyZodSchema(() => z.discrimina
     compose: UsageRecapComposeResultSchema }),
 ]));
 /** Export metadata describes the same admitted facts as the compose result. */
-export const UsageRecapExportResultSchema = lazyZodSchema(() => UsageRecapExportResultBaseSchema.check(z.superRefine((result, context) => {
+export const UsageRecapExportResultSchema: typeof UsageRecapExportResultBaseSchema = lazyZodSchema(() => UsageRecapExportResultBaseSchema.check(z.superRefine((result, context) => {
   if (result.kind !== 'exported' || result.compose.kind !== 'composed') return;
   const selected = new Set(result.compose.selectedFields);
   const exported = new Set(result.file.selectedFields);

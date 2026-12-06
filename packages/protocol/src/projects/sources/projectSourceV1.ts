@@ -23,7 +23,7 @@ export { ProjectSourcesReadInputV1Schema, type ProjectSourcesReadInputV1 } from 
 
 export const PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'projects:sources' as const;
 
-export const ProjectSourceRepositorySelectorV1Schema = ScmCredentialFreeRepositorySelectorV1Schema;
+export const ProjectSourceRepositorySelectorV1Schema: typeof ScmCredentialFreeRepositorySelectorV1Schema = ScmCredentialFreeRepositorySelectorV1Schema;
 export type ProjectSourceRepositorySelectorV1 = z.infer<typeof ProjectSourceRepositorySelectorV1Schema>;
 
 /** Project hosted discovery into the credential-free saved selector's owned fields. */
@@ -93,7 +93,7 @@ export type ProjectSourceV1 = z.infer<typeof ProjectSourceV1Schema>;
 export function readProjectSourceRepositoryIdentityV1(selector: ProjectSourceRepositorySelectorV1 | null | undefined) {
   return selector ? readScmHostingRepositoryIdentity({ ...selector.provider, nameWithOwner: selector.repository.nameWithOwner }) : null;
 }
-export const ProjectSourceV1StoredSchema = createStoredReadSchema(ProjectSourceV1Schema);
+export const ProjectSourceV1StoredSchema: typeof ProjectSourceV1Schema = createStoredReadSchema(ProjectSourceV1Schema);
 export const ProjectSourceListItemV1Schema = lazyZodSchema(() => z.extend(ProjectSourceV1Schema, {
   sharedWithTeamScope: z.optional(ResourceTeamShareScopeV1Schema),
 }));
@@ -142,7 +142,7 @@ const ProjectSourcesReadSuccessV1Schema = lazyZodSchema(() => z.strictObject({ o
   /** A Source that carries a setup: the link this Home renders for it (null when the Home cannot render one). */
   setupLink: z.optional(z.nullable(z.string().check(z.minLength(1)))) }));
 export const ProjectSourcesReadOutputV1Schema = lazyZodSchema(() => z.union([ProjectSourcesReadSuccessV1Schema, ProjectSourcesFailureV1Schema]));
-export const ProjectSourcesCreateOutputV1Schema = ProjectSourcesReadOutputV1Schema;
+export const ProjectSourcesCreateOutputV1Schema: typeof ProjectSourcesReadOutputV1Schema = ProjectSourcesReadOutputV1Schema;
 /** The Action can also link the saved Source to an accepted private checkout. */
 export const ProjectSourcesCreateActionInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...ProjectSourcesCreateInputV1Schema.shape,
@@ -159,7 +159,7 @@ export const ProjectSourcesCreateActionOutputV1Schema = lazyZodSchema(() => z.un
     checkout: z.optional(ProjectSourceCheckoutLinkV1Schema) }),
   ProjectSourcesFailureV1Schema,
 ]));
-export const ProjectSourcesUpdateOutputV1Schema = ProjectSourcesReadOutputV1Schema;
+export const ProjectSourcesUpdateOutputV1Schema: typeof ProjectSourcesReadOutputV1Schema = ProjectSourcesReadOutputV1Schema;
 export const ProjectSourcesDeleteOutputV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), sourceId: id, revision }),
   ProjectSourcesFailureV1Schema,

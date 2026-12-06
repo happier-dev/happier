@@ -603,6 +603,62 @@ function deriveProgram({ repoRoot, keys, bindings, extraNames = [], extraInputNa
         const synthesize = child => ts.setTextRange(ts.visitEachChild(child, synthesize, context), { pos: -1, end: -1 });
         return synthesize(source.statements[0].type);
       };
+      const typeName = node => ts.isIdentifier(node) ? node.text : node.getText(file);
+      const schemaValue = (schema, index) => {
+        const name = schema && ts.isTypeReferenceNode(schema) ? typeName(schema.typeName) : undefined;
+        if (name !== 'ProtocolObjectSchema') {
+          const value = schema?.typeArguments?.[index]
+            ?? (name === 'ProtocolComposableSchema' ? schema.typeArguments?.[0] : undefined);
+          if (!value) throw Error('Unexpanded composable property');
+          return value;
+        }
+        const [shape, options] = schema.typeArguments ?? [];
+        if (!options || !ts.isTypeLiteralNode(options)) throw Error('Unexpanded composable object options');
+        const object = objectProjection(shape, index);
+        const policy = options.members.find(member => member.name?.text === 'policy')?.type;
+        if (!policy || !ts.isLiteralTypeNode(policy)) throw Error('Unexpanded composable object policy');
+        if (policy.literal.text !== 'additive-open/preserve') return object;
+
+        const additional = options.members.find(member => member.name?.text === 'additionalProperties')?.type;
+        const values = object.members.flatMap(({ type }) => ts.isUnionTypeNode(type) ? [...type.types] : [type]);
+        const jsonPrimitive = ({ kind }) => kind === ts.SyntaxKind.StringKeyword
+          || kind === ts.SyntaxKind.NumberKeyword || kind === ts.SyntaxKind.BooleanKeyword
+          || kind === ts.SyntaxKind.NullKeyword || kind === ts.SyntaxKind.TrueKeyword || kind === ts.SyntaxKind.FalseKeyword
+          || kind === ts.SyntaxKind.StringLiteral || kind === ts.SyntaxKind.NumericLiteral;
+        const indexValues = additional ? [...values, schemaValue(additional, index)] : [
+          ts.factory.createTypeReferenceNode('JsonValue'),
+          ...values.filter(value => !jsonPrimitive(ts.isLiteralTypeNode(value) ? value.literal : value)),
+        ];
+        const distinct = [...new Map(indexValues.map(value => [printer.printNode(ts.EmitHint.Unspecified, value, file), value])).values()];
+        // The checker expands both mapped halves when printing the preserved
+        // shape alongside its index signature. Keep the same DTO spelling.
+        const required = object.members.filter(member => !member.questionToken);
+        const optional = object.members.filter(member => member.questionToken).map(member =>
+          ts.factory.updatePropertySignature(member, member.modifiers, member.name, member.questionToken,
+            ts.factory.createUnionTypeNode([member.type, ts.factory.createKeywordTypeNode(ts.SyntaxKind.UndefinedKeyword)])));
+        const indexSignature = ts.factory.createTypeReferenceNode('Record', [
+          ts.factory.createKeywordTypeNode(ts.SyntaxKind.StringKeyword),
+          distinct.length === 1 ? distinct[0] : ts.factory.createUnionTypeNode(distinct),
+        ]);
+        return ts.factory.createIntersectionTypeNode([
+          ts.factory.createTypeLiteralNode(required),
+          ts.factory.createTypeLiteralNode(optional),
+          ts.factory.createTypeReferenceNode('Readonly', [indexSignature]),
+        ]);
+      };
+      const objectProjection = (shape, index) => {
+        if (!shape || !ts.isTypeLiteralNode(shape)) throw Error('Unexpanded composable schema');
+        return ts.factory.createTypeLiteralNode(shape.members.map(member => {
+          const selected = schemaValue(member.type, index);
+          const types = ts.isUnionTypeNode(selected) ? selected.types : [selected];
+          const defined = types.filter(node => node.kind !== ts.SyntaxKind.UndefinedKeyword);
+          // Projected shape fields are mutable even when the schema shape is readonly.
+          return ts.factory.createPropertySignature(
+            member.modifiers?.filter(modifier => modifier.kind !== ts.SyntaxKind.ReadonlyKeyword), member.name,
+            defined.length !== types.length ? ts.factory.createToken(ts.SyntaxKind.QuestionToken) : member.questionToken,
+            defined.length === 1 ? defined[0] : ts.factory.createUnionTypeNode(defined));
+        }));
+      };
       const visit = node => {
         if (ts.isPropertySignature(node) && ts.isComputedPropertyName(node.name)
           && ts.isIdentifier(node.name.expression) && privateSymbolNames.has(node.name.expression.text)) return undefined;
@@ -653,11 +709,12 @@ function deriveProgram({ repoRoot, keys, bindings, extraNames = [], extraInputNa
           finally { if (!alreadyScoped) parameters.delete(name); }
         }
         if (ts.isIntersectionTypeNode(node)) {
-          const retained = node.types.filter(n => !/^(?:z\.core\.)?\$brand</u.test(n.getText(file)));
+          const retained = node.types.filter(n => !ts.isTypeReferenceNode(n)
+            || !/^(?:z\.core\.)?\$brand$/u.test(typeName(n.typeName)));
           if (retained.length !== node.types.length) return ts.visitNode(retained.length === 1 ? retained[0] : ts.factory.createIntersectionTypeNode(retained), visit);
         }
         if (ts.isTypeReferenceNode(node)) {
-          const name = node.typeName.getText(file);
+          const name = typeName(node.typeName);
           // Pick is a wire projection, not a dependency on every member of
           // its operand (which may include process-local executor attachments).
           // Materialize concrete named picks before collecting support aliases.
@@ -713,20 +770,9 @@ function deriveProgram({ repoRoot, keys, bindings, extraNames = [], extraInputNa
           }
           if (name === 'ProtocolObjectProjection') {
             const [shape, projection] = node.typeArguments ?? [];
-            if (!shape || !ts.isTypeLiteralNode(shape) || !projection || !ts.isLiteralTypeNode(projection)) throw Error('Unexpanded composable schema');
+            if (!projection || !ts.isLiteralTypeNode(projection)) throw Error('Unexpanded composable schema');
             const index = projection.literal.text === 'input' ? 0 : 1;
-            return ts.factory.createTypeLiteralNode(shape.members.map(member => {
-              const selected = member.type?.typeArguments?.[index];
-              if (!selected) throw Error('Unexpanded composable property');
-              const types = ts.isUnionTypeNode(selected) ? selected.types : [selected];
-              const defined = types.filter(n => n.kind !== ts.SyntaxKind.UndefinedKeyword);
-              // ProtocolObjectProjection removes shape readonly; other authored
-              // readonly members outside this projection retain their modifiers.
-              return ts.factory.createPropertySignature(
-                member.modifiers?.filter(modifier => modifier.kind !== ts.SyntaxKind.ReadonlyKeyword), member.name,
-                defined.length !== types.length ? ts.factory.createToken(ts.SyntaxKind.QuestionToken) : member.questionToken,
-                ts.visitNode(defined.length === 1 ? defined[0] : ts.factory.createUnionTypeNode(defined), visit));
-            }));
+            return ts.visitEachChild(objectProjection(shape, index), visit, context);
           }
           if (!ts.isIdentifier(node.typeName)) throw Error(`Private schema reference: ${name}`);
           const base = input && name === 'PluginJsonValueV2' ? 'JsonValue' : renames.get(name) ?? name;

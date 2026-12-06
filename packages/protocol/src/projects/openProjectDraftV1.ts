@@ -60,4 +60,4 @@ export const ProjectOpenDraftDocumentV2Schema = lazyZodSchema(() => z.strictObje
   retiredAttempt: z.extend(DraftFieldV1Schema, { value: z.nullable(OpenProjectRetiredAttemptV1Schema) }),
 }));
 export type ProjectOpenDraftDocumentV2 = z.infer<typeof ProjectOpenDraftDocumentV2Schema>;
-export const ProjectOpenDraftDocumentV2StoredSchema = createStoredReadSchema(ProjectOpenDraftDocumentV2Schema);
+export const ProjectOpenDraftDocumentV2StoredSchema: typeof ProjectOpenDraftDocumentV2Schema = createStoredReadSchema(ProjectOpenDraftDocumentV2Schema);

@@ -57,7 +57,7 @@ export function isMachineGuardRestorationWayBackV1(item: MachineGuardActivityWay
 }
 
 // Presentation receipts are additive-open/drop on stored read; known fields stay strict.
-export const MachineGuardActivityStoredReadV1Schema = createStoredReadSchema(MachineGuardActivityEntryV1Schema);
+export const MachineGuardActivityStoredReadV1Schema: typeof MachineGuardActivityEntryV1Schema = createStoredReadSchema(MachineGuardActivityEntryV1Schema);
 export const MachineGuardActivityRowV1Schema = lazyZodSchema(() => z.safeExtend(MachineGuardActivityEntryV1Schema, { undoneAt: z.optional(bytes()) }));
 export type MachineGuardActivityRowV1 = z.infer<typeof MachineGuardActivityRowV1Schema>;
 export const MachineGuardActivityRangeV1Schema = z.enum(['today', '7d', '30d']);

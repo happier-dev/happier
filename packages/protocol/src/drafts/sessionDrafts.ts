@@ -86,7 +86,7 @@ export type DraftFieldV1<T extends StrictJsonValue = StrictJsonValue> = Readonly
  * flat authoring vocabulary into current selections. The released V1 catalog
  * itself remains the sole schema owner.
  */
-export const SessionDraftPredecessorAuthoringValueV1Schema = SyncedSessionAuthoringValueV1Schema;
+export const SessionDraftPredecessorAuthoringValueV1Schema: typeof SyncedSessionAuthoringValueV1Schema = SyncedSessionAuthoringValueV1Schema;
 export type SessionDraftPredecessorAuthoringValueV1 = z.infer<
   typeof SessionDraftPredecessorAuthoringValueV1Schema
 >;
@@ -241,7 +241,7 @@ export const SessionDraftStoredContentEnvelopeV1Schema = lazyZodSchema(() => z.d
   }),
 ]));
 export type SessionDraftStoredContentEnvelopeV1 = z.infer<typeof SessionDraftStoredContentEnvelopeV1Schema>;
-export const SessionDraftStoredContentEnvelopeV1StoredSchema = createStoredReadSchema(SessionDraftStoredContentEnvelopeV1Schema);
+export const SessionDraftStoredContentEnvelopeV1StoredSchema: typeof SessionDraftStoredContentEnvelopeV1Schema = createStoredReadSchema(SessionDraftStoredContentEnvelopeV1Schema);
 
 export const SessionDraftRecordV1Schema = lazyZodSchema(() => z.strictObject({
   address: SessionDraftAddressV1Schema,
@@ -309,5 +309,5 @@ export const SessionDraftChangeHintV1Schema = lazyZodSchema(() => z.strictObject
   status: z.enum(['present', 'deleted']),
 }));
 export type SessionDraftChangeHintV1 = z.infer<typeof SessionDraftChangeHintV1Schema>;
-export const SessionDraftSocketUpdateV1Schema = SessionDraftChangeHintV1Schema;
+export const SessionDraftSocketUpdateV1Schema: typeof SessionDraftChangeHintV1Schema = SessionDraftChangeHintV1Schema;
 export type SessionDraftSocketUpdateV1 = SessionDraftChangeHintV1;
