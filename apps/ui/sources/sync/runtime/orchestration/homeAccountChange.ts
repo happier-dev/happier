@@ -144,6 +144,8 @@ export type HomeAccountChangeEvent = Readonly<{
     profileCatalogAffects?: boolean;
     /** Producer-selected publication/visible Account identity relevance, independent of private catalogs and Usage. */
     publicProfileAffects?: boolean;
+    /** Whether the Account profile's Connected Account or pool inventory may have changed. */
+    connectedAccountProfileAffects?: boolean;
     /** Addressed socket wakes can rule out metadata even when other observers need coarse recovery. */
     connectedMetadataAffects?: false;
     /** The focused planner's settings decision; unknown/coarse wakes remain conservative. */
@@ -223,6 +225,7 @@ type HomeAccountChangeDetails = Readonly<{
     sessionReadinessChanges?: SessionReadinessChanges;
     profileCatalogAffects?: boolean;
     publicProfileAffects?: boolean;
+    connectedAccountProfileAffects?: boolean;
     accountSettingsAffects?: boolean;
     machineResourcesAffect?: boolean;
     teamSharedResourcesAffect?: boolean;
@@ -610,6 +613,7 @@ export function publishHomeAccountChangeWake(
         managedMachineInventoryAffect: plannedChangesAffectManagedMachineInventory(planned),
         profileCatalogAffects: plannedChangesAffectProfileCatalog(planned, undefined, changedAccountSettingsKeys),
         publicProfileAffects: planned.invalidate.publicProfile,
+        connectedAccountProfileAffects: planned.connectedAccountProfileAffects === true,
         usageQueryAffects: plannedChangesAffectUsageQuery(planned),
         usageAccountingAffects: plannedChangesAffectUsageAccounting(planned),
         workflowTriggersAffect: plannedChangesAffectWorkflowTriggers(planned, undefined, changedAccountSettingsKeys),
@@ -748,10 +752,15 @@ export function publishHomeAccountChangeForRouting(
         && details?.managedMachineChangedIds !== undefined ? new Set(details.managedMachineChangedIds) : undefined;
     const managedMachineRowsOnly = managedMachineChangedIds?.size && rawKinds?.length && rawKinds.every(kind => kind === 'account')
         && entityIds?.length && entityIds.every(id => managedMachineChangedIds.has(id));
+    const connectedAccountProfileAffects = details?.source === 'connected' || details?.source === 'snapshot'
+        || unknownKinds || (details?.connectedAccountProfileAffects ?? (!managedMachineRowsOnly && (accountWakePlan
+            ? accountWakePlan.connectedAccountProfileAffects === true
+            : rawKinds?.includes('account') !== false)));
     const sessionFollowSourceIds = details?.sessionFollowSourceIds ?? (routingPlan ? plannedSessionFollowSourceIds(routingPlan) : undefined);
     const event = Object.freeze({
         serverId,
         publicProfileAffects,
+        connectedAccountProfileAffects,
         ...(excludesConnectedMetadata ? { connectedMetadataAffects: false as const } : {}),
         sessionReadinessChanges: sessionReadinessChanges === 'all' ? 'all' as const : Object.freeze({
             sessionIds: Object.freeze([...sessionReadinessChanges.sessionIds]),

@@ -63,8 +63,8 @@ export function useQualifiedConnectedAccountTargetPresentations(input: Readonly<
     React.useEffect(() => {
         if (!binding || !hasTargets || syncedSource) return;
         return subscribeHomeAccountChange(event => {
-            if (binding.isCurrent() && areServerProfileIdentifiersEquivalent(event.serverId, binding.serverId)) refresh();
-        }, { reconnect: { readNotCurrent: () => stateRef.current.source === null || stateRef.current.error !== null } });
+            if (event.connectedAccountProfileAffects && binding.isCurrent()) refresh();
+        }, { serverIds: [binding.serverId], reconnect: { readNotCurrent: () => stateRef.current.source === null || stateRef.current.error !== null } });
     }, [binding, hasTargets, syncedSource]);
     React.useEffect(() => {
         if (!binding?.isCurrent() || !hasTargets) return;

@@ -1,5 +1,6 @@
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1, buildConnectedServicesAccountChangeV1, PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
@@ -11,8 +12,9 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
+import { applyUsageSocketUpdate } from '@/sync/engine/socket/usageUpdates';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
-import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { publishHomeAccountChange, publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useQualifiedConnectedAccountTargetPresentations } from './useQualifiedConnectedAccountTargetPresentations';
 import { getConnectedMetadataCatalog } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -233,7 +235,7 @@ describe('captured Home qualified Account presentation', () => {
             await hook?.unmount(); browserLocks.restore(); browserStorage.restore();
         }
     });
-    it('withdraws labels and rejects a late original-profile response after the exact credential lifetime retires', async () => {
+    it('reads the captured profile only on relevant pushes and rejects late responses after credential retirement', async () => {
         const browserStorage = installLocalStorageMock();
         const browserLocks = installWebLockManagerMock();
         let hook: Readonly<{ unmount(): Promise<void> }> | undefined;
@@ -244,6 +246,7 @@ describe('captured Home qualified Account presentation', () => {
             expect(await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, credentials)).toBe(true);
             const delayed = createDeferred<Response>();
             let profileReads = 0;
+            let displayName = 'Original provider name';
             let delayProfileResponses = false;
             setRuntimeFetch(async (input, init) => {
                 const url = new URL(String(input));
@@ -264,7 +267,7 @@ describe('captured Home qualified Account presentation', () => {
                 if (url.pathname === '/v1/account/profile') {
                     expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${credentials.token}`);
                     profileReads += 1;
-                    return delayProfileResponses ? delayed.promise : Response.json(profile('original-profile-owner', 'Original provider name'));
+                    return delayProfileResponses ? delayed.promise : Response.json(profile('original-profile-owner', displayName));
                 }
                 return Response.json({ error: 'not_found' }, { status: 404 });
             });
@@ -276,12 +279,37 @@ describe('captured Home qualified Account presentation', () => {
             await vi.waitFor(async () => {
                 await flushHookEffects();
                 expect(rendered.getCurrent().presentationsByKey['credential:0']?.primaryLabel).toBe('Original Work');
+                expect(rendered.getCurrent().accounts[0]?.displayName).toBe('Original provider name');
             });
             const initialProfileReads = profileReads;
+            const connectedChange = buildConnectedServicesAccountChangeV1(service);
+            const connectedWake = { t: 'account-change' as const, changeKinds: ['account' as const], entityIds: [connectedChange.entityId] };
+            for (const entityId of [PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1, ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1]) {
+                await act(async () => publishHomeAccountChangeWake(target.id, {
+                    t: 'account-change', changeKinds: ['account'], entityIds: [entityId],
+                }, 'socket'));
+                await flushHookEffects();
+            }
+            await act(async () => publishHomeAccountChangeWake(target.id, { t: 'account-settings-changed', settingsVersion: 2 }, 'socket'));
+            await flushHookEffects();
+            await act(async () => publishHomeAccountChangeWake('another-home', connectedWake, 'socket'));
+            await flushHookEffects();
+            expect(profileReads - initialProfileReads).toBe(0);
+            await act(async () => applyUsageSocketUpdate({ type: 'usage-sources-invalidated', machineId: 'machine',
+                installationId: 'installation' }, target.id, 'original-profile-owner'));
+            await flushHookEffects();
+            expect(profileReads - initialProfileReads).toBe(0);
+
+            displayName = 'Updated provider name';
+            await act(async () => publishHomeAccountChangeWake(target.id, connectedWake, 'socket'));
+            await flushHookEffects({ cycles: 20 });
+            expect(profileReads - initialProfileReads).toBe(1);
+            expect(rendered.getCurrent().accounts[0]?.displayName).toBe('Updated provider name');
+
             delayProfileResponses = true;
             await act(async () => publishHomeAccountChange(target.id));
             await flushHookEffects({ cycles: 20 });
-            expect(profileReads).toBeGreaterThan(initialProfileReads);
+            expect(profileReads - initialProfileReads).toBe(2);
             expect(rendered.getCurrent().presentationsByKey['credential:0']?.primaryLabel).toBe('Original Work');
             await act(async () => {
                 expect(await TokenStorage.removeCredentialsForServerUrl(target.serverUrl, { serverId: target.id })).toBe(true);

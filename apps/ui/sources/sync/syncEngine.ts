@@ -14879,6 +14879,7 @@ class Sync {
                                     sessionListRowFacets: plannedSessionListRowMembershipFacets(publishedPlan),
                                     profileCatalogAffects: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectProfileCatalog(publishedPlan, resolveKnownArtifactStoredKind, changedAccountSettingsKeys),
                                     publicProfileAffects: publishedPlan.invalidate.publicProfile,
+                                    connectedAccountProfileAffects: publishedPlan.connectedAccountProfileAffects === true,
                                     workflowTriggersAffect: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectWorkflowTriggers(publishedPlan, resolveKnownArtifactStoredKind, changedAccountSettingsKeys),
                                     workflowDefinitionsAffect: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectWorkflowDefinitions(publishedPlan, resolveKnownArtifactStoredKind),
                                     workflowPluginSourcesAffect: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectWorkflowPluginSources(publishedPlan, resolveKnownArtifactStoredKind, changedAccountSettingsKeys),

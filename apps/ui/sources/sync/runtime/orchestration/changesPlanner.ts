@@ -172,6 +172,7 @@ export type PlannedChangeActions = {
     /** Organizer-private resource membership affects only these collection spaces. */
     resourceSpaceMembershipSpaceIds?: readonly string[];
     unsupportedChanges: UnsupportedChangeMarker[];
+    connectedAccountProfileAffects?: true;
     invalidate: {
         sessions: boolean;
         sessionFolderAssignments: boolean;
@@ -601,7 +602,8 @@ export function planSyncActionsFromChanges(
     let invalidateMachinePools = false;
     let invalidateArtifacts = false;
     let invalidateSettings = false;
-    let invalidateProfile = false;
+    let invalidateLinkedIdentities = false;
+    let connectedAccountProfileAffects = false;
     let invalidatePublicProfile = false;
     let invalidateFriends = false;
     let invalidateFeed = false;
@@ -769,14 +771,14 @@ export function planSyncActionsFromChanges(
                 // The unqualified shared-source wake also reaches other Team members.
                 // Account encryption migration carries its own profile invalidation.
                 if (connectedServicesChange.scope === 'service' || !connectedServicesChange.sharedSource) {
-                    invalidateProfile = true;
+                    connectedAccountProfileAffects = true;
                 }
                 machineResourcesAffect = true;
                 continue;
             }
             if (change.entityId === ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1) {
-                // Linked providers live on the Account profile; encrypted Settings are unchanged.
-                invalidateProfile = true;
+                // Linked providers use the same Profile read as Connected Accounts but do not change their inventory.
+                invalidateLinkedIdentities = true;
                 machineResourcesAffect = true;
                 continue;
             }
@@ -866,7 +868,7 @@ export function planSyncActionsFromChanges(
                 if (context?.legacyAccountWake && !isProviderAccountUsageRefreshChangeEntityIdV1(change.entityId)) {
                     managedMachineInventoryAffect = true;
                 }
-                invalidateProfile = true;
+                connectedAccountProfileAffects = true;
                 invalidatePublicProfile = true;
             }
             continue;
@@ -982,6 +984,7 @@ export function planSyncActionsFromChanges(
             : { mode: 'none' },
         resourceSpaceMembershipSpaceIds: [...resourceSpaceMembershipSpaceIds].sort(),
         unsupportedChanges,
+        ...(connectedAccountProfileAffects ? { connectedAccountProfileAffects: true as const } : {}),
         invalidate: {
             sessions: invalidateSessions,
             sessionFolderAssignments: invalidateSessionFolderAssignments,
@@ -989,7 +992,7 @@ export function planSyncActionsFromChanges(
             machinePools: invalidateMachinePools,
             artifacts: invalidateArtifacts,
             settings: invalidateSettings,
-            profile: invalidateProfile,
+            profile: connectedAccountProfileAffects || invalidateLinkedIdentities,
             publicProfile: invalidatePublicProfile,
             friends: invalidateFriends,
             feed: invalidateFeed,
