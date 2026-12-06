@@ -6,5 +6,6 @@ export * from './databaseCaptureCosts.js';
 export * from './databaseTelemetryMetricSeries.js';
 export * from './telemetryMetrics.js';
 export * from './databaseSelectedExport.js';
+export * from './savedDatabaseQueryV1.js';
 export { TELEMETRY_ANALYTICS_SCHEMAS_V1, type AnalyticsEventV1, type AnalyticsFilterV1,
     type AnalyticsBreakdownDimensionV1, type AnalyticsFunnelStepV1, type AnalyticsFunnelDefinitionV1 } from '@happier-dev/plugin-sdk/database';
