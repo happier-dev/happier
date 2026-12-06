@@ -17,6 +17,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createSkillStore } from '../store/skillStore';
 import { resolveRunnerSkills, type ResolveRunnerSkillsInput } from './resolveRunnerSkills';
@@ -426,6 +429,26 @@ describe('runner skill resolution', () => {
     expect(result.delivery?.items).toContainEqual(expect.objectContaining({ skillId, name: 'check' }));
     expect(await readFile(join(result.delivery!.skillsRoot, 'check', 'SKILL.md'), 'utf8')).toContain('Plugin instructions');
   });
+  it('uses the retained requester skill-rules revision before reading any skill content', async () => {
+    const f = await fixture();
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'skills-requester' })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null };
+    const serverHttpBaseUrl = 'https://requester-skills.test';
+    const original = f.input.accountSnapshot!;
+    const catalog = original.promptLibraryCatalog!;
+    if (catalog.status !== 'ready') throw new Error('Expected ready skill rules');
+    const scopeKey = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveAccountSettingsScopeKeyForToken(credentials.token));
+    const operationContext = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createInvocationSavedSecretOperationContextV1({
+      credentials, serverHttpBaseUrl, snapshot: { ...original, scopeKey, promptLibraryCatalog: { ...catalog,
+        rows: [{ revision: 2, record: { key: 'skill-rules', value: { v: 1, rules: [coreOff] } } }] } },
+      isCurrent: async () => true,
+    }));
+    const result = await resolveRunnerSkills({ ...f.input, credentials, accountSnapshot: { ...original, scopeKey }, operationContext },
+      { artifacts: f.artifacts });
+    expect(result.reach?.catalog?.revision).toBe(2);
+    expect(f.readIds).toEqual([]);
+  });
+
   it('reads independent selected skills concurrently before authenticated folder delivery, preserving conflicts and failures', async () => {
     const f = await fixture();
     const older = { ...bundle('older', 'shared'), updatedAt: 1 };

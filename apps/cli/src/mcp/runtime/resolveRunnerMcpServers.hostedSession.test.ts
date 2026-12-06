@@ -10,6 +10,7 @@ import { createMutableApiSessionClientFixture } from '@/testkit/backends/session
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveCustomHappierToolsContext } from '@/agent/tools/happierTools/customMcp/resolveCustomHappierToolsContext';
+import { installEmptyProjectAccountRowsHttpBoundary } from '@/testkit/http/projectAccountRows';
 import { resolveRunnerMcpServers } from './resolveRunnerMcpServers';
 
 it.each(['runner', 'custom'])('materializes each concurrent Session %s MCP profile from its own environment', async resolver => {
@@ -61,4 +62,38 @@ it.each(['runner', 'custom'])('materializes each concurrent Session %s MCP profi
       } finally { custom.cleanup(); }
     })));
   } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+it('materializes the retained requester MCP catalog revision instead of a stale launch snapshot', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'mcp-requester-revision-'));
+  const serverUrl = 'https://requester-mcp.test';
+  const token = `e30.${Buffer.from(JSON.stringify({ sub: 'mcp-requester' })).toString('base64url')}.signature`;
+  const restoreProjectHttp = installEmptyProjectAccountRowsHttpBoundary();
+  const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
+  try {
+    await runWithServerHttpBaseUrl(serverUrl, async () => {
+      const settings = accountSettingsParse({});
+      const catalog = McpServerCatalogV1Schema.parse({ v: 1,
+        servers: [{ id: 'mcp', name: 'active', transport: 'stdio', stdio: { command: process.execPath, args: [] },
+          env: {}, createdAt: 1, updatedAt: 2 }],
+        bindings: [{ id: 'binding', serverId: 'mcp', enabled: true, target: { t: 'allMachines' },
+          createdAt: 1, updatedAt: 2 }],
+      });
+      const snapshot = { source: 'network' as const, settings, settingsVersion: 1, loadedAtMs: 1,
+        scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token), settingsSecretsReadKeys: [],
+        mcpServerCatalog: { status: 'ready' as const, authority: 'active' as const, revision: 2, diagnostics: [], catalog } };
+      const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: serverUrl,
+        snapshot, isCurrent: async () => true });
+      const stale = { ...snapshot, mcpServerCatalog: { ...snapshot.mcpServerCatalog, revision: 1,
+        catalog: { ...catalog, servers: catalog.servers.map(server => ({ ...server, name: 'stale' })) } } };
+      const result = await resolveRunnerMcpServers({
+        session: createMutableApiSessionClientFixture({ serverBinding: { serverId: 'home', serverUrl } }),
+        accountSettingsSnapshot: stale, credentials, operationContext, machineId: 'machine', directory,
+        includeHappierMcpServer: false, localWorkflow: true, tmpDir: directory,
+      });
+      try {
+        expect(Object.keys(result.mcpServers)).toEqual(['active']);
+      } finally { await result.happierMcpServer.stop(); }
+    });
+  } finally { restoreProjectHttp(); await rm(directory, { recursive: true, force: true }); }
 });
