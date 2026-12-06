@@ -10,6 +10,10 @@ import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRun
 import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { resolveSocketRpcSameAccountSessionAuthorizationV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
+import { registerExecutionRunActionRpcHandlers } from '@/rpc/handlers/executionRuns/actionRpcRegistration';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createOpenCodeAgentRuntime } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/nativeRuntime.js';
 import { createOpenCodeServerRuntimeAssembly } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.js';
 import { createContextFixture, managedServiceHandle } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit.js';
@@ -22,6 +26,37 @@ const parentResume = { nativeResumeIdentityV1: { v: 1 as const, vendorResumeId: 
 const replay = { kind: 'side_question.v1', strategy: 'recent_messages', maxSeedChars: 4000, transcriptAccess: false } as const;
 const guestAccountId = 'guest-account';
 const guestToken = `header.${Buffer.from(JSON.stringify({ sub: guestAccountId })).toString('base64url')}.signature`;
+
+it('preserves the native Session principal for a same-Account local-channel Run start with attribution only', async () => {
+  await withAdmittedSessionRun({ directOwner: true, run: async fixture => {
+    const { sessionId } = fixture.session;
+    const principal = fixture.requesterWorkAttributionV1;
+    const bridge = fixture.bridge!;
+    const context = { sessionId, cwd: fixture.directory, runtimeAccountId: principal.accountId, serverId: principal.serverId,
+      serverUrl: fixture.serverHttpBaseUrl, machineId: principal.machineId,
+      readRequesterWorkAttributionV1: async () => principal, readPromptCredentials: async () => fixture.credentials };
+    const rpc = new RpcHandlerManager({ scopePrefix: sessionId, scopeKind: 'session', localMachineId: principal.machineId, encryptionMode: 'plain' });
+    registerExecutionRunActionRpcHandlers(rpc, { defaultSessionId: sessionId, ...context,
+      executor: createExecutionRunRpcActionExecutor({ manager: bridge, context,
+        policy: resolveExecutionRunPolicy({}), isExecutionRunsEnabled: () => true }) });
+    const native = createNativeSessionBoundary();
+    fixture.nativeOpen.mockImplementation(native.open);
+    const method = SESSION_RPC_METHODS.EXECUTION_RUN_START;
+    const result = await rpc.handleRequest({ method: `${sessionId}:${method}`,
+      authorization: resolveSocketRpcSameAccountSessionAuthorizationV1(method, sessionId, { admittedAgentStart: true })!,
+      callerAuthority: 'account_automation', params: { sessionId, intent: 'delegate', instructions: 'Answer the task.',
+        permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+        backendTarget: { kind: 'agent', identity: fixture.agentIdentity }, modelSelection: null, connectedServices: null },
+    }, undefined, 'local_session_channel', { requesterWorkAttributionV1: principal });
+    const parsed = ExecutionRunStartResponseSchema.parse(result);
+    try {
+      // Undefined leaves the Run on the incumbent native Session qualification path.
+      expect(bridge.get(parsed.runId)?.nativeRequester).toBeUndefined();
+      await Promise.race([native.waitForInputs(1), bridge.waitForTerminal(parsed.runId)]);
+      expect(native.opens).toHaveLength(1);
+    } finally { await bridge.stop(parsed.runId); }
+  } });
+});
 
 it('issues one OpenCode server fork through the native Run adapter without preparing Replay', async () => {
   const controller = new AbortController();
@@ -80,7 +115,7 @@ it('issues one OpenCode server fork through the native Run adapter without prepa
 async function admitGuest(fixture: AdmittedSessionRunFixture, caller?: 'agent-session') {
   const attribution = fixture.requesterWorkAttributionV1;
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-side-question', binding: {
-    accountId: guestAccountId, custodianAccountId: attribution.accountId, admittedMachineRole: 'use',
+    accountId: guestAccountId, custodianAccountId: attribution.accountId, admittedMachineRole: caller === 'agent-session' ? 'manage' : 'use',
     authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
     serverIdentityId: 'fixture-home', machineId: attribution.machineId, installationId: attribution.installationId,
     actionId: 'execution.run.start', requestId: 'side-question', requestEnvelopeDigest: 'a'.repeat(43),
@@ -98,14 +133,14 @@ async function admitGuest(fixture: AdmittedSessionRunFixture, caller?: 'agent-se
   return requester;
 }
 
-it('retains the admitted attached Run requester and refuses a different person stopping their Side Question', async () => {
+it.each(['person', 'agent-session'] as const)('retains the admitted attached Run requester (%s) and refuses a different person stopping the Side Question', async caller => {
   await withAdmittedSessionRun({
     fork: true, resume: true, directOwner: true, parentMetadata: parentResume,
     replayTranscript: { guestToken, rows: [] },
     run: async fixture => {
       const { sessionId } = fixture.session;
       const bridge = fixture.bridge!;
-      const guest = await admitGuest(fixture, 'agent-session');
+      const guest = await admitGuest(fixture, caller === 'agent-session' ? caller : undefined);
       try {
         const executor = createExecutionRunRpcActionExecutor({ manager: bridge,
           context: { sessionId, cwd: fixture.directory, runtimeAccountId: fixture.requesterWorkAttributionV1.accountId,
@@ -119,7 +154,7 @@ it('retains the admitted attached Run requester and refuses a different person s
           serverId: fixture.requesterWorkAttributionV1.serverId, callerInputAuthorization: guest.authorization,
           machineAdmission: { actorAccountId: guestAccountId, custodianAccountId: fixture.requesterWorkAttributionV1.accountId,
             machineId: guest.authorization.binding.machineId, installationId: guest.authorization.binding.installationId,
-            role: 'use', encryptionMode: 'plain' },
+            role: caller === 'agent-session' ? 'manage' : 'use', encryptionMode: 'plain' },
           verifyMachineAdmissionCurrent: async () => true,
           callerAuthority: 'account_automation' });
         const request = { sessionId, permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',

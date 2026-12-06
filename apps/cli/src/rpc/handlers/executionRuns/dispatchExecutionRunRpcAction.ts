@@ -26,7 +26,7 @@ import { isRuntimeActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { isAgentStartActionV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { AGENT_START_REFUSAL_CODES_V1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { WorkflowTargetUnavailableReasonV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
 import type { SimulatorPreviewRoutes } from '@/daemon/devices/simulator/previewRoutes.types';
@@ -575,9 +575,10 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const binding = attachedRequesterAuthorization?.binding ?? caller?.callerInputAuthorization?.binding;
       const hasAdmittedRequester = !!(binding || machineAdmission || localRoot
         || caller?.requesterWorkAttributionV1 || caller?.requesterSessionBootstrap);
+      const carriedRequester = sessionId === null ? undefined : projectRpcRequesterWorkAttribution(attachedRequesterAuthorization
+        ? { callerInputAuthorization: attachedRequesterAuthorization } : caller, params.context.serverId);
       const requesterWorkAttributionV1 = sessionId === null ? actionOptions?.requesterWorkAttributionV1
-        : projectRpcRequesterWorkAttribution(attachedRequesterAuthorization
-            ? { callerInputAuthorization: attachedRequesterAuthorization } : caller, params.context.serverId)
+        : carriedRequester
           ?? (!hasAdmittedRequester && params.context.sessionId === sessionId
             ? await params.context.readRequesterWorkAttributionV1?.() : undefined)
           ?? actionOptions?.requesterWorkAttributionV1;
@@ -594,6 +595,11 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
             hostExecutionTarget: { machineId: receiver.machineId, installationId: receiver.installationId },
           }));
           if (identity.kind === 'isolated') nativeRequester = identity;
+        } else if (!receiver && carriedRequester && params.context.sessionId === sessionId) {
+          // A local Session hop can carry attribution without a Machine receipt.
+          // Reuse Session qualification only for its own authenticated principal.
+          const sessionRequester = await params.context.readRequesterWorkAttributionV1?.();
+          if (sessionRequester && sameStrictJsonValue(sessionRequester, carriedRequester)) nativeRequester = undefined;
         }
       }
       const requester = sessionId === null ? readDetachedRunRequester(actionOptions?.externalActionExecutionAuthorization) : undefined;

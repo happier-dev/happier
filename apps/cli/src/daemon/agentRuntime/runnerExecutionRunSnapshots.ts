@@ -19,9 +19,9 @@ import { captureScmComparisonCommitTarget } from '@/scm/comparisons/captureScmCo
 import { type ProviderErrorV1, ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import type { BackgroundTaskStreamingEndpoint } from '@/providers/broker/backgroundTaskRequest';
-import type { ExecutionRunProviderLaunchRequest, PreparedExecutionRunProviderLaunch } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
+import type { ExecutionRunProviderLaunchRequest } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
 import { createRunnerExecutionRunProviderLaunchServices, projectRunnerExecutionRunProviderLaunch,
-  type RunnerExecutionRunProviderPreparation } from './runnerExecutionRunProviderLaunch';
+  type RunnerExecutionRunProviderPreparation, type RunnerPreparedExecutionRunProviderLaunch } from './runnerExecutionRunProviderLaunch';
 import { readNativeExecutionRunOfferedModel } from '@/agent/runtime/bridges/executionRun/structuredOutputAdmission';
 import { areExecutionRunBackendTargetsEqual } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import { convertBackendTargetRefV2ToV1 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -40,7 +40,7 @@ type Held = Readonly<{ context: Context;
   nativeRequester?: ExecutionRunNativeRequesterIdentity | null;
   provider: { resources: ReturnType<typeof createProviderLaunchResourceScope>; retired: boolean;
     request?: ExecutionRunProviderLaunchRequest;
-    preparation?: Promise<PreparedExecutionRunProviderLaunch & { voiceStreamingEndpoint?: BackgroundTaskStreamingEndpoint }> };
+    preparation?: Promise<RunnerPreparedExecutionRunProviderLaunch & { voiceStreamingEndpoint?: BackgroundTaskStreamingEndpoint }> };
 }>;
 
 /** Custody of the canonical producer's leases, never a second Run or catalog registry. */

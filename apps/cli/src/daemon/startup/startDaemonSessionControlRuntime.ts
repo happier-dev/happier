@@ -12851,7 +12851,7 @@ export async function startDaemonSessionControlRuntime(
       const refusal = await readCurrentnessRefusal();
       if (refusal) throw account.refuse(refusal);
       const isCurrent = async () => await readCurrentnessRefusal() === null;
-      return { machineId: params.machineId, happyHomeDir: configuration.happyHomeDir, accountSettingsSnapshot,
+      return { providerAccountId: account.accountId, machineId: params.machineId, happyHomeDir: configuration.happyHomeDir, accountSettingsSnapshot,
         readAccountSettingsSnapshot: account.readCurrentAccountSettingsSnapshot,
         ...(account.savedSecretOperationContext ? { savedSecretOperationContext: account.savedSecretOperationContext } : {}),
         featureEnabled: resolveCliFeatureDecision({ featureId: 'providers', env: params.processEnv,

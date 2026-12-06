@@ -65,7 +65,8 @@ it.skipIf(process.platform !== 'linux').each(['fx', 'kimi'])('keeps the admitted
     owner = createExecutionRunNativeOperationOwner({ ingress: { signal: lifetime.signal }, agentIsolation: machine,
       resolveRequesterIdentity: async () => requester,
       providerEnvironmentKeys: adapter.support.authIsolation.ownedEnvKeys,
-      providerLaunch: { agentId, descriptor: nativeHome.descriptor, read: async () => ({ environment, memberNativeConfig: provider!.memberNativeConfig }) },
+      providerLaunch: { agentId, descriptor: nativeHome.descriptor, read: async () => ({
+        providerAccountId: requester.requester.accountId, environment, memberNativeConfig: provider!.memberNativeConfig }) },
       machine: { readMemberFolderOwner: async () => null,
         prepareNativeOperation: input => prepareRequesterNativeOperation(input, { machine, homeServerIdentityId: requester.homeServerIdentityId,
           machineId: 'machine', installationId: 'installation' }) },
@@ -143,7 +144,7 @@ describe('Team OpenCode child Run Provider admission', () => {
         agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
         resolveRequesterIdentity: async () => { placementReached = true; return requester; },
         providerEnvironmentKeys: OPENCODE_PROVIDER_OWNED_ENV_KEYS,
-        providerLaunch: { agentId: 'opencode', read: async () => launch },
+        providerLaunch: { agentId: 'opencode', read: async () => ({ ...launch, providerAccountId: requester.requester.accountId }) },
         machine: {
           readMemberFolderOwner: async () => { throw new Error('Unexpected member folder lookup'); },
           prepareNativeOperation: async () => { throw new Error('Unexpected OS preparation'); },

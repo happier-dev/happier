@@ -85,7 +85,11 @@ it.skipIf(process.platform !== 'linux')('launches attached Pi, Codex and Side Qu
   }
 }, 120_000);
 
-it.skipIf(process.platform !== 'linux').each(['Account', 'Team'] as const)('uses the admitted requester Run Provider bytes instead of runner credential and config input (%s)', async source => {
+it.skipIf(process.platform !== 'linux').each([
+  { source: 'Account', collaborator: false },
+  { source: 'Team', collaborator: false },
+  { source: 'Account', collaborator: true },
+] as const)('authorizes native Run Provider material ($source, collaborator=$collaborator)', async ({ source, collaborator }) => {
   let member: ReturnType<typeof deriveAgentIsolationMemberIdentity> & { agentUid: number; agentGid: number };
   const isolation: HostAgentIsolationLaunchContext = { managedHappierBinaryPath: '/fixture/happier',
     read: () => ({ enabled: true, memberProvisioning: 'linuxUsersV1',
@@ -99,7 +103,7 @@ it.skipIf(process.platform !== 'linux').each(['Account', 'Team'] as const)('uses
     dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, metadata: null, metadataVersion: 0,
     daemonState: null, daemonStateVersion: 0 }, undefined,
     { agentIsolation: isolation, resolveCurrentServerIdentityId: () => 'home' });
-  const fixture: Awaited<ReturnType<typeof createAttachedManagedRunFixture>> = await createAttachedManagedRunFixture({ issuedRequester: true, requesterAccountId: 'guest',
+  const fixture: Awaited<ReturnType<typeof createAttachedManagedRunFixture>> = await createAttachedManagedRunFixture({ issuedRequester: !collaborator, requesterAccountId: 'guest',
     requesterInstallationId: async () => (await readOrCreateInstallationIdentity()).installationId,
     materializationFiles: [{ relativePath: 'selected.json', utf8: JSON.stringify({ model: 'admitted-model' }) }],
     browserStartup: { agentIsolation: isolation, getApiMachineForSessions: () => machine,
@@ -119,9 +123,10 @@ it.skipIf(process.platform !== 'linux').each(['Account', 'Team'] as const)('uses
       },
     },
   });
-  const requester = fixture.requester;
+  const requester = collaborator ? { serverId: 'home', machineId: 'machine', accountId: 'guest',
+    installationId: (await readOrCreateInstallationIdentity()).installationId } : fixture.requester?.bootstrap.attribution;
   if (!requester) throw new Error('Missing actual requester custody');
-  member = { ...deriveAgentIsolationMemberIdentity({ homeServerIdentityId: 'home', requester: requester.bootstrap.attribution }), agentUid: 2401, agentGid: 2401 };
+  member = { ...deriveAgentIsolationMemberIdentity({ homeServerIdentityId: 'home', requester }), agentUid: 2401, agentGid: 2401 };
   const realpath = fs.realpath;
   const pathSpy = vi.spyOn(fs, 'realpath').mockImplementation(async path => String(path) === member.workspaceRoot ? member.workspaceRoot : await realpath(path));
   const native = nativeProcess.execFileWithDeadline;
@@ -141,7 +146,8 @@ it.skipIf(process.platform !== 'linux').each(['Account', 'Team'] as const)('uses
     context: { token: 'a'.repeat(43), sessionId: 'parent-session', executionRunSnapshotId: snapshotId }, operation });
   const base = () => ({ requestId: `native-provider-${++requestId}`, invocationId: runId });
   try {
-    const acquired = await fixture.dispatch({ kind: 'execution_run.snapshot.acquire_v1', backendTarget: { kind: 'backend', backendId: fixture.fixture.agentId } });
+    const acquired = await fixture.dispatch({ kind: 'execution_run.snapshot.acquire_v1', backendTarget: { kind: 'backend', backendId: fixture.fixture.agentId },
+      ...(collaborator ? { nativeRequester: { kind: 'isolated', requester, separationRequired: true } } : {}) });
     if (!acquired.ok || acquired.result.kind !== 'execution_run.snapshot') throw new Error('Missing admitted Run snapshot');
     snapshotId = acquired.result.snapshotId;
     const prepared = await dispatch({ kind: 'execution_run.provider.prepare_v1', selection: { agentTargetKey: fixture.fixture.agentTargetKey,
@@ -175,6 +181,12 @@ it.skipIf(process.platform !== 'linux').each(['Account', 'Team'] as const)('uses
     const launched = await dispatch({ kind: 'plugin_exec.launch.authorize_v1', ...base(), systemToolResolutionId: resolution.resolutionId,
       request: { executable: { kind: 'systemTool', id: 'fixture-runtime' }, args: [config], cwd: { root: 'workspace', relativePath: '' },
         env: { ...hostEnvironment, RUN_PROVIDER_TOKEN: 'synthetic-runner-decoy' }, requiredFiles: [config] } });
+    if (collaborator) {
+      expect(launched.ok, 'a different Account must never receive a native frame with the prepared Provider material').toBe(false);
+      expect(launched).toMatchObject({ ok: false, error: { code: 'credential_scope_denied' } });
+      expect(launched).not.toHaveProperty('result');
+      return;
+    }
     expect(launched, !launched.ok ? JSON.stringify(launched.error) : undefined).toMatchObject({ ok: true });
     if (!launched.ok || launched.result.kind !== 'plugin_services.result_v1') throw new Error('Missing selected native frame');
     const value = decodeRunnerDaemonPluginServiceWireValueV1(launched.result.value) as { launch: { stdinPreamble: string } };

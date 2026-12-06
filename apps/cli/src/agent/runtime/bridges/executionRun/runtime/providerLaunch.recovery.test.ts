@@ -185,7 +185,7 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
             AgentRuntimeDaemonServiceRequestV1Schema.parse({ v: 1, context: { token: 'A'.repeat(43), sessionId: 'parent' },
                 operation: { kind: 'execution_run.provider.prepare_v1', ...request, backendTarget: readBackendTargetRefV2(request.backendTarget) } });
             requests.push(request);
-            return { machineId: 'machine', featureEnabled: true, happyHomeDir: fixture.happyHomeDir,
+            return { providerAccountId: 'account', machineId: 'machine', featureEnabled: true, happyHomeDir: fixture.happyHomeDir,
                 accountSettingsSnapshot: snapshot, readAccountSettingsSnapshot: () => snapshot,
                 ...(options.prepareRunTeamCredentialProviderBinding
                     ? { prepareTeamCredentialProviderBinding: options.prepareRunTeamCredentialProviderBinding } : {}),

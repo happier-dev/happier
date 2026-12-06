@@ -1519,7 +1519,11 @@ Provider and Team selections cannot borrow a native model's capabilities.
 Attached Run admission sends the admitted requester's Agent execution identity
 through the authenticated runner channel. The daemon uses it for native launch,
 and resumable Runs keep it in their sealed Run state. A withheld requester remains unavailable
-for that Run. Signed Side Question starts that can replay the transcript request
+for that Run. An attribution-only local Session call reuses the Session's native
+qualification when the attribution matches its authenticated requester. Provider
+preparation keeps its owning Account through native authorization. A requester
+from a different Account receives `credential_scope_denied` before that launch
+can include any Provider material. Signed Side Question starts that can replay the transcript request
 the asking Account's content context through the existing Action authorization.
 Continued Review narration uses the controller's retained reader and Agent
 projection; recovered Runs reacquire them through the same snapshot owner.

@@ -5,6 +5,7 @@ import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunL
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import { resolveRunnerAgentSessionDescriptorForLease } from '@/daemon/spawn/prepareAgentRuntimeSessionBridge';
 import { createRunnerExecutionRunProviderLaunchServices } from '@/daemon/agentRuntime/runnerExecutionRunProviderLaunch';
+import { readExecutionRunFactoryBinding } from '@/plugins/runtime/lifecycle/contributions/targetAgents';
 import { resolveCliEngineRegistry } from '@/agent/runtime/registry/engineRegistry';
 import { ExecutionRunHostBridge } from '../ExecutionRunHostBridge';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
@@ -42,11 +43,11 @@ it.each([
         const backendTarget = { kind: 'backend' as const, backendId: 'acme.managed-run/engine' };
         const runnerAgentTarget = { kind: 'agent' as const, identity: { pluginId: 'acme.managed-run', localId: 'agent' } };
         const descriptor = await resolveRunnerAgentSessionDescriptorForLease({ target: backendTarget, lease: fixture.lease });
-        const binding = fixture.lease.registry.agentRuntimesByAgentId.get(backendTarget.backendId)?.sessionRunnerFactoryBinding;
+        const binding = readExecutionRunFactoryBinding(fixture.lease.registry.agentRuntimesByAgentId.get(backendTarget.backendId));
         if (!descriptor || !binding) throw new Error('Expected admitted engine');
         const providerLaunch = createRunnerExecutionRunProviderLaunchServices({ agent: { descriptor, binding }, backendTarget,
             runtimeRegistryLease: fixture.lease, retainCleanup: resources.register,
-            resolvePreparation: async () => ({ machineId: fixture.machineId, happyHomeDir: fixture.happyHomeDir,
+            resolvePreparation: async () => ({ providerAccountId: 'account', machineId: fixture.machineId, happyHomeDir: fixture.happyHomeDir,
                 featureEnabled: true, accountSettingsSnapshot: fixture.snapshot, readCurrentnessRefusal: async () => null,
                 resolveManagedPurposeBindingIntent: fixture.gateway!.purposeBindingOwner.resolveBindingIntent,
                 // Managed endpoint acquisition is the external network/process boundary.

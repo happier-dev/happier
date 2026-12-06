@@ -10,7 +10,7 @@ import { selectRequiredAgentLaunchFiles } from '@/daemon/agentIsolation/required
 import type { AgentLaunchOperationMaterialization } from '@/daemon/agentIsolation/agentLaunchMaterials';
 import type { ConnectedServiceStateSharingDescriptor } from '@/agent/catalog/types';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
-import type { PreparedExecutionRunProviderLaunch } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
+import type { RunnerPreparedExecutionRunProviderLaunch } from './runnerExecutionRunProviderLaunch';
 import { createAgentIsolationOperationContext } from '@/daemon/agentIsolation/agentIsolationSessionContext';
 import { resolveAgentLaunchNativeHome } from '@/daemon/agentIsolation/agentLaunchNativeHome';
 import { resolveConnectedServiceMaterializedRootDir } from '@/daemon/connectedServices/materialize/resolveConnectedServiceMaterializedRootDir';
@@ -38,7 +38,8 @@ export function createExecutionRunNativeOperationOwner(input: Readonly<{
     providerLaunch?: Readonly<{
         agentId: CatalogAgentId;
         descriptor?: ConnectedServiceStateSharingDescriptor;
-        read(): Promise<Pick<PreparedExecutionRunProviderLaunch, 'environment' | 'memberNativeConfig' | 'providerBinding'> | undefined>;
+        read(): Promise<Pick<RunnerPreparedExecutionRunProviderLaunch,
+            'providerAccountId' | 'environment' | 'memberNativeConfig' | 'providerBinding'> | undefined>;
     }>;
 }>): ExecutionRunNativeOperationOwner {
     const lifetime = new AbortController();
@@ -70,6 +71,10 @@ export function createExecutionRunNativeOperationOwner(input: Readonly<{
                     let identity = resolveHostRequesterAgentExecutionIdentity(requester);
                     if (identity.kind !== 'isolated') throw new PluginError({ code: 'agent_isolation_unavailable',
                         message: 'Run native execution identity is unavailable' });
+                    if (provider && provider.providerAccountId !== identity.requester.accountId) {
+                        throw new PluginError({ code: 'credential_scope_denied', retryable: false,
+                            message: "A Run cannot launch with another Account's Provider credentials" });
+                    }
                     const placement = resolveHostRequesterAgentPlacementForHost({ identity, snapshot: input.agentIsolation.read() });
                     if (placement === 'daemon') return {
                         requesterIdentity: identity, workingDirectory: cwd, signal: lifetime.signal,

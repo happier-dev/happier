@@ -51,7 +51,7 @@ describe('execution-run pinned Provider preparation', () => {
             if (!descriptor || !binding) throw new Error('Expected admitted executable Agent source');
             const providerLaunch = createRunnerExecutionRunProviderLaunchServices({ agent: { descriptor, binding }, backendTarget,
                 runtimeRegistryLease: fixture.lease, retainCleanup: resources.register,
-                resolvePreparation: async () => ({ machineId: fixture.machineId, happyHomeDir: fixture.happyHomeDir,
+                resolvePreparation: async () => ({ providerAccountId: 'account', machineId: fixture.machineId, happyHomeDir: fixture.happyHomeDir,
                     featureEnabled: true, accountSettingsSnapshot: fixture.snapshot,
                     resolveManagedPurposeBindingIntentSelection: fixture.gateway!.purposeBindingOwner.resolveBindingIntentSelection,
                     readCurrentnessRefusal: async () => null }),
@@ -179,7 +179,7 @@ describe('execution-run pinned Provider preparation', () => {
                         operation: { kind: 'execution_run.provider.prepare_v1', ...request,
                             backendTarget: readBackendTargetRefV2(request.backendTarget) },
                     });
-                    return { machineId: fixture.machineId, featureEnabled: true,
+                    return { providerAccountId: 'account', machineId: fixture.machineId, featureEnabled: true,
                     happyHomeDir: fixture.happyHomeDir, accountSettingsSnapshot: snapshot,
                     readCurrentnessRefusal: async () => null,
                     resolveManagedPurposeBindingIntent: fixture.gateway!.purposeBindingOwner.resolveBindingIntent,
@@ -302,7 +302,7 @@ describe('execution-run pinned Provider preparation', () => {
             if (!fixture.snapshot.scopeKey) throw new Error('Expected Account snapshot scope');
             const services = createRunnerExecutionRunProviderLaunchServices({ agent: { descriptor, binding }, backendTarget, runtimeRegistryLease: fixture.lease,
                 retainCleanup: resources.register,
-                resolvePreparation: async () => ({ machineId: fixture.machineId, featureEnabled: true,
+                resolvePreparation: async () => ({ providerAccountId: 'account', machineId: fixture.machineId, featureEnabled: true,
                     happyHomeDir: fixture.happyHomeDir, accountSettingsSnapshot: fixture.snapshot,
                     readCurrentnessRefusal: async () => current ? null : 'account_settings_lifetime_changed',
                     resolveManagedPurposeBindingIntent: fixture.gateway!.purposeBindingOwner.resolveBindingIntent,

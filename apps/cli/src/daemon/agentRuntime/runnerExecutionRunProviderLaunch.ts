@@ -14,16 +14,20 @@ import {
     prepareExecutionRunProviderLaunch,
     type ExecutionRunProviderSelectionInput,
     type ExecutionRunProviderLaunchRequest,
-    type ExecutionRunProviderLaunchServices,
     type ExecutionRunTeamCredentialProviderBindingPreparer,
     type PreparedExecutionRunProviderLaunch,
 } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
 
 export type RunnerExecutionRunProviderPreparation = Omit<ExecutionRunProviderSelectionInput,
     'selection' | 'sessionConfigOptionOverrides' | 'backendTarget' | 'agentId' | 'runId' | 'connectedServices' | 'runtimeRegistryLease'> & Readonly<{
+    providerAccountId: string;
     prepareManagedEndpoint?: DirectManagedProviderEndpointPreparer;
     prepareTeamCredentialProviderBinding?: ExecutionRunTeamCredentialProviderBindingPreparer;
     readCurrentnessRefusal(): Promise<RunProviderAuthorizationRefusal | null>;
+}>;
+
+export type RunnerPreparedExecutionRunProviderLaunch = PreparedExecutionRunProviderLaunch & Readonly<{
+    providerAccountId: string;
 }>;
 
 export type RunProviderAuthorizationRefusal =
@@ -60,7 +64,7 @@ export function createRunnerExecutionRunProviderLaunchServices(input: Readonly<{
     runtimeRegistryLease: PluginRuntimeRegistryLease;
     resolvePreparation(request: ExecutionRunProviderLaunchRequest): Promise<RunnerExecutionRunProviderPreparation | null>;
     retainCleanup(cleanup: ProviderLaunchCleanup): void;
-}>): ExecutionRunProviderLaunchServices {
+}>) {
     const changed = (reason: RunProviderAuthorizationRefusal) => reportRunProviderAuthorizationRefusal(reason, 'runner_snapshot');
     const readSourceRefusal = (request: ExecutionRunProviderLaunchRequest): RunProviderAuthorizationRefusal | null => {
         if (!input.agent) return 'retained_agent_missing';
@@ -86,7 +90,7 @@ export function createRunnerExecutionRunProviderLaunchServices(input: Readonly<{
         return preparation;
     };
     return Object.freeze({
-        async prepareLaunch(request, signal) {
+        async prepareLaunch(request: ExecutionRunProviderLaunchRequest, signal?: AbortSignal): Promise<RunnerPreparedExecutionRunProviderLaunch> {
             const preparation = await resolve(request);
             const prepared = await prepareExecutionRunProviderLaunch({ ...request, ...preparation,
                 signal: signal ?? preparation.signal,
@@ -95,6 +99,7 @@ export function createRunnerExecutionRunProviderLaunchServices(input: Readonly<{
             const preparationRefusal = await readRefusal();
             if (preparationRefusal) { await prepared.cleanupOnExit?.(); throw changed(preparationRefusal); }
             return Object.freeze({ ...prepared,
+                providerAccountId: preparation.providerAccountId,
                 revalidateBeforeCommit: async (signal?: AbortSignal) => {
                     let reason = await readRefusal();
                     if (!reason) {

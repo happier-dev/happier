@@ -155,7 +155,7 @@ it('admits a Voice Run once and forwards two spoken turns without reevaluating b
         const providerLaunch = createRunnerExecutionRunProviderLaunchServices({
             agent: { descriptor, binding }, backendTarget, runtimeRegistryLease: fixture.lease,
             retainCleanup: providerResources.register,
-            resolvePreparation: async request => ({ machineId: fixture.machineId, happyHomeDir: fixture.happyHomeDir,
+            resolvePreparation: async request => ({ providerAccountId: 'account', machineId: fixture.machineId, happyHomeDir: fixture.happyHomeDir,
                 featureEnabled: true, accountSettingsSnapshot: fixture.snapshot, readAccountSettingsSnapshot: () => fixture.snapshot,
                 resolveManagedPurposeBindingIntent: purposeResolver,
                 prepareManagedEndpoint: async input => {
