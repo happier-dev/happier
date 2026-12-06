@@ -131,7 +131,7 @@ it('preserves optional Advanced configuration fields through the real UI project
 });
 
 it('preserves mode-owned manual setup navigation and checklist through the real UI projection', () => {
-  const setup = { url: 'https://provider.example/account/tokens', checklist: [
+  const setup = { url: 'https://provider.example/account/tokens', signupUrl: 'https://provider.example/signup', checklist: [
     'Name the token Happier.',
     { key: 'token.scope', fallback: 'Select the project that this account may deploy.' },
   ], createKeyTitle: 'Create a token', billingNote: 'API usage is billed separately.',

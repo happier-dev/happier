@@ -239,6 +239,7 @@ export type PluginConnectedAccountDirectExportV2 = z.infer<
  */
 export const PluginConnectedAccountSetupGuideV2Schema = lazyZodSchema(() => z.strictObject({
   url: ConnectedAccountBillingUrlSchema,
+  signupUrl: z.optional(ConnectedAccountBillingUrlSchema),
   checklist: z.array(PluginLocalizedStringV2Schema),
   /** A setup command the person runs on their chosen computer. */
   command: z.optional(z.strictObject({ label: PluginLocalizedStringV2Schema, value: z.string() })),

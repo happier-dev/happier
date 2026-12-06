@@ -62,7 +62,7 @@ export const PLUGIN = definePlugin({
       }, {
         id: 'token', title: 'Account API token', kind: 'manual', outcomeReconciliation: 'none', credentialOrigin: 'authentication',
         browserReachability: 'unreachable',
-        setup: { url: 'https://railway.com/account/tokens', createKeyTitle: 'Open Railway account tokens',
+        setup: { url: 'https://railway.com/account/tokens', signupUrl: 'https://railway.com/', createKeyTitle: 'Open Railway account tokens',
           checklist: ['Open [Tokens in your Railway account settings] and create a token.', 'Choose the workspace you want to use, or select No workspace for a personal token. Copy the token and paste it here.'],
           shapeHint: 'Use a Railway account or workspace API token.' },
         credentialFieldKeys: { token: 'token' }, directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
