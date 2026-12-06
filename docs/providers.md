@@ -2811,6 +2811,23 @@ Home releases the source bindings encrypted to the selected broker after this
 decision. The broker reads and combines the quota locally. Withdrawal takes
 effect at the next read, and a read that already passed admission can finish.
 
+In 0.3 development, the Home's qualified Usage batch endpoint
+(`POST /v4/connect/qualified/provider-account-usage/day-summaries/read-batch`)
+can carry several quota reads in one request. A quota-head item uses
+`{ source, includeCurrent: true }` and returns the exact source and current
+record from one read snapshot, including recorded refresh metadata. A
+`{ quota: { ref } }` item returns the same status, source, quota and refresh
+metadata as the scalar `/v4/connect/qualified/quotas` read. A
+`{ teamQuota }` item carries the scalar Team quota-open request and returns an
+indexed `team_quota` frame. The frame carries the scalar quota-open result and,
+when available, the same freshness value as the scalar response header. Home
+admits each share for the requester and reports refusals in that item's frame.
+E2EE quota routes go to the lender's broker, where the quota numbers are read
+and encrypted for the requester. Signed quota reads bind the initiator
+Machine and Session to the execution proof. A signed scalar Team quota Action
+binds its exact share, while a personal Usage Action can submit several shares
+for Home admission.
+
 For a brokered Team model, pass the current entitled catalog row's
 `selection` as the Run's top-level `teamCredentialModel` and omit
 `modelSelection`. The shared model selection projection maps the Session's

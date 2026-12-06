@@ -58,6 +58,13 @@ import { applySessionTurnMutation } from '@/app/session/sessionWriteService';
 import { setTeamPolicyInTx } from '@/app/teams/policy';
 import { auth } from '@/app/auth/auth';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
+import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
+import {
+    bindExternalActionExecutionAuthorizationHttpPathV1,
+    EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, ExternalActionExecutionAuthorizationV1Schema,
+} from '@happier-dev/protocol/actions/externalActionApi';
+import { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { registerTeamCredentialProviderBrokerRoutes } from './providerBrokerRoutes';
 import { emailPasswordAuthMethodModule } from '@/app/auth/methods/modules/emailPasswordAuthMethodModule';
 import { issuePasswordMutationKeyChallengeV1 } from '@/app/auth/keyChallengeV2';
@@ -88,6 +95,9 @@ import {
 import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prisma';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
+import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { ProviderAccountUsageDaySummaryBatchFrameV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
+import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
 import { ProviderBrokerQuotaAdmissionResponseV4Schema, ProviderBrokerQuotaOpenResponseV4Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { deriveBoxSecretKeyFromSeed, openBoxBundleWithSecretKey } from '@happier-dev/protocol/crypto/boxBundle';
 import { createProviderAccountUsageRecordKey, createUsageSnapshot } from '@/app/api/routes/connect/providerAccountUsageTestkit';
@@ -526,6 +536,14 @@ describe('Team credential Provider broker admission', () => {
             } });
         }
         const brokerInstallation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+        const workerInstallation = tweetnacl.sign.keyPair();
+        const installationId = crypto.randomUUID();
+        await db.machine.update({ where: { accountId_id: { accountId: fixture.requester.id, id: fixture.worker.id } }, data: {
+            installationId, installationPublicKey: workerInstallation.publicKey,
+            metadata: encodePlainMachineStoredContent({ host: 'worker', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/home/worker', happyHomeDir: '/home/worker/.happier' }),
+            dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+        } });
         await db.machine.update({ where: { accountId_id: { accountId: fixture.custodian.id, id: fixture.broker.id } }, data: {
             installationPublicKey: brokerInstallation.publicKey,
             operationProtocolCapabilities: {
@@ -546,6 +564,12 @@ describe('Team credential Provider broker admission', () => {
             data: { clientType: 'machine-scoped', userId: machine.accountId, machineId: machine.id },
         })) }) });
         registerTeamCredentialProviderBrokerRoutes(app);
+        registerQualifiedConnectedAccountCredentialRoutesV4(app);
+        registerExternalActionRoutes(app);
+        let batchRequests = 0;
+        app.addHook('onRequest', async request => {
+            if (request.url === PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH) batchRequests++;
+        });
         const token = await auth.createToken(fixture.requester.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
         const open = async (initiatorMachineId?: string, includeFreshness = false) => await app.inject({
             method: 'POST', url: '/v1/teams/credential-resources/broker/open', headers: {
@@ -564,6 +588,57 @@ describe('Team credential Provider broker admission', () => {
             const result = ProviderBrokerQuotaOpenResponseV4Schema.parse(response.json());
             expect(result.ok).toBe(true);
             if (!result.ok) throw new Error(result.reasonCode);
+            if (mode === 'plain' || mode === 'e2ee') {
+                const hidden = await fixture.createResource('hidden-quota-source');
+                await db.teamCredentialResource.update({ where: { id: hidden.id }, data: {
+                    quotaVisible: false, sourceBindingJson: resource.sourceBindingJson,
+                } });
+                const issued = await app.inject({
+                    method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('usage.query'),
+                    headers: { authorization: `Bearer ${token}` },
+                    payload: { v: 1, machineId: fixture.worker.id, envelope: { v: 1, requestId: crypto.randomUUID(),
+                        target: { kind: 'machine', machineId: fixture.worker.id },
+                        input: { queries: [{ period: { startMs: 10, endMs: 20 } }] },
+                    } },
+                });
+                expect(issued.statusCode, issued.body).toBe(200);
+                const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+                const path = PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH;
+                const effectActionId = 'connectedServices.quota.get';
+                const payload = { queries: [resource.id, hidden.id].map(resourceId => ({ teamQuota: {
+                        v: 4, resourceId, initiatorMachineId: fixture.worker.id, consumer: { kind: 'quota_read' },
+                } })) };
+                const batch = await app.inject({
+                    method: 'POST', url: path, payload, headers: {
+                        [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                        [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
+                        [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(authorization.binding.target),
+                        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                            authorizationToken: authorization.token, effectActionId, target: authorization.binding.target,
+                            requestId: authorization.binding.requestId, installationId, privateKey: workerInstallation.secretKey,
+                            method: 'POST', path, body: payload,
+                        }),
+                    },
+                });
+                expect(batch.statusCode, batch.body).toBe(200);
+                expect(batchRequests).toBe(1);
+                const frames = batch.body.trim().split('\n').map(line => ProviderAccountUsageDaySummaryBatchFrameV1Schema.parse(JSON.parse(line)));
+                expect(frames).toHaveLength(2);
+                expect(frames).toContainEqual({ index: 1, kind: 'team_quota', value: { ok: false, reasonCode: 'quota_hidden' } });
+                if (encrypted) {
+                    expect(frames).toContainEqual({ index: 0, kind: 'team_quota', value: {
+                        ok: true, plainWindows: [], routes: [expect.objectContaining({ authority: expect.objectContaining({
+                            payload: expect.objectContaining({ initiator: expect.objectContaining({ accountId: fixture.requester.id }),
+                                target: expect.objectContaining({ custodianAccountId: fixture.custodian.id }) }),
+                        }) })],
+                    } });
+                    expect(batch.body).not.toContain(String(sentinel));
+                    expect(batch.body).not.toContain(first.recordId);
+                } else {
+                    expect(frames).toContainEqual({ index: 0, kind: 'team_quota', value: result,
+                        freshness: response.headers['x-happier-quota-freshness'] });
+                }
+            }
             if (!encrypted) {
                 expect(result.routes).toEqual([]);
                 const remainingPct = mode === 'plain' ? sentinel : (sentinel + secondSentinel) / 2;

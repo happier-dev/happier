@@ -19,7 +19,7 @@ import { db } from '@/storage/db';
 import { hasCurrentSessionScopedMachineAccessInTx } from '@/app/api/socket/sessionScopedBinding';
 import { readActiveBrokerJobRowsInTx } from './activeBrokerJobRead';
 import { reportBrokerAdmissionFailure } from '@/app/providers/brokerRefusalDiagnostic';
-import { classifyMachineDaemonPresence, type MachineDaemonPresenceInventory } from '@/app/machines/machineDaemonPresence';
+import { classifyMachineDaemonPresence, getMachineDaemonPresenceInventory, type MachineDaemonPresenceInventory, type MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
 import { projectAvailableMachineIrohEndpointAuthority } from '@/app/machines/machineStateGuards';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
@@ -69,6 +69,16 @@ type BrokerOpenPresenceReader = (input: Readonly<{
     initiatorPresence: MachineDaemonPresenceInventory;
     brokerPresence: MachineDaemonPresenceInventory;
 }>>;
+
+export function createTeamCredentialBrokerPresenceReader(io: MachineDaemonPresenceSocketServer): BrokerOpenPresenceReader {
+    return async presence => {
+        const [initiatorPresence, brokerPresence] = await Promise.all([
+            getMachineDaemonPresenceInventory({ io, accountId: presence.initiatorAccountId, machineIds: [presence.initiatorMachineId] }),
+            getMachineDaemonPresenceInventory({ io, accountId: presence.brokerAccountId, machineIds: presence.brokerMachineIds }),
+        ]);
+        return { initiatorPresence, brokerPresence };
+    };
+}
 
 /**
  * Provider broker streams use the existing native machine/1 HTTP tunnel, so

@@ -701,6 +701,21 @@ describe("qualified Connected Account usage stored identity", () => {
         });
         expect(await readQualifiedConnectedAccountQuota({ accountId: account.id, ref }))
             .toMatchObject({ content: { t: "encrypted", c: "opaque-base", recoveryCreditDetails } });
+        await withAuthenticatedTestApp(registerQualifiedConnectedAccountCredentialRoutesV4, async app => {
+            const headers = { 'x-test-user-id': account.id };
+            const refresh = await app.inject({ method: 'POST', url: '/v4/connect/qualified/quotas/refresh', headers, payload: { ref } });
+            expect(refresh.statusCode, refresh.body).toBe(200);
+            const refs = [ref, { ...ref, accountId: 'missing-quota' }];
+            const scalar = await Promise.all(refs.map(ref => app.inject({ method: 'GET', url: '/v4/connect/qualified/quotas',
+                headers, query: { ref: JSON.stringify(ref) } })));
+            expect(scalar.map(reply => reply.statusCode)).toEqual([200, 404]);
+            expect(scalar[0]!.json().metadata.refreshRequestedAt).toEqual(expect.any(Number));
+            const batch = await app.inject({ method: 'POST', url: '/v4/connect/qualified/provider-account-usage/day-summaries/read-batch',
+                headers, payload: { queries: refs.map(ref => ({ quota: { ref } })) } });
+            expect(batch.statusCode, batch.body).toBe(200);
+            expect(batch.body.trim().split('\n').map(line => JSON.parse(line)).sort((a, b) => a.index - b.index))
+                .toEqual(scalar.map((reply, index) => ({ index, kind: 'quota', value: { status: reply.statusCode, body: reply.json() } })));
+        });
     });
 
     it("preserves legacy quota recovery details through intrinsic storage and quota projections", async () => {

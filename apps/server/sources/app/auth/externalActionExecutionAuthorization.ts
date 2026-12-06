@@ -41,7 +41,7 @@ import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusRequest
     from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { readAdmittedManagedCreationChildInTx, hasAdmittedManagedCreationRootInTx, readSelectedManagedCreationChildAdmission, readExternalActionManagedAcquireAdmission, type ManagedCreationChildAdmission } from './externalActionManagedAdmission';
 import { readTeamCredentialActionHttpPurposeV1 } from '@happier-dev/protocol/teams/credentials/actionHttpPurposeV1';
-import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1, ProviderBrokerQuotaOpenRequestV4Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1, ProviderBrokerQuotaOpenRequestV4Schema, type ProviderBrokerQuotaOpenRequestV4 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { TeamCredentialDirectMaterialOpenRequestV1Schema, TeamCredentialDirectMaterialRouteParamsV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { isSessionStopChildEffectV1, isSessionStopPhaseRootV1 } from '@happier-dev/protocol/actions/sessionSections';
 import { ExternalActionManagedControlAdmissionV1Schema, isExternalActionRequestVersionAllowedForAccountModeV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -229,7 +229,8 @@ import { readExternalActionNativeCredentialSpawnChildInTx } from './externalActi
 import { isAutomationOriginRunPublisherTx } from '@/app/automations/automationTriggerCauseChain';
 import { hasCurrentDeploymentWorkflowOriginInTx, readCurrentMachineWorkflowOriginInTx, type DeploymentWorkflowOriginInput, type MachineWorkflowOriginPhase } from './deploymentWorkflowOrigin';
 import { QualifiedProviderAccountUsageHistoryRequestV4Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
-import { ProviderAccountUsageDaySummaryReadV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
+import { ProviderAccountUsageDaySummaryBatchReadV1Schema, ProviderAccountUsageDaySummaryReadV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
+import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { PendingResetStartsReadInputV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { readExternalActionPendingResetStartPurpose, isExternalActionPendingResetStartReadPurpose } from './externalActionPendingResetStartPurpose';
 import { isExternalActionApprovalReplyPurpose } from './externalActionApprovalReplyPurpose';
@@ -2595,9 +2596,7 @@ async function verifyCommon(
     const quotaBrokerRequest = binding.teamCredentialResourceId !== undefined && binding.actionId === 'connectedServices.quota.get' && effectActionId.data === binding.actionId
         && !proof.reviewedChild && proof.method.toUpperCase() === 'POST' && proof.path === PROVIDER_BROKER_OPEN_HTTP_PATH_V1
         ? ProviderBrokerQuotaOpenRequestV4Schema.safeParse(proof.body) : null;
-    const quotaBrokerAdmission = quotaBrokerRequest?.success && quotaBrokerRequest.data.resourceId === binding.teamCredentialResourceId
-        && quotaBrokerRequest.data.initiatorMachineId === binding.machineId
-        && quotaBrokerRequest.data.consumer.sessionId === binding.sessionActionOrigin?.caller.sessionId
+    const quotaBrokerAdmission = quotaBrokerRequest?.success && bindsQuotaBrokerRequest(binding, quotaBrokerRequest.data, false)
         ? { resourceId: quotaBrokerRequest.data.resourceId, machineId: binding.machineId } : undefined;
     const stopMaterialRevision = binding.actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1
         && binding.deploymentStopReceipt && platformMaterial?.slot.kind === 'connected_service_purpose'
@@ -3280,11 +3279,34 @@ function isSessionSourceKeyTransportHttpPurpose(verified: VerifiedExternalAction
     return isExactSessionDetailHttpRead(proof, proof.sessionRouteTarget.sessionId);
 }
 
-/** Quota reads consume B's canonical request schemas, not a generic Account read privilege. */
-function isQuotaReadHttpPurpose(proof: ExternalActionExecutionRequestProof): boolean {
+function bindsQuotaBrokerRequest(
+    binding: ExternalActionExecutionAuthorizationBindingV1,
+    request: ProviderBrokerQuotaOpenRequestV4,
+    allowPersonalUsageShares: boolean,
+): boolean {
+    return (allowPersonalUsageShares || request.resourceId === binding.teamCredentialResourceId)
+        && request.initiatorMachineId === binding.machineId
+        && request.consumer.sessionId === binding.sessionActionOrigin?.caller.sessionId;
+}
+
+/** Quota reads consume the canonical request schemas for their admitted purpose. */
+function isQuotaReadHttpPurpose(
+    binding: ExternalActionExecutionAuthorizationBindingV1,
+    proof: ExternalActionExecutionRequestProof,
+    allowPersonalUsageShares = false,
+): boolean {
     const url = new URL(proof.path, 'http://home.invalid');
     const method = proof.method.toUpperCase();
     if (method === 'POST') {
+        if (proof.path === PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH) {
+            const batch = ProviderAccountUsageDaySummaryBatchReadV1Schema.safeParse(proof.body);
+            return batch.success && !proof.reviewedChild && batch.data.queries.every(query => {
+                if ('teamQuota' in query) return bindsQuotaBrokerRequest(binding, query.teamQuota, allowPersonalUsageShares);
+                if (binding.teamCredentialResourceId !== undefined) return false;
+                return 'quota' in query || 'source' in query && query.includeCurrent === true
+                    && !query.includeCoverage && !query.range && !query.projection;
+            });
+        }
         return url.pathname === '/v2/pending/reset-starts/read' && url.search === ''
             && PendingResetStartsReadInputV1Schema.safeParse(proof.body).success;
     }
@@ -4688,7 +4710,8 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
             return isAccountActionHttpOperation(verified.effectActionId, proof);
         }
         if (verified.effectActionId === USAGE_PRICE_ACTION_IDS.get) return isAccountActionHttpOperation(verified.effectActionId, proof);
-        if (verified.effectActionId === 'connectedServices.quota.get') return !scopedTargets && isQuotaReadHttpPurpose(proof);
+        if (verified.effectActionId === 'connectedServices.quota.get') return !scopedTargets
+            && isQuotaReadHttpPurpose(verified.binding, proof, !tokenGrant);
         if (proof.method.toUpperCase() === 'POST') {
             if (scopedTargets) return false;
             const admitted = proof.path === accountUsageRoutePaths.analyticsQuery
@@ -5752,7 +5775,7 @@ export async function verifyExternalActionDomainExecutionRequest(
             || !isAccountActionHttpOperation(verified.effectActionId, proof)) return refuse('verification_purpose');
     } else if (nativePurpose === 'quota_read') {
         // Not folded into the read-root rule: the captured quota root keeps only its native quota purposes.
-        if (verified.effectActionId !== verified.binding.actionId || !isQuotaReadHttpPurpose(proof)) return refuse('verification_purpose');
+        if (verified.effectActionId !== verified.binding.actionId || !isQuotaReadHttpPurpose(verified.binding, proof)) return refuse('verification_purpose');
     } else if (verified.binding.actionId === 'agents.models.list') {
         // Automatic Summary models consume the requester's current default-auth
         // purposes row. Admit only that row and Account-mode currentness under

@@ -318,10 +318,13 @@ export function isRestrictedAuthTokenKind(
  * stored credentials only on 401). Its refusal names this cause, because only
  * signing in again fixes it.
  */
-export function isLegacyHomeCredentialDeniedForRoute(request: AuthenticatedRouteRequest): boolean {
+export function isLegacyHomeCredentialDeniedForRoute(
+    request: AuthenticatedRouteRequest,
+    allowLegacyHomeToken = request.routeOptions?.config?.allowLegacyHomeToken,
+): boolean {
     return (request.authTokenKind === "account" || request.authTokenKind === "terminal")
         && request.authTokenLegacy === true
-        && request.routeOptions?.config?.allowLegacyHomeToken === false;
+        && allowLegacyHomeToken === false;
 }
 
 /**

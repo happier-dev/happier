@@ -84,6 +84,7 @@ it('loads exact PlanFit history only while existing plan details are expanded', 
       if (request.path === '/v1/account/encryption/currentness') return Response.json({ mode: 'plain', version: 1,
         signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
       if (request.path === PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH) return serveAllowanceBatch(request, (query, index) => {
+        if ('teamQuota' in query || 'quota' in query) throw new Error('Expected a Usage record batch item');
         const frames: ProviderAccountUsageDaySummaryBatchFrameV1[] = [];
         if ('source' in query) {
           frames.push({ index, kind: 'source', value: resolution });
@@ -180,6 +181,7 @@ it('keeps standalone All Capacity independent of accounting across unrelated Acc
       if (request.path === PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH) {
         if (holdCurrentRead) await currentRead.promise;
         return serveAllowanceBatch(request, (query, index) => {
+          if ('teamQuota' in query || 'quota' in query) throw new Error('Expected a Usage record batch item');
           const frames: ProviderAccountUsageDaySummaryBatchFrameV1[] = [];
           if ('source' in query) {
             frames.push({ index, kind: 'source', value: readResolution() });

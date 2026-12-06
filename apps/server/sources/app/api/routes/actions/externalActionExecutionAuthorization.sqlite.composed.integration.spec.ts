@@ -5976,6 +5976,16 @@ describe("external Action execution authorization", () => {
                         requestId: authorization.binding.requestId, method, path: requestPath, body: requestBody,
                         privateKey: fixture.keyPair.secretKey }) });
             const accountingPath = '/v2/usage/query-batch';
+            const quotaBatchPath = '/v4/connect/qualified/provider-account-usage/day-summaries/read-batch';
+            const teamRead = { v: 4, resourceId: 'share', initiatorMachineId: fixture.machine.id, consumer: { kind: 'quota_read' } };
+            const teamBatch = { queries: [{ teamQuota: teamRead }, { teamQuota: { ...teamRead, resourceId: 'second-share' } }] };
+            expect(await verify('POST', quotaBatchPath, teamBatch, 'connectedServices.quota.get')).toMatchObject({
+                principal: { accountId: fixture.account.id },
+            });
+            expect(await verify('POST', quotaBatchPath, { queries: [{ teamQuota: { ...teamRead, initiatorMachineId: 'other' } }] },
+                'connectedServices.quota.get')).toBeNull();
+            expect(await verify('POST', quotaBatchPath, { queries: [{ teamQuota: { ...teamRead, consumer: { ...teamRead.consumer, sessionId: 'other' } } }] },
+                'connectedServices.quota.get')).toBeNull();
             const accountingBody = { queries: Array.from({ length: 51 }, (_, index) => ({
                 dateRange: { startMs: 10, endMs: 20 + index }, includeSeries: false,
             })), includeContributions: true };
@@ -6024,27 +6034,40 @@ describe("external Action execution authorization", () => {
                 expect(await verify('GET', path), path).toMatchObject({ effectActionId: actionId, binding: { accountId: fixture.account.id } });
             }
             expect(await verify('POST', '/v2/pending/reset-starts/read', { source })).not.toBeNull();
+            const quotaBatchPath = '/v4/connect/qualified/provider-account-usage/day-summaries/read-batch';
+            const quotaBatch = { queries: [{ source, includeCurrent: true }, { quota: { ref: source.ref } }] };
+            expect(await verify('POST', quotaBatchPath, quotaBatch)).toMatchObject({
+                effectActionId: actionId, principal: { accountId: fixture.account.id },
+            });
+            expect(await verify('POST', `${quotaBatchPath}?accountId=other`, quotaBatch)).toBeNull();
+            expect(await verify('POST', quotaBatchPath, { queries: [{ ...quotaBatch.queries[0], accountId: 'other' }] })).toBeNull();
             const quotaBrokerPath = '/v1/teams/credential-resources/broker/open';
             const quotaBrokerBody = { v: 4, resourceId: 'share', initiatorMachineId: fixture.machine.id, consumer: { kind: 'quota_read' } };
             expect(await verify('POST', quotaBrokerPath, quotaBrokerBody)).toBeNull();
+            expect(await verify('POST', quotaBatchPath, { queries: [{ teamQuota: quotaBrokerBody }] })).toBeNull();
 
             const shareIssued = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
                 headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: fixture.machine.id,
                     envelope: { ...fixture.envelope, input: { teamCredential: { resourceId: 'share' } } } } });
             expect(shareIssued.statusCode).toBe(200);
             const shareAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse(shareIssued.json());
-            const verifyShare = async (body: typeof quotaBrokerBody) =>
+            const verifyShare = async (body: unknown, path = quotaBrokerPath) =>
                 verifyExternalActionDomainExecutionRequest({ authorizationToken: shareAuthorization.token, effectActionId: actionId,
-                    encodedTarget: encodeExternalActionResolvedTargetV1(shareAuthorization.binding.target), method: 'POST', path: quotaBrokerPath, body,
+                    encodedTarget: encodeExternalActionResolvedTargetV1(shareAuthorization.binding.target), method: 'POST', path, body,
                     machineSignature: signExternalActionMachineRequestV1({ authorizationToken: shareAuthorization.token, effectActionId: actionId,
                         target: shareAuthorization.binding.target, installationId: fixture.machine.installationId!,
-                        requestId: shareAuthorization.binding.requestId, method: 'POST', path: quotaBrokerPath, body, privateKey: fixture.keyPair.secretKey }) });
+                        requestId: shareAuthorization.binding.requestId, method: 'POST', path, body, privateKey: fixture.keyPair.secretKey }) });
             expect(await verifyShare(quotaBrokerBody)).toMatchObject({
                 quotaBrokerAdmission: { resourceId: 'share', machineId: fixture.machine.id },
                 principal: { accountId: fixture.account.id },
             });
             expect(await verifyShare({ ...quotaBrokerBody, resourceId: 'another-share' })).toBeNull();
             expect(await verifyShare({ ...quotaBrokerBody, initiatorMachineId: 'another-machine' })).toBeNull();
+            expect(await verifyShare({ queries: [{ teamQuota: quotaBrokerBody }] }, quotaBatchPath)).toMatchObject({
+                principal: { accountId: fixture.account.id },
+            });
+            expect(await verifyShare({ queries: [{ teamQuota: { ...quotaBrokerBody, resourceId: 'another-share' } }] }, quotaBatchPath)).toBeNull();
+            expect(await verifyShare(quotaBatch, quotaBatchPath)).toBeNull();
 
             for (const [method, path, body] of [
                 ['GET', '/v1/features/authenticated', undefined],

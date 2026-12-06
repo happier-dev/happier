@@ -235,6 +235,9 @@ export const QualifiedConnectedAccountRefreshLeaseV4Schema = lazyZodSchema(() =>
 export const QualifiedConnectedAccountQuotaQueryV4Schema = lazyZodSchema(() => z.strictObject({
   ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
 }));
+export const QualifiedConnectedAccountQuotaNotFoundV4Schema = lazyZodSchema(() => z.strictObject({
+  error: z.enum(['connect_quotas_not_found', 'no_usage_observed']),
+}));
 
 export {
   QualifiedConnectedAccountGroupListQueryV4Schema,

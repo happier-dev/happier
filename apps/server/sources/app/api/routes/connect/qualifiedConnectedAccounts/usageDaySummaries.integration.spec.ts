@@ -21,6 +21,7 @@ import { seedSqliteUsageHistory } from '@/testkit/seedSqliteUsageHistory';
 import type { Prisma } from '@prisma/client';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { measureSqliteQueryVisits } from '@/testkit/sqliteQueryCost';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { ChangesResponseSchema } from '@happier-dev/protocol/changes';
 import { readProviderAccountUsageDayChangeV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
 import { changesRoutes } from '../../changes/changesRoutes';
@@ -97,9 +98,6 @@ describe('qualified usage day summaries', () => {
             const missing = { ...query, recordId: 'paug_v1_nonexistent-record' };
             const warm = { ...query, projection: { range: { startAtMs: firstDay, endAtMs: nextDay }, resolution: 'accepted_observations' } };
             const cold = { source: { ref, bindingKind: 'account' }, includeCoverage: true };
-            const current = await app.inject({ method: 'GET', url: `${accepted}/record?recordId=${encodeURIComponent(first.recordId)}`, headers });
-            expect(current.statusCode).toBe(200);
-            const head = { source: cold.source, includeCurrent: true };
             const batch = await app.inject({ method: 'POST', url: `${accepted}/day-summaries/read-batch`, headers, payload: { queries: [warm, missing, cold] } });
             expect(batch.statusCode, batch.body).toBe(200);
             expect(batch.headers['content-type']).toContain('application/x-ndjson');
@@ -113,12 +111,6 @@ describe('qualified usage day summaries', () => {
             expect(frames.filter(frame => frame.index === 2)).toEqual([
                 { index: 2, kind: 'source', value: expect.objectContaining({ source: cold.source, recordId: query.recordId }) },
                 { index: 2, kind: 'summary', value: resolved },
-            ]);
-            const headBatch = await app.inject({ method: 'POST', url: `${accepted}/day-summaries/read-batch`, headers, payload: { queries: [head] } });
-            expect(headBatch.statusCode).toBe(200);
-            expect(headBatch.body.trim().split('\n').map(line => JSON.parse(line))).toEqual([
-                { index: 0, kind: 'source', value: expect.objectContaining({ source: cold.source, recordId: query.recordId }) },
-                { index: 0, kind: 'record', value: { status: 'resolved', body: current.json() } },
             ]);
             expect(Buffer.byteLength(JSON.stringify(resolved.summaries)))
                 .toBeLessThan(Buffer.byteLength(JSON.stringify(singleton.json().summaries)));
@@ -143,6 +135,24 @@ describe('qualified usage day summaries', () => {
                 await db.$executeRaw`DROP TRIGGER count_summary_payload_update`;
                 await db.$executeRaw`DROP TABLE summary_payload_updates`;
             }
+            const refresh = await app.inject({ method: 'POST', url: `${accepted}/record/refresh`, headers, payload: { recordId: first.recordId } });
+            expect(refresh.statusCode, refresh.body).toBe(200);
+            const current = await app.inject({ method: 'GET', url: `${accepted}/record?recordId=${encodeURIComponent(first.recordId)}`, headers });
+            expect(current.statusCode).toBe(200);
+            expect(current.json().metadata.refreshRequestedAt).toEqual(expect.any(Number));
+            const headSnapshots = new Set<string>();
+            const stopObserving = observeSqliteRequests({ before: request => {
+                if (request.transactionId !== undefined) headSnapshots.add(request.transactionId);
+                else if (request.action === 'queryRaw') headSnapshots.add('standalone');
+            } });
+            const headBatch = await app.inject({ method: 'POST', url: `${accepted}/day-summaries/read-batch`, headers,
+                payload: { queries: [{ source: cold.source, includeCurrent: true }] } }).finally(stopObserving);
+            expect(headBatch.statusCode).toBe(200);
+            expect(headBatch.body.trim().split('\n').map(line => ProviderAccountUsageDaySummaryBatchFrameV1Schema.parse(JSON.parse(line)))).toEqual([
+                { index: 0, kind: 'source', value: expect.objectContaining({ source: cold.source, recordId: query.recordId }) },
+                { index: 0, kind: 'record', value: { status: 'resolved', body: current.json() } },
+            ]);
+            expect(headSnapshots.size).toBe(1);
         });
     });
 

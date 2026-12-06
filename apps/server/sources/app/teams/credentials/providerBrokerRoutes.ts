@@ -25,9 +25,9 @@ import { createTeamCredentialPoolSourceEligibilityReader } from './poolSourceEli
 import {
     admitTeamCredentialProviderBrokerRequest,
     authorizeTeamCredentialProviderModelCatalog,
+    createTeamCredentialBrokerPresenceReader,
     openRunnerTeamCredentialProviderBroker,
     openTeamCredentialProviderBroker,
-    type TeamCredentialProviderBrokerOpenInput,
 } from './providerBrokerAdmission';
 import {
     admitTeamCredentialExternalProviderRequestInTx,
@@ -260,24 +260,7 @@ export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, persona
         const signing = resolvePeerMediationGrantSigningConfig(requestHomeEnv);
         const sessionRuntimePrincipal = request.sessionRuntimePrincipal;
         const openRequest = parsed.data;
-        const readCurrentPresence: TeamCredentialProviderBrokerOpenInput['readCurrentPresence'] = async presence => {
-            const [currentInitiatorPresence, currentBrokerPresence] = await Promise.all([
-                getMachineDaemonPresenceInventory({
-                    accountId: presence.initiatorAccountId,
-                    io: app.machineDaemonPresence,
-                    machineIds: [presence.initiatorMachineId],
-                }),
-                getMachineDaemonPresenceInventory({
-                    accountId: presence.brokerAccountId,
-                    io: app.machineDaemonPresence,
-                    machineIds: presence.brokerMachineIds,
-                }),
-            ]);
-            return {
-                initiatorPresence: currentInitiatorPresence,
-                brokerPresence: currentBrokerPresence,
-            };
-        };
+        const readCurrentPresence = createTeamCredentialBrokerPresenceReader(app.machineDaemonPresence);
         const eligibilityAbort = new AbortController();
         const abortEligibility = () => eligibilityAbort.abort(new Error('broker_open_client_closed'));
         request.raw.once('aborted', abortEligibility);

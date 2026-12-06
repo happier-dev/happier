@@ -1120,7 +1120,7 @@ function awaitCoverageFrame<T>() {
 
 /** A finite Usage read shares delivery. Each source admits its own coverage and projection. */
 export function createProviderAccountDaySummaryBatch(inputs: readonly Readonly<{
-    source: ConnectedServiceQuotaGetInputV1['source']; query: ProviderAccountUsageDaySummaryBatchQueryV1;
+    source: ConnectedServiceQuotaGetInputV1['source']; query: Extract<ProviderAccountUsageDaySummaryBatchQueryV1, { source: unknown } | { recordId: string }>;
 }>[]): (source: ConnectedServiceQuotaGetInputV1['source'], credentials: AuthCredentials, options: UsageReadTransportOptions) => CoverageBatchRead | undefined {
     const indices = new Map(inputs.map(({ source }, index) => [createCanonicalJsonSigningInput(source), index]));
     const slots = inputs.map(({ query }) => ({

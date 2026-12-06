@@ -626,9 +626,10 @@ async function readExactQualifiedConnectedServiceUsageSourceWithCredentialAdmiss
         source: QualifiedConnectedServiceUsageSourceV4;
         expectedCredentialIncarnation?: string;
     }>,
+    storage?: QualifiedUsageStorage,
 ): Promise<ExactQualifiedConnectedServiceUsageSource | QualifiedConnectedAccountUsageOwnershipRefusal | null> {
     try {
-        return await inReadSnapshot(async (tx) => {
+        const read = async (tx: QualifiedUsageStorage) => {
             const binding =
                 await resolveQualifiedUsageBinding(tx, params);
             if (params.expectedCredentialIncarnation !== undefined
@@ -685,7 +686,8 @@ async function readExactQualifiedConnectedServiceUsageSourceWithCredentialAdmiss
                 fetchedAt: record.fetchedAt?.getTime() ?? null,
                 staleAfterMs: record.staleAfterMs,
             };
-        });
+        };
+        return await (storage ? read(storage) : inReadSnapshot(read));
     } catch (error) {
         if (
             error instanceof ConnectedServiceUsageSourceBindingError
@@ -712,6 +714,18 @@ export async function readExactQualifiedConnectedServiceUsageSource(
     return await readExactQualifiedConnectedServiceUsageSourceWithCredentialAdmission(
         params,
     );
+}
+
+export async function readExactQualifiedProviderAccountUsageHead(
+    params: Readonly<{ accountId: string; source: QualifiedConnectedServiceUsageSourceV4 }>,
+) {
+    return await inReadSnapshot(async tx => {
+        const source = await readExactQualifiedConnectedServiceUsageSourceWithCredentialAdmission(params, tx);
+        const current = source && !('status' in source)
+            ? await admitQualifiedProviderAccountUsageRecordInTx(tx, { accountId: params.accountId, ...source })
+            : null;
+        return { source, current };
+    });
 }
 
 async function upsertQualifiedSourceInTx(

@@ -1,7 +1,7 @@
 import { AccountScopedWritePolicyChangedResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { z } from "zod/mini";
-import { QualifiedProviderAccountUsageOwnershipErrorV4Schema, QualifiedProviderAccountUsageReadFailureV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
-import { createHash } from 'node:crypto';
+import { QualifiedConnectedAccountQuotaNotFoundV4Schema, QualifiedProviderAccountUsageOwnershipErrorV4Schema, QualifiedProviderAccountUsageReadFailureV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { createHash, randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { QualifiedProviderAccountUsageHistoryRequestV4Schema, QualifiedProviderAccountUsageHistoryResponseV4Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { ProviderAccountUsagePageProjectionReadV1Schema, ProviderAccountUsagePageProjectionWriteV1Schema } from '@happier-dev/protocol/connect/providerAccountUsagePageProjection';
@@ -16,9 +16,14 @@ import { QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnec
 import { QualifiedConnectedAccountRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import { QualifiedConnectedAccountServiceListV4Schema, QualifiedConnectedAccountMultiServiceListResponseV4Schema, QualifiedConnectedAccountRefListV4Schema, QualifiedConnectedAccountSummaryListResponseV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { formatBrokerQuotaFreshnessHeader } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 
 import type { Fastify } from "../../../types";
+import { isLegacyHomeCredentialDeniedForRoute, PRESENT_USER_REQUIRED_ERROR } from '@/app/api/utils/apiTokenRouteAdmission';
 import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
+import { resolvePeerMediationGrantSigningConfig } from '@/app/machines/peer/mediation/mintDirectRouteGrantV1';
+import { createTeamCredentialBrokerPresenceReader } from '@/app/teams/credentials/providerBrokerAdmission';
+import { openTeamCredentialQuotaBroker } from '@/app/teams/credentials/quotaBrokerAdmission';
 import {
     listQualifiedConnectedAccounts,
     acquireQualifiedConnectedServiceRefreshLease,
@@ -44,6 +49,7 @@ import {
 import {
     deleteQualifiedProviderAccountUsageRecord,
     readExactQualifiedConnectedServiceUsageSource,
+    readExactQualifiedProviderAccountUsageHead,
     readQualifiedProviderAccountUsageRecord,
     readQualifiedProviderAccountUsageHistory,
     writeQualifiedProviderAccountUsagePageProjection,
@@ -154,6 +160,22 @@ function parseOptionalQualifiedGroupIncarnation(
     return value === undefined
         ? undefined
         : QualifiedConnectedAccountGroupIncarnationV4Schema.parse(value);
+}
+
+async function readQualifiedQuotaReply(accountId: string, ref: z.infer<typeof QualifiedConnectedAccountRefSchema>) {
+    const quota = await readQualifiedConnectedAccountQuota({ accountId, ref });
+    if (!quota) return { status: 404, body: { error: 'connect_quotas_not_found' } } as const;
+    if (!('status' in quota)) return { status: 200, body: quota } as const;
+    switch (quota.status) {
+        case 'ownership_unproven':
+            return { status: 409, body: { error: quota.status } } as const;
+        case 'storage_mode_mismatch':
+            return { status: 409, body: { error: 'provider_account_usage_storage_mode_mismatch' } } as const;
+        case 'no_usage_observed':
+            return { status: 404, body: { error: quota.status } } as const;
+        case 'not_found':
+            return { status: 404, body: { error: 'connect_quotas_not_found' } } as const;
+    }
 }
 
 export function registerQualifiedConnectedAccountCredentialRoutesV4(
@@ -579,7 +601,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
             response: {
                 200: QualifiedConnectedAccountQuotaResponseV4Schema,
                 400: z.strictObject({ error: z.literal("invalid-params") }),
-                404: NotFoundResponseSchema,
+                404: QualifiedConnectedAccountQuotaNotFoundV4Schema,
                 409: QualifiedProviderAccountUsageReadFailureV4Schema,
             },
         },
@@ -593,32 +615,8 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
         } catch {
             return reply.code(400).send({ error: "invalid-params" });
         }
-        const quota = await readQualifiedConnectedAccountQuota({
-            accountId: request.userId,
-            ref,
-        });
-        if (!quota) {
-            return reply.code(404).send({
-                error: "connect_quotas_not_found",
-            });
-        }
-        if ("status" in quota && quota.status === "ownership_unproven") {
-            return reply.code(409).send({ error: quota.status });
-        }
-        if ("status" in quota && quota.status === "storage_mode_mismatch") {
-            return reply.code(409).send({
-                error: "provider_account_usage_storage_mode_mismatch",
-            });
-        }
-        if ("status" in quota && quota.status === "no_usage_observed") {
-            return reply.code(404).send({ error: quota.status });
-        }
-        if ("status" in quota && quota.status === "not_found") {
-            return reply.code(404).send({
-                error: "connect_quotas_not_found",
-            });
-        }
-        return reply.send(quota);
+        const { status, body } = await readQualifiedQuotaReply(request.userId, ref);
+        return reply.code(status).send(body);
     });
 
     app.delete("/v4/connect/qualified/quotas", {
@@ -1404,8 +1402,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
         return reply.send({ summaries: result.summaries, missingDays: result.missingDays });
     });
 
-    const readCurrentUsage = async (accountId: string, recordId: string) => {
-        const result = await readQualifiedProviderAccountUsageRecord({ accountId, recordId });
+    const projectCurrentUsage = (result: Awaited<ReturnType<typeof readQualifiedProviderAccountUsageRecord>>) => {
         if (result.status !== 'resolved') return result;
         const { record, sources } = result;
         if (record.payloadMode === 'plain_json_v1' ? !record.snapshot : !record.sealedPayload) {
@@ -1420,49 +1417,83 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
     }, async (request, reply) => {
         const accountId = request.userId;
         const stream = new Readable({ read() {} });
+        const prepareTeamQuota = async () => {
+            const env = await readRequestHomeEnv(request);
+            if (!isServerFeatureEnabledForRequest('teams.credentialResources', env)) return { reasonCode: 'feature_disabled' } as const;
+            if (isLegacyHomeCredentialDeniedForRoute(request, false)) return { reasonCode: PRESENT_USER_REQUIRED_ERROR } as const;
+            const signing = resolvePeerMediationGrantSigningConfig(env);
+            const cancel = new AbortController();
+            const abort = () => cancel.abort();
+            request.raw.once('aborted', abort);
+            reply.raw.once('close', abort);
+            if (request.raw.aborted || reply.raw.destroyed) abort();
+            stream.once('close', () => {
+                request.raw.off('aborted', abort);
+                reply.raw.off('close', abort);
+            });
+            return {
+                readCurrentPresence: createTeamCredentialBrokerPresenceReader(app.machineDaemonPresence),
+                nowMs: Date.now(), signal: cancel.signal,
+                ...(signing.ok ? { signingKey: { keyId: signing.keyId, secretKey: signing.secretKey } } : {}),
+            };
+        };
+        let teamQuota: ReturnType<typeof prepareTeamQuota> | undefined;
         const send = (frame: ProviderAccountUsageDaySummaryBatchFrameV1) => {
             if (!stream.destroyed) stream.push(JSON.stringify(frame) + '\n');
         };
         void Promise.all(request.body.queries.map(async (query, index) => {
             try {
+                if ('quota' in query) {
+                    send({ index, kind: 'quota', value: await readQualifiedQuotaReply(accountId, query.quota.ref) });
+                    return;
+                }
+                if ('teamQuota' in query) {
+                    const context = await (teamQuota ??= prepareTeamQuota());
+                    if (context.reasonCode) {
+                        send({ index, kind: 'team_quota', value: { ok: false, reasonCode: context.reasonCode } });
+                    } else {
+                        const { freshness, ...value } = await openTeamCredentialQuotaBroker({
+                            ...context, actorAccountId: accountId, request: query.teamQuota, grantId: randomUUID(),
+                        });
+                        send({ index, kind: 'team_quota', value, ...(freshness ? { freshness: formatBrokerQuotaFreshnessHeader(freshness) } : {}) });
+                    }
+                    return;
+                }
                 let recordId: string;
                 if ('recordId' in query) {
                     recordId = query.recordId;
                 } else {
-                    const source = await readExactQualifiedConnectedServiceUsageSource({ accountId, source: query.source });
+                    const input = { accountId, source: query.source };
+                    const head = query.includeCurrent ? await readExactQualifiedProviderAccountUsageHead(input) : null;
+                    const source = head ? head.source : await readExactQualifiedConnectedServiceUsageSource(input);
                     send({ index, kind: 'source', value: source && ('status' in source ? { error: source.status } : source) });
                     if (!source || 'status' in source || stream.destroyed) return;
                     recordId = source.recordId;
+                    if (head?.current) send({ index, kind: 'record', value: projectCurrentUsage(head.current) });
                 }
-                const current = 'includeCurrent' in query && query.includeCurrent
-                    ? readCurrentUsage(accountId, recordId).then(value => send({ index, kind: 'record', value }))
-                    : undefined;
-                const outcomes = await Promise.allSettled([current, (async () => {
-                    if (!query.includeCoverage) return;
-                    const result = await readQualifiedProviderAccountUsageDaySummaries({ accountId, recordId,
-                        range: query.range, includeCoverage: true });
-                    send({ index, kind: 'summary', value: result.status === 'resolved' ? {
-                        status: result.status,
-                        summaries: result.summaries.map(({ dayStartAtMs, payload: { content, coverage } }) => ({ dayStartAtMs, content, coverage })),
-                        missingDays: result.missingDays.map(({ dayStartAtMs, coverage }) => ({ dayStartAtMs, coverage })),
-                    } : { status: result.status } });
-                    if (!query.projection || stream.destroyed) return;
-                    if (result.status !== 'resolved') {
-                        send({ index, kind: 'projection', value: { status: result.status } });
-                        return;
-                    }
-                    // Coverage precedes projection so a newer day proof cannot
-                    // be attached to a projection read earlier.
-                    const history = await readQualifiedProviderAccountUsageHistory({ accountId, recordId, projection: query.projection });
-                    if (history.status !== 'resolved') {
-                        send({ index, kind: 'projection', value: { status: history.status } });
-                    } else if ('projection' in history) {
-                        send({ index, kind: 'projection', value: { status: 'resolved',
-                            body: { projection: history.projection, complete: history.complete },
-                            etag: history.projection ? providerAccountUsageProjectionEtag(history.projection, history.complete) : null } });
-                    }
-                })()]);
-                for (const outcome of outcomes) if (outcome.status === 'rejected') throw outcome.reason;
+                if (!query.includeCoverage) return;
+                const result = await readQualifiedProviderAccountUsageDaySummaries({ accountId, recordId,
+                    range: query.range, includeCoverage: true });
+                send({ index, kind: 'summary', value: result.status === 'resolved' ? {
+                    status: result.status,
+                    summaries: result.summaries.map(({ dayStartAtMs, payload: { content, coverage } }) => ({ dayStartAtMs, content, coverage })),
+                    missingDays: result.missingDays.map(({ dayStartAtMs, coverage }) => ({ dayStartAtMs, coverage })),
+                } : { status: result.status } });
+                if (!query.projection || stream.destroyed) return;
+                if (result.status !== 'resolved') {
+                    send({ index, kind: 'projection', value: { status: result.status } });
+                    return;
+                }
+                // Coverage precedes projection so a newer day proof cannot
+                // be attached to a projection read earlier.
+                const history = await readQualifiedProviderAccountUsageHistory({ accountId, recordId, projection: query.projection });
+                if (history.status !== 'resolved') {
+                    send({ index, kind: 'projection', value: { status: history.status } });
+                } else if ('projection' in history) {
+                    send({ index, kind: 'projection', value: { status: 'resolved',
+                        body: { projection: history.projection, complete: history.complete },
+                        etag: history.projection ? providerAccountUsageProjectionEtag(history.projection, history.complete) : null } });
+                }
             } catch {
                 request.log.error({ index }, 'Qualified Usage batch read failed');
                 send({ index, kind: 'read_failed' });
@@ -1570,7 +1601,9 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
             },
         },
         async (request, reply) => {
-            const result = await readCurrentUsage(request.userId, request.query.recordId);
+            const result = projectCurrentUsage(await readQualifiedProviderAccountUsageRecord({
+                accountId: request.userId, recordId: request.query.recordId,
+            }));
             if (result.status === "storage_mode_mismatch") {
                 return reply.code(409).send({
                     error:

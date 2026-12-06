@@ -6,8 +6,11 @@ import { PackedProviderAccountUsageDaySummaryV1Schema, packProviderAccountUsageD
   unpackProviderAccountUsageDaySummaryV1, PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING } from './providerAccountUsageDaySummaryEncoding.js';
 import { ProviderAccountUsageDaySummaryV1Schema, matchesProviderAccountUsageDaySummaryIdentityV1, type ProviderAccountUsageDaySummaryV1 } from './providerAccountUsageDaySummaryModel.js';
 import { QualifiedConnectedServiceUsageSourceV4Schema, QualifiedProviderAccountUsageRecordResponseV4Schema } from './qualifiedConnectedAccountProjectionsV4.js';
-import { QualifiedConnectedServiceUsageSourceResolutionV4Schema, QualifiedProviderAccountUsageOwnershipErrorV4Schema } from './qualifiedConnectedAccountsV4.js';
+import { QualifiedConnectedAccountQuotaNotFoundV4Schema, QualifiedConnectedAccountQuotaQueryV4Schema, QualifiedConnectedAccountQuotaResponseV4Schema,
+  QualifiedConnectedServiceUsageSourceResolutionV4Schema, QualifiedProviderAccountUsageOwnershipErrorV4Schema,
+  QualifiedProviderAccountUsageReadFailureV4Schema } from './qualifiedConnectedAccountsV4.js';
 import { ProviderAccountUsagePageProjectionDemandV1Schema, ProviderAccountUsagePageProjectionReadV1Schema } from './providerAccountUsagePageProjection.js';
+import { parseBrokerQuotaFreshnessHeader, ProviderBrokerQuotaOpenRequestV4Schema, ProviderBrokerQuotaOpenResponseV4Schema } from '../providers/brokerRouteGrantV1.js';
 
 export { packProviderAccountUsageDaySummaryV1, PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING } from './providerAccountUsageDaySummaryEncoding.js';
 
@@ -55,6 +58,8 @@ export const ProviderAccountUsageDaySummaryBatchReadV1Schema = lazyZodSchema(() 
       includeCurrent: z.optional(z.literal(true)), includeCoverage: z.optional(z.literal(true)),
       projection: z.optional(ProviderAccountUsagePageProjectionDemandV1Schema),
     }).check(z.refine(query => query.includeCoverage === true || (query.includeCurrent === true && !query.projection && !query.range))),
+    z.strictObject({ quota: QualifiedConnectedAccountQuotaQueryV4Schema }),
+    z.strictObject({ teamQuota: ProviderBrokerQuotaOpenRequestV4Schema }),
   ])).check(z.minLength(1)),
 }));
 const batchIndex = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative()));
@@ -77,6 +82,15 @@ export const ProviderAccountUsageDaySummaryBatchFrameV1Schema = lazyZodSchema(()
     z.strictObject({ status: z.literal('resolved'), body: ProviderAccountUsagePageProjectionReadV1Schema, etag: z.nullable(z.string()) }),
     z.strictObject({ status: z.enum(['not_found', 'storage_mode_mismatch']) }),
   ]) }),
+  z.strictObject({ index: batchIndex, kind: z.literal('quota'), value: z.discriminatedUnion('status', [
+    z.strictObject({ status: z.literal(200), body: QualifiedConnectedAccountQuotaResponseV4Schema }),
+    z.strictObject({ status: z.literal(404), body: QualifiedConnectedAccountQuotaNotFoundV4Schema }),
+    z.strictObject({ status: z.literal(409), body: QualifiedProviderAccountUsageReadFailureV4Schema }),
+  ]) }),
+  z.strictObject({ index: batchIndex, kind: z.literal('team_quota'), value: z.union([
+    ProviderBrokerQuotaOpenResponseV4Schema,
+    z.strictObject({ ok: z.literal(false), reasonCode: z.enum(['feature_disabled', 'present_user_required']) }),
+  ]), freshness: z.optional(z.string().check(z.refine(value => parseBrokerQuotaFreshnessHeader(value) !== undefined))) }),
   z.strictObject({ index: batchIndex, kind: z.literal('read_failed') }),
 ]));
 export type ProviderAccountUsageDaySummaryBatchFrameV1 = z.infer<typeof ProviderAccountUsageDaySummaryBatchFrameV1Schema>;
