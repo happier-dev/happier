@@ -2,7 +2,6 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { resolveAgentConnectedAccountPurposeDefaults } from '@happier-dev/protocol/account/settings/connected-services';
-import type { ConnectedServicePoolSelectionGetResponseV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import type { ResolvedAgentCatalogEntry } from '@/agents/backendCatalog/agentCatalogProjection';
 import { ConnectedAccountIdentityText } from '@/components/settings/connectedServices/ConnectedAccountIdentityText';
 import { readUsageWidgetSelection } from '@/components/settings/usage/usageWidgetSelectionRead';
@@ -22,16 +21,14 @@ import { t } from '@/text';
 import {
   buildSessionModelRoutingHint,
   collectSessionModelRoutingHintPools,
+  observeSessionModelRoutingHintSelections,
+  type SessionModelRoutingHintSelection,
   type SessionModelRoutingHintCandidate,
   type SessionModelRoutingHintPool,
   type SessionModelRoutingHintTarget,
 } from './sessionModelRoutingHintModel';
 
-type SelectionState =
-  | ConnectedServicePoolSelectionGetResponseV1
-  | 'loading'
-  | 'failed';
-const EMPTY_SELECTIONS: ReadonlyMap<string, SelectionState> = new Map();
+const EMPTY_SELECTIONS: ReadonlyMap<string, SessionModelRoutingHintSelection> = new Map();
 
 /**
  * Shows the account selected by the daemon and the preference order for the selected Agent's pools.
@@ -86,7 +83,7 @@ function RoutingHintBody(
   const readScope = React.useMemo(() => ({ lifetime, machineId, poolsKey }), [lifetime, machineId, poolsKey]);
   const [loaded, setLoaded] = React.useState<Readonly<{
     scope: typeof readScope;
-    selections: ReadonlyMap<string, SelectionState>;
+    selections: ReadonlyMap<string, SessionModelRoutingHintSelection>;
   }>>();
   React.useEffect(() => {
     if (pools.size === 0) return;
@@ -99,23 +96,19 @@ function RoutingHintBody(
       return;
     }
     const abort = new AbortController();
-    for (const [key, group] of pools) {
-      void readUsageWidgetSelection({
-        lifetime,
-        signal: abort.signal,
-        request: {
-          machineId,
-          group: { service: group.service, groupId: group.groupId },
-        },
-      }).then((result) => {
-        if (!abort.signal.aborted && lifetime.isCurrent()) {
-          setLoaded((current) => ({
-            scope: readScope,
-            selections: new Map(current?.scope === readScope ? current.selections : undefined).set(key, result.ok ? result.result : 'failed'),
-          }));
-        }
-      });
-    }
+    const reads = Array.from(pools, ([key, group]) => [key, readUsageWidgetSelection({
+      lifetime,
+      signal: abort.signal,
+      request: {
+        machineId,
+        group: { service: group.service, groupId: group.groupId },
+      },
+    })] as const);
+    observeSessionModelRoutingHintSelections(
+      reads,
+      () => !abort.signal.aborted && lifetime.isCurrent(),
+      (selections) => setLoaded({ scope: readScope, selections }),
+    );
     return () => abort.abort();
     // Pool identities, not the array instance, decide what to read.
   }, [readScope]);

@@ -5,6 +5,7 @@ import {
 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import {
   buildSessionModelRoutingHint,
+  observeSessionModelRoutingHintSelections,
   sessionModelRoutingHintPoolKey,
   type SessionModelRoutingHintTarget,
 } from './sessionModelRoutingHintModel';
@@ -89,6 +90,29 @@ describe('Routing hint in the agent/model picker', () => {
     excluded: 'plus',
   });
   const selections = new Map([[sessionModelRoutingHintPoolKey(pool), ready]]);
+
+  it('publishes the pools ready together once and leaves the outstanding pool loading', async () => {
+    const targets = Array.from({ length: 13 }, (_, index) => ({ ...pool, groupId: `pool-${index}` }));
+    const keys = targets.map(sessionModelRoutingHintPoolKey);
+    const answer = { ok: true, result: ready } as const;
+    const slow = Promise.withResolvers<typeof answer>();
+    const publications: Array<ReturnType<typeof buildSessionModelRoutingHint>> = [];
+    observeSessionModelRoutingHintSelections(
+      keys.map((key, index) => [key, index === 12 ? slow.promise : Promise.resolve(answer)] as const),
+      () => true,
+      (selections) => publications.push(buildSessionModelRoutingHint({ enabled: true, targets, selections })),
+    );
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(publications.map((hint) => hint?.pools.filter(({ state }) => state === 'ready').length)).toEqual([12]);
+    expect(publications[0]?.pools[12]?.state).toBe('loading');
+
+    slow.resolve(answer);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(publications.map((hint) => hint?.pools.filter(({ state }) => state === 'ready').length)).toEqual([12, 13]);
+  });
 
   it('says nothing when the setting is off, whatever the selector knows', () => {
     expect(

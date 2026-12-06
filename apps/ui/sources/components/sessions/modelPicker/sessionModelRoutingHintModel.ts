@@ -1,5 +1,31 @@
 import type { ConnectedServicePoolSelectionGetResponseV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 
+import type { UsageWidgetSelectionReadResult } from '@/components/settings/usage/usageWidgetSelectionRead';
+
+export type SessionModelRoutingHintSelection = ConnectedServicePoolSelectionGetResponseV1 | 'loading' | 'failed';
+
+export function observeSessionModelRoutingHintSelections(
+  reads: Iterable<readonly [string, Promise<UsageWidgetSelectionReadResult>]>,
+  isCurrent: () => boolean,
+  publish: (selections: ReadonlyMap<string, SessionModelRoutingHintSelection>) => void,
+): void {
+  const selections = new Map<string, SessionModelRoutingHintSelection>();
+  let publishQueued = false;
+  for (const [key, read] of reads) {
+    void read.then((result) => {
+      if (!isCurrent()) return;
+      selections.set(key, result.ok ? result.result : 'failed');
+      if (publishQueued) return;
+      publishQueued = true;
+      // Coalesce answers already settling together. A slower pool does not hold up the ready ones.
+      queueMicrotask(() => {
+        publishQueued = false;
+        if (isCurrent()) publish(new Map(selections));
+      });
+    });
+  }
+}
+
 type ServiceRef = Readonly<{ pluginId: string; localId: string }>;
 
 /** The selected Agent's default sign-in targets, as the one purpose-default owner resolves them. */
@@ -61,10 +87,7 @@ export function buildSessionModelRoutingHint(
   input: Readonly<{
     enabled: boolean;
     targets: readonly SessionModelRoutingHintTarget[];
-    selections: ReadonlyMap<
-      string,
-      ConnectedServicePoolSelectionGetResponseV1 | 'loading' | 'failed'
-    >;
+    selections: ReadonlyMap<string, SessionModelRoutingHintSelection>;
   }>,
 ): SessionModelRoutingHint | null {
   if (!input.enabled) return null;
