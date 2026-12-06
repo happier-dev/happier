@@ -3,7 +3,7 @@ import { resolveStructuralSessionAccessForAccountsInTx } from "./sessionAccess";
 import { decodeBase64 } from "privacy-kit";
 import { resolveCurrentSessionRecipientAccountIdsInTx } from "./sessionRecipients";
 import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
-import { readClassicalSessionRecipientForEnvelopeWriteInTx, readAccountPqRecipientEnrollmentInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
+import { readClassicalRecipientForEnvelopeWriteInTx, readAccountPqRecipientEnrollmentInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { admitDirectSessionRecipientEnvelope, type DirectSessionRecipientEnvelopeAdmission, type DirectSessionRecipientEnvelopeError } from "@/app/session/encryption/sessionDataKeyEnvelopeAdmission";
 import { inTx, type Tx } from "@/storage/inTx";
 import { ShareAccessLevel, TeamSessionCreationPolicy } from "@/storage/prisma";
@@ -362,7 +362,7 @@ async function admitInitialSessionAccessInTx(tx: Tx, params: InitialSessionAcces
                     return { ok: false, error: "data_key_not_required" };
                 }
             } else {
-                const recipientReadiness = await readClassicalSessionRecipientForEnvelopeWriteInTx(tx, subject.subject.accountId);
+                const recipientReadiness = await readClassicalRecipientForEnvelopeWriteInTx(tx, subject.subject.accountId);
                 if (!recipientReadiness) return { ok: false, error: "recipient_key_unavailable" };
                 const admission = admitDirectSessionRecipientEnvelope({
                     sessionEncryptionMode,
@@ -869,7 +869,7 @@ export async function putSessionAccessGrantInTx(
                 : null;
             envelopeAdmission = admitDirectSessionRecipientEnvelope({ ...envelopeInput, verifiedOtherRecipientFingerprint });
         } else {
-            const recipientReadiness = await readClassicalSessionRecipientForEnvelopeWriteInTx(tx, subject.accountId);
+            const recipientReadiness = await readClassicalRecipientForEnvelopeWriteInTx(tx, subject.accountId);
             if (!recipientReadiness) return { ok: false, error: "recipient_key_unavailable" };
             envelopeAdmission = admitDirectSessionRecipientEnvelope({ ...envelopeInput, recipientReadiness });
         }

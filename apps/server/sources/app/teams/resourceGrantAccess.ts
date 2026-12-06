@@ -5,7 +5,7 @@ import type { ResourceAccessLevelV1, ResourceCallerAccessV1, ResourceRecipientKe
 import { isLegacyEncryptedDataKeyEnvelopeV1, parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { isTeamPrincipalRoleV1, TEAM_PRINCIPAL_ROLES_V1, type TeamRoleV1 } from '@happier-dev/protocol/teams';
-import { deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadiness,
+import { classicalRecipientEnvelopeWriteFilter, deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadiness,
     type AccountRecipientEnvelopeReadinessRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { projectRecipientContentKey, RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import type { Tx } from '@/storage/inTx';
@@ -665,7 +665,7 @@ export async function applyResourceRecipientKeyEnvelopesInTx<Envelope extends Re
     const skippedRecipientAccountIds: string[] = [];
     const recipientIds = [...new Set(input.recipientKeyEnvelopes.map(envelope => envelope.recipientAccountId))];
     const accounts = recipientIds.length === 0 ? [] : await tx.account.findMany({
-        where: { id: { in: recipientIds } }, select: RECIPIENT_READINESS_SELECT,
+        where: { id: { in: recipientIds }, ...classicalRecipientEnvelopeWriteFilter() }, select: RECIPIENT_READINESS_SELECT,
     });
     // Decisions share one in-transaction fact snapshot; subsequent grant removal is enforced by live resource reads.
     const facts = recipientIds.length === 0 ? null : await adapter.readAccessFactsInTx(tx, input.resourceId);

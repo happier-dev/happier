@@ -23,7 +23,7 @@ import type { DiscussionAccessGrantSetRequestV1, DiscussionAccessGrantRemoveRequ
     DiscussionRecipientKeyEnvelopeCommitResponseV1 } from "@happier-dev/protocol/discussions/access";
 import { resolveAccountDisplayLabelV1 } from "@/app/account/profile/accountDisplayProfile";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
-import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
+import { classicalRecipientEnvelopeWriteFilter, deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { backgroundDeliveryAuthentication, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { mayInjectResourceContextInTx } from "@/app/session/access/sessionContextInjection";
 import { RECIPIENT_READINESS_SELECT } from "@/app/session/encryption/sessionDataKeyRecipientProjection";
@@ -111,7 +111,10 @@ export async function validateInitialDiscussionGrantsInTx(tx: Tx, input: Readonl
         recipientContentPublicKeyFingerprint: readiness.binding.contentPublicKeyFingerprint })) {
         return discussionFailure("discussion_invalid_recipient_envelope");
     }
-    const recipients = await tx.account.findMany({ where: { id: { in: initialAccountIds } }, select: RECIPIENT_READINESS_SELECT });
+    const recipients = await tx.account.findMany({
+        where: { id: { in: initialAccountIds }, ...classicalRecipientEnvelopeWriteFilter() },
+        select: RECIPIENT_READINESS_SELECT,
+    });
     const byId = new Map(recipients.map(account => [account.id, account]));
     for (const envelope of envelopes) {
         const recipient = byId.get(envelope.recipientAccountId);

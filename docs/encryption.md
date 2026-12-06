@@ -4205,7 +4205,10 @@ use the same check.
 After rotation, explicit browser password and recovery-key sign-in use the
 ordinary Home token to verify and open the signed recovery history. The client
 retains its original Account content key for existing identifiers and Directory
-labels. The successor X-Wing binding remains current for protected writes.
+labels. The successor X-Wing
+binding remains current for protected writes. With the protected writer active,
+Session grants, Discussion creation grants and shared resource envelope commits
+reject new classical envelopes addressed to a rotated Account.
 
 Historical content uses the on-demand Account encryption history reader for its
 exact Home and Account. An explicitly opened historical Session borrows its

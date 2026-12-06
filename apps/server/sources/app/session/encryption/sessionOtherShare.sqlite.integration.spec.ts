@@ -5,6 +5,8 @@ import { verifyAccountPqCurrentBinding } from "@happier-dev/protocol/crypto/acco
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput, verifyAccountPqEnrollmentV1 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
+import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { deriveAccountContentRootV2 } from "@happier-dev/protocol/crypto/keyDerivation";
 import { encodeBase64 } from "@happier-dev/protocol/crypto/base64";
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import { createXWingDraft11Recipient, loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
@@ -13,6 +15,7 @@ import { prepareVerifiedOtherResourceRecipientEnvelopeV1, projectVerifiedOtherRe
 import tweetnacl from "tweetnacl";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { validateInitialDiscussionGrantsInTx } from "@/app/discussions/accessService";
 import { admitAccountPqEnrollmentInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { resolveEffectiveSessionAccess } from "@/app/session/access/sessionAccess";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
@@ -38,7 +41,8 @@ describe("protected Session share", () => {
     it("commits an admitted Account OTHER tuple with access and requires the current binding on regrant", async () => {
         const owner = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
         const signer = tweetnacl.sign.keyPair();
-        const legacyContentPublicKey = tweetnacl.box.keyPair().publicKey;
+        const legacyContentKeys = tweetnacl.box.keyPair();
+        const legacyContentPublicKey = legacyContentKeys.publicKey;
         const recipient = await db.account.create({ data: {
             publicKey: Buffer.from(signer.publicKey).toString("hex"),
             encryptionMode: "e2ee",
@@ -160,9 +164,10 @@ describe("protected Session share", () => {
             const rotatedMlDsaSeed = tweetnacl.randomBytes(32);
             const rotatedRecipient = await createXWingDraft11Recipient(tweetnacl.randomBytes(32));
             const rotatedMlDsaKey = await deriveAccountMlDsa65PublicKey(rotatedMlDsaSeed);
+            const recoverySecret = tweetnacl.randomBytes(32);
             const history = sealAccountRecoveryHistoryV1({
                 scope: { homeId, accountId: recipient.id, locator: signer.publicKey },
-                recoverySecret: tweetnacl.randomBytes(32), legacyContentKey: tweetnacl.randomBytes(32),
+                recoverySecret, legacyContentKey: legacyContentKeys.secretKey,
                 legacySecretboxKey: signer.secretKey.subarray(0, 32), predecessorContentRoots: [tweetnacl.randomBytes(32)],
                 randomBytes: tweetnacl.randomBytes,
             });
@@ -182,6 +187,34 @@ describe("protected Session share", () => {
                 pqRecoveryRotationProofV1: rotatedProof, pqRecoveryHistoryCapsule: Buffer.from(history),
                 pqSigningPublicKey: Buffer.from(rotatedMlDsaKey), xWingContentPublicKey: Buffer.from(rotatedRecipient.publicKey),
             } });
+            const rotatedContentRoot = deriveAccountContentRootV2(recoverySecret);
+            const rotatedMaterial = { type: "legacy" as const, secret: recoverySecret,
+                contentRoot: rotatedContentRoot, legacyContentKey: legacyContentKeys.secretKey };
+            for (const kind of ["account_settings", "project_setup_trust", "plugin_collection_private_payload"] as const) {
+                const input = { kind, material: rotatedMaterial, payload: { retained: false }, randomBytes };
+                const current = sealAccountScopedBlobCiphertext({ ...input, accountScopedWriteV2At: 1 });
+                expect(openAccountScopedBlobCiphertext({
+                    kind, ciphertext: current, material: { type: "contentRoot", contentRoot: rotatedContentRoot },
+                })).toMatchObject({ format: "account_scoped_v2", value: input.payload });
+            }
+            const discussionOwnerKeys = tweetnacl.box.keyPair();
+            const discussionOwner = await db.account.create({ data: { encryptionMode: "e2ee",
+                ...createSignedAccountContentBinding(discussionOwnerKeys.publicKey) } });
+            await db.userRelationship.create({ data: { fromUserId: discussionOwner.id, toUserId: recipient.id, status: "friend" } });
+            const encodeRecipientKey = (recipientPublicKey: Uint8Array) =>
+                encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey, randomBytes }));
+            const admission = await inTx(tx => validateInitialDiscussionGrantsInTx(tx, {
+                actorAccountId: discussionOwner.id, authentication: createPresentUserSessionAccessAuthentication(),
+                request: {
+                    participants: [{ kind: "account", accountId: recipient.id }],
+                    dataEncryptionKey: encodeRecipientKey(discussionOwnerKeys.publicKey),
+                    expectedOwnerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(discussionOwnerKeys.publicKey),
+                    recipientKeyEnvelopes: [{ recipientAccountId: recipient.id, encryptedDataKey: encodeRecipientKey(legacyContentPublicKey),
+                        recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(legacyContentPublicKey) }],
+                },
+            }));
+            expect(admission).toEqual({ ok: false, error: "discussion_invalid_recipient_envelope" });
+
             const retained = await db.session.create({ data: {
                 accountId: owner.id, tag: "legacy-session-other-share", metadata: "{}",
                 encryptionMode: "e2ee", currentStorageState: "hosted",

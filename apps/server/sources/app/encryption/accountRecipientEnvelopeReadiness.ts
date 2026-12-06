@@ -116,18 +116,19 @@ export function deriveAccountRecipientEnvelopeReadinessFromRow(
 }
 
 
-/** Read the classical recipient only while its Account still admits predecessor writes. */
-export async function readClassicalSessionRecipientForEnvelopeWriteInTx(
+/** Legacy envelopes may only be written to Accounts whose classical binding is current. */
+export function classicalRecipientEnvelopeWriteFilter() {
+    return pqcWriterActivationEnabled
+        ? { pqRecoveryRotationProofV1: { equals: getActivePrismaRuntime().DbNull } }
+        : {};
+}
+
+export async function readClassicalRecipientForEnvelopeWriteInTx(
     tx: Tx,
     recipientAccountId: string,
 ): Promise<AccountRecipientEnvelopeReadiness | null> {
     const recipient = await tx.account.findUnique({
-        where: {
-            id: recipientAccountId,
-            ...(pqcWriterActivationEnabled
-                ? { pqRecoveryRotationProofV1: { equals: getActivePrismaRuntime().DbNull } }
-                : {}),
-        },
+        where: { id: recipientAccountId, ...classicalRecipientEnvelopeWriteFilter() },
         select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
     });
     return recipient ? deriveAccountRecipientEnvelopeReadinessFromRow(recipient) : null;
