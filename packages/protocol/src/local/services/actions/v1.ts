@@ -35,15 +35,14 @@ export function createProjectServiceDeclarationTargetIdV1(
   ]))))}`;
 }
 
-export const LocalServiceActionKindV1Schema = lazyZodSchema(() => z.enum([
-  'copy_url',
-  'open_preview',
-  'forget',
-  'stop_managed',
-  'restart_managed',
-  'terminate_detected',
-]));
-export type LocalServiceActionKindV1 = z.infer<typeof LocalServiceActionKindV1Schema>;
+import {
+  LocalServiceActionKindV1Schema,
+  type LocalServiceActionKindV1,
+} from './kinds.js';
+export {
+  LocalServiceActionKindV1Schema,
+  type LocalServiceActionKindV1,
+} from './kinds.js';
 
 export const LocalServiceManagedServiceActionTargetV1Schema = lazyZodSchema(() => z.strictObject({
     kind: z.literal('managed_service'),

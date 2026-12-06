@@ -503,8 +503,8 @@ export type DeploymentsActionInputById = {
             credentialPrincipal: ActionDtoShape_0e062fe544bda702;
             providerEnvironment: ActionDtoShape_0f6ad4f0c125ff07;
             resourceName: string;
-            repository?: ActionDtoShape_49531d7a13e3a6bb;
             providerIdentity?: undefined | ActionDtoShape_8e124a1cc130c17c;
+            repository?: ActionDtoShape_49531d7a13e3a6bb;
             targetLinkId?: undefined;
             expectedTargetLinkRevision?: undefined;
             sourceMethod?: 'gitIntegration' | 'upload' | undefined;

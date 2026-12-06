@@ -50,11 +50,14 @@ export const MachineProvisionerSizeV1Schema = lazyDefinition(() => z.strictObjec
   diskBytes: z.optional(z.int().check(z.gt(0))),
 }).check(z.refine(value => MACHINE_PROVISIONER_SIZE_DIMENSIONS_V1.some(dimension => value[dimension] !== undefined))));
 export type MachineProvisionerSizeV1 = z.infer<typeof MachineProvisionerSizeV1Schema>;
-/** Exact image target supported by the managed guest CLI supplier. */
-export const ManagedGuestCliBuildTargetV1Schema = lazyDefinition(() => z.strictObject({
-  os: z.enum(['linux', 'darwin']), arch: z.enum(['x64', 'arm64']),
-}));
-export type ManagedGuestCliBuildTargetV1 = z.infer<typeof ManagedGuestCliBuildTargetV1Schema>;
+import {
+  ManagedGuestCliBuildTargetV1Schema,
+  type ManagedGuestCliBuildTargetV1,
+} from './guestCliBuildTargetV1.js';
+export {
+  ManagedGuestCliBuildTargetV1Schema,
+  type ManagedGuestCliBuildTargetV1,
+} from './guestCliBuildTargetV1.js';
 /** Observed platform of an existing guest that supports Session holder placement. */
 export const ManagedGuestPlatformV1Schema = lazyDefinition(() => z.strictObject({
   ...ManagedGuestCliBuildTargetV1Schema.shape,

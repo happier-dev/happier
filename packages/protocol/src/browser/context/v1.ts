@@ -23,23 +23,18 @@ const NonNegativeIntSchema = lazyZodSchema(() => z.number().check(z.int(), z.non
 const CONTEXT_KEY_REJECTION_MESSAGE =
   'Browser context payloads must not contain inline bytes, secrets, storage values, or bodies.';
 
+import {
+  BrowserContextKindV1Schema,
+  type BrowserContextKindV1,
+} from './kinds.js';
+export {
+  BrowserContextKindV1Schema,
+  type BrowserContextKindV1,
+} from './kinds.js';
+
 function rejectUnsafeBrowserContextKeys(value: unknown, context: z.core.$RefinementCtx): void {
   rejectUnsafeBrowserEgressKeys(value, context, { message: CONTEXT_KEY_REJECTION_MESSAGE });
 }
-
-export const BrowserContextKindV1Schema = lazyZodSchema(() => z.enum([
-  'browserPageReference',
-  'browserScreenshot',
-  'browserTextSelection',
-  'browserPageTextSummary',
-  'browserDomSnapshotSummary',
-  'browserSelectedElement',
-  'browserAnnotation',
-  'browserRecordingEvidence',
-  'browserNetworkSummary',
-  'browserConsoleSummary',
-]));
-export type BrowserContextKindV1 = z.infer<typeof BrowserContextKindV1Schema>;
 
 export const BrowserContextLifecycleStateV1Schema = lazyZodSchema(() => z.enum([
   'available',

@@ -9,8 +9,18 @@ const TextSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)
 const PlatformSchema = lazyZodSchema(() => z.enum(['ios', 'android']));
 const DeviceShape = { platform: PlatformSchema, deviceId: TextSchema };
 
-export const SimulatorDeviceHardwareButtonV1Schema = lazyZodSchema(() => z.enum(['home', 'back', 'recents']));
-export type SimulatorDeviceHardwareButtonV1 = z.infer<typeof SimulatorDeviceHardwareButtonV1Schema>;
+import {
+  SimulatorDeviceHardwareButtonV1Schema,
+  SimulatorDeviceOperationKindV1Schema,
+  type SimulatorDeviceHardwareButtonV1,
+  type SimulatorDeviceOperationKindV1,
+} from './operationKindsV1.js';
+export {
+  SimulatorDeviceHardwareButtonV1Schema,
+  SimulatorDeviceOperationKindV1Schema,
+  type SimulatorDeviceHardwareButtonV1,
+  type SimulatorDeviceOperationKindV1,
+} from './operationKindsV1.js';
 
 /** The platform command boundary; screenshot destinations are Session media, never caller paths. */
 export const SIMULATOR_DEVICE_OPERATION_SCHEMAS_V1 = {
@@ -38,10 +48,6 @@ export const SimulatorDeviceOperationV1Schema = lazyZodSchema(() => {
   return z.discriminatedUnion('operation', schemas as [typeof schemas[number], ...typeof schemas[number][]]);
 });
 export type SimulatorDeviceOperationV1 = z.infer<typeof SimulatorDeviceOperationV1Schema>;
-export type SimulatorDeviceOperationKindV1 = SimulatorDeviceOperationV1['operation'];
-export const SimulatorDeviceOperationKindV1Schema = lazyZodSchema(() => z.enum(
-  Object.keys(SIMULATOR_DEVICE_OPERATION_SCHEMAS_V1) as SimulatorDeviceOperationKindV1[],
-));
 
 const OperationFailureSchema = lazyZodSchema(() => z.strictObject({
   ok: z.literal(false), errorCode: TextSchema, step: TextSchema, exitCode: z.optional(z.number().check(z.int())),

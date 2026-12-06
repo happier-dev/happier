@@ -11,29 +11,18 @@ import { rejectUnsafeBrowserEgressKeys } from './egress/keyRejection.js';
 const IdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 const NonNegativeIntSchema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative()));
 
-export const BrowserDiagnosticFamilyV1Schema = lazyZodSchema(() => z.enum([
-  'console',
-  'pageError',
-  'network',
-  'elements',
-  'resources',
-  'storage',
-  'pageInfo',
-  'performance',
-  'screenshot',
-  'proxyTunnel',
-]));
-export type BrowserDiagnosticFamilyV1 = z.infer<typeof BrowserDiagnosticFamilyV1Schema>;
-
-export const BrowserDiagnosticFidelityV1Schema = lazyZodSchema(() => z.enum([
-  'cdp',
-  'previewProxy',
-  'injectedPage',
-  'nativeCallback',
-  'streamFrame',
-  'unavailable',
-]));
-export type BrowserDiagnosticFidelityV1 = z.infer<typeof BrowserDiagnosticFidelityV1Schema>;
+import {
+  BrowserDiagnosticFamilyV1Schema,
+  BrowserDiagnosticFidelityV1Schema,
+  type BrowserDiagnosticFamilyV1,
+  type BrowserDiagnosticFidelityV1,
+} from './kinds.js';
+export {
+  BrowserDiagnosticFamilyV1Schema,
+  BrowserDiagnosticFidelityV1Schema,
+  type BrowserDiagnosticFamilyV1,
+  type BrowserDiagnosticFidelityV1,
+} from './kinds.js';
 
 export const BrowserDiagnosticRedactionLevelV1Schema = lazyZodSchema(() => z.enum([
   'none',

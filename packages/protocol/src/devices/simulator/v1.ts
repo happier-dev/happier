@@ -9,8 +9,8 @@ import {
 import {
   MachineLiveStreamCodecIdV1Schema,
 } from '../../machines/peer/mediation/stream/codecsV1.js';
-import { BACKABLE_SIMULATOR_STREAM_CONTROLS_V1 } from './runtimeActionBacking.js';
-import { SimulatorDeviceHardwareButtonV1Schema, SimulatorDeviceOperationKindV1Schema } from './operationsV1.js';
+import { BACKABLE_SIMULATOR_STREAM_CONTROLS_V1 } from './streamControlBacking.js';
+import { SimulatorDeviceHardwareButtonV1Schema, SimulatorDeviceOperationKindV1Schema } from './operationKindsV1.js';
 
 export const SimulatorPlatformV1Schema = lazyZodSchema(() => z.enum(['ios', 'android']));
 

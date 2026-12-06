@@ -68,14 +68,10 @@ export const BrowserViewTargetV1Schema = lazyZodSchema(() => z.discriminatedUnio
 ]));
 export type BrowserViewTargetV1 = z.infer<typeof BrowserViewTargetV1Schema>;
 
-export const BrowserViewTargetKindV1Schema = lazyZodSchema(() => z.enum([
-  'localServicePreview',
-  'hostedPluginWeb',
-  'externalUrl',
-  'streamedBrowser',
-  'simulatorPreview',
-]));
-export type BrowserViewTargetKindV1 = z.infer<typeof BrowserViewTargetKindV1Schema>;
+export {
+  BrowserViewTargetKindV1Schema,
+  type BrowserViewTargetKindV1,
+} from './kinds.js';
 
 export const BrowserTargetSuggestionSourceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('localServiceInventory'), serviceId: z.string().check(z.trim(), z.minLength(1)) }),

@@ -4,12 +4,10 @@ import { z } from '../../../zodRuntimePolicy.js';
 import {
   TEAM_CREDENTIAL_EXTERNAL_PROVIDER_API_BASE_PATH_V1,
   TEAM_CREDENTIAL_EXTERNAL_PROVIDER_PROTOCOLS_V1,
-} from '../../../teams/credentials/externalProviderApiV1.js';
-import {
   TeamCredentialExternalApiUnavailableReasonV1Schema,
+  TeamCredentialRequestProtocolKindV1Schema,
   type TeamCredentialExternalApiUnavailableReasonV1,
-} from '../../../teams/credentials/externalApiKeyV1.js';
-import { TeamCredentialRequestProtocolKindV1Schema } from '../../../teams/credentials/resourceV1.js';
+} from '../../../teams/credentials/externalApiCapabilityKindsV1.js';
 import { readServerEnabledBit } from '../../serverEnabledBit.js';
 import type { FeatureId } from '../../catalog.js';
 import type { FeaturesResponse } from '../../../features.js';

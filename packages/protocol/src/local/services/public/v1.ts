@@ -49,13 +49,14 @@ function rejectUnsafeLocalServicePublicPolicyDiagnosticKeys(
   }
 }
 
-/**
- * `people`: signed-in Happier Accounts in the exposure's audience (resource-grant principals),
- * admitted once when their browser exchanges a one-use admission URL. No Machine admission.
- * `secret_link`: anyone holding the link. `public`: anyone.
- */
-export const LocalServicePublicExposureModeV1Schema = lazyZodSchema(() => z.enum(['people', 'secret_link', 'public']));
-export type LocalServicePublicExposureModeV1 = z.infer<typeof LocalServicePublicExposureModeV1Schema>;
+import {
+  LocalServicePublicExposureModeV1Schema,
+  type LocalServicePublicExposureModeV1,
+} from './kinds.js';
+export {
+  LocalServicePublicExposureModeV1Schema,
+  type LocalServicePublicExposureModeV1,
+} from './kinds.js';
 
 /** The exposure's audience: the same Account/Team/Group principals every resource grant names. */
 export const LocalServicePublicExposureAudienceV1Schema = lazyZodSchema(() => z.array(PrincipalRefV1Schema));

@@ -107,11 +107,8 @@ export const TeamCredentialBrokerPlacementV1Schema = lazyZodSchema(() => z.discr
 ]));
 export type TeamCredentialBrokerPlacementV1 = z.infer<typeof TeamCredentialBrokerPlacementV1Schema>;
 
-export const TeamCredentialRequestProtocolKindV1Schema = lazyZodSchema(() => z.enum([
-  'openai_responses',
-  'openai_chat_completions',
-  'anthropic_messages',
-]));
+import { TeamCredentialRequestProtocolKindV1Schema } from './externalApiCapabilityKindsV1.js';
+export { TeamCredentialRequestProtocolKindV1Schema } from './externalApiCapabilityKindsV1.js';
 
 export const TeamCredentialRequestPolicyV1Schema = lazyZodSchema(() => z.strictObject({
   allowedProtocolKinds: z.nullable(z.array(TeamCredentialRequestProtocolKindV1Schema).check(z.minLength(1))),

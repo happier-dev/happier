@@ -1,10 +1,10 @@
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
 
-import { LocalServiceActionKindV1Schema } from '../../../local/services/actions/v1.js';
-import { LocalServiceLaunchTargetSourceV1Schema } from '../../../local/services/launcher/v1.js';
-import { LocalServicePreviewDiagnosticReasonCodeV1Schema } from '../../../local/services/preview/diagnostics/v1.js';
-import { LocalServicePublicExposureModeV1Schema } from '../../../local/services/public/v1.js';
+import { LocalServiceActionKindV1Schema } from '../../../local/services/actions/kinds.js';
+import { LocalServiceLaunchTargetSourceV1Schema } from '../../../local/services/launcher/kinds.js';
+import { LocalServicePreviewDiagnosticReasonCodeV1Schema } from '../../../local/services/preview/diagnostics/kinds.js';
+import { LocalServicePublicExposureModeV1Schema } from '../../../local/services/public/kinds.js';
 
 export const DEFAULT_LOCAL_SERVICE_PREVIEW_MAX_REQUEST_BODY_BYTES = 1024 * 1024;
 export const DEFAULT_LOCAL_SERVICE_PREVIEW_MAX_RESPONSE_BODY_BYTES = 8 * 1024 * 1024;

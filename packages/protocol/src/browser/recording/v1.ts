@@ -9,28 +9,22 @@ import {
 import { BrowserDiagnosticFidelityV1Schema } from '../diagnostics/v1.js';
 import { BrowserViewTargetKindV1Schema } from '../target/v1.js';
 
+import {
+  BrowserRecordingCaptureKindV1Schema,
+  BrowserRecordingRetentionClassV1Schema,
+  type BrowserRecordingCaptureKindV1,
+  type BrowserRecordingRetentionClassV1,
+} from './kinds.js';
+export {
+  BrowserRecordingCaptureKindV1Schema,
+  BrowserRecordingRetentionClassV1Schema,
+  type BrowserRecordingCaptureKindV1,
+  type BrowserRecordingRetentionClassV1,
+} from './kinds.js';
+
 const IdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 const NonNegativeIntSchema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative()));
 const PositiveIntSchema = lazyZodSchema(() => z.number().check(z.int(), z.positive()));
-
-export const BrowserRecordingCaptureKindV1Schema = lazyZodSchema(() => z.enum([
-  'cdpScreencast',
-  'webContentsCapture',
-  'nativeViewCapture',
-  'streamFrameCapture',
-  'mediaRecorder',
-  'unavailable',
-]));
-export type BrowserRecordingCaptureKindV1 = z.infer<typeof BrowserRecordingCaptureKindV1Schema>;
-
-export const BrowserRecordingRetentionClassV1Schema = lazyZodSchema(() => z.enum([
-  'preSend',
-  'attached',
-  'clearOnClose',
-  'clearOnSend',
-  'diagnosticsOnly',
-]));
-export type BrowserRecordingRetentionClassV1 = z.infer<typeof BrowserRecordingRetentionClassV1Schema>;
 
 export const BrowserRecordingRedactionLevelV1Schema = lazyZodSchema(() => z.enum([
   'none',

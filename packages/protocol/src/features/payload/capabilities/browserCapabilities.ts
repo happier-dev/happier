@@ -2,21 +2,19 @@ import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
 
 import { BrowserSemanticAdapterKindV1Schema } from '../../../browser/adapters/kinds.js';
-import {
-  BrowserAutomationActionKindV1Schema,
-  BrowserAutomationFidelityV1Schema,
-} from '../../../browser/automation/v1.js';
+import { BrowserAutomationFidelityV1Schema } from '../../../browser/automation/fidelity.js';
+import { BrowserAutomationActionKindV1Schema } from '../../../browser/automation/kinds.js';
 import {
   BrowserDiagnosticFamilyV1Schema,
   BrowserDiagnosticFidelityV1Schema,
-} from '../../../browser/diagnostics/v1.js';
-import { BrowserContextKindV1Schema } from '../../../browser/context/v1.js';
+} from '../../../browser/diagnostics/kinds.js';
+import { BrowserContextKindV1Schema } from '../../../browser/context/kinds.js';
 import { BrowserPermissionKindV1Schema } from '../../../browser/permissions/v1.js';
 import {
   BrowserRecordingCaptureKindV1Schema,
   BrowserRecordingRetentionClassV1Schema,
-} from '../../../browser/recording/v1.js';
-import { BrowserViewTargetKindV1Schema } from '../../../browser/target/v1.js';
+} from '../../../browser/recording/kinds.js';
+import { BrowserViewTargetKindV1Schema } from '../../../browser/target/kinds.js';
 
 export const BrowserViewTargetCapabilitiesSchema = lazyZodSchema(() => z.object({
     enabled: z._default(z.optional(z.boolean()), false),

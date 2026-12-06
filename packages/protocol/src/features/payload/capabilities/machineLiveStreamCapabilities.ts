@@ -4,7 +4,7 @@ import { z } from '../../../zodRuntimePolicy.js';
 import {
   MachineLiveStreamRelayCapsV1Schema,
   type MachineLiveStreamRelayCaps,
-} from '../../../machines/peer/mediation/stream/v1.js';
+} from '../../../machines/peer/mediation/stream/relayCapsV1.js';
 import type { FeaturesResponse } from '../featuresResponseSchema.js';
 import { isRecord } from '../isRecord.js';
 

@@ -9,48 +9,14 @@ import {
 
 const IdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(256)));
 
-export const LocalServicePreviewDiagnosticReasonCodeV1Schema = lazyZodSchema(() => z.enum([
-  'invalid_preview_resource',
-  'preview_registration_failed',
-  'preview_token_secret_missing',
-  'preview_public_base_url_missing',
-  'preview_not_found',
-  'preview_token_missing',
-  'token_mismatch',
-  'binding_mismatch',
-  'expired',
-  'not_yet_valid',
-  'revoked',
-  'host_origin_unavailable',
-  'https_required',
-  'invalid_public_base_url',
-  'path_mode_degraded',
-  'path_mode_cookie_semantics_unsupported',
-  'service_worker_unavailable_in_path_mode',
-  'cookie_isolated',
-  'cookie_stripped',
-  'upstream_header_stripped',
-  'credentials_stripped',
-  'method_not_allowed',
-  'preview_loop_detected',
-  'request_body_too_large',
-  'response_body_too_large',
-  'response_header_too_large',
-  'upstream_response_invalid',
-  'upstream_stream_failed',
-  'invalid_upgrade_request',
-  'web_socket_unavailable',
-  'pms_observability_unavailable',
-  'pms_relay_unavailable',
-  'dns_tls_not_ready',
-  'public_policy_denied',
-  'public_preview_expired',
-  'public_preview_rate_limited',
-  'public_preview_revoked',
-]));
-export type LocalServicePreviewDiagnosticReasonCodeV1 = z.infer<
-  typeof LocalServicePreviewDiagnosticReasonCodeV1Schema
->;
+import {
+  LocalServicePreviewDiagnosticReasonCodeV1Schema,
+  type LocalServicePreviewDiagnosticReasonCodeV1,
+} from './kinds.js';
+export {
+  LocalServicePreviewDiagnosticReasonCodeV1Schema,
+  type LocalServicePreviewDiagnosticReasonCodeV1,
+} from './kinds.js';
 
 export const LocalServicePreviewDiagnosticSeverityV1Schema = lazyZodSchema(() => z.enum(['info', 'warning', 'error']));
 export type LocalServicePreviewDiagnosticSeverityV1 = z.infer<

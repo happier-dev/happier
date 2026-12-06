@@ -17,16 +17,14 @@ import { PluginDiagnosticDataV1Schema } from '../../../daemon/pluginContribution
 import { asProtocolZod, projectZodProtocolSchema } from '../../../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginContributionIdentityV1Schema } from '../../../plugins/contributionIdentity.js';
 
-export const LocalServiceLaunchTargetSourceV1Schema = lazyZodSchema(() => z.enum([
-  'package_script',
-  'managed_service',
-  'inventory_entry',
-  'registered_preview',
-  'terminal_url',
-  'workspace_file_asset',
-  'recent',
-]));
-export type LocalServiceLaunchTargetSourceV1 = z.infer<typeof LocalServiceLaunchTargetSourceV1Schema>;
+import {
+  LocalServiceLaunchTargetSourceV1Schema,
+  type LocalServiceLaunchTargetSourceV1,
+} from './kinds.js';
+export {
+  LocalServiceLaunchTargetSourceV1Schema,
+  type LocalServiceLaunchTargetSourceV1,
+} from './kinds.js';
 
 const LocalServiceLauncherIdV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(256)));
 const LocalServiceLauncherLabelV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(512)));

@@ -8,7 +8,7 @@ import {
   type LiveActivityRemoteTargetKind,
   type LiveActivityRemoteTransportMode,
   type LiveActivityRemoteUpdateEvent,
-} from './remoteUpdates.js';
+} from './remoteUpdateKinds.js';
 
 const LiveActivityRemoteUpdateCapabilityReasonSchema = lazyZodSchema(() => z.enum([
   'expo_widgets_push_notifications_disabled',

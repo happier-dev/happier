@@ -14,6 +14,22 @@ import { BrowserSemanticAdapterKindV1Schema } from '../adapters/kinds.js';
 import { BrowserDiagnosticsEvalRequestV1Schema } from '../diagnostics/v1.js';
 import { BrowserAutomationErrorCodeV1Schema } from './errors.js';
 import { BrowserAutomationFidelityV1Schema } from './fidelity.js';
+import {
+  BrowserAutomationActionKindV1Schema,
+  BrowserAutomationMutatingActionKindV1Schema,
+  BrowserAutomationReadOnlyActionKindV1Schema,
+  type BrowserAutomationActionKindV1,
+  type BrowserAutomationMutatingActionKindV1,
+  type BrowserAutomationReadOnlyActionKindV1,
+} from './kinds.js';
+export {
+  BrowserAutomationActionKindV1Schema,
+  BrowserAutomationMutatingActionKindV1Schema,
+  BrowserAutomationReadOnlyActionKindV1Schema,
+  type BrowserAutomationActionKindV1,
+  type BrowserAutomationMutatingActionKindV1,
+  type BrowserAutomationReadOnlyActionKindV1,
+} from './kinds.js';
 import { rejectUnsafeBrowserEgressKeys } from '../diagnostics/egress/keyRejection.js';
 import {
   redactBrowserAutomationActionResultDetails,
@@ -55,55 +71,6 @@ export const BrowserAutomationSecretFillRequestV1Schema = lazyZodSchema(() => z.
   submit: z.optional(z.strictObject({ controlId: IdSchema, locator: IdSchema, label: IdSchema, consequence: IdSchema })),
 }));
 export type BrowserAutomationSecretFillRequestV1 = z.infer<typeof BrowserAutomationSecretFillRequestV1Schema>;
-
-export const BrowserAutomationReadOnlyActionKindV1Schema = lazyZodSchema(() => z.enum([
-  'getStatus',
-  'snapshot',
-  'semanticSnapshot',
-  'queryElements',
-  'getDiagnosticsSummary',
-  'getActionTimeline',
-  'waitFor',
-  'clipboardRead',
-  'download',
-  'getInteractionState',
-]));
-export type BrowserAutomationReadOnlyActionKindV1 = z.infer<
-  typeof BrowserAutomationReadOnlyActionKindV1Schema
->;
-
-export const BrowserAutomationMutatingActionKindV1Schema = lazyZodSchema(() => z.enum([
-  'navigate',
-  'reload',
-  'goBack',
-  'goForward',
-  'click',
-  'tap',
-  'type',
-  'press',
-  'scroll',
-  'hover',
-  'focus',
-  'select',
-  'setValue',
-  'upload',
-  'clipboardWrite',
-  'clipboardCut',
-  'answerDialog',
-  'drag',
-  'evaluate',
-  'startElementPicker',
-  'cancelElementPicker',
-]));
-export type BrowserAutomationMutatingActionKindV1 = z.infer<
-  typeof BrowserAutomationMutatingActionKindV1Schema
->;
-
-export const BrowserAutomationActionKindV1Schema = lazyZodSchema(() => z.enum([
-  ...BrowserAutomationReadOnlyActionKindV1Schema.options,
-  ...BrowserAutomationMutatingActionKindV1Schema.options,
-]));
-export type BrowserAutomationActionKindV1 = z.infer<typeof BrowserAutomationActionKindV1Schema>;
 
 export const BrowserAutomationAdapterCapabilityKindV1Schema = lazyZodSchema(() => z.enum([
   'snapshot',

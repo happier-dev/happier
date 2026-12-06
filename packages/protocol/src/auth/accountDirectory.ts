@@ -22,6 +22,24 @@ import {
 } from '../connectivity/iroh/endpointDescriptorV1.js';
 import { PrivateLabelReadV1Schema, PrivateLabelStoredV1Schema } from '../crypto/privateLabelSchemaV1.js';
 
+import {
+  ACCOUNT_DIRECTORY_MAX_ENDPOINTS,
+  ACCOUNT_DIRECTORY_MAX_LABEL_UTF8_BYTES,
+  HomeConnectionDescriptorV1Schema,
+  HomeConnectionEndpointV1Schema,
+  StoredHomeConnectionDescriptorV1Schema,
+  type HomeConnectionDescriptorV1,
+  type HomeConnectionEndpointV1,
+} from './homeConnectionDescriptorV1.js';
+export {
+  ACCOUNT_DIRECTORY_MAX_ENDPOINTS,
+  ACCOUNT_DIRECTORY_MAX_LABEL_UTF8_BYTES,
+  HomeConnectionDescriptorV1Schema,
+  HomeConnectionEndpointV1Schema,
+  StoredHomeConnectionDescriptorV1Schema,
+  type HomeConnectionDescriptorV1,
+  type HomeConnectionEndpointV1,
+} from './homeConnectionDescriptorV1.js';
 export {
   IrohEndpointDescriptorV1Schema,
   IrohRelayUrlsV1Schema,
@@ -76,8 +94,6 @@ export const ACCOUNT_DIRECTORY_ASSERTION_MAX_LIFETIME_MS = 5 * 60 * 1000;
 /** Redemption may apply this bounded skew; schema validation remains clock-independent. */
 export const ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS = 30 * 1000;
 
-export const ACCOUNT_DIRECTORY_MAX_ENDPOINTS = 16;
-export const ACCOUNT_DIRECTORY_MAX_LABEL_UTF8_BYTES = 128;
 export const ACCOUNT_DIRECTORY_MAX_ID_UTF8_BYTES = 256;
 /** Existing ordinary Home-token boundary shared with direct enrollment. */
 export const ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_TOKEN_UTF8_BYTES = 4_096;
@@ -163,35 +179,6 @@ const SealedOtherHomeTokenBase64UrlSchema = lazyZodSchema(() => z.string().check
 
 const PositiveRevisionSchema = lazyZodSchema(() => z.number().check(z.int(), z.positive(), z.maximum(Number.MAX_SAFE_INTEGER)));
 const TimestampMsSchema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)));
-
-// The Iroh endpoint sub-descriptor is owned by the shared connectivity module
-// (`connectivity/iroh/endpointDescriptorV1.ts`) and re-exported above; the
-// union variant below composes it without redefining the wire shape.
-const HttpsEndpointDescriptorV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('https'),
-  url: HomeApplicationOriginV1Schema,
-}));
-
-export const HomeConnectionEndpointV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  HttpsEndpointDescriptorV1Schema,
-  // Extend keeps the canonical schema's strict/unknown-field rejection while
-  // adding the outer endpoint-union discriminant.
-  z.extend(IrohEndpointDescriptorV1Schema, { kind: z.literal('iroh') }),
-]));
-export type HomeConnectionEndpointV1 = z.infer<typeof HomeConnectionEndpointV1Schema>;
-
-export const HomeConnectionDescriptorV1Schema = lazyZodSchema(() => z.strictObject({
-  v: z.literal(1),
-  homeServerIdentityId: ServerIdentityIdSchema,
-  canonicalServerUrl: HomeApplicationOriginV1Schema,
-  revision: PositiveRevisionSchema,
-  endpoints: z.array(HomeConnectionEndpointV1Schema).check(z.minLength(1), z.maxLength(ACCOUNT_DIRECTORY_MAX_ENDPOINTS)),
-  machineRelayUrls: z.optional(IrohRelayUrlsV1Schema),
-}));
-export type HomeConnectionDescriptorV1 = z.infer<typeof HomeConnectionDescriptorV1Schema>;
-
-/** Device-persisted read projection only; live descriptor admission remains strict. */
-export const StoredHomeConnectionDescriptorV1Schema = createStoredReadSchema(HomeConnectionDescriptorV1Schema);
 
 function normalizeHomeApplicationOriginV1(value: string): string {
   return new URL(HomeApplicationOriginV1Schema.parse(value)).toString().replace(/\/+$/u, '');

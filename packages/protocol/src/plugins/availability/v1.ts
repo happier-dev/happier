@@ -61,6 +61,16 @@ import {
   type PluginMachineMaterializationRefV1,
 } from './materializationRefV1.js';
 import {
+  PluginUiArtifactHostingCapabilityV1ReadSchema,
+  PluginUiArtifactHostingCapabilityV1Schema,
+  type PluginUiArtifactHostingCapabilityV1,
+} from './uiArtifactHostingCapabilityV1.js';
+export {
+  PluginUiArtifactHostingCapabilityV1ReadSchema,
+  PluginUiArtifactHostingCapabilityV1Schema,
+  type PluginUiArtifactHostingCapabilityV1,
+} from './uiArtifactHostingCapabilityV1.js';
+import {
   PluginReleaseRefV1Schema,
   PluginReleaseVersionV1Schema,
   type PluginReleaseRefV1,
@@ -304,22 +314,6 @@ export function mergePluginReleaseUiSlotsV1(
   }
   return uiSlots;
 }
-
-function createPluginUiArtifactHostingCapabilityV1Schema(strict: boolean) {
-  const object = strict ? z.strictObject : z.object;
-  return z.union([
-    object({ enabled: z.literal(false) }),
-    object({
-      enabled: z.literal(true),
-      maxArtifactBytes: z.number().check(z.int(), z.positive()),
-      maxAccountBytes: z.number().check(z.int(), z.positive()),
-    }).check(z.refine((value) => value.maxAccountBytes >= value.maxArtifactBytes, 'The Account hosting limit must admit one artifact.')),
-  ]);
-}
-export const PluginUiArtifactHostingCapabilityV1ReadSchema = lazyZodSchema(() => createPluginUiArtifactHostingCapabilityV1Schema(false));
-/** Authoring remains closed; the feature response reads the same union tolerantly. */
-export const PluginUiArtifactHostingCapabilityV1Schema = lazyZodSchema(() => createPluginUiArtifactHostingCapabilityV1Schema(true));
-export type PluginUiArtifactHostingCapabilityV1 = z.infer<typeof PluginUiArtifactHostingCapabilityV1Schema>;
 
 export const PluginAccountPluginUiArtifactLinkV1Schema = lazyZodSchema(() => z.strictObject({
   release: PluginReleaseRefV1Schema,

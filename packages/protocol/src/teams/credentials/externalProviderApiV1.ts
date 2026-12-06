@@ -15,8 +15,10 @@ import { UsageObservationTokensSchema } from '../../usage/usageAnalyticsContract
 import { TeamCredentialSourceBindingV1Schema } from './sourceBindingV1.js';
 import { TeamCredentialUsageLimitDenialV1Schema } from './usageV1.js';
 
-/** Stable public base URL used by compatible OpenAI and Anthropic clients. */
-export const TEAM_CREDENTIAL_EXTERNAL_PROVIDER_API_BASE_PATH_V1 = '/api/provider-broker/v1' as const;
+export {
+  TEAM_CREDENTIAL_EXTERNAL_PROVIDER_API_BASE_PATH_V1,
+  TEAM_CREDENTIAL_EXTERNAL_PROVIDER_PROTOCOLS_V1,
+} from './externalApiCapabilityKindsV1.js';
 export const TEAM_CREDENTIAL_EXTERNAL_PROVIDER_ADMISSION_HTTP_PATH_V1 = '/v1/teams/credential-resources/broker/external/admit' as const;
 export const TEAM_CREDENTIAL_EXTERNAL_PROVIDER_TERMINAL_USAGE_HTTP_PATH_V1 = '/v1/teams/credential-resources/broker/external/terminal-usage' as const;
 export const TEAM_CREDENTIAL_EXTERNAL_PROVIDER_OPERATION_RETIRE_EVENT_V1 = 'team-credential-external-provider-operation-retire-v1' as const;
@@ -86,13 +88,6 @@ export const TEAM_CREDENTIAL_EXTERNAL_PROVIDER_HTTP_ROUTES_V1 = Object.freeze({
   TeamCredentialExternalProviderRouteV1,
   Readonly<{ method: 'GET' | 'POST'; publicPath: string; providerPath: string; inference: boolean }>
 >>);
-
-/** Exact request-policy protocol families exposed by the public ingress. */
-export const TEAM_CREDENTIAL_EXTERNAL_PROVIDER_PROTOCOLS_V1 = Object.freeze([
-  'openai_responses',
-  'openai_chat_completions',
-  'anthropic_messages',
-] as const);
 
 /**
  * Strict Home-edge to broker-application DTO. Machine selection and local

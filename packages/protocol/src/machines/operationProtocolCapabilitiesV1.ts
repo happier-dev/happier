@@ -5,12 +5,18 @@ import { IrohEndpointDescriptorV1Schema } from '../connectivity/iroh/endpointDes
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '../account/encryptionMode.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
 
-export const MachineOperationProtocolVersionsV1Schema = lazyZodSchema(() => z.readonly(z
-  .tuple([z.literal(1)])));
-
-export const MachineOperationProtocolCapabilityV1Schema = lazyZodSchema(() => z.readonly(z.strictObject({
-    protocolVersions: MachineOperationProtocolVersionsV1Schema,
-  })));
+import {
+  MachineOperationProtocolCapabilityV1Schema,
+  MachineOperationProtocolVersionsV1Schema,
+  MachineSessionSpawnProtocolCapabilityV1Schema,
+  type MachineOperationProtocolCapabilityV1,
+} from './operationProtocolCapabilityPrimitivesV1.js';
+export {
+  MachineOperationProtocolCapabilityV1Schema,
+  MachineOperationProtocolVersionsV1Schema,
+  MachineSessionSpawnProtocolCapabilityV1Schema,
+  type MachineOperationProtocolCapabilityV1,
+} from './operationProtocolCapabilityPrimitivesV1.js';
 
 const MachineProviderBrokerOperationProtocolCapabilitySchema = lazyZodSchema(() => z.readonly(z.strictObject({
   protocolVersions: z.union([
@@ -22,16 +28,6 @@ const MachineProviderBrokerOperationProtocolCapabilitySchema = lazyZodSchema(() 
     z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(3), z.literal(4)])),
     z.readonly(z.tuple([z.literal(1), z.literal(2)])),
     z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(3)])),
-  ]),
-})));
-
-/** Spawn V3 observes committed birth; V4 recovers asleep birth and admitted pre-Agent setup. */
-export const MachineSessionSpawnProtocolCapabilityV1Schema = lazyZodSchema(() => z.readonly(z.strictObject({
-  protocolVersions: z.union([
-    MachineOperationProtocolVersionsV1Schema,
-    z.readonly(z.tuple([z.literal(1), z.literal(2)])),
-    z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(3)])),
-    z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(3), z.literal(4)])),
   ]),
 })));
 
@@ -116,9 +112,6 @@ export const MachineOperationProtocolCapabilitiesV1StoredReadSchema = createStor
   MachineOperationProtocolCapabilitiesV1Schema,
 );
 
-export type MachineOperationProtocolCapabilityV1 = z.infer<
-  typeof MachineOperationProtocolCapabilityV1Schema
->;
 export type MachineOperationProtocolCapabilitiesV1 = z.infer<
   typeof MachineOperationProtocolCapabilitiesV1Schema
 >;

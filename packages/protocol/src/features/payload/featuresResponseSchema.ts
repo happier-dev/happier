@@ -1,12 +1,12 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
+import { HomeApplicationOriginV1Schema } from '../../auth/homeApplicationOriginV1.js';
 import {
   ACCOUNT_DIRECTORY_MAX_LABEL_UTF8_BYTES,
-  HomeApplicationOriginV1Schema,
   HomeConnectionDescriptorV1Schema,
   type HomeConnectionDescriptorV1,
-} from '../../auth/accountDirectory.js';
+} from '../../auth/homeConnectionDescriptorV1.js';
 import { CapabilitiesSchema, type Capabilities } from './capabilities/capabilitiesSchema.js';
 import { FeatureGatesSchema, type FeatureGates } from './featureGatesSchema.js';
 import { isRecord } from './isRecord.js';

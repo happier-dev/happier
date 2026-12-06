@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
-import { ManagedGuestCliBuildTargetV1Schema } from '../../../machines/managed/providerFactsV1.js';
+import { ManagedGuestCliBuildTargetV1Schema } from '../../../machines/managed/guestCliBuildTargetV1.js';
 
 /** Exact source archive bytes, captured in the existing enrollment admission. */
 export const GuestCliPayloadV1Schema = lazyZodSchema(() => z.strictObject({

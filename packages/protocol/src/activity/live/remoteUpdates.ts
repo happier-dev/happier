@@ -16,6 +16,22 @@ import type { NativePermissionChoicesV1, NativePermissionChoiceAvailabilityV1 } 
 import type { ReviewFindingSeverity } from '../../reviews/reviewFindingClassification.js';
 import type { WorkflowRunStepProgressV1 } from '../../workflows/workflowProgressV1.js';
 import type { ExecutionRunPublicState } from '../../execution/runs/responseSchemas.js';
+import {
+  LiveActivityRemoteTargetKindSchema,
+  LiveActivityRemoteTransportModeSchema,
+  LiveActivityRemoteUpdateEventSchema,
+  type LiveActivityRemoteTargetKind,
+  type LiveActivityRemoteTransportMode,
+  type LiveActivityRemoteUpdateEvent,
+} from './remoteUpdateKinds.js';
+export {
+  LiveActivityRemoteTargetKindSchema,
+  LiveActivityRemoteTransportModeSchema,
+  LiveActivityRemoteUpdateEventSchema,
+  type LiveActivityRemoteTargetKind,
+  type LiveActivityRemoteTransportMode,
+  type LiveActivityRemoteUpdateEvent,
+} from './remoteUpdateKinds.js';
 import { buildAgentRequestSemanticSummary, formatAgentRequestAskHeadline, type AgentRequestSemanticSummary } from '../agentRequestSummary.js';
 
 export const HAPPIER_FOCUS_LIVE_ACTIVITY_NAME = 'HappierFocusLiveActivity';
@@ -119,23 +135,6 @@ export function createActivityLiveSessionTarget(sessionId: string, serverId?: st
 export function encodeHappierFocusLiveActivityContent(content: unknown): { name: string; props: string } {
   return { name: HAPPIER_FOCUS_LIVE_ACTIVITY_NAME, props: JSON.stringify(content) };
 }
-
-export const LiveActivityRemoteTransportModeSchema = lazyZodSchema(() => z.enum([
-  'hosted_happier_relay',
-  'direct_apns',
-  'background_wake_best_effort',
-]));
-export type LiveActivityRemoteTransportMode = z.infer<typeof LiveActivityRemoteTransportModeSchema>;
-
-export const LiveActivityRemoteTargetKindSchema = lazyZodSchema(() => z.enum([
-  'expo_push_token',
-  'activitykit_update_token',
-  'activitykit_push_to_start_token',
-]));
-export type LiveActivityRemoteTargetKind = z.infer<typeof LiveActivityRemoteTargetKindSchema>;
-
-export const LiveActivityRemoteUpdateEventSchema = lazyZodSchema(() => z.enum(['update', 'end']));
-export type LiveActivityRemoteUpdateEvent = z.infer<typeof LiveActivityRemoteUpdateEventSchema>;
 
 export const HappierFocusLiveActivityAttentionStateSchema = SessionAwarenessPresentationStateV1Schema;
 export type HappierFocusLiveActivityAttentionState =
