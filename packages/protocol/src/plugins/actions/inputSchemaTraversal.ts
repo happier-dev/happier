@@ -40,6 +40,18 @@ function dereferenceSchemaNode(
  */
 export function expandDeclaredInputAlternatives(
   schema: PluginJsonSchemaV2,
+  root: PluginJsonSchemaV2,
+  visited?: Set<PluginJsonSchemaV2>,
+): readonly PluginJsonSchemaV2[];
+export function expandDeclaredInputAlternatives(
+  schema: PluginJsonSchemaV2,
+  visited: Set<PluginJsonSchemaV2>,
+): readonly PluginJsonSchemaV2[];
+export function expandDeclaredInputAlternatives(
+  schema: PluginJsonSchemaV2,
+): readonly PluginJsonSchemaV2[];
+export function expandDeclaredInputAlternatives(
+  schema: PluginJsonSchemaV2,
   rootOrVisited?: PluginJsonSchemaV2 | Set<PluginJsonSchemaV2>,
   visited?: Set<PluginJsonSchemaV2>,
 ): readonly PluginJsonSchemaV2[] {

@@ -70,8 +70,8 @@ describe('compactPluginJsonSchemaV2 and $ref-aware inputSchemaTraversal', () => 
     expect(resolveDeclaredInputLeaves(cyclicRoot, 'next.label')?.[0]?.type).toBe('string');
 
     // Callers using Array.prototype.flatMap(expandDeclaredInputAlternatives) pass
-    // (schema, index, array); traversal must ignore non-schema/non-Set extra args.
-    const flatMapped = (leaves ?? []).flatMap(expandDeclaredInputAlternatives as unknown as (s: PluginJsonSchemaV2, i: number, a: readonly PluginJsonSchemaV2[]) => readonly PluginJsonSchemaV2[]);
+    // (schema, index, array); must typecheck and run cleanly without a cast.
+    const flatMapped = (leaves ?? []).flatMap(expandDeclaredInputAlternatives);
     expect(flatMapped).toHaveLength(2);
     expect(flatMapped.every(arm => arm.type === 'string')).toBe(true);
   });
