@@ -2719,8 +2719,13 @@ export function useActiveMachineFacts(enabled = true, presented = true): Machine
 }
 
 /**
- * One fact derived from one Home's visible inventory. Any machine's publication replaces the list, so a reader
- * that needs only a name, a count or a boolean selects it here and redraws only when that value changes.
+ * One fact derived from one Home's visible inventory. A reader that needs only a name, a count or a boolean
+ * selects it here and redraws only when that value changes. Without field demand, `select` reads the inventory
+ * presentation owner's `launch` list: a row keeps its identity across a publication that changes only its daemon
+ * resource channel and record timestamps (socket ingress stamps `updatedAt` on every update), so another Machine's
+ * resource sample does no selection work. Held rows can carry an older `seq`, `daemonStateVersion`, resource
+ * sample, `activeAt` or `updatedAt`; presence is read through the linked activity, and a selector that needs those
+ * channels reads raw records instead.
  * `select` must be stable and return a value comparable with `Object.is`; it reruns only when the list changes.
  * Field demand uses caller-held membership and the exact Machine field owner, so unrelated publications do no selection work.
  */
@@ -2730,18 +2735,20 @@ export function useMachineListForServerSelection<T>(serverId: string, select: (m
   }[keyof MachineFieldContent][] }>,
 ): T {
   const store = getStorage();
+  const owner = machineInventoryPresentation(store);
   const selector = React.useMemo(() => {
     let last: { list: Machine[] | null; value: T } | null = null;
     return (state: StorageState, refresh = false): T => {
       // Exact-field readers retain this selector's snapshot between owner notifications,
       // including incidental renders caused by a sibling inventory subscription.
       if (demand && last && !refresh) return last.value;
-      const list = readMachineListForServer(state, serverId);
+      // Demanded fields can include the resource channel the launch list holds back, so they read the raw rows.
+      const list = demand ? readMachineListForServer(state, serverId) : owner.home(state, serverId, 'launch');
       if (last?.list === list) return last.value;
-      last = { list, value: select(selectVisibleMachines(list) ?? emptyArray as Machine[]) };
+      last = { list, value: select((demand ? selectVisibleMachines(list) : list) ?? emptyArray as Machine[]) };
       return last.value;
     };
-  }, [demand, select, serverId]);
+  }, [demand, owner, select, serverId]);
   const getSnapshot = React.useCallback(() => selector(store.getState()), [selector, store]);
   const subscribe = React.useCallback((listener: () => void) => {
     if (!demand) return store.subscribe(listener, { machineListByServerId: true });
