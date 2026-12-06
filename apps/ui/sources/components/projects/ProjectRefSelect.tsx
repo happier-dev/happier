@@ -1,12 +1,22 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
+import {
+  HappierField,
+  HappierFieldBoxChevron,
+  HappierFieldBoxTrigger,
+  HappierPressable,
+} from '@happier-dev/plugin-ui/presentation';
 
+import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import {
   DropdownMenu,
   type DropdownMenuItem,
 } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
+import { Text } from '@/components/ui/text/Text';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 
@@ -35,6 +45,9 @@ export const ProjectRefSelect = React.memo(function ProjectRefSelect(
     defaultIsPrompt?: boolean;
     /** A ref suggestion for the Other prompt (the default ref). */
     placeholder?: string;
+    /** Raw default branch name (e.g. "main") for flow presentation ("main" + quiet trailing "default"). */
+    defaultBranchName?: string | null;
+    presentation?: 'item' | 'flow';
     disabled?: boolean;
     compact?: boolean;
     onChange: (value: string | null) => void;
@@ -42,6 +55,7 @@ export const ProjectRefSelect = React.memo(function ProjectRefSelect(
 ) {
   const { onChange, placeholder, title, value } = props;
   const { theme } = useUnistyles();
+  const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
   const [open, setOpen] = React.useState(false);
   // Every ref is a branch or revision: the value and each ref choice carry the branch mark (lab deploy-target dt9 #6).
   // One glyph size with every field mark (lab dt12: 16), so the value starts where the other fields' values do.
@@ -77,6 +91,63 @@ export const ProjectRefSelect = React.memo(function ProjectRefSelect(
     },
     [onChange, placeholder, title, value],
   );
+  if (props.presentation === 'flow') {
+    const fieldColors = resolveFieldBoxColors(theme, { focused: open, disabled: props.disabled === true });
+    const showSplitDefault = value === null && !props.defaultIsPrompt && Boolean(props.defaultBranchName);
+    const displayValue = showSplitDefault ? props.defaultBranchName! : (value ?? props.defaultLabel);
+    return (
+      <HappierField
+        testID={`${props.testID}.field`}
+        label={title}
+        disabled={props.disabled}
+        theme={pluginTheme}
+      >
+        <DropdownMenu
+          testID={props.testID}
+          open={open && props.disabled !== true}
+          onOpenChange={(next) => setOpen(props.disabled === true ? false : next)}
+          items={items}
+          selectedId={value === null ? DEFAULT_ID : `ref:${value}`}
+          onSelect={select}
+          matchTriggerWidth
+          trigger={({ toggle }) => (
+            <HappierPressable
+              testID={`${props.testID}.trigger`}
+              accessibilityRole="button"
+              accessibilityLabel={title}
+              expanded={open}
+              disabled={props.disabled}
+              onPress={toggle}
+            >
+              <HappierFieldBoxTrigger
+                colors={fieldColors}
+                leading={value === null && props.defaultIsPrompt ? undefined : branchMark}
+                trailing={
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 }}>
+                    {showSplitDefault ? (
+                      <Text variant="meta" numberOfLines={1} style={{ color: theme.colors.text.tertiary }}>
+                        {t('common.default').toLocaleLowerCase()}
+                      </Text>
+                    ) : null}
+                    <HappierFieldBoxChevron open={open} color={fieldColors.chevronColor} />
+                  </View>
+                }
+                span="column"
+              >
+                <Text
+                  variant="body"
+                  numberOfLines={1}
+                  style={{ color: value === null && props.defaultIsPrompt ? theme.colors.text.tertiary : theme.colors.text.primary }}
+                >
+                  {displayValue}
+                </Text>
+              </HappierFieldBoxTrigger>
+            </HappierPressable>
+          )}
+        />
+      </HappierField>
+    );
+  }
   return (
     <DropdownMenu
       testID={props.testID}

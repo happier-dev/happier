@@ -232,7 +232,16 @@ const DeploymentEnvironmentFlatRow = React.memo(function DeploymentEnvironmentFl
     [deployingStepCaption, row],
   );
   const line = deploymentEnvironmentRowLine(lineRow, deployingAuthor, { columns: showColumns, hereMachine });
-  const leadState = deploymentEnvironmentRowLeadState(row, { columns: showColumns });
+  // On narrow/phone rows, status renders in its own trailing column (R3 fix 10), never inline in the subtitle.
+  const phoneStateNode = !showColumns
+    ? (row.stateWord ? (
+        <DeploymentEnvironmentStateMark state={row.stateWord} variant="list" testID={`${testID}.stateWord`} />
+      ) : row.removedAtMs !== undefined ? (
+        <DeploymentRemovedState atMs={row.removedAtMs} testID={`${testID}.stateWord`} />
+      ) : row.state ? (
+        <EnvironmentStateWord row={row} />
+      ) : null)
+    : null;
 
   const metaStyle = React.useMemo(() => ({
     ...Typography.variant('meta'),
@@ -246,7 +255,7 @@ const DeploymentEnvironmentFlatRow = React.memo(function DeploymentEnvironmentFl
   const facts = showColumns
     ? contributedByline.filter((fact) => !shownColumnKeySet.has(fact.field.id))
     : contributedByline.slice(0, 2);
-  const hasByline = Boolean(leadState || ageNode || line || facts.length > 0);
+  const hasByline = Boolean(ageNode || line || facts.length > 0);
 
   return (
     <View>
@@ -284,7 +293,6 @@ const DeploymentEnvironmentFlatRow = React.memo(function DeploymentEnvironmentFl
             </Text>
             {hasByline ? (
               <View style={flatStyles.bylineRow}>
-                {leadState ? <EnvironmentStateWord row={row} /> : null}
                 {ageNode ? (
                   <View style={flatStyles.bylineTextWrap}>{ageNode}</View>
                 ) : line ? (
@@ -304,6 +312,11 @@ const DeploymentEnvironmentFlatRow = React.memo(function DeploymentEnvironmentFl
               </View>
             ) : null}
           </View>
+          {phoneStateNode ? (
+            <View testID={`${testID}:column:state`} style={flatStyles.phoneStateCell}>
+              {phoneStateNode}
+            </View>
+          ) : null}
           {showColumns ? visibleColumns.map((column) => {
             const isEnd = column.align === 'end';
             const isState = !('field' in column) && column.key === 'state';
@@ -347,20 +360,22 @@ const DeploymentEnvironmentFlatRow = React.memo(function DeploymentEnvironmentFl
             );
           }) : null}
         </Pressable>
-        <View style={flatStyles.menuSlot}>
-          <ContextMenu
-            open={menuOpen}
-            onOpenChange={setMenuOpen}
-            trigger=""
-            triggerIcon="more"
-            triggerTextTone="secondary"
-            triggerSize="small"
-            triggerAccessibilityLabel={t('common.more')}
-            testID={`${testID}.menu`}
-            items={props.secondaryActions}
-            onSelect={handleSelectAction}
-          />
-        </View>
+        {showColumns ? (
+          <View style={flatStyles.menuSlot}>
+            <ContextMenu
+              open={menuOpen}
+              onOpenChange={setMenuOpen}
+              trigger=""
+              triggerIcon="more"
+              triggerTextTone="secondary"
+              triggerSize="small"
+              triggerAccessibilityLabel={t('common.more')}
+              testID={`${testID}.menu`}
+              items={props.secondaryActions}
+              onSelect={handleSelectAction}
+            />
+          </View>
+        ) : null}
       </View>
     </View>
   );
@@ -535,7 +550,7 @@ function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & R
           <ItemGroupDefaultSurfaceProvider value="flat">
             <ItemGroup header="none" surface="none" testID={props.testID}>{flatList}</ItemGroup>
           </ItemGroupDefaultSurfaceProvider>
-        ) : <PageContentColumn testID={props.testID}>{flatList}</PageContentColumn>}
+        ) : <PageContentColumn testID={props.testID} style={phone ? flatStyles.phoneGutter : undefined}>{flatList}</PageContentColumn>}
       </ListPresentationProvider>
     </HappierColumnEdgeContext.Provider>
   );
@@ -798,6 +813,16 @@ const flatStyles = StyleSheet.create((theme) => ({
     justifyContent: 'flex-end',
     alignItems: 'center',
     flexShrink: 0,
+  },
+  phoneStateCell: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    flexShrink: 0,
+    marginLeft: theme.space.s8,
+  },
+  phoneGutter: {
+    paddingHorizontal: HAPPIER_PAGE_METRICS.sheetInsetPx,
   },
   menuSlot: {
     flexShrink: 0,

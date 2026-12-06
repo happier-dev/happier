@@ -33,7 +33,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { HappierDecisionBlock, HappierField, HappierFieldRow, HappierInlineStateRow, HappierPressable, HappierRadioChoiceList, HappierSectionRule, HappierToggle, type HappierRadioChoiceOption } from '@happier-dev/plugin-ui/presentation';
 import { useConnectedAccountTargetLabel } from '@/components/settings/connectedServices/account/useConnectedAccountTargetLabel';
-import { storage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { FieldLayout, FieldValue } from '@/components/ui/lists/FieldRow';
@@ -114,6 +114,7 @@ import { DeploymentDeployerFields } from './DeploymentDeployerFields';
 import { DeploymentTemplateDomainRows, projectDeploymentTemplateDomainChoices } from './DeploymentTemplateDomainRows';
 import { DeploymentTemplateChoices, missingDeploymentTemplateVariable, type DeploymentTemplateChoicesValue } from './DeploymentTemplateChoices';
 import { useDeployHostReadiness } from './EnvironmentMachineChoice';
+import type { DeployHostReadiness } from '@happier-dev/protocol/deployments/deployHostReadiness';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { MachineSetupPlanReview, describeMachineSetupPlanFailure, describeMachineSetupReviewUnavailable } from '@/components/settings/machines/managed/MachineSetupPlanReview';
 import { MachineSetupRecipeInputs } from '@/components/settings/machines/managed/MachineSetupRecipeInputs';
@@ -378,6 +379,10 @@ export const DeploymentEnvironmentDraft = React.memo(
        * ("Looked after by" field/menu, token info block, and v6 billing blocks).
        */
       alwaysOnSlot?: React.ReactNode;
+      /** Optional pre-checked host readiness (e.g. dev specimens without a live front-door setup plan RPC). */
+      hostReadiness?: DeployHostReadiness;
+      /** Optional pre-resolved finite retention policy label (e.g. dev specimens without a live managed inventory read). */
+      retentionPolicy?: string | null;
     }>,
   ) {
     const projectSelection = props.projectChoice?.selection;
@@ -674,9 +679,9 @@ export const DeploymentEnvironmentDraft = React.memo(
     const imagePortNumber = configure.port.value ?? Number.NaN;
     // A Compose Environment reads the chosen Machine's readiness once; required host settings and an explicit
     // Review precede its setup Plan. Saving can wait for it; nothing runs until Apply.
-    const readHostSetup = !stepped || configureVisited;
+    const readHostSetup = props.hostReadiness === undefined && (!stepped || configureVisited);
     const host = useDeployHostReadiness(!readHostSetup || onPlatform || creatingMachine ? null : props.lifetime,
-      onPlatform || creatingMachine || chosenPresence !== 'online' ? null : chosen?.id ?? null);
+      !readHostSetup || onPlatform || creatingMachine || chosenPresence !== 'online' ? null : chosen?.id ?? null);
     const [hostApply, setHostApply] = React.useState<Readonly<{ pending: boolean; error: string | null }>>(HOST_APPLY_IDLE);
     React.useEffect(() => setHostApply(HOST_APPLY_IDLE), [chosen?.id]);
     const applyHostSetup = async () => {
@@ -1265,7 +1270,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       : source?.repository?.provider.displayName ?? null;
     const sourceIsRepository = source?.repository != null;
     const platformAccountRef = onPlatform ? readPreparedPlatformAccount(platformProvider) : null;
-    const platformAccountProfile = storage((state) => {
+    const platformAccountProfile = useStorage((state) => {
       if (!platformAccountRef) return null;
       const accountId = props.lifetime?.scope.accountId ?? null;
       if (accountId !== null && state.profile.id !== accountId) return null;
@@ -1543,6 +1548,8 @@ export const DeploymentEnvironmentDraft = React.memo(
                 machineId={chosen?.id ?? null}
                 value={retention}
                 onChange={setRetention}
+                policyOverride={props.retentionPolicy}
+                presentation={stepped ? 'flow' : 'item'}
               />
             );
     const noMachine = machines.length === 0 && machineId === null;
@@ -1590,6 +1597,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         {...(onPlatform ? { subtitle: t('projects.deployments.platformLink.deploysFromBody') }
           : soleTarget?.subtitle ? { subtitle: soleTarget.subtitle } : {})}
         awayMachinesChoosable={!stepped}
+        presentation={stepped ? 'flow' : 'field'}
         onSelectMachine={(machine) => setMachineId(machine.id)}
       />
     );
@@ -1723,8 +1731,9 @@ export const DeploymentEnvironmentDraft = React.memo(
               onWaitingForChange={stepped ? setPlatformWaitingFor : undefined} onCreatingChange={stepped ? setPlatformCreating : undefined} renderSetup={renderSetup}
               onApproval={onApprovalRequested} onClose={props.onDiscard} />
           ) : null;
-    const hostNeedsReview = !onPlatform && chosen !== null
-      && ((Boolean(host.setup) && !host.prepared) || (!host.setup && host.readiness === 'unknown' && !awayMachine));
+    const hostReadiness = props.hostReadiness ?? host.readiness;
+    const hostNeedsReview = !onPlatform && chosen !== null && props.hostReadiness !== 'ready'
+      && ((Boolean(host.setup) && !host.prepared) || (!host.setup && hostReadiness === 'unknown' && !awayMachine));
     // Setup's first deploy to a fresh Machine (lab deploy-target-step r4/r5): one calm line names the prerequisite and its
     // one action; the recipe's own questions open behind that action, never as a form at rest under the map.
     const hostSetupAtRest = stepped && !hostSetupOpen && hostNeedsReview && Boolean(host.setup);
@@ -1847,12 +1856,14 @@ export const DeploymentEnvironmentDraft = React.memo(
                   testID="project-deployments.draft.ref"
                   title={t('projects.deployments.branch')}
                   value={ref}
+                  defaultBranchName={defaultBranch}
                   defaultLabel={
                     defaultBranch
                       ? t('projects.deployments.branchDefault', { ref: defaultBranch })
                       : t('projects.deployments.branchChoose')
                   }
                   defaultIsPrompt={!defaultBranch}
+                  presentation="flow"
                   compact={false}
                   onChange={setRef}
                 />,
@@ -1860,6 +1871,7 @@ export const DeploymentEnvironmentDraft = React.memo(
                   key="buildStrategy"
                   title={t('projects.deployments.preparation.railpack.buildStrategy')}
                   testIDPrefix="project-deployments.draft.buildStrategy"
+                  presentation="flow"
                   accessoryLayout="stacked"
                   value={repositoryBuild}
                   onChange={setRepositoryBuild}
@@ -2064,6 +2076,8 @@ export const DeploymentEnvironmentDraft = React.memo(
       <DeploymentDeployerFields mode={deployerMode} principals={deployerPrincipals}
         scope={props.lifetime?.scope ?? null} lifetime={props.lifetime} source={source}
         owner={projectSelection && 'newProject' in projectSelection ? projectSelection.newProject.owner : undefined} editable disabled={saving}
+        label={stepped ? t('projects.deployments.whoMayDeploy') : undefined}
+        presentation={stepped ? 'flow' : 'item'}
         onModeChange={setDeployerMode} onChangePrincipals={setDeployerPrincipals} />
     );
     const productionControl = (
@@ -2229,10 +2243,20 @@ export const DeploymentEnvironmentDraft = React.memo(
             {placeMachine && onPlatform ? platformEditor : null}
             <HappierFieldRow testID="project-deployments.draft.pair.environment">
               {[
-                <Item key="env" testID="project-deployments.draft.name" title={t('projects.deployments.name')} accessoryLayout="adaptive"
-                  showChevron={false} rightElement={<FieldTextInput testID="project-deployments.draft.nameField"
-                    accessibilityLabel={t('projects.deployments.name')} value={name} onChangeText={setName}
-                    placeholder={t('projects.deployments.newEnvironment')} />} />,
+                <HappierField
+                  key="env"
+                  testID="project-deployments.draft.name"
+                  label={t('projects.deployments.services.columnEnvironment')}
+                  theme={pluginTheme}
+                >
+                  <FieldTextInput
+                    testID="project-deployments.draft.nameField"
+                    accessibilityLabel={t('projects.deployments.services.columnEnvironment')}
+                    value={name}
+                    onChangeText={setName}
+                    placeholder={t('projects.deployments.newEnvironment')}
+                  />
+                </HappierField>,
                 <View key="who">{whoMayDeployControl}</View>,
               ]}
             </HappierFieldRow>
@@ -2448,6 +2472,7 @@ function SteppedRailpackBuildFields(props: Omit<
 }>) {
   const { lifetime, sourceId, hint, builderCustomized, builderField, reviewSetupItem, ...fields } = props;
   const { theme } = useUnistyles();
+  const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
   const mapFieldStyle = useMapFieldStyle();
   const checkout = useOwnSourceCheckout(sourceId, lifetime?.scope.serverId ?? '');
   const recognizedRead = useRecognizedApplications(lifetime, checkout, hint === null);
@@ -2464,55 +2489,51 @@ function SteppedRailpackBuildFields(props: Omit<
     <>
       <HappierFieldRow testID="project-deployments.draft.pair.railpack">
         {[
-          <Item
+          <HappierField
             key="start"
             testID="project-deployments.draft.railpack.start.row"
-            title={t('projects.deployments.preparation.railpack.start')}
-            accessoryLayout="stacked"
-            showChevron={false}
-            subtitle={fields.invalidField === 'start' ? t('errors.invalidFormat') : undefined}
-            rightElement={
-              <FieldTextInput
-                testID="project-deployments.draft.railpack.start"
-                accessibilityLabel={t('projects.deployments.preparation.railpack.start')}
-                value={startValue}
-                placeholder={hints.start ?? t('projects.deployments.preparation.railpack.decidesAtBuild')}
-                onChangeText={text => {
-                  setEdited(current => (current.start ? current : { ...current, start: true }));
-                  fields.onChange(current => ({ ...current, start: text }));
-                }}
-                editable={!fields.disabled}
-                monospace
-                autoCapitalize="none"
-                autoComplete="off"
-              />
-            }
-          />,
-          <Item
+            label={t('projects.deployments.preparation.railpack.start')}
+            issue={fields.invalidField === 'start' ? t('errors.invalidFormat') : undefined}
+            theme={pluginTheme}
+          >
+            <FieldTextInput
+              testID="project-deployments.draft.railpack.start"
+              accessibilityLabel={t('projects.deployments.preparation.railpack.start')}
+              value={startValue}
+              placeholder={hints.start ?? t('projects.deployments.preparation.railpack.decidesAtBuild')}
+              onChangeText={text => {
+                setEdited(current => (current.start ? current : { ...current, start: true }));
+                fields.onChange(current => ({ ...current, start: text }));
+              }}
+              editable={!fields.disabled}
+              monospace
+              autoCapitalize="none"
+              autoComplete="off"
+            />
+          </HappierField>,
+          <HappierField
             key="port"
             testID="project-deployments.draft.railpack.port.row"
-            title={t('projects.deployments.preparation.railpack.port')}
-            accessoryLayout="stacked"
-            showChevron={false}
-            subtitle={fields.invalidField === 'port' ? t('errors.invalidFormat') : undefined}
-            rightElement={
-              <FieldTextInput
-                testID="project-deployments.draft.railpack.port"
-                accessibilityLabel={t('projects.deployments.preparation.railpack.port')}
-                value={portValue}
-                placeholder={hints.port != null ? String(hints.port) : t('projects.deployments.preparation.railpack.decidesAtBuild')}
-                onChangeText={text => {
-                  setEdited(current => (current.port ? current : { ...current, port: true }));
-                  fields.onChange(current => ({ ...current, port: text }));
-                }}
-                editable={!fields.disabled}
-                monospace
-                autoCapitalize="none"
-                autoComplete="off"
-                keyboardType="number-pad"
-              />
-            }
-          />,
+            label={t('projects.deployments.preparation.railpack.port')}
+            issue={fields.invalidField === 'port' ? t('errors.invalidFormat') : undefined}
+            theme={pluginTheme}
+          >
+            <FieldTextInput
+              testID="project-deployments.draft.railpack.port"
+              accessibilityLabel={t('projects.deployments.preparation.railpack.port')}
+              value={portValue}
+              placeholder={hints.port != null ? String(hints.port) : t('projects.deployments.preparation.railpack.decidesAtBuild')}
+              onChangeText={text => {
+                setEdited(current => (current.port ? current : { ...current, port: true }));
+                fields.onChange(current => ({ ...current, port: text }));
+              }}
+              editable={!fields.disabled}
+              monospace
+              autoCapitalize="none"
+              autoComplete="off"
+              keyboardType="number-pad"
+            />
+          </HappierField>,
         ]}
       </HappierFieldRow>
       {hints.framework ? (
@@ -2612,8 +2633,8 @@ const styles = StyleSheet.create((theme) => ({
   resultLine: { flexDirection: 'row', alignItems: 'baseline', gap: theme.space.s12 },
   // The outcome stands apart from the cards above it (lab dt12: a clear step of air, never touching them).
   resultBlock: { marginTop: theme.space.s20 },
-  // Compare plans is a line of its own under Where's tiles, not their caption (lab dt12 where).
-  setupSection: { gap: theme.space.s8 },
+  // Pair pitch matches deploy-flow-final f-d1 (72 px: HappierField label + 32 px control + 16 px section gap).
+  setupSection: { gap: theme.space.s16 },
   resultFacts: { gap: theme.space.s6, marginTop: theme.space.s12 },
   detailsToggle: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
   moreBuildSettingsToggle: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.space.s6, paddingVertical: theme.space.s4 },

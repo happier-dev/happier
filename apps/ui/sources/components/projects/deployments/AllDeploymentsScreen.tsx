@@ -133,8 +133,9 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
   const items = snapshot.value?.items ?? NO_ITEMS;
   const { view, besideColumn, servicesView, query, setQuery, notBackedUpOnly, setNotBackedUpOnly,
     viewNeedYou, setViewNeedYou } = props;
-  // Beside the Services column its header places the saved views and filters.
-  const placesSpaces = servicesView !== null && !besideColumn;
+  const phone = useDeviceType() === 'phone';
+  // Beside the Services column its header places the saved views and filters; on a phone the nav title stands cleanly alone.
+  const placesSpaces = servicesView !== null && !besideColumn && !phone;
   const isVisible = servicesView?.isVisible;
   const narrowing = servicesView?.narrowing ?? false;
   const needle = query.trim().toLocaleLowerCase();
@@ -201,7 +202,6 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
     testID: 'all-deployments.deployApp' }), [openDeployApp]);
   usePublishPageCreateAction(deployCreate);
   const viewDemand = props.demand!;
-  const phone = useDeviceType() === 'phone';
   // Each view's needs-you count marks its tab (lab "Apps • 3"): Apps from its own read, the others as they report.
   const appsNeedYou = React.useMemo(() => countAppsNeedYou(items), [items]);
   const needYou = React.useMemo(() => ({ ...viewNeedYou, apps: appsNeedYou }), [appsNeedYou, viewNeedYou]);

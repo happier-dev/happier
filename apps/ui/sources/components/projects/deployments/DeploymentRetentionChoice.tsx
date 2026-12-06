@@ -31,26 +31,31 @@ export const DeploymentRetentionChoice = React.memo(
       value: DeploymentRetentionChoiceValue;
       onChange: (value: DeploymentRetentionChoiceValue) => void;
       testID: string;
+      /** Optional pre-resolved finite retention policy label (e.g. dev specimens without a live inventory fetch). */
+      policyOverride?: string | null;
+      presentation?: 'item' | 'flow';
     }>,
   ) {
     const { serverId, machineId } = props;
+    const hasOverride = props.policyOverride !== undefined;
     const managed = useManagedMachineInventory(
-      serverId && machineId ? [serverId] : [],
+      !hasOverride && serverId && machineId ? [serverId] : [],
       undefined,
       undefined,
       false,
       machineId ?? undefined,
     );
     const row =
-      serverId && machineId
+      !hasOverride && serverId && machineId
         ? managed.machinesByServerId[serverId]?.find(
             (machine) =>
               machine.enrolledMachineId === machineId &&
               machine.archivedAt === undefined,
           )
         : undefined;
-    const policy =
-      row && row.retention.kind !== 'until-delete'
+    const policy = hasOverride
+      ? props.policyOverride
+      : row && row.retention.kind !== 'until-delete'
         ? describeRetention(row.retention)
         : null;
     const options = React.useMemo(
@@ -85,6 +90,7 @@ export const DeploymentRetentionChoice = React.memo(
         options={options}
         value={props.value}
         onChange={props.onChange}
+        presentation={props.presentation}
       />
     );
   },

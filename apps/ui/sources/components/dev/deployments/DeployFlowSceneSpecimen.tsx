@@ -20,6 +20,11 @@ import {
   HappierRadioChoiceList,
   type HappierRadioChoiceOption,
 } from '@happier-dev/plugin-ui/presentation';
+import {
+  LookedAfterByField,
+  type AlwaysOnOffer,
+  type LookedAfterByChoice,
+} from '@happier-dev/plugin-ui/components';
 
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -95,6 +100,8 @@ const ENVIRONMENT_ID = 'env-storefront-production';
 const TARGET_LINK_ID = 'link-storefront-production';
 const MACHINE_ID = 'machine-vps-ams';
 const INSTALLATION_ID = 'install-vps-ams';
+const SETUP_MACHINE_ID = 'machine-vps-1';
+const SETUP_INSTALLATION_ID = 'install-vps-1';
 const COMMIT_SHA = 'b81e0d4a91f3c2e78b6a0415c9d2e8f1a7c3d5e2';
 const COMMIT_SUBJECT = 'fix(api): retry the Stripe webhook once';
 const SHOWN = Object.freeze({ mounted: true, visible: true, focused: true });
@@ -355,19 +362,19 @@ const FIRST_DEPLOY_SCENES: Record<
   },
 };
 
-function createSpecimenMachine(online: boolean) {
+function createSpecimenMachine(online: boolean, id = MACHINE_ID, installationId = INSTALLATION_ID, name = 'vps-ams') {
   const now = Date.now();
   return {
-    id: MACHINE_ID,
+    id,
     seq: 1,
     createdAt: now - 86_400_000,
     updatedAt: now,
     active: online,
     activeAt: online ? now : now - 600_000,
-    installationId: INSTALLATION_ID,
+    installationId,
     metadata: {
-      host: 'vps-ams',
-      displayName: 'vps-ams',
+      host: name,
+      displayName: name,
       platform: 'linux',
       happyCliVersion: '0.3.0',
       happyHomeDir: '/home/happier',
@@ -380,25 +387,25 @@ function createSpecimenMachine(online: boolean) {
   };
 }
 
-function useSpecimenMachineSeed(online: boolean) {
+function useSpecimenMachineSeed(online: boolean, id = MACHINE_ID, installationId = INSTALLATION_ID, name = 'vps-ams') {
   React.useLayoutEffect(() => {
     const previous = storage.getState().machines;
-    const machine = createSpecimenMachine(online);
+    const machine = createSpecimenMachine(online, id, installationId, name);
     storage.setState((state) => ({
-      machines: { ...state.machines, [MACHINE_ID]: machine },
+      machines: { ...state.machines, [id]: machine },
     }));
     void publishMachineInventoryForTest(
       { serverId: SERVER_ID, accountId: ACCOUNT_ID },
       [
         createMachineFixture({
-          id: MACHINE_ID,
-          installationId: INSTALLATION_ID,
+          id,
+          installationId,
           active: online,
           activeAt: machine.activeAt,
           metadata: {
             ...createMachineMetadataFixture(),
-            host: 'vps-ams',
-            displayName: 'vps-ams',
+            host: name,
+            displayName: name,
           },
         }),
       ],
@@ -406,7 +413,7 @@ function useSpecimenMachineSeed(online: boolean) {
     return () => {
       storage.setState({ machines: previous });
     };
-  }, [online]);
+  }, [id, installationId, name, online]);
 }
 
 type DomainListItem = NonNullable<
@@ -911,13 +918,30 @@ function PartialSceneModal(props: CustomModalInjectedProps) {
   );
 }
 
+const SETUP_ALWAYS_ON_OFFER: AlwaysOnOffer = Object.freeze({
+  kind: 'hosted',
+  homeName: 'Happier Cloud',
+  hasAlwaysOn: true,
+  includedManagedServers: 1,
+  activeManagedServers: 0,
+  enrolledMachines: [],
+  canBuyPlan: true,
+  canBuyAddOn: true,
+  planPrice: { amount: '$12', period: 'month' },
+  addOnPrice: { amount: '$4', period: 'month' },
+});
+
 function SetupSceneModal(props: CustomModalInjectedProps) {
   const phone = useDeviceType() === 'phone';
   const { setChrome, onClose } = props;
   const [frame, setFrame] = React.useState<DeploymentDraftFrame | null>(null);
+  const [lookedAfter, setLookedAfter] = React.useState<LookedAfterByChoice>({
+    kind: 'machine',
+    machineId: SETUP_MACHINE_ID,
+  });
   const advancedRef = React.useRef(false);
 
-  useSpecimenMachineSeed(true);
+  useSpecimenMachineSeed(true, SETUP_MACHINE_ID, SETUP_INSTALLATION_ID, 'vps-1');
 
   const lifetime = React.useMemo<ServerAccountScopeLifetime>(
     () => ({
@@ -988,7 +1012,7 @@ function SetupSceneModal(props: CustomModalInjectedProps) {
         />
       ),
       footer: (
-        <ModalCardFooterActions note={frame?.waitingFor ?? 'Deploys main on vps-ams · free'}>
+        <ModalCardFooterActions note={frame?.waitingFor ?? 'Deploys main on vps-1 · free'}>
           <RoundButton
             testID={frame?.primary.testID ?? 'deploy-scene.primary'}
             title={frame?.primary.title ?? 'Deploy'}
@@ -1042,6 +1066,20 @@ function SetupSceneModal(props: CustomModalInjectedProps) {
     [],
   );
 
+  const alwaysOnSlot = React.useMemo(
+    () => (
+      <LookedAfterByField
+        testID="project-deployments.draft.lookedAfterBy"
+        offer={SETUP_ALWAYS_ON_OFFER}
+        machines={[{ id: SETUP_MACHINE_ID, name: 'vps-1', online: true }]}
+        canControlPower
+        value={lookedAfter}
+        onChange={setLookedAfter}
+      />
+    ),
+    [lookedAfter],
+  );
+
   return (
     <CorePluginUiPresentationScope>
       <ItemList>
@@ -1052,7 +1090,10 @@ function SetupSceneModal(props: CustomModalInjectedProps) {
         initialStep="configure"
         phone={phone}
         actions={specimenActions}
-        initialMachineId={MACHINE_ID}
+        initialMachineId={SETUP_MACHINE_ID}
+        hostReadiness="ready"
+        retentionPolicy="24h"
+        alwaysOnSlot={alwaysOnSlot}
         prepareRailpack={prepareRailpack}
         steps={stepsHost}
         onApprovalRequested={NOOP}
@@ -1202,18 +1243,20 @@ export function DeployFlowSceneModal(
 }
 
 const styles = StyleSheet.create((theme) => ({
-  machineField: { gap: theme.space.s6, marginTop: theme.space.s8 },
+  // f-c1 follow-up geometry: Meta -> label 18 px (no extra top margin inside choiceRowStyles.detail), label -> field 9 px (s4), field 32 px tall.
+  machineField: { gap: theme.space.s4, marginTop: 0 },
   machineFieldLabel: { color: theme.colors.text.primary },
   machineSelect: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: theme.space.s8,
+    height: 32,
     borderWidth: 1,
     borderColor: theme.colors.border.subtle,
     borderRadius: theme.borderRadius.md,
     paddingHorizontal: theme.space.s12,
-    paddingVertical: theme.space.s8,
+    paddingVertical: 0,
     backgroundColor: theme.colors.surface.primary,
   },
   machineSelectLeft: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, flex: 1, minWidth: 0 },

@@ -143,7 +143,7 @@ export const ItemList = React.memo(React.forwardRef<ScrollView, ItemListProps>((
     };
     const listContent = presentation === 'page' ? (
         <PageFrame column={pageColumn} content="sections" testID="page-frame"
-            style={[fill ? styles.fill : null, page.contained ? styles.containedBottom : null]}>
+            style={[fill ? styles.fill : null, page.contained && containedGutterPx === null ? styles.containedBottom : null]}>
             <RoundButtonSizeScope size="normal">{children}</RoundButtonSizeScope>
         </PageFrame>
     ) : children;

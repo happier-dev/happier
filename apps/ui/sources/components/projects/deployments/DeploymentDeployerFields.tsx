@@ -41,12 +41,15 @@ export function DeploymentDeployerFields(props: PeopleFields & Readonly<{
   mode: DeployerMode;
   disabled: boolean;
   onModeChange: (mode: DeployerMode) => void;
+  label?: string;
+  presentation?: 'item' | 'flow';
 }>) {
   const candidates = useEnvironmentPrincipalCandidates(props);
   return <>
     {props.editable ? <DeployersChoice mode={props.mode}
+      label={props.label} presentation={props.presentation}
       chosenAvailable={candidates.teams.length > 0 || (props.source?.audience.length ?? 0) > 0 || props.mode === 'chosen'} disabled={props.disabled}
-      onChoose={props.onModeChange} /> : <Item title={t('projects.deployments.deployers')}
+      onChoose={props.onModeChange} /> : <Item title={props.label ?? t('projects.deployments.deployers')}
       detail={deployersLabel(props.mode)} mode="info" />}
     {props.mode === 'chosen' ? <EnvironmentPeople {...props} {...candidates} editable={props.editable && !props.disabled} /> : null}
   </>;
@@ -91,7 +94,7 @@ function EnvironmentPeople(props: PeopleFields & Pick<React.ComponentProps<typeo
  * Chosen people are offered for a shared Source, and stay visible while they are the current setting.
  */
 function DeployersChoice(
-  props: Readonly<{ mode: DeployerMode; chosenAvailable: boolean; disabled: boolean; onChoose: (mode: DeployerMode) => void }>,
+  props: Readonly<{ mode: DeployerMode; label?: string; presentation?: 'item' | 'flow'; chosenAvailable: boolean; disabled: boolean; onChoose: (mode: DeployerMode) => void }>,
 ) {
   const options = React.useMemo((): SegmentedChoiceOption<DeployerMode>[] => [
     { id: 'managers', label: deployersLabel('managers') },
@@ -102,7 +105,8 @@ function DeployersChoice(
     <SegmentedChoiceItem
       testID="project-deployments.environment.permissions.deployers"
       testIDPrefix="project-deployments.environment.permissions.deployers"
-      title={t('projects.deployments.deployers')}
+      title={props.label ?? t('projects.deployments.deployers')}
+      presentation={props.presentation}
       options={options}
       value={props.mode}
       disabled={props.disabled}

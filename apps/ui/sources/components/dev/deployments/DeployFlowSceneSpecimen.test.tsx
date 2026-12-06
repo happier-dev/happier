@@ -66,13 +66,38 @@ describe('DeployFlowSceneSpecimen', () => {
     expect(primaryButton?.props?.disabled).toBe(false);
     const setupText = setup.getTextContent();
     expect(setupText).not.toContain('Needs an online Machine to continue');
+    expect(setupText).not.toContain('Couldn’t check whether this Machine can host deploys');
+    expect(setupText).not.toContain('Review setup');
     expect(setupText).not.toContain('fathom/storefront');
+    expect(setupText).toContain('vps-1');
+    expect(setupText).toContain('Looked after by');
+    expect(setupText).toContain('Restarts');
+    expect(setupText).toContain('Environment');
+    expect(setupText).toContain('Who may deploy');
+    expect(setupText).not.toContain('main (default)');
     expect(setupText).toContain('Railpack');
     expect(setupText).toContain('Railpack found Next.js 15');
     expect(setupText).toContain('More build settings');
+    expect(setup.findByTestId('project-deployments.draft.hostUnchecked')).toBeNull();
     expect(setup.findByTestId('project-deployments.draft.pair.build')).not.toBeNull();
     expect(setup.findByTestId('project-deployments.draft.pair.railpack')).not.toBeNull();
+    expect(setup.findByTestId('project-deployments.draft.pair.target')).not.toBeNull();
+    expect(setup.findByTestId('project-deployments.draft.pair.environment')).not.toBeNull();
+    expect(setup.findByTestId('project-deployments.draft.pair.restarts')).not.toBeNull();
     expect(setup.findByTestId('project-deployments.draft.railpack.moreSettings')).not.toBeNull();
+    const { HappierField } = await import('@happier-dev/plugin-ui/presentation');
+    const fieldLabels = setup.findAllByType(HappierField).map((node) => node.props.label);
+    expect(fieldLabels).toEqual(expect.arrayContaining([
+      'Branch',
+      'Build with',
+      'Start command',
+      'Port',
+      'Looked after by',
+      'Environment',
+      'Who may deploy',
+      'Restarts',
+      'Production',
+    ]));
     await setup.unmount();
   });
 
@@ -136,7 +161,8 @@ describe('DeployFlowSceneSpecimen', () => {
     const liveText = live.getTextContent();
     expect(liveText).toContain('b81e0d4');
     expect(liveText).toContain('fix(api): retry the Stripe webhook once');
-    expect(liveText).toContain('took 2 min');
+    expect(liveText).toContain('Just now · took 2 min');
+    expect(liveText).not.toContain('by you');
     expect(liveText).not.toContain('Serving now');
     await live.unmount();
 
@@ -152,7 +178,8 @@ describe('DeployFlowSceneSpecimen', () => {
     expect(noAddressText).toContain('vps-ams');
     expect(noAddressText).toContain('Add an address');
     expect(noAddressText).toContain('fix(api): retry the Stripe webhook once');
-    expect(noAddressText).toContain('took 3 min');
+    expect(noAddressText).toContain('Just now · took 3 min');
+    expect(noAddressText).not.toContain('by you');
     await noAddress.unmount();
 
     const dnsPending = await renderScreen(

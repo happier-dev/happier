@@ -21,7 +21,8 @@ import { useMachineListForServerSelection, useServerScopedMachine } from '@/sync
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { useMachineManagedPresence } from '@/components/machines/useMachineManagedPresence';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HappierField, HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { describeManagedCheckoutPlace } from '@/components/projects/shell/projectCheckoutPlace';
 import { Item } from '@/components/ui/lists/Item';
@@ -443,8 +444,8 @@ export function SessionMachineField(props: Readonly<{
   testID?: string;
   /** Absent: the Machine is fixed by the host, and the field only names it. */
   onSelectMachine?: (machine: Machine) => void;
-  /** `field` (default): a form row. `chip`: the bordered chip of a page or sheet header ("Runs on ⌄"). */
-  presentation?: 'field' | 'chip';
+  /** `field` (default): a form row. `chip`: the bordered chip of a page or sheet header ("Runs on ⌄"). `flow`: HappierField for flow sheets. */
+  presentation?: 'field' | 'chip' | 'flow';
   /** The chip's presence dot follows this Machine (the one a default resolves to); default: the chosen one. */
   presenceMachineId?: string | null;
   /** A host that opens the picker itself (a card asking for a Machine) controls it. */
@@ -506,6 +507,8 @@ export function SessionMachineField(props: Readonly<{
     controllerMachineId: props.machineId, managedName: props.managedName,
     machineNameParts: () => (machineLabel ? { name: machineLabel, hint: null } : null),
   }) : null;
+  const { theme } = useUnistyles();
+  const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
   if (props.presentation === 'chip') {
     const presenceShown = (props.presenceMachineId ?? props.machineId) != null;
     return (
@@ -531,6 +534,38 @@ export function SessionMachineField(props: Readonly<{
         renderPopoverContent: (context) => renderPlacementContent(machinePopover, context),
         ...(props.testID === undefined ? {} : { testID: props.testID }),
       }} />
+    );
+  }
+  if (props.presentation === 'flow') {
+    return (
+      <HappierField
+        testID={props.testID}
+        label={props.title}
+        disabled={!choosable}
+        theme={pluginTheme}
+      >
+        <HappierPressable
+          testID={props.testID ? `${props.testID}.trigger` : undefined}
+          accessibilityRole="button"
+          accessibilityLabel={props.title}
+          expanded={open}
+          disabled={!choosable}
+          onPress={choosable ? openPicker : undefined}
+        >
+          <PlacementField
+            anchorRef={anchor}
+            testID={`${props.testID ?? 'session-machine-field'}.field`}
+            label={props.title}
+            value={value}
+            placeholder={props.placeholder ?? t('agentInput.runOn')}
+            open={open}
+            disabled={!choosable}
+            span="column"
+            {...(value === null ? {} : { leading: <MachineFieldMark reachability={presence.reachability} /> })}
+          />
+        </HappierPressable>
+        {open ? <PlacementPopover config={machinePopover} anchorRef={anchor} onClose={close} anchor="field" /> : null}
+      </HappierField>
     );
   }
   return (
@@ -629,7 +664,7 @@ function PlacementField(props: Readonly<{
           accessibilityLabel={`${props.label}: ${props.value ?? props.placeholder}`}
           expanded={props.open}
           disabled={props.disabled}
-          {...(props.disabled ? {} : { onPress: props.onPress })}
+          onPress={props.onPress}
         >
           {box}
         </HappierPressable>

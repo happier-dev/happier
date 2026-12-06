@@ -23,6 +23,8 @@ export type HappierFactStripFact = Readonly<{
   detail?: ReactNode;
   /** In columns, a fact whose value is a sentence (a commit's subject) takes two shares, or a whole phone row. */
   wide?: boolean;
+  /** Render the value in monospace (e.g. a commit SHA / Version in a deploy receipt). */
+  mono?: boolean;
   /** The exact reading behind an abbreviated value ("8M" → 7,962,999 tokens), opened from the value where the host can. */
   datum?: HappierChartDatum;
   testID?: string;
@@ -33,6 +35,7 @@ export type HappierFactStripTextProps = Readonly<{
   /** `label` quiet over the value; `value` (or `headline` at title size); `detail` the quiet line beneath. */
   role: 'label' | 'value' | 'headline' | 'detail';
   tone?: 'attention' | 'danger';
+  mono?: boolean;
   numberOfLines?: number;
   children: ReactNode;
 }>;
@@ -163,6 +166,7 @@ export const HappierFactStrip = memo(function HappierFactStrip(
             withDatum(fact, <Text
               role={headline ? 'headline' : 'value'}
               {...(fact.tone === undefined ? {} : { tone: fact.tone })}
+              {...(fact.mono ? { mono: true } : {})}
             >
               {fact.value}
             </Text>)
@@ -172,6 +176,7 @@ export const HappierFactStrip = memo(function HappierFactStrip(
               {withDatum(fact, <Text
                 role={headline ? 'headline' : 'value'}
                 {...(fact.tone === undefined ? {} : { tone: fact.tone })}
+                {...(fact.mono ? { mono: true } : {})}
               >
                 {fact.value}
               </Text>)}

@@ -928,7 +928,7 @@ describe('Services (pfc-redesign svcApps · svcDb)', () => {
       });
       expect(screen.findByTestId('all-deployments.row.env-shop-staging.highlighted')).toBeNull();
       const rowPressable = screen.findByTestId('all-deployments.row.env-shop-production')!;
-      // Sibling ContextMenu is outside the Pressable row button (zero nested buttons).
+      // Sibling ContextMenu stays outside the Pressable row button on wide rows (lab Reach "Apps row ⋯ → Variables"; zero nested buttons).
       expect(rowPressable.findAll((node) => node.props?.testID === 'all-deployments.row.env-shop-production.menu')).toHaveLength(0);
       expect(screen.findByTestId('all-deployments.row.env-shop-production.menu')).not.toBeNull();
       // List state mark uses 8px StatusDot and 13px primary ink label.
@@ -937,6 +937,26 @@ describe('Services (pfc-redesign svcApps · svcDb)', () => {
       const labelNode = stateMark.findAll((node) => typeof node.props?.children === 'string')[0];
       const flatLabelStyle = [labelNode?.props?.style].flat(Infinity).filter(Boolean) as Array<Record<string, unknown>>;
       expect(flatLabelStyle.some((part) => part.fontSize === 13)).toBe(true);
+    } finally {
+      await screen.unmount();
+      controller.retire();
+    }
+  });
+
+  it('uses a 16 px gutter, omits "All deployments ▾", and places status in its own column on 390 phone (R4 item 4)', async () => {
+    phoneWindow.on = true;
+    const { controller } = controllerFor(() => page([
+      environment('env-shop-production', 'source-shop', 'Production', { projectSourceName: 'storefront' }),
+    ]));
+    const screen = await render(controller, 'all-deployments.row.env-shop-production');
+    try {
+      const { PageContentColumn } = await import('@/components/ui/lists/PageContentColumn');
+      expect(screen.findByTestId('services-page-space-title')).toBeNull();
+      const listColumn = screen.findByType(PageContentColumn);
+      const flatStyle = [listColumn.props.style].flat(Infinity).filter(Boolean) as Array<Record<string, unknown>>;
+      expect(flatStyle.some((part) => part.paddingHorizontal === 16)).toBe(true);
+      expect(screen.findByTestId('all-deployments.row.env-shop-production:column:state')).not.toBeNull();
+      expect(screen.findByTestId('all-deployments.row.env-shop-production.menu')).toBeNull();
     } finally {
       await screen.unmount();
       controller.retire();

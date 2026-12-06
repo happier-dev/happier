@@ -126,7 +126,8 @@ export const DeploymentServingReceipt = React.memo(
       ? FadeIn.duration(timing.contentFadeMs).delay(timing.contentDelayMs) : undefined;
     const exiting = moved.current ? FadeOut.duration(timing.coveredFadeMs) : undefined;
     const settledAt = receipt ? deploymentReceiptAtMs(receipt.deployment) : null;
-    const facts = receipt && settledAt !== null ? servingCells(receipt, props.byYou, settledAt) : pendingServingCells();
+    const framed = props.framedInModal === true;
+    const facts = receipt && settledAt !== null ? servingCells(receipt, props.byYou, settledAt, framed) : pendingServingCells();
     // What built it is the receipt's own record, said as the receipt page says it (R9 D1).
     const builtOn = useDeploymentReceiptBuiltOn(receipt, props.serverId, props.platformTitle ?? null);
     const built = !run && !props.still && receipt ? receiptLine(receipt, builtOn) : null;
@@ -134,7 +135,6 @@ export const DeploymentServingReceipt = React.memo(
     const disclosure = built?.railpack ? undefined : props.logDisclosure;
     // With nothing serving, the deploy is the card's title (lab siaR3 q8a/q8c); while something serves, its address is.
     const runLeads = run !== null && !props.address;
-    const framed = props.framedInModal === true;
     if (framed && !run) {
       return (
         <View
@@ -430,6 +430,7 @@ function ServingFactText(props: HappierFactStripTextProps) {
       variant={props.role === 'headline' ? 'title' : props.role === 'value' ? 'label' : 'meta'}
       style={[
         props.role === 'label' ? styles.factLabel : props.role === 'detail' ? styles.factDetail : styles.factValue,
+        props.mono ? styles.factMono : null,
         props.tone === 'danger' ? styles.factDanger : props.tone === 'attention' ? styles.factAttention : null,
       ]}
       numberOfLines={props.role === 'value' ? 1 : props.numberOfLines}
@@ -520,6 +521,7 @@ function servingCells(
   receipt: DeploymentServingReceiptValue,
   byYou: boolean,
   settledAt: number,
+  framed: boolean,
 ): HappierFactStripFact[] {
   const { content, deployment, facts } = receipt;
   const revision = facts.source ? deploymentRevisionLabel(facts.source) : null;
@@ -531,6 +533,7 @@ function servingCells(
       testID: 'project-deployments.environment.serving.cells.version',
       label: t('projects.deployments.overviewStatus.cellVersion'),
       value: revision,
+      ...(framed ? { mono: true } : {}),
       ...(kept
         ? {
             detail: t('projects.deployments.overviewStatus.keptVersion', {
@@ -542,10 +545,10 @@ function servingCells(
   if (facts.commitSubject)
     cells.push({
       key: 'commit',
-      wide: true,
+      ...(framed ? {} : { wide: true }),
       label: t('projects.deployments.overviewStatus.cellCommit'),
       value: facts.commitSubject,
-      ...(byYou ? { detail: t('projects.deployments.byYou') } : {}),
+      ...(!framed && byYou ? { detail: t('projects.deployments.byYou') } : {}),
     });
   const pullRequest =
     content.sourceIntent?.kind === 'repository'
@@ -563,10 +566,12 @@ function servingCells(
     key: 'deployed',
     testID: 'project-deployments.environment.serving.cells.deployed',
     label: t('projects.deployments.overviewStatus.cellDeployed'),
-    // When it went live is the value; how long it took is the cell's second line, as Version's kept one is, so a
-    // narrow column never cuts "22 minutes ago · to…" (BAG Q8).
-    value: relative,
-    ...(duration !== null ? { detail: capitalize(t('projects.deployments.took', { duration: formatElapsedDuration(duration) })) } : {}),
+    // In the live flow sheet (FLOW-GRAMMAR 9, f-e14/f-e15/f-e16), "Just now · took N min" stays one single result line.
+    // On the Environment overview page (BAG Q8), time stays whole on line 1 and duration sits on line 2.
+    value: framed && duration !== null
+      ? `${relative} · ${t('projects.deployments.took', { duration: formatElapsedDuration(duration) })}`
+      : relative,
+    ...(!framed && duration !== null ? { detail: capitalize(t('projects.deployments.took', { duration: formatElapsedDuration(duration) })) } : {}),
   });
   return cells;
 }
@@ -585,10 +590,10 @@ const styles = StyleSheet.create((theme) => ({
     borderWidth: 1,
     borderColor: theme.colors.border.subtle,
     borderRadius: GROUPED_SURFACE_RADIUS_PX,
-    minHeight: 44,
+    height: 40,
     justifyContent: 'center',
     paddingHorizontal: theme.space.s14,
-    paddingVertical: theme.space.s6,
+    paddingVertical: 0,
     minWidth: 0,
   },
   framedAddressRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minWidth: 0 },
@@ -683,6 +688,7 @@ const styles = StyleSheet.create((theme) => ({
   factDetail: { color: theme.colors.text.secondary },
   factLabel: { color: theme.colors.text.tertiary },
   factValue: { color: theme.colors.text.primary, fontVariant: ['tabular-nums'] },
+  factMono: { ...Typography.mono() },
   factDanger: { color: theme.colors.state.danger.textForeground },
   factAttention: { color: theme.colors.state.attention.textForeground },
 }));

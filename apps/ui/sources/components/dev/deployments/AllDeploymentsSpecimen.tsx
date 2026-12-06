@@ -10,7 +10,9 @@ import {
 } from '@happier-dev/deployment-protocol/testing/v1';
 
 import { AllDeploymentsView } from '@/components/projects/deployments/AllDeploymentsScreen';
+import { AppShellColumnContext } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import { DeploymentEnvironmentHighlightedIdContext } from '@/components/projects/deployments/DeploymentEnvironmentRows';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { useDeploymentCollection } from '@/components/projects/deployments/useDeploymentReads';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useAllMachines } from '@/sync/store/hooks';
@@ -247,11 +249,17 @@ export function AllDeploymentsSpecimen(props: Readonly<{ state: string; requests
   React.useEffect(() => {
     if (props.state === 'stale' && ready) void refresh();
   }, [props.state, ready, refresh]);
+  const phone = useDeviceType() === 'phone';
   const rawBody = <AllDeploymentsView read={read} serverId={serverId} lifetime={SPECIMEN_LIFETIME} />;
-  const body = props.state === 'f-e4' ? (
-    <DeploymentEnvironmentHighlightedIdContext.Provider value="env-shop-production">
-      {rawBody}
-    </DeploymentEnvironmentHighlightedIdContext.Provider>
-  ) : rawBody;
+  const columnValue = React.useMemo(() => ({ present: true, columnVisible: !phone }), [phone]);
+  const body = (
+    <AppShellColumnContext.Provider value={columnValue}>
+      {props.state === 'f-e4' ? (
+        <DeploymentEnvironmentHighlightedIdContext.Provider value="env-shop-production">
+          {rawBody}
+        </DeploymentEnvironmentHighlightedIdContext.Provider>
+      ) : rawBody}
+    </AppShellColumnContext.Provider>
+  );
   return props.requestsColumn ? <RequestsColumnSpecimen>{body}</RequestsColumnSpecimen> : body;
 }

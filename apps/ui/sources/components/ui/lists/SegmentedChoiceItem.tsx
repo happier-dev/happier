@@ -1,6 +1,8 @@
 import * as React from 'react';
-import { HappierPageRowFieldLayoutContext, resolveHappierSegmentedChoiceRow } from '@happier-dev/plugin-ui/presentation';
+import { HappierField, HappierPageRowFieldLayoutContext, resolveHappierSegmentedChoiceRow } from '@happier-dev/plugin-ui/presentation';
+import { useUnistyles } from 'react-native-unistyles';
 
+import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { SegmentedTabBar, type SegmentedTabBarProps } from '@/components/ui/navigation/SegmentedTabBar';
 
 import { t, usePreferredLanguage } from '@/text';
@@ -48,6 +50,8 @@ export type SegmentedChoiceItemProps<T extends string> = Omit<ItemProps, 'rightE
      * unavailable segment still announces its reason after its name. Default `true`.
      */
     reasonsInRow?: boolean;
+    /** `item` (default): configuration page row. `flow`: HappierField with 14/20 medium label for flow sheets. */
+    presentation?: 'item' | 'flow';
 }>;
 
 /**
@@ -67,7 +71,9 @@ export function isSegmentedChoiceOptionCount(optionCount: number): boolean {
  * the one segmented control, whose default tab semantics belong to view switches.
  */
 export function SegmentedChoiceItem<T extends string>(props: SegmentedChoiceItemProps<T>) {
-    const { options, value, onChange, testIDPrefix, disabled, accessoryLayout = 'adaptive', labelSize, compact, valueSource, reasonsInRow = true, ...itemProps } = props;
+    const { options, value, onChange, testIDPrefix, disabled, accessoryLayout = 'adaptive', labelSize, compact, valueSource, reasonsInRow = true, presentation = 'item', ...itemProps } = props;
+    const { theme } = useUnistyles();
+    const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
     // The shared row rule (plugin-ui): which segments are unavailable and what the row says about them.
     // Core keeps its own hosts (the page/menu `Item` and the sliding-thumb bar) over that one rule.
     const row = React.useMemo(() => resolveHappierSegmentedChoiceRow({ options, value }), [options, value]);
@@ -87,6 +93,36 @@ export function SegmentedChoiceItem<T extends string>(props: SegmentedChoiceItem
         : typeof description === 'string' || description == null
             ? [description, ...unavailableReasons].filter(Boolean).join(' ')
             : <>{description}{` ${unavailableReasons.join(' ')}`}</>;
+    const bar = (
+        <SegmentedChoiceBar<T>
+            tabs={tabs}
+            activeTabId={value}
+            onSelectTab={onChange}
+            labelSize={labelSize}
+            compact={compact}
+            // Content width in every placement: under its label too, equal segments across the row
+            // read as a tab bar, not a value choice (lab tsAuth-A, R-TH-5).
+            segmentSizing="content"
+            disabled={disabled}
+            accessibilityLabel={title}
+            role="radiogroup"
+            valueSource={valueSource}
+            testIDPrefix={testIDPrefix}
+        />
+    );
+    if (presentation === 'flow') {
+        return (
+            <HappierField
+                testID={itemProps.testID}
+                label={title ?? ''}
+                hint={typeof subtitle === 'string' ? subtitle : undefined}
+                disabled={disabled}
+                theme={pluginTheme}
+            >
+                {bar}
+            </HappierField>
+        );
+    }
     return (
         <Item
             {...itemProps}
@@ -94,23 +130,7 @@ export function SegmentedChoiceItem<T extends string>(props: SegmentedChoiceItem
             disabled={disabled}
             showChevron={false}
             accessoryLayout={accessoryLayout}
-            rightElement={
-                <SegmentedChoiceBar<T>
-                    tabs={tabs}
-                    activeTabId={value}
-                    onSelectTab={onChange}
-                    labelSize={labelSize}
-                    compact={compact}
-                    // Content width in every placement: under its label too, equal segments across the row
-                    // read as a tab bar, not a value choice (lab tsAuth-A, R-TH-5).
-                    segmentSizing="content"
-                    disabled={disabled}
-                    accessibilityLabel={title}
-                    role="radiogroup"
-                    valueSource={valueSource}
-                    testIDPrefix={testIDPrefix}
-                />
-            }
+            rightElement={bar}
         />
     );
 }

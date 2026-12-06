@@ -13,7 +13,7 @@ import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { t } from '@/text';
-import { formatDeclaredPlanPrice, formatDeclaredPlanSource, presentOwnMachineDeployCost } from '@/components/ui/presentation/providerCostPresentation';
+import { formatDeclaredPlanPrice, formatDeclaredPlanSource, formatFreeDeclaredPlanPrice, presentOwnMachineDeployCost } from '@/components/ui/presentation/providerCostPresentation';
 import { useQualifiedConnectedAccountQuota } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountQuota';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 
@@ -88,10 +88,12 @@ export function DeploymentAccountPlanCost(props: Readonly<{ account: QualifiedCo
   const plan = matchAccountPlan(props.plans, quota.snapshot?.planLabel ?? null);
   // A paid plan's price is the account's subscription, not what this deploy costs: only a plan that costs nothing says
   // what this deploy costs on it (DESIGN-REVIEW-WIZARD-1130 D22). Billing in Details names the account and plan.
-  if (!plan?.price || Number(plan.price.amount) !== 0) return null;
+  if (!plan) return null;
+  const price = formatFreeDeclaredPlanPrice(plan.price);
+  if (price === null) return null;
   return (
     <Text testID={props.testID} variant="body" style={{ color: theme.colors.text.secondary }}>
-      {` · ${t('newApp.deploy.resultPlanCost', { price: formatDeclaredPlanPrice(plan.price), plan: plan.title })}`}
+      {` · ${t('newApp.deploy.resultPlanCost', { price, plan: plan.title })}`}
     </Text>
   );
 }
@@ -345,6 +347,6 @@ const styles = StyleSheet.create((theme) => ({
   framedSource: { paddingHorizontal: resolveItemGroupContentHorizontalInsetPx() + PAGE_LIST_METRICS.rowPaddingHorizontalPx },
   compareHead: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minWidth: 0 },
   compareHeadTitle: { flexShrink: 1, minWidth: 0 },
-  whereFooter: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s16, marginTop: theme.space.s8 },
+  whereFooter: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s16, marginTop: theme.space.s16 },
   compareSheet: { gap: theme.space.s20 },
 }));
