@@ -1,4 +1,4 @@
-import {readFileSync} from 'node:fs';
+import {readFileSync,existsSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import YAML from 'yaml';
@@ -33,3 +33,11 @@ test('nightly admission consumes the release API result and propagates transport
   await assert.rejects(execute({rest:{actions:{listWorkflowRuns:async()=>{throw new Error('unavailable')}}}},{repo:{}},{}),/unavailable/);
 });
 
+
+test('credential-bearing signing tooling uses the repository frozen dependency lock', () => {
+  const action=readFileSync(`${root}/.github/actions/install-signing-dependencies/action.yml`,'utf8');
+  const installerPath=`${root}/scripts/pipeline/release/install-signing-dependencies.mjs`;
+  const source=action+(existsSync(installerPath)?readFileSync(installerPath,'utf8'):'');
+  assert.match(source,/--frozen-lockfile/);
+  assert.doesNotMatch(source,/execFileSync\('npm'/);
+});
