@@ -88,11 +88,11 @@ function load(account: ActiveServerAccountScopeLifetime): Promise<void> {
       log.log(
         `[provider-offers] read failed: ${error instanceof Error ? error.message : String(error)}`,
       );
-    } finally {
-      retirement.dispose();
-      if (inFlight.get(key)?.promise === promise) inFlight.delete(key);
     }
-  })();
+  })().finally(() => {
+    retirement.dispose();
+    if (inFlight.get(key)?.promise === promise) inFlight.delete(key);
+  });
   inFlight.set(key, { account, promise });
   return promise;
 }
