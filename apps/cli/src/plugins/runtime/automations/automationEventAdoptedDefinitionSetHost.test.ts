@@ -532,7 +532,9 @@ describe('Automation Event adopted-definition host factory', () => {
     });
     const transport = { kind: 'checkpointedPull' } as const;
     const definition = { automationId: 'automation-1', triggerId, triggerRevision, sourceSelectorId };
-    const read = (input: unknown) => send({
+    const read = (
+      input: Extract<Parameters<typeof send>[0], { actionId: 'automation.event.sources.list' }>['input'],
+    ) => send({
       actionId: 'automation.event.sources.list', caller: { ...actionCaller, kind: 'plugin' }, input,
     });
 
