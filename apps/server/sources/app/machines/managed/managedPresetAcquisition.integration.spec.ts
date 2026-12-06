@@ -1,14 +1,22 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import {
     AutomationTriggerIdSchema,
     MACHINE_PLAIN_DATA_KEY_MARKER,
     decodeBase64,
     encodePlainMachineStoredContent,
+    normalizePluginReleaseFactsV1,
 } from '@happier-dev/protocol';
+import { PLUGIN_MANIFEST as TELEGRAM_MANIFEST } from '@happier-dev/plugins-channel-telegram/manifest';
+import { TELEGRAM_UPDATES_WEBHOOK_ID } from '@happier-dev/plugins-channel-telegram/hosted';
+import { readDeclaredPackageAssetsV1 } from '@happier-dev/protocol/plugins/availability/packageAssetV1';
+import { PLUGIN_WEBHOOK_DELIVERY_DISCARD_HTTP_PATH_V1, PluginWebhookActionHttpPathsV1, PluginWebhookEndpointEnsureResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { AutomationStoredWorkflowDefinitionRecipeV2Schema, serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { db } from '@/storage/db';
+import { auth } from '@/app/auth/auth';
+import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
+import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
@@ -18,12 +26,21 @@ import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { createAutomation } from '@/app/automations/automationCrudService';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
+import { claimPluginWebhookDeliveryV1 } from '@/app/plugins/webhooks/claimStore';
+import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { registerPluginWebhookEndpointRoutes } from '@/app/api/routes/plugins/webhooks/registerPluginWebhookEndpointRoutes';
+import { registerPluginWebhookIngressRoute } from '@/app/api/routes/plugins/webhooks/registerPluginWebhookIngressRoute';
 import {
     bindPresetAcquiredMachineToAutomationRunInTx,
-    bindPresetAcquiredMachineToWebhookDeliveryInTx,
     readManagedWakeTargets,
 } from './managedWake';
+import { registerManagedMachineRoutes } from './managedRoutes';
 import { ExecutionTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
+import {
+    createManagedPolicyCensusProofV1,
+    createManagedPresetAcquisitionFailureProofV1,
+    MANAGED_PRESET_ACQUISITION_FAILURE_PATH_V1,
+} from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 
 function createPresetWorkflowRecipe(params: Readonly<{
     homeId: string;
@@ -111,10 +128,11 @@ describe('managed preset acquisition for unattended automation runs (real storag
                     externalActionExecutionAuthorization: { protocolVersions: [1] },
                     projectFiniteExecution: { protocolVersions: [1] },
                     requesterExecutionIsolation: { protocolVersions: [1] },
+                    pluginWebhookClaim: { protocolVersions: [1] },
                 },
             },
         });
-        return { account, controller };
+        return { account, controller, keys };
     }
 
     async function createEnrolledSandbox(params: Readonly<{
@@ -124,6 +142,7 @@ describe('managed preset acquisition for unattended automation runs (real storag
         controllerInstallationId: string;
         presetId: string;
         runId: string;
+        stopped?: boolean;
     }>) {
         const guestKeys = tweetnacl.sign.keyPair();
         const guest = await db.machine.create({
@@ -131,7 +150,7 @@ describe('managed preset acquisition for unattended automation runs (real storag
                 id: randomUUID(),
                 accountId: params.enrolledAccountId ?? params.custodianAccountId,
                 installationId: randomUUID(),
-                active: true,
+                active: !params.stopped,
                 installationPublicKey: new Uint8Array(guestKeys.publicKey),
                 metadata: encodePlainMachineStoredContent({
                     host: 'preset-sandbox',
@@ -170,12 +189,146 @@ describe('managed preset acquisition for unattended automation runs (real storag
                     recipients: [],
                 },
                 resource: { contributionRef: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
-                retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' },
+                retention: params.stopped ? { kind: 'until-delete' } : { kind: 'unused', afterMs: 60_000, effect: 'delete' },
                 wakeOnAcceptedMessage: true,
+                ...(params.stopped ? {
+                    desired: 'stop',
+                    observation: { observedAt: 1, availability: 'present', power: 'stopped', storage: 'retained' },
+                } as const : {}),
             },
         });
         return { guest, managed };
     }
+
+    async function createCronRequester() {
+        const { account: custodian, controller } = await createControllerAccount();
+        const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+            machineId: controller.id,
+            actorAccountId: custodian.id,
+            principal: { kind: 'account', accountId: requester.id },
+            level: 'admin',
+        }));
+        return { custodian, controller, requester };
+    }
+
+    async function createCronAutomation(input: Readonly<{
+        accountId: string;
+        executionRecipe: ReturnType<typeof createPresetWorkflowRecipe>;
+        assignments: readonly { machineId: string; enabled: boolean; priority: number }[];
+    }>) {
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const automation = await createAutomation({
+            accountId: input.accountId,
+            input: {
+                automationId: randomUUID(),
+                name: 'Unattended cron',
+                enabled: true,
+                executionRecipe: input.executionRecipe,
+                assignments: [...input.assignments],
+                triggers: [{
+                    triggerId,
+                    trigger: { kind: 'schedule', enabled: true,
+                        schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'UTC' } },
+                }],
+            },
+        });
+        const { nextRunAt: dueAt } = await db.automationTrigger.findUniqueOrThrow({
+            where: { id: triggerId }, select: { nextRunAt: true },
+        });
+        if (dueAt === null) throw new Error('Expected the cron cursor to be armed');
+        expect(dueAt.toISOString()).toMatch(/T09:00:00\.000Z$/);
+        return { automation, triggerId, dueAt };
+    }
+
+    function readWakeChanges(entityId: string) {
+        return db.accountChange.findMany({
+            where: { kind: 'account', entityId },
+            select: { accountId: true, cursor: true, hint: true },
+        });
+    }
+
+    it('fires cron once with no user Machines and wakes the admitted preset controller without a second grant read', async () => {
+        const { custodian, controller, requester } = await createCronRequester();
+        const presetId = `preset_${randomUUID()}`;
+        const { automation, triggerId, dueAt } = await createCronAutomation({
+            accountId: requester.id,
+            executionRecipe: createPresetWorkflowRecipe({ homeId, presetId, controllerMachineId: controller.id }, 1),
+            assignments: [],
+        });
+        await expect(db.machine.count({ where: { accountId: requester.id } })).resolves.toBe(0);
+
+        let controllerGrantReads = 0;
+        const stopObserving = observePrismaRequests(db, { before: request => {
+            if (request.model !== 'MachineGrant' || request.action !== 'findMany') return;
+            const args = request.args as { where?: { machineId?: { in?: readonly string[] } } };
+            if (args.where?.machineId?.in?.includes(controller.id)) controllerGrantReads += 1;
+        } });
+        try {
+            await expect(runAutomationScheduleWorkerPass({ now: dueAt })).resolves.toMatchObject({ progressed: true, failed: false });
+            const wakeChanges = await readWakeChanges(presetId);
+            expect(wakeChanges).toMatchObject([{ accountId: custodian.id, hint: { managedMachinePolicy: true, machineId: controller.id } }]);
+            await expect(runAutomationScheduleWorkerPass({ now: dueAt })).resolves.toMatchObject({ progressed: false, failed: false });
+            await expect(readWakeChanges(presetId)).resolves.toEqual(wakeChanges);
+        } finally {
+            stopObserving();
+        }
+        const runs = await db.automationRun.findMany({ where: { automationId: automation.id }, include: { assignments: true } });
+        expect(runs).toMatchObject([{
+            accountId: requester.id, triggerId, state: 'queued',
+            causeKind: 'trigger', causeTriggerKind: 'schedule', causeScheduledFor: dueAt, assignments: [],
+        }]);
+        const [run] = runs;
+        await expect(readManagedWakeTargets({
+            actorAccountId: custodian.id,
+            request: { homeId, controller: { machineId: controller.id, installationId: controller.installationId! } },
+        })).resolves.toMatchObject({
+            presetAcquisitions: [{ runId: run!.id, revision: run!.revision, runAccountId: requester.id, presetId }],
+        });
+        expect(controllerGrantReads).toBe(1);
+    });
+
+    it('fires cron once for an offline assignment and publishes the stopped managed Machine wake', async () => {
+        const { custodian, controller, requester } = await createCronRequester();
+        const controllerTarget = { machineId: controller.id, installationId: controller.installationId! };
+        const { guest, managed } = await createEnrolledSandbox({
+            custodianAccountId: custodian.id,
+            enrolledAccountId: requester.id,
+            controllerMachineId: controllerTarget.machineId,
+            controllerInstallationId: controllerTarget.installationId,
+            presetId: `preset_${randomUUID()}`,
+            runId: randomUUID(),
+            stopped: true,
+        });
+        const { automation, triggerId, dueAt } = await createCronAutomation({
+            accountId: requester.id,
+            executionRecipe: createAutomationWorkflowRecipeFixture({
+                templateVersion: 1, directory: '/repo', prompt: 'Run unattended cron',
+            }),
+            assignments: [{ machineId: guest.id, enabled: true, priority: 1 }],
+        });
+        await expect(db.machine.findMany({
+            where: { accountId: requester.id }, select: { id: true, active: true },
+        })).resolves.toEqual([{ id: guest.id, active: false }]);
+
+        await expect(runAutomationScheduleWorkerPass({ now: dueAt })).resolves.toMatchObject({ progressed: true, failed: false });
+        const wakeChanges = await readWakeChanges(managed.id);
+        expect(wakeChanges).toMatchObject([{ accountId: custodian.id, hint: { managedMachinePolicy: true, machineId: controller.id } }]);
+        await expect(runAutomationScheduleWorkerPass({ now: dueAt })).resolves.toMatchObject({ progressed: false, failed: false });
+        await expect(readWakeChanges(managed.id)).resolves.toEqual(wakeChanges);
+        const runs = await db.automationRun.findMany({ where: { automationId: automation.id }, include: { assignments: true } });
+        expect(runs).toMatchObject([{
+            accountId: requester.id, triggerId, state: 'queued', causeScheduledFor: dueAt,
+            assignments: [{ machineId: guest.id, admittedMachineInstallationId: guest.installationId }],
+        }]);
+        const [run] = runs;
+        await expect(readManagedWakeTargets({
+            actorAccountId: custodian.id, request: { homeId, controller: controllerTarget },
+        })).resolves.toMatchObject({ targets: [{
+            managedId: managed.id, enrolledMachineId: guest.id, expectedIntentRevision: managed.intentRevision,
+            origin: { kind: 'workflow-assignment', runId: run!.id, revision: run!.revision, assignment: { machineId: guest.id } },
+        }] });
+    });
 
     it('admits a preset-targeted run, wakes the controller, deduplicates retries, and binds the enrolled sandbox idempotently', async () => {
         const { account, controller } = await createControllerAccount();
@@ -458,116 +611,239 @@ describe('managed preset acquisition for unattended automation runs (real storag
         expect(bound).toEqual({ bound: true });
     });
 
-    it('binds an enrolled preset sandbox directly to a durable PluginWebhookDelivery without a pre-existing AutomationRun', async () => {
-        const { account, controller } = await createControllerAccount();
+    it.each([
+        { online: true, privateChat: true, foreignController: false },
+        { online: false, privateChat: true, foreignController: false },
+        { online: true, privateChat: false, foreignController: false },
+        { online: true, privateChat: true, foreignController: true },
+    ])('keeps Telegram preset work and only announces a reachable controller ($online, private=$privateChat, foreign=$foreignController)', async ({ online, privateChat, foreignController }) => {
+        const owner = await createControllerAccount();
+        const account = owner.account;
+        const custodian = foreignController ? await createControllerAccount() : owner;
+        const { controller, keys } = custodian;
+        if (foreignController) expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+            actorAccountId: custodian.account.id, machineId: controller.id,
+            principal: { kind: 'account', accountId: account.id }, level: 'admin',
+        }))).toMatchObject({ kind: 'saved' });
         const presetId = `preset_webhook_${randomUUID()}`;
-        const parsedTarget = ExecutionTargetV1Schema.parse({
-            kind: 'managedPreset',
-            homeId,
-            presetId,
-            controllerMachineId: controller.id,
+        const executionTarget = ExecutionTargetV1Schema.parse({
+            kind: 'managedPreset', homeId, presetId, controllerMachineId: controller.id,
         });
-        expect(parsedTarget.kind).toBe('managedPreset');
-
-        const route = await db.pluginWebhookRoute.create({
-            data: {
-                id: `route_${randomUUID()}`,
-                opaqueRouteId: `opaque_${randomUUID()}`,
-                routingKind: 'accountEndpoint',
-                verifierKind: 'github_hmac_sha256_v1',
-                enabled: true,
+        const pluginId = TELEGRAM_MANIFEST.id;
+        const version = TELEGRAM_MANIFEST.version;
+        const assets = readDeclaredPackageAssetsV1(TELEGRAM_MANIFEST);
+        if (!assets) throw new Error('Expected the Telegram package asset declaration');
+        const release = normalizePluginReleaseFactsV1({
+            ref: { pluginId, version },
+            normalizedManifest: TELEGRAM_MANIFEST,
+            archiveDigestSha256: `sha256:${'c'.repeat(64)}`,
+            collectionContracts: [], uiSlots: [],
+            packageAssetArchive: {
+                archiveDigestSha256: `sha256:${'d'.repeat(64)}`,
+                resources: assets.map(asset => ({ ...asset, byteSize: 0, digestSha256: `sha256:${'0'.repeat(64)}` })),
             },
         });
-        const endpointBinding = {
-            targetMaterializationId: `mat_${randomUUID()}`,
-            pluginId: 'happier.channel-telegram',
-            webhookContributionId: 'telegram-updates',
-            handlerActionId: 'handle-update',
-            sourceInstanceId: `source_${randomUUID()}`,
+        await db.accountPluginIntent.create({ data: {
+            accountId: account.id, pluginId, desiredVersion: version, enabled: true, writableCollections: [],
+        } });
+        await db.accountPluginRelease.create({ data: {
+            accountId: account.id, pluginId, version, archiveDigestSha256: release.archiveDigestSha256,
+            normalizedManifest: release.normalizedManifest, collectionContracts: [], uiSlots: [],
+            packageAssetArchive: release.packageAssetArchive,
+        } });
+        const materialize = async (machineId: string, materializationId: string) => {
+            await db.machine.update({ where: { id: machineId }, data: {
+                pluginMaterializationRevision: 1n, operationProtocolCapabilitiesRevision: 1,
+                operationProtocolCapabilities: { pluginWebhookClaim: { protocolVersions: [1] } },
+            } });
+            await db.pluginMachineMaterialization.create({ data: {
+                accountId: account.id, serverIdentityId: homeId, machineId, materializationId, pluginId, version,
+                sourceClass: 'registryPackage', portableRelease: true, archiveDigestSha256: release.archiveDigestSha256,
+                uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: new Date(),
+            } });
         };
-        const endpoint = await db.pluginWebhookEndpoint.create({
-            data: {
-                id: `endpoint_${randomUUID()}`,
-                accountId: account.id,
-                routeId: route.id,
-                routingKind: 'accountEndpoint',
-                ...endpointBinding,
-                targetMachineId: controller.id,
-                targetMachineInstallationId: controller.installationId!,
-                enabled: true,
-                revision: 1,
+        const authoringMaterialization = `mat_${randomUUID()}`;
+        await materialize(owner.controller.id, authoringMaterialization);
+        const app = createAuthenticatedTestApp();
+        onTestFinished(() => app.close());
+        const features = { HAPPIER_FEATURE_PLUGINS__ENABLED: '1', HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: '1' };
+        process.env.HAPPIER_PUBLIC_SERVER_URL = 'https://wake.example';
+        onTestFinished(() => { delete process.env.HAPPIER_PUBLIC_SERVER_URL; });
+        registerPluginWebhookEndpointRoutes(app, undefined, features);
+        registerManagedMachineRoutes(app);
+        registerPluginWebhookIngressRoute(app, {
+            env: features, distributedAdmission: { acquire: async () => ({ ok: true, release: async () => {} }) },
+        });
+        const routingPolicy = { kind: 'telegramSenderAllowListV1', chatId: privateChat ? '81' : '-100123',
+            messageThreadId: privateChat ? null : '41', allowedSenderIds: ['81'] };
+        const ensure = async (includePolicy: boolean) => await app.inject({
+            method: 'POST', url: PluginWebhookActionHttpPathsV1['plugin.webhook.endpoint.ensure'],
+            headers: { 'x-test-user-id': account.id }, payload: {
+                webhookContribution: { pluginId, localId: TELEGRAM_UPDATES_WEBHOOK_ID },
+                targetMaterialization: { pluginId, machineId: owner.controller.id, materializationId: authoringMaterialization },
+                executionTarget, sourceInstanceId: randomUUID(), idempotencyKey: randomUUID(),
+                setup: { kind: 'accountEndpointV1', credential: 'serverGenerated', ...(includePolicy ? { routingPolicy } : {}) },
             },
         });
-        const delivery = await db.pluginWebhookDelivery.create({
-            data: {
-                id: `delivery_${randomUUID()}`,
-                endpointId: endpoint.id,
-                accountId: account.id,
-                routeId: route.id,
-                deliveryIdentityDigest: randomUUID().replace(/-/g, '').padEnd(64, 'b').slice(0, 64),
-                verifierKind: 'github_hmac_sha256_v1',
-                targetMachineId: controller.id,
-                targetMachineInstallationId: controller.installationId!,
-                targetMaterializationId: endpointBinding.targetMaterializationId,
-                targetPluginId: endpointBinding.pluginId,
-                targetPluginVersion: '1.0.0',
-                endpointRevision: endpoint.revision,
-                endpointWebhookContributionId: endpointBinding.webhookContributionId,
-                endpointHandlerActionId: endpointBinding.handlerActionId,
-                endpointSourceInstanceId: endpointBinding.sourceInstanceId,
-                payloadKind: 'plain',
-                wireVersion: 1,
-                payloadVersion: 1,
-                payload: { t: 'plain', v: { update_id: 1 } },
-                payloadBytes: 32n,
-                state: 'queued',
-                attemptCount: 0,
-                nextAttemptAt: new Date(),
-                metadataDeleteAt: new Date(Date.now() + 86_400_000),
-                receivedAt: new Date(),
-            },
+        const missingPolicy = await ensure(false);
+        expect(missingPolicy.statusCode, missingPolicy.body).toBeGreaterThanOrEqual(400);
+        const ensured = await ensure(true);
+        expect(ensured.statusCode, ensured.body).toBe(200);
+        const endpoint = PluginWebhookEndpointEnsureResultV1Schema.parse(ensured.json());
+        if (!endpoint.oneTimeGeneratedSecret) throw new Error('Expected the Telegram webhook token');
+        const resourceId = randomUUID();
+        await db.savedSecretResource.create({ data: {
+            id: resourceId, ownerAccountId: account.id, displayName: 'Preset Telegram', kind: 'token', revision: 1,
+            encryptionMode: 'plain', storedContent: encodeSensitiveContentForAtRestStorage({
+                keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'], contentMode: 'plain',
+                contentSchema: SavedSecretResourceStoredContentV1Schema,
+                content: { t: 'plain', v: { v: 1, name: 'Preset Telegram', kind: 'token', value: '123456:hosted-test',
+                    hostedWorkerConsents: [{ service: 'always_on', purpose: 'channel_status_notice' }],
+                } },
+            }),
+        } });
+        await db.pluginWebhookEndpoint.update({ where: { id: endpoint.webhookEndpointId }, data: {
+            telegramStatusNoticeBinding: { resourceId, resourceRevision: 1, botId: '123456' },
+        } });
+        if (!online) await db.machine.update({ where: { id: controller.id }, data: { active: false } });
+        const address = await app.listen({ host: '127.0.0.1', port: 0 });
+        const nativeFetch = globalThis.fetch;
+        const telegram = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+            expect(String(url)).toBe('https://api.telegram.org/bot123456:hosted-test/sendMessage');
+            return Response.json({ ok: true, result: { message_id: 23 } });
         });
+        onTestFinished(() => telegram.mockRestore());
+        const post = (senderId: number, updateId = 2001) => nativeFetch(address + new URL(endpoint.publicUrl).pathname, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': endpoint.oneTimeGeneratedSecret! },
+            body: JSON.stringify({ update_id: updateId, message: {
+                message_id: 320, date: 1767225600,
+                chat: privateChat ? { id: 81, type: 'private' } : { id: -100123, type: 'supergroup', title: 'Test group' },
+                from: { id: senderId, is_bot: false, first_name: 'Sender' },
+                ...(privateChat ? {} : { message_thread_id: 41, is_topic_message: true }),
+                text: 'request for the guest daemon',
+            } }),
+        });
+        const request = { homeId, controller: { machineId: controller.id, installationId: controller.installationId! } };
+        const readWakes = () => readManagedWakeTargets({ actorAccountId: custodian.account.id, request });
+        const readWakeHint = () => db.accountChange.findUnique({ where: { accountId_kind_entityId: {
+            accountId: custodian.account.id, kind: 'account', entityId: presetId,
+        } }, select: { cursor: true, hint: true } });
+        expect((await post(82)).status).toBe(401);
+        const where = { endpointId: endpoint.webhookEndpointId };
+        expect(await db.pluginWebhookDelivery.count({ where })).toBe(0);
+        expect(await readWakeHint()).toBeNull();
+        expect(telegram).not.toHaveBeenCalled();
+        expect((await readWakes()).presetAcquisitions).toBeUndefined();
+        expect(await db.managedMachine.count({ where: { presetId } })).toBe(0);
+
+        expect((await post(81)).status).toBe(202);
+        const delivery = await db.pluginWebhookDelivery.findFirstOrThrow({ where });
+        expect(delivery).toMatchObject({
+            executionTarget, targetMachineId: null, targetMachineInstallationId: null, targetMaterializationId: null,
+        });
+        const hint = await readWakeHint();
+        expect(hint?.hint).toMatchObject({ managedMachinePolicy: true, machineId: controller.id, presetAcquisition: true });
+        expect((await post(81)).status).toBe(202);
+        expect(await db.pluginWebhookDelivery.count({ where })).toBe(1);
+        expect(await readWakeHint()).toEqual(hint);
+        const readDelivery = () => db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: delivery.id } });
+        if (online && privateChat && !foreignController) {
+            await vi.waitFor(async () => expect(await readDelivery()).toMatchObject({ statusNoticeOutcome: 'delivered' }));
+        }
+        expect((await readWakes()).presetAcquisitions).toEqual([
+            { ...request, presetId, accountId: account.id, requestId: delivery.id, revision: 0,
+                origin: { kind: 'webhook-delivery', deliveryId: delivery.id, endpointId: endpoint.webhookEndpointId }, reason: 'admitted-work' },
+        ]);
+        if (!online || foreignController) {
+            expect(await readDelivery()).toMatchObject({ statusNoticeOutcome: null, statusNoticeSentAt: null });
+            expect(telegram).not.toHaveBeenCalled();
+            return;
+        }
+        expect(await db.automationRun.count({ where: { accountId: account.id } })).toBe(0);
+        expect(await claimPluginWebhookDeliveryV1({ accountId: account.id, machine: {
+            machineId: controller.id, machineInstallationId: controller.installationId!,
+        } })).toMatchObject({ kind: 'none' });
+
+        {
+            const failureApp = createAuthenticatedTestApp({ authentication: 'real' });
+            onTestFinished(() => failureApp.close());
+            registerManagedMachineRoutes(failureApp);
+            const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const terminalToken = (accountId: string) => auth.createToken(accountId, undefined, {
+                kind: 'terminal', authority: 'account_automation', signIn: { none: 'readiness' },
+            });
+            const [ownerToken, otherToken] = await Promise.all([terminalToken(account.id), terminalToken(other.id)]);
+            const failure = { ...request, deliveryId: delivery.id, endpointId: endpoint.webhookEndpointId, presetId,
+                providerError: '5xx' as const };
+            const failureProof = createManagedPresetAcquisitionFailureProofV1(failure, account.id, keys.secretKey);
+            const reportFailure = (token = ownerToken, body = failure, proof = failureProof) => failureApp.inject({
+                method: 'POST', url: MANAGED_PRESET_ACQUISITION_FAILURE_PATH_V1,
+                headers: { authorization: `Bearer ${token}` }, payload: { ...body, proof },
+            });
+            expect((await reportFailure(otherToken)).statusCode).toBe(403);
+            expect((await reportFailure(ownerToken, { ...failure, deliveryId: 'other-delivery' })).statusCode).toBe(403);
+            const wrongPreset = { ...failure, presetId: 'other-preset' };
+            expect((await reportFailure(ownerToken, wrongPreset,
+                createManagedPresetAcquisitionFailureProofV1(wrongPreset, account.id, keys.secretKey))).statusCode).toBe(200);
+            const initialNoticeCount = privateChat ? 1 : 0;
+            expect(telegram).toHaveBeenCalledTimes(initialNoticeCount);
+            const failed = await reportFailure();
+            expect(failed.statusCode, failed.body).toBe(200);
+            await vi.waitFor(async () => expect(await readDelivery()).toMatchObject({
+                state: 'queued', statusNoticeOutcome: 'wakeFailed:delivered:5xx', statusNoticeSentAt: expect.any(Date),
+            }));
+            const [, failureOptions] = telegram.mock.calls[initialNoticeCount]!;
+            expect(JSON.parse(new TextDecoder().decode(failureOptions?.body as Uint8Array))).toMatchObject({
+                chat_id: routingPolicy.chatId, text: expect.stringContaining('5xx'), ...(privateChat ? {} : { message_thread_id: 41 }),
+            });
+            expect((await reportFailure()).statusCode).toBe(200);
+            expect(telegram).toHaveBeenCalledTimes(initialNoticeCount + 1);
+        }
+        if (privateChat) return;
 
         const { guest, managed } = await createEnrolledSandbox({
-            custodianAccountId: account.id,
-            enrolledAccountId: account.id,
-            controllerMachineId: controller.id,
-            controllerInstallationId: controller.installationId!,
-            presetId,
-            runId: delivery.id,
+            custodianAccountId: account.id, enrolledAccountId: account.id,
+            controllerMachineId: controller.id, controllerInstallationId: controller.installationId!, presetId, runId: delivery.id,
         });
-
-        const bound = await inTx(tx => bindPresetAcquiredMachineToWebhookDeliveryInTx(tx, {
-            custodianAccountId: account.id,
-            homeId,
-            controller: { machineId: controller.id, installationId: controller.installationId! },
-            deliveryId: delivery.id,
-            presetId,
-            managedId: managed.id,
-            enrolledMachineId: guest.id,
-        }));
-        expect(bound).toEqual({ bound: true });
-
-        // Replaying with the same enrolled sandbox is idempotent.
-        const replayed = await inTx(tx => bindPresetAcquiredMachineToWebhookDeliveryInTx(tx, {
-            custodianAccountId: account.id,
-            homeId,
-            controller: { machineId: controller.id, installationId: controller.installationId! },
-            deliveryId: delivery.id,
-            presetId,
-            managedId: managed.id,
-            enrolledMachineId: guest.id,
-        }));
-        expect(replayed).toEqual({ bound: true, alreadyBound: true });
-
-        const updatedDelivery = await db.pluginWebhookDelivery.findUniqueOrThrow({
-            where: { id: delivery.id },
-            select: { targetMachineId: true, targetMachineInstallationId: true, revision: true },
+        const proof = createManagedPolicyCensusProofV1({ ...request, custodianAccountId: account.id, privateKey: keys.secretKey });
+        const bind = (selectedPresetId = presetId) => app.inject({
+            method: 'POST', url: '/v1/machines/managed/controller/bind-preset-target',
+            headers: { 'x-test-user-id': account.id }, payload: {
+                ...request, proof, target: { kind: 'webhook-delivery', deliveryId: delivery.id, presetId: selectedPresetId },
+                managedId: managed.id, enrolledMachineId: guest.id,
+            },
         });
-        expect(updatedDelivery).toEqual({
-            targetMachineId: guest.id,
-            targetMachineInstallationId: guest.installationId,
-            revision: 1,
+        const foreignPreset = await bind('other-preset');
+        expect(foreignPreset.statusCode).toBeGreaterThanOrEqual(400);
+        expect(foreignPreset.json()).toMatchObject({ code: 'admission_unavailable' });
+        expect((await bind()).json()).toEqual({ bound: false });
+        const guestMaterialization = `mat_${randomUUID()}`;
+        await materialize(guest.id, guestMaterialization);
+        await db.managedMachine.update({ where: { id: managed.id }, data: { machineSetup: { state: 'running' } } });
+        expect((await bind()).json()).toEqual({ bound: false });
+        await db.managedMachine.update({ where: { id: managed.id }, data: { machineSetup: { state: 'succeeded' } } });
+        expect((await bind()).json()).toEqual({ bound: true });
+        expect((await bind()).json()).toEqual({ bound: true, alreadyBound: true });
+        expect(await db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: delivery.id } })).toMatchObject({
+            targetMachineId: guest.id, targetMachineInstallationId: guest.installationId,
+            targetMaterializationId: guestMaterialization, executionTarget, revision: 1,
         });
+        expect((await readWakes()).presetAcquisitions).toBeUndefined();
+        expect(await claimPluginWebhookDeliveryV1({ accountId: account.id, machine: {
+            machineId: guest.id, machineInstallationId: guest.installationId!,
+        } })).toMatchObject({ kind: 'delivery', deliveryId: delivery.id, envelope: delivery.payload });
+
+        expect((await post(81, 2002)).status).toBe(202);
+        const cancelled = await db.pluginWebhookDelivery.findFirstOrThrow({ where: { ...where, id: { not: delivery.id } } });
+        const beforeDiscard = await readWakeHint();
+        const discard = await app.inject({
+            method: 'POST', url: PLUGIN_WEBHOOK_DELIVERY_DISCARD_HTTP_PATH_V1,
+            headers: { 'x-test-user-id': account.id }, payload: { deliveryId: cancelled.id, expectedRevision: cancelled.revision },
+        });
+        expect(discard.json()).toMatchObject({ kind: 'discarded' });
+        expect(await readWakeHint()).not.toEqual(beforeDiscard);
+        expect((await readWakes()).presetAcquisitions).toBeUndefined();
+        expect(await db.managedMachine.count({ where: { presetId } })).toBe(1);
     });
 });
