@@ -1,12 +1,13 @@
-import { createWorkflowDefinitionActions as createSharedWorkflowDefinitionActions } from '@happier-dev/protocol/actions/executor/workflowDefinitions';
+import { createWorkflowDefinitionActions as createSharedWorkflowDefinitionActions,
+  type WorkflowDefinitionArtifactOperations } from '@happier-dev/protocol/actions/executor/workflowDefinitions';
 import type { WorkflowPluginSourceReaderV1 } from '@happier-dev/protocol';
 
-import { encodeAccountArtifactListCursor, type createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { encodeAccountArtifactListCursor } from '@/api/artifacts/accountArtifactStore';
 import type { createWorkflowMaterializationHostV1 } from './workflowMaterializationHost';
 
 /** CLI crypto/transport adapts the shared atomic definition and admission owners. */
 export function createWorkflowDefinitionActions(params: Readonly<{
-  artifactStore: ReturnType<typeof createAccountArtifactStore>;
+  artifactStore: WorkflowDefinitionArtifactOperations;
   removeWorkflowTriggers?: Parameters<typeof createSharedWorkflowDefinitionActions>[0]['removeWorkflowTriggers'];
   resolveMaterializer?: ReturnType<typeof createWorkflowMaterializationHostV1>;
   readPluginWorkflows?: WorkflowPluginSourceReaderV1;

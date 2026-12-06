@@ -16,6 +16,8 @@ import { writeSessionTeamCredentialBindingsInTx, stampSessionTeamCredentialNativ
     submitSessionTeamCredentialNativeDeliveryInTx, completeSessionTeamCredentialNativeDeliveryInTx,
     readQualifiedSessionTeamCredentialNativeDeliveriesForManagedMachineInTx } from '@/app/teams/credentials/sessionBinding';
 import { sourceKeyForSessionFollowSourceV1 } from '@/app/session/follow/sessionFollowSourceIdentity';
+import { eventRouter as accountChangeEventRouter } from '@/app/events/connectionEventRouter';
+import { ACCOUNT_WORKFLOW_FOLLOW_RECEIVERS_CHANGE_ENTITY_ID } from '@happier-dev/protocol/sessions/follow/accountActivityDeliveryPresenceV1';
 import {
     createLightSqliteHarness,
     type LightSqliteHarness,
@@ -280,6 +282,40 @@ describe("deleteOwnedSession stored-content compatibility (SQLite)", () => {
         expect(await mutateSessionDraft({ accountId: 'owner', address: addresses[0], expectedRevision: 1,
             content: null, authentication,
         })).toEqual({ status: 'sessionUnavailable' });
+    });
+
+    it.each([true, false])("wakes Workflow Follow receivers on Session deletion only when an edge existed (%s)", async withEdge => {
+        const session = await db.session.create({
+            data: { accountId: 'owner', tag: 'workflow-receiver', metadata: '{}', metadataLayoutVersion: 1 },
+        });
+        if (withEdge) {
+            const now = new Date();
+            const run = await db.automationRun.create({ data: {
+                accountId: 'owner', state: 'failed', originKind: 'direct', causeKind: null,
+                workflowCustodyState: 'settled', workflowAcceptedSnapshotEnvelope: '{}',
+                scheduledAt: now, dueAt: now, finishedAt: now,
+            } });
+            await db.sessionFollowEdge.create({ data: {
+                sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'workflow_run', runId: run.id }),
+                sourceWorkflowRunId: run.id, destinationSessionId: session.id, policyJson: '{"preset":"quiet"}',
+            } });
+        }
+
+        const emitAccountChange = vi.spyOn(accountChangeEventRouter, 'emitUpdate');
+        try {
+            const { deleteOwnedSession } = await import('./deleteOwnedSession');
+            await expect(deleteOwnedSession({ sessionId: session.id, ownerAccountId: 'owner', reason: 'user_request' }))
+                .resolves.toEqual({ ok: true });
+
+            expect(await db.sessionFollowEdge.count({ where: { destinationSessionId: session.id } })).toBe(0);
+            const recipients = emitAccountChange.mock.calls.map(([update]) => update)
+                .filter(({ payload }) => payload.body.t === 'account-change'
+                    && payload.body.entityIds?.includes(ACCOUNT_WORKFLOW_FOLLOW_RECEIVERS_CHANGE_ENTITY_ID))
+                .map(wake => wake.userId);
+            expect(recipients).toEqual(withEdge ? ['owner'] : []);
+        } finally {
+            emitAccountChange.mockRestore();
+        }
     });
 
     it("invalidates a surviving Follow destination when deleting its source Session", async () => {

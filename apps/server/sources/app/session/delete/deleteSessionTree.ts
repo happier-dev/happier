@@ -6,6 +6,7 @@ import { notifySessionHumanPresenceAccessChanged } from '../humanPresence/sessio
 import { notifySessionTranscriptMutationAfterCommit } from '../sessionTranscriptMutationObserver';
 import { revokeMachineInTx } from '@/app/machines/machineMutations';
 import { invalidateSessionFollowDestinationsForSessionDeleteInTx } from '@/app/session/follow/sessionFollowEdgeService';
+import { markWorkflowFollowReceiversChangedInTx } from '@/app/session/follow/changes';
 import { invalidateSessionManagerForSessionDeleteInTx } from '@/app/session/follow/sessionManagerService';
 import { hasSessionFollowSessionSource } from '@/app/session/follow/sessionFollowSourceIdentity';
 import { acquireSessionAccountCursorLocksInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
@@ -94,12 +95,18 @@ export async function deleteSessionTree(
         by: ['teamCredentialResourceId'], _min: { observedAt: true }, _max: { observedAt: true },
         where: { sessionId: params.sessionId, teamCredentialResourceId: { not: null } },
     });
+    const [workflowEdge] = await tx.sessionFollowEdge.findMany({
+        where: { destinationSessionId: params.sessionId, relation: 'follower', sourceWorkflowRunId: { not: null } },
+        select: { destinationSessionId: true },
+        take: 1,
+    });
     const deletedSession = await tx.session.deleteMany({
         where: sessionWhere,
     });
     if (deletedSession.count !== 1) {
         throw new SessionDeleteConditionLostError();
     }
+    if (workflowEdge) await markWorkflowFollowReceiversChangedInTx(tx, [params.actorAccountId]);
 
     await refreshTeamCredentialUsageCountersInTx(tx, {
         resourceIds: usageResources.flatMap(row => row.teamCredentialResourceId ? [row.teamCredentialResourceId] : []),

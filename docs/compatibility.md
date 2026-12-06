@@ -14202,10 +14202,12 @@ The unreleased 0.3 Workflow list requests also accept exact saved-definition
 `definitionIds` and Run `sourceArtifactIds`. Duplicate IDs are read once. An
 empty selection returns an empty page. The definition Action reads through the
 existing Account Artifact batch route and keeps the requested order. Run source
-selection intersects the existing audience and other supplied filters. Keep
-the selection when following a continuation. Earlier strict development readers
-require a matching caller and owner for the plural fields. Singular requests
-remain valid across this change.
+selection intersects the existing audience and other supplied filters. Keep the
+selection when following a continuation. Definition batch cursors also bind the
+requesting Account and Home. Start a fresh page after a scope switch or when a
+cursor from earlier development builds returns `invalid_input`. Earlier strict
+development readers require a matching caller and owner for the plural fields.
+Singular requests remain valid across this change.
 
 The unreleased 0.3 `shell.column.get` result adds optional closed `items`
 metadata (id, label, availability/reason, effective placement and page kind).

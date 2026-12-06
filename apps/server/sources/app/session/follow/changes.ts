@@ -1,7 +1,18 @@
 import { ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID, buildSessionFollowChangeHintV1, buildSessionFollowReceiverChangeEntityIdV1 } from '@happier-dev/protocol/sessions/follow/changes';
+import { ACCOUNT_WORKFLOW_FOLLOW_RECEIVERS_CHANGE_ENTITY_ID } from '@happier-dev/protocol/sessions/follow/accountActivityDeliveryPresenceV1';
 import { markAccountChanged, markAccountProjectionChanges, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { scheduleAccountActivityBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { afterTx, type Tx } from "@/storage/inTx";
+
+export async function markWorkflowFollowReceiversChangedInTx(tx: Tx, accountIds: readonly string[]): Promise<void> {
+    const unique = [...new Set(accountIds)];
+    if (unique.length === 0) return;
+    if (unique.length === 1) {
+        await markAccountChanged(tx, { accountId: unique[0], kind: 'account', entityId: ACCOUNT_WORKFLOW_FOLLOW_RECEIVERS_CHANGE_ENTITY_ID });
+        return;
+    }
+    await markAccountProjectionChanges(tx, 'account', new Map([[ACCOUNT_WORKFLOW_FOLLOW_RECEIVERS_CHANGE_ENTITY_ID, unique]]));
+}
 
 /** Exact Follow demand has its own cursor-relative key, using the existing feed. */
 export async function markSessionFollowReceiversChangedInTx(tx: Tx,

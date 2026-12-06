@@ -1,5 +1,7 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { deriveAutomationOccurrenceKeyV1, serializeAutomationRunExecutionRecipeV1 } from "@happier-dev/protocol";
+import { ACCOUNT_WORKFLOW_FOLLOW_RECEIVERS_CHANGE_ENTITY_ID } from "@happier-dev/protocol/sessions/follow/accountActivityDeliveryPresenceV1";
+import { ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID } from "@happier-dev/protocol/sessions/follow/changes";
 
 import type {
     AutomationExecutionDispatchState,
@@ -8,6 +10,8 @@ import type {
 } from "@/app/automations/automationTypes";
 import { clearAutomationRunHistory } from "@/app/automations/automationCrudService";
 import type { RetentionPolicy } from "@/app/retention/config/retentionPolicyTypes";
+import { eventRouter } from "@/app/events/eventRouter";
+import { sourceKeyForSessionFollowSourceV1 } from "@/app/session/follow/sessionFollowSourceIdentity";
 import { db } from "@/storage/db";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -166,6 +170,44 @@ describe("automationRunRetentionRule", () => {
             () => db.automation.deleteMany(),
             () => db.account.deleteMany(),
         ]);
+    });
+
+    it.each([true, false])("wakes the receiver Account on Run retention only when a Workflow Follow edge existed (%s)", async withEdge => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const receiver = await db.account.create({ data: { encryptionMode: "plain" } });
+        const session = await db.session.create({
+            data: { accountId: receiver.id, tag: "workflow-receiver", metadata: "{}" },
+        });
+        const finishedAt = new Date("2026-07-01T00:00:00.000Z");
+        const run = await db.automationRun.create({ data: {
+            accountId: owner.id, state: "failed", originKind: "direct", causeKind: null,
+            workflowCustodyState: "settled", workflowAcceptedSnapshotEnvelope: "{}",
+            scheduledAt: finishedAt, dueAt: finishedAt, finishedAt,
+        } });
+        if (withEdge) {
+            const sourceKey = sourceKeyForSessionFollowSourceV1({ kind: "workflow_run", runId: run.id });
+            await db.sessionFollowEdge.create({ data: {
+                sourceKey, sourceWorkflowRunId: run.id, destinationSessionId: session.id, policyJson: '{"preset":"quiet"}',
+            } });
+            await db.accountSessionFollow.create({ data: { accountId: owner.id, sourceKey, sourceWorkflowRunId: run.id } });
+        }
+
+        const emitUpdate = vi.spyOn(eventRouter, "emitUpdate");
+        try {
+            await expect(createAutomationRunRetentionRule().run({
+                policy: createPolicy(), batchSize: 100, dryRun: false, maxDeletesPerRulePerRun: 100,
+                now: new Date("2026-08-12T00:00:00.000Z"),
+            })).resolves.toMatchObject({ deleted: 1 });
+            expect(await db.sessionFollowEdge.count({ where: { destinationSessionId: session.id } })).toBe(0);
+            expect(await db.accountSessionFollow.count({ where: { accountId: owner.id } })).toBe(0);
+            const recipientsFor = (entityId: string) => emitUpdate.mock.calls.map(([update]) => update)
+                .filter(({ payload }) => payload.body.t === "account-change" && payload.body.entityIds?.includes(entityId))
+                .map(wake => wake.userId);
+            expect(recipientsFor(ACCOUNT_WORKFLOW_FOLLOW_RECEIVERS_CHANGE_ENTITY_ID)).toEqual(withEdge ? [receiver.id] : []);
+            expect(recipientsFor(ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID)).toEqual(withEdge ? [owner.id] : []);
+        } finally {
+            emitUpdate.mockRestore();
+        }
     });
 
     it("prunes expired signed-claim receipts through the existing Automation retention owner", async () => {

@@ -181,8 +181,12 @@ export function createCliWorkflowFamily(
       ...(selection?.success ? { executionSelection: selection.data } : {}) };
   };
 
+  const actorAccountId = params.credentials ? readAccountIdFromToken(params.credentials.token) : null;
   const workflowDefinitions: ReturnType<typeof createWorkflowDefinitionActions> | null = params.credentials
-    ? createWorkflowDefinitionActions({ artifactStore: roleArtifactStore!,
+    ? createWorkflowDefinitionActions({ artifactStore: {
+      ...roleArtifactStore!,
+      readListScope: () => actorAccountId ? { accountId: actorAccountId, homeId: actionHomeId } : null,
+    },
       readWorkflowTriggerEvents: (input) => {
         if (!workflowTriggers) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
         return workflowTriggers.readWorkflowTriggerEvents(input);
@@ -988,7 +992,6 @@ export function createCliWorkflowFamily(
     }
   };
 
-  const actorAccountId = params.credentials ? readAccountIdFromToken(params.credentials.token) : null;
   const actionAutomationChecks: CliWorkflowFamily['actionAutomationChecks'] = workflowTriggers && actorAccountId
     ? { ...createWorkflowActorConsentPortV1({ actions: workflowTriggers, accountId: actorAccountId,
       resolveProject: async context => {

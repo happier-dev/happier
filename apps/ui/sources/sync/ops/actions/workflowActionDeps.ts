@@ -371,7 +371,10 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         },
     };
     const definitions = createWorkflowDefinitionActions({
-        artifactStore: workflowArtifactStore,
+        artifactStore: {
+            ...workflowArtifactStore,
+            readListScope: () => ({ accountId: account.accountId, homeId: account.serverIdentityId ?? account.serverId }),
+        },
         readWorkflowTriggerSummaries: (definitionIds) => triggers.readWorkflowSummaries(definitionIds),
         readWorkflowTriggerEvents: (input) => triggers.readWorkflowTriggerEvents(input),
         encodeListCursor: account.encodeArtifactListCursor,

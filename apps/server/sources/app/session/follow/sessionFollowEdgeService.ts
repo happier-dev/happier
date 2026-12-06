@@ -67,8 +67,7 @@ import { resolveCurrentSessionRecipientAccountIdsBySessionInTx } from "@/app/ses
 import { readSessionPendingReviewRunCountsInTx } from '@/app/session/awareness/sessionManagerProjection';
 import { parseStoredSessionRuntimeIssue, parseStoredSessionTurnTranscriptAnchors } from '@/app/session/turns/parseSessionTurnState';
 import { createDeliveryMuteReaderInTx, isDeliveryMutedInTx } from './sessionDeliveryMuteService';
-import { markAccountChanged } from '@/app/changes/markAccountChanged';
-import { ACCOUNT_WORKFLOW_FOLLOW_RECEIVERS_CHANGE_ENTITY_ID } from '@happier-dev/protocol/sessions/follow/accountActivityDeliveryPresenceV1';
+import { markWorkflowFollowReceiversChangedInTx } from './changes';
 import { sourceForSessionFollowEdgeV1, sourceKeyForSessionFollowSourceV1 } from './sessionFollowSourceIdentity';
 import { discussionContextStorageAdapter } from '@/app/discussions/access';
 import { mayInjectResourceContextInTx } from '@/app/session/access/sessionContextInjection';
@@ -1187,15 +1186,11 @@ export async function setOtherSessionFollowSource(input: Readonly<{
         if (JSON.stringify(sourceForSessionFollowEdgeV1(created)) !== JSON.stringify(input.source))
             throw new Error('Follow Run source digest collision');
         await invalidateSessionFollowDestinationsInTx(tx, [destination.id]);
-        if (input.source.kind === 'workflow_run') await markWorkflowFollowReceiversChanged(tx, destination.accountId);
+        if (input.source.kind === 'workflow_run') await markWorkflowFollowReceiversChangedInTx(tx, [destination.accountId]);
         const source = await projectOtherFollowSourceInTx(tx, created, false, input.executionRunFrontier);
         if (!source) throw new Error('Follow source create lost exact identity');
         return { ok: true, value: { changed: true, source } };
     });
-}
-
-async function markWorkflowFollowReceiversChanged(tx: Tx, accountId: string): Promise<void> {
-    await markAccountChanged(tx, { accountId, kind: 'account', entityId: ACCOUNT_WORKFLOW_FOLLOW_RECEIVERS_CHANGE_ENTITY_ID });
 }
 
 export async function removeOtherSessionFollowSource(input: Readonly<{
@@ -1217,7 +1212,7 @@ export async function removeOtherSessionFollowSource(input: Readonly<{
         if (!existing) return { ok: true, value: { changed: false } };
         await tx.sessionFollowEdge.delete({ where: { destinationSessionId_sourceKey_relation: key } });
         await invalidateSessionFollowDestinationsInTx(tx, [destination.id]);
-        if (input.source.kind === 'workflow_run') await markWorkflowFollowReceiversChanged(tx, destination.accountId);
+        if (input.source.kind === 'workflow_run') await markWorkflowFollowReceiversChangedInTx(tx, [destination.accountId]);
         return { ok: true, value: { changed: true } };
     });
 }

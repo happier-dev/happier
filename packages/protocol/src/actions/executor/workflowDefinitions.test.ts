@@ -56,30 +56,34 @@ it('accepts plural exact Workflow list inputs alongside the existing singular re
 
 it('serves a saved-definition selection through one exact Artifact batch, skipping missing items', async () => {
   const ids = [definitionId, 'retained-saved-workflow'];
+  let scope = { accountId: 'owner', homeId: 'home' };
   const revision = { headerVersion: 1, bodyVersion: 1 };
   const readMany = vi.fn(async (requested: readonly string[]) => requested.map(artifactId => ({
     status: 'fulfilled' as const,
-    value: ids.includes(artifactId) ? {
+    value: ids.includes(artifactId) || scope.accountId !== 'owner' || scope.homeId !== 'home' ? {
       artifactId, revision, ownerAccountId: 'owner', access: 'owner' as const, updatedAt: 1,
       header: { kind: 'workflow-definition.v1', definitionId: artifactId, revision, metadata: { title: artifactId } },
       body: JSON.stringify({ kind: 'workflow-definition.v1', definition }),
     } : null,
   })));
   const unused = (): never => { throw new Error('unexpected Artifact operation'); };
+  const artifactStore = {
+    read: unused, readMany, list: unused, create: unused, update: unused, delete: unused, readListScope: () => scope,
+  };
   const definitions = createWorkflowDefinitionActions({
-    artifactStore: { read: unused, readMany, list: unused, create: unused, update: unused, delete: unused },
+    artifactStore,
     encodeListCursor: unused, assertDefinitionWriteAllowed: unused,
     readPluginWorkflows: unused, readWorkflowTriggerSummaries: readEmptyTriggerSummaries,
   });
   const execute = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, definitions, runs: { execute: unused } });
-  const input = { definitionIds: [ids[0], 'missing', ids[1], ids[0]] };
+  const input = { definitionIds: ['missing', ids[0], ids[1], ids[0]] };
   const list = (request: unknown) => execute({
     actionId: 'workflow.definition.list', input: request, context: { surface: 'ui' },
   });
   const page = WorkflowDefinitionListResultV1Schema.parse(await list(input));
   expect(page.definitions.map(row => [row.definitionId, row.stepCount])).toEqual(ids.map(id => [id, 1]));
   expect(page.nextCursor).toBeUndefined();
-  expect(readMany.mock.calls.map(([requested]) => requested)).toEqual([[ids[0], 'missing', ids[1]]]);
+  expect(readMany.mock.calls.map(([requested]) => requested)).toEqual([['missing', ...ids]]);
 
   const first = WorkflowDefinitionListResultV1Schema.parse(await list({ ...input, limit: 1 }));
   expect(first.definitions.map(row => row.definitionId)).toEqual([ids[0]]);
@@ -87,9 +91,18 @@ it('serves a saved-definition selection through one exact Artifact batch, skippi
   const tail = WorkflowDefinitionListResultV1Schema.parse(await list({ ...input, cursor: first.nextCursor }));
   expect(tail.definitions.map(row => row.definitionId)).toEqual([ids[1]]);
   expect(tail.nextCursor).toBeUndefined();
-  expect(readMany.mock.lastCall).toEqual([['missing', ids[1]], undefined]);
+  expect(readMany.mock.lastCall).toEqual([[ids[1]], undefined]);
   expect(await list({ definitionIds: ids, cursor: first.nextCursor })).toMatchObject({ ok: false, errorCode: 'invalid_input' });
   expect(await list({ definitionIds: [] })).toEqual({ definitions: [] });
+
+  for (const foreignScope of [{ accountId: 'other', homeId: 'home' }, { accountId: 'owner', homeId: 'other-home' }]) {
+    scope = foreignScope;
+    const fresh = WorkflowDefinitionListResultV1Schema.parse(await list({ ...input, limit: 1 }));
+    expect(fresh.definitions.map(row => row.definitionId)).toEqual(['missing']);
+    readMany.mockClear();
+    expect(await list({ ...input, cursor: first.nextCursor })).toMatchObject({ ok: false, errorCode: 'invalid_input' });
+    expect(readMany).not.toHaveBeenCalled();
+  }
 });
 
 describe('shared workflow definition create', () => {

@@ -66,6 +66,8 @@ export type WorkflowDefinitionArtifactReadResult = Readonly<{
   updatedAt?: number;
 }>;
 export type WorkflowDefinitionArtifactOperations = Readonly<{
+  /** Scope of the Artifact transport, used only for exact-selection continuations. */
+  readListScope?: () => Readonly<{ accountId: string; homeId: string }> | null;
   read: (artifactId: string, options?: Readonly<{ signal?: AbortSignal; fresh?: boolean }>) => Promise<WorkflowDefinitionArtifactReadResult | null>;
   readMany?: (artifactIds: readonly string[], options?: Readonly<{ signal?: AbortSignal; fresh?: boolean }>) => Promise<readonly PromiseSettledResult<WorkflowDefinitionArtifactReadResult | null>[]>;
   list: (options: ArtifactListSelectionOptionsV1) => Promise<Readonly<{
@@ -293,12 +295,17 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       }
       const batchIds = definitionIds === undefined ? undefined : [...new Set(definitionIds)];
       const exactSelection = exactArtifactId !== undefined || batchIds !== undefined;
-      const batchQueryKey = batchIds === undefined ? undefined
-        : computeCanonicalDomainSeparatedDigest('workflow-definition-list-selection-v1', batchIds);
+      const batchScope = batchIds?.length ? params.artifactStore.readListScope?.() : undefined;
+      if (batchIds?.length && !batchScope) {
+        throw Object.assign(new Error('artifact_batch_scope_unavailable'), { code: 'target_unavailable' });
+      }
+      const batchQueryKey = batchScope && batchIds
+        ? computeCanonicalDomainSeparatedDigest('workflow-definition-list-selection-v2', [batchScope.homeId, batchScope.accountId, ...batchIds])
+        : undefined;
       const batchCursor = batchQueryKey !== undefined && inputCursor ? decodeKeysetCursorV1(inputCursor, batchQueryKey) : undefined;
       const batchOffset = batchCursor === undefined ? 0
         : batchCursor.status === 'ok' ? readKeysetCursorTimeV1(batchCursor.parts[0]) : null;
-      if (batchOffset === null || (batchCursor && batchOffset >= batchIds!.length)) {
+      if ((batchIds?.length === 0 && inputCursor) || batchOffset === null || (batchCursor && batchOffset >= batchIds!.length)) {
         throw Object.assign(new Error('workflow_definition_cursor_invalid'), { code: 'invalid_input' });
       }
       const batchPositions = batchIds === undefined ? undefined : new Map(batchIds.map((id, index) => [id, index]));
