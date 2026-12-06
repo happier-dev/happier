@@ -1,18 +1,20 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, computeContentPublicKeyFingerprint, isPlainMachineDataKeyMarker, machineStoredContentMatchesAccountMode, openEncryptedDataKeyEnvelopeV1, signAccountContentKeyBindingV1, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { decryptWithDataKey } from '../../../../../cli/src/api/encryption';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { formatPluginWebhookEndpointIdV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
 import { countAccountManagedServersInTx } from '@/app/plans/accountPlanEntitlement';
+import { createPluginWebhookDeliveryIdentityDigestV1 } from '@/app/plugins/webhooks/deliveryIdentity';
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { readStoredOpaquePresetLaunch, storeOpaquePresetLaunch } from './managedRows';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
-import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import {
     admitHostedPresetSandbox,
     bindHostedPresetSandboxToAutomationRunInTx,
@@ -60,12 +62,12 @@ function createHostedPresetWorkflowTemplate(params: Readonly<{
 }
 
 describe('A2 Home-owned hosted preset enrollment and binding seam (real composed storage, zero user daemons)', () => {
-    let harness: LightSqliteHarness | undefined;
+    let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>> | undefined;
     const homeId = `srv_${'a'.repeat(32)}`;
     const initialEnv = snapshotEnv();
 
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({
+        harness = await createDatabaseIntegrationHarness({
             tempDirPrefix: 'happier-hosted-a2-',
             initAuth: true,
             initEncrypt: true,
@@ -271,6 +273,12 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
             installationId: enrolled.installationId,
             alreadyEnrolled: true,
         });
+        await expect(inTx(tx => enrollHostedPresetSandboxInTx(tx, {
+            job,
+            managedId: acquireFirst.machine.id,
+            nativeResource: { contributionRef: { pluginId: 'happier.machine.hosted', localId: 'sandbox' }, schemaVersion: 1, value: { vmId: 'vm-1' } },
+            installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+        }))).rejects.toMatchObject({ code: 'enrollment_retired' });
 
         // 6. Bind the enrolled sandbox directly to the waiting Automation Run.
         const bound = await inTx(tx => bindHostedPresetSandboxToAutomationRunInTx(tx, {
@@ -303,7 +311,7 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
             data: { opaqueRouteId: randomUUID(), verifierKind: 'telegram_secret_token_v1', routingKind: 'accountEndpoint' },
         });
         const endpoint = await db.pluginWebhookEndpoint.create({ data: {
-            id: randomUUID(), accountId: account.id, pluginId: 'happier.channel.telegram',
+            id: formatPluginWebhookEndpointIdV1(randomBytes(16)), accountId: account.id, pluginId: 'happier.channel.telegram',
             routeId: route.id, routingKind: route.routingKind,
         } });
         const now = new Date();
@@ -312,7 +320,9 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
             verified: { verifier: route.verifierKind, providerDeliveryId: '1', credentialVersionId: 'version' },
         } };
         const delivery = await db.pluginWebhookDelivery.create({ data: {
-            endpointId: endpoint.id, accountId: account.id, routeId: route.id, deliveryIdentityDigest: randomUUID(),
+            endpointId: endpoint.id, accountId: account.id, routeId: route.id,
+            deliveryIdentityDigest: createPluginWebhookDeliveryIdentityDigestV1({ verifierKind: 'telegram_secret_token_v1',
+                routeId: route.id, providerDeliveryId: payload.v.verified.providerDeliveryId }),
             verifierKind: route.verifierKind, executionTarget: { kind: 'managedPreset', homeId, presetId },
             targetPluginId: endpoint.pluginId, targetPluginVersion: '1.0.0', endpointRevision: endpoint.revision,
             endpointWebhookContributionId: 'telegram-updates', endpointHandlerActionId: 'receive',

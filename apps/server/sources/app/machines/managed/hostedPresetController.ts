@@ -181,13 +181,15 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
     if (row.enrolledMachineId !== null) {
         const existingGuest = await tx.machine.findUnique({
             where: { id: row.enrolledMachineId },
-            select: { id: true, accountId: true, installationId: true, revokedAt: true, replacedByMachineId: true },
+            select: { id: true, accountId: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true },
         });
         if (
             !existingGuest
             || existingGuest.accountId !== job.requesterAccountId
             || classifyMachineAvailabilityState(existingGuest) !== 'available'
             || !existingGuest.installationId
+            || !existingGuest.installationPublicKey
+            || !Buffer.from(existingGuest.installationPublicKey).equals(input.installationPublicKey)
         ) {
             throw new ManagedMachineError('enrollment_retired');
         }
