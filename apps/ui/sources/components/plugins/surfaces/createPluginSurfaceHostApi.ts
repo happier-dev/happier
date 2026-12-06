@@ -50,6 +50,14 @@ export type PluginSurfaceHostApiRequestOptions = Readonly<{
         publish: (state: import('@happier-dev/protocol/plugins/ui').PluginUiEntityDragDropStateV1) => void;
         retain: (release: () => void) => void;
     }>;
+    presenceSubscription?: Readonly<{
+        publish: (snapshot: import('@happier-dev/protocol/plugins/ui').PluginUiPresenceSnapshotV1) => void;
+        retain: (release: () => void) => void;
+    }>;
+    currentUiActionSubscription?: Readonly<{
+        publish: (event: import('@happier-dev/protocol/plugins/ui').PluginUiCurrentUiActionResultV1) => void;
+        retain: (release: () => void) => void;
+    }>;
     signal?: AbortSignal;
     /** Host-private finite admission; the caller's signal becomes subscriber detachment after this point. */
     onDaemonActionOperationAdmitted?: (requestId: string) => void;

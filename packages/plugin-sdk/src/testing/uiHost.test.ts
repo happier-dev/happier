@@ -85,6 +85,44 @@ it('round-trips Artifact presence through the negotiated hosted client and retir
     }
 });
 
+it('delivers Current UI Action results through the negotiated fixture until disposal', async () => {
+    const event = { action: 'demo/apply', input: { value: 1 }, result: { saved: true } };
+    const release = vi.fn();
+    let publishResult: (() => void) | undefined;
+    const options = {
+        identity,
+        authorPlugin: { id: 'com.acme.fixture', version: '1.0.0' },
+        surface: { kind: 'author-surface' } satisfies AuthorSurface,
+        surfaceContext: initialSurface,
+        adapter: createSemanticAdapter().adapter,
+    };
+    const fixture = await createPluginUiTestkit({ ...options, handlers: {
+        watchCurrentUiAction: ({ publish }) => {
+            publishResult = () => publish(event);
+            return { dispose: release };
+        },
+    } });
+    const unsupported = await createPluginUiTestkit(options);
+    try {
+        const api = fixture.context.hostApi;
+        const unsupportedApi = unsupported.context.hostApi;
+        const observed = vi.fn();
+        expect(api.version().methods).toContain('watchCurrentUiAction');
+        expect(unsupportedApi.version().methods).not.toContain('watchCurrentUiAction');
+        if (!api.watchCurrentUiAction || !unsupportedApi.watchCurrentUiAction) throw new Error('Missing fixture client method');
+        await expect(unsupportedApi.watchCurrentUiAction(observed)).rejects.toMatchObject({ code: 'unsupported_method' });
+        const subscription = await api.watchCurrentUiAction(observed);
+        publishResult?.();
+        expect(observed.mock.calls).toEqual([[event]]);
+        subscription.dispose();
+        publishResult?.();
+        expect(observed.mock.calls).toEqual([[event]]);
+        expect(release).toHaveBeenCalledOnce();
+    } finally {
+        await Promise.all([fixture.retire('test-complete'), unsupported.retire('test-complete')]);
+    }
+});
+
 it('round-trips device drafts through the negotiated fixture transport and refuses absent support', async () => {
     const values = new Map<string, import('../identity.js').JsonValue>();
     const options = { identity, authorPlugin: { id: 'com.acme.fixture', version: '1.0.0' },

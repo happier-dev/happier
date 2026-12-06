@@ -250,6 +250,9 @@ function createDemoSurfaceHost(initial: SurfaceContext): DemoSurfaceHost {
         openNewSession: async () => {
             throw new Error('dev surface cannot open New Session');
         },
+        openSideChat: async () => {
+            throw new Error('dev surface cannot open Side Chat');
+        },
         openManagedMachineConfiguration: async () => {
             throw new Error('dev surface cannot open Machine configuration');
         },
@@ -318,6 +321,7 @@ function createDemoSurfaceHost(initial: SurfaceContext): DemoSurfaceHost {
         readStoredImage: async () => { throw new Error('dev surface has no stored images'); },
         downloadFile: async () => { throw new Error('dev surface has no download destination'); },
         watchLiveStream: async () => { throw new Error('dev surface has no live streams'); },
+        watchPresence: async () => { throw new Error('dev surface has no Artifact presence'); },
         watchSession: async () => {
             throw new Error('dev surface has no Session store');
         },

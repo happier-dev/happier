@@ -5,6 +5,7 @@ import { z } from 'zod/mini';
 import { resolvePluginUiHostApiVersionV1, isPluginUiHostMethodSupportedInVersionV1, PluginUiOpenResourceIntentV1Schema } from '@happier-dev/protocol/plugins/ui';
 
 import { PluginUiWidgetAreaRequestV1Schema, PluginUiWidgetAreaResultV1Schema, PluginUiWatchEntityDragDropRequestV1Schema, PluginUiEntityDragDropStateV1Schema, PluginUiReadEntityDragItemRequestV1Schema, PluginUiReadEntityDragItemResultV1Schema, PluginUiUpdateEntityDragDropRequestV1Schema, PluginUiUpdateEntityDragDropResultV1Schema, PluginUiWatchLiveStreamRequestV1Schema, PLUGIN_UI_HOST_API_VERSION_V1, PLUGIN_UI_HOST_API_WIRE_VERSION_V1, PLUGIN_UI_HOST_METHODS_V1, PluginUiAcquireComposerInputLockRequestV1Schema, PluginUiActiveComposerResultV1Schema, PluginUiApplyComposerRequestV1Schema, PluginUiApplyComposerResultV1Schema, PluginUiInspectComposerContentRequestV1Schema, PluginUiInspectComposerContentResultV1Schema, PluginUiExecuteActionRequestV1Schema, PluginUiMountedActionReferenceV1Schema, PluginUiEphemeralInputSettlementV1Schema, PluginUiFocusComposerRequestV1Schema, PluginUiFocusComposerResultV1Schema, PluginUiHostApiDiagnosticV1Schema, PluginUiHostApiOpenExternalLinkRequestV1Schema, PluginUiHostApiWriteClipboardRequestV1Schema, PluginUiHostApiWireEnvelopeV1Schema, PluginUiHostApiWireIdentityV1Schema, PluginUiJsonValueV1Schema, PluginUiOpenNewSessionRequestV1Schema, PluginUiOpenConnectedAccountsRequestV1Schema, PluginUiOpenSurfaceRequestV1Schema, PluginUiReplacePageLocationRequestV1Schema, PluginUiPickComposerMediaRequestV1Schema, PluginUiPickComposerMediaResultV1Schema, PluginUiPublishCurrentUiContextRequestV1Schema, PluginUiReadComposerRequestV1Schema, PluginUiReadComposerResultV1Schema, PluginUiReleaseComposerContentRequestV1Schema, PluginUiSelectActionInputRequestV1Schema, PluginUiSelectActionInputResultV1Schema, PluginUiSetComposerDecorationsRequestV1Schema, PluginUiSetComposerDecorationsResultV1Schema, PluginUiInstanceKeyV1Schema, PluginUiResourceSubscriptionTargetV1Schema, PluginUiSelectedActionInputCarrierV1Schema, pluginUiSelectedActionInputsEqual, pluginUiTargetedContributionOperationKey, PluginUiSubPathV1Schema, PluginUiWatchComposerRequestV1Schema, PluginUiReadSessionRequestV1Schema, PluginUiReadSessionResultV1Schema, PluginUiReadStoredImageRequestV1Schema, PluginUiReadStoredImageResultV1Schema, PluginUiRespondToSessionPermissionRequestV1Schema, PluginUiRespondToSessionPermissionResultV1Schema, PluginUiWatchSessionRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
+import { PluginUiCurrentUiActionResultV1Schema, type PluginUiCurrentUiActionResultV1 } from '@happier-dev/protocol/plugins/ui/currentUiContext';
 import { PluginUiArtifactDigestV1Schema } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import { PluginUiActionControlRequestV1Schema, PluginUiActionControlEventV1Schema, PluginUiActionControlExecutionV1Schema,
     type PluginUiActionControlRequestV1, type PluginUiActionControlEventV1, type PluginUiActionControlExecutionV1 } from '@happier-dev/protocol/plugins/ui/client';
@@ -577,6 +578,10 @@ export type PluginUiTestkitHostHandlers = Readonly<{
     publishCurrentUiContext?: (
         input: Readonly<{ enrichment: PluginUiContextEnrichmentV1 | null; signal: AbortSignal }>,
     ) => void | Promise<void>;
+    watchCurrentUiAction?: (input: Readonly<{
+        publish(event: PluginUiCurrentUiActionResultV1): void;
+        signal: AbortSignal;
+    }>) => void | Disposable | Promise<void | Disposable>;
     executeAction?: (input: PluginUiTestkitExecuteActionInput) => JsonValue | Promise<JsonValue>;
     downloadFile?: (input: Readonly<{ request: import('../ui/hostApi.js').DownloadFileRequest; signal: AbortSignal }>) =>
         import('../protocol/fileDownload.js').FileDownloadResultV1 | Promise<import('../protocol/fileDownload.js').FileDownloadResultV1>;
@@ -704,6 +709,7 @@ const hostMethodPolicies = {
     context: 'fixture',
     presentActionFailure: 'presentActionFailure',
     publishCurrentUiContext: 'publishCurrentUiContext',
+    watchCurrentUiAction: 'watchCurrentUiAction',
     watchContext: 'fixture',
     watchPresence: 'watchPresence',
     executeAction: 'executeAction',
@@ -851,7 +857,7 @@ export interface PluginUiTestkit {
 type ActiveRequest = Readonly<{ controller: AbortController }>;
 type ResourceSubscription = Readonly<{ resource: PluginUiResourceWatchReference; controller: AbortController }>;
 type ComposerHostResource = Readonly<{
-    method: 'watchComposer' | 'acquireComposerInputLock' | 'watchEntityDragDrop' | 'watchPresence' | 'actionControl';
+    method: 'watchComposer' | 'acquireComposerInputLock' | 'watchEntityDragDrop' | 'watchPresence' | 'watchCurrentUiAction' | 'actionControl';
     ref?: ComposerRefV1;
     controller: AbortController;
     release?: Disposable;
@@ -1848,6 +1854,7 @@ async function createPluginUiTestkitInternal<TSurface>(
                 return PluginUiUpdateEntityDragDropResultV1Schema.parse(await handlers.updateEntityDragDrop({ request: request.data, signal }));
             }
             case 'watchContext':
+            case 'watchCurrentUiAction':
             case 'watchPresence':
             case 'watchEntityDragDrop':
             case 'watchResource':
@@ -1927,6 +1934,29 @@ async function createPluginUiTestkitInternal<TSurface>(
                     if (controller.signal.aborted || !active) { await retireComposerHostResource(resource, 'aborted'); return; }
                     composerHostResources.set(message.subscriptionId, resource);
                     establishment = { subscriptionId: request.subscriptionId };
+                    break;
+                }
+                case 'watchCurrentUiAction': {
+                    if (!handlers.watchCurrentUiAction) throw fixtureError('unsupported_method', 'watchCurrentUiAction is not installed.');
+                    const release = await handlers.watchCurrentUiAction({
+                        signal: controller.signal,
+                        publish: event => {
+                            if (controller.signal.aborted || !active) return;
+                            emit({
+                                wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
+                                kind: 'subscription',
+                                identity,
+                                subscriptionId: message.subscriptionId,
+                                event: PluginUiCurrentUiActionResultV1Schema.parse(event),
+                            });
+                        },
+                    });
+                    const resource: ComposerHostResource = { method: 'watchCurrentUiAction', controller, ...(release ? { release } : {}) };
+                    if (controller.signal.aborted || !active) {
+                        await retireComposerHostResource(resource, 'aborted');
+                        return;
+                    }
+                    composerHostResources.set(message.subscriptionId, resource);
                     break;
                 }
                 case 'watchContext':

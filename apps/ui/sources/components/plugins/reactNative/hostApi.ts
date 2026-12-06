@@ -1224,7 +1224,9 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             assertInstalled('openSideChat');
             const payload = PluginUiOpenSideChatRequestV1Schema.safeParse(openRequest);
             if (!payload.success) throwHostApiError('invalid_payload');
-            await transport.request('openSideChat', payload.data, options?.signal ? { signal: options.signal } : undefined);
+            const wirePayload = PluginUiJsonValueV1Schema.safeParse(payload.data);
+            if (!wirePayload.success) throwHostApiError('invalid_payload');
+            await transport.request('openSideChat', wirePayload.data, options?.signal ? { signal: options.signal } : undefined);
         },
         openAutomationEvent: async (openRequest, options) => {
             assertActive(options?.signal);

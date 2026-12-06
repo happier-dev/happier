@@ -497,6 +497,9 @@ describe('AppShell plugin UI invocation host', () => {
             isCurrent: () => true,
         });
 
+        await expect(ui.openSideChat({ kind: 'existing', serverId: 'server-1', sessionId: 'session-1' })).rejects.toMatchObject({ code: 'plugin_ui_method_unavailable' });
+        await expect(ui.watchPresence({ kind: 'artifact', artifactId: 'example' }, () => {}))
+            .rejects.toMatchObject({ code: 'plugin_ui_method_unavailable' });
         await expect(ui.statOpenableContent({ kind: 'workspaceFile', handle: 'viewer-file-1' }))
             .rejects.toMatchObject({ code: 'plugin_ui_method_unavailable' });
         await expect(ui.readOpenableContent({
