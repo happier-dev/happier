@@ -61,6 +61,7 @@ import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs
 import { endpointFor, type WorkspaceSyncRelationshipEndpoint, type WorkspaceSyncRelationshipSummary } from '@/sync/domains/sessionHandoff/workspaceSyncRelationshipModel';
 import { formatWorkspaceSyncRelationshipTitle } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
+import { isActionApprovalRequiredInState } from '@/sync/domains/settings/actionsSettings';
 import { createManagedMachineActionClient } from '@/sync/api/machines/managedMachineActions';
 import { createMachinePresetActionClient } from '@/sync/api/machines/managedMachinePresets';
 import { createMachinePoolActionClient } from '@/sync/api/machines/machinePoolActions';
@@ -217,17 +218,10 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
     if (reference.kind === 'managedMachine' && managedHomeId && managedHomeId === account.serverIdentityId) {
         try {
             account.assertCurrent();
-            const read = await createManagedMachineActionClient({ request: account.request }).execute('machines.managed.get',
-                { homeId: managedHomeId, managedId: reference.id }, { signal });
-            const { createManagedMachinePresetReadCustodyV1 } = await import('@/sync/ops/machines/managedMachinePresetCustody');
-            const { openManagedMachineReadSnapshotsAtCustody } = await import('@/sync/ops/machines/machinePresetCollectionClient');
-            const custody = createManagedMachinePresetReadCustodyV1({ account, signal });
-            let machine: ManagedMachineV1 | undefined;
-            try {
-                [machine] = await openManagedMachineReadSnapshotsAtCustody([read], custody);
-            } finally {
-                await custody?.dispose();
-            }
+            const getAsksFirst = isActionApprovalRequiredInState({ settings: await account.readSettings() }, 'machines.managed.get', { surface: 'ui' });
+            account.assertCurrent();
+            // A name never issues a Get that asks first, including the Get this confirmation asks about.
+            const machine = getAsksFirst ? undefined : await readManagedMachineForConfirmation(account, managedHomeId, reference.id, signal);
             if (machine && machine.id === reference.id && machine.homeId === managedHomeId) sources.managedMachine = machine;
         } catch {
             // A display reference may be unreadable; it never grants resource access.
@@ -244,6 +238,21 @@ type MachineCatalogReference = Extract<ApprovalReference, { kind: 'machinePreset
 type TeamDomainReference = Extract<ApprovalReference, {
     kind: 'teamDirectoryGroup' | 'teamExternalGroupBinding' | 'teamCredentialLimit';
 }>;
+
+async function readManagedMachineForConfirmation(account: LazyActionAccountContext, homeId: string, managedId: string,
+    signal?: AbortSignal): Promise<ManagedMachineV1 | undefined> {
+    const read = await createManagedMachineActionClient({ request: account.request }).execute('machines.managed.get',
+        { homeId, managedId }, { signal });
+    const { createManagedMachinePresetReadCustodyV1 } = await import('@/sync/ops/machines/managedMachinePresetCustody');
+    const { openManagedMachineReadSnapshotsAtCustody } = await import('@/sync/ops/machines/machinePresetCollectionClient');
+    const custody = createManagedMachinePresetReadCustodyV1({ account, signal });
+    try {
+        const [machine] = await openManagedMachineReadSnapshotsAtCustody([read], custody);
+        return machine;
+    } finally {
+        await custody?.dispose();
+    }
+}
 
 function isTeamDomainReference(reference: ApprovalReference | undefined): reference is TeamDomainReference {
     return reference?.kind === 'teamDirectoryGroup' || reference?.kind === 'teamExternalGroupBinding'

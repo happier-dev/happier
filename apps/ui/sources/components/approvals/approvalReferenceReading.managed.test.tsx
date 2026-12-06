@@ -125,6 +125,28 @@ describe('managed approval references', () => {
         expect(harness.requests.filter(request => request.path.startsWith('/v1/machines/presets/'))).toEqual([]);
     });
 
+    it('names an Ask-first managed Get confirmation without issuing that Get before approval', async () => {
+        const home = await harness.addHome({ name: 'Ask Home', serverUrl: 'https://managed-ask-first.test',
+            accountId: 'account', serverIdentityId: 'srv_ask_first', currentAccount: true });
+        const machine = ManagedMachineV1Schema.parse({ id: 'managed-ask', homeId: 'srv_ask_first', custodianAccountId: 'account',
+            controller: { machineId: 'controller', installationId: 'installed' }, launch: {
+                provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, name: 'Studio guest', choices: {} },
+            allocation: 'bound', creationState: 'active', desired: 'stop', desiredWhen: 'now',
+            resource: { contributionRef: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
+            intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true });
+        harness.answer(home, 'POST /v1/machines/managed/actions/get', { body: machine });
+        await harness.requireUiApproval(home, 'machines.managed.get');
+        const reference = { kind: 'managedMachine' as const, homeId: 'srv_ask_first', id: machine.id };
+        const account = await captureLazyActionAccountContext(home);
+        try {
+            // The confirmation stays unnamed rather than reading the machine it asks about.
+            const confirmation = await readApprovalReferenceForConfirmation(reference, account);
+            expect(confirmation).toMatchObject({ subject: 'managedMachine', named: false });
+            expect(confirmation.text).not.toContain(machine.id);
+        } finally { account.dispose(); }
+        expect(harness.requestsFor('/v1/machines/managed/actions/get')).toEqual([]);
+    });
+
     it('leaves a still-unread managed machine out of the approval title instead of naming it "Machine"', async () => {
         const home = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://managed-title.test',
             accountId: 'account', serverIdentityId: 'srv_title' });
