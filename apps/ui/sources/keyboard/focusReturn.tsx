@@ -24,6 +24,8 @@ export type FocusReturnMutableRef = React.MutableRefObject<FocusReturnTarget>;
 
 export type NavigationFocusReturnIntent = Readonly<{
     testId: string;
+    /** The source's canonical focus command when a transient opener no longer exists. */
+    restoreFallback?: () => boolean;
     /** Pending returns follow the retained destination's Back lineage, not the new page's focus. */
     sourceId?: string;
     previous?: NavigationFocusReturnIntent | null;

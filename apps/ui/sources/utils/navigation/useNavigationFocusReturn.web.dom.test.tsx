@@ -35,6 +35,7 @@ const loadProduction = () => Promise.all([
     import('./useNavigationFocusReturn'),
     import('@/components/ui/panels/RetainedPanelSurface'),
     import('@/components/ui/layout/PageHeader'),
+    import('@/components/sessions/presentation/sessionComposerPresentationTargets'),
 ]);
 const production = await (async () => {
     const locks = installBrowserStorageLockBoundary();
@@ -47,7 +48,10 @@ const production = await (async () => {
 })();
 const [{ WorkspaceProvider }, { DestinationInstanceHost }, { useLocalSearchParams, useRouter },
     { hrefForDestinationRef, resolveCompactAppDestinations }, { storage }, { FocusReturnProvider },
-    { useNavigationFocusReturn }, { RetainedPanelSurface }, { PageHeaderActionButton }] = production;
+    { useNavigationFocusReturn }, { RetainedPanelSurface }, { PageHeaderActionButton },
+    { registerComposerFocusTarget, requestRegisteredComposerFocus }] = production;
+
+const sessionComposer = Symbol('focus-return-session');
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -58,12 +62,26 @@ afterEach(async () => {
 /** Inert page content; navigation, tab retention, focus effects and History are production owners. */
 function Page(props: Readonly<{ phone: boolean }>) {
     const router = useRouter();
-    const { view = 'listing' } = useLocalSearchParams<{ view?: string }>();
+    const { view: selectedView, id } = useLocalSearchParams<{ view?: string; id?: string }>();
+    const view = id ? 'session' : selectedView ?? 'listing';
     const navigate = useNavigationFocusReturn();
+    const inputRef = React.useRef<HTMLInputElement>(null);
+    const [pickerOpen, setPickerOpen] = React.useState(false);
+    React.useLayoutEffect(() => view === 'session' ? registerComposerFocusTarget(sessionComposer, {
+        focusComposer: () => { inputRef.current?.focus(); return document.activeElement === inputRef.current; },
+    }) : undefined, [view]);
     const listing = '/plugins/listing?selection=%7B%22type%22%3A%22registryItem%22%2C%22kind%22%3A%22skill%22%2C%22sourceId%22%3A%22catalog%22%2C%22itemId%22%3A%22review%22%7D';
     const next = props.phone ? listing : view === 'discover' ? '/plugins?view=jobs'
         : view === 'jobs' ? '/plugins?view=job&job=browser' : listing;
     return <div data-testid={`page-${view}`}>
+        {view === 'session' ? <>
+            <input ref={inputRef} data-testid="session-composer-input" />
+            <button data-testid="open-picker" onClick={() => setPickerOpen(true)}>Picker</button>
+            {pickerOpen ? <button data-testid="plugin-composer-control:triage/entries" onClick={() => {
+                navigate.capture('plugin-composer-control:triage/entries', () => requestRegisteredComposerFocus(sessionComposer))
+                    .navigate(() => { setPickerOpen(false); router.pushRetainingCurrent('/plugins?view=detail'); });
+            }}>Details</button> : null}
+        </> : null}
         <div data-testid={`content-${view}`}>
             <button data-testid={`open-${view}`} onClick={() => navigate(() => router.pushRetainingCurrent(next))}>Open</button>
             <button data-testid={`back-${view}`} onClick={() => router.back()}>Back</button>
@@ -74,7 +92,7 @@ function Page(props: Readonly<{ phone: boolean }>) {
     </div>;
 }
 
-async function mount(initialView: 'discover' | 'search', width: number) {
+async function mount(initialView: 'discover' | 'search' | 'session', width: number) {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
         return this.closest('[aria-hidden="true"]') ? new DOMRect() : new DOMRect(0, 0, width, 80);
@@ -102,7 +120,7 @@ async function mount(initialView: 'discover' | 'search', width: number) {
     const previous = storage.getState();
     cleanups.push(() => { storage.setState(previous, true); });
     storage.setState({ isDataReady: true });
-    window.history.replaceState(null, '', `/plugins?view=${initialView}`);
+    window.history.replaceState(null, '', initialView === 'session' ? '/session/focus-return-session' : `/plugins?view=${initialView}`);
     const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
         externalSessions: false, inbox: false, workflows: false, friends: false,
     } });
@@ -140,6 +158,16 @@ async function mount(initialView: 'discover' | 'search', width: number) {
     await returned(initialView);
     return { element, click, returned };
 }
+
+it('returns from a plugin page to the Session composer when its overflow picker has unmounted', async () => {
+    const h = await mount('session', 1440);
+    await h.click('open-picker');
+    await h.click('plugin-composer-control:triage/entries');
+    await h.returned('detail');
+    await h.click('back-detail');
+    await h.returned('session');
+    expect(document.activeElement).toBe(h.element('session-composer-input'));
+});
 
 it('returns through All jobs and job to each original control without moving retained scroll', async () => {
     const h = await mount('discover', 1440);

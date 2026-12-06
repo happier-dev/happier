@@ -63,6 +63,8 @@ import {
     createComposerPresentationTransactionApplier,
     readComposerPresentationSnapshot,
     readSessionComposerPresentationTargetAtAddress,
+    requestRegisteredComposerFocus,
+    requestRegisteredSessionComposerFocus,
 } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import {
     ComposerPluginSurface,
@@ -359,8 +361,11 @@ export function useComposerScopePluginPresentation(
     const controlDestinationOpeners = React.useMemo(() => new Map(composerControls.map(control => [
         control.id,
         openDestinationSurface === undefined ? undefined : async (request: Parameters<PluginSurfaceOpenHandler>[0]) => {
-            // Capture the surviving control before navigation; the picker row disappears on dismissal.
-            const capture = navigationFocusReturn.capture(composerControlKey(control));
+            // Overflow controls disappear with their picker. The registered input owns focus
+            // when that opener is absent, including a Session whose input mounts after Back.
+            const capture = navigationFocusReturn.capture(composerControlKey(control), () => exactSessionAddress
+                ? requestRegisteredSessionComposerFocus(exactSessionAddress)
+                : requestRegisteredComposerFocus(canonicalComposer));
             try {
                 const outcome = await openDestinationSurface(request);
                 if (!outcome.ok) capture.cancel();
@@ -371,7 +376,7 @@ export function useComposerScopePluginPresentation(
             }
         },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- handlers consume only the stable control id.
-    ])), [controlIdsKey, navigationFocusReturn, openDestinationSurface]);
+    ])), [canonicalComposer, controlIdsKey, exactSessionAddress, navigationFocusReturn, openDestinationSurface]);
     const composerRegions = React.useMemo(() => {
         if (!actionSnapshot) return [];
         return Object.values(pluginProjection.composerRegionsById)

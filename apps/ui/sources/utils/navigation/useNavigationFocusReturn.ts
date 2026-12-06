@@ -26,7 +26,7 @@ export type NavigationFocusReturnCapture = Readonly<{
 }>;
 
 export type NavigateWithFocusReturn = ((navigate: () => void) => void) & Readonly<{
-    capture: (stableTestId?: string) => NavigationFocusReturnCapture;
+    capture: (stableTestId?: string, restoreFallback?: () => boolean) => NavigationFocusReturnCapture;
     navigateFrom: (stableTestId: string, navigate: () => void) => void;
     targetRef: (stableTestId: string) => React.RefCallback<Exclude<FocusReturnTarget, number | null | undefined>>;
 }>;
@@ -111,22 +111,15 @@ export function useNavigationFocusReturn(options: Readonly<{ ready?: boolean }> 
         const target = typeof document === 'undefined'
             ? nativeTargetsByTestIdRef.current.get(intent.testId) ?? null
             : resolveVisibleFocusReturnTarget(intent.testId);
-        if (!target) {
-            if (navigationIntentRef.current === intent) {
-                navigationIntentRef.current = intent.previous ?? null;
-            }
-            return;
-        }
-
         targetRef.current = target;
-        const restored = restoreFocus();
+        const restored = (target !== null && restoreFocus()) || intent.restoreFallback?.() === true;
         targetRef.current = null;
-        if (restored && navigationIntentRef.current === intent) {
+        if ((!target || restored) && navigationIntentRef.current === intent) {
             navigationIntentRef.current = intent.previous ?? null;
         }
     }, [navigationIntentRef, ready, restoreFocus, sourceId]));
 
-    const capture = React.useCallback((stableTestId?: string): NavigationFocusReturnCapture => {
+    const capture = React.useCallback((stableTestId?: string, restoreFallback?: () => boolean): NavigationFocusReturnCapture => {
         // The explicit opener can be inert behind its own picker right now.
         // Its stable identity survives dismissal; eligibility belongs to restoration.
         const testId = stableTestId || readActiveFocusReturnTestId();
@@ -138,7 +131,7 @@ export function useNavigationFocusReturn(options: Readonly<{ ready?: boolean }> 
         }
 
         const current = navigationIntentRef.current;
-        const intent: NavigationFocusReturnIntent = { testId, ...(sourceId === null ? {} : {
+        const intent: NavigationFocusReturnIntent = { testId, ...(restoreFallback ? { restoreFallback } : {}), ...(sourceId === null ? {} : {
             sourceId, previous: current?.sourceId === sourceId ? current.previous : current,
         }) };
         navigationIntentRef.current = intent;
