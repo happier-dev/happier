@@ -11,6 +11,8 @@ import {
 } from '@happier-dev/protocol';
 
 import { decodeBase64, decrypt } from '@/api/encryption';
+import { tryOpenSessionOwnerMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 
 import { buildSessionMetadataEnvelopeCreateFields } from './buildSessionMetadataEnvelopeCreateFields';
 import { logger } from '@/ui/logger';
@@ -60,6 +62,24 @@ describe('buildSessionMetadataEnvelopeCreateFields', () => {
     expect(JSON.stringify(Reflect.get(fields, 'usageTimingV1'))).not.toContain('Private');
     expect(JSON.stringify(Reflect.get(fields, 'usageTimingV1'))).not.toContain('privateRequestId');
     expect(fields.ownerMetadata.t).toBe('encrypted');
+  });
+
+  it('creates and opens a current layout-1 tuple with only post-rotation content custody', () => {
+    const recoveryLocator = new Uint8Array(32).fill(11);
+    const contentRoot = deriveAccountContentRootV2(credentials.encryption.secret);
+    const terminal = { token: 'paired-token', encryption: { type: 'rotatedContent' as const, contentRoot, recoveryLocator } };
+    const recovery = { ...credentials, encryption: { ...credentials.encryption, recoveryLocator } };
+    const currentness = { accountScopedWriteV2At: 12 };
+    for (const owner of [terminal, recovery]) {
+      const fields = buildSessionMetadataEnvelopeCreateFields({ credentials: owner, accountEncryptionMode: 'e2ee',
+        ...currentness, metadata, agentState: null, storedContentMode: 'e2ee',
+        encryptionKey: new Uint8Array(32).fill(19), encryptionVariant: 'dataKey' });
+      expect(fields.ownerMetadata).toMatchObject({ t: 'encrypted', c: expect.stringMatching(/^pqc2:/) });
+      expect(tryOpenSessionOwnerMetadata({ credentials: terminal, accountEncryptionMode: 'e2ee', rawSession: fields }))
+        .toMatchObject({ ownerMetadata: { workspace: { path: metadata.path } } });
+      expect(openSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', envelope: fields.displayProjectionV1?.owner,
+        material: { type: 'contentRoot', contentRoot } })).toMatchObject({ ok: true, display: { path: metadata.path } });
+    }
   });
 
   it('creates the authoritative full tuple with withdrawn display when display sealing fails', () => {

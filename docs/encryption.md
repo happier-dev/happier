@@ -4425,7 +4425,11 @@ server persistence layer.
   `{ t:'plain', v:<strict owner metadata> }` for a genuinely keyless/plain Account or
   `{ t:'encrypted', c:<account-scoped ciphertext> }` for E2EE ownership. The plain
   branch requires no Account key; the encrypted branch requires real compatible
-  material.
+  material. In the staged 0.3 PQ path, the Account's scoped write policy selects
+  the current-root cipher for both private metadata and owner display. Their
+  readers dispatch on the stored kind and format. Pre-switch Account-scoped
+  ciphertext remains readable with its admitted predecessor material. A terminal
+  paired after rotation can read and write current private leaves with C2 alone.
 - In 0.3 development, persisted layout-1 reads require that explicit envelope.
   Bare ciphertext is not promoted to owner metadata. The canonical Account
   ciphertext kind owner distinguishes private Session drafts from Session owner

@@ -743,8 +743,9 @@ export class ApiClient {
       try {
         const { ownerMetadataValue: submittedOwnerMetadata, ...metadataEnvelopeFields } = desiredSessionEncryptionMode === 'plain'
           ? buildSessionMetadataEnvelopeFields({
-              credentials: this.credential,
+              credentials: resourceCredentials,
               accountEncryptionMode: accountEncryptionCurrentness.mode,
+              accountScopedWriteV2At: accountEncryptionCurrentness.accountScopedWriteV2At,
               metadata: creationMetadata,
               agentState: opts.state,
               storedContentMode: 'plain',
@@ -754,8 +755,9 @@ export class ApiClient {
                 throw new Error('Session encryption context is unavailable');
               }
               return buildSessionMetadataEnvelopeFields({
-                credentials: this.credential,
+                credentials: resourceCredentials,
                 accountEncryptionMode: accountEncryptionCurrentness.mode,
+                accountScopedWriteV2At: accountEncryptionCurrentness.accountScopedWriteV2At,
                 metadata: creationMetadata,
                 agentState: opts.state,
                 storedContentMode: 'e2ee',
@@ -875,7 +877,7 @@ export class ApiClient {
             && returnedEnvelope.c === submittedEnvelope.c
             ? submittedOwnerMetadata
             : tryDecryptSessionOwnerMetadata({
-                credentials: this.credential,
+                credentials: resourceCredentials,
                 accountEncryptionMode: accountEncryptionCurrentness.mode,
                 rawSession: { metadataLayoutVersion: raw.metadataLayoutVersion, ownerMetadata: rawOwnerMetadata },
               });

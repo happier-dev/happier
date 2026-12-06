@@ -30,7 +30,7 @@ function requireEncryption(credentials: ContentEncryption): Pick<Credentials, 'e
   return { encryption: credentials.encryption };
 }
 
-function withResourceContentRoot<T>(encryption: Credentials['encryption'], use: (root: Uint8Array) => T): T {
+export function withResourceContentRoot<T>(encryption: Credentials['encryption'], use: (root: Uint8Array) => T): T {
   if (encryption.type !== 'legacy') {
     if (!encryption.contentRoot) throw new PairingContentRelinkRequiredError();
     return use(encryption.contentRoot);

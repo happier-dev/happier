@@ -204,6 +204,7 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
       ? buildSessionMetadataEnvelopeCreateFields({
           credentials: params.credentials,
           accountEncryptionMode: accountEncryptionCurrentness.mode,
+          accountScopedWriteV2At: accountEncryptionCurrentness.accountScopedWriteV2At,
           metadata: creationMetadata,
           agentState: params.agentState,
           storedContentMode: 'plain',
@@ -215,6 +216,7 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
           return buildSessionMetadataEnvelopeCreateFields({
             credentials: params.credentials,
             accountEncryptionMode: accountEncryptionCurrentness.mode,
+            accountScopedWriteV2At: accountEncryptionCurrentness.accountScopedWriteV2At,
             metadata: creationMetadata,
             agentState: params.agentState,
             storedContentMode: 'e2ee',

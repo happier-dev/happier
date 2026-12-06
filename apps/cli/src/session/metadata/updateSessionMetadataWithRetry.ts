@@ -21,10 +21,10 @@ import { openSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1 
 import { SessionDisplayProjectionV1Schema, type SessionOwnerDisplayV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { sealSessionSharedDisplayEnvelopeV1Sync, sealSessionOwnerDisplayEnvelopeV1, openSessionSharedDisplayEnvelopeV1Sync, openSessionOwnerDisplayEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayEnvelopesV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
-import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createAccountScopedCryptoMaterialSnapshotV1, type AccountScopedWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { normalizeSessionMetadataForRead } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
-import type { SessionMetadataInactiveModelIntentExpectationV1, SessionMetadataInactiveModelIntentOwnerPatchV1, AccountScopedCryptoMaterial, SessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1, SessionMetadataOwnerPatchV1, SessionMetadataPublisherPreconditionV1, SessionMetadataTuplePatchV1, AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
+import type { SessionMetadataInactiveModelIntentExpectationV1, SessionMetadataInactiveModelIntentOwnerPatchV1, SessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1, SessionMetadataOwnerPatchV1, SessionMetadataPublisherPreconditionV1, SessionMetadataTuplePatchV1, AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 import type {
   SessionTeamCredentialBindingIntentListV1,
   SessionTeamCredentialBindingMutationOperationV1,
@@ -56,6 +56,7 @@ import { logger } from '@/ui/logger';
 import { readSessionMetadataLayoutVersion } from './sessionMetadataLayout';
 import { readSessionMetadataMutationFailureCodeV1, type SessionMetadataMutationFailureCodeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readSessionMetadataFailureDiagnostic } from './failureDiagnostic';
+import { readPredecessorSessionOwnerContentMaterial, resolveSessionOwnerContentReadScope, resolveSessionOwnerContentWriteScope, withSessionOwnerContentMaterial } from './sessionOwnerContentMaterial';
 
 function createMetadataUpdateError(
   message: string,
@@ -197,15 +198,6 @@ function resolveStoredSessionCryptoContext(params: Readonly<{
   return { mode: 'e2ee', ctx: context };
 }
 
-function resolveAccountEncryptionMaterial(
-  credentials: StoredCredentials,
-): AccountScopedCryptoMaterial {
-  const encryption = requireAccountEncryptionCredentials(credentials).encryption;
-  return encryption.type === 'legacy'
-    ? { type: 'legacy', secret: encryption.secret }
-    : { type: 'dataKey', machineKey: encryption.machineKey };
-}
-
 function resolveOwnerMigrationCurrentness(params: Readonly<{
   credentials: StoredCredentials;
   accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
@@ -218,9 +210,11 @@ function resolveOwnerMigrationCurrentness(params: Readonly<{
   }
   const encryption =
     requireAccountEncryptionCredentials(params.credentials).encryption;
+  const material = readPredecessorSessionOwnerContentMaterial(params.credentials);
+  if (!material) throw createMetadataUpdateError('Predecessor Account material is unavailable for owner migration', 'metadata_privacy_upgrade_required');
   const snapshot = createAccountScopedCryptoMaterialSnapshotV1({
     accountEncryptionMode: 'e2ee',
-    material: resolveAccountEncryptionMaterial(params.credentials),
+    material,
     ...(encryption.type === 'dataKey'
       ? { dataKeyPublicKey: encryption.publicKey }
       : {}),
@@ -248,16 +242,21 @@ function encodeSessionOwnerMetadataEnvelope(params: Readonly<{
   credentials: StoredCredentials;
   accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
   ownerMetadata: SessionOwnerMetadataV1;
-}>): SessionOwnerMetadataEnvelopeV1 {
+}> & AccountScopedWritePolicy): SessionOwnerMetadataEnvelopeV1 {
   if (params.accountEncryptionMode === 'plain') {
     return createPlainSessionOwnerMetadataEnvelopeV1(
       params.ownerMetadata,
     );
   }
-  return sealSessionOwnerMetadataEnvelopeV1({
-    material: resolveAccountEncryptionMaterial(params.credentials),
-    ownerMetadata: params.ownerMetadata,
-    randomBytes: (length) => nodeRandomBytes(length),
+  const scope = resolveSessionOwnerContentWriteScope(params.accountEncryptionMode, params);
+  return withSessionOwnerContentMaterial(params.credentials, scope, material => {
+    if (!material) throw createMetadataUpdateError('Owner Session metadata material is unavailable', 'metadata_privacy_upgrade_required');
+    return sealSessionOwnerMetadataEnvelopeV1({
+      material,
+      ownerMetadata: params.ownerMetadata,
+      randomBytes: length => nodeRandomBytes(length),
+      accountScopedWriteV2At: params.accountScopedWriteV2At,
+    });
   });
 }
 
@@ -267,7 +266,7 @@ function createSessionMetadataTupleCrypto(params: Readonly<{
   readOwnerAuthority?: () => Readonly<{
     credentials: StoredCredentials;
     accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
-  }> | null;
+  }> & AccountScopedWritePolicy | null;
 }>): SessionMetadataTupleMutationCryptoV1 {
   const requireOwnerAuthority = () => {
     const owner = params.readOwnerAuthority?.();
@@ -286,12 +285,16 @@ function createSessionMetadataTupleCrypto(params: Readonly<{
     },
     ...(params.readOwnerAuthority ? { encodeOwnerDisplay: (display: SessionOwnerDisplayV1) => {
       const owner = requireOwnerAuthority();
-      const sealed = sealSessionOwnerDisplayEnvelopeV1({
-        accountMode: owner.accountEncryptionMode, display,
-        ...(owner.accountEncryptionMode === 'e2ee' ? { material: resolveAccountEncryptionMaterial(owner.credentials) } : {}),
-        randomBytes: length => nodeRandomBytes(length) });
-      if (!sealed.ok) throw createMetadataUpdateError(`Owner display encryption unavailable: ${sealed.reason}`, 'metadata_privacy_upgrade_required');
-      return sealed.envelope;
+      const scope = resolveSessionOwnerContentWriteScope(owner.accountEncryptionMode, owner);
+      return withSessionOwnerContentMaterial(owner.credentials, scope, material => {
+        const sealed = sealSessionOwnerDisplayEnvelopeV1({
+          accountMode: owner.accountEncryptionMode, display, material,
+          accountScopedWriteV2At: owner.accountScopedWriteV2At,
+          randomBytes: length => nodeRandomBytes(length),
+        });
+        if (!sealed.ok) throw createMetadataUpdateError(`Owner display encryption unavailable: ${sealed.reason}`, 'metadata_privacy_upgrade_required');
+        return sealed.envelope;
+      });
     } } : {}),
   };
 }
@@ -599,11 +602,11 @@ function attachDisplayProjectionAvailability(params: Readonly<{
     sessionMode: params.cryptoContext.mode, envelope: projection.shared,
     decryptPayload: value => decryptStoredSessionPayload({ ...params.cryptoContext, value }),
   }).ok;
-  const owner = linked && openSessionOwnerDisplayEnvelopeV1({
-    accountMode: params.accountEncryptionCurrentness.mode, envelope: projection.owner,
-    ...(params.accountEncryptionCurrentness.mode === 'e2ee'
-      ? { material: resolveAccountEncryptionMaterial(params.credentials) } : {}),
-  }).ok;
+  const owner = linked && withSessionOwnerContentMaterial(params.credentials,
+    resolveSessionOwnerContentReadScope(params.accountEncryptionCurrentness.mode, projection.owner),
+    material => openSessionOwnerDisplayEnvelopeV1({
+      accountMode: params.accountEncryptionCurrentness.mode, envelope: projection.owner, material,
+    }).ok);
   return { ...snapshot, displayProjectionV1Availability: { shared, owner } };
 }
 
@@ -680,7 +683,8 @@ export async function prepareSessionMetadataTuplePatchForTransaction(
         await params.updater(metadata as Record<string, unknown>) as Metadata,
     },
     crypto: createSessionMetadataTupleCrypto({ cryptoContext,
-      readOwnerAuthority: () => ({ credentials: params.credentials, accountEncryptionMode: params.accountEncryptionCurrentness.mode }) }),
+      readOwnerAuthority: () => ({ credentials: params.credentials, accountEncryptionMode: params.accountEncryptionCurrentness.mode,
+        accountScopedWriteV2At: params.accountEncryptionCurrentness.accountScopedWriteV2At }) }),
   });
   if (!patch) {
     throw createMetadataUpdateError(
@@ -821,7 +825,8 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
       botPausedAt: params.botPausedAt,
       crypto: createSessionMetadataTupleCrypto({ cryptoContext,
         ...(owner ? { readOwnerAuthority: () => accountEncryptionCurrentness
-          ? { credentials: owner.credentials, accountEncryptionMode: accountEncryptionCurrentness.mode } : null } : {}) }),
+          ? { credentials: owner.credentials, accountEncryptionMode: accountEncryptionCurrentness.mode,
+            accountScopedWriteV2At: accountEncryptionCurrentness.accountScopedWriteV2At } : null } : {}) }),
       commit: async (patch) => {
         assertSessionMetadataMutationCurrentness(params.currentness);
         let transportPatch:

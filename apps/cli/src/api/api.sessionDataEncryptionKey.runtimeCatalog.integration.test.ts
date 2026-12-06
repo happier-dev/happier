@@ -7,6 +7,8 @@ import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, deriveAccountMachineKe
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { openSessionOwnerDisplayEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayEnvelopesV1';
+import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE, SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { commitMachineContentRootToCredentials, readStoredCredentialsForServerId,
@@ -164,12 +166,22 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
       mockGet.mockResolvedValue({ status: 200, data: {
         mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing', contentKeyFingerprint: 'content', updatedAt: 1,
         recipientEnvelopeReadiness: { status: 'available' }, pqEnrollmentAvailable: true,
+        ...(pqcWriterActivationEnabled ? { accountScopedWriteV2At: 1 } : {}),
       } });
       const metadata = {
         path: '/tmp', host: 'localhost', homeDir: '/home/user', happyHomeDir: '/home/user/.happy',
         happyLibDir: '/home/user/.happy/lib', happyToolsDir: '/home/user/.happy/tools',
       };
-      mockPost.mockImplementationOnce(async (_path: string, body: { dataEncryptionKey: string }, config: { headers: Record<string, string> }) => {
+      mockPost.mockImplementationOnce(async (_path: string, body: {
+        dataEncryptionKey: string;
+        ownerMetadata: unknown;
+        displayProjectionV1?: { owner: unknown };
+      }, config: { headers: Record<string, string> }) => {
+        if (pqcWriterActivationEnabled) {
+          const material = { type: 'contentRoot' as const, contentRoot };
+          expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: body.ownerMetadata, material })).toMatchObject({ ok: true });
+          expect(openSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', envelope: body.displayProjectionV1?.owner, material })).toMatchObject({ ok: true });
+        }
         expect(config.headers[SESSION_LAUNCH_HEADER_V1]).toBe(pqcWriterActivationEnabled
           ? JSON.stringify({ machineId: 'installed-machine', installationId: 'exact-installation' }) : undefined);
         const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(body.dataEncryptionKey);

@@ -107,6 +107,31 @@ function e2eeCurrentness(credentials: Readonly<{
 }
 
 describe('updateSessionMetadataWithRetry', () => {
+  it('updates both private leaves under the current Account policy with re-paired C2-only custody', async () => {
+    const contentRoot = new Uint8Array(32).fill(10);
+    const recoveryLocator = new Uint8Array(32).fill(11);
+    const credentials = { token: 'paired-token', encryption: { type: 'rotatedContent' as const, contentRoot, recoveryLocator } };
+    const material = { type: 'contentRoot' as const, contentRoot };
+    const accountEncryptionCurrentness = { ...plainCurrentness, mode: 'e2ee' as const,
+      accountScopedWriteV2At: 12, recipientEnvelopeReadiness: { status: 'available' as const } };
+    const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({ material, accountScopedWriteV2At: 12,
+      ownerMetadata: { v: 1, workspace: { path: '/private/repo' } }, randomBytes: length => new Uint8Array(length).fill(4) });
+    const rawSession = { id: 'c123456789012345678901234', encryptionMode: 'plain', metadataLayoutVersion: 1,
+      metadata: JSON.stringify({ v: 1, summary: { text: 'before', updatedAt: 1 } }), ownerMetadata,
+      metadataVersion: 4, agentState: null, agentStateVersion: 7, dataEncryptionKey: null, effectiveAccess: ownerEffectiveAccess };
+    patchSessionMetadataEnvelopeTupleMock.mockResolvedValueOnce({ success: true, metadataLayoutVersion: 1,
+      sharedMetadata: { version: 5 }, agentState: { version: 7 } });
+    await updateSessionMetadataWithRetry({ token: credentials.token, credentials, sessionId: rawSession.id, rawSession,
+      accountEncryptionCurrentness, updater: current => ({ ...current, name: 'Private rename' }),
+    });
+    const patch = SessionMetadataTuplePatchV1Schema.parse(patchSessionMetadataEnvelopeTupleMock.mock.calls[0]?.[0]?.patch);
+    if (patch.mode !== 'owner') throw new Error('Expected owner patch');
+    expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: patch.ownerMetadata, material }))
+      .toMatchObject({ ok: true, ownerMetadata: { workspace: { name: 'Private rename' } } });
+    expect(openSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', envelope: patch.displayProjectionV1?.owner, material }))
+      .toMatchObject({ ok: true, display: { name: 'Private rename' } });
+  });
+
   it('admits the owner envelope once while opening a real encrypted tuple snapshot', () => {
     const credentials = { token: 'tuple-scan-token', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } };
     const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'e2ee',

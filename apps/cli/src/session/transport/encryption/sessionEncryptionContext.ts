@@ -18,6 +18,7 @@ import {
 } from '../../../api/encryption';
 import { openSessionDataEncryptionKey } from '../../../api/client/openSessionDataEncryptionKey';
 import { tryParseJsonRecord } from '../../../utils/tryParseJsonRecord';
+import { resolveSessionOwnerContentReadScope, withSessionOwnerContentMaterial } from '../../metadata/sessionOwnerContentMaterial';
 import {
   readSessionMetadataLayoutVersion,
   tryReadSessionMetadataRecordForLayout,
@@ -322,23 +323,12 @@ export function tryOpenSessionOwnerMetadata(params: Readonly<{
   if (params.rawSession.metadataLayoutVersion !== 1) return null;
   const parsed = StoredSessionOwnerMetadataEnvelopeV1Schema.safeParse(params.rawSession.ownerMetadata);
   if (!parsed.success) return null;
-  const material = !params.credentials.encryption
-    ? null
-    : params.credentials.encryption.type === 'legacy'
-      ? {
-          type: 'legacy' as const,
-          secret: params.credentials.encryption.secret,
-        }
-      : {
-          type: 'dataKey' as const,
-          machineKey: params.credentials.encryption.machineKey,
-        };
-  const opened = openAdmittedSessionOwnerMetadataEnvelopeV1({
-    accountMode: params.accountEncryptionMode,
-    envelope: parsed.data,
-    material,
+  const envelope = parsed.data;
+  const scope = resolveSessionOwnerContentReadScope(params.accountEncryptionMode, envelope);
+  return withSessionOwnerContentMaterial(params.credentials, scope, material => {
+    const opened = openAdmittedSessionOwnerMetadataEnvelopeV1({ accountMode: params.accountEncryptionMode, envelope, material });
+    return opened.ok ? { ownerMetadata: opened.ownerMetadata, ownerMetadataEnvelope: envelope } : null;
   });
-  return opened.ok ? { ownerMetadata: opened.ownerMetadata, ownerMetadataEnvelope: parsed.data } : null;
 }
 
 export function tryDecryptSessionOwnerMetadata(params: Parameters<typeof tryOpenSessionOwnerMetadata>[0]): SessionOwnerMetadataV1 | null {
