@@ -23,6 +23,7 @@ import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { resolveSpawnChildEnvironment, validateSpawnAgentCliLaunch } from './resolveSpawnChildEnvironment';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import { prepareDaemonSpawnChildEnvironment } from './prepareDaemonSpawnChildEnvironment';
+import * as agentCliLaunch from '@/packagedRuntime/managedTools/requireAgentCliLaunchSpec';
 import { commitDaemonLaunchSession } from './commitDaemonLaunchSession';
 import { createAccountEncryptionCurrentnessFixture, createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -179,8 +180,11 @@ describe('daemon Agent preconditions', () => {
     }
   });
 
-  it('uses the same profile-selected executable for precommit and final launch admission', async () => {
+  it('reuses the profile-selected executable from precommit admission in the prepared child', async () => {
     const home = await createTempDir('happier-spawn-profile-executable-', tmpdir());
+    const launchResourceScope = createProviderLaunchResourceScope();
+    const providerDiagnosticRedactionLease = createProviderRedactionLease({ values: [] });
+    const resolveLaunch = vi.spyOn(agentCliLaunch, 'resolveAgentCliLaunchSpecForSession');
     try {
       const registry = await createPinnedSpawnAgentRegistry();
       const cli = writeExecutableShimSync({ dir: home,
@@ -195,9 +199,22 @@ describe('daemon Agent preconditions', () => {
       } satisfies Parameters<typeof resolveSpawnChildEnvironment>[0];
       const beforeCommit = await validateSpawnAgentCliLaunch({ ...input, agentId: 'codex' });
       expect(beforeCommit).toMatchObject({ ok: true, launchSpec: { resolvedPath: cli } });
-      const final = await resolveSpawnChildEnvironment({ ...input, resolvedAgentId: 'codex' });
-      expect(final).toMatchObject({ ok: true, agentCliLaunchSpec: { resolvedPath: cli } });
-    } finally { await removeTempDir(home); }
+      if (!beforeCommit.ok) throw new Error(beforeCommit.errorMessage);
+      const childInput = {
+        ...input, resolvedAgentId: 'codex', admittedAgentCliLaunch: beforeCommit,
+        effectiveModelSelection: undefined, terminal: undefined, connectedServiceAuth: null,
+        connectedServiceMaterializationIdentity: null, providerBindingAttempt: null, providerAgentTargetKey: null,
+        launchResourceScope, providerDiagnosticRedactionLease,
+      };
+      const final = await prepareDaemonSpawnChildEnvironment(childInput);
+      expect(final).toMatchObject({ ok: true, spawnEnvironment: { agentCliLaunchSpec: beforeCommit.launchSpec } });
+      expect(resolveLaunch).toHaveBeenCalledTimes(1);
+    } finally {
+      resolveLaunch.mockRestore();
+      await launchResourceScope.release();
+      providerDiagnosticRedactionLease.close();
+      await removeTempDir(home);
+    }
   });
 
   it('admits a validated custom Session factory without an undeclared CLI prerequisite', async () => {

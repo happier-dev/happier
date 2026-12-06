@@ -173,11 +173,7 @@ export type DaemonLifecycleProcessByPidClassification =
   | Readonly<{ kind: 'not_daemon' }>
   | Readonly<{ kind: 'unknown' }>;
 
-export async function classifyProcessByPid(pid: number): Promise<ProcessByPidClassification> {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return { kind: 'unknown' };
-  const snapshot = await readProcessCensus({ freshness: 'fresh', pids: [pid], fields: ['argv', 'ownershipEnvironment'] });
-  if (snapshot.status !== 'ok') return { kind: 'unknown' };
-  const row = snapshot.rows.find(process => process.pid === pid);
+function classifyCensusProcess(row: ProcessCensusRow | undefined): ProcessByPidClassification {
   // Missing command/principal evidence cannot prove an unrelated process for lifecycle replacement.
   if (!row || row.principal === null) return { kind: 'unknown' };
   const processInfo = projectDoctorProcessInfo(row);
@@ -186,9 +182,26 @@ export async function classifyProcessByPid(pid: number): Promise<ProcessByPidCla
   return happy ? { kind: 'happy', process: happy } : { kind: 'not_happy' };
 }
 
+async function classifyProcessesByPid(pids: readonly number[]): Promise<ReadonlyMap<number, ProcessByPidClassification>> {
+  const requested = [...new Set(pids.filter(pid => Number.isSafeInteger(pid) && pid > 0))];
+  if (requested.length === 0) return new Map();
+  const snapshot = await readProcessCensus({ freshness: 'fresh', pids: requested, fields: ['argv', 'ownershipEnvironment'] });
+  if (snapshot.status !== 'ok') return new Map();
+  const rows = new Map(snapshot.rows.map(row => [row.pid, row] as const));
+  return new Map(requested.map(pid => [pid, classifyCensusProcess(rows.get(pid))] as const));
+}
+
+export async function classifyProcessByPid(pid: number): Promise<ProcessByPidClassification> {
+  return (await classifyProcessesByPid([pid])).get(pid) ?? { kind: 'unknown' };
+}
+
+export async function findHappyProcessesByPid(pids: readonly number[]): Promise<HappyProcessInfo[]> {
+  const classified = await classifyProcessesByPid(pids);
+  return [...classified.values()].flatMap(result => result.kind === 'happy' ? [result.process] : []);
+}
+
 export async function findHappyProcessByPid(pid: number): Promise<HappyProcessInfo | null> {
-  const classified = await classifyProcessByPid(pid);
-  return classified.kind === 'happy' ? classified.process : null;
+  return (await findHappyProcessesByPid([pid]))[0] ?? null;
 }
 
 /**

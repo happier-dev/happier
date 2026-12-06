@@ -2,6 +2,7 @@ import { getHostWorktreePortsOwner } from '@/workspaces/execution/worktreePorts'
 import { createProjectDotenvPreparation } from './projectDotenv';
 import { prepareProjectLaunchEnvironment } from './projectLaunchEnvironment';
 import axios from 'axios';
+import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -11,7 +12,7 @@ import { createTerminalPtySessionManager } from '@/terminal/pty/sessions';
 import type { PtyProcess, PtyProvider, PtySpawnParams, PtyExitEvent } from '@/terminal/pty/provider';
 import { createProjectSetupSuccessStore } from './projectSetupSuccess';
 import { reviewProjectSetupEffect, type ProjectSetupPreparationInput } from './projectSetupPreparation';
-import { executeProjectSetup, projectBaseEnvironment, type ProjectSetupExecutionInput } from './projectSetupExecution';
+import { assertReviewedProjectDefinitionInputs, executeProjectSetup, projectBaseEnvironment, type ProjectSetupExecutionInput } from './projectSetupExecution';
 import { createProjectNativeToolchainIoForHost } from '@/plugins/runtime/invocation/services/exec';
 import { currentWorkspaceSource, runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { ProjectCommandAttachmentV1Schema } from '@happier-dev/protocol/actions/operations/v1';
@@ -166,6 +167,24 @@ describe('finite Project setup execution', () => {
             for (const child of f.spawned) child.pty.exit(0);
             await getHostWorktreePortsOwner().release({ rootPath: f.root });
         }
+    });
+
+    it('reads one set of workspace facts when review and the native adapter echo the same file', async () => {
+        const f = await fixture([]);
+        const content = 'reviewed configuration';
+        const file = 'setup.config';
+        await writeFile(join(f.root, file), content);
+        const source = currentWorkspaceSource();
+        const readFile = vi.fn(source.readFile);
+        const realpath = vi.fn(source.realpath);
+        const review = [{ file, digest: createHash('sha256').update(content).digest('hex') }];
+        const verify = (adapterContent: string) => runWithWorkspaceSource({ ...source, readFile, realpath },
+            () => assertReviewedProjectDefinitionInputs(f.root, review, [{ file, content }, { file, content: adapterContent }]));
+
+        await expect(verify(content)).resolves.toBeUndefined();
+        expect(readFile).toHaveBeenCalledTimes(1);
+        expect(realpath).toHaveBeenCalledTimes(2);
+        await expect(verify('changed during adapter resolution')).rejects.toMatchObject({ code: 'project_setup_effect_changed' });
     });
 
     it('retains a declared broker refusal at Project setup without spawning a native fallback', async () => {

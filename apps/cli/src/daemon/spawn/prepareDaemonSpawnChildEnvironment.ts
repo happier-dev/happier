@@ -27,7 +27,7 @@ import { logger } from '@/ui/logger';
 import type { resolveConnectedServiceAuthForSpawn } from '../connectedServices/resolveConnectedServiceAuthForSpawn';
 import { withConnectedServiceMaterializationIdentityEnv } from '../connectedServices/materialization/identity';
 import { buildTrackedSessionRespawnEnvironmentVariables } from '../processSupervision/sessionRunnerRespawnDescriptor';
-import { resolveSpawnChildEnvironment } from './resolveSpawnChildEnvironment';
+import { resolveSpawnChildEnvironment, type AdmittedSpawnAgentCliLaunch } from './resolveSpawnChildEnvironment';
 import { projectChildEnvironmentFailure } from './projectChildEnvironmentFailure';
 import {
     HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY,
@@ -50,6 +50,7 @@ import type { AgentLaunchMaterialization } from '../agentIsolation/agentLaunchMa
 
 type ConnectedServiceAuth = Awaited<ReturnType<typeof resolveConnectedServiceAuthForSpawn>>;
 export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
+    admittedAgentCliLaunch?: AdmittedSpawnAgentCliLaunch;
     memberAgentCliLaunch?: import('@/plugins/runtime/exec/system/tools/agentCliBinding').MemberAgentCliLaunchContext;
     savedSecretOperationContext?: import('@/settings/secrets/hydrateSavedSecretCatalog').SavedSecretOperationContextV1;
     readMachineResourcesPolicy?: MachineResourcesPolicyReader;
@@ -112,6 +113,8 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
     let memberNativeConfig: readonly AgentLaunchSelectedMaterial[] | undefined;
     const spawnEnvironment = await resolveSpawnChildEnvironment({
         memberAgentCliLaunch: input.memberAgentCliLaunch,
+        // A member's executable is admitted in its own native scope.
+        admittedAgentCliLaunch: input.memberAgentCliLaunch ? undefined : input.admittedAgentCliLaunch,
         savedSecretOperationContext: input.savedSecretOperationContext,
         happyHomeDir: configuration.happyHomeDir,
         pluginRuntimeRegistry: input.pluginRuntimeRegistry,

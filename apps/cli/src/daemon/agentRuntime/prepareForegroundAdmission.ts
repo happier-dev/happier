@@ -352,7 +352,7 @@ function mergeForegroundAdmissionEnvironment(input: Readonly<{
 export async function resolveForegroundFinalPluginPrerequisites(params: Readonly<{
   agentIsolation?: import('../agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
   memberAgentCliLaunch?: Parameters<typeof resolveSpawnChildEnvironment>[0]['memberAgentCliLaunch'];
-  admittedMemberAgentCliLaunchSpec?: Parameters<typeof resolveSpawnChildEnvironment>[0]['admittedMemberAgentCliLaunchSpec'];
+  admittedMemberAgentCliLaunchSpec?: AgentCliLaunchSpec;
   providerBindingContext?: Parameters<typeof resolveSpawnChildEnvironment>[0]['providerBindingContext'];
   happyHomeDir: string;
   pluginRuntimeRegistry: ResolvedExecutablePluginRuntimeRegistry;
@@ -364,7 +364,9 @@ export async function resolveForegroundFinalPluginPrerequisites(params: Readonly
   return await resolveSpawnChildEnvironment({
     agentIsolation: params.agentIsolation,
     memberAgentCliLaunch: params.memberAgentCliLaunch,
-    admittedMemberAgentCliLaunchSpec: params.admittedMemberAgentCliLaunchSpec,
+    ...(params.admittedMemberAgentCliLaunchSpec
+      ? { admittedAgentCliLaunch: { ok: true, launchSpec: params.admittedMemberAgentCliLaunchSpec } }
+      : {}),
     providerBindingContext: params.providerBindingContext,
     happyHomeDir: params.happyHomeDir,
     pluginRuntimeRegistry: params.pluginRuntimeRegistry,

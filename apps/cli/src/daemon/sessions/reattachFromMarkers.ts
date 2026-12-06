@@ -20,7 +20,7 @@ import {
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 
 import type { TrackedSession } from '../types';
-import { findAllHappyProcesses, findHappyProcessByPid, type HappyProcessInfo } from '../doctor';
+import { findAllHappyProcesses, findHappyProcessesByPid, type HappyProcessInfo } from '../doctor';
 import {
   adoptLiveDaemonSessionsFromProcesses,
   adoptSessionsFromMarkers,
@@ -50,7 +50,7 @@ import {
   PersistedProviderResumeBindingError,
   readPersistedProviderResumeState,
 } from '@/providers/lifecycle/readPersistedResumeSelection';
-import { readProcessIdentityByPid } from '../processIdentity';
+import { readProcessIdentitiesByPid } from '../processIdentity';
 import type { LocalServiceProcessFact } from '../local/services/inventory/provenance';
 import type { DeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
@@ -242,16 +242,12 @@ async function includePidSpecificHappyProcessesForAliveMarkers(params: Readonly<
   happyProcesses: ReadonlyArray<HappyProcessInfo>;
   aliveMarkers: ReadonlyArray<DaemonSessionMarker>;
 }>): Promise<HappyProcessInfo[]> {
-  const processByPid = new Map(params.happyProcesses.map((processInfo) => [processInfo.pid, processInfo] as const));
-  const result = [...params.happyProcesses];
-  for (const marker of params.aliveMarkers) {
-    if (processByPid.has(marker.pid)) continue;
-    const processInfo = await findHappyProcessByPid(marker.pid).catch(() => null);
-    if (!processInfo || processByPid.has(processInfo.pid)) continue;
-    processByPid.set(processInfo.pid, processInfo);
-    result.push(processInfo);
-  }
-  return result;
+  const discoveredPids = new Set(params.happyProcesses.map(processInfo => processInfo.pid));
+  const missingPids = [...new Set(params.aliveMarkers.map(marker => marker.pid))]
+    .filter(pid => !discoveredPids.has(pid));
+  if (missingPids.length === 0) return [...params.happyProcesses];
+  const found = await findHappyProcessesByPid(missingPids).catch(() => []);
+  return [...params.happyProcesses, ...found];
 }
 
 async function recoverMarkerlessDaemonSpawnedSessions(params: Readonly<{
@@ -671,7 +667,7 @@ export async function reattachTrackedSessionsFromMarkers(params: Readonly<{
   // mutates terminal hosts for dead runner markers.
   terminalHostAdapters?: unknown;
   loadTerminalHostAdapters?: unknown;
-  readProcessIdentityByPidFn?: typeof readProcessIdentityByPid;
+  readProcessIdentitiesByPidFn?: typeof readProcessIdentitiesByPid;
   /** Whether a held Agent is alive and adoptable, from its holder (record, socket, PIDs). */
   probeHeldAgent?: typeof probeAdoptableSessionHolder;
 }>): Promise<ReattachTrackedSessionsFromMarkersResult> {
@@ -766,19 +762,18 @@ export async function reattachTrackedSessionsFromMarkers(params: Readonly<{
       happyProcesses,
       aliveMarkers,
     });
-    const processIdentityByPid = new Map<number, LocalServiceProcessFact>();
     const processPids = new Set([
-      ...aliveMarkers.map((marker) => marker.pid),
-      ...happyProcessesForReattach.map((processInfo) => processInfo.pid),
+      ...aliveMarkers.map(marker => marker.pid),
+      ...happyProcessesForReattach.map(processInfo => processInfo.pid),
     ]);
-    await Promise.all([...processPids].map(async (pid) => {
-      const processIdentity = await (
-        params.readProcessIdentityByPidFn ?? readProcessIdentityByPid
-      )(pid);
-      if (processIdentity) {
-        processIdentityByPid.set(pid, processIdentity);
-      }
-    }));
+    const observedIdentities = await (
+      params.readProcessIdentitiesByPidFn ?? readProcessIdentitiesByPid
+    )([...processPids]);
+    const processIdentityByPid = new Map<number, LocalServiceProcessFact>();
+    for (const pid of processPids) {
+      const identity = observedIdentities.get(pid);
+      if (identity) processIdentityByPid.set(pid, identity);
+    }
     const { adopted } = adoptSessionsFromMarkers({
       markers: aliveMarkers,
       happyProcesses: happyProcessesForReattach,

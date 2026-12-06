@@ -5,7 +5,7 @@
       "id": "launch",
       "consumer": "New Session composer and daemon",
       "reason": "security",
-      "why": "Admit the selected Machine and exactly one launch with the first input.",
+      "why": "Admit one launch on the selected Machine with the first input. The daemon admits the Agent CLI once and hands the selected spec to child preparation. A settled-daemon birth has zero reattach censuses. A daemon restart reads one identity batch across candidates, with one targeted command batch only for live markers missing from discovery.",
       "rpc": [
         {
           "endpoint": "RPC session.spawnNew",

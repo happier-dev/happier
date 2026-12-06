@@ -5,8 +5,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { reattachTrackedSessionsFromMarkers } from './reattachFromMarkers';
 import { configuration } from '@/configuration';
-import { findAllHappyProcesses, findHappyProcessByPid } from '../doctor';
+import { findAllHappyProcesses, findHappyProcessesByPid } from '../doctor';
 import { readProcessIdentityByPid } from '../processIdentity';
+import * as processCensus from '@/processes/census/processCensus';
 import { adoptSessionsFromMarkers } from '../reattach';
 import {
   clearSessionMarkerConnectedServiceRestartIntent,
@@ -45,10 +46,18 @@ const emptyAdoptResult = {
 
 function mockHappyProcessesForDiscovery(processes: ReadonlyArray<any>): void {
   vi.mocked(findAllHappyProcesses).mockResolvedValue([...processes]);
-  vi.mocked(findHappyProcessByPid).mockImplementation(async (pid) => processes.find((processInfo) => processInfo.pid === pid) ?? null);
+  vi.mocked(findHappyProcessesByPid).mockImplementation(async pids =>
+    processes.filter(processInfo => pids.includes(processInfo.pid)));
 }
 
 // Model the OS boundary separately from process discovery; keep identity parsing real.
+function observeProcessIdentities(read: typeof readProcessIdentityByPid) {
+  return async (pids: readonly number[]) => {
+    const facts = await Promise.all(pids.map(async pid => [pid, await read(pid)] as const));
+    return new Map(facts.flatMap(([pid, fact]) => fact ? [[pid, fact] as const] : []));
+  };
+}
+
 function readObservedLinuxProcess(pid: number, command: string) {
   return readProcessIdentityByPid(pid, {
     platform: 'linux',
@@ -71,7 +80,7 @@ const {
 
 vi.mock('../doctor', () => ({
   findAllHappyProcesses: vi.fn(async () => []),
-  findHappyProcessByPid: vi.fn(async () => null),
+  findHappyProcessesByPid: vi.fn(async () => []),
 }));
 
 vi.mock('../reattach', async (importOriginal) => {
@@ -122,7 +131,7 @@ describe('reattachTrackedSessionsFromMarkers', () => {
     vi.clearAllMocks();
     delete process.env.HAPPIER_DAEMON_MARKERLESS_REATTACH_ENABLED;
     isOwnedLiveDaemonSessionProcessCommandMock.mockReturnValue(true);
-    vi.mocked(findHappyProcessByPid).mockResolvedValue(null);
+    vi.mocked(findHappyProcessesByPid).mockResolvedValue([]);
     terminalHostAttachmentMocks.read.mockReset();
     terminalHostAttachmentMocks.read.mockResolvedValue(null);
     terminalHostAttachmentMocks.readState.mockReset();
@@ -261,9 +270,9 @@ describe('reattachTrackedSessionsFromMarkers', () => {
       const trackedSessionsByKey = new Map<SessionTrackingKey, any>();
       await reattachTrackedSessionsFromMarkers({
         trackedSessionsByKey,
-        readProcessIdentityByPidFn: (pid) => readObservedLinuxProcess(
+        readProcessIdentitiesByPidFn: observeProcessIdentities((pid) => readObservedLinuxProcess(
           pid, pid === exactMarker.pid ? exactCommand : incompleteCommand,
-        ),
+        )),
       });
 
       const exactTracked =
@@ -600,7 +609,7 @@ describe('reattachTrackedSessionsFromMarkers', () => {
 
       const result = await reattachTrackedSessionsFromMarkers({ trackedSessionsByKey: new Map(), probeHeldAgent });
 
-      expect(probeHeldAgent).toHaveBeenCalledWith(held);
+      expect(probeHeldAgent).toHaveBeenCalledWith(held, { acceptExitedTail: true });
       expect(result.heldAgentRespawnCandidates).toEqual([expect.objectContaining({
         happySessionId: marker.happySessionId, trackingKey: marker.trackingKey, pid: marker.pid,
         startedBy: 'daemon', heldAgentsV1: [held],
@@ -1305,8 +1314,8 @@ describe('reattachTrackedSessionsFromMarkers', () => {
     const trackedSessionsByKey = new Map<SessionTrackingKey, any>();
     const result = await reattachTrackedSessionsFromMarkers({
       trackedSessionsByKey,
-      readProcessIdentityByPidFn: (pid) => readObservedLinuxProcess(pid,
-        '/home/guest/.happier/cli-preview/current/happier opencode --happy-starting-mode remote --started-by daemon --resume vendor-1 --existing-session session-123'),
+      readProcessIdentitiesByPidFn: observeProcessIdentities((pid) => readObservedLinuxProcess(pid,
+        '/home/guest/.happier/cli-preview/current/happier opencode --happy-starting-mode remote --started-by daemon --resume vendor-1 --existing-session session-123')),
     });
 
     expect(result).toEqual({
@@ -1367,13 +1376,13 @@ describe('reattachTrackedSessionsFromMarkers', () => {
     const trackedSessionsByKey = new Map<SessionTrackingKey, any>();
     await reattachTrackedSessionsFromMarkers({
       trackedSessionsByKey,
-      readProcessIdentityByPidFn: vi.fn(async () => ({
+      readProcessIdentitiesByPidFn: observeProcessIdentities(vi.fn(async () => ({
         pid: 12345,
         ppid: 1,
         processStartTimeMs,
         command,
         executablePath: '/tmp/happier',
-      })),
+      }))),
     });
 
     expect(trackedSessionsByKey.get(legacyPidSessionTrackingKey(12345))).toEqual(
@@ -1415,6 +1424,36 @@ describe('reattachTrackedSessionsFromMarkers', () => {
     });
   });
 
+  it('batches command fallback and identity census across live markers', async () => {
+    const pids = [12347, 12348, 12349];
+    vi.mocked(listSessionMarkers).mockResolvedValue(pids.map(pid => ({
+      trackingKey: legacyPidSessionTrackingKey(pid), pid, happySessionId: `session-${pid}`,
+      happyHomeDir: '/tmp/happy', createdAt: 1, updatedAt: 1, startedBy: 'daemon' as const,
+    })));
+    mockHappyProcessesForDiscovery([]);
+    const inspection = await vi.importActual<typeof import('../processInspection')>('../processInspection');
+    vi.mocked(findHappyProcessesByPid).mockImplementation(inspection.findHappyProcessesByPid);
+    vi.spyOn(process, 'kill').mockImplementation(() => true);
+    const census = vi.spyOn(processCensus, 'readProcessCensus').mockImplementation(async ({ pids }) => ({
+      status: 'ok', capturedAtMs: 1, logicalCpus: 1,
+      rows: (pids ?? []).map(pid => ({
+        pid, ppid: 1, start: { startTimeMs: pid }, principal: { kind: 'uid', value: '1000' },
+        name: 'runner', memory: null, cpuTimeUs: null,
+      })),
+    }));
+    try {
+      await reattachTrackedSessionsFromMarkers({ trackedSessionsByKey: new Map() });
+
+      expect(census).toHaveBeenCalledTimes(2);
+      expect(census).toHaveBeenCalledWith(expect.objectContaining({
+        pids, fields: ['argv', 'ownershipEnvironment'],
+      }));
+      expect(census).toHaveBeenCalledWith(expect.objectContaining({ pids: [...pids, process.pid] }));
+      const observed = vi.mocked(adoptSessionsFromMarkers).mock.calls.at(-1)?.[0].processIdentityByPid;
+      for (const pid of pids) expect(observed?.get(pid)?.processStartTimeMs).toBe(pid);
+    } finally { census.mockRestore(); }
+  });
+
   it('recovers a live marker through PID-specific lookup when bulk discovery misses it', async () => {
     vi.mocked(listSessionMarkers).mockResolvedValue([
       {
@@ -1428,19 +1467,19 @@ describe('reattachTrackedSessionsFromMarkers', () => {
       } as any,
     ]);
     mockHappyProcessesForDiscovery([]);
-    vi.mocked(findHappyProcessByPid).mockResolvedValue({
+    vi.mocked(findHappyProcessesByPid).mockResolvedValue([{
       pid: 12347,
       type: 'daemon-spawned-session',
       cwd: '/tmp/project',
       command:
         '/home/guest/.happier/cli-preview/current/happier claude --happy-starting-mode remote --started-by daemon --resume vendor-pid --existing-session session-pid-specific',
-    } as any);
+    }]);
     vi.spyOn(process, 'kill').mockImplementation(() => true as any);
 
     const trackedSessionsByKey = new Map<SessionTrackingKey, any>();
     await reattachTrackedSessionsFromMarkers({ trackedSessionsByKey });
 
-    expect(findHappyProcessByPid).toHaveBeenCalledWith(12347);
+    expect(findHappyProcessesByPid).toHaveBeenCalledWith([12347]);
     expect(trackedSessionsByKey.get(legacyPidSessionTrackingKey(12347))).toEqual(
       expect.objectContaining({
         trackingKey: legacyPidSessionTrackingKey(12347), startedBy: 'daemon',
@@ -1483,7 +1522,7 @@ describe('reattachTrackedSessionsFromMarkers', () => {
 
     await reattachTrackedSessionsFromMarkers({ trackedSessionsByKey: new Map<SessionTrackingKey, any>() });
 
-    expect(findHappyProcessByPid).toHaveBeenCalledWith(12349);
+    expect(findHappyProcessesByPid).toHaveBeenCalledWith([12349]);
     expect(findAllHappyProcesses).not.toHaveBeenCalled();
   });
 
@@ -1694,8 +1733,8 @@ describe('reattachTrackedSessionsFromMarkers', () => {
     const trackedSessionsByKey = new Map<SessionTrackingKey, any>();
     await reattachTrackedSessionsFromMarkers({
       trackedSessionsByKey,
-      readProcessIdentityByPidFn: (pid) => readObservedLinuxProcess(pid,
-        'C:\\hq\\windetachedfix-007\\happier-v0.2.4-windows-x64\\happier.exe C:\\hq\\windetachedfix-007\\happier-v0.2.4-windows-x64\\package-dist\\index.mjs opencode --happy-starting-mode remote --started-by daemon'),
+      readProcessIdentitiesByPidFn: observeProcessIdentities((pid) => readObservedLinuxProcess(pid,
+        'C:\\hq\\windetachedfix-007\\happier-v0.2.4-windows-x64\\happier.exe C:\\hq\\windetachedfix-007\\happier-v0.2.4-windows-x64\\package-dist\\index.mjs opencode --happy-starting-mode remote --started-by daemon')),
     });
 
     expect(trackedSessionsByKey.get(legacyPidSessionTrackingKey(12345))).toEqual(
@@ -1769,8 +1808,8 @@ describe('reattachTrackedSessionsFromMarkers', () => {
     const trackedSessionsByKey = new Map<SessionTrackingKey, any>();
     await reattachTrackedSessionsFromMarkers({
       trackedSessionsByKey,
-      readProcessIdentityByPidFn: (pid) => readObservedLinuxProcess(pid,
-        'C:\\hq\\windetachedfix-007\\happier-v0.2.4-windows-x64\\happier.exe C:\\hq\\windetachedfix-007\\happier-v0.2.4-windows-x64\\package-dist\\index.mjs opencode --happy-starting-mode remote --started-by daemon --existing-session session-123'),
+      readProcessIdentitiesByPidFn: observeProcessIdentities((pid) => readObservedLinuxProcess(pid,
+        'C:\\hq\\windetachedfix-007\\happier-v0.2.4-windows-x64\\happier.exe C:\\hq\\windetachedfix-007\\happier-v0.2.4-windows-x64\\package-dist\\index.mjs opencode --happy-starting-mode remote --started-by daemon --existing-session session-123')),
     });
 
     expect(trackedSessionsByKey.get(legacyPidSessionTrackingKey(12345))).toEqual(
@@ -2093,14 +2132,14 @@ describe('reattachTrackedSessionsFromMarkers', () => {
     await reattachTrackedSessionsFromMarkers({
       trackedSessionsByKey,
       credentials,
-      readProcessIdentityByPidFn: vi.fn(async () => ({
+      readProcessIdentitiesByPidFn: observeProcessIdentities(vi.fn(async () => ({
         pid: 12345,
         ppid: 1,
         processStartTimeMs,
         command,
         executablePath:
           'C:\\hq\\windetachedfix-007\\happier-v0.2.4-windows-x64\\happier.exe',
-      })),
+      }))),
     });
 
     expect(trackedSessionsByKey.get(legacyPidSessionTrackingKey(12345))).toEqual(
@@ -2189,13 +2228,13 @@ describe('reattachTrackedSessionsFromMarkers', () => {
     await reattachTrackedSessionsFromMarkers({
       trackedSessionsByKey,
       credentials,
-      readProcessIdentityByPidFn: vi.fn(async () => ({
+      readProcessIdentitiesByPidFn: observeProcessIdentities(vi.fn(async () => ({
         pid: 12348,
         ppid: 1,
         processStartTimeMs,
         command,
         executablePath: '/tmp/happier',
-      })),
+      }))),
     });
 
     const tracked = trackedSessionsByKey.get(legacyPidSessionTrackingKey(12348));
@@ -2301,13 +2340,13 @@ describe('reattachTrackedSessionsFromMarkers', () => {
       reattachTrackedSessionsFromMarkers({
         trackedSessionsByKey,
         credentials,
-        readProcessIdentityByPidFn: vi.fn(async () => ({
+        readProcessIdentitiesByPidFn: observeProcessIdentities(vi.fn(async () => ({
           pid: marker.pid,
           ppid: 1,
           processStartTimeMs,
           command,
           executablePath: '/tmp/happier',
-        })),
+        }))),
       }),
     ).resolves.toEqual(
       expect.objectContaining({
@@ -2386,13 +2425,13 @@ describe('reattachTrackedSessionsFromMarkers', () => {
     await reattachTrackedSessionsFromMarkers({
       trackedSessionsByKey,
       credentials,
-      readProcessIdentityByPidFn: vi.fn(async () => ({
+      readProcessIdentitiesByPidFn: observeProcessIdentities(vi.fn(async () => ({
         pid: 12346,
         ppid: 1,
         processStartTimeMs: 1_001,
         command,
         executablePath: '/tmp/happier',
-      })),
+      }))),
     });
 
     expect(trackedSessionsByKey.has(legacyPidSessionTrackingKey(12346))).toBe(false);

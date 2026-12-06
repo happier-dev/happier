@@ -109,7 +109,10 @@ export function expandSpawnProfileEnvironment(
   );
 }
 
-/** Shared executable admission before Session commit and against the final launch environment. */
+/** An admitted Agent can have no external CLI when its current Session factory owns execution. */
+export type AdmittedSpawnAgentCliLaunch = Readonly<{ ok: true; launchSpec?: AgentCliLaunchSpec }>;
+
+/** Select the executable in the admitted launch scope. */
 export async function validateSpawnAgentCliLaunch(input: Readonly<{
   memberAgentCliLaunch?: MemberAgentCliLaunchContext;
   agentId: string;
@@ -121,7 +124,7 @@ export async function validateSpawnAgentCliLaunch(input: Readonly<{
   pluginRuntimeRegistry?: ResolvedExecutablePluginRuntimeRegistry;
   savedSecretOperationContext?: Parameters<typeof resolveAgentCliLaunchSpecForSession>[1]['savedSecretOperationContext'];
 }>): Promise<Readonly<
-  | { ok: true; launchSpec?: AgentCliLaunchSpec }
+  | AdmittedSpawnAgentCliLaunch
   | { ok: false; errorMessage: string; errorCode?: SpawnSessionErrorCode; errorDetail?: SessionSpawnLaunchErrorV1 }
 >> {
   const profileEnv = input.profileEnvironmentVariables
@@ -243,7 +246,7 @@ function chainCleanupCallbacks(
 export async function resolveSpawnChildEnvironment(params: {
   agentIsolation?: HostAgentIsolationLaunchContext;
   memberAgentCliLaunch?: MemberAgentCliLaunchContext;
-  admittedMemberAgentCliLaunchSpec?: AgentCliLaunchSpec;
+  admittedAgentCliLaunch?: AdmittedSpawnAgentCliLaunch;
   savedSecretOperationContext?: import('@/settings/secrets/hydrateSavedSecretCatalog').SavedSecretOperationContextV1;
   happyHomeDir?: string;
   pluginRuntimeRegistry?: ResolvedExecutablePluginRuntimeRegistry;
@@ -293,7 +296,7 @@ export async function resolveSpawnChildEnvironment(params: {
 async function resolveSpawnChildEnvironmentImpl(params: {
   agentIsolation?: HostAgentIsolationLaunchContext;
   memberAgentCliLaunch?: MemberAgentCliLaunchContext;
-  admittedMemberAgentCliLaunchSpec?: AgentCliLaunchSpec;
+  admittedAgentCliLaunch?: AdmittedSpawnAgentCliLaunch;
   savedSecretOperationContext?: import('@/settings/secrets/hydrateSavedSecretCatalog').SavedSecretOperationContextV1;
   happyHomeDir?: string;
   pluginRuntimeRegistry?: ResolvedExecutablePluginRuntimeRegistry;
@@ -559,9 +562,9 @@ async function resolveSpawnChildEnvironmentImpl(params: {
       savedSecretOperationContext: params.savedSecretOperationContext });
   }
 
-  let agentCliLaunchSpec = params.admittedMemberAgentCliLaunchSpec;
+  let agentCliLaunchSpec = params.admittedAgentCliLaunch?.launchSpec;
   // One executable admission per spawn: the final launch reuses this decision.
-  let agentCliAdmitted = agentCliLaunchSpec !== undefined;
+  let agentCliAdmitted = params.admittedAgentCliLaunch !== undefined;
   const preliminaryIsolation = params.providerBindingPrerequisitesOnly && !params.memberAgentCliLaunch
     ? params.agentIsolation?.read()
     : undefined;

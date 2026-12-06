@@ -4,7 +4,7 @@ import { SessionCreationTagV1Schema } from '@happier-dev/protocol';
 
 import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
 import { readProcessIdentityByPid } from '../processIdentity';
-import { findAllHappyProcesses, findHappyProcessByPid } from '../doctor';
+import { findAllHappyProcesses, findHappyProcessesByPid } from '../doctor';
 import { hashProcessCommand, listSessionMarkers, removeSessionMarker, writeSessionMarker } from '../sessionRegistry';
 import { buildSessionRunnerRespawnDescriptorV1FromSpawnOptions } from '../processSupervision/sessionRunnerRespawnDescriptor';
 import type { TrackedSession } from '../types';
@@ -12,7 +12,7 @@ import { reattachTrackedSessionsFromMarkers } from './reattachFromMarkers';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 // Process discovery is an OS boundary; marker custody and directory records stay real.
-vi.mock('../doctor', () => ({ findAllHappyProcesses: vi.fn(async () => []), findHappyProcessByPid: vi.fn(async () => null) }));
+vi.mock('../doctor', () => ({ findAllHappyProcesses: vi.fn(async () => []), findHappyProcessesByPid: vi.fn(async () => []) }));
 
 describe('managed directory reattach', () => {
     it('retains exact-process stop custody while reporting a missing managed directory', async () => {
@@ -26,7 +26,7 @@ describe('managed directory reattach', () => {
         const command = identity.command;
         const processInfo = { pid: process.pid, command, type: 'daemon-spawned-session' };
         vi.mocked(findAllHappyProcesses).mockResolvedValue([processInfo]);
-        vi.mocked(findHappyProcessByPid).mockResolvedValue(processInfo);
+        vi.mocked(findHappyProcessesByPid).mockResolvedValue([processInfo]);
         const respawn = buildSessionRunnerRespawnDescriptorV1FromSpawnOptions({
             directory: allocation.directory, sessionCreationTag,
             backendTarget: { kind: 'backend', backendId: 'my-acp', configuredBackendId: 'my-acp', sourceKind: 'configured' },

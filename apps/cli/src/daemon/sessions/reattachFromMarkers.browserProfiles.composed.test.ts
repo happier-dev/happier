@@ -17,7 +17,7 @@ import { reattachTrackedSessionsFromMarkers } from './reattachFromMarkers';
 vi.mock('../doctor', async importOriginal => ({
   ...await importOriginal<typeof import('../doctor')>(),
   findAllHappyProcesses: vi.fn(async () => []),
-  findHappyProcessByPid: vi.fn(async () => null),
+  findHappyProcessesByPid: vi.fn(async () => []),
 }));
 
 it.each(['SIGTERM', 'SIGKILL'] as const)('reclaims a %s-ended runner profile at startup while retaining live and saved profiles', async signal => {

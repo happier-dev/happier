@@ -111,7 +111,7 @@ import {
     type MissingConnectedServiceMaterializationIdentityRepair,
 } from '../spawn/prepareDaemonConnectedServices';
 import { prepareDaemonSpawnChildEnvironment } from '../spawn/prepareDaemonSpawnChildEnvironment';
-import { validateSpawnAgentCliLaunch } from '../spawn/resolveSpawnChildEnvironment';
+import { validateSpawnAgentCliLaunch, type AdmittedSpawnAgentCliLaunch } from '../spawn/resolveSpawnChildEnvironment';
 import { resolveBackendDisabledSpawnRefusal } from '@/settings/backendEnabled';
 import { prepareDaemonSpawnLifecycle } from '../spawn/prepareDaemonSpawnLifecycle';
 import {
@@ -1113,6 +1113,7 @@ export async function executeSpawnSessionRequest(
             let launchExistingSessionId = normalizedExistingSessionId;
             let launchSessionAttachPayload = sessionAttachPayload;
             let launchOptions: SpawnSessionOptions = optionsWithProviderIsolation;
+            let admittedAgentCliLaunch: AdmittedSpawnAgentCliLaunch | undefined;
             let committedLaunchSession: CommittedDaemonLaunchSession | null = null;
             let birthAccountCheckpoint: AccountChangesCheckpoint | undefined;
             if (
@@ -1147,6 +1148,7 @@ export async function executeSpawnSessionRequest(
                     if (!executable.ok) return await refuseSpawn({ type: 'error',
                         errorCode: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,
                         errorMessage: executable.errorMessage, agentId: catalogAgentId });
+                    admittedAgentCliLaunch = executable;
                 }
                 // Events after the durable birth still belong to the unborn host's recovery.
                 birthAccountCheckpoint = params.sessionHost ? params.readAccountChangesCheckpoint?.() : undefined;
@@ -1594,6 +1596,7 @@ export async function executeSpawnSessionRequest(
                 return await refuseSpawn(projectSpawnValidationFailure('connected_account_request_auth_unavailable'));
             }
             const childEnvironment = await prepareDaemonSpawnChildEnvironment({
+                admittedAgentCliLaunch,
                 memberAgentCliLaunch: createMemberAgentCliLaunchContext({ material: connectedServices.agentLaunchMaterials,
                     managedHappierBinaryPath: selectManagedHappierBinaryPath(params.agentIsolation,
                         connectedServices.agentLaunchMaterials?.memberIdentity, params.agentIsolation?.managedHappierBinaryPath), signal: params.signal }),

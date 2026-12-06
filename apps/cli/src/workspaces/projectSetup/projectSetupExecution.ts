@@ -268,6 +268,29 @@ export function createProjectNativeLaunchAdmission(input: Pick<ProjectSetupExecu
     } satisfies HostProjectNativeLaunchAdmission;
 }
 
+export async function assertReviewedProjectDefinitionInputs(
+    root: string,
+    reviewedFiles: PreparedProjectSetupPlan['reviewedEffect']['files'],
+    facts: readonly Readonly<{ file: string; content: string }>[],
+): Promise<void> {
+    const validatedContentByPath = new Map<string, string>();
+    const fail = () => Object.assign(new Error('project_setup_effect_changed'), { code: 'project_setup_effect_changed' });
+    for (const fact of facts) {
+        const previousContent = validatedContentByPath.get(fact.file);
+        if (previousContent !== undefined) {
+            if (previousContent !== fact.content) throw fail();
+            continue;
+        }
+        const file = relative(root, resolve(root, fact.file.replaceAll('\\', '/'))).replaceAll('\\', '/');
+        const reviewed = reviewedFiles.find(input => input.file === file);
+        if (!reviewed) throw fail();
+        const read = await readProjectDefinitionFileBytes(root, fact.file);
+        if (read.kind !== 'read' || read.bytes.toString('utf8') !== fact.content
+            || createHash('sha256').update(read.bytes).digest('hex') !== reviewed.digest) throw fail();
+        validatedContentByPath.set(fact.file, fact.content);
+    }
+}
+
 export async function authorizePreparedProjectCommand(input: ProjectSetupExecutionInput, plan: PreparedProjectSetupPlan,
     command: PreparedProjectSetupCommand, signal: AbortSignal): Promise<HostAuthorizedPluginExecLaunch> {
     // Launch production can activate toolchain hooks or a native adapter before
@@ -313,15 +336,8 @@ export async function authorizePreparedProjectCommand(input: ProjectSetupExecuti
         if (!cwd.valid) throw Object.assign(new Error('outside_root'), { code: 'outside_root' });
         // A contributed resolver may discover extra dependencies only when they
         // were already included in the reviewed explicit setupInputs basis.
-        for (const fact of [...command.reviewInputs, ...resolved.command.reviewInputs]) {
-            const file = relative(plan.workspace.rootPath, resolve(plan.workspace.rootPath, fact.file.replaceAll('\\', '/'))).replaceAll('\\', '/');
-            const reviewed = plan.reviewedEffect.files.find(input => input.file === file);
-            const read = await readProjectDefinitionFileBytes(plan.workspace.rootPath, fact.file);
-            if (!reviewed || read.kind !== 'read' || read.bytes.toString('utf8') !== fact.content
-                || createHash('sha256').update(read.bytes).digest('hex') !== reviewed.digest) {
-                throw Object.assign(new Error('project_setup_effect_changed'), { code: 'project_setup_effect_changed' });
-            }
-        }
+        await assertReviewedProjectDefinitionInputs(plan.workspace.rootPath, plan.reviewedEffect.files,
+            [...command.reviewInputs, ...resolved.command.reviewInputs]);
         assertCurrent();
         command = { kind: 'pluginNative', source: command.source, resolution: resolved.command, lease };
     }
