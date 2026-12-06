@@ -10,7 +10,6 @@ import { ensureMachineAgentInstallJobs, readAgentInstallJob, startAgentInstallJo
 import { AgentInstallJobRpcError } from '@/agents/machineAgents/installJobs/api';
 import type { MachineAgentJob } from '@/agents/machineAgents/machineAgentTypes';
 import { presentAgentInstallJobFailure, presentAgentInstallJobRpcFailure } from '@/agents/machineAgents/installJobs/presentAgentInstallJobFailure';
-import { MACHINE_RPC_POLL_INTERVAL_MS } from '@/sync/ops/machineRpcPollInterval';
 import { t } from '@/text';
 
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -300,7 +299,6 @@ function readTaskOutcome(value: unknown, taskId: string): RemoteTaskOutcome | nu
 /**
  * `tool.systemTasks` `start` only returns a task id; the task's own outcome (it started the
  * detached updater, or a named refusal) comes from the task's settlement.
- * Released peers such as CLI 0.2.24 only expose poll for the admitted task.
  */
 async function awaitRemoteTaskOutcome(scope: ServerAccountScope, machineId: string, taskId: string): Promise<RemoteTaskOutcome> {
     const waited = await machineCapabilitiesInvoke(machineId, {
@@ -310,20 +308,9 @@ async function awaitRemoteTaskOutcome(scope: ServerAccountScope, machineId: stri
     }, scope);
     if (!waited.supported) return { kind: 'unknown' };
     if (waited.response.ok) return readTaskOutcome(waited.response.result, taskId) ?? { kind: 'unknown' };
-    if (waited.response.error.code !== 'unsupported-method') return { kind: 'failed', code: waited.response.error.code };
-
-    for (;;) {
-        const polled = await machineCapabilitiesInvoke(machineId, {
-            id: 'tool.systemTasks',
-            method: 'poll',
-            params: { taskId, cursor: 0 },
-        }, scope);
-        if (!polled.supported || !polled.response.ok) return { kind: 'unknown' };
-        const payload = polled.response.result as { result?: unknown } | null;
-        const outcome = readTaskOutcome(payload?.result, taskId);
-        if (outcome) return outcome;
-        await new Promise((resolve) => setTimeout(resolve, MACHINE_RPC_POLL_INTERVAL_MS));
-    }
+    return waited.response.error.code === 'unsupported-method'
+        ? { kind: 'unknown' }
+        : { kind: 'failed', code: waited.response.error.code };
 }
 
 async function runRemoteCliUpdate(scope: ServerAccountScope, itemId: string, machineId: string, lastUpdateSignature: string): Promise<void> {
@@ -435,7 +422,7 @@ export async function runMachineItemUpdate(
 ): Promise<void | MachineCapabilitiesInvokeResult> {
     const machineId = item.machineId;
     if (!machineId || item.action.kind !== 'run') return;
-    // Captured once: mutation and polls authenticate as the account that initiated this row.
+    // Captured once: the mutation and its observation authenticate as the account that initiated this row.
     const scope = context.scope;
     const serverId = scope.serverId;
     if (readScope(serverId).get(item.id)?.status === 'running') return;

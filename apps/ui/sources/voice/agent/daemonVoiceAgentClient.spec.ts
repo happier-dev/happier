@@ -950,8 +950,10 @@ describe('DaemonVoiceAgentClient', () => {
         return { streamId: 'stream-1' } as any;
       }
       if (args?.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ) {
+        expect(args.payload.waitForEvents).toBe(true);
         readEntered.resolve();
-        return { streamId: 'stream-1', events: [], nextCursor: 0, done: false } as any;
+        await cancelEntered.promise;
+        return { streamId: 'stream-1', events: [], nextCursor: 0, done: true };
       }
       if (args?.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_CANCEL) {
         cancelCalled = true;
@@ -1007,22 +1009,19 @@ describe('DaemonVoiceAgentClient', () => {
     };
 
     const { SESSION_RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+    const readEntered = createDeferred<void>();
+    const finished = createDeferred<void>();
     let readCount = 0;
     daemonRpc.mockImplementation(async (args: any) => {
       if (args?.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START) {
         return { streamId: 'stream-1' } as any;
       }
       if (args?.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ) {
+        expect(args.payload.waitForEvents).toBe(true);
         readCount += 1;
-        if (readCount >= 8) {
-          return {
-            streamId: 'stream-1',
-            events: [{ t: 'done', assistantText: 'ok', actions: [] }],
-            nextCursor: readCount,
-            done: true,
-          } as any;
-        }
-        return { streamId: 'stream-1', events: [], nextCursor: readCount, done: false } as any;
+        readEntered.resolve();
+        await finished.promise;
+        return { streamId: 'stream-1', events: [{ t: 'done', assistantText: 'ok', actions: [] }], nextCursor: 1, done: true };
       }
       if (args?.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_CANCEL) {
         return { ok: true } as any;
@@ -1035,13 +1034,16 @@ describe('DaemonVoiceAgentClient', () => {
 
     const sendPromise = client.sendTurn({ sessionId: 'session-1', voiceAgentId: 'm1', userText: 'hello' });
 
-    const halfway = await settleWithin(sendPromise, 40);
-    expect(halfway.state, halfway.state === 'rejected' ? String(halfway.reason) : undefined).toBe('pending');
+    await readEntered.promise;
+    try {
+      const halfway = await settleWithin(sendPromise, 40);
+      expect(halfway.state, halfway.state === 'rejected' ? String(halfway.reason) : undefined).toBe('pending');
+    } finally { finished.resolve(); }
 
     const outcome = await settleWithin(sendPromise, 300);
     expect(outcome.state).toBe('resolved');
     expect(outcome.state === 'resolved' ? outcome.value : null).toEqual({ assistantText: 'ok', actions: [] });
-    expect(readCount).toBeGreaterThanOrEqual(8);
+    expect(readCount).toBe(1);
   });
 
 });

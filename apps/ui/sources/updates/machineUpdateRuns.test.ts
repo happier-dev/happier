@@ -261,7 +261,7 @@ describe('runMachineItemUpdate — a remote CLI update is started, then observed
             .toEqual([['start', undefined], ['wait', 'task-1']]);
     });
 
-    it('polls the same task only after the older peer explicitly refuses the wait method', async () => {
+    it('settles an explicitly unsupported wait without querying task status', async () => {
         rpc.pollResults = [null, { protocolVersion: 1, taskId: 'task-1', ok: true }];
         const transport = rpc.invoke.getMockImplementation()!;
         rpc.invoke.mockImplementation(async (machineId: string, request: { method: string }, scope: unknown) =>
@@ -271,9 +271,9 @@ describe('runMachineItemUpdate — a remote CLI update is started, then observed
         const done = runs.runMachineItemUpdate(remoteCli, { scope: { serverId: serverA, accountId: 'account-a' } });
         await advance(5_000);
         await done;
-        expect(runs.observeMachineUpdateRun(runs.readMachineUpdateRuns(serverA), remoteCli.id)).toMatchObject({ step: 'reconnecting' });
+        expect(runs.observeMachineUpdateRun(runs.readMachineUpdateRuns(serverA), remoteCli.id)).toMatchObject({ running: false });
         expect(rpc.invoke.mock.calls.slice(1).map(([, request]) => [request.method, request.params]))
-            .toEqual([['wait', { taskId: 'task-1' }], ['poll', { taskId: 'task-1', cursor: 0 }], ['poll', { taskId: 'task-1', cursor: 0 }]]);
+            .toEqual([['wait', { taskId: 'task-1' }]]);
     });
 
     it('exposes a changed failed outcome after admission even when the target version is current', async () => {

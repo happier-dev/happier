@@ -16,10 +16,6 @@ import { streamVoiceAgentTurn } from './streamVoiceAgentTurn';
 import { ExternalActionRequesterInvocationBaseV1Schema } from '@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
-import { sleepWithSignal } from '@happier-dev/plugin-sdk/async';
-import { storage } from '@/sync/domains/state/storage';
-import { readLocalConversationSettingsFromAccountSettings } from '@/voice/local/localVoiceSettings';
-import { resolveVoiceTurnStreamReadConfig } from './resolveVoiceTurnStreamReadConfig';
 import { buildBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { defaultExecutionRunRetention } from '@happier-dev/protocol/actions/specs/executionRunCli';
 
@@ -337,22 +333,7 @@ export class DaemonVoiceAgentClient implements VoiceAgentClient {
       },
     });
     throwIfRpcError(res);
-    const read = ensureOk(res, ExecutionRunTurnStreamReadResponseSchema);
-    if (params.waitForEvents && !read.done && read.events.length === 0) {
-      // 0.2 fd3f03529d accepts but ignores waitForEvents. Pace its immediate
-      // empty replies with the existing read interval; remove when 0.2 daemons
-      // leave support. Current daemons hold the read until an event or End.
-      const config = resolveVoiceTurnStreamReadConfig(
-        readLocalConversationSettingsFromAccountSettings(storage.getState().settings),
-      );
-      const lifetime = mergeAbortSignals([params.signal, this.lifetimeSignal]);
-      try {
-        await sleepWithSignal(config.pollIntervalMs, lifetime.signal);
-      } finally {
-        lifetime.dispose();
-      }
-    }
-    return read;
+    return ensureOk(res, ExecutionRunTurnStreamReadResponseSchema);
   }
 
   async cancelTurnStream(params: Readonly<{ sessionId: string; voiceAgentId: string; streamId: string }>): Promise<{ ok: true }> {

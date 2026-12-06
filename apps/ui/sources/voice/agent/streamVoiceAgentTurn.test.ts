@@ -86,14 +86,17 @@ describe('streamVoiceAgentTurn', () => {
         expect(presentVoiceAgentFailure(failure).failureMessage).toBe(t('settingsVoice.local.machineErrors.provider_error'));
     });
 
-    it('paces an empty predecessor wait reply and cancels its compatibility delay', async () => {
+    it('delivers an instruction receipt from the blocking read without another client delay', async () => {
+        const receipt = { serverId: home.id, sessionId: 'target' };
         const entered = createDeferred<void>();
         const response = createDeferred<void>();
+        let reads = 0;
         const client = serveVoiceStream({ start: async () => ({ streamId: 'old-stream' }),
             read: async () => {
+                reads += 1;
                 entered.resolve();
                 await response.promise;
-                return { streamId: 'old-stream', events: [], nextCursor: 0, done: false };
+                return { streamId: 'old-stream', events: [], nextCursor: 0, done: false, preparedInstructionsFor: receipt };
             }, cancel: async () => ({ ok: true }) });
         await client.startTurnStream({ sessionId: 'sys_voice', voiceAgentId: 'run', userText: 'hello' });
         const caller = new AbortController();
@@ -106,9 +109,9 @@ describe('streamVoiceAgentTurn', () => {
             vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
             response.resolve();
             await vi.advanceTimersByTimeAsync(0);
-            expect(settled).toBe(false);
-            caller.abort();
-            await expect(read).rejects.toMatchObject({ name: 'AbortError' });
+            expect(reads).toBe(1);
+            expect(settled).toBe(true);
+            await expect(read).resolves.toMatchObject({ events: [], nextCursor: 0, done: false, preparedInstructionsFor: receipt });
         } finally {
             response.resolve();
             caller.abort();
