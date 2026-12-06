@@ -302,7 +302,7 @@ async function applyProfileRowsInTx(tx: Tx, input: ProfileRowsMutationInput,
         settingsChanged = true;
     }
     const guardKey = PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY;
-    const result = await mutateReservedAccountScopedKvRowsInTx(tx, { accountId: input.accountId,
+    const result = await mutateReservedAccountScopedKvRowsInTx(tx, { accountId: input.accountId, fence,
         mutations: [...mutations.map(mutation => ({ physicalKey: buildProfilePhysicalKey(mutation.id), expectedRevision: mutation.expectedRevision,
             envelope: mutation.content, domain: profileRecordDomain })),
             { physicalKey: guardKey, expectedRevision: guard.revision, envelope: null, domain: profileReferenceGuardDomain }],

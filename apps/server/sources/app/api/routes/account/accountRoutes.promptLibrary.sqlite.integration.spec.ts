@@ -5,6 +5,7 @@ import { updateAccountEncryptionMode } from './updateAccountEncryptionMode';
 import { createAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import type { Fastify } from '@/app/api/types';
 import { db } from '@/storage/db';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import tweetnacl from 'tweetnacl';
@@ -13,7 +14,7 @@ import { signAccountContentKeyBindingV1, attachAccountEncryptionMigrateProofSign
     buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
     type AccountEncryptionMigrateUnsignedRequest } from '@happier-dev/protocol';
 import { sealPromptLibraryContentV1, openPromptLibraryContentV1, buildPromptLibraryPhysicalKeyV1,
-    PromptLibraryRowsListResponseV1Schema, PROMPT_LIBRARY_ACCOUNT_ROW_PREFIX_V1,
+    PromptLibraryRowsListResponseV1Schema, PromptLibraryCatalogKeyV1Schema, PROMPT_LIBRARY_ACCOUNT_ROW_PREFIX_V1,
     type AccountEncryptionMigratePromptLibraryDirectiveV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { emptyPromptLibraryRecordV1, loadPromptLibraryCatalogV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { deriveAccountEncryptionMigrationKeyFingerprints } from '@/app/encryption/accountEncryptionTransition';
@@ -24,7 +25,7 @@ import { migratePromptLibraryForAccountModeInTx, matchPromptLibraryAccountMigrat
 
 describe('Account prompt-library reserved rows (SQLite)', () => {
     let harness: LightSqliteHarness;
-    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-prompt-library-', initEncrypt: true }); }, 120_000);
+    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-prompt-library-', initEncrypt: true, env: { HAPPIER_SQL_TELEMETRY: '1' } }); }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
     it.each(['plain', 'e2ee'] as const)('keeps known prompt context readable beside unknown stored keys (%s)', async mode => {
@@ -128,6 +129,11 @@ describe('Account prompt-library reserved rows (SQLite)', () => {
                     referencedSavedSecretIds: [ref], savedSecretRevisions: [{ resourceId, expectedRevision: 1 }] } });
             expect(response.statusCode, response.body).toBe(200);
             expect(response.json()).toEqual({ status: 'invalid-reference' });
+            const batch = await app.inject({ method: 'POST', url: '/v1/account/entity-rows/prompt-library', headers,
+                payload: { sourceSettingsVersion: 0, rows: [{ key: 'registry-sources', content,
+                    referencedSavedSecretIds: [ref], savedSecretRevisions: [{ resourceId, expectedRevision: 1 }] }] } });
+            expect(batch.statusCode).toBe(200);
+            expect(batch.json()).toEqual({ status: 'invalid-reference' });
             expect((await app.inject({ method: 'GET', url, headers })).json()).toEqual({ status: 'absent' });
             expect(await db.accountChange.count({ where: { accountId: account.id } })).toBe(0);
         } finally { await app.close(); }
@@ -208,27 +214,58 @@ describe('Account prompt-library reserved rows (SQLite)', () => {
     // A fresh Account's first catalog read activates every absent row: one request admits them all
     // against the captured source version, instead of one write (and its witnesses) per row.
     it('initializes every absent row in one write against the captured source Settings version', async () => {
-        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const app = createAuthenticatedTestApp() as Fastify;
         accountRoutes(app);
-        const keys = ['coding', 'voice', 'folders', 'invocations', 'contexts'] as const;
-        const body = (sourceSettingsVersion: number) => ({ sourceSettingsVersion,
-            rows: keys.map(key => ({ key, content: sealPromptLibraryContentV1({ mode: 'plain', material: null, record: emptyPromptLibraryRecordV1(key) }) })) });
-        const post = (payload: unknown) => app.inject({ method: 'POST', url: '/v1/account/entity-rows/prompt-library',
-            headers: { 'x-test-user-id': account.id }, payload });
+        const counts = [];
         try {
-            const { settingsVersion } = await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { settingsVersion: true } });
-            const stale = await post(body(settingsVersion + 1));
-            expect(stale.json()).toEqual({ status: 'settings-conflict', revision: settingsVersion });
-            const initialized = await post(body(settingsVersion));
-            expect(initialized.statusCode).toBe(200);
-            expect(initialized.json()).toMatchObject({ status: 'updated',
-                rows: keys.map(key => ({ key, revision: expect.any(Number), cursor: expect.any(Number) })) });
-            const listed = PromptLibraryRowsListResponseV1Schema.parse((await app.inject({ method: 'GET',
-                url: '/v1/account/entity-rows/prompt-library', headers: { 'x-test-user-id': account.id } })).json());
-            expect(listed.status === 'listed' ? listed.rows.map(row => row.key).sort() : listed).toEqual([...keys].sort());
-            // Presence never reseeds: a second activation (a concurrent reader) loses the whole CAS.
-            expect((await post(body(settingsVersion))).json()).toMatchObject({ status: 'conflict', key: expect.any(String) });
+            for (const size of [1, 5, 10]) {
+                const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+                const keys = [...PromptLibraryCatalogKeyV1Schema.options].reverse().slice(0, size);
+                const body = (sourceSettingsVersion: number) => ({ sourceSettingsVersion,
+                    rows: keys.map(key => ({ key, content: sealPromptLibraryContentV1({
+                        mode: 'plain', material: null, record: emptyPromptLibraryRecordV1(key),
+                    }) })) });
+                const post = (payload: unknown) => app.inject({ method: 'POST', url: '/v1/account/entity-rows/prompt-library',
+                    headers: { 'x-test-user-id': account.id }, payload });
+                const stale = await captureSqlTelemetry(() => post(body(account.settingsVersion + 1)));
+                expect(stale.result.json()).toEqual({ status: 'settings-conflict', revision: account.settingsVersion });
+                const where = { accountId: account.id };
+                expect(await db.userKVStore.count({ where })).toBe(0);
+                expect(await db.accountChange.count({ where })).toBe(0);
+                const initialized = await captureSqlTelemetry(() => post(body(account.settingsVersion)));
+                expect(initialized.result.statusCode).toBe(200);
+                expect(initialized.result.json()).toEqual({ status: 'updated',
+                    rows: keys.map((key, index) => ({ key, revision: 0, cursor: account.seq + index + 1 })) });
+                const listed = PromptLibraryRowsListResponseV1Schema.parse((await app.inject({ method: 'GET',
+                    url: '/v1/account/entity-rows/prompt-library', headers: { 'x-test-user-id': account.id } })).json());
+                expect(listed.status === 'listed' ? listed.rows.map(row => row.key).sort() : listed).toEqual([...keys].sort());
+                const competing = body(account.settingsVersion);
+                if (size < PromptLibraryCatalogKeyV1Schema.options.length) {
+                    const missingKey = PromptLibraryCatalogKeyV1Schema.options[0];
+                    competing.rows.unshift({ key: missingKey, content: sealPromptLibraryContentV1({
+                        mode: 'plain', material: null, record: emptyPromptLibraryRecordV1(missingKey),
+                    }) });
+                }
+                const occupied = await captureSqlTelemetry(() => post(competing));
+                expect(occupied.result.json()).toEqual({ status: 'conflict', key: keys[0], revision: 0 });
+                expect(await db.userKVStore.count({ where })).toBe(size);
+                expect(await db.accountChange.findMany({
+                    where, orderBy: { cursor: 'asc' }, select: { kind: true, entityId: true, cursor: true, hint: true },
+                })).toEqual(keys.map((key, index) => ({
+                    kind: 'account', entityId: buildPromptLibraryPhysicalKeyV1(key), cursor: account.seq + index + 1,
+                    hint: { promptLibrary: true, key, revision: 0 },
+                })));
+                expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { settingsVersion: true, seq: true } }))
+                    .toEqual({ settingsVersion: account.settingsVersion, seq: account.seq + size });
+                expect(await db.accountSettingsSnapshot.count({ where })).toBe(0);
+                counts.push({ size, stale: stale.summary?.sqlCount, created: initialized.summary?.sqlCount, occupied: occupied.summary?.sqlCount });
+            }
+            expect.soft(counts).toEqual([
+                { size: 1, stale: 6, created: 11, occupied: 8 },
+                { size: 5, stale: 6, created: 23, occupied: 8 },
+                { size: 10, stale: 6, created: 38, occupied: 8 },
+            ]);
+            expect(counts[2]!.created! - counts[0]!.created!).toBe(3 * (10 - 1));
         } finally { await app.close(); }
     });
 

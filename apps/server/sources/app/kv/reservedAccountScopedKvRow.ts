@@ -382,6 +382,7 @@ export async function mutateReservedAccountScopedKvRowInTx<TEnvelope, TCandidate
         accountId: input.accountId,
         mutations: [{ physicalKey: input.physicalKey, expectedRevision: input.expectedRevision,
             envelope: input.envelope, domain: input.domain }],
+        fence: input.admission?.fence,
         markChanged: input.markChanged,
     }, input.admission);
     if (result.status === "conflict") return { status: "conflict", revision: result.revision };
@@ -409,6 +410,7 @@ export function mutateReservedAccountScopedKvRowsInTx(
 
 type ReservedRowBatch<TEnvelope, TCandidate> = Readonly<{
     accountId: string;
+    fence?: ReadyAccountEncryptionTransitionFence;
     mutations: readonly Readonly<{
         physicalKey: string;
         expectedRevision: number | "absent";
@@ -426,8 +428,8 @@ async function mutateReservedRows<TEnvelope, TCandidate>(
         validateStoredEnvelope?: (envelope: TEnvelope | null) => boolean | Promise<boolean>;
     }>,
 ): Promise<ReservedAccountScopedKvRowsMutationInTxResult> {
-    admission?.fence.assertOwner(tx, input.accountId);
-    const fence = admission?.fence ?? await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content");
+    input.fence?.assertOwner(tx, input.accountId);
+    const fence = input.fence ?? await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content");
     if (fence.status === "account_not_found") return { status: "account-not-found" };
     if (fence.status === "account_inconsistent") {
         return { status: "account-inconsistent", reason: fence.reason };

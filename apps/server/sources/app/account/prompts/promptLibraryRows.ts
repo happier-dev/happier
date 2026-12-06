@@ -9,7 +9,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import { validateSavedSecretResourceReferencesInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { transactionResult, type Tx } from '@/storage/inTx';
-import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
+import { acquireAccountEncryptionTransitionFenceInTx, type ReadyAccountEncryptionTransitionFence } from '@/app/encryption/accountEncryptionTransition';
 import { validateAccountSettingsVersionAtPublicationInTx } from '@/app/accountSettings/writeAccountSettingsInTx';
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
 import { listReservedAccountScopedKvRowsInTx, mutateReservedAccountScopedKvRowInTx, mutateReservedAccountScopedKvRowsInTx, readReservedAccountScopedKvRowInTx,
@@ -54,7 +54,7 @@ async function admitSourceCurrentnessInTx(tx: Tx, input: Readonly<{ accountId: s
   const source = await tx.account.findUniqueOrThrow({ where: { id: input.accountId }, select: { settingsVersion: true } });
   if (source.settingsVersion !== input.sourceSettingsVersion) return { status: 'settings-conflict' as const, revision: source.settingsVersion };
   validateAccountSettingsVersionAtPublicationInTx(tx, { accountId: input.accountId, expectedVersion: input.sourceSettingsVersion });
-  return null;
+  return fence;
 }
 
 type RegistrySourceReferenceAdmissionInput = Readonly<{
@@ -64,11 +64,12 @@ type RegistrySourceReferenceAdmissionInput = Readonly<{
   authentication?: TeamOperationAuthenticationContext;
 }>;
 /** The incumbent Account fence covers both reference admission and row CAS. */
-async function admitRegistrySourceReferencesInTx(tx: Tx, input: RegistrySourceReferenceAdmissionInput) {
+async function admitRegistrySourceReferencesInTx(tx: Tx, input: RegistrySourceReferenceAdmissionInput,
+  sourceFence?: ReadyAccountEncryptionTransitionFence) {
   const mutation = PromptLibraryRowMutationV1Schema.parse({ expectedRevision: input.expectedRevision, content: input.content,
     sourceSettingsVersion: input.sourceSettingsVersion, referencedSavedSecretIds: input.referencedSavedSecretIds,
     savedSecretRevisions: input.savedSecretRevisions });
-  const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content");
+  const fence = sourceFence ?? await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content");
   if (fence.status === 'account_not_found') return { status: 'account-not-found' as const };
   if (fence.status === 'account_inconsistent') return { status: 'account-inconsistent' as const, reason: fence.reason };
   try { assertPromptLibraryContentForModeV1(input.content, fence.account.currentness.encryptionMode); }
@@ -101,8 +102,8 @@ export async function mutatePromptLibraryRowInTx(tx: Tx, input: Readonly<{
   if (input.content?.t === 'plain' && input.content.v.key !== key) return { status: 'invalid-stored-content' as const };
   if (input.expectedRevision === 'absent') {
     if (input.sourceSettingsVersion === undefined || input.content === null) throw new Error('Prompt catalog initialization requires captured source currentness');
-    const refusal = await admitSourceCurrentnessInTx(tx, { accountId: input.accountId, sourceSettingsVersion: input.sourceSettingsVersion });
-    if (refusal) return refusal;
+    const source = await admitSourceCurrentnessInTx(tx, { accountId: input.accountId, sourceSettingsVersion: input.sourceSettingsVersion });
+    if (source.status !== 'ready') return source;
   } else if (input.sourceSettingsVersion !== undefined) throw new Error('Only catalog initialization admits a source Settings version');
   if (key === 'registry-sources' && input.content !== null) {
     const refusal = await admitRegistrySourceReferencesInTx(tx, { ...input, content: input.content });
@@ -121,16 +122,16 @@ export async function initializePromptLibraryRowsInTx(tx: Tx, input: Readonly<{
 }>) {
   const keys = input.rows.map(row => PromptLibraryCatalogKeyV1Schema.parse(row.key));
   if (input.rows.some((row, index) => row.content.t === 'plain' && row.content.v.key !== keys[index])) return { status: 'invalid-stored-content' as const };
-  const refusal = await admitSourceCurrentnessInTx(tx, input);
-  if (refusal) return refusal;
+  const fence = await admitSourceCurrentnessInTx(tx, input);
+  if (fence.status !== 'ready') return fence;
   for (const row of input.rows) {
     if (row.key !== 'registry-sources') continue;
     const referenceRefusal = await admitRegistrySourceReferencesInTx(tx, { ...row, accountId: input.accountId,
-      authentication: input.authentication, expectedRevision: 'absent', sourceSettingsVersion: input.sourceSettingsVersion });
+      authentication: input.authentication, expectedRevision: 'absent', sourceSettingsVersion: input.sourceSettingsVersion }, fence);
     if (referenceRefusal) return referenceRefusal;
   }
   const physicalKeys = new Map(keys.map(key => [buildPromptLibraryPhysicalKeyV1(key), key]));
-  const result = await mutateReservedAccountScopedKvRowsInTx(tx, { accountId: input.accountId,
+  const result = await mutateReservedAccountScopedKvRowsInTx(tx, { accountId: input.accountId, fence,
     mutations: input.rows.map((row, index) => ({ physicalKey: buildPromptLibraryPhysicalKeyV1(keys[index]!), expectedRevision: 'absent' as const,
       envelope: row.content, domain: promptLibraryRowDomain as ReservedAccountScopedKvRowDomain<unknown> })),
     markChanged: ({ tx: changeTx, physicalKey, revision }) => markPromptLibraryRowChangedInTx(changeTx, {
