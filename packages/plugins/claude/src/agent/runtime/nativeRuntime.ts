@@ -549,6 +549,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
         : model) : models,
       observedAt: 0,
       currentModelId,
+      ...(currentModelId === null ? {} : { currentModelEvidence: 'provider_observed' as const }),
       ...(selectedKeyCatalogConfidence ? { catalogConfidence: selectedKeyCatalogConfidence } : {}),
     };
   }

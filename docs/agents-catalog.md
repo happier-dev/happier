@@ -1730,8 +1730,11 @@ terminal-control results report native effective truth. An effort-only observati
 refines the last observed model; it cannot promote a launch selection. A model change
 without new effort evidence clears effort associated with the previous model. The
 terminal convergence path reads this same observed-model owner, including verified
-model-only controls and main-assistant evidence. Failure to publish the durable
-model-change event does not roll back that runtime observation.
+model-only controls and main-assistant evidence. For Claude SDK and terminal
+Sessions, the Session host records model changes from provider observations in the
+transcript. The first observation establishes the current model. A request
+acknowledgement or catalog refresh does not create a transcript entry. Failure to
+publish a transcript entry does not roll back the runtime observation.
 Pending configuration, deferred controls, and unverified delivery do not supply
 an observed effort. Context-only evidence and model catalog enrichment retain
 the last observation without advancing catalog freshness. When no effort has

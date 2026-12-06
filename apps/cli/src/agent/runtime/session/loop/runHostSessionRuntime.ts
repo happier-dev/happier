@@ -60,6 +60,7 @@ import { createSessionModelTransitionRpc } from './createSessionModelTransitionR
 import { renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
+import { resolveModelDisplayName } from '@happier-dev/protocol/models/descriptor';
 import { clearSessionExplicitStopV1FromMetadata, readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import type { SessionModelMutationScopeV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { WORKFLOW_STEP_INPUT_EVENT_MESSAGE, isSessionContextOnlyHostInput } from '@/session/shared/sessionTurnLifecycle';
@@ -4328,6 +4329,23 @@ async function runHostedSessionRuntime(
     },
   };
 
+  // Ordinary transcript custody is available on Homes without exact metadata publisher authority.
+  const runtimeModels = hookRuntime.models;
+  let lastObservedModelId: string | null = null;
+  const modelChangeSubscription = runtimeModels?.subscribe((snapshot) => {
+    if (snapshot.currentModelEvidence !== 'provider_observed') return;
+    const modelId = readNonBlankOpaqueIdentifier(snapshot.currentModelId);
+    if (!modelId || modelId === lastObservedModelId) return;
+    const previousModelId = lastObservedModelId;
+    lastObservedModelId = modelId;
+    if (!previousModelId) return;
+    const name = resolveModelDisplayName({ id: modelId }, snapshot.models ?? []);
+    void currentLifecycleSession.enqueueSessionEventCommitted(
+      { type: 'message', message: `Model changed to ${name}` }, undefined, { awaitDelivery: false },
+    ).catch(() => {
+      logger.warn(`${config.uiLogPrefix} Model change event publication failed`);
+    });
+  });
   const runSessionLoopLifecycleFn = deps.runSessionLoopLifecycleFn ?? (await import('./lifecycle')).runSessionLoopLifecycle;
   lifecycleOwnsConstructionResources = true;
   recordStartupPhase('runtime_controls');
@@ -4487,6 +4505,7 @@ async function runHostedSessionRuntime(
           startupRegistrationLifetime.abort();
           // Let the journal take custody before the Session client closes.
           await publishStartupSkillNotices?.();
+          modelChangeSubscription?.dispose();
           await runtimeModelsPublisher?.stopAndDrain();
           await runtimeModesPublisher?.stopAndDrain();
           await deps.sessionLoopLifecycleDeps?.onBeforeSessionClose?.(params);
@@ -4509,6 +4528,7 @@ async function runHostedSessionRuntime(
       },
     });
   } finally {
+    modelChangeSubscription?.dispose();
     idleCompactionScheduler?.dispose();
     await modelTransitionCoordinator.dispose();
     modelTransitionOwnerCurrent = false;

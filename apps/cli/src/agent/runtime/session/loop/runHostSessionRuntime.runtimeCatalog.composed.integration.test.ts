@@ -1070,6 +1070,60 @@ async function useShellBridgeRuntimeFixture(config: HostSessionRuntimeConfig) {
 }
 
 describe('runHostSessionRuntime', () => {
+  it.each(['current', 'released-predecessor'] as const)(
+    'commits named model changes on %s Home, including repeated transitions',
+    async (home) => {
+      const harness = createHarness('effective-model-changes');
+      if (home === 'released-predecessor') {
+        harness.session.claimCurrentSessionPublisherAuthorityForStartup.mockResolvedValue({
+          status: 'unsupported', reason: 'publisher_authority_check_unsupported',
+        });
+        harness.session.hasOwnerMetadataAuthority.mockReturnValue(false);
+      }
+      const publications = createNativeAgentSessionPublications({ agentId: 'claude', session: null,
+        signal: new AbortController().signal, isCurrent: () => true, supportsInFlightSteer: false });
+      type Snapshot = ReturnType<typeof publications.modelsSource.read>;
+      const models = [{ id: 'model-a', name: 'Model A' }, { id: 'model-b', name: 'Model B' }];
+      let snapshot: Snapshot = { currentModelId: 'model-a', models, currentModelEvidence: 'provider_observed' };
+      let publish!: (value: Snapshot) => void;
+      const binding = publications.services.models.bind({
+        read: () => snapshot,
+        subscribe(listener) {
+          publish = (value) => { snapshot = value; listener(value); };
+          return { dispose() {} };
+        },
+      });
+      harness.runtime.models = publications.modelsSource;
+      const notices = () => harness.session.enqueueSessionEventCommitted.mock.calls
+        .flatMap(([event]: Parameters<ApiSessionClient['enqueueSessionEventCommitted']>) =>
+          event.type === 'message' && event.message.startsWith('Model changed to ') ? [event.message] : []);
+      harness.deps.runPermissionModePromptLoopFn = async () => {
+        expect(notices()).toEqual([]);
+        // Keep the accepted selection visible after an empty legacy response without
+        // turning request-derived state into a transcript fact.
+        publish({ currentModelId: 'model-b', models, currentModelEvidence: 'request_ack' });
+        publish({ currentModelId: 'model-b', models });
+        expect(notices()).toEqual([]);
+        publish({ currentModelId: 'model-a', models, currentModelEvidence: 'provider_observed' });
+        publish({ currentModelId: 'model-b', models, currentModelEvidence: 'provider_observed' });
+        publish({ currentModelId: 'model-b', models: [{ ...models[0]! }, { ...models[1]!, contextWindowTokens: 200_000 }] });
+        publish({ currentModelId: 'model-a', models, currentModelEvidence: 'provider_observed' });
+        publish({ currentModelId: 'model-b', models, currentModelEvidence: 'provider_observed' });
+        expect(notices()).toEqual([
+          'Model changed to Model B', 'Model changed to Model A', 'Model changed to Model B',
+        ]);
+        expect(harness.session.enqueueSessionEventCommitted).toHaveBeenLastCalledWith(
+          { type: 'message', message: 'Model changed to Model B' }, undefined, { awaitDelivery: false },
+        );
+      };
+      try {
+        await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+      } finally {
+        binding.dispose();
+        publications.dispose();
+      }
+  });
+
   it('delivers a queued message after terminal resume of a stopped Session and commits the native turn result', async () => {
     const harness = createHarness('stopped-terminal-resume');
     const [{ createClaudeNativeSessionRuntimeFromOperations }, { createClaudeAgentSdkTurnOperations }, fixtures,

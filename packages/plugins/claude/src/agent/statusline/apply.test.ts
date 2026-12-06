@@ -10,7 +10,6 @@ function createHarness(identity?: Readonly<{
     const logger = { debug: vi.fn(), warn: vi.fn() };
     const onRuntimeTruth = vi.fn();
     const onEffectiveModel = vi.fn();
-    const onModelChanged = vi.fn();
     const applier = createClaudeStatuslineApplier({
         logger,
         readIdentity: () => ({
@@ -19,9 +18,8 @@ function createHarness(identity?: Readonly<{
         }),
         onRuntimeTruth,
         onEffectiveModel,
-        onModelChanged,
     });
-    return { applier, logger, onRuntimeTruth, onEffectiveModel, onModelChanged };
+    return { applier, logger, onRuntimeTruth, onEffectiveModel };
 }
 
 const basePayload: ClaudeStatuslinePayload = {
@@ -74,69 +72,6 @@ describe('createClaudeStatuslineApplier', () => {
             displayName: 'Fable 5',
             contextWindowTokens: 1_000_000,
         });
-    });
-
-    it('keeps actual evidence dedupe current when a prior durable notification completes late', async () => {
-        let releaseNotification!: () => void;
-        const heldNotification = new Promise<void>(resolve => { releaseNotification = resolve; });
-        const onEffectiveModel = vi.fn();
-        const applier = createClaudeStatuslineApplier({
-            logger: { debug: vi.fn(), warn: vi.fn() },
-            readIdentity: () => ({ providerSessionId: null, transcriptPath: null }),
-            onEffectiveModel,
-            onModelChanged: async change => {
-                if (change.modelId === 'model-b') await heldNotification;
-            },
-        });
-        await applier.applyModelEvidence({ source: 'control', modelId: 'model-a' });
-        const delayedB = applier.applyModelEvidence({ source: 'control', modelId: 'model-b' });
-        await applier.applyModelEvidence({ source: 'control', modelId: 'model-c' });
-        releaseNotification();
-        await delayedB;
-        await applier.applyModelEvidence({ source: 'control', modelId: 'model-b' });
-        expect(applier.readRuntimeTruth().modelId).toBe('model-b');
-        expect(onEffectiveModel).toHaveBeenLastCalledWith({ modelId: 'model-b' });
-    });
-
-    it('emits model changes through the semantic sink without a metadata writer', async () => {
-        const harness = createHarness();
-
-        await harness.applier.apply(basePayload);
-        await harness.applier.apply({
-            ...basePayload,
-            model: { id: 'claude-opus-4-8', display_name: 'Opus 4.8' },
-        });
-
-        expect(harness.onModelChanged).toHaveBeenCalledWith(expect.objectContaining({
-            previousModelId: 'claude-fable-5',
-            modelId: 'claude-opus-4-8',
-        }));
-    });
-
-    it('retries a model change when the semantic sink rejects durable custody', async () => {
-        const onModelChanged = vi
-            .fn()
-            .mockRejectedValueOnce(new Error('durable custody rejected'))
-            .mockResolvedValueOnce(undefined);
-        const onEffectiveModel = vi.fn();
-        const applier = createClaudeStatuslineApplier({
-            logger: { debug: vi.fn(), warn: vi.fn() },
-            readIdentity: () => ({ providerSessionId: null, transcriptPath: null }),
-            onEffectiveModel,
-            onModelChanged,
-        });
-        const changedPayload = {
-            ...basePayload,
-            model: { id: 'claude-opus-4-8', display_name: 'Opus 4.8' },
-        };
-
-        await applier.apply(basePayload);
-        await expect(applier.apply(changedPayload)).rejects.toThrow('durable custody rejected');
-        await applier.applyModelEvidence({ source: 'control', modelId: null, reasoningEffort: 'medium' });
-        expect(onEffectiveModel).toHaveBeenLastCalledWith({ modelId: 'claude-opus-4-8', reasoningEffort: 'medium' });
-        await expect(applier.apply(changedPayload)).resolves.toBeUndefined();
-
-        expect(onModelChanged).toHaveBeenCalledTimes(2);
     });
 
     it('publishes new effective evidence when the model or window changes', async () => {

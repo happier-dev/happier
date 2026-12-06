@@ -32,12 +32,6 @@ export type ClaudeStatuslineRuntimeTruth = Readonly<{
     effortLevel: string | null;
 }>;
 
-export type ClaudeEffectiveModelChange = Readonly<{
-    modelId: string;
-    previousModelId: string | null;
-    eventId: string;
-}>;
-
 function readString(value: unknown): string | null {
     return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
 }
@@ -70,7 +64,6 @@ export function createClaudeStatuslineApplier(params: Readonly<{
     onRuntimeTruth?: (truth: ClaudeStatuslineRuntimeTruth) => void;
     onEffectiveModel?: (evidence: ClaudeEffectiveModelEvidence) => void;
     onContextUsage?: (snapshot: SessionContextUsageSnapshotV1) => void;
-    onModelChanged?: (change: ClaudeEffectiveModelChange) => void | Promise<void>;
 }>): Readonly<{
     apply(payload: ClaudeStatuslinePayload): Promise<void>;
     readRuntimeTruth(): ClaudeStatuslineRuntimeTruth;
@@ -88,20 +81,18 @@ export function createClaudeStatuslineApplier(params: Readonly<{
     let lastRuntimeTruthKey: string | null = null;
     let lastObservedModelId: string | null = null;
     let lastObservedEffortLevel: string | null = null;
-    let lastNotifiedModelId: string | null = null;
     let hasStatuslineModel = false;
-    const publishedModelChangeEventIds = new Set<string>();
     const readRuntimeTruth = (): ClaudeStatuslineRuntimeTruth => ({
         modelId: lastObservedModelId,
         effortLevel: lastObservedEffortLevel,
     });
 
-    const maybeAdoptModelAndWindow = async (input: Readonly<{
+    const maybeAdoptModelAndWindow = (input: Readonly<{
         modelId: string | null;
         displayName?: string | null | undefined;
         contextWindowTokens?: number | null | undefined;
         reasoningEffort?: string | null | undefined;
-    }>): Promise<void> => {
+    }>): void => {
         const modelId = readString(input.modelId)
             ?? (readString(input.reasoningEffort) ? lastObservedModelId : null);
         if (!modelId) return;
@@ -126,15 +117,6 @@ export function createClaudeStatuslineApplier(params: Readonly<{
                 ...(reasoningEffort ? { reasoningEffort } : {}),
             });
         }
-        const previousModelId = lastNotifiedModelId;
-        if (params.onModelChanged && previousModelId !== null && previousModelId !== modelId) {
-            const eventId = `claude-model-changed:${previousModelId}:${modelId}`;
-            if (!publishedModelChangeEventIds.has(eventId)) {
-                await params.onModelChanged({ modelId, previousModelId, eventId });
-                publishedModelChangeEventIds.add(eventId);
-            }
-        }
-        lastNotifiedModelId = modelId;
     };
 
     const maybeFeedRuntimeTruth = (): void => {
@@ -201,7 +183,7 @@ export function createClaudeStatuslineApplier(params: Readonly<{
             params.onQuotaEvidence?.(payload);
             if (readString(payload.model?.id)) hasStatuslineModel = true;
             maybePublishContext(payload);
-            await maybeAdoptModelAndWindow({
+            maybeAdoptModelAndWindow({
                 modelId: payload.model?.id ?? null,
                 displayName: payload.model?.display_name ?? null,
                 contextWindowTokens: payload.context_window?.context_window_size ?? null,
@@ -214,7 +196,7 @@ export function createClaudeStatuslineApplier(params: Readonly<{
             // the native model selection. Use them only until statusline selection
             // arrives; verified controls still describe a real selection change.
             if (input.source === 'assistant' && hasStatuslineModel) return;
-            await maybeAdoptModelAndWindow(input);
+            maybeAdoptModelAndWindow(input);
         },
     };
 }

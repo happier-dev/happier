@@ -491,6 +491,8 @@ export type AgentSessionModelsSnapshot = Readonly<{
   observedAt?: number;
   models: readonly AgentSessionModel[] | null;
   currentModelId?: string | null;
+  /** Whether the active ID came from provider readback or a request acknowledgement. */
+  currentModelEvidence?: 'provider_observed' | 'request_ack';
 }>;
 
 export type AgentSessionModelsSource = Readonly<{

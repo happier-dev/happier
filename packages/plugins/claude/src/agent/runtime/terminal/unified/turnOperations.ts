@@ -1179,16 +1179,6 @@ export function createClaudeUnifiedTerminalTurnOperations(
     onContextUsage: (contextSnapshot) => {
       publishUsageObservation({ source: 'claude-statusline-context', contextSnapshot });
     },
-    onModelChanged: async (change) => {
-      await publishSessionEvent({
-        id: change.eventId,
-        type: 'message',
-        message: `Model changed to ${change.modelId}`,
-      }, {
-        failureWarnMessage: '[ClaudeUnifiedTerminal] model-change event publish failed',
-        debugMeta: { modelId: change.modelId, previousModelId: change.previousModelId },
-      });
-    },
   });
   let launchModelId: string | null = readNonEmptyString(params.initialModelId);
   let launchFallbackModelId: string | null = null;

@@ -1714,9 +1714,10 @@ describe('createClaudeNativeRuntime', () => {
     const subscription = source.subscribe(snapshot => snapshots.push(snapshot));
     try {
       expect(source.read()).toMatchObject({ currentModelId: null });
+      expect(source.read()).not.toHaveProperty('currentModelEvidence');
       await operations.sendProviderTurnPrompt('First turn');
       await exec.emit({ type: 'assistant', message: { id: 'msg-first', role: 'assistant', model: 'claude-sonnet-4-6', content: [] } });
-      expect(source.read()).toMatchObject({ currentModelId: 'claude-sonnet-4-6' });
+      expect(source.read()).toMatchObject({ currentModelId: 'claude-sonnet-4-6', currentModelEvidence: 'provider_observed' });
       await exec.emit({ type: 'result', subtype: 'success', is_error: false, result: 'Done' });
       await operations.waitForProviderTurnCompletion();
 
@@ -2003,6 +2004,7 @@ describe('createClaudeNativeRuntime', () => {
     expect(modelSource?.read()).toEqual({
       observedAt: 0,
       currentModelId: currentBinding.model.id,
+      currentModelEvidence: 'provider_observed',
       models: [currentBinding.model],
     });
 
@@ -2084,6 +2086,7 @@ describe('createClaudeNativeRuntime', () => {
     expect(modelSource?.read()).toEqual({
       observedAt: 0,
       currentModelId: currentBinding.model.id,
+      currentModelEvidence: 'provider_observed',
       models: [currentBinding.model],
     });
 
