@@ -3956,6 +3956,10 @@ keys can still open content encrypted under them. The 0.3 design keeps predecess
 readers and re-seals only the supported active secrets when the Account write policy
 switches. Already-issued bearers follow the existing expiry and revocation policy.
 
+The CLI Account KV writer selects the ciphertext format from admitted Home
+Account currentness. When that policy switches, it writes the current Account
+envelope. The same reader can open retained predecessor Account KV rows.
+
 Transport protection applies separately to each hop that negotiates hybrid key
 exchange. Application content protection depends on the loaded client, the Account
 write policy and the format actually used for that content. Release claims remain

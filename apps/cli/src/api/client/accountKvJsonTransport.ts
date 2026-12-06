@@ -1,8 +1,9 @@
 import axios from '@/api/client/credentialAxios';
 import { z } from 'zod/mini';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { createAccountScopedCryptoMaterialSnapshotV1, usesAccountScopedV2Writes } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { AccountKvReadUnavailableError, createAccountKvCipher, openAccountKvJsonRow } from '@happier-dev/protocol/crypto/accountKvCipher';
 import type { ScmReviewedMarksJsonTransport } from '@happier-dev/protocol/scm';
 import type { AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
@@ -64,7 +65,38 @@ export async function resolveCliAccountStorageContext(params: Readonly<{
   if (convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint) !== currentness.contentKeyFingerprint) {
     throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', 'Account content-key fingerprint mismatch');
   }
-  return { mode: 'e2ee' as const, encryption, material, ...recipientReadiness };
+  const writePolicy = { accountScopedWriteV2At: currentness.accountScopedWriteV2At };
+  const contentRoot = usesAccountScopedV2Writes(writePolicy)
+    ? await resolveCurrentContentRoot(params.credentials, currentness.rotatedContentKeyFingerprint)
+    : undefined;
+  if (params.signal?.aborted || params.shouldContinue?.() === false) {
+    throw new AccountKvJsonTransportError('account_kv_scope_retired', 'The captured Account storage scope retired');
+  }
+  return { mode: 'e2ee' as const, encryption,
+    material: contentRoot ? { ...material, contentRoot } : material, writePolicy, ...recipientReadiness };
+}
+
+async function resolveCurrentContentRoot(
+  credentials: StoredCredentials,
+  rotatedContentKeyFingerprint: string | undefined,
+): Promise<Uint8Array | undefined> {
+  const { encryption } = credentials;
+  if (!encryption || ('accountE2eeCustody' in credentials && credentials.accountE2eeCustody === 'historical')) return undefined;
+  const contentRoot = encryption.type === 'legacy' ? deriveAccountContentRootV2(encryption.secret) : encryption.contentRoot;
+  if (!contentRoot || !rotatedContentKeyFingerprint) return contentRoot;
+  const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+  const seed = deriveAccountXWingSeedV1(contentRoot);
+  try {
+    const recipient = await createXWingDraft11Recipient(seed);
+    try {
+      return computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey) === rotatedContentKeyFingerprint
+        ? contentRoot : undefined;
+    } finally {
+      recipient.secretKey.fill(0);
+    }
+  } finally {
+    seed.fill(0);
+  }
 }
 const storedItem = z.strictObject({ key: z.string(), value: z.string(), version: z.number().check(z.int(), z.nonnegative()) });
 const mutationResponse = z.discriminatedUnion('success', [
@@ -114,6 +146,7 @@ export function createCliAccountKvJsonCollectionTransport(params: Omit<CliAccoun
   };
   type Context = Awaited<ReturnType<typeof context>>;
   const cipher = (admitted: Context) => createAccountKvCipher({ mode: admitted.mode, material: admitted.material,
+    ...(admitted.mode === 'e2ee' ? admitted.writePolicy : {}),
     dataKeyCipher: key => ({
       seal: async value => encodeBase64(encrypt(key, 'dataKey', value)),
       open: async encoded => {

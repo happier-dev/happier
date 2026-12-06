@@ -2,6 +2,7 @@ import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createCliAccountKvJsonCollectionTransport, createCliAccountKvJsonTransport, resolveCliAccountStorageContext } from './accountKvJsonTransport';
 import { ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { StoredJsonContentEnvelopeSchema } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 import { deriveAccountMachineKeyFromRecoverySecret, createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { legacyAccountKvVectors } from '../../../../../packages/protocol/src/crypto/fixtures/accountKvLegacyV0';
@@ -138,11 +139,12 @@ const fingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrate
     createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: legacy.encryption! }).contentPublicKeyFingerprint);
 
 // Axios is the network boundary; cipher selection, opening, and CAS handling are real.
-function accountKvHttp(initial: readonly { key: string; encoded: string }[]) {
+function accountKvHttp(initial: readonly { key: string; encoded: string }[],
+    writePolicy: Readonly<{ accountScopedWriteV2At?: number }> = {}) {
     const rows = new Map(initial.map(row => [row.key, { value: row.encoded, version: 6 }]));
     vi.spyOn(axios, 'get').mockImplementation(async url => {
         if (url.endsWith('/currentness')) return { status: 200, data: { mode: 'e2ee', version: 1,
-            signingKeyFingerprint: 'signing-current', contentKeyFingerprint: fingerprint, updatedAt: 1 } };
+            signingKeyFingerprint: 'signing-current', contentKeyFingerprint: fingerprint, updatedAt: 1, ...writePolicy } };
         const key = decodeURIComponent(new URL(url).pathname.slice('/v1/kv/'.length));
         const row = rows.get(key);
         return row ? { status: 200, data: { key, ...row } } : { status: 404 };
@@ -161,6 +163,22 @@ function accountKvHttp(initial: readonly { key: string; encoded: string }[]) {
         serverBaseUrl: 'https://task-home.test', resolveAuthorizationHeaders: () => ({ Authorization: 'Bearer token' }) });
     return { rows, post, transport };
 }
+
+it('uses admitted currentness to write switched Account KV and still opens released rows', async () => {
+    const http = accountKvHttp(legacyAccountKvVectors, { accountScopedWriteV2At: 1 });
+    const key = 'todo.switched';
+    const value = { title: 'Current Account ciphertext' };
+    const transport = http.transport(legacy, key);
+    await expect(transport.compareAndSet(value, -1)).resolves.toEqual({ success: true, version: 0 });
+    const raw = decodeBase64(http.rows.get(key)!.value);
+    let envelope: unknown;
+    try { envelope = JSON.parse(new TextDecoder().decode(raw)); } catch { envelope = undefined; }
+    expect(StoredJsonContentEnvelopeSchema.safeParse(envelope).success, 'persisted AES-v0 instead of the Account v2 envelope').toBe(true);
+    expect(envelope).toMatchObject({ t: 'encrypted', c: expect.stringMatching(/^pqc2:/) });
+    await expect(transport.read()).resolves.toEqual({ value, version: 0 });
+    const released = legacyAccountKvVectors[0]!;
+    await expect(http.transport(legacy, released.key).read()).resolves.toEqual({ value: released.value, version: 6 });
+});
 
 it('opens pinned predecessor rows at their existing revisions without posting a mutation', async () => {
     const http = accountKvHttp(legacyAccountKvVectors);
