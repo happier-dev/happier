@@ -105,7 +105,9 @@ export type HealthCheckConditionBindingV1 = z.infer<typeof HealthCheckConditionB
 
 /** A kind's admitted recursively closed config schema validates config at source setup. */
 export const HealthCheckDefinitionV1Schema = lazyZodSchema(() => z.strictObject({
-    checkId: id, kind: asProtocolZod(PluginContributionIdentityV1Schema),
+    checkId: id,
+    name: z.optional(z.string().check(z.minLength(1), z.maxLength(120))),
+    kind: asProtocolZod(PluginContributionIdentityV1Schema),
     binding: HealthCheckConditionBindingV1Schema, config: PluginJsonValueV2Schema,
     periodMs: positive, consecutiveFailuresBeforeAlerting: positive,
 }));

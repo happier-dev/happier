@@ -59,6 +59,8 @@
   "machineServices.healthSetup.kind": "Type",
   "machineServices.healthSetup.kind.httpAndCertificate": "HTTP et certificat",
   "machineServices.healthSetup.moreSettings": "Plus de réglages",
+  "machineServices.healthSetup.checkName": "Nom de la vérification",
+  "machineServices.healthSetup.checkName.placeholder": "Nom personnalisé facultatif",
   "machineServices.healthSetup.monitor.about": "Happier uses this monitor’s updates. After saving, reveal its address here and set the provider to send JSON with POST.",
   "machineServices.healthSetup.monitorId": "Monitor ID",
   "machineServices.healthSetup.endpointGroup": "Endpoint group",

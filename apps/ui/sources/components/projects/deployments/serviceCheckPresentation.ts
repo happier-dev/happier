@@ -174,6 +174,7 @@ type ServiceCheckTitleTarget =
 
 export type ServiceCheckDefinitionFacts = Readonly<{
   checkId: string;
+  customName?: string | null;
   name: string | null;
   targetLabel: string | null;
   titleTarget: ServiceCheckTitleTarget | null;
@@ -229,7 +230,7 @@ export function projectHomeServiceCheckDefinition(
 
 export function projectServiceCheckDefinition(
   source: HealthCheckSourceConfigV1 | null,
-  check: Pick<HealthCheckDefinitionV1, 'checkId' | 'kind' | 'binding' | 'config' | 'periodMs'>,
+  check: Pick<HealthCheckDefinitionV1, 'checkId' | 'kind' | 'binding' | 'config' | 'periodMs'> & Partial<Pick<HealthCheckDefinitionV1, 'name'>>,
   options: ServiceCheckDefinitionReadOptions = {},
 ): ServiceCheckDefinitionFacts {
   const environmentId = source?.subject.kind === 'environment' ? source.subject.environmentId : null;
@@ -265,7 +266,7 @@ export function projectServiceCheckDefinition(
     ?? null;
   return {
     titleTarget,
-    checkId: check.checkId, name,
+    checkId: check.checkId, customName: check.name?.trim() || null, name,
     targetLabel: labelUrl ? formatDeploymentLiveAddress(labelUrl.href) : address ?? (dns?.success ? `${dns.data.recordType} ${dns.data.hostname}`
       : keyFlow?.success ? keyFlowTargetLabel(keyFlow.data) : null),
     periodMs: check.periodMs, domainId, address,
@@ -635,7 +636,7 @@ export function formatServiceCheckPeriod(ms: number): string {
  * The Automation name can be a generated storage label, so it is only a fallback for an unopened picker option.
  */
 export function serviceCheckTitle(
-  definition: Pick<ServiceCheckDefinitionFacts, 'targetLabel' | 'titleTarget' | 'keyFlow' | 'name'> | null,
+  definition: Pick<ServiceCheckDefinitionFacts, 'targetLabel' | 'titleTarget' | 'keyFlow' | 'name' | 'customName'> | null,
   environmentNames?: ReadonlyMap<string, string>,
   unopenedOptionName?: string,
 ): Readonly<{ title: string; identifier: boolean }> {
@@ -643,7 +644,8 @@ export function serviceCheckTitle(
   if (!definition) {
     return { title: workflowTriggerDisplayNameV1({ name: unopenedOptionName }) ?? fallback, identifier: false };
   }
-  const { keyFlow, targetLabel, titleTarget } = definition;
+  const { customName, keyFlow, targetLabel, titleTarget } = definition;
+  if (customName?.trim()) return { title: customName.trim(), identifier: false };
   if (keyFlow?.name) return { title: keyFlow.name, identifier: false };
   if (keyFlow && targetLabel) return { title: targetLabel, identifier: true };
   const kind = definition.name ?? fallback;

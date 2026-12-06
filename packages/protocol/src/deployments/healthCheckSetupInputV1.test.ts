@@ -1,8 +1,28 @@
 import { expect, it } from 'vitest';
 import { compilePluginJsonSchema } from '../plugins/actions/jsonSchemaValidation.js';
 import { isValidPluginJsonSchemaValue } from '../plugins/actions/protocolComposableSchema.js';
-import { HealthCheckSourceConfigV1ProtocolSchema, HealthCheckSetupDraftV1ProtocolSchema, HealthCheckSetupInputV1ProtocolSchema } from './healthCheckSourceV1.js';
+import { HealthCheckSourceConfigV1ProtocolSchema, HealthCheckSetupDraftV1ProtocolSchema, HealthCheckSetupInputV1ProtocolSchema, HealthCheckSetupPreviewInputV1ProtocolSchema } from './healthCheckSourceV1.js';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from './healthCheckV1.js';
+
+it('saves Environment notification choices before checks exist while requiring a check for a watched service', () => {
+    const source = { v: 1, subject: { kind: 'environment', environmentId: 'production' }, checks: [],
+        alerts: { channels: [{ channelId: 'slack', destination: { connectionId: 'production' } }], phases: ['open', 'recovered'] } };
+    const { alerts: _alerts, ...empty } = source;
+    for (const schema of [HealthCheckSourceConfigV1ProtocolSchema, HealthCheckSetupInputV1ProtocolSchema]) {
+        const portable = compilePluginJsonSchema(schema.jsonSchema);
+        for (const configured of [source, { ...empty, investigation: { mode: 'inbox' } }]) {
+            expect(schema.parse(configured)).toEqual(configured);
+            expect(isValidPluginJsonSchemaValue(portable, configured)).toBe(true);
+        }
+        const watched = { ...source, subject: { kind: 'machineService', machineId: 'machine', serviceId: 'service' } };
+        expect(schema.safeParse(watched).success).toBe(false);
+        expect(isValidPluginJsonSchemaValue(portable, watched)).toBe(false);
+        expect(schema.safeParse(empty).success).toBe(false);
+        expect(isValidPluginJsonSchemaValue(portable, empty)).toBe(false);
+    }
+    expect(HealthCheckSetupDraftV1ProtocolSchema.parse(source)).toEqual(source);
+    expect(HealthCheckSetupPreviewInputV1ProtocolSchema.parse({ ...source, mode: 'preview' })).toEqual({ ...source, mode: 'preview' });
+});
 
 it('uses the five canonical kind input schemas before health setup enrollment', () => {
     const schema = compilePluginJsonSchema(HealthCheckSetupInputV1ProtocolSchema.jsonSchema);
@@ -67,5 +87,18 @@ it('admits one producer per Domain condition so another check cannot clear its f
             binding: { ...binding, condition: 'certificate_renewal_failed' } }] }).success).toBe(true);
         expect(schema.safeParse({ ...source, checks: [native, { ...monitor,
             binding: { ...binding, domainId: 'other-domain' } }] }).success).toBe(true);
+    }
+});
+
+it('admits an optional custom check name across built-in and monitor checks and rejects an empty name', () => {
+    const http = { checkId: 'http', name: 'Checkout API', kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'http' },
+        binding: { kind: 'healthCheck' }, config: { endpoint: 'https://shop.example/health', expectStatus: 200 },
+        periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1 };
+    const kuma = { checkId: 'uptime-kuma', name: 'Kuma Edge', kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'uptime-kuma' },
+        binding: { kind: 'healthCheck' }, config: { monitorId: '7' }, periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1 };
+    const source = { v: 1, subject: { kind: 'environment', environmentId: 'production' }, checks: [http, kuma] };
+    for (const schema of [HealthCheckSetupInputV1ProtocolSchema, HealthCheckSourceConfigV1ProtocolSchema]) {
+        expect(schema.safeParse(source).success).toBe(true);
+        expect(schema.safeParse({ ...source, checks: [{ ...http, name: '' }] }).success).toBe(false);
     }
 });

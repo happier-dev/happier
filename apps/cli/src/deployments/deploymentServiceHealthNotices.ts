@@ -193,13 +193,14 @@ export function createConfiguredHealthCheckNotices(host: ConfiguredHealthCheckNo
         }
         input.signal.throwIfAborted();
         const recovered = transition.transition === 'recovered';
+        const checkLabel = check.name?.trim() || check.checkId;
         const notice = {
             accountId, source: { kind: 'host', topic: 'service_health', subject: check.binding.kind === 'domain'
                 && subject.kind === 'environment'
                 ? { kind: 'domain', environmentId: subject.environmentId, targetLinkId: check.binding.targetLinkId,
                     domainId: check.binding.domainId, condition: check.binding.condition }
                 : { kind: 'healthCheck', subject, checkId: check.checkId } }, page,
-            title: `${name}: ${check.checkId} ${recovered ? 'recovered' : 'needs attention'}`,
+            title: `${name}: ${checkLabel} ${recovered ? 'recovered' : 'needs attention'}`,
             type: !recovered && protection === 'production' ? 'blocked' : 'update',
             healthPhase: recovered ? 'recovered' : 'open', resolved: false,
             body: `Saved health check ${recovered ? 'recovered' : 'failed'}.`, signal: input.signal,

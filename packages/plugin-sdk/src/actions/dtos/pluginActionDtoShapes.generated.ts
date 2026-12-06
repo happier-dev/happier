@@ -23502,6 +23502,17 @@ export type ActionDtoShape_78b1b2a5b3994493 = [
         upload: boolean;
     }
 ][0];
+export type ActionDtoShape_78b6708c1ba38bbe = [
+    {
+        checkId: string;
+        kind: ActionDtoShape_ced0351403049665;
+        binding: ActionDtoShape_6093d9ed69730d72;
+        config: PluginJsonValueV2;
+        periodMs: number;
+        consecutiveFailuresBeforeAlerting: number;
+        name?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_78c0643934e9df49 = [
     {
         modelId: string;
@@ -45244,16 +45255,6 @@ export type ActionDtoShape_ea95682d9be7af6b = [
         recordings?: number | undefined;
         trashEntries?: number | undefined;
         agentSessions?: number | undefined;
-    }
-][0];
-export type ActionDtoShape_eab0ef3403f4b851 = [
-    {
-        checkId: string;
-        kind: ActionDtoShape_ced0351403049665;
-        binding: ActionDtoShape_6093d9ed69730d72;
-        config: PluginJsonValueV2;
-        periodMs: number;
-        consecutiveFailuresBeforeAlerting: number;
     }
 ][0];
 export type ActionDtoShape_eab52757ba84b142 = [

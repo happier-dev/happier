@@ -923,3 +923,60 @@ it('keeps the entries and shows the host refusal in its own words when a Save is
   expect(document.querySelector<HTMLInputElement>('input[aria-label="Endpoint"]')?.value).toBe('https://app.example.test/ready');
   expect((await addButton(page)).state?.disabled).not.toBe(true);
 });
+
+it('authors and retains a custom check name across Add check More settings (HTTP, Uptime Kuma, Gatus) and Edit check', async () => {
+  const openMore = async (page: Mounted) => {
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'More settings' })); });
+  };
+  // HTTP: Add check → More settings exposes Check name and saves trimmed custom name.
+  const httpMount = await mount({ initialInput: { v: 1, subject } });
+  await expect(httpMount.page.getByText('Off')).resolves.toBeDefined();
+  await type('Endpoint', 'https://shop.example.test/health');
+  await openMore(httpMount.page);
+  await type('Check name', '  Checkout API  ');
+  await act(async () => { await httpMount.page.press(await addButton(httpMount.page)); });
+  expect(httpMount.settled).toEqual([expect.objectContaining({ kind: 'completed', input: expect.objectContaining({
+    checks: [expect.objectContaining({ name: 'Checkout API' })],
+  }) })]);
+  await act(async () => { await mounted?.dispose(); mounted = null; });
+
+  // Uptime Kuma: Add check → More settings exposes Check name and saves custom name.
+  const kumaMount = await mount({ initialInput: { v: 1, subject } });
+  await expect(kumaMount.page.getByText('Off')).resolves.toBeDefined();
+  await chooseKind(kumaMount.page, 'Uptime Kuma');
+  await type('Monitor ID', '42');
+  await openMore(kumaMount.page);
+  await type('Check name', 'Kuma Edge');
+  await act(async () => { await kumaMount.page.press(await addButton(kumaMount.page)); });
+  expect(kumaMount.settled).toEqual([expect.objectContaining({ kind: 'completed', input: expect.objectContaining({
+    checks: [expect.objectContaining({ name: 'Kuma Edge' })],
+  }) })]);
+  await act(async () => { await mounted?.dispose(); mounted = null; });
+
+  // Gatus: Add check → More settings exposes Check name and saves custom name.
+  const gatusMount = await mount({ initialInput: { v: 1, subject } });
+  await expect(gatusMount.page.getByText('Off')).resolves.toBeDefined();
+  await chooseKind(gatusMount.page, 'Gatus');
+  await type('Endpoint name', 'checkout');
+  await openMore(gatusMount.page);
+  await type('Check name', 'Gatus Checkout');
+  await act(async () => { await gatusMount.page.press(await addButton(gatusMount.page)); });
+  expect(gatusMount.settled).toEqual([expect.objectContaining({ kind: 'completed', input: expect.objectContaining({
+    checks: [expect.objectContaining({ name: 'Gatus Checkout' })],
+  }) })]);
+  await act(async () => { await mounted?.dispose(); mounted = null; });
+
+  // Edit check: directly exposes Check name prefilled with the saved name and saves edits.
+  const savedCheck = { checkId: 'http', name: 'Checkout API', kind: { pluginId: MACHINE_SERVICES_PLUGIN_ID, localId: 'http' },
+    binding: { kind: 'healthCheck' }, config: { endpoint: 'https://shop.example.test/health', expectStatus: 200 },
+    periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1 };
+  const editMount = await mount({ initialInput: { v: 1, subject, checks: [savedCheck], selectedCheckId: savedCheck.checkId } });
+  await vi.waitFor(async () => expect((await editMount.page.getByRole('button', { name: 'Save changes' }))).toBeDefined());
+  const nameInput = document.querySelector<HTMLInputElement>('input[aria-label="Check name"], textarea[aria-label="Check name"]');
+  expect(nameInput?.value).toBe('Checkout API');
+  await type('Check name', 'Payments API');
+  await act(async () => { await editMount.page.press(await editMount.page.getByRole('button', { name: 'Save changes' })); });
+  expect(editMount.settled).toEqual([expect.objectContaining({ kind: 'completed', input: expect.objectContaining({
+    checks: [expect.objectContaining({ checkId: 'http', name: 'Payments API' })],
+  }) })]);
+});

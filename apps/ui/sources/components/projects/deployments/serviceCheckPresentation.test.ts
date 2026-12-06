@@ -581,4 +581,27 @@ describe('a Key flow check names its routes and reads its trend from the collect
     expect(facts.collectorTrend).toBeNull();
     expect(facts.response24h).toHaveLength(2);
   });
+
+  it('uses a saved custom check name as the title while preserving kind, and falls back to Kind · Subject when unnamed', async () => {
+    const { projectServiceCheckDefinition, serviceCheckTitle } = await import('./serviceCheckPresentation');
+    const source = { v: 1 as const, subject: { kind: 'environment' as const, environmentId: 'env-w3a' }, checks: [] };
+    const envNames = new Map([['env-w3a', 'W3A Live']]);
+    const named = projectServiceCheckDefinition(source, {
+      checkId: 'http', name: 'Checkout API',
+      kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'http' },
+      binding: { kind: 'healthCheck' },
+      config: { endpoint: 'http://127.0.0.1:8080/health', expectStatus: 200 },
+      periodMs: 60_000,
+    }, { kindName: () => 'HTTP' });
+    expect(named.name).toBe('HTTP');
+    expect(serviceCheckTitle(named, envNames)).toEqual({ title: 'Checkout API', identifier: false });
+    const unnamed = projectServiceCheckDefinition(source, {
+      checkId: 'http',
+      kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'http' },
+      binding: { kind: 'healthCheck' },
+      config: { endpoint: 'http://127.0.0.1:8080/health', expectStatus: 200 },
+      periodMs: 60_000,
+    }, { kindName: () => 'HTTP' });
+    expect(serviceCheckTitle(unnamed, envNames)).toEqual({ title: 'HTTP · W3A Live', identifier: false });
+  });
 });

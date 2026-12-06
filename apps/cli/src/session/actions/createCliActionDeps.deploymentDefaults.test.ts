@@ -147,7 +147,7 @@ it.each(['controller', 'alternate'] as const)('serves Environment alert-defaults
             expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { mode: 'preview',
                 sourceConfig: { subject: { kind: 'environment', environmentId: environment.id },
                     alerts: { channels: [{ channelId: 'account-channel' }], phases: ['open', 'recovered'] } },
-                destinationSelectionContext: { serverId: profileId, machineId: environment.controllerMachineId } } });
+                destinationSelectionContext: { serverId: 'srv_home', machineId: environment.controllerMachineId } } });
             expect(updates).toHaveLength(0);
             expect(creates).toEqual([]);
         } finally { await runtime.dispose(); }

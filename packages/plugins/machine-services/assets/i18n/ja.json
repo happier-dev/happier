@@ -59,6 +59,8 @@
   "machineServices.healthSetup.kind": "種類",
   "machineServices.healthSetup.kind.httpAndCertificate": "HTTP と証明書",
   "machineServices.healthSetup.moreSettings": "その他の設定",
+  "machineServices.healthSetup.checkName": "チェック名",
+  "machineServices.healthSetup.checkName.placeholder": "任意のカスタム名",
   "machineServices.healthSetup.monitor.about": "Happier uses this monitor’s updates. After saving, reveal its address here and set the provider to send JSON with POST.",
   "machineServices.healthSetup.monitorId": "Monitor ID",
   "machineServices.healthSetup.endpointGroup": "Endpoint group",

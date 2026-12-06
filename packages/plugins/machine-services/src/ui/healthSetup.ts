@@ -49,7 +49,7 @@ const GRACE = [[0, 'No grace'], [MINUTE, '1 minute'], [5 * MINUTE, '5 minutes'],
 const RECORD_TYPES = ['A', 'AAAA', 'CNAME', 'TXT', 'MX', 'NS', 'PTR', 'SRV', 'SOA', 'NAPTR', 'CAA'] as const;
 
 type Draft = Readonly<{
-    kind: SetupKind; endpoint: string; expectStatus: string; keyword: string; host: string; port: string;
+    kind: SetupKind; name: string; endpoint: string; expectStatus: string; keyword: string; host: string; port: string;
     hostname: string; recordType: (typeof RECORD_TYPES)[number]; expectedAnswer: string; graceMs: number;
     periodMs: number; consecutiveFailuresBeforeAlerting: number;
     contributedKind?: HealthCheckKindCatalogV1[number]; contributedValidator?: PluginJsonSchemaValidator;
@@ -58,7 +58,7 @@ type Draft = Readonly<{
     monitorId?: string; endpointGroup?: string; endpointName?: string;
     domainCondition?: DomainCondition;
 }>;
-const EMPTY: Draft = { kind: 'http', endpoint: '', expectStatus: '200', keyword: '', host: '', port: '', hostname: '',
+const EMPTY: Draft = { kind: 'http', name: '', endpoint: '', expectStatus: '200', keyword: '', host: '', port: '', hostname: '',
     recordType: 'A', expectedAnswer: '', graceMs: MINUTE, periodMs: MINUTE, consecutiveFailuresBeforeAlerting: 1 };
 
 type RendererDraft = Readonly<{
@@ -112,6 +112,7 @@ function contributedCheckDraft(kind: HealthCheckKindCatalogV1[number], config?: 
 function readSavedCheckDraft(check: Check | undefined, kind: HealthCheckKindCatalogV1[number] | undefined): Draft | null {
     if (!check) return null;
     const cadence = {
+        name: check.name ?? '',
         periodMs: check.periodMs,
         consecutiveFailuresBeforeAlerting: check.consecutiveFailuresBeforeAlerting,
         ...(check.binding.kind === 'domain' ? { domainCondition: check.binding.condition } : {}),
@@ -215,10 +216,12 @@ function putCheck(existing: readonly DraftCheck[], check: DraftCheck): DraftChec
 export function buildHealthCheckSetupInput(subject: HealthCheckSubjectV1, existing: readonly Check[], draft: Draft,
     options: SourceOptions = {}) {
     const { domain, ...sourceOptions } = options;
+    const customName = draft.name.trim();
+    const optionalName = customName ? { name: customName } : {};
     if (domain && !draft.contributedKind && !isMonitorKind(draft.kind)) {
         let checks: DraftCheck[] = [...existing];
         for (const [localId, condition] of [['http', 'domain_probe_failed'], ['certificate', 'certificate_renewal_failed']] as const) {
-            checks = putCheck(checks, { checkId: nextCheckId(localId, checks), kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId },
+            checks = putCheck(checks, { checkId: nextCheckId(localId, checks), ...optionalName, kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId },
                 binding: { kind: 'domain', ...domain, condition }, config: {}, periodMs: draft.periodMs,
                 consecutiveFailuresBeforeAlerting: draft.consecutiveFailuresBeforeAlerting });
         }
@@ -227,7 +230,7 @@ export function buildHealthCheckSetupInput(subject: HealthCheckSubjectV1, existi
     const kind = draft.contributedKind ? { pluginId: draft.contributedKind.pluginId, localId: draft.contributedKind.id }
         : { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: draft.kind };
     return HealthCheckSetupInputV1ProtocolSchema.safeParse({ v: 1, subject, ...sourceOptions, checks: putCheck(existing, {
-        checkId: nextCheckId(kind.localId, existing), kind,
+        checkId: nextCheckId(kind.localId, existing), ...optionalName, kind,
         binding: domain ? { kind: 'domain', ...domain, condition: draft.domainCondition ?? 'domain_probe_failed' }
             : { kind: 'healthCheck' }, config: configFor(draft),
         periodMs: draft.periodMs, consecutiveFailuresBeforeAlerting: draft.consecutiveFailuresBeforeAlerting,
@@ -409,11 +412,18 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
         : !restoredDraft.contributedKind && draft.kind === restoredDraft.kind);
     const editedCheck = editedDraft !== null && matchesSavedKind ? selectedCheck : undefined;
     const savedEditValid = !editedCheck || (contributedValid && monitorValid && loopback?.refused !== true);
-    const savedChecks = editedCheck ? existing.map(check => check === editedCheck ? {
-        ...check, config: nativeDomain ? check.config : configFor(draft, check.config),
-        periodMs: monitorKind ? check.periodMs : draft.periodMs,
-        consecutiveFailuresBeforeAlerting: draft.consecutiveFailuresBeforeAlerting,
-    } : check) : existing;
+    const savedChecks = editedCheck ? existing.map(check => {
+        if (check !== editedCheck) return check;
+        const { name: _previousName, ...rest } = check;
+        const customName = draft.name.trim();
+        return {
+            ...rest,
+            ...(customName ? { name: customName } : {}),
+            config: nativeDomain ? check.config : configFor(draft, check.config),
+            periodMs: monitorKind ? check.periodMs : draft.periodMs,
+            consecutiveFailuresBeforeAlerting: draft.consecutiveFailuresBeforeAlerting,
+        };
+    }) : existing;
     const savedCandidate = HealthCheckSetupInputV1ProtocolSchema.safeParse({ v: 1, subject: props.subject, checks: savedChecks,
         alerts, investigation: { mode: 'inbox' } });
     const validAddition = candidate.success && contributedValid && monitorValid && loopback?.refused !== true;
@@ -454,18 +464,28 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
     const more = (...children: ReactElement[]) => h(CountedDisclosureItem, { key: 'more', testID: 'health-setup-more',
         title: t(`${K}.moreSettings`, 'More settings'), expanded: moreOpen, onExpandedChange: setMoreOpen,
         children: h(Stack, { gap: 'medium' }, ...children) });
+    const nameField = text(t(`${K}.checkName`, 'Check name'), draft.name, value => set({ name: value }), {
+        required: false, placeholder: t(`${K}.checkName.placeholder`, 'Optional custom name'), testID: 'health-setup-name',
+    });
+    const editNameField = editingCheck ? nameField : null;
+    const moreNameFields = editingCheck ? [] : [nameField];
     const fields = nativeDomain ? [
+        editNameField,
         kindField,
         h(Text, { key: 'domain-about', tone: 'secondary', value: t(`${K}.domain.about`,
             'Check this Domain’s saved route and certificate. Choose how often to check and when to alert, then enable the checks.') }),
         columns('cadence', 2, ...cadence),
+        ...(moreNameFields.length > 0 ? [more(...moreNameFields)] : []),
     ] : draft.contributedKind ? [
+        editNameField,
         kindField,
         h(ContributedConfigFields, { key: `${draft.contributedKind.pluginId}/${draft.contributedKind.id}`,
             schema: draft.contributedKind.configSchema, draft: draft.contributedDraft,
             onChange: update => edit(current => ({ ...current, contributedDraft: update(current.contributedDraft) })) }),
         columns('cadence', 2, ...cadence),
+        ...(moreNameFields.length > 0 ? [more(...moreNameFields)] : []),
     ] : monitorKind ? [
+        editNameField,
         kindField,
         // A saved check's address is already below; only a new one waits for Save (R13-D9).
         h(Text, { key: 'monitor-about', tone: 'secondary', value: props.selectedCheckId !== undefined || selectedCheckId !== null
@@ -487,14 +507,17 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
                     h(CodeBlock, { code: GATUS_BODY, language: 'json', selectable: true })) }),
         ]),
         cadence[1]!,
+        ...(moreNameFields.length > 0 ? [more(...moreNameFields)] : []),
     ] : draft.kind === 'tcp' ? [
+        editNameField,
         pair('target', kindField, text(t(`${K}.host`, 'Host'), draft.host, value => set({ host: value }), { monospace: true, url: true,
             placeholder: 'db.internal', description: hostHint, testID: 'health-setup-host' }), 'compactStart'),
         refusal,
         pair('port', text(t(`${K}.port`, 'Port'), draft.port, value => set({ port: value }), { numeric: true, placeholder: '5432',
             ...(issues.port ? { issue: issues.port } : {}), testID: 'health-setup-port' }), cadence[0]!),
-        more(cadence[1]!),
+        more(...moreNameFields, cadence[1]!),
     ] : draft.kind === 'dns' ? [
+        editNameField,
         pair('target', kindField, text(t(`${K}.hostname`, 'Name'), draft.hostname, value => set({ hostname: value }), { monospace: true,
             url: true, placeholder: 'shop.example.com', testID: 'health-setup-hostname' }), 'compactStart'),
         pair('answer', h(Field, { label: t(`${K}.recordType`, 'Record') }, h(Select, { label: t(`${K}.recordType`, 'Record'),
@@ -505,19 +528,23 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
             monospace: true, required: false, placeholder: '203.0.113.10',
             description: t(`${K}.expectedAnswer.hint`, 'Leave empty to only check that the name resolves.'), testID: 'health-setup-expected-answer' })),
         pair('cadence', cadence[0]!, cadence[1]!),
+        ...(moreNameFields.length > 0 ? [more(...moreNameFields)] : []),
     ] : draft.kind === 'heartbeat' ? [
+        editNameField,
         h(Text, { key: 'about', tone: 'secondary', value: t(`${K}.heartbeat.about`,
             'After you add the check, Happier gives your job an address to ping. A missed ping counts as a failure.') }),
         pair('target', kindField, cadence[0]!, 'compactStart'),
         pair('grace', choice(t(`${K}.grace`, 'Grace'), draft.graceMs, GRACE, graceMs => set({ graceMs }), 'health-setup-grace'), cadence[1]!),
+        ...(moreNameFields.length > 0 ? [more(...moreNameFields)] : []),
     ] : [
+        editNameField,
         pair('target', kindField, text(t(`${K}.endpoint`, 'Endpoint'), draft.endpoint, value => set({ endpoint: value }), { monospace: true,
             url: true, placeholder: draft.kind === 'certificate' ? 'https://shop.example.com' : 'https://status.example.com',
             description: hostHint, ...(issues.endpoint ? { issue: issues.endpoint } : {}), testID: 'health-setup-endpoint' }), 'compactStart'),
         refusal,
         pair('expect', text(t(`${K}.expectStatus`, 'Expect status'), draft.expectStatus, value => set({ expectStatus: value }), {
             numeric: true, ...(issues.expectStatus ? { issue: issues.expectStatus } : {}), testID: 'health-setup-expect-status' }), cadence[0]!),
-        more(cadence[1]!, ...(draft.kind === 'http' ? [text(t(`${K}.keyword`, 'Page contains'), draft.keyword, value => set({ keyword: value }), {
+        more(...moreNameFields, cadence[1]!, ...(draft.kind === 'http' ? [text(t(`${K}.keyword`, 'Page contains'), draft.keyword, value => set({ keyword: value }), {
             required: false, placeholder: 'All systems operational', testID: 'health-setup-keyword' })] : [])),
     ];
 

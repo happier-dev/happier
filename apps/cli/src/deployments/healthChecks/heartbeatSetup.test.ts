@@ -179,7 +179,7 @@ describe('explicit saved heartbeat enrollment', () => {
         try {
             expect(await kit.invokeAction('health/setup', { v: 1, mode: 'preview', subject: { kind: 'environment', environmentId: environment.id } }))
                 .toMatchObject({ mode: 'preview', sourceConfig: { alerts: { channels: [], phases: ['open', 'recovered'] } },
-                    destinationSelectionContext: { serverId: 'profile-home', machineId: 'controller' } });
+                    destinationSelectionContext: { serverId: 'portable-home', machineId: 'controller' } });
             expect(requests).toEqual([
                 { action: 'deployments.environments.get', input: { serverId: 'portable-home', environmentId: environment.id } },
                 { action: 'deployments.environments.update', input: expect.objectContaining({ serverId: 'portable-home',

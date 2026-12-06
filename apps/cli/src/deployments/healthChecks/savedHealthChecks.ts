@@ -208,7 +208,7 @@ export function createSavedHealthChecksHost(input: Readonly<{
                             expectedSourceRevision: retained.revision,
                             ...(retained.templateVersion === undefined ? {} : { templateVersion: retained.templateVersion }) } : undefined;
                     return HealthCheckSetupPreviewResultV1Schema.parse({ mode, sourceConfig,
-                        ...(machineId ? { destinationSelectionContext: { serverId: input.serverId, machineId } } : {}),
+                        ...(machineId ? { destinationSelectionContext: { serverId: input.homeServerIdentityId ?? input.serverId, machineId } } : {}),
                         ...(testContext ? { testContext } : {}) });
                 }
                 return saveSetup(request, options);
