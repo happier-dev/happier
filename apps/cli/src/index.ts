@@ -19,6 +19,14 @@ if (!isCliDistIntegrityProbe && isTopLevelVersionRequest(readCliProcessArgs())) 
   void import('./cli/actions/adapters/organizationPolicy').then(({ runOrganizationPolicyCli }) =>
     runOrganizationPolicyCli(readCliProcessArgs()))
     .catch(() => { process.stderr.write('organization_policy_command_failed\n'); process.exitCode = 1; });
+} else if (!isCliDistIntegrityProbe && readCliProcessArgs()[0] === 'machine' && readCliProcessArgs()[1] === 'installation-public-key') {
+  // The hosted bootstrap reads the same installation identity the daemon uses.
+  void (async () => {
+    if (readCliProcessArgs().length !== 2) throw new Error('installation_public_key_arguments_invalid');
+    const { readOrCreateInstallationIdentity } = await import('./daemon/identity/store');
+    const { publicKey } = await readOrCreateInstallationIdentity();
+    process.stdout.write(`${publicKey}\n`);
+  })().catch(() => { process.stderr.write('installation_public_key_unavailable\n'); process.exitCode = 1; });
 } else if (!isCliDistIntegrityProbe && readCliProcessArgs()[0] === 'machine' && readCliProcessArgs()[1] === 'effect-internal') {
   // The already admitted root process consumes only its closed stdin plan. It
   // must not initialize Account state, update itself or start another daemon.

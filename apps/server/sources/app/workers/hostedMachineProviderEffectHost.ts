@@ -100,9 +100,8 @@ export async function runManagedMachineProviderSandboxProvision(input: Policy & 
         throw new PluginError({ code: 'provider_unavailable' });
     }
     const nativeResource = parsedResource.data;
-    const command = 'umask 077; mkdir -p "$HOME/.happier"; test -s "$HOME/.happier/installation-ed25519.pem" || openssl genpkey -algorithm Ed25519 -out "$HOME/.happier/installation-ed25519.pem"; openssl pkey -in "$HOME/.happier/installation-ed25519.pem" -pubout -outform DER | tail -c 32 | base64 | tr "+/" "-_" | tr -d "=\\n"';
     const executed = await invoke(provisioner.bootstrapTransport.exec, { resource: nativeResource,
-        argv: ['sh', '-c', command], allowWake: false });
+        argv: ['happier', 'machine', 'installation-public-key'], allowWake: false });
     if (typeof executed.stdoutBase64 !== 'string' || (executed.termination as { observed?: { exitCode?: number } })?.observed?.exitCode !== 0)
         throw new PluginError({ code: 'provider_unavailable' });
     let publicKey: Uint8Array;

@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { EventEmitter } from 'node:events';
+import { execFile } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -23,6 +29,8 @@ import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensiti
 
 const homeId = `srv_${'b'.repeat(32)}`;
 const initialEnv = snapshotEnv();
+const execFileAsync = promisify(execFile);
+const workspaceRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
 let harness: LightSqliteHarness | undefined;
 
 function deferred(): Readonly<{ promise: Promise<void>; resolve: () => void }> {
@@ -409,6 +417,20 @@ it.each(['consented', 'edited-after-admission', 'interrupted', 'concurrent', 'un
         expect(admitted.kind).toBe('admitted');
         if (admitted.kind !== 'admitted') throw new Error('Run admission failed');
         const sandboxKeys = tweetnacl.sign.keyPair();
+        const guestHome = scenario === 'interrupted' ? await mkdtemp(join(tmpdir(), 'hosted-preset-guest-')) : undefined;
+        const guestEnvironment = {
+            PATH: process.env.PATH,
+            HOME: guestHome,
+            HAPPIER_HOME_DIR: guestHome,
+            TSX_TSCONFIG_PATH: join(workspaceRoot, 'apps/cli/tsconfig.json'),
+        };
+        const guestNodeArgs = ['--conditions=happier-source', '--import', './packages/cli-common/registerSourceRuntime.mjs'];
+        const runGuestNode = (...args: string[]) => execFileAsync(process.execPath, [...guestNodeArgs, ...args], {
+            cwd: workspaceRoot, env: guestEnvironment,
+        });
+        const readGuestPublicKey = async () => (await runGuestNode('--input-type=module', '-e',
+            "import { readOrCreateInstallationIdentity } from './apps/cli/src/daemon/identity/store.ts'; process.stdout.write((await readOrCreateInstallationIdentity()).publicKey);",
+        )).stdout;
         const calls: string[] = [];
         let interruptBootstrap = scenario === 'interrupted' || scenario === 'concurrent';
         let allocationAtBootstrap: unknown;
@@ -442,10 +464,16 @@ it.each(['consented', 'edited-after-admission', 'interrupted', 'concurrent', 'un
                     allocationAtBootstrap = readStoredOpaquePresetLaunch(row.launch).content;
                     if (scenario === 'concurrent') await releaseInterruptedBootstrap.promise;
                 }
+                let stdout = encodeBase64(sandboxKeys.publicKey, 'base64url');
+                if (guestHome) {
+                    const { process: { cmd, args } } = JSON.parse(new TextDecoder().decode((init?.body as Uint8Array).subarray(5)));
+                    stdout = (cmd === 'happier'
+                        ? await runGuestNode('./apps/cli/src/index.ts', ...args)
+                        : await execFileAsync(cmd, args, { cwd: guestHome, env: guestEnvironment })).stdout.trim();
+                }
                 return new Response(Buffer.concat([
                     frame({ event: { start: { pid: 1 } } }),
-                    frame({ event: { data: { stdout: encodeBase64(new TextEncoder().encode(
-                        encodeBase64(sandboxKeys.publicKey, 'base64url')), 'base64') } } }),
+                    frame({ event: { data: { stdout: encodeBase64(new TextEncoder().encode(stdout), 'base64') } } }),
                     frame({ event: { end: { exited: true, exitCode: interrupted ? 19 : 0 } } }), frame({}, 2),
                 ]), { status: 200 });
             }
@@ -498,11 +526,17 @@ it.each(['consented', 'edited-after-admission', 'interrupted', 'concurrent', 'un
                 expect(row).toMatchObject({ allocation: 'bound', enrolledMachineId: null });
                 expect(onError).toHaveBeenCalledWith(expect.objectContaining({ code: 'provider_unavailable' }));
                 expect(await db.automationRunAssignment.count({ where: { runId: admitted.run.id } })).toBe(0);
+                const originalKey = await readGuestPublicKey();
                 interruptBootstrap = false;
                 worker.wake();
                 await worker.settled();
                 expect(await db.automationRunAssignment.count({ where: { runId: admitted.run.id } })).toBe(1);
                 expect(calls.filter(url => url === 'https://api.e2b.app/v2/sandboxes')).toHaveLength(1);
+                const enrolled = await db.machine.findFirstOrThrow({ where: { accountId: account.id } });
+                const restartedKey = await readGuestPublicKey();
+                expect({ cliReused: restartedKey === originalKey,
+                    keysMatch: encodeBase64(enrolled.installationPublicKey!, 'base64url') === restartedKey,
+                }).toEqual({ cliReused: true, keysMatch: true });
                 return;
             }
             if (scenario !== 'consented' && scenario !== 'edited-after-admission') {
@@ -534,6 +568,7 @@ it.each(['consented', 'edited-after-admission', 'interrupted', 'concurrent', 'un
         } finally {
             releaseInterruptedBootstrap.resolve();
             await Promise.all([worker.stop(), competingWorker?.stop()]);
+            if (guestHome) await rm(guestHome, { recursive: true, force: true });
         }
     },
 );
