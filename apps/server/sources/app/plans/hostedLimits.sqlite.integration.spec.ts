@@ -7,6 +7,7 @@ import { hostedVoiceBridgeTestEnv } from "@/app/api/routes/voice/hostedVoiceBrid
 import { readHostedVoiceQuota } from "@/app/voice/hostedVoiceQuota";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { createDbMaintenanceClient, onDbClientQuery } from "@/storage/prisma";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerVoiceMintRoute } from "@/app/api/routes/voice/registerVoiceMintRoute";
@@ -29,6 +30,7 @@ import {
     admitWebhookDeliveryInTx,
     readAccountLimitsInTx,
     readAccountPlanEntitlementInTx,
+    readAccountEntitlementPageInTx,
     readHostedAccountLimitsInTx,
     readHostedTeamLimitsInTx,
     readTeamLimitsInTx,
@@ -310,6 +312,89 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
         expect(liteMatch).toBe(0);
         expect(proMatch).toBe(1);
 
+        await db.teamMembership.update({ where: { teamId_accountId: { teamId: team.id, accountId: account.id } },
+            data: { role: "guest" } });
+        const guestEntitlement = await inTx(tx => readAccountPlanEntitlementInTx(tx, account.id, table, now));
+        expect(guestEntitlement?.team).toBeNull();
+        expect(guestEntitlement?.resolved.plan?.id).toBe("lite");
+        expect(await db.account.count({ where: { AND: [{ id: account.id }, accountTierWhere("pro", table, now)] } })).toBe(0);
+        expect(await db.account.count({ where: { AND: [{ id: account.id }, accountTierWhere("lite", table, now)] } })).toBe(1);
+    });
+
+    it("pages grant owners and grace from one bounded entitlement SELECT", async () => {
+        const now = new Date("2026-12-06T12:00:00.000Z");
+        const prefix = `quota-page-${randomUUID()}`;
+        const accounts = await Promise.all([
+            db.account.create({ data: { id: `${prefix}-a`, publicKey: `pk-${randomUUID()}`,
+                plan: "pro", planSource: "polar", planEndsAt: new Date("2026-12-05T12:00:00.000Z") } }),
+            db.account.create({ data: { id: `${prefix}-b`, publicKey: `pk-${randomUUID()}`,
+                plan: "lite", planSource: "polar", planEndsAt: new Date("2027-01-01T00:00:00.000Z") } }),
+            db.account.create({ data: { id: `${prefix}-c`, publicKey: `pk-${randomUUID()}`,
+                plan: "pro", planSource: "polar", planEndsAt: new Date("2027-01-01T00:00:00.000Z") } }),
+            db.account.create({ data: { id: `${prefix}-d`, publicKey: `pk-${randomUUID()}`,
+                plan: "lite", planSource: "polar", planEndsAt: new Date("2027-01-01T00:00:00.000Z") } }),
+            db.account.create({ data: { id: `${prefix}-e`, publicKey: `pk-${randomUUID()}` } }),
+            db.account.create({ data: { id: `${prefix}-f`, publicKey: `pk-${randomUUID()}`,
+                plan: "lite", planSource: "polar", planEndsAt: new Date("2027-01-01T00:00:00.000Z") } }),
+            db.account.create({ data: { id: `${prefix}-g`, publicKey: `pk-${randomUUID()}`,
+                plan: "retired-plan", planSource: "manual" } }),
+        ]);
+        const team = await db.team.create({ data: { name: `Quota Page ${randomUUID()}`, paidSeats: 2 } });
+        await db.teamMembership.createMany({ data: accounts.slice(1, 4).map(account => ({
+            teamId: team.id, accountId: account.id, role: "member", status: "active",
+        })).concat([{ teamId: team.id, accountId: accounts[4]!.id, role: "guest", status: "active" }]) });
+        const graceTeam = await db.team.create({ data: { name: `Grace Team ${randomUUID()}`,
+            paidSeats: 2, planEndsAt: new Date("2026-12-05T12:00:00.000Z") } });
+        await db.teamMembership.create({ data: { teamId: graceTeam.id, accountId: accounts[5]!.id,
+            role: "member", status: "active" } });
+        const statements: string[] = [];
+        const client = await createDbMaintenanceClient("sqlite", undefined, { log: [{ emit: "event", level: "query" }] });
+        onDbClientQuery(client, event => statements.push(event.query));
+        await client.$connect();
+        try {
+            statements.length = 0;
+            const first = await client.$transaction(tx => readAccountEntitlementPageInTx(tx, {
+                env: CLOUD_ENV, now, afterAccountId: `${prefix}-`, take: 2,
+            }));
+            expect(first).toEqual([
+                { accountId: accounts[0]!.id, ownerKind: "account", ownerId: accounts[0]!.id,
+                    inGrace: true, graceEndsAt: new Date("2027-01-04T12:00:00.000Z"), planConfigAvailable: true },
+                { accountId: accounts[1]!.id, ownerKind: "team", ownerId: team.id,
+                    inGrace: false, graceEndsAt: null, planConfigAvailable: true },
+            ]);
+            expect(statements.filter(statement => /^\s*SELECT\b/i.test(statement))).toHaveLength(1);
+            statements.length = 0;
+            const second = await client.$transaction(tx => readAccountEntitlementPageInTx(tx, {
+                env: CLOUD_ENV, now, afterAccountId: first[1]!.accountId, take: 2,
+            }));
+            expect(second).toEqual([
+                { accountId: accounts[2]!.id, ownerKind: "account", ownerId: accounts[2]!.id,
+                    inGrace: false, graceEndsAt: null, planConfigAvailable: true },
+                { accountId: accounts[3]!.id, ownerKind: "team", ownerId: team.id,
+                    inGrace: false, graceEndsAt: null, planConfigAvailable: true },
+            ]);
+            expect(statements.filter(statement => /^\s*SELECT\b/i.test(statement))).toHaveLength(1);
+            const third = await client.$transaction(tx => readAccountEntitlementPageInTx(tx, {
+                env: CLOUD_ENV, now, afterAccountId: second[1]!.accountId, take: 2,
+            }));
+            expect(third).toEqual([
+                { accountId: accounts[4]!.id, ownerKind: "account", ownerId: accounts[4]!.id,
+                    inGrace: false, graceEndsAt: null, planConfigAvailable: true },
+                { accountId: accounts[5]!.id, ownerKind: "team", ownerId: graceTeam.id,
+                    inGrace: true, graceEndsAt: new Date("2027-01-04T12:00:00.000Z"), planConfigAvailable: true },
+            ]);
+            const unknownPlan = await client.$transaction(tx => readAccountEntitlementPageInTx(tx, {
+                env: CLOUD_ENV, now, afterAccountId: accounts[5]!.id, take: 2,
+            }));
+            expect(unknownPlan).toEqual([{ accountId: accounts[6]!.id, ownerKind: "account",
+                ownerId: accounts[6]!.id, inGrace: false, graceEndsAt: null, planConfigAvailable: false }]);
+            statements.length = 0;
+            const filtered = await client.$transaction(tx => readAccountEntitlementPageInTx(tx, {
+                env: CLOUD_ENV, now, afterAccountId: `${prefix}-`, take: 2, planId: "lite", source: "polar",
+            }));
+            expect(filtered.map(row => row.accountId)).toEqual([accounts[1]!.id, accounts[3]!.id]);
+            expect(statements.filter(statement => /^\s*SELECT\b/i.test(statement))).toHaveLength(1);
+        } finally { await client.$disconnect(); }
     });
 
     it("fails closed on malformed config or unknown plan for hosted limits while staying unlimited on unset self-hosted config", async () => {

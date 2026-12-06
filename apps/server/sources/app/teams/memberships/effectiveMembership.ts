@@ -3,8 +3,8 @@ import type { Prisma } from "@prisma/client";
 import {
     AccountStatus,
     TeamMembershipStatus,
+    TeamRole,
     type SessionHistoryAccess,
-    type TeamRole,
 } from "@/storage/enums.generated";
 import { sessionHistoryAccessOf } from "./sessionHistory";
 
@@ -50,6 +50,13 @@ export const EFFECTIVE_TEAM_MEMBERSHIP_WHERE = {
     account: { status: AccountStatus.active },
     team: { archivedAt: null },
 } as const;
+
+/** Paid Team seats follow active owner, admin, and member roles; guests are free. */
+export const SEATED_TEAM_ROLE_WHERE = { role: { not: TeamRole.guest } } as const;
+
+export function isSeatedTeamRole(role: TeamRole): boolean {
+    return role !== TeamRole.guest;
+}
 
 export function isEffectiveTeamMembership(
     input: Readonly<{
