@@ -169,6 +169,7 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
         expect(await db.machine.count({ where: { accountId: account.id } })).toBe(0);
         const { enrolledMachineId } = await enroll();
         const stored = await db.machine.findUniqueOrThrow({ where: { id: enrolledMachineId } });
+        expect(stored.active).toBe(false);
         expect(isPlainMachineDataKeyMarker(stored.dataEncryptionKey)).toBe(false);
         expect(machineStoredContentMatchesAccountMode({ mode: 'e2ee', metadata: stored.metadata, dataEncryptionKey: stored.dataEncryptionKey })).toBe(true);
         expect(stored.contentPublicKeyFingerprint).toBe(computeContentPublicKeyFingerprint(content.publicKey));

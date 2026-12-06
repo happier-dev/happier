@@ -256,7 +256,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
             id: machineId,
             accountId: job.requesterAccountId,
             installationId,
-            active: true,
+            active: false,
             installationPublicKey: new Uint8Array(input.installationPublicKey),
             metadata,
             dataEncryptionKey,
