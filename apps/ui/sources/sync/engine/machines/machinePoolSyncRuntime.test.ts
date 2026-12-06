@@ -12,7 +12,10 @@ import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains
 import { getStorage } from '@/sync/domains/state/storage';
 import { publishAppliedActiveServerRuntimeAvailability, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { act } from 'react-test-renderer';
+import { renderHook } from '@/dev/testkit';
 import { invalidateMachinePoolProjection, observeMachinePoolProjection, resetMachinePoolProjectionForTests } from './machinePoolProjection';
+import { resetMachinePoolSyncRuntimeForTests, useMachinePoolProjectionSync } from './machinePoolSyncRuntime';
 import { applyPlannedChangeActions } from '@/sync/runtime/orchestration/changesApplier';
 import { planSyncActionsFromChanges } from '@/sync/runtime/orchestration/changesPlanner';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -72,7 +75,7 @@ describe('machinePoolSyncRuntime', () => {
     });
 
     afterEach(() => {
-        resetMachinePoolProjectionForTests();
+        resetMachinePoolSyncRuntimeForTests();
         publishAppliedActiveServerRuntimeAvailability(false);
         retireActiveServerAccountScopeLifetime(); resetRuntimeFetch(); resetServerFeaturesClientForTests();
         invalidateAccountEncryptionModeCache();
@@ -256,5 +259,35 @@ describe('machinePoolSyncRuntime', () => {
         await vi.waitFor(() => expect(getStorage().getState().machinePoolListStatusByServerId[boundary.serverId]).toBe('idle'));
         expect(boundary.listRequests).toBe(4);
         sixthRelease();
+    });
+
+    it('does not reissue /v1/machines/pools/list when the active Account lifetime publishes for an already-hydrated Account', async () => {
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        getStorage().setState({ profileScope: null });
+        retireActiveServerAccountScopeLifetime();
+        const hook = await renderHook(() => {
+            const status = getStorage()(state => state.machinePoolListStatusByServerId[boundary.serverId]);
+            return useMachinePoolProjectionSync([{
+                serverId: boundary.serverId,
+                machineLifecycle: { structuralKey: '', structuralFactsById: new Map(), settledPoolMemberIds: null, memberActivityById: new Map() },
+                transportEnabled: true,
+                needsHydration: status !== 'idle',
+            }]);
+        });
+        try {
+            await vi.waitFor(() => expect(boundary.pendingResponses).toHaveLength(1));
+            boundary.pendingResponses[0]?.(Response.json({ pools: [poolWire('Settled', 1)] }));
+            await vi.waitFor(() => expect(getStorage().getState().machinePoolListStatusByServerId[boundary.serverId]).toBe('idle'));
+            expect(boundary.listRequests).toBe(1);
+
+            // Mounting the active Account scope lifetime for the same Account that already settled must not fire a duplicate list request.
+            await act(async () => {
+                getStorage().getState().activateProfileScope({ serverId: boundary.serverId, accountId: 'account-a' });
+            });
+            await new Promise((resolve) => setTimeout(resolve, 25));
+            expect(boundary.listRequests).toBe(1);
+        } finally {
+            await hook.unmount();
+        }
     });
 });

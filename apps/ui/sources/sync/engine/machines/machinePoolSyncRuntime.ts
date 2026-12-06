@@ -6,7 +6,7 @@ import { resolveServerScopedMachines } from '@/sync/domains/machines/resolveServ
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { storage, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 
 import {
     invalidateMachinePoolProjection,
@@ -164,9 +164,15 @@ export function useMachinePoolProjectionSync(
             const memberActivityChanged = didPoolMemberActivityFlip(previous?.memberActivityById, canonical.memberActivityById);
             const revisionChanged = structuralChanged || memberActivityChanged;
             // Startup can begin a read before the active Account mounts. Its custody refusal
-            // leaves no answer; renew that demand through the same trailing-read owner.
+            // leaves no answer; renew that demand through the same trailing-read owner unless
+            // this Home already holds a settled answer for the exact active Account.
+            const scopeId = resolveServerProfileScopeIdForIdentifier(serverId) || serverId;
+            const poolState = storage.getState();
+            const alreadyHydratedForAccount = poolState.machinePoolListStatusByServerId[scopeId] === 'idle'
+                && poolState.machinePoolAccountIdByServerId[scopeId] === accountLifetime?.scope.accountId;
             const accountChangedForHome = accountChanged && accountLifetime?.isCurrent() === true
-                && areServerProfileIdentifiersEquivalent(serverId, accountLifetime.scope.serverId);
+                && areServerProfileIdentifiersEquivalent(serverId, accountLifetime.scope.serverId)
+                && !alreadyHydratedForAccount;
             if (revisionChanged || accountChangedForHome) {
                 fireAndForget(invalidateMachinePoolProjection(serverId), { tag: 'machinePools.projectionRefresh' });
             } else if (needsHydration) {
