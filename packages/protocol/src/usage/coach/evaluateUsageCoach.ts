@@ -18,16 +18,25 @@ import { readEffectiveUsageCoachSnooze, USAGE_COACH_DETECTOR_IDS, USAGE_COACH_RE
     type UsageCoachAdmittedRemedy, type UsageCoachNativeCacheFact } from './coachFinding.js';
 
 function compareResponseSource(contributions: readonly UsageAnalyticsContribution[]) {
-    const sources = contributions.map(row => {
-        const source = row.providerAttribution !== 'known' ? undefined : row.providerSource === 'native'
-            ? { kind: 'native', connectedAccount: row.connectedAccount ?? null }
-            : row.providerSource === 'provider' ? { kind: 'provider', providerId: row.providerId ?? null,
-                providerConnectionId: row.providerConnectionId } : undefined;
-        const parsed = UsageRequestAttributionSchema.shape.source.safeParse(source);
-        return parsed.success ? parsed.data : undefined;
-    });
-    return sources[0] && sources.every(source => source && sameStrictJsonValue(source, sources[0]))
-        ? sources[0] : undefined;
+    const first = contributions[0];
+    if (first?.providerAttribution !== 'known') return undefined;
+    const source = first.providerSource === 'native' ? { kind: 'native', connectedAccount: first.connectedAccount ?? null }
+        : first.providerSource === 'provider' ? { kind: 'provider', providerId: first.providerId ?? null,
+            providerConnectionId: first.providerConnectionId } : undefined;
+    if (!source) return undefined;
+    const admitted = UsageRequestAttributionSchema.shape.source.safeParse(source);
+    if (!admitted.success) return undefined;
+
+    // Contribution admission already supplies canonical account and provider
+    // identities. Admit the composed source once for this completed request.
+    for (let index = 1; index < contributions.length; index++) {
+        const row = contributions[index]!;
+        if (row.providerAttribution !== 'known' || row.providerSource !== source.kind) return undefined;
+        if (source.kind === 'native' && !sameStrictJsonValue(row.connectedAccount ?? null, source.connectedAccount)) return undefined;
+        if (source.kind === 'provider' && ((row.providerId ?? null) !== source.providerId
+            || row.providerConnectionId !== source.providerConnectionId)) return undefined;
+    }
+    return admitted.data;
 }
 
 type ComparableRequest = Readonly<{

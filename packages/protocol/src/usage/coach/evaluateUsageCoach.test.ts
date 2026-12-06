@@ -1,6 +1,6 @@
 import { bundledUsageModelPriceCatalog } from '../usageModelPriceCatalog.js';
 import { createHash } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { applyUsageCoachPreferences, evaluateUsageCoach } from './evaluateUsageCoach.js';
 import { USAGE_COACH_DETECTOR_IDS, UsageCoachEvaluationSchema, type UsageCoachEvaluationInput,
     type UsageCoachDetectorId } from './coachFinding.js';
@@ -9,7 +9,7 @@ import type { UsageMcpBindingUsage } from './usageMcpBindingUsage.js';
 import { getUsageQueryKey, normalizeUsageQuery } from '../../inputs/usageQuery.js';
 import { UsageCoachRemedySchema } from './coachRemedy.js';
 import { SessionSpawnNewInputV2Schema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
-import { UsageAnalyticsQueryResponseSchema } from '../usageAnalyticsContracts.js';
+import { UsageAnalyticsQueryResponseSchema, UsageRequestAttributionSchema } from '../usageAnalyticsContracts.js';
 
 const base: UsageCoachEvaluationInput = { queryKey: 'q', period: { startMs: 0, endMs: 1000 }, asOfMs: 1000, currentness: 'current' };
 const result = (input: Partial<UsageCoachEvaluationInput>, id: UsageCoachDetectorId) =>
@@ -119,6 +119,28 @@ describe('evidence-bound usage coach', () => {
             modelResponseSource: { kind: 'native', connectedAccount: account },
             candidateResponseSource: { kind: 'native', connectedAccount: account }, providerConnectionId: null,
         } } });
+        const richHistory = attributed.contributions.flatMap(row => Array.from({ length: 64 }, (_, index) => ({
+            ...row, id: `${row.id}-${index}`, cost: { ...row.cost, reportedUsd: row.cost.reportedUsd! / 64 },
+        })));
+        const admitSource = vi.spyOn(UsageRequestAttributionSchema.shape.source, 'safeParse');
+        try {
+            const rich = read(requests, { ...attributed, contributions: richHistory });
+            expect(rich).toMatchObject({ status: 'finding', finding: { modelComparison: {
+                modelResponseSource: { kind: 'native', connectedAccount: account },
+                candidateResponseSource: { kind: 'native', connectedAccount: account }, modelCost: 4, candidateCost: 1,
+            } } });
+            expect.soft(admitSource).toHaveBeenCalledTimes(2);
+            admitSource.mockClear();
+            const mixed = read(requests, { ...attributed, contributions: richHistory.map((row, index) =>
+                index === 1 ? { ...row, providerSource: 'unknown' } : row) });
+            expect(mixed).toMatchObject({ status: 'finding', finding: { modelComparison: {
+                providerAttribution: 'unknown', candidateResponseSource: { kind: 'native', connectedAccount: account },
+            } } });
+            expect(mixed.status === 'finding' && mixed.finding.modelComparison?.modelResponseSource).toBeUndefined();
+            expect(admitSource).toHaveBeenCalledTimes(2);
+        } finally {
+            admitSource.mockRestore();
+        }
         const switched = read(requests, { ...attributed, contributions: attributed.contributions.map(row => ({ ...row,
             connectedAccount: { ...account, accountId: 'switched-request-account' } })) });
         expect(observed.status === 'finding' && switched.status === 'finding'

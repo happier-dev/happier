@@ -1,8 +1,8 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import type { UsageAnalyticsQueryResponse } from './usageAnalyticsContracts.js';
 import { buildUsageLeaderList, reprojectUsageLeaders, type UsageAnalyticsPricingPartitions } from './usageLeaderProjection.js';
 import { resolveEffectiveUsageCostUsd } from './usageCostFacts.js';
-import { buildUsagePricedPartition } from './usagePricingPopulation.js';
+import { buildUsagePricedPartition, buildUsagePricingPopulation, mergeUsagePricingPopulations } from './usagePricingPopulation.js';
 
 it('prices each ranking population once when leaders and breakdowns request the same dimension', () => {
   for (const count of [8, 128]) {
@@ -80,4 +80,35 @@ it('prices the same series and sole model contributor once in each bucket and pr
     expect(pricedRows).toBe(rows.length);
     expect(projected.series?.map(bucket => [bucket.bucketStartMs, bucket.cost.effectiveUsd])).toEqual([[5, 0.5], [0, 0.5]]);
     expect(projected.modelTimeline?.map(bucket => [bucket.bucketStartMs, bucket.leaders[0]?.cost?.effectiveUsd])).toEqual([[0, 0.5], [5, 0.5]]);
+});
+
+it('groups exact tariff operands without serializing every row key', () => {
+    const tokens = { input: 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1 };
+    const operands = [
+        { modelId: 'a|b', currency: 'c', tokens },
+        { modelId: 'a', currency: 'b|c', tokens },
+        { modelId: null, currency: 'c', tokens },
+        { modelId: '', currency: 'c', tokens },
+        { modelId: 'a|b', currency: 'c', tokens: { ...tokens, cacheRead: null } },
+        { modelId: 'a|b', currency: 'c', tokens: { ...tokens, cacheRead: 1 } },
+    ];
+    const rows = Array.from({ length: 128 }, (_, index) => operands.map(({ modelId, currency, tokens }, group) => ({
+        id: `${index}-${group}`, modelId, tokens, tokenCategories: tokens, observedAtMs: index, eventCount: 1,
+        cost: { reportedUsd: 1, estimatedUsd: 0, currency, costSource: 'provider_reported' as const },
+    }))).flat();
+    const stringify = vi.spyOn(JSON, 'stringify');
+    let serialized: number;
+    let population: ReturnType<typeof buildUsagePricingPopulation>;
+    try {
+        population = buildUsagePricingPopulation(rows);
+        serialized = stringify.mock.calls.length;
+    } finally {
+        stringify.mockRestore();
+    }
+    expect(population.groups.map(group => [group.modelId, group.cost.currency, group.categories?.cacheRead,
+        group.contributionCount, group.cost.reportedUsd])).toEqual(operands.map(operand =>
+        [operand.modelId, operand.currency, operand.tokens.cacheRead === null ? null : operand.tokens.cacheRead * 128, 128, 128]));
+    expect(mergeUsagePricingPopulations([buildUsagePricingPopulation(rows.slice(0, 384)),
+        buildUsagePricingPopulation(rows.slice(384))])).toEqual(population);
+    expect(serialized).toBe(0);
 });

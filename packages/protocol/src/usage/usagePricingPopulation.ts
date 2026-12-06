@@ -84,13 +84,29 @@ function selection(raw: UsageObservationCost, resolved: UsageObservationCost, mo
     if (basis?.mode === mode) return basis.covered ? 'covered' : 'total';
     return hasUnresolvedUsageReportedTotalScope(raw, mode) ? 'unavailable' : 'plain';
 }
-function operandKey(modelId: string | null, categories: UsageObservationTokens | null, raw: UsageObservationCost) {
-    return JSON.stringify([modelId, categories === null ? null : [categories.cacheRead !== null && categories.cacheRead > 0, categories.cacheWrite !== null && categories.cacheWrite > 0,
-        hasZeroUsageTokens(categories), tokenFields.map(field => categories[field] === null)], raw.currency, raw.costSource, raw.billingContext,
-        resolveUsageCostFacts(raw).map(fact => [fact.kind, fact.source])]);
+// Length-prefix text operands so model ids and cost labels may contain any
+// separator without changing their grouping. Null and absent are the same
+// unavailable operand as in the wire's array projection.
+function pricingKeyPart(value: string | null | undefined): string {
+    return value == null ? '-' : `${value.length}:${value}`;
 }
+
 function groupKey(modelId: string | null, categories: UsageObservationTokens | null, raw: UsageObservationCost, states: Group['selection']) {
-    return JSON.stringify([operandKey(modelId, categories, raw), states]);
+    let categoryKey = '-';
+    if (categories !== null) {
+        let missingFields = 0;
+        for (let index = 0; index < tokenFields.length; index++) {
+            if (categories[tokenFields[index]!] === null) missingFields |= 1 << index;
+        }
+        categoryKey = `${Number((categories.cacheRead ?? 0) > 0)}${Number((categories.cacheWrite ?? 0) > 0)}${Number(hasZeroUsageTokens(categories))}${missingFields}:`;
+    }
+    let key = pricingKeyPart(modelId) + categoryKey + pricingKeyPart(raw.currency)
+        + pricingKeyPart(raw.costSource) + pricingKeyPart(raw.billingContext)
+        + pricingKeyPart(states.auto) + pricingKeyPart(states.reported) + pricingKeyPart(states.estimated);
+    for (const fact of resolveUsageCostFacts(raw)) {
+        key += pricingKeyPart(fact.kind) + pricingKeyPart(fact.source);
+    }
+    return key;
 }
 function resolveUsagePricingReportCosts(row: UsagePricingOperand, cost: UsageObservationCost, shared: UsagePricingPopulationStates) {
     return {
