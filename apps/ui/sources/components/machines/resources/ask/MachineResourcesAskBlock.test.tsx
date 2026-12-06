@@ -551,6 +551,26 @@ it('heads the composer-led Ask with the Overview’s one compact line', async ()
     } finally { await screen.unmount(); }
 });
 
+// C89 visual acceptance P1 (V3 rhythm): the prompts belong to their composer. The page fixes the Machine, so the
+// composer reserves no empty outcome line beneath itself, and the prompts sit in the composer's own group.
+it('keeps its prompts grouped tight under the composer, with no empty outcome line between them', async () => {
+    await prepareSessionDraftPersistenceStorage();
+    const serverId = 'srv_ask_rhythm';
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://ask-rhythm.example.test', serverIdentityId: serverId });
+    onTestFinished(() => connection.dispose());
+    const machine = createMachineFixture({ id: 'machine-rhythm', active: true, activeAt: Date.now(), presenceProtocolVersion: 1 });
+    await publishMachineInventoryForTest(captureActiveServerAccountScopeLifetime()!.scope, [machine]);
+    storage.setState({ isDataReady: true, isSessionDraftsReady: true });
+    const screen = await renderScreen(<MachineResourcesAskBlock serverId={serverId} machineId={machine.id} machineName="Laptop" />);
+    try {
+        const group = screen.findByTestId('machine-resources-ask.composer-group');
+        expect(group).not.toBeNull();
+        expect(group!.findAll(node => node.props?.testID === 'machine-resources-ask.composer')).toHaveLength(1);
+        expect(group!.findAll(node => node.type === Reflect.get(HubComposerSuggestionList, 'type'))).toHaveLength(1);
+        expect(screen.findAllByTestId('session-isolation-outcome-slot')).toHaveLength(0);
+    } finally { await screen.unmount(); }
+});
+
 // machine-surfaces-1204 b1: the Overview asks in one line with its prompts as chips; the line or a chip opens the real
 // composer in place, on the same draft and host, so the page never holds a second composer.
 it('opens the one composer in place from the Overview’s compact line or a chip', async () => {

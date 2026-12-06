@@ -10,6 +10,9 @@ export type MachineResourceSuggestionKind = 'memory' | 'disk' | 'storage' | 'lef
     | 'processes' | 'weeklyReview' | 'lastReport' | 'lastStorageReport' | 'notifyWhenBack'
     | 'setupDocker' | 'setupReview' | 'setupHarden' | 'securityAccess' | 'securityNetwork' | 'securityUpdates';
 
+/** The kinds whose prompt names the machine (every one but the Automation and the asleep/back notifications). */
+type MachineResourceSuggestionPromptKind = Exclude<MachineResourceSuggestionKind, 'weeklyReview' | 'notifyWhenBack'>;
+
 /** The kinds a compact chip names in a few words (lab b1 `ask`); the prompt it fills still names the machine. */
 const SHORT_TITLE_KINDS = ['memory', 'disk', 'storage', 'leftBehind', 'guard', 'overview', 'processes', 'lastReport',
     'lastStorageReport', 'notifyWhenBack'] as const satisfies readonly MachineResourceSuggestionKind[];
@@ -90,44 +93,45 @@ export function deriveMachineResourceSuggestions(
         ...(kind === 'weeklyReview' ? { intent: 'automation' as const } : {}),
         fill: { text, placement: kind === 'weeklyReview' ? null : placement },
     });
+    // The block sits on the Machine's own page: its tiles say "this machine"; the prompt each fills names it.
+    const here = t('machine.thisMachineInSentence');
+    const ask = (kind: MachineResourceSuggestionPromptKind, reason: string) =>
+        make(kind, t(`machineResources.askSuggestions.prompts.${kind}`, { machine: here }), reason,
+            t(`machineResources.askSuggestions.prompts.${kind}`, { machine: machine.name }));
     if (!facts.online) {
         // The block's description already says the machine is offline: its tiles do not repeat the cause.
         const reason = '';
-        const notifyTitle = facts.asleep ? t('machineResources.askSuggestions.prompts.notifyWhenWakes')
-            : t('machineResources.askSuggestions.prompts.notifyWhenBack', { machine: machine.name });
+        const notify = (subject: string) => facts.asleep ? t('machineResources.askSuggestions.prompts.notifyWhenWakes')
+            : t('machineResources.askSuggestions.prompts.notifyWhenBack', { machine: subject });
         return retain([
-            ...(facts.hasLastReport ? [make('lastReport', t('machineResources.askSuggestions.prompts.lastReport', { machine: machine.name }), reason)] : []),
-            ...(facts.happierStorageBytes != null ? [make('lastStorageReport', t('machineResources.askSuggestions.prompts.lastStorageReport', { machine: machine.name }), reason)] : []),
-            ...(facts.unreachableFromHome ? [] : [make('notifyWhenBack', notifyTitle, reason,
-                `${notifyTitle}. ${t('machineResources.askSuggestions.prompts.notifyWhenBackConsent', { machine: machine.name })}\nsettings.set ${JSON.stringify({ anchor: 'notifications.machineOffline', key: machine.machineId, value: true })}`)]),
+            ...(facts.hasLastReport ? [ask('lastReport', reason)] : []),
+            ...(facts.happierStorageBytes != null ? [ask('lastStorageReport', reason)] : []),
+            ...(facts.unreachableFromHome ? [] : [make('notifyWhenBack', notify(here), reason,
+                `${notify(machine.name)}. ${t('machineResources.askSuggestions.prompts.notifyWhenBackConsent', { machine: machine.name })}\nsettings.set ${JSON.stringify({ anchor: 'notifications.machineOffline', key: machine.machineId, value: true })}`)]),
         ]);
     }
 
     if (facts.subject === 'setup' || facts.subject === 'security') {
         const reason = t(`machineResources.askSuggestions.reasons.${facts.subject}`);
-        return retain(SUBJECT_PROMPTS[facts.subject].map(kind =>
-            make(kind, t(`machineResources.askSuggestions.prompts.${kind}`, { machine: machine.name }), reason)));
+        return retain(SUBJECT_PROMPTS[facts.subject].map(kind => ask(kind, reason)));
     }
 
     const suggestions: MachineResourceComposerSuggestion[] = [];
     if (facts.memoryPressure === 'critical' || facts.memoryPressure === 'elevated') {
-        suggestions.push(make('memory', t('machineResources.askSuggestions.prompts.memory', { machine: machine.name }),
-            t('machineResources.askSuggestions.reasons.memory')));
+        suggestions.push(ask('memory', t('machineResources.askSuggestions.reasons.memory')));
     }
     if (facts.disk && facts.disk.tone !== 'calm' && facts.disk.availableBytes !== null) {
-        suggestions.push(make('disk', t('machineResources.askSuggestions.prompts.disk', { machine: machine.name }),
+        suggestions.push(ask('disk',
             t('machineResources.askSuggestions.reasons.disk', { amount: formatHappierDataBytes(facts.disk.availableBytes, { kind: 'storage' }) })));
     }
     if (facts.leftBehindCount != null && facts.leftBehindCount > 0) {
-        suggestions.push(make('leftBehind', t('machineResources.askSuggestions.prompts.leftBehind', { machine: machine.name }),
-            t('machineResources.askSuggestions.reasons.leftBehind', { count: facts.leftBehindCount })));
+        suggestions.push(ask('leftBehind', t('machineResources.askSuggestions.reasons.leftBehind', { count: facts.leftBehindCount })));
     }
     if (facts.guardEnabled === false) {
-        suggestions.push(make('guard', t('machineResources.askSuggestions.prompts.guard', { machine: machine.name }),
-            t('machineResources.askSuggestions.reasons.guard')));
+        suggestions.push(ask('guard', t('machineResources.askSuggestions.reasons.guard')));
     }
     if (facts.happierStorageBytes != null && facts.happierStorageBytes > 0) {
-        suggestions.push(make('storage', t('machineResources.askSuggestions.prompts.storage', { machine: machine.name }),
+        suggestions.push(ask('storage',
             t('machineResources.askSuggestions.reasons.storage', { amount: formatHappierDataBytes(facts.happierStorageBytes, { kind: 'storage' }) })));
     }
     if (facts.automationsEnabled) {
@@ -135,11 +139,11 @@ export function deriveMachineResourceSuggestions(
             t('machineResources.askSuggestions.reasons.weeklyReview'), WEEKLY_STORAGE_REVIEW_PROMPT));
     }
     const reason = t(facts.calm ? 'machineResources.askSuggestions.reasons.calm' : 'machineResources.askSuggestions.reasons.currentReport');
-    suggestions.push(make('overview', t('machineResources.askSuggestions.prompts.overview', { machine: machine.name }), reason));
+    suggestions.push(ask('overview', reason));
     if (!suggestions.some((suggestion) => suggestion.kind === 'storage')) {
-        suggestions.push(make('storage', t('machineResources.askSuggestions.prompts.storage', { machine: machine.name }), reason));
+        suggestions.push(ask('storage', reason));
     }
-    suggestions.push(make('processes', t('machineResources.askSuggestions.prompts.processes', { machine: machine.name }), reason));
+    suggestions.push(ask('processes', reason));
     // The Ask block has three suggestion slots (AGW-11); this is presentation, not a cleanup-set limit.
     return retain(suggestions.slice(0, 3));
 }

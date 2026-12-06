@@ -774,10 +774,11 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
         ...(offered && expandedId ? [{ key: 'detail:back', title: t('localServices.pane.backToServices'), invoke: closeDetail }] : []),
     ], { contextKey: testID });
     const checkAgain = onRefresh ? { label: t('localServices.pane.checkAgain'), onPress: onRefresh } : undefined;
-    // One empty state for "nothing to show" however it is reached. Adding a service leads; re-reading is the quiet second move.
+    // One empty state for "nothing to show" however it is reached. Adding a service leads; re-reading is the quiet second
+    // move, and under a pane header that move is the header's refresh, never a second (louder) one in the card.
     const addService = props.onAddService ? { label: t('localServices.pane.addService'), onPress: props.onAddService } : undefined;
     const emptyCard = (
-        <ServicesEmptyState scope={scope} testID={testID} addService={addService} checkAgain={checkAgain} />
+        <ServicesEmptyState scope={scope} testID={testID} addService={addService} checkAgain={underPaneHeader ? undefined : checkAgain} />
     );
 
     // The scope chooses which services the Servers list shows; a capture view is always this checkout's.

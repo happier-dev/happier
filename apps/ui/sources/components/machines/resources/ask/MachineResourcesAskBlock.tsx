@@ -14,6 +14,7 @@ import { focusNewSessionComposerWhenPresented } from '@/components/sessions/new/
 import { useNewSessionEmbeddedHostState } from '@/components/sessions/new/navigation/useNewSessionEmbeddedHostState';
 import { useNewSessionShellHost } from '@/components/sessions/new/navigation/newSessionEntry';
 import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringActions';
+import { resolveAgentInputBandStyle } from '@/components/sessions/agentInput/components/agentInputChromeStyles';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -173,8 +174,12 @@ const AskComposer = React.memo(function AskComposer(
     },
     [docked, markDemanded, props.machineId, props.serverId, setHostParams, shell],
   );
+  const composerShown = opened && !docked;
+  // The prompts belong to their composer: one in-group step under it, well inside the pause between sections. One
+  // stable wrapper, so opening the compact line never remounts the prompts.
   return (
-    <>
+    <View testID={composerShown ? 'machine-resources-ask.composer-group' : undefined}
+      style={composerShown ? styles.composerGroup : styles.stack}>
       {!opened ? <AskLine machineName={props.machineName} onPress={open} /> : docked ? null : <View
         testID="machine-resources-ask.composer"
         onFocus={demand}
@@ -187,7 +192,7 @@ const AskComposer = React.memo(function AskComposer(
             <React.Suspense fallback={null}>
               <NewSessionScreenEntry
                 presentation="embedded"
-                // The lab's minimal ask box: where it runs and which model answers; the page is the context.
+                // The lab's minimal ask box: which model answers; the page is the context and fixes the Machine.
                 composerControlPreset="compact"
                 inputPlaceholder={t('machineResources.ask.placeholder', { machine: props.machineName })}
               />
@@ -196,7 +201,7 @@ const AskComposer = React.memo(function AskComposer(
         </NewSessionEmbeddedHostProvider>
       </View>}
       <AskSuggestions {...props} online={true} onFill={fill} />
-    </>
+    </View>
   );
 });
 
@@ -335,7 +340,11 @@ function PresentedAskSuggestions(props: AskSuggestionsProps) {
 const styles = StyleSheet.create((theme) => ({
   // A sheetless section (anatomy): the composer is its own card and the prompts their own tiles.
   stack: {
-    gap: 12,
+    gap: theme.space.s12,
+  },
+  // The composer's band already pads below its card; together they make the one in-group step to the prompts.
+  composerGroup: {
+    gap: theme.space.s12 - resolveAgentInputBandStyle(theme).paddingBottom,
   },
   // The composer's corner and material, at one line's height (lab b1 `ask`).
   line: {

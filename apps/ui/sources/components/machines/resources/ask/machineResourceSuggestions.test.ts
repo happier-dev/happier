@@ -34,6 +34,21 @@ describe('machine resource suggestions', () => {
         expect(compact.every((suggestion) => suggestion.fill.text.includes(machine.name))).toBe(true);
     });
 
+    // C89 visual acceptance P2: on the Machine's own page the tiles say "this machine"; the prompt each fills still
+    // names the Machine, so the agent (or another Machine's draft, offline) knows which one is meant.
+    it('says "this machine" in every tile on its own page and names the machine only in the prompt it fills', () => {
+        const here = t('machine.thisMachineInSentence');
+        const online = deriveMachineResourceSuggestions({ ...calm, calm: false, memoryPressure: 'critical', leftBehindCount: 2, guardEnabled: false });
+        const setup = deriveMachineResourceSuggestions({ ...calm, subject: 'setup' });
+        const offline = deriveMachineResourceSuggestions({ ...calm, online: false, hasLastReport: true, happierStorageBytes: 0 });
+        for (const suggestion of [...online, ...setup, ...offline]) {
+            expect(suggestion.title.includes(machine.name)).toBe(false);
+            expect(suggestion.fill.text).toContain(machine.name);
+        }
+        expect(online[0]!.title).toBe(t('machineResources.askSuggestions.prompts.memory', { machine: here }));
+        expect(online[0]!.fill.text).toBe(t('machineResources.askSuggestions.prompts.memory', { machine: machine.name }));
+    });
+
     it('uses owner severity rather than inventing a low-disk threshold, and keeps unknowns unknown', () => {
         const suggestions = deriveMachineResourceSuggestions({ machine, online: true,
             memoryPressure: 'not_reported', disk: { availableBytes: 0, totalBytes: 100, tone: 'calm' } });

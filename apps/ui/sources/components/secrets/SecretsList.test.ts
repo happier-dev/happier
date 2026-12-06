@@ -158,6 +158,32 @@ describe('SecretsList', () => {
         vi.restoreAllMocks();
     });
 
+    // C89 visual acceptance P1: a group with no rows is a label over a bare rule, read as broken or loading.
+    it('draws no empty personal group when only shared-with-you secrets exist, and keeps it once it has a row', async () => {
+        const { ItemGroup } = await import('@/components/ui/lists/ItemGroup');
+        const { t } = await import('@/text');
+        const recipient = SavedSecretCatalogEntryV1Schema.parse({
+            ref: 'happier:shared-secret:v1:shared-only', source: 'shared_resource', relationship: 'recipient',
+            name: 'Team key', kind: 'apiKey', encryptionMode: null,
+            owner: { kind: 'account', accountId: 'owner-a', firstName: 'Ada', lastName: null, username: null, avatarUrl: null },
+            accessSources: [{ kind: 'account' }],
+            audience: null, ownerAccountId: null, revision: 1, materialStatus: 'ready',
+            capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false },
+        });
+        const groupTitles = (screen: Awaited<ReturnType<typeof renderSecretsList>>['screen']) =>
+            screen.root.findAll((node) => node.type === ItemGroup).map((node) => node.props.title);
+
+        const sharedOnly = await renderSecretsList({ sharedEntries: [recipient] });
+        expect(groupTitles(sharedOnly.screen)).not.toContain(t('secrets.catalog.relationship.owner'));
+        expect(groupTitles(sharedOnly.screen)).toContain(t('secrets.catalog.relationship.recipient'));
+        expect(sharedOnly.screen.findByTestId(`saved-secret:${recipient.ref}`)).toBeTruthy();
+
+        const withPersonal = await renderSecretsList({ sharedEntries: [recipient], secrets: [{
+            id: 'mine', name: 'My key', kind: 'apiKey', encryptedValue: { _isSecretValue: true, value: 'sk' }, createdAt: 1, updatedAt: 1,
+        }] });
+        expect(groupTitles(withPersonal.screen)).toContain(t('secrets.catalog.relationship.owner'));
+    });
+
     it('states who shared a recipient row and which access carries it', async () => {
         // Picking a shared secret is a decision about whose credential a Session
         // will spend. The Home already projects the recipient-safe owner and the

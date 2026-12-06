@@ -51,7 +51,7 @@ export function NewSessionComposerCard(input: Readonly<{
     voiceAffordance?: 'auto' | 'none';
     /** The host already resolved whether this card floats or sits in the working sheet. */
     surfaceGroup?: GlassSurfaceGroup;
-    /** `compact`: the composer keeps only machine and model (an embedding page's ask box). */
+    /** `compact`: the composer keeps only the model (an embedding page's ask box; the page fixes the Machine). */
     controlPreset?: 'full' | 'compact';
     /** Creation forms reuse the canonical controls beside their own explicit Create action. */
     inputPresentation?: React.ComponentProps<typeof AgentInput>['inputPresentation'];
@@ -323,7 +323,10 @@ export function NewSessionComposerCard(input: Readonly<{
                         />}
                         </View>
                         {isolation && outcome ? (
-                            <SessionIsolationOutcomeLine serverId={isolation.serverId} outcome={outcome} reserveSpace
+                            // A page's compact ask box has its Machine fixed by the page, so no choice here moves the
+                            // outcome; it keeps no empty line between the composer and the page's own prompts.
+                            <SessionIsolationOutcomeLine serverId={isolation.serverId} outcome={outcome}
+                                reserveSpace={input.controlPreset !== 'compact'}
                                 onOverrideChange={isolation.onOverrideChange}
                                 {...(isolation.onProjectFilesChange ? { projectFiles: {
                                     source: isolation.projectFilesOutcome?.source,

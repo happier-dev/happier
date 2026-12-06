@@ -228,6 +228,10 @@ export function SecretsList(props: SecretsListProps) {
         );
     };
 
+    // A group with no rows would be a label over a bare rule; a Home that only shares secrets with you starts at its group.
+    const showsEmptyLine = !noMatches && !unavailableSelection && props.secrets.length === 0 && (props.sharedEntries?.length ?? 0) === 0;
+    const ownGroupHasRows = (props.sharedCatalogStale && props.onRetrySharedCatalog) || homeUnreachable || props.includeNoneRow
+        || unavailableSelection || noMatches || showsEmptyLine || personalChoices.length > 0 || ownerSharedEntries.length > 0;
     const group = (
         <>
             {searchable ? (
@@ -239,7 +243,7 @@ export function SecretsList(props: SecretsListProps) {
                     placeholder={t('secrets.searchSaved')}
                 />
             ) : null}
-            <ItemGroup title={groupTitle}>
+            {ownGroupHasRows ? <ItemGroup title={groupTitle}>
                 {/* The one shared inline notice (OWNER-UI-1115B A2): what failed leads, Retry sits inline. */}
                 {props.sharedCatalogStale && props.onRetrySharedCatalog ? (
                     <SurfaceStateCard
@@ -298,7 +302,7 @@ export function SecretsList(props: SecretsListProps) {
                         title={t('common.noMatches')}
                         showChevron={false}
                     />
-                ) : !unavailableSelection && props.secrets.length === 0 && (props.sharedEntries?.length ?? 0) === 0 ? (
+                ) : showsEmptyLine ? (
                     <Item
                         testID="saved-secret:empty"
                         title={t('secrets.emptyTitle')}
@@ -384,7 +388,7 @@ export function SecretsList(props: SecretsListProps) {
                     {ownerSharedEntries.map((entry, idx) => renderSharedEntry(entry, idx, ownerSharedEntries.length))}
                     </>
                 )}
-            </ItemGroup>
+            </ItemGroup> : null}
             {recipientSharedEntries.length > 0 ? (
                 <ItemGroup title={t('secrets.catalog.relationship.recipient')}>
                     {recipientSharedEntries.map((entry, idx) => renderSharedEntry(entry, idx, recipientSharedEntries.length))}

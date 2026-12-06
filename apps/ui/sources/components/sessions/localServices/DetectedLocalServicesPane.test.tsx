@@ -557,6 +557,41 @@ describe('DetectedLocalServicesPane', () => {
         expect(onRefresh).toHaveBeenCalledTimes(1);
     });
 
+    // C89 visual acceptance P2: under a pane header the header's refresh is the one re-read; the empty state does not
+    // offer a second, louder "Check again" (a page without that header keeps its only re-read on the card).
+    it('leaves re-reading to the pane header’s refresh instead of a second Check again in the empty state', async () => {
+        const onRefresh = vi.fn();
+        const onAddService = vi.fn();
+        const screen = await renderScreen(inHeaderHost(
+            <DetectedLocalServicesPane
+                inventoryState={buildLocalServiceInventoryState({ rows: [] })}
+                machine={MACBOOK_ONLINE}
+                onRefresh={onRefresh}
+                testID="local-services-pane"
+            />,
+        ));
+        expect(screen.findByTestId('local-services-pane-empty-card')).toBeTruthy();
+        expect(screen.findAllByTestId('local-services-pane-empty-action')).toHaveLength(0);
+        expect(screen.getTextContent()).not.toContain(t('localServices.pane.checkAgain'));
+        await pressTestInstanceAsync(screen.findByTestId('local-services-pane-refresh'), 'header refresh');
+        expect(onRefresh).toHaveBeenCalledTimes(1);
+        await screen.unmount();
+
+        const withAdd = await renderScreen(inHeaderHost(
+            <DetectedLocalServicesPane
+                inventoryState={buildLocalServiceInventoryState({ rows: [] })}
+                machine={MACBOOK_ONLINE}
+                onRefresh={onRefresh}
+                onAddService={onAddService}
+                testID="local-services-pane"
+            />,
+        ));
+        expect(withAdd.findAllByTestId('local-services-pane-empty-secondary-action')).toHaveLength(0);
+        await pressTestInstanceAsync(withAdd.findByTestId('local-services-pane-empty-action'), 'add a service');
+        expect(onAddService).toHaveBeenCalledTimes(1);
+        await withAdd.unmount();
+    });
+
     it('leads the empty state to where a service is declared, with re-reading as the second move', async () => {
         const onRefresh = vi.fn();
         const onAddService = vi.fn();

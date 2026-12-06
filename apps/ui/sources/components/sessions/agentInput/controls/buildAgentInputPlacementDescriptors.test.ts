@@ -9,7 +9,7 @@ import { getCapabilitiesActionChipPlacement } from '../../capabilities/capabilit
 import { getBrowserContextActionChipPlacement, getLinkedFilesActionChipPlacement } from '../definitions/agentInputActionChipPlacements';
 import { getNewSessionCheckoutActionChipPlacement, getNewSessionOrganizationActionChipPlacement } from '../../new/newSessionActionChipPlacements';
 import { getExecutionRunStartChipDefinition } from '../../runs/launcher/executionRunStartChipPlacements';
-import { getAgentInputFieldAccessoryPlacement } from './agentInputControlRegistry';
+import { AGENT_INPUT_COMPACT_CONTROL_IDS, getAgentInputFieldAccessoryPlacement } from './agentInputControlRegistry';
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -110,6 +110,16 @@ describe('composer control catalog', () => {
         expect(descriptors[0].defaultPlacement).toBe('pinned');
         expect(buildAgentInputPlacementDescriptors({ coreControls: [], chips, containedControlIds: ['delivery'] }).map(control => control.id)).toEqual(['delivery:first', 'delivery:second']);
         expect(() => buildAgentInputPlacementDescriptors({ coreControls: [], chips: [chips[1], chips[1]] })).toThrow('Duplicate composer placement id');
+    });
+
+    // C89 visual acceptance P2: the compact ask box sits on a page about one Machine, which already fixes where it runs;
+    // a Machine chip there only repeats the page (and clipped under the voice glyph on phones).
+    it('keeps only the answering model in the compact ask box, never a Machine chip', () => {
+        const descriptors = buildAgentInputPlacementDescriptors({
+            coreControls: [{ id: 'engine' }, { id: 'machine' }, { id: 'path' }],
+            containedControlIds: AGENT_INPUT_COMPACT_CONTROL_IDS,
+        });
+        expect(descriptors.map(control => control.id)).toEqual(['engine']);
     });
 
     it('exposes factory definitions to Settings without chip rendering or group placeholders', () => {
