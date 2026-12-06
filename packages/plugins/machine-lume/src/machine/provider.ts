@@ -192,8 +192,18 @@ export function createLumeProvider({ native, observedAt, signal, warn }: Readonl
         }
         return observed.vendorStatus === 'stopped' ? configureAndStart(launch, resource, observed) : pending(resource);
       }
-      const runtime = await native.check(signal);
-      const locations = await native.locations(signal);
+      const reference = launch.image.kind === 'prepared' ? undefined : launch.image.kind === 'catalog' ? launch.image.id : launch.image.reference;
+      const [runtime, locations, images, disk, initialCacheState] = await Promise.all([
+        native.check(signal),
+        native.locations(signal),
+        launch.image.kind === 'catalog' && reference !== undefined
+          ? native.catalog(reference.startsWith('ghcr.io/trycua/macos-tahoe-cua:') ? 'macos-tahoe-cua' : 'macos', signal)
+          : Promise.resolve(undefined),
+        reference !== undefined && qualifiedSshImage(reference)
+          ? native.imageDiskBytes(reference, signal)
+          : Promise.resolve(undefined),
+        launch.image.kind !== 'prepared' ? native.cacheState(signal) : Promise.resolve(undefined),
+      ]);
       if (runtime.kind !== 'runtime' || locations.kind !== 'locations') {
         const nativeCause = nativeCauseOf(runtime) ?? nativeCauseOf(locations);
         return { kind: 'rejected', code: 'provider_unavailable', ...(nativeCause ? { nativeCause } : {}) };
@@ -204,21 +214,18 @@ export function createLumeProvider({ native, observedAt, signal, warn }: Readonl
         if (cloned.kind !== 'clone-accepted') return pending(resource, nativeCauseOf(cloned));
         return configureAndStart(launch, resource, await native.inspect(nativeIdentity(resource), signal));
       }
-      const reference = launch.image.kind === 'catalog' ? launch.image.id : launch.image.reference;
-      if (launch.image.kind === 'catalog') {
-        const images = await native.catalog(reference.startsWith('ghcr.io/trycua/macos-tahoe-cua:') ? 'macos-tahoe-cua' : 'macos', signal);
+      if (images !== undefined) {
         if (images.kind !== 'catalog') return { kind: 'rejected', code: 'provider_unavailable', ...failureCause(images) };
-        if (!images.references.includes(reference)) return { kind: 'rejected', code: 'invalid_request' };
+        if (!images.references.includes(reference!)) return { kind: 'rejected', code: 'invalid_request' };
       }
-      if (qualifiedSshImage(reference)) {
-        const disk = await native.imageDiskBytes(reference, signal);
+      if (disk !== undefined) {
         if (disk.kind !== 'image') return { kind: 'rejected', code: 'provider_unavailable', ...failureCause(disk) };
         if (launch.diskBytes < disk.diskBytes) return { kind: 'rejected', code: 'invalid_request' };
       }
-      const [registry, organization, ...imagePath] = reference.split('/');
+      const [registry, organization, ...imagePath] = reference!.split('/');
       // CD36: host preparation belongs to effectful acquire, after admission.
       // Cache availability never changes guest custody or blocks the native pull.
-      let cacheState = await native.cacheState(signal);
+      let cacheState = initialCacheState ?? 'unknown';
       if (cacheState === 'disabled') cacheState = await native.enableCaching(signal);
       if (cacheState !== 'enabled') warn?.({ code: 'lume_cache_enable_failed', cacheState });
       const pulled = await native.pull({ ...nativeIdentity(resource), registry, organization, image: imagePath.join('/') }, signal);

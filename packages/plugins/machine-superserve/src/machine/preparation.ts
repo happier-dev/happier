@@ -106,13 +106,26 @@ export function createSuperservePreparationClient(request: typeof fetch, signal?
           ...(privateOutput ? {} : { stderr: decodeBase64(output.stderrBase64) }), truncated: output.stdoutTruncated || output.stderrTruncated },
         details => new NativeError('superserve_preparation_setup_failed', undefined, details.nativeCause));
       }
-      await exec(['mkdir', '-p', directory]);
+      const directories = new Set<string>([directory]);
       for (const file of definition.cli.files) {
-        const parent = file.path.slice(0, file.path.lastIndexOf('/') + 1);
-        if (parent) await exec(['mkdir', '-p', directory + '/' + parent]);
-        const written = await native.putFile({ resource: operation.seed!, guestPath: directory + '/' + file.path, bytesBase64: file.contentsBase64 });
-        if (written.kind !== 'confirmed') throw new NativeError('code' in written && written.code ? written.code : 'superserve_file_unconfirmed');
+        const slash = file.path.lastIndexOf('/');
+        if (slash > 0) directories.add(directory + '/' + file.path.slice(0, slash));
       }
+      await exec(['mkdir', '-p', '--', ...directories]);
+      const files = definition.cli.files;
+      let nextIndex = 0;
+      let firstFailure: Error | undefined;
+      await Promise.all(Array.from({ length: Math.min(6, files.length) }, async () => {
+        while (nextIndex < files.length && !firstFailure) {
+          const file = files[nextIndex++]!;
+          const written = await native.putFile({ resource: operation.seed!, guestPath: directory + '/' + file.path, bytesBase64: file.contentsBase64 });
+          if (written.kind !== 'confirmed') {
+            firstFailure ??= new NativeError('code' in written && written.code ? written.code : 'superserve_file_unconfirmed');
+            return;
+          }
+        }
+      }));
+      if (firstFailure) throw firstFailure;
       await exec(['sh', '-c', 'trap \'rm -rf -- "$1"\' EXIT\n'
         + buildMachineProvisionerPreparationInstallScript({ cli: definition.cli, stageDirectory: directory,
           readableRoot: SUPERSERVE_PREPARATION_HOME, setupScript: definition.setupScript }), 'happier-prepare', directory], true);

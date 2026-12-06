@@ -36,7 +36,7 @@ import { createQualifiedConnectedAccountIdentityDigest } from '@/app/api/routes/
 import {
     ManagedMachineError, requireManagedControllerInTx, resolveManagedDeclarationInTx,
     sameManagedInput, projectManagedControllerAccess, readManagedJsonEqualityOperand,
-    readStoredOpaquePresetLaunch, storeOpaquePresetLaunch, invalidateManagedMachineInTx,
+    readStoredOpaquePresetLaunch, storeOpaquePresetLaunch, invalidateManagedMachineInTx, invalidateManagedMachinesInTx,
     type ManagedDeclaration, type ManagedDeclarationBodies, type StoredManagedMachine, readManagedReviewedDeclaration,
     readManagedAdmissionState, projectManagedPresetAdmissionForOpaqueStorage,
 } from "./managedRows";
@@ -306,6 +306,22 @@ export function readStoredPresetPublicationAudienceInTx(tx: Tx, row: Pick<Stored
 export async function invalidatePresetInTx(tx: Tx, row: Pick<StoredPreset, 'teamId' | 'custodianAccountId'>): Promise<void> {
     const accountIds = await readStoredPresetPublicationAudienceInTx(tx, row);
     await markAccountsChanged(tx, { accountIds, entityId: MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1 });
+}
+
+export async function invalidatePresetsInTx(tx: Tx, rows: readonly Pick<StoredPreset, 'teamId' | 'custodianAccountId'>[]): Promise<void> {
+    if (rows.length === 0) return;
+    const accounts = new Set<string>();
+    const teamIds = new Set<string>();
+    for (const row of rows) {
+        if (row.teamId !== null) teamIds.add(row.teamId);
+        else accounts.add(row.custodianAccountId);
+    }
+    if (teamIds.size > 0) {
+        const teamAudiences = await Promise.all([...teamIds].map(teamId => readTeamResourcePublicationAudienceInTx(tx, teamId)));
+        for (const ids of teamAudiences) for (const id of ids) accounts.add(id);
+    }
+    if (accounts.size === 0) return;
+    await markAccountsChanged(tx, { accountIds: [...accounts], entityId: MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1 });
 }
 
 /** The durable birth is already committed. Resolve the current preset audience outside the Session's Account fence. */
@@ -990,8 +1006,8 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
             data: { name: '', setup: getActivePrismaRuntime().DbNull, launch: rewrite.targetLaunch, revision: { increment: 1 } },
         });
         if (updated.count !== 1) return { status: 'migration_incomplete' };
-        await invalidatePresetInTx(tx, rewrite.row);
     }
+    await invalidatePresetsInTx(tx, presetRewrites.map(rewrite => rewrite.row));
     for (const rewrite of snapshotRewrites) {
         const updated = await tx.managedMachine.updateMany({
             where: {
@@ -1015,8 +1031,8 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
             },
         });
         if (updated.count !== 1) return { status: 'migration_incomplete' };
-        await invalidateManagedMachineInTx(tx, rewrite.row);
     }
+    await invalidateManagedMachinesInTx(tx, snapshotRewrites.map(rewrite => rewrite.row));
     return { status: 'applied' };
 }
 

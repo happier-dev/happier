@@ -249,8 +249,10 @@ export function createCoderClient(input: { request: (path: string, init?: Reques
     },
     async acquire(launch: CoderLaunch, managedId: string): Promise<Acquisition> {
       if (launch.existingWorkspaceId) return bindExistingWorkspace(launch, launch.existingWorkspaceId, managedId);
-      await qualifyTemplateVersion(launch);
-      const operation = await operationFor(launch, managedId);
+      const [, operation] = await Promise.all([
+        qualifyTemplateVersion(launch),
+        operationFor(launch, managedId),
+      ]);
       let retained = operation;
       try {
         const value = await request('/users/' + encodeURIComponent(operation.ownerId) + '/workspaces', 'POST', {
@@ -285,10 +287,12 @@ export function createCoderClient(input: { request: (path: string, init?: Reques
         while (true) {
           const observed = await buildObservation(resource, build.id);
           if (observed.transition !== intent) fail('coder_resource_mismatch');
-          native = await read(resource);
-          if (!native) return { kind: 'unknown', code: 'managed_not_found' };
           if (buildFailed(observed)) return { kind: 'unknown', code: 'coder_build_failed' };
-          if (observed.job.status === 'succeeded' && powerOf(native) === (intent === 'start' ? 'running' : 'stopped')) return { kind: 'confirmed' };
+          if (observed.job.status === 'succeeded') {
+            native = await read(resource);
+            if (!native) return { kind: 'unknown', code: 'managed_not_found' };
+            if (powerOf(native) === (intent === 'start' ? 'running' : 'stopped')) return { kind: 'confirmed' };
+          }
           await input.waitForObservation(); input.signal.throwIfAborted();
         }
       } catch (error) { input.signal.throwIfAborted(); return projectCoderFailure(error, () => ({ kind: issued ? 'unknown' : 'refused', code: coderFailureCode(error) })); }

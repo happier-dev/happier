@@ -62,6 +62,7 @@ export function createLumeNativeClient(options: { baseUrl: string; fetch?: typeo
   // One client belongs to one Action invocation. Reuse its repository auth
   // across tag and image-metadata reads, never across invocations.
   const registryTokens = new Map<string, Promise<Readonly<{ kind: 'token'; token: string }> | LumeNativeUnknown>>();
+  const imageDiskSizes = new Map<string, Promise<Readonly<{ kind: 'image'; diskBytes: number }> | LumeNativeUnknown>>();
 
   function vmFacts(vm: z.infer<typeof LumeNativeDetailsSchema>): LumeNativeVm {
     return {
@@ -211,20 +212,28 @@ export function createLumeNativeClient(options: { baseUrl: string; fetch?: typeo
         return { kind: 'catalog', references: [...references] };
       } catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown', reason: 'response' })); }
     },
-    async imageDiskBytes(reference: string, signal?: AbortSignal): Promise<Readonly<{ kind: 'image'; diskBytes: number }> | LumeNativeUnknown> {
-      const match = /^ghcr\.io\/(trycua\/(?:macos|macos-tahoe-cua))(?::([A-Za-z0-9_][A-Za-z0-9_.-]*)|@(sha256:[a-f0-9]{64}))$/u.exec(reference);
-      if (!match) return { kind: 'unknown', reason: 'response' };
-      const name = match[1];
-      const token = await registryToken(name, signal);
-      if (token.kind !== 'token') return token;
-      const response = await request(`https://ghcr.io/v2/${name}/manifests/${encodeURIComponent(match[2] ?? match[3])}`, 200,
-        { method: 'GET', signal, headers: { Authorization: `Bearer ${token.token}`, Accept: 'application/vnd.oci.image.manifest.v1+json' } });
-      if (!(response instanceof Response)) return response;
-      try {
-        const result = RegistryDiskSchema.safeParse(await response.json());
-        if (result.success) return { kind: 'image', diskBytes: Number(result.data.annotations['org.trycua.lume.disk-size']) };
-      } catch { /* Missing or malformed native sizing facts are unknown, not zero. */ }
-      return { kind: 'unknown', reason: 'response' };
+    imageDiskBytes(reference: string, signal?: AbortSignal): Promise<Readonly<{ kind: 'image'; diskBytes: number }> | LumeNativeUnknown> {
+      signal?.throwIfAborted();
+      let pending = imageDiskSizes.get(reference);
+      if (!pending) {
+        pending = (async (): Promise<Readonly<{ kind: 'image'; diskBytes: number }> | LumeNativeUnknown> => {
+          const match = /^ghcr\.io\/(trycua\/(?:macos|macos-tahoe-cua))(?::([A-Za-z0-9_][A-Za-z0-9_.-]*)|@(sha256:[a-f0-9]{64}))$/u.exec(reference);
+          if (!match) return { kind: 'unknown', reason: 'response' };
+          const name = match[1];
+          const token = await registryToken(name, signal);
+          if (token.kind !== 'token') return token;
+          const response = await request(`https://ghcr.io/v2/${name}/manifests/${encodeURIComponent(match[2] ?? match[3])}`, 200,
+            { method: 'GET', signal, headers: { Authorization: `Bearer ${token.token}`, Accept: 'application/vnd.oci.image.manifest.v1+json' } });
+          if (!(response instanceof Response)) return response;
+          try {
+            const result = RegistryDiskSchema.safeParse(await response.json());
+            if (result.success) return { kind: 'image', diskBytes: Number(result.data.annotations['org.trycua.lume.disk-size']) };
+          } catch { /* Missing or malformed native sizing facts are unknown, not zero. */ }
+          return { kind: 'unknown', reason: 'response' };
+        })();
+        imageDiskSizes.set(reference, pending);
+      }
+      return pending;
     },
     async check(signal?: AbortSignal): Promise<LumeNativeRuntime> {
       const response = await request('/lume/host/status', 200, { method: 'GET', signal });

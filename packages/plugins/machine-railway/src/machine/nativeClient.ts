@@ -104,8 +104,8 @@ export function createRailwayNativeClient(request: typeof fetch, signal?: AbortS
     if (!token.success) throw new NativeError('railway_invalid_response');
     return token.data;
   }
-  async function put(resource: RailwayResource, path: string, bytes: Uint8Array, mode = 0o600) {
-    await writeRailwayFile(await fileToken(resource), path, bytes, mode, signal);
+  async function put(resource: RailwayResource, path: string, bytes: Uint8Array, mode = 0o600, existingToken?: string) {
+    await writeRailwayFile(existingToken ?? await fileToken(resource), path, bytes, mode, signal);
     // Railway currently ignores mode in write_start; apply it at the native filesystem.
     const changed = await command(resource, ['chmod', mode.toString(8), '--', path].map(quote).join(' '));
     if (changed.exitCode !== 0 || changed.timedOut) throw new NativeError('railway_file_unconfirmed');
@@ -122,12 +122,18 @@ export function createRailwayNativeClient(request: typeof fetch, signal?: AbortS
     try {
       const input = decodeBase64(inputBase64);
       const stdin = input.length ? directory + '/in' : '/dev/null';
-      if (input.length) await put(resource, stdin, input);
+      let token: string | undefined;
+      if (input.length) {
+        token = await fileToken(resource);
+        await put(resource, stdin, input, 0o600, token);
+      }
       // stdin and both output channels bypass GraphQL's text/output limits completely.
       const output = await command(resource, argv.map(quote).join(' ') + ' <' + quote(stdin) + ' >' + quote(directory + '/out') + ' 2>' + quote(directory + '/err'), timeoutMs);
-      const token = await fileToken(resource);
-      const stdout = await readRailwayFile(token, directory + '/out', signal);
-      const stderr = await readRailwayFile(token, directory + '/err', signal);
+      token ??= await fileToken(resource);
+      const [stdout, stderr] = await Promise.all([
+        readRailwayFile(token, directory + '/out', signal),
+        readRailwayFile(token, directory + '/err', signal),
+      ]);
       return { exitCode: output.exitCode, timedOut: output.timedOut, stdoutBase64: encodeBase64(stdout), stderrBase64: encodeBase64(stderr) };
     } finally {
       // Cleanup is best effort after a lost transport; no second execution or retry.

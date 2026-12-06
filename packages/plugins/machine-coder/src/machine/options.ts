@@ -58,13 +58,18 @@ export async function coderOptions(client: CoderClient, query: CoderOptions): Pr
   let missing: string[] = [];
   let prebuildDescription = 'Coder can claim a matching native prebuild or build a fresh workspace. Select a preset to inspect its configuration; set prebuilds in Coder to configure a pool. Only unsatisfied setup runs afterward; No Setup skips CLI installation.';
   if (chosen && versionId) {
-    await client.qualifyTemplateVersion({ templateVersionId: versionId, templateId: chosen.id, organizationId: query.organizationId });
-    const parameters = parametersSchema.parse(await client.request('/templateversions/' + encodeURIComponent(versionId) + '/rich-parameters'));
+    const encodedVersionId = encodeURIComponent(versionId);
+    const [, rawParameters, rawPresets] = await Promise.all([
+      client.qualifyTemplateVersion({ templateVersionId: versionId, templateId: chosen.id, organizationId: query.organizationId }),
+      client.request('/templateversions/' + encodedVersionId + '/rich-parameters'),
+      query.presetId ? client.request('/templateversions/' + encodedVersionId + '/presets') : Promise.resolve(undefined),
+    ]);
+    const parameters = parametersSchema.parse(rawParameters);
     // An empty required default means Coder expects a supplied value. Do not
     // silently insert that placeholder or manufacture a provider default.
     for (const parameter of parameters) if (parameter.default_value !== '' || !parameter.required) values.set(parameter.name, parameter.default_value);
     if (query.presetId) {
-      const presets = presetsSchema.parse(await client.request('/templateversions/' + encodeURIComponent(versionId) + '/presets'));
+      const presets = presetsSchema.parse(rawPresets);
       const preset = presets.find(item => item.ID === query.presetId);
       if (!preset) throw new PluginError({ code: 'invalid_request', message: 'The selected Coder preset is unavailable for this template version.' });
       // This is native configuration, never a ready-capacity or baked-CLI claim.
