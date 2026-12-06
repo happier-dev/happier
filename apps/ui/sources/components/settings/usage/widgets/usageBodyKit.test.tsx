@@ -35,7 +35,7 @@ vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks
 
 describe('a Usage body still reading', () => {
   it.each([undefined, { kind: 'chart' as const, plotPx: 120 }, { kind: 'meters' as const, rows: 2 }, { kind: 'mix' as const },
-    { kind: 'capacity' as const }, { kind: 'strip' as const }, { kind: 'summary' as const }])(
+    { kind: 'capacity' as const }, { kind: 'coach' as const }, { kind: 'summary' as const, query: null }])(
     'is one busy progress indicator in every shape, so assistive tech and capture hear it is loading (82C B6): %o', async (shape) => {
       const { UsageBodyReading } = await import('./usageBodyKit');
       const screen = await renderScreen(<UsageBodyReading testID="body.loading" {...(shape ? { shape } : {})} />);

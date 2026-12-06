@@ -29,8 +29,8 @@ import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessL
 import { HAPPIER_FRESHNESS_LINE_METRICS, HappierListOverflowFooter, leadHappierListRows } from '@happier-dev/plugin-ui/presentation';
 import type { SessionListRowStateByServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
-import { SETTLED_COACH_STRIP_BODY_PX, UsageBodyReadingRoom, USAGE_CHART_FRAME_PX, resolveUsageChartChromePx, resolveUsageChartPlotPx, useUsageChartPlotPx, useUsageChartRoomPx, type UsageBodyReadingShape } from './usageBodyReadingRoom';
-export { SETTLED_COACH_STRIP_BODY_PX, USAGE_CHART_FRAME_PX, resolveUsageChartChromePx, resolveUsageChartPlotPx, useUsageChartPlotPx, useUsageChartRoomPx, type UsageBodyReadingShape };
+import { UsageBodyReadingRoom, USAGE_CHART_FRAME_PX, resolveUsageChartChromePx, resolveUsageChartPlotPx, useUsageChartPlotPx, useUsageChartRoomPx, type UsageBodyReadingShape } from './usageBodyReadingRoom';
+export { USAGE_CHART_FRAME_PX, resolveUsageChartChromePx, resolveUsageChartPlotPx, useUsageChartPlotPx, useUsageChartRoomPx, type UsageBodyReadingShape };
 import {
   buildUsageAnalyticsViewModel,
   buildUsageCostPerMtok,

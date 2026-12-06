@@ -330,7 +330,7 @@ export function UsageCoachWidget(props: UsageBodyProps) {
   if (!coach)
     return (
       <View style={styles.body}>
-          {reading ? <UsageBodyReading testID={`${props.testID}.loading`} {...(strip ? { shape: { kind: 'strip' as const } } : {})} /> :
+          {reading ? <UsageBodyReading testID={`${props.testID}.loading`} shape={COACH_READING_SHAPE} /> :
             <UsageBodyInsufficient
               testID={`${props.testID}.unavailable`}
               title={t('usage.board.coach.unavailableTitle')}
@@ -395,7 +395,7 @@ export function UsageCoachWidget(props: UsageBodyProps) {
         {/* The facts band belongs to the Coach view; the Overview strip is the findings alone (lab wgusage-CD). */}
         {glance || summary.length === 0 ? null : <UsageCoachSummaryBand facts={summary} testID={`${props.testID}.summary`} />}
         {visible.length === 0 && appliedOnly.length === 0 ? (
-          reading ? <UsageBodyReading testID={`${props.testID}.loading`} {...(strip ? { shape: { kind: 'strip' as const } } : {})} /> :
+          reading ? <UsageBodyReading testID={`${props.testID}.loading`} shape={COACH_READING_SHAPE} /> :
           firstUse ? <UsageBodyInsufficient
             testID={`${props.testID}.empty`}
             replacesContent={false}
@@ -1021,3 +1021,6 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.text.primary,
   },
 }));
+
+/** Every Coach first read holds its one-line floor (`UsageBodyReadingRoom`); findings grow the card from there. */
+const COACH_READING_SHAPE = Object.freeze({ kind: 'coach' as const });

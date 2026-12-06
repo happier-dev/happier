@@ -87,7 +87,6 @@ export function UsageWidgetFirstRead(
     testID: string;
   }>,
 ) {
-  const presentation = useWidgetPresentation();
   const daily = useUsageDailyChartShape();
   const flowPx = useUsageFlowPlotPx();
   if (props.id === 'usage_cost_facts')
@@ -107,8 +106,8 @@ export function UsageWidgetFirstRead(
             ? { kind: 'capacity' }
             : props.id === 'usage_efficiency'
               ? { kind: 'mix' }
-              : props.id === 'usage_coach' && isUsageCoachStrip(presentation)
-                ? { kind: 'strip' }
+              : props.id === 'usage_coach'
+                ? { kind: 'coach' }
                 : undefined;
   if (shape)
     return <UsageBodyReadingRoom testID={props.testID} shape={shape} />;

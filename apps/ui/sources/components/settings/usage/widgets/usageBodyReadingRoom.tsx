@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HAPPIER_FRESHNESS_LINE_METRICS, HappierProvenanceChip, HappierSkeletonBlock, UsagePeriodSummaryBody, UsageRecapBody,
+import { HAPPIER_FRESHNESS_LINE_METRICS, HAPPIER_STATE_LINE_METRICS, HappierDataMetric, HappierProvenanceChip, HappierSkeletonBlock, UsagePeriodSummaryBody, UsageRecapBody,
   USAGE_METER_METRICS, type UsageSummaryMetric } from '@happier-dev/plugin-ui/presentation';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
@@ -36,9 +36,11 @@ export function UsageBodyReadingRoom(props: Readonly<{
   testID: string;
   /**
    * The body's known shape, so the room it will fill is held from the first frame: `meters` rows of a
-   * name, a bar and a caption (a list of allowance windows), or the `mix` of four figures over a strip.
+   * name, a bar and a caption (a list of allowance windows), or the Efficiency `mix` at its smallest settled shape.
    */
-  shape?: Readonly<{ kind: 'meters'; rows: number }> | Readonly<{ kind: 'mix' }> | Readonly<{ kind: 'strip' }> | Readonly<{ kind: 'capacity' }>
+  shape?: Readonly<{ kind: 'meters'; rows: number }> | Readonly<{ kind: 'mix' }> | Readonly<{ kind: 'capacity' }>
+    /** The Coach at its smallest settled shape, one quiet line; findings grow it. */
+    | Readonly<{ kind: 'coach' }>
     /** The Period summary's own body, its figures pending, with the stat columns its query decides. */
     | Readonly<{ kind: 'summary'; query: UsageQuery | null }>
     /** The Recap's sections at their floors; Usage flow inside it holds the flow chart's own plot. */
@@ -83,23 +85,18 @@ export function UsageBodyReadingRoom(props: Readonly<{
     );
   }
   if (shape?.kind === 'mix') {
-    // Each figure holds its settled rows (label, figure, captions; the cost figure also its comparison line).
-    const lines = (count: number) => <View>{Array.from({ length: count }, (_, line) => <SkeletonLine key={line} color={color} width={line === 0 ? '70%' : '40%'} height={10} radius={4} reducedMotion={reducedMotion} slotHeight={14} />)}</View>;
+    // The Efficiency body's smallest settled shape: one figure (its label and value) over the token mix's track and
+    // its line. More figures share that row; a reported split draws the strip and its legend, which only grows the card.
     return (
-      <View testID={props.testID} {...busy} style={readingStyles.mix}>
-        <View style={readingStyles.mixFigures}>
-          {[0, 1, 2, 3].map((index) => (
-            <View key={index} style={readingStyles.mixFigure}>
-              <SkeletonLine color={color} width="50%" height={10} radius={4} reducedMotion={reducedMotion} slotHeight={14} />
-              <SkeletonLine color={color} width="38%" height={22} radius={6} reducedMotion={reducedMotion} slotHeight={28} />
-              {index === 1 ? <SkeletonLine color={color} width="46%" height={10} radius={4} reducedMotion={reducedMotion} slotHeight={14} /> : null}
-              {lines(index === 1 && narrow ? 2 : 1)}
-            </View>
-          ))}
+      <View testID={props.testID} {...busy} style={usageEfficiencyStyles.body}>
+        <View style={usageEfficiencyStyles.grid}>
+          <View style={usageEfficiencyStyles.cell}>
+            <HappierDataMetric theme={pluginTheme} size="stat" showLabel pending decorative label={t('usage.board.page.perMillionTokens')} value={0} />
+          </View>
         </View>
-        <View style={readingStyles.mixStrip}>
-          <HappierSkeletonBlock color={color} width="100%" height={14} radius={5} reducedMotion={reducedMotion} />
-          <HappierSkeletonBlock color={color} width="60%" height={10} radius={4} reducedMotion={reducedMotion} />
+        <View style={usageEfficiencyStyles.mixSlot}>
+          <View style={[usageEfficiencyStyles.mixTrack, { backgroundColor: color }]} />
+          <Text style={[usageEfficiencyStyles.mixCaption, readingStyles.undrawn]}>{'\u00a0'}</Text>
         </View>
       </View>
     );
@@ -128,20 +125,14 @@ export function UsageBodyReadingRoom(props: Readonly<{
       </View>
     );
   }
-  if (shape?.kind === 'strip') {
+  if (shape?.kind === 'coach')
+    // Both settled Coach shapes start from one line: with nothing to check yet it is that line, and its findings grow
+    // the card from there. Holding the findings' strip made every card without findings shrink (78 from 164).
     return (
-      <View testID={props.testID} {...busy} style={readingStyles.strip}>
-        {[0, 1, 2].map((index) => (
-          <View key={index} style={readingStyles.stripColumn}>
-            <HappierSkeletonBlock color={color} width="34%" height={10} radius={4} reducedMotion={reducedMotion} />
-            <HappierSkeletonBlock color={color} width="86%" height={14} radius={4} reducedMotion={reducedMotion} />
-            <HappierSkeletonBlock color={color} width="100%" height={10} radius={4} reducedMotion={reducedMotion} />
-            <HappierSkeletonBlock color={color} width="62%" height={10} radius={4} reducedMotion={reducedMotion} />
-          </View>
-        ))}
+      <View testID={props.testID} {...busy} style={readingStyles.stateLine}>
+        <HappierSkeletonBlock color={color} width="44%" height={10} radius={4} reducedMotion={reducedMotion} />
       </View>
     );
-  }
   if (shape?.kind === 'summary')
     return <View testID={props.testID} {...busy}><UsagePeriodSummaryRoom query={shape.query} /></View>;
   if (shape?.kind === 'recap') {
@@ -264,6 +255,18 @@ function UsagePeriodSummaryRoom(props: Readonly<{ query: UsageQuery | null }>) {
     hero={pending('total', cost ? t('usage.cost') : t('usage.tokens'), cost ? { basis: chip } : {})} />;
 }
 
+/** The Efficiency body's frame, shared by its settled body and its first read. */
+export const usageEfficiencyStyles = StyleSheet.create((theme) => ({
+  body: { gap: 18 },
+  mixSlot: { gap: theme.space.s8 },
+  mixTrack: { height: 14, borderRadius: 5 },
+  mixCaption: { ...Typography.default(), color: theme.colors.text.tertiary },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 24, rowGap: 16 },
+  // Two figures a row whenever the card can hold two; a narrower one stacks them.
+  cell: { flexGrow: 1, flexBasis: '40%', minWidth: 120 },
+  cellInRow: { flexGrow: 1, flexBasis: '20%', minWidth: 120 },
+}));
+
 /** The basis chip's style, shared by the chip and the room its first read holds. */
 export const usageCostBasisChipStyles = StyleSheet.create(() => ({
   chip: { alignSelf: 'flex-start', maxWidth: '100%' },
@@ -287,20 +290,12 @@ const NARROW_BODY_PX = 360;
 /** The reading chart's bar profile (share of the plot), a calm uneven skyline rather than a flat block. */
 const USAGE_READING_CHART_BARS = [0.34, 0.52, 0.41, 0.66, 0.48, 0.3, 0.58, 0.72, 0.44, 0.38, 0.6, 0.5, 0.28, 0.46] as const;
 
-/** The Coach's Overview strip with its findings in (one row of three columns) measures this tall. */
-export const SETTLED_COACH_STRIP_BODY_PX = 118;
 /** One quiet line under a led list. */
 export const SETTLED_QUIET_LINE_PX = 18;
 const readingStyles = StyleSheet.create(() => ({
   body: { gap: 12, paddingVertical: 4 },
   meters: { gap: USAGE_METER_METRICS.rowGapPx, paddingVertical: 4 },
   meter: { gap: 8 },
-  mix: { gap: 18 },
-  // The token mix's strip and its legend line, as the settled body draws them.
-  mixStrip: { height: 40, gap: 14 },
-  // The Efficiency card's four figures wrap two-up exactly as the figures themselves do (UsageEfficiencyWidget).
-  mixFigures: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 24, rowGap: 16 },
-  mixFigure: { flexGrow: 1, flexBasis: '40%', minWidth: 120, gap: 2 },
   undrawn: { opacity: 0 },
   heldBar: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, justifyContent: 'center' },
   // The Capacity body's gap, and the cells row's settled height (measured on Home: figure 70, cells 104, pool line 18).
@@ -308,13 +303,13 @@ const readingStyles = StyleSheet.create(() => ({
   capacityHero: { gap: 4 },
   capacityCells: { height: 104, flexDirection: 'row', columnGap: 12 },
   capacityCell: { flex: 1, minWidth: 0, gap: 12, justifyContent: 'center' },
-  strip: { minHeight: SETTLED_COACH_STRIP_BODY_PX, flexDirection: 'row', columnGap: 36, paddingVertical: 4 },
+  // A state line's own room (`HappierSurfaceState` line size), its bar on the line's text edge.
+  stateLine: { minHeight: HAPPIER_STATE_LINE_METRICS.minHeightPx, justifyContent: 'center' },
   chartBars: { flex: 1, flexDirection: 'row', alignItems: 'flex-end', columnGap: 6 },
   chartBar: { flex: 1, minWidth: 0 },
   chartChrome: { paddingTop: 4 },
   // The note's line is held from the first frame, so saying it moves nothing.
   noteSlot: { minHeight: HAPPIER_FRESHNESS_LINE_METRICS.minHeightPx, justifyContent: 'center' },
-  stripColumn: { flex: 1, gap: 10 },
 }));
 
 /**

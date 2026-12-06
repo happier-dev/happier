@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import {
   CompositionStrip,
@@ -12,7 +12,6 @@ import {
 } from '@happier-dev/plugin-ui/presentation';
 import { ChartTooltip } from '@/components/ui/charts';
 import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
 import { usePlanText } from './plans/UsagePlanParts';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -44,6 +43,7 @@ import {
   joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
 import { useUsageWidgetPageNothingRecorded } from './usageWidgetBatch';
+import { usageEfficiencyStyles } from './usageBodyReadingRoom';
 
 /** A narrow mix's legend: the strip's own key layout (one entry a row), never a page-local legend. */
 const MIX_KEY_LEGEND = { legend: 'compact', layout: 'key' } as const;
@@ -88,8 +88,8 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
       KEY_LEGEND_BELOW_PX;
   const waffle = presentation?.size === 'small';
   const cellStyle = !phone && (presentation?.geometry?.width ?? 0) >= ALL_ACROSS_FROM_PX
-    ? styles.cellInRow
-    : styles.cell;
+    ? usageEfficiencyStyles.cellInRow
+    : usageEfficiencyStyles.cell;
   if (!view) {
     // Its ratios beside the mix they come from: the skeleton holds that shape while the read answers.
     if (isUsageReadOutstanding(props.slice, ['accounting'])) return <UsageBodyReading testID={`${props.testID}.loading`} shape={{ kind: 'mix' }} />;
@@ -132,10 +132,10 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
   const cacheHidden = exactCacheRate !== null && (`${Math.round(efficiency.cacheHitRatePct!)}%` !== exactCacheRate
     || !cacheDetail.includes(formatHappierDataValue(view.cacheSavings?.cacheSavingsUsd ?? efficiency.cachedReadTokens!, getPreferredLanguage())));
   return (
-    <View style={styles.body} testID={`${props.testID}.efficiency`}>
+    <View style={usageEfficiencyStyles.body} testID={`${props.testID}.efficiency`}>
       {/* A figure this query did not produce gets no slot (82B B2, as `usageKnownStats` decides for stat lists): the
           card keeps what it measured, and the page header says what was not read. */}
-      {figures > 0 ? <View style={styles.grid}>
+      {figures > 0 ? <View style={usageEfficiencyStyles.grid}>
         {efficiency.cacheHitRatePct !== null ? <View style={cellStyle}>
           {cacheHidden && exactCacheRate ? <ChartDatum testID={`${props.testID}.cacheHit.detail`}
             datum={{ label: t('usage.board.page.cacheHit'), value: exactCacheRate, subtitle: `${exactCacheBasis} · ${cacheCaption}` }}>{cacheFigure}</ChartDatum> : cacheFigure}
@@ -177,7 +177,7 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
         </View> : null}
       </View> : null}
       {segments.length > 0 ? (
-        <View style={styles.mixSlot}>
+        <View style={usageEfficiencyStyles.mixSlot}>
         <View aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
         <CompositionStrip
           theme={chartTheme}
@@ -220,7 +220,7 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
         />
         </View>
         <UsageChartValues theme={chartTheme}
-          lead={breakdownCaption && efficiency.cacheHitRatePct === null ? <Text style={styles.mixCaption}>{breakdownCaption}</Text> : null}
+          lead={breakdownCaption && efficiency.cacheHitRatePct === null ? <Text style={usageEfficiencyStyles.mixCaption}>{breakdownCaption}</Text> : null}
           testID={`${props.testID}.mix`}
           label={`${t('usage.context.tokenMixTitle')} · ${composition.total === null ? unknownValue : formatTokenCountLong(composition.total)} ${t('usage.board.page.tokensUnit')}${breakdownCaption ? ` · ${breakdownCaption}` : ''}`}
           labels={usageChartValuesLabels()} table={{
@@ -232,9 +232,9 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
         </View>
       ) : (
         // The mix keeps its slot when the sources report no token split: an empty track with the reason beneath it.
-        <View style={styles.mixSlot} testID={`${props.testID}.mixUnavailable`}>
-          <View style={[styles.mixTrack, { backgroundColor: theme.colors.surface.inset }]} />
-          <Text style={[styles.mixCaption, text.detail]}>
+        <View style={usageEfficiencyStyles.mixSlot} testID={`${props.testID}.mixUnavailable`}>
+          <View style={[usageEfficiencyStyles.mixTrack, { backgroundColor: theme.colors.surface.inset }]} />
+          <Text style={[usageEfficiencyStyles.mixCaption, text.detail]}>
             {`${t('usage.context.tokenMixTitle')} · ${t('common.unavailable')}`}
           </Text>
         </View>
@@ -248,15 +248,3 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
     </View>
   );
 }
-
-
-const styles = StyleSheet.create((theme) => ({
-  body: { gap: 18 },
-  mixSlot: { gap: theme.space.s8 },
-  mixTrack: { height: 14, borderRadius: 5 },
-  mixCaption: { ...Typography.default(), color: theme.colors.text.tertiary },
-  grid: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 24, rowGap: 16 },
-  // Two figures a row whenever the card can hold two; a narrower one stacks them.
-  cell: { flexGrow: 1, flexBasis: '40%', minWidth: 120 },
-  cellInRow: { flexGrow: 1, flexBasis: '20%', minWidth: 120 },
-}));
