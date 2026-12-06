@@ -1,41 +1,34 @@
 {
-  "basis": "Retained bb1df7dde7a Home and daemon with the borrowed source UI, one saved Anthropic connection and the same exact model in Claude’s manager. Includes one Account identity read when required. Limits use the selected operation’s observed request plus decoded response bytes across the successful warm pair. RPC bytes cover outbound payloads. No count margin.",
+  "basis": "Retained bb1df7dde7a Home and daemon with the borrowed source UI, one saved Anthropic connection and the same exact model in Claude's manager. The Provider list admits the Account and loads the saved connection before the capture starts. Limits use the selected operations' observed outbound bytes. No count margin.",
   "responseBytes": "decodedBytes",
   "operations": [
-    {
-      "id": "account-identity",
-      "consumer": "Account encryption currentness owner",
-      "reason": "security",
-      "why": "Admit the active Account mode and key identity before opening the private Provider catalog.",
-      "http": [{ "endpoint": "GET /v1/account/encryption/currentness", "count": 1, "bytes": 279 }]
-    },
-    {
-      "id": "saved-provider",
-      "consumer": "Provider Account catalog",
-      "reason": "feature",
-      "why": "Open the saved Provider definition that identifies the model catalog to refresh.",
-      "http": [{ "endpoint": "GET /v1/account/entity-rows/provider-connections", "count": 1, "bytes": 2140 }]
-    },
     {
       "id": "selected-provider-runtime",
       "consumer": "Provider connection models",
       "reason": "feature",
       "why": "Resolve the selected connection on the owned Machine to display availability and admit the refresh.",
-      "rpc": [{ "endpoint": "RPC daemon.providers.connections.describe", "count": 1, "bytes": 734 }]
+      "rpc": [{ "endpoint": "RPC daemon.providers.connections.describe", "count": 1, "bytes": 735 }]
     },
     {
       "id": "selected-model-catalog",
       "consumer": "Provider model catalog",
       "reason": "feature",
-      "why": "Read the selected provider’s model data and context-window metadata.",
-      "rpc": [{ "endpoint": "RPC daemon.providers.models", "count": 1, "bytes": 704 }]
+      "why": "Display the saved model projection on open and read the newly merged projection after refresh. The probe returns raw vendor models, while this projection includes saved metadata and visibility.",
+      "rpc": [{ "endpoint": "RPC daemon.providers.models", "count": 2, "bytes": 1410 }]
+    },
+    {
+      "id": "refresh-selected-provider",
+      "consumer": "Provider connection model refresh",
+      "reason": "feature",
+      "why": "Honor the person's refresh action by obtaining a new observation from the selected Provider.",
+      "rpc": [{ "endpoint": "RPC daemon.providers.probe", "count": 1, "bytes": 700 }]
     },
     {
       "id": "agent-model-projection",
       "consumer": "Agent model manager",
       "reason": "feature",
       "why": "Project the refreshed models for the selected Agent and Machine and render the exact model and context window.",
-      "rpc": [{ "endpoint": "RPC daemon.providers.model.projection", "count": 1, "bytes": 746 }]
+      "rpc": [{ "endpoint": "RPC daemon.providers.model.projection", "count": 1, "bytes": 747 }]
     }
   ]
 }
