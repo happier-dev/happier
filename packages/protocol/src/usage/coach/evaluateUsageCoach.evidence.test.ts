@@ -1,4 +1,5 @@
 import { bundledUsageModelPriceCatalog } from '../usageModelPriceCatalog.js';
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { evaluateUsageCoach } from './evaluateUsageCoach.js';
 import { UsageCoachFindingSchema, type UsageCoachEvaluationInput } from './coachFinding.js';
@@ -134,10 +135,14 @@ describe('research-grounded Coach rules', () => {
             bindings: [{ ...usage.bindings[0]!, definitionsLoading: 'upfront' }] }] } }, 'mcp_overhead')).toMatchObject({ status: 'finding',
             finding: { classification: 'cost_linked' } });
     });
-    it('adopts effort audit and fan-out as information without numerical waste thresholds', () => {
+    it('preserves informational effort audit and fan-out evidence with either digest provider', async () => {
         const effort = { evidenceId: 'effort', observedAtMs: 10, effort: 'xhigh', outputTokens: 100, thinkingTokens: 80 };
         const fanout = { evidenceId: 'tree', observedAtMs: 20, parentTokens: 100, subagentTokens: 200 };
-        const evaluation = evaluateUsageCoach({ ...base, detail: { coverage: 'partial', effortAudits: [effort], subagentUsage: [fanout] } }, bundledUsageModelPriceCatalog);
+        const input = { ...base, detail: { coverage: 'partial' as const, effortAudits: [effort], subagentUsage: [fanout] } };
+        const evaluation = evaluateUsageCoach(input, bundledUsageModelPriceCatalog);
+        const native = await evaluateUsageCoach(input, bundledUsageModelPriceCatalog, undefined,
+            async bytes => createHash('sha256').update(bytes).digest());
+        expect(native).toEqual(evaluation);
         for (const id of ['effort_audit', 'subagent_fanout']) {
             expect(evaluation.evaluations.find(row => row.detectorId === id)).toMatchObject({ status: 'finding',
                 finding: { classification: 'informational', severity: 'info' } });
