@@ -6,9 +6,9 @@ import type { Prisma } from "@prisma/client";
 import { AccountEncryptionMigrateExternalAuthBindingDigestV1Schema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { AUTH_TOKEN_AUTHENTICATION_EVIDENCE_MAX_ITEMS, AuthTokenProvenanceSchema, AuthTokenProvenanceV2Schema, readAuthTokenProvenance, AuthTokenAuthenticationEvidenceSnapshotV1Schema, type AuthTokenAuthority, type AuthTokenKind, type AuthTokenProvenanceAny, type AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
 import { PasswordCredentialMutationDigestV1Schema } from '@happier-dev/protocol/auth/passwordMutationChallenge';
-import { parseAccountApiTokenBearerV1, AccountApiTokenCreateEncryptionV1Schema, AccountApiTokenEncryptionAccessV1Schema, type AccountApiTokenCreateEncryptionV1, type AccountApiTokenEncryptionAccessV1, type AccountApiTokenEncryptionAccessResponseV1, type ParsedAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { parseAccountApiTokenBearerV1, AccountApiTokenCreateEncryptionV1Schema, AccountApiTokenEncryptionAccessSchema, type AccountApiTokenCreateEncryptionV1, type AccountApiTokenEncryptionAccess, type AccountApiTokenEncryptionAccessResponseV1, type ParsedAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { projectPrivateLabelForRecipientV1, serializePrivateLabelStoredV1, type PrivateLabelReadV1, type PrivateLabelStoredV1 } from '@happier-dev/protocol';
-import { ApiTokenGrantV1Schema, StoredApiTokenGrantV1Schema, API_TOKEN_FULL_GRANT_V1, API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, evaluateApiTokenGrantV1, isApiTokenGrantWithinV1, type ApiTokenGrantDenialReasonV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { ApiTokenGrantV1Schema, StoredApiTokenGrantV1Schema, API_TOKEN_FULL_GRANT_V1, API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, evaluateApiTokenGrantV1, isApiTokenGrantRestrictedV1, isApiTokenGrantWithinV1, type ApiTokenGrantDenialReasonV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { projectDeploymentNativeAdmissionV1,
     isDeploymentDomainNativeAdmissionV1, isDeploymentDomainDnsNativeAdmissionV1, isDeploymentEnvironmentUpdateNativeAdmissionV1, isDeploymentBackupConfigureNativeAdmissionV1, isDeploymentTelemetryNativeAdmissionV1,
     createDeploymentCandidatePublicationV1, projectExternalActionDeploymentMetadataEnvironmentIdV1,
@@ -33,6 +33,7 @@ import { db, getActivePrismaRuntime, isPrismaErrorCode } from "@/storage/db";
 import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
+import { readAccountPqRecipientEnrollmentInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { assertAccountActive } from "./accountStatus";
 import { admitExternalActionBrowserSessionInTx } from './externalActionBrowserAdmission';
@@ -321,17 +322,22 @@ function refuseExecutionAuthorizationMint(phase: string, actionId: string,
     }, 'External Action execution authorization refused'));
 }
 
-function matchesApiTokenEncryptionBinding(
+async function matchesApiTokenEncryptionBinding(
+    tx: Tx,
+    accountId: string,
     account: Parameters<typeof deriveAccountEncryptionCurrentnessFromRow>[0],
-    access: AccountApiTokenEncryptionAccessV1,
+    access: AccountApiTokenEncryptionAccess,
     serverIdentityId: string,
-): boolean {
+): Promise<boolean> {
     const result = deriveAccountEncryptionCurrentnessFromRow(account);
-    return result.status === "ready"
-        && result.currentness.encryptionMode === "e2ee"
-        && result.currentness.contentPublicKey !== null
-        && privacyKit.encodeBase64(result.currentness.contentPublicKey) === access.contentPublicKey
-        && access.serverIdentityId === serverIdentityId;
+    if (result.status !== "ready"
+        || result.currentness.encryptionMode !== "e2ee"
+        || result.currentness.contentPublicKey === null
+        || privacyKit.encodeBase64(result.currentness.contentPublicKey) !== access.contentPublicKey
+        || access.serverIdentityId !== serverIdentityId) return false;
+    if (access.v === 1) return true;
+    const enrolled = await readAccountPqRecipientEnrollmentInTx(tx, accountId);
+    return enrolled?.binding.xWingDraft11Pk === access.accountXWingPublicKey;
 }
 
 /**
@@ -1601,10 +1607,13 @@ class AuthModule {
                 embedConfig = readApiTokenEmbedConfig(parent.embedConfig);
             }
             if (encryption) {
+                if (encryption.access.v === 2 && isApiTokenGrantRestrictedV1(grant)) {
+                    throw new ApiTokenOperationError("credential_scope_denied");
+                }
                 const account = await tx.account.findUniqueOrThrow({ where: { id: accountId }, select: {
                     publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true,
                 } });
-                if (!serverIdentityId || !matchesApiTokenEncryptionBinding(account, encryption.access, serverIdentityId)) {
+                if (!serverIdentityId || !await matchesApiTokenEncryptionBinding(tx, accountId, account, encryption.access, serverIdentityId)) {
                     throw new ApiTokenOperationError("api_token_encryption_not_ready");
                 }
             }
@@ -1757,15 +1766,18 @@ class AuthModule {
         return await inReadSnapshot(async (tx) => {
             const row = await tx.accountApiToken.findFirst({
                 where: { id: principal.credentialId, accountId: principal.accountId },
-                select: { parentTokenId: true, encryptionAccess: true, expiresAt: true, Account: { select: {
+                select: { parentTokenId: true, encryptionAccess: true, accessGrant: true, expiresAt: true, Account: { select: {
                     status: true, publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true,
                 } } },
             });
             if (!row || !isActiveHomeAccountStatus(row.Account.status) || (row.expiresAt && row.expiresAt <= new Date())) throw new ApiTokenOperationError("invalid_token");
             if (row.parentTokenId !== null) throw new ApiTokenOperationError("api_token_encryption_unavailable");
             if (row.encryptionAccess == null) throw new ApiTokenOperationError("api_token_encryption_unavailable");
-            const parsed = AccountApiTokenEncryptionAccessV1Schema.safeParse(row.encryptionAccess);
-            if (!parsed.success || !matchesApiTokenEncryptionBinding(row.Account, parsed.data, serverIdentityId)) {
+            const parsed = AccountApiTokenEncryptionAccessSchema.safeParse(row.encryptionAccess);
+            if (parsed.success && parsed.data.v === 2 && isApiTokenGrantRestrictedV1(readApiTokenGrant(row.accessGrant))) {
+                throw new ApiTokenOperationError("api_token_encryption_unavailable");
+            }
+            if (!parsed.success || !await matchesApiTokenEncryptionBinding(tx, principal.accountId, row.Account, parsed.data, serverIdentityId)) {
                 throw new ApiTokenOperationError("api_token_encryption_stale");
             }
             return { v: 1 as const, accountId: principal.accountId, tokenId: principal.credentialId, encryptionAccess: parsed.data };

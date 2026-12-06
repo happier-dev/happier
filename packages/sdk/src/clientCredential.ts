@@ -1,5 +1,5 @@
 import { AccountApiTokenEncryptionAccessResponseV1Schema, parseAccountApiTokenBearerV1, parseAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
-import { openApiTokenEncryptionAccessV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { openApiTokenEncryptionAccessV1, openApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
 import { HappierClientClosedError, HappierTransportError } from './errors.js';
@@ -22,7 +22,8 @@ export function createClientCredential(token: string) {
   const pins = { serverIdentityId: parsed.serverIdentityId, accountId: parsed.accountId,
     contentPublicKey: parsed.contentPublicKey, tokenId: identity.tokenId };
   const wrappingSecret = decodeBase64(parsed.wrappingSecret, 'base64url');
-  let material: Readonly<{ type: 'dataKey'; machineKey: Uint8Array }> | undefined;
+  const accountXWingPublicKey = parsed.accountXWingPublicKey;
+  let material: Readonly<{ type: 'dataKey'; machineKey: Uint8Array; contentRoot?: Uint8Array }> | undefined;
   let initialization: Promise<NonNullable<typeof material>> | undefined;
   /**
    * Only restricted Runner target selection has this credential lifetime. A
@@ -44,14 +45,28 @@ export function createClientCredential(token: string) {
       try {
         const response = AccountApiTokenEncryptionAccessResponseV1Schema.safeParse(await retrieve());
         if (disposed) throw new HappierClientClosedError();
-        const key = response.success && response.data.accountId === pins.accountId
-          && response.data.tokenId === pins.tokenId
-          ? openApiTokenEncryptionAccessV1({ context: pins, wrappingSecret,
-            encryptionAccess: response.data.encryptionAccess }) : null;
-        if (!key) throw new HappierTransportError('The API credential encryption material could not be opened.', {
+        let opened: { contentPrivateKey: Uint8Array; contentRoot?: Uint8Array } | null = null;
+        if (response.success && response.data.accountId === pins.accountId && response.data.tokenId === pins.tokenId) {
+          const encryptionAccess = response.data.encryptionAccess;
+          if (accountXWingPublicKey && encryptionAccess.v === 2) {
+            opened = await openApiTokenEncryptionAccessV2({
+              context: { ...pins, accountXWingPublicKey }, wrappingSecret, encryptionAccess,
+            });
+          } else if (!accountXWingPublicKey && encryptionAccess.v === 1) {
+            const contentPrivateKey = openApiTokenEncryptionAccessV1({ context: pins, wrappingSecret, encryptionAccess });
+            if (contentPrivateKey) opened = { contentPrivateKey };
+          }
+        }
+        if (disposed) {
+          opened?.contentPrivateKey.fill(0);
+          opened?.contentRoot?.fill(0);
+          throw new HappierClientClosedError();
+        }
+        if (!opened) throw new HappierTransportError('The API credential encryption material could not be opened.', {
           code: 'invalid_encrypted_envelope',
         });
-        material = { type: 'dataKey', machineKey: key };
+        material = { type: 'dataKey', machineKey: opened.contentPrivateKey,
+          ...(opened.contentRoot ? { contentRoot: opened.contentRoot } : {}) };
         return material;
       } catch (error) {
         initialization = undefined;
@@ -101,6 +116,9 @@ export function createClientCredential(token: string) {
       /** Same-token content access stays inside the encrypted request, never an Authorization value. */
       apiTokenContentAccess: () => {
         if (disposed) throw new HappierClientClosedError();
+        if (accountXWingPublicKey) throw new HappierTransportError('This API credential requires a restricted delegated content projection.', {
+          code: 'invalid_encrypted_envelope',
+        });
         return { contentPublicKey: pins.contentPublicKey, wrappingSecret: encodeBase64(wrappingSecret, 'base64url') };
       },
     },
@@ -108,6 +126,7 @@ export function createClientCredential(token: string) {
       disposed = true;
       wrappingSecret.fill(0);
       material?.machineKey.fill(0);
+      material?.contentRoot?.fill(0);
       for (const pending of machineMaterial.values()) {
         void pending.then((resolved) => {
           if (resolved.kind !== 'plain') resolved.material.machineKey.fill(0);

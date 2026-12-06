@@ -26,6 +26,24 @@ function plainReadLabel(value: string) {
 }
 
 describe('API token encryption credentials', () => {
+  it('admits a sealed full-content reissue on direct HTTP only', () => {
+    const request = {
+      tokenId: CREDENTIAL_ID,
+      label: plainStoredLabel('Direct SDK'),
+      encryption: {
+        access: {
+          v: 2,
+          serverIdentityId: 'srv_home',
+          contentPublicKey: encodeBase64(new Uint8Array(32), 'base64'),
+          accountXWingPublicKey: encodeBase64(new Uint8Array(1216), 'base64url'),
+          wrappedContentMaterial: encodeBase64(new Uint8Array(104), 'base64url'),
+        },
+      },
+    };
+    expect(tokens.AccountApiTokensCreateHttpInputV1Schema.safeParse(request).success).toBe(true);
+    expect(tokens.AccountApiTokensCreateActionInputV1Schema.safeParse(request).success).toBe(false);
+  });
+
   it('carries private labels as stored writes and reader-only projections', () => {
     const stored = { content: { t: 'plain' as const, v: 'Staging CI' }, recipients: [] };
     const read = { content: stored.content, recipientEnvelope: null };

@@ -5,7 +5,7 @@ import { ApiTokenGrantV1Schema } from './apiTokenGrant.js';
 import { EmbedConfigV1Schema } from '../embed/embedConfigV1.js';
 import { DeploymentDeploySemanticInputV1Schema } from '../deployments/deploymentDeployIntentV1.js';
 import { PrivateLabelReadV1Schema, PrivateLabelStoredV1Schema, parsePrivateLabelStoredV1 } from '../crypto/privateLabelSchemaV1.js';
-import { AccountApiTokenBearerV1Schema, ApiTokenContentPublicKeySchema, ApiTokenHomeIdentitySchema,
+import { AccountApiTokenBearerV1Schema, ApiTokenContentPublicKeySchema, ApiTokenHomeIdentitySchema, ApiTokenXWingContentPublicKeySchema,
   accountApiTokenCanonicalBytesSchema } from './accountApiTokenCredentialV1.js';
 export { AccountApiTokenBearerV1Schema, AccountApiTokenCredentialV1Schema, formatAccountApiTokenCredentialV1,
   parseAccountApiTokenBearerV1, parseAccountApiTokenCredentialV1, type AccountApiTokenCredentialV1,
@@ -30,8 +30,23 @@ export const AccountApiTokenEncryptionAccessV1Schema = lazyZodSchema(() => z.str
 }));
 export type AccountApiTokenEncryptionAccessV1 = z.infer<typeof AccountApiTokenEncryptionAccessV1Schema>;
 
+export const AccountApiTokenEncryptionAccessV2Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(2),
+  serverIdentityId: ApiTokenHomeIdentitySchema,
+  contentPublicKey: ApiTokenContentPublicKeySchema,
+  accountXWingPublicKey: ApiTokenXWingContentPublicKeySchema,
+  wrappedContentMaterial: accountApiTokenCanonicalBytesSchema(104, 'base64url'),
+}));
+export type AccountApiTokenEncryptionAccessV2 = z.infer<typeof AccountApiTokenEncryptionAccessV2Schema>;
+
+export const AccountApiTokenEncryptionAccessSchema = lazyZodSchema(() => z.discriminatedUnion('v', [
+  AccountApiTokenEncryptionAccessV1Schema,
+  AccountApiTokenEncryptionAccessV2Schema,
+]));
+export type AccountApiTokenEncryptionAccess = z.infer<typeof AccountApiTokenEncryptionAccessSchema>;
+
 export const AccountApiTokenCreateEncryptionV1Schema = lazyZodSchema(() => z.strictObject({
-  access: AccountApiTokenEncryptionAccessV1Schema,
+  access: AccountApiTokenEncryptionAccessSchema,
 }));
 export type AccountApiTokenCreateEncryptionV1 = z.infer<typeof AccountApiTokenCreateEncryptionV1Schema>;
 
@@ -75,6 +90,7 @@ const ApiTokenAuthoredOrPreparedLabelV1Schema = lazyZodSchema(() =>
 export const AccountApiTokensCreateActionInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...AccountApiTokensCreateHttpInputV1Schema.shape,
   label: ApiTokenAuthoredOrPreparedLabelV1Schema,
+  encryption: z.optional(z.strictObject({ access: AccountApiTokenEncryptionAccessV1Schema })),
 }));
 export type AccountApiTokensCreateHttpInputV1 = z.infer<typeof AccountApiTokensCreateHttpInputV1Schema>;
 export type AccountApiTokensCreateActionInputV1 = z.infer<typeof AccountApiTokensCreateActionInputV1Schema>;
@@ -287,7 +303,7 @@ export type AccountApiTokensServerErrorV1 = z.infer<typeof AccountApiTokensServe
 export const AccountApiTokenEncryptionAccessRequestV1Schema = lazyZodSchema(() => z.strictObject({}));
 export const AccountApiTokenEncryptionAccessResponseV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), accountId: z.string().check(z.minLength(1)), tokenId: ApiTokenUuidV4Schema,
-  encryptionAccess: AccountApiTokenEncryptionAccessV1Schema,
+  encryptionAccess: AccountApiTokenEncryptionAccessSchema,
 }));
 export type AccountApiTokenEncryptionAccessResponseV1 = z.infer<typeof AccountApiTokenEncryptionAccessResponseV1Schema>;
 export const ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 = '/v1/auth/api-tokens/encryption-access';

@@ -25,6 +25,12 @@ import {
     ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1,
     ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
 } from "@happier-dev/protocol";
+import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from "@happier-dev/protocol/crypto/accountPqEnrollment";
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
+import { encodeBase64 } from "@happier-dev/protocol/crypto/base64";
+import { deriveAccountXWingSeedV1 } from "@happier-dev/protocol/crypto/keyDerivation";
+import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
+import { openApiTokenEncryptionAccessV2, wrapApiTokenEncryptionAccessV2 } from "@happier-dev/protocol/crypto/apiTokenEncryptionAccess";
 
 import { auth } from "@/app/auth/auth";
 import { setAccountStatusInTx } from "@/app/home/governance/accountLifecycle";
@@ -33,6 +39,7 @@ import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
+import { admitAccountPqEnrollmentInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
@@ -651,6 +658,77 @@ describe("authRoutes (API-token management) (integration)", () => {
             }
             expect(await auth.listApiTokens(account.id)).toEqual([]);
         } finally { await app.close(); }
+    });
+
+    it("mints the new content wrapper only for full grant and the current Account recipient", async () => {
+        const signing = tweetnacl.sign.keyPair();
+        const legacyContent = tweetnacl.box.keyPair();
+        const contentRoot = tweetnacl.randomBytes(32);
+        const signingSeed = tweetnacl.randomBytes(32);
+        const account = await db.account.create({ data: {
+            publicKey: privacyKit.encodeHex(signing.publicKey), encryptionMode: "e2ee",
+            contentPublicKey: legacyContent.publicKey,
+            contentPublicKeySig: signAccountContentKeyBindingV1({
+                accountSigningSecretKey: signing.secretKey, contentPublicKey: legacyContent.publicKey,
+            }),
+        } });
+        const serverIdentityId = await getOrCreateServerIdentityId();
+        const facts = await inTx(tx => admitAccountPqEnrollmentInTx(tx, account.id, { operation: "prepare_pq_enrollment" }));
+        if (facts.status !== "ready") throw new Error("Expected enrollment preparation");
+        const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+        const accountXWingPublicKey = encodeBase64(recipient.publicKey, "base64url");
+        const { homeId, accountId, ed25519Pk, predecessorInstallations } = facts;
+        const binding = {
+            v: 1 as const, homeId, accountId, ed25519Pk, predecessorInstallations,
+            mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), "base64url"),
+            xWingDraft11Pk: accountXWingPublicKey,
+        };
+        expect(await inTx(async tx => admitAccountPqEnrollmentInTx(tx, account.id, {
+            operation: "enroll_pq",
+            mlDsa65Pk: binding.mlDsa65Pk,
+            xWingDraft11Pk: binding.xWingDraft11Pk,
+            incumbentSignature: encodeBase64(tweetnacl.sign.detached(createAccountPqEnrollmentSigningInput(binding), signing.secretKey), "base64url"),
+            possessionSignature: encodeBase64(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), signingSeed), "base64url"),
+        }))).toMatchObject({ status: "enrolled" });
+        const tokenId = randomUUID();
+        const context = { serverIdentityId, accountId, tokenId, contentPublicKey: privacyKit.encodeBase64(legacyContent.publicKey), accountXWingPublicKey };
+        const wrappingSecret = tweetnacl.randomBytes(32);
+        const access = await wrapApiTokenEncryptionAccessV2({ context, wrappingSecret, contentPrivateKey: legacyContent.secretKey,
+            contentRoot, randomBytes: tweetnacl.randomBytes });
+        const signed = await auth.createToken(accountId, undefined, { kind: "account", authority: "present_user", signIn: { none: "readiness" } });
+        const app = createTestApp();
+        await app.ready();
+        try {
+            const label = await prepareE2eeAccountApiTokenLabel(accountId, tokenId, "Explicit SDK content access");
+            const mint = (encryptionAccess: typeof access, grant?: unknown) => app.inject({
+                method: "POST", url: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, headers: bearer(signed), payload: {
+                    tokenId, label, ...(grant ? { grant } : {}), encryption: { access: encryptionAccess },
+                },
+            });
+            const delegated = await app.inject({
+                method: "POST", url: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1,
+                headers: { ...bearer(signed), "x-happier-authority-ceiling": "account_automation" },
+                payload: { tokenId, label, encryption: { access } },
+            });
+            expect(delegated.statusCode).toBe(403);
+            expect(delegated.json()).toEqual({ error: "credential_scope_denied" });
+            expect((await mint(access, { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: ["scoped-session"], machines: [] } })).json())
+                .toEqual({ error: "credential_scope_denied" });
+            expect((await mint({ ...access, accountXWingPublicKey: encodeBase64(new Uint8Array(recipient.publicKey.length), "base64url") })).json())
+                .toEqual({ error: "api_token_encryption_not_ready" });
+            const created = await mint(access);
+            expect(created.statusCode, created.body).toBe(200);
+            const { token } = AccountApiTokensCreateActionOutputV1Schema.parse(created.json());
+            const read = () => app.inject({ method: "POST", url: ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, headers: bearer(token), payload: {} });
+            expect(await openApiTokenEncryptionAccessV2({ context, wrappingSecret, encryptionAccess: (await read()).json().encryptionAccess }))
+                .toEqual({ contentPrivateKey: legacyContent.secretKey, contentRoot });
+            await db.account.update({ where: { id: accountId }, data: { xWingContentPublicKey: new Uint8Array(recipient.publicKey.length) } });
+            expect((await read()).json()).toEqual({ error: "api_token_encryption_stale" });
+            await auth.revokeApiToken({ accountId, tokenId });
+            expect((await read()).statusCode).toBe(401);
+        } finally {
+            await app.close();
+        }
     });
 
     it("never repairs missing E2EE bindings or creates encryption access for Plain Accounts", async () => {

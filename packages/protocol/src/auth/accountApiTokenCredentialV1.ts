@@ -1,6 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { decodeBase64, encodeBase64, type Base64Variant } from '../crypto/base64.js';
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { SERVER_IDENTITY_ID_PATTERN } from '../features/payload/capabilities/serverIdentityCapabilities.js';
 import { ACCOUNT_API_TOKEN_BEARER_V1_SOURCE, ACCOUNT_API_TOKEN_CREDENTIAL_V1_PREFIX } from './accountApiTokenFormatV1.js';
 
@@ -32,6 +33,7 @@ export function accountApiTokenCanonicalBytesSchema(length: number, variant: Bas
 
 export const ApiTokenHomeIdentitySchema = lazyZodSchema(() => z.string().check(z.regex(SERVER_IDENTITY_ID_PATTERN)));
 export const ApiTokenContentPublicKeySchema = accountApiTokenCanonicalBytesSchema(32, 'base64');
+export const ApiTokenXWingContentPublicKeySchema = accountApiTokenCanonicalBytesSchema(XWING_DRAFT11_PUBLIC_KEY_BYTES, 'base64url');
 export const AccountApiTokenCredentialV1Schema = lazyZodSchema(() => z.strictObject({
   bearer: AccountApiTokenBearerV1Schema.check(z.refine((value) => {
     const parsed = parseAccountApiTokenBearerV1(value);
@@ -41,6 +43,7 @@ export const AccountApiTokenCredentialV1Schema = lazyZodSchema(() => z.strictObj
   serverIdentityId: ApiTokenHomeIdentitySchema,
   accountId: z.string().check(z.minLength(1)),
   contentPublicKey: ApiTokenContentPublicKeySchema,
+  accountXWingPublicKey: z.optional(ApiTokenXWingContentPublicKeySchema),
 }));
 export type AccountApiTokenCredentialV1 = z.infer<typeof AccountApiTokenCredentialV1Schema>;
 

@@ -4127,6 +4127,13 @@ fallback. It clears opened material when the client closes.
 These are observed source mechanics and focused-test results, not proof of the
 still-unrun composed live journey.
 
+A fresh top-level full-content token issued with explicit content-access consent
+after the Account has switched can open direct SDK SELF records. Its local
+compound credential pins the Home, Account and both recipient public keys.
+Scope, expiry and revocation still apply. The SDK keeps the reissued wrapping
+secret and the Account content root in the direct content path. Delegated Actions
+continue to accept the predecessor content-access projection.
+
 A full PAT credential supplies its own wrapped Account encryption access in the
 existing protected V2 request only when the operation consumes requester Account
 content. Each reading Action declares the host-private

@@ -10,7 +10,6 @@ export type AccountApiTokensActionInputById = {
     readonly "account.apiTokens.create": {
         label: ActionDtoShape_16750b5f9f229571;
         tokenId: string;
-        expiresAt?: null | string | undefined;
         encryption?: undefined | {
             access: {
                 v: 1;
@@ -19,6 +18,7 @@ export type AccountApiTokensActionInputById = {
                 wrappedContentPrivateKey: string;
             };
         };
+        expiresAt?: null | string | undefined;
         authorizeUnattendedTeamAccess?: boolean | undefined;
         grant?: ActionDtoShape_76d39b5a98c957e3;
         embedConfig?: undefined | ActionDtoShape_8ec259e641a9baf1;

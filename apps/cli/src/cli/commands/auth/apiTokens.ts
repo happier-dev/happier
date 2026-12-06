@@ -5,16 +5,19 @@ import { AccountApiTokenLabelV1Schema, AccountApiTokensCreateActionInputV1Schema
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { openApiTokenEncryptionAccessV1, wrapApiTokenEncryptionAccessV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { ActionExecuteResult, AccountApiTokenSummaryV1 } from '@happier-dev/protocol';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
 import { fetchAccountProfile } from '@/api/accountProfile';
+import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { CliPrivateLabelError, deriveCliPrivateLabelAccountKey, openCliPrivateLabel, prepareCliPrivateLabel } from '@/api/privateLabels';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import { isAuthenticationError } from '@/api/client/httpStatusError';
+import axios from '@/api/client/credentialAxios';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -160,6 +163,48 @@ async function prepareEncryption(
     const wrappingSecret = randomBytes(32);
     let wrappingSecretTransferred = false;
     try {
+      if (currentness.accountScopedWriteV2At != null) {
+        const { AccountPqEnrollmentMutationResponseV1Schema, verifyAccountPqEnrollmentV1 } =
+          await import('@happier-dev/protocol/crypto/accountPqEnrollment');
+        const { data } = await axios.patch<unknown>(serverUrl.replace(/\/$/u, '') + '/v1/account/encryption',
+          { operation: 'prepare_pq_enrollment' }, {
+            headers: { Authorization: `Bearer ${credentials.token}` },
+            ...(signal ? { signal } : {}),
+          });
+        const response = AccountPqEnrollmentMutationResponseV1Schema.safeParse(data);
+        if (!response.success || response.data.status !== 'enrolled') {
+          throw new ApiTokenCommandError('api_token_encryption_not_ready');
+        }
+        const { enrollment } = response.data;
+        const { ed25519Pk, xWingDraft11Pk: accountXWingPublicKey } = enrollment.binding;
+        if (computeAccountEncryptionMigrateKeyFingerprintV1(decodeBase64(ed25519Pk, 'base64url'))
+          !== currentness.signingKeyFingerprint
+          || !await verifyAccountPqEnrollmentV1(enrollment, { homeId: serverIdentityId, accountId, ed25519Pk })) {
+          throw new ApiTokenCommandError('api_token_encryption_stale');
+        }
+        const contentRoot = material.type === 'legacy' ? deriveAccountContentRootV2(material.secret) : material.contentRoot?.slice();
+        if (!contentRoot) throw new ApiTokenCommandError('api_token_encryption_not_ready');
+        try {
+          const { openApiTokenEncryptionAccessV2, wrapApiTokenEncryptionAccessV2 } =
+            await import('@happier-dev/protocol/crypto/apiTokenEncryptionAccess');
+          const reissueContext = { ...context, accountXWingPublicKey };
+          const encryptionAccess = await wrapApiTokenEncryptionAccessV2({
+            context: reissueContext, wrappingSecret, contentPrivateKey, contentRoot, randomBytes,
+          }).catch(() => { throw new ApiTokenCommandError('api_token_encryption_stale'); });
+          const opened = await openApiTokenEncryptionAccessV2({ context: reissueContext, wrappingSecret, encryptionAccess });
+          if (!opened) throw new ApiTokenCommandError('api_token_encryption_not_ready');
+          try {
+            if (!tweetnacl.verify(opened.contentPrivateKey, contentPrivateKey) || !tweetnacl.verify(opened.contentRoot, contentRoot)) {
+              throw new ApiTokenCommandError('api_token_encryption_not_ready');
+            }
+          } finally {
+            opened.contentPrivateKey.fill(0);
+            opened.contentRoot.fill(0);
+          }
+          wrappingSecretTransferred = true;
+          return { context, accountXWingPublicKey, wrappingSecret, encryptionAccess };
+        } finally { contentRoot.fill(0); }
+      }
       const encryptionAccess = wrapApiTokenEncryptionAccessV1({ context, wrappingSecret, contentPrivateKey, randomBytes });
       const opened = openApiTokenEncryptionAccessV1({ context, wrappingSecret, encryptionAccess });
       if (!opened || !tweetnacl.verify(opened, contentPrivateKey)) throw new ApiTokenCommandError('api_token_encryption_not_ready');
@@ -225,7 +270,10 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
       throw new ApiTokenCommandError('present_user_required', 'Use the selected Home’s stored interactive login to manage API tokens.');
     }
     if (command === 'create') {
-      await confirmDangerousApiTokenAction('Create an API token for the selected Home?', args);
+      const prompt = args.includes('--encryption')
+        ? 'Create a new API token with access to encrypted Account content on the selected Home?'
+        : 'Create an API token for the selected Home?';
+      await confirmDangerousApiTokenAction(prompt, args);
     } else if (command === 'revoke') {
       await confirmDangerousApiTokenAction('Revoke this API token on the selected Home?', args);
     } else if (command === 'revoke-all') {
@@ -307,12 +355,22 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
         : null;
       try {
         if (signal?.aborted) throw new ApiTokenCommandError('cancelled');
-        const result = await executor.execute('account.apiTokens.create', {
-          ...parsed.data,
-          tokenId,
-          ...(prepared ? { encryption: { access: prepared.encryptionAccess } } : {}),
-        }, context);
-        const created = AccountApiTokensCreateActionOutputV1Schema.parse(unwrap(result));
+        const result = prepared?.encryptionAccess.v === 2
+          ? await createAccountServerActionDeps({
+            token: credentials.token,
+            serverId,
+            serverHttpBaseUrl: serverUrl,
+            onRequestIssued: () => { createRequestStarted = true; },
+          }).reissueDirectAccountApiToken({
+            ...parsed.data,
+            label: author.label,
+            encryption: { access: prepared.encryptionAccess },
+          }, signal)
+          : await executor.execute('account.apiTokens.create', {
+            ...parsed.data,
+            ...(prepared ? { encryption: { access: prepared.encryptionAccess } } : {}),
+          }, context);
+        const created = AccountApiTokensCreateActionOutputV1Schema.parse('ok' in result ? unwrap(result) : result);
         if (
           created.apiToken.tokenId !== tokenId
           || parseAccountApiTokenBearerV1(created.token)?.tokenId !== tokenId
@@ -328,6 +386,7 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
             bearer: created.token, wrappingSecret: encodeBase64(prepared.wrappingSecret, 'base64url'),
             serverIdentityId: prepared.context.serverIdentityId, accountId: prepared.context.accountId,
             contentPublicKey: prepared.context.contentPublicKey,
+            ...(prepared.accountXWingPublicKey ? { accountXWingPublicKey: prepared.accountXWingPublicKey } : {}),
           }) };
         } else data = openedCreated;
         signal?.throwIfAborted();

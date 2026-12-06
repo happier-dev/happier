@@ -19,6 +19,7 @@ import { SessionOrganizationSnapshotRequestSchema, SessionOrganizationSnapshotRe
 import { CreateOrUpdateSessionOrganizationFolderResponseSchema, DeleteSessionOrganizationFolderResponseSchema, SetSessionFolderAssignmentResponseSchema, SetWorkflowFolderAssignmentResponseV1Schema } from '@happier-dev/protocol/sessions/organization/mutations';
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, AccountApiTokensServerErrorV1Schema, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, AccountApiTokensCreateActionInputV1Schema, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensUpdateActionInputV1Schema, AccountApiTokensUpdateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
+import { AccountApiTokensCreateHttpInputV1Schema, type AccountApiTokenEncryptionAccessV2, type AccountApiTokensCreateHttpInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { ProjectWorkerActionInputSchemasV1 } from '@happier-dev/protocol/actions/specs/projectWorkers';
 import type { ActionExecuteFailure, ActionExecutorDeps, ActionExecutorContext, ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol';
 import { createAccountServerWorkspaceWorkerPreferenceClient } from '@/api/workspaces/workspaceWorkerPreferences';
@@ -142,6 +143,10 @@ export type AccountServerActionDeps = Pick<
 type AccountServerActionFixedHome =
   | Readonly<{ serverId?: undefined; serverHttpBaseUrl?: undefined }>
   | Readonly<{ serverId: string; serverHttpBaseUrl: string }>;
+
+type DirectAccountApiTokenReissue = Omit<AccountApiTokensCreateHttpInputV1, 'encryption'> & Readonly<{
+  encryption: Readonly<{ access: AccountApiTokenEncryptionAccessV2 }>;
+}>;
 
 type AccountServerActionParams<TInputSchema extends z.ZodMiniType, TOutputSchema extends z.ZodMiniType> = Readonly<{
   headers: Readonly<Record<string, string>>;
@@ -270,7 +275,12 @@ export function createAccountServerActionDeps(input: Readonly<{
   /** The daemon shares History across invocations of its finite Action executor. */
   usageHistoryPort?: ReturnType<typeof import('@/usage/readCliUsageHistory').createCliUsageHistoryPort>;
   /** Optional process-lifetime endpoint binding for long-lived executors such as MCP. */
-}> & AccountServerActionFixedHome): AccountServerActionDeps {
+}> & AccountServerActionFixedHome): AccountServerActionDeps & Readonly<{
+  reissueDirectAccountApiToken: (
+    body: DirectAccountApiTokenReissue,
+    signal?: AbortSignal,
+  ) => Promise<z.output<typeof AccountApiTokensCreateActionOutputV1Schema> | ActionExecuteFailure>;
+}> {
   if (
     (input.serverId === undefined) !== (input.serverHttpBaseUrl === undefined)
     || (input.serverId !== undefined && input.serverId.trim().length === 0)
@@ -484,6 +494,27 @@ export function createAccountServerActionDeps(input: Readonly<{
       return { ok: false, errorCode: 'rate_limited', error: 'rate_limited' };
     }
     return { ok: false, errorCode: 'api_token_operation_failed', error: 'api_token_operation_failed' };
+  };
+  const dispatchAccountApiTokenCreate = async (
+    body: unknown,
+    headers: Readonly<Record<string, string>>,
+    signal?: AbortSignal,
+  ) => {
+    const { sideEffectClass } = getActionSpec('account.apiTokens.create');
+    const dispatch = await dispatchAccountServerActionHttpRequest({
+      headers,
+      method: 'POST',
+      path: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1,
+      body,
+      ...(signal ? { signal } : {}),
+      sideEffectClass,
+    });
+    if (!dispatch.ok) return dispatch;
+    return readAccountApiTokenHttpFailure(dispatch.response) ?? settleAccountServerActionHttpOutput({
+      data: dispatch.response.data,
+      outputSchema: AccountApiTokensCreateActionOutputV1Schema,
+      sideEffectClass,
+    });
   };
   const prepareApiTokenBody = async (actionId: 'account.apiTokens.create' | 'account.apiTokens.update', value: unknown,
     context: ActionExecutorContext) => {
@@ -2000,7 +2031,6 @@ export function createAccountServerActionDeps(input: Readonly<{
     accountApiTokensCreateAction: async ({ input: actionInput, context: actionContext, signal }) => {
       const targetMismatch = await accountServerTargetMismatch(actionContext);
       if (targetMismatch) return targetMismatch;
-      const spec = getActionSpec('account.apiTokens.create');
       const prepared = await prepareApiTokenBody('account.apiTokens.create', actionInput,
         signal ? { ...actionContext, signal } : actionContext);
       if (!prepared.ok) return prepared;
@@ -2014,22 +2044,7 @@ export function createAccountServerActionDeps(input: Readonly<{
       });
       if (!requestHeaders.ok) return externalActionHeaderRefusalFailure(requestHeaders);
       await prepared.assertCurrent();
-      const dispatch = await dispatchAccountServerActionHttpRequest({
-        headers: requestHeaders.headers,
-        method: 'POST',
-        path: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1,
-        body,
-        ...(signal ? { signal } : {}),
-        sideEffectClass: spec.sideEffectClass,
-      });
-      if (!dispatch.ok) return dispatch;
-      const failure = readAccountApiTokenHttpFailure(dispatch.response);
-      if (failure) return failure;
-      return settleAccountServerActionHttpOutput({
-        data: dispatch.response.data,
-        outputSchema: AccountApiTokensCreateActionOutputV1Schema,
-        sideEffectClass: spec.sideEffectClass,
-      });
+      return dispatchAccountApiTokenCreate(body, requestHeaders.headers, signal);
     },
     accountApiTokensUpdateAction: async ({ input: actionInput, context: actionContext, signal }) => {
       const targetMismatch = await accountServerTargetMismatch(actionContext);
@@ -2241,19 +2256,27 @@ export function createAccountServerActionDeps(input: Readonly<{
       });
     },
   };
-  return { ...deps, publicProfileActions: bindPublicProfileActionPorts({
-    homeDomainAction: deps.homeDomainAction!, usage: deps.usageActions, buildSnapshot: buildPublicProfileSnapshot,
-    assertCurrent: async context => {
-      context.signal?.throwIfAborted();
-      const mismatch = await accountServerTargetMismatch(context);
-      if (mismatch) throw Object.assign(new Error(mismatch.error), { code: mismatch.errorCode });
-      if (input.isCredentialCurrent && !await input.isCredentialCurrent()) {
-        throw Object.assign(new Error('credential_scope_retired'), { code: 'credential_scope_retired' });
-      }
-    },
-    getRepository: async (selector, context) => {
-      const { readScmHostingRepository } = await import('@/scm/hostingProviders/readRepository');
-      return await readScmHostingRepository({ selector, signal: context.signal });
-    },
-  }) };
+  return {
+    ...deps,
+    reissueDirectAccountApiToken: (body, signal) => dispatchAccountApiTokenCreate(
+      AccountApiTokensCreateHttpInputV1Schema.parse(body),
+      { Authorization: `Bearer ${input.token}` },
+      signal,
+    ),
+    publicProfileActions: bindPublicProfileActionPorts({
+      homeDomainAction: deps.homeDomainAction!, usage: deps.usageActions, buildSnapshot: buildPublicProfileSnapshot,
+      assertCurrent: async context => {
+        context.signal?.throwIfAborted();
+        const mismatch = await accountServerTargetMismatch(context);
+        if (mismatch) throw Object.assign(new Error(mismatch.error), { code: mismatch.errorCode });
+        if (input.isCredentialCurrent && !await input.isCredentialCurrent()) {
+          throw Object.assign(new Error('credential_scope_retired'), { code: 'credential_scope_retired' });
+        }
+      },
+      getRepository: async (selector, context) => {
+        const { readScmHostingRepository } = await import('@/scm/hostingProviders/readRepository');
+        return await readScmHostingRepository({ selector, signal: context.signal });
+      },
+    }),
+  };
 }
