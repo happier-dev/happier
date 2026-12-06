@@ -1,5 +1,5 @@
 {
-  "basis": "Signed-in cold Home with a populated first usable viewport. Application bodies reserve compact bootstrap facts and one page of row summaries. Asset requests that appear in the HTTP census are evaluated individually. Push bytes remain in the regular census byte table.",
+  "basis": "Signed-in cold Home with a populated first usable viewport. The core roster target is four HTTP requests. Allow one exact personal layout read when the cold viewport has no current layout projection. Application bodies reserve compact bootstrap facts, one page of row summaries, and the addressed layout. Asset requests that appear in the HTTP census are evaluated individually. Push bytes remain in the regular census byte table.",
   "operations": [
     {
       "id": "load-shell",
@@ -79,6 +79,27 @@
           "endpoint": "POST /v2/sessions/query",
           "verb": "SELECT",
           "table": "Session",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "restore-home-layout",
+      "consumer": "Home widgets and section visibility",
+      "reason": "feature",
+      "why": "Read the exact personal layout Artifact to resolve which sections and widgets this Account draws. A current held revision serves subsequent presentation.",
+      "http": [
+        {
+          "endpoint": "POST /v1/artifacts/read",
+          "count": 1,
+          "bytes": 8192
+        }
+      ],
+      "sql": [
+        {
+          "endpoint": "POST /v1/artifacts/read",
+          "verb": "SELECT",
+          "table": "Artifact",
           "count": 1
         }
       ]

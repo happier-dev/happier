@@ -191,7 +191,7 @@ function useHomeHubAccountStore(enabled = true, prepaint = false) {
                     // `storage` above; a reconnect re-reads only a layout whose last read did not succeed.
                     const reconnect = apiSocket.onReconnected(() => { if (domain.getSnapshot().status !== 'ready') invalidate(true); });
                     detach = () => { invalidation.stop(); unsubscribe(); reconnect(); };
-                    invalidate(true);
+                    invalidate(domain.getSnapshot().status !== 'ready');
                 }
                 return () => { if (references > 0 && --references === 0) { detach?.(); detach = null; } };
             } };

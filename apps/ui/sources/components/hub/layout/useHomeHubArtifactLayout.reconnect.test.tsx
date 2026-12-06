@@ -77,8 +77,11 @@ it('does not re-read the Home layout Artifact when initial header-only storage.a
     };
     answerVersion(1);
     storage.setState({ isDataReady: true, profileScope: scope, settingsScope: scope, artifacts: {} });
-    const hook = await renderHook(useHomeHubArtifactLayout, { wrapper: ({ children }: React.PropsWithChildren) =>
-        <InjectedAuthProvider credentials={connection!.credentials}>{children}</InjectedAuthProvider> });
+    const hook = await renderHook((enabled: boolean) => useHomeHubArtifactLayout(enabled), {
+        initialProps: true,
+        wrapper: ({ children }: React.PropsWithChildren) =>
+            <InjectedAuthProvider credentials={connection!.credentials}>{children}</InjectedAuthProvider>,
+    });
     await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
     const layoutReads = () => homes.requests.filter(request => request.serverId === serverId
         && (request.path === '/v1/artifacts/read' || request.path === `/v1/artifacts/${artifactId}`)).length;
@@ -102,7 +105,13 @@ it('does not re-read the Home layout Artifact when initial header-only storage.a
     await new Promise(resolve => setTimeout(resolve, 100));
     expect(layoutReads()).toBe(before);
 
-    // A genuinely newer headerVersion still invalidates and re-reads.
+    await hook.rerender(false);
+    await hook.rerender(true);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect.soft(layoutReads()).toBe(before);
+
+    // A genuinely newer headerVersion still invalidates and re-reads on reopening.
+    await hook.rerender(false);
     answerVersion(2);
     await act(async () => {
         storage.getState().applyArtifacts([{
@@ -117,5 +126,6 @@ it('does not re-read the Home layout Artifact when initial header-only storage.a
             isDecrypted: true,
         } as never]);
     });
+    await hook.rerender(true);
     await vi.waitFor(() => expect(layoutReads()).toBe(before + 1));
 });
