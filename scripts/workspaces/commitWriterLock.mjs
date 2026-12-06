@@ -66,33 +66,46 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
   const path = commitGateLockPath(repo);
   const queue = `${path}.writers`;
   mkdirSync(queue, { recursive: true, mode: 0o700 });
-  const draft = mkdtempSync(join(queue, '.writer-'));
-  const ticket = openSync(join(draft, 'writer'), 'wx+', 0o600);
   const at = Number(arrival);
   const arrived = String(Number.isSafeInteger(at) && at > 0 ? at : Date.now()).padStart(16, '0');
   // Keep the existing sortable ticket spelling so writers already waiting see the priority too.
   const priorityPrefix = '0'.repeat(16);
-  const suffix = basename(draft).slice('.writer-'.length);
-  const priorityName = `${priorityPrefix}-${arrived}${suffix}`;
-  let name = restoresHead ? priorityName : `${arrived}-${suffix}`;
-  let dir = draft;
+  let ticket;
   let mark;
   let lock;
   let lockedAt;
+
+  const enterQueue = async priority => {
+    const draft = mkdtempSync(join(queue, '.writer-'));
+    const suffix = basename(draft).slice('.writer-'.length);
+    const priorityName = `${priorityPrefix}-${arrived}${suffix}`;
+    const name = priority ? priorityName : `${arrived}-${suffix}`;
+    ticket = { dir: draft, fd: undefined, name, priorityName };
+    ticket.fd = openSync(join(draft, 'writer'), 'wx+', 0o600);
+    await flock(repo, ticket.fd, ['-x', '-n']);
+    writeFileSync(ticket.fd, JSON.stringify({ repo, ref: scopeRef, restoresHead: priority }));
+    renameSync(draft, join(queue, name));
+    ticket.dir = join(queue, name);
+  };
+  const leaveQueue = () => {
+    if (!ticket) return;
+    const { dir, fd } = ticket;
+    ticket = undefined;
+    try { rmSync(dir, { recursive: true, force: true }); }
+    finally { if (fd !== undefined) closeSync(fd); }
+  };
+
   try {
-    try { await flock(repo, ticket, ['-x', '-n']); }
+    try { await enterQueue(restoresHead); }
     catch (error) {
-      if (error.code !== 'ENOENT') throw error;
+      if (error.code !== 'ENOENT' || error.path !== 'flock') throw error;
       process.stderr.write('commit gate: no flock on this host; plain compare-and-swap\n');
       return await withoutLock();
     }
-    writeFileSync(ticket, JSON.stringify({ repo, ref: scopeRef, restoresHead }));
-    renameSync(draft, join(queue, name));
-    dir = join(queue, name);
 
     const tickets = () => readdirSync(queue).filter(entry => /^\d{16}-\w+$/u.test(entry));
     const pendingPredecessor = () => tickets().sort().find(entry => {
-      if (entry >= name) return false;
+      if (entry >= ticket.name) return false;
       let record;
       // A live writer rewrites its ticket in place when it is promoted, so a concurrent reader
       // can see a partial file. Only a live writer is ever mid-write: treat it as pending.
@@ -112,9 +125,10 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
 
     // Dead ordinary writers never delay a live writer. Reap their records outside the ref lock.
     for (const entry of tickets()) {
-      if (entry < name && !entry.startsWith(priorityPrefix)) await pruneTicket(entry, false);
+      if (entry < ticket.name && !entry.startsWith(priorityPrefix)) await pruneTicket(entry, false);
     }
     let prepared;
+    let yielded = false;
     for (;;) {
       if (plan && !prepared) prepared = await plan();
       const predecessor = pendingPredecessor();
@@ -132,18 +146,12 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
         const head = plan && currentHead();
         if (plan && prepared.head !== head) {
           prepared = refresh && await refresh(prepared, head);
-          if (!prepared) {
-            // Reserve the next publication turn using the same ticket that
-            // already protects verified HEAD repairs. Keep admission outside flock.
-            if (refresh && name !== priorityName) {
-              writeFileSync(join(dir, 'writer'), JSON.stringify({ repo, ref: scopeRef, restoresHead: true }));
-              renameSync(dir, join(queue, priorityName));
-              name = priorityName;
-              dir = join(queue, name);
-            }
-            console.error(refresh
-              ? 'commit gate: prepared ref moved; priority recheck before publication'
-              : 'commit gate: prepared ref moved; rechecking before publication');
+          if (!prepared && yielded && refresh && ticket.name !== ticket.priorityName) {
+            // Reserve a publication turn after the one off-queue retry.
+            writeFileSync(join(ticket.dir, 'writer'), JSON.stringify({ repo, ref: scopeRef, restoresHead: true }));
+            renameSync(ticket.dir, join(queue, ticket.priorityName));
+            ticket.name = ticket.priorityName;
+            ticket.dir = join(queue, ticket.name);
           }
         }
         if (!plan || prepared) break;
@@ -151,6 +159,19 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
       closeSync(lock);
       lock = undefined;
       lockedAt = undefined;
+      if (plan && !prepared) {
+        if (yielded) {
+          console.error('commit gate: prepared ref moved again; priority recheck before publication');
+        } else {
+          yielded = true;
+          console.error('commit gate: prepared ref moved; releasing writer ticket during recheck');
+          leaveQueue();
+          prepared = await plan();
+          // Waiters may still be opening the previous ticket. Each admission uses a new
+          // path and inode while keeping the original arrival's ordering stamp.
+          await enterQueue(false);
+        }
+      }
     }
     mark = `${path}.holder`;
     writeFileSync(mark, `pid=${process.pid} since=${new Date().toISOString().slice(11, 19)}Z msg=${label}\n`);
@@ -160,8 +181,7 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
     finally {
       if (lock !== undefined) closeSync(lock);
       const holdMs = lockedAt === undefined ? undefined : performance.now() - lockedAt;
-      try { rmSync(dir, { recursive: true, force: true }); }
-      finally { closeSync(ticket); }
+      leaveQueue();
       if (holdMs !== undefined && mark) onPublishedHold?.(holdMs);
     }
   }

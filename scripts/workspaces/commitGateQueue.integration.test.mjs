@@ -30,6 +30,9 @@ async function writerFixture(t) {
       await prepare?.();
       return { head };
     },
+    refresh: (prepared, head) => {
+      if (git('rev-parse', prepared.head + '^{tree}') === git('rev-parse', head + '^{tree}')) return { head };
+    },
   }, (publish, { head }) => {
     const commit = git('commit-tree', tree, '-p', head, '-m', 'writer ' + arrival);
     publish({ commit, head, reason: 'writer fixture' });
@@ -66,6 +69,64 @@ test('three ordinary writers publish in arrival order even when newer writers pr
       await Promise.all([oldest, middle, newest]);
     }
     assert.equal(git('log', '-3', '--reverse', '--format=%s'), 'writer 1\nwriter 2\nwriter 3');
+  });
+
+test('a stale priority writer lets disjoint writers publish during a full recheck',
+  { skip: !hasFlock, timeout: 10_000 }, async t => {
+    const { repo, git, start } = await writerFixture(t);
+    const entered = Promise.withResolvers();
+    const invalidate = Promise.withResolvers();
+    const retrying = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const checkedHeads = [];
+    let invalidatedBy;
+    const slow = withCommitLock({
+      repo,
+      arrival: 1,
+      restoresHead: true,
+      async plan() {
+        const head = git('rev-parse', 'HEAD');
+        checkedHeads.push(head);
+        if (checkedHeads.length === 1) {
+          entered.resolve();
+          await invalidate.promise;
+        } else {
+          retrying.resolve();
+          await release.promise;
+        }
+        return { head };
+      },
+      refresh(prepared, head) {
+        if (prepared.head !== invalidatedBy) return;
+        // The small writers change only commit metadata in this lock-owner fixture.
+        assert.equal(git('rev-parse', head + '^{tree}'), git('rev-parse', prepared.head + '^{tree}'));
+        return { head };
+      },
+    }, (publish, { head }) => {
+      const commit = git('commit-tree', git('rev-parse', head + '^{tree}'), '-p', head, '-m', 'slow');
+      publish({ commit, head, reason: 'writer fixture' });
+      return head;
+    });
+
+    await entered.promise;
+    const base = git('rev-parse', 'HEAD');
+    invalidatedBy = git('commit-tree', git('rev-parse', 'HEAD^{tree}'), '-p', base, '-m', 'moving ref');
+    git('update-ref', 'HEAD', invalidatedBy, base);
+    const ready = [2, 3, 4].map(() => Promise.withResolvers());
+    const small = Promise.all(ready.map((writer, index) => start(index + 2, writer.resolve)));
+    await Promise.all(ready.map(writer => writer.promise));
+    try {
+      invalidate.resolve();
+      await retrying.promise;
+      assert.deepEqual(await Promise.race([small, delay(2_000, 'blocked', { ref: false })]), [2, 3, 4]);
+      assert.equal(checkedHeads.length, 2);
+    } finally {
+      invalidate.resolve();
+      release.resolve();
+      await Promise.all([small, slow]);
+    }
+    assert.equal(await slow, git('rev-parse', 'HEAD^'));
+    assert.equal(git('log', '-5', '--reverse', '--format=%s'), 'moving ref\nwriter 2\nwriter 3\nwriter 4\nslow');
   });
 
 test('an abandoned older ordinary ticket is reaped without blocking publication',
@@ -193,7 +254,7 @@ for (const dependencySucceeds of [false, true]) {
 
 for (const overlap of [false, true]) {
   test(overlap
-    ? 'a transitive producer change grants priority before the full recheck'
+    ? 'a transitive producer change allows three disjoint publications during the full recheck'
     : 'unrelated ref advances during preparation do not send a frozen packet back through admission', { skip: !hasFlock }, async t => {
     const repo = await mkdtemp(join(tmpdir(), 'happier-moving-commit-gate-'));
     t.after(() => rm(repo, { recursive: true, force: true }));
@@ -205,7 +266,7 @@ for (const overlap of [false, true]) {
     await write('selected.mjs', 'export const selected = 0;\n');
     await write('middle.mjs', "export { leaf } from './leaf.mjs';\n");
     await write('leaf.mjs', 'export const leaf = 0;\n');
-    await write('later.txt', 'base\n');
+    for (const index of [1, 2, 3]) await write(`later-${index}.txt`, 'base\n');
     await write('unrelated.mjs', 'export const unrelated = 0;\n');
     git('add', '.');
     git('commit', '-qm', 'test: base');
@@ -215,32 +276,53 @@ for (const overlap of [false, true]) {
     await write('selected.mjs', selected + '\n');
     git('add', 'selected.mjs');
     const candidate = git('commit-tree', git('write-tree'), '-p', base, '-m', 'test: selected');
-    git('read-tree', base);
-    await write('later.txt', 'later\n');
-    git('add', 'later.txt');
-    const later = git('commit-tree', git('write-tree'), '-p', base, '-m', 'test: later writer');
+    const later = [];
+    for (const index of [1, 2, 3]) {
+      git('read-tree', base);
+      const path = `later-${index}.txt`;
+      await write(path, 'later\n');
+      git('add', path);
+      later.push(git('commit-tree', git('write-tree'), '-p', base, '-m', `test: later writer ${index}`));
+    }
     git('read-tree', base);
     await write('selected.mjs', 'export const selected = 2; // other lane working bytes\n');
     await write('message', 'test: selected\n');
+    for (const index of [1, 2, 3]) await write(`later-message-${index}`, `test: later writer ${index}\n`);
     await mkdir(join(repo, 'apps/stack/bin'), { recursive: true });
     await write('apps/stack/bin/hstack-exec', `#!/bin/sh
 set -eu
 while [ "$1" != -- ]; do shift; done; shift
 if [ -n "\${TEST_LATER:-}" ]; then
   "$@"
-  : > later-prepared
+  : > "later-prepared-$TEST_LATER"
   exit
 fi
+"$@"
 if [ -f admissions ] && [ -n "$TEST_OVERLAP" ]; then
-  TEST_LATER=1 HAPPIER_COMMIT_GATE_ARRIVED_AT=2 "$TEST_NODE" "$TEST_GATE" \
-    --candidate="$TEST_PEER" --ref="$TEST_REF" --packet="$PWD/later-packet" --message="$PWD/message" > later-log 2>&1 &
-  peer=$!
-  while [ ! -f later-prepared ]; do
-    if ! kill -0 "$peer" 2>/dev/null; then cat later-log >&2; exit 92; fi
+  index=0
+  for candidate in $TEST_PEERS; do
+    index=$((index + 1))
+    (
+      TEST_LATER=$index HAPPIER_COMMIT_GATE_ARRIVED_AT=$((index + 1)) "$TEST_NODE" "$TEST_GATE" \
+        --candidate="$candidate" --ref="$TEST_REF" --packet="$PWD/later-packet" --message="$PWD/later-message-$index"
+      : > "later-published-$index"
+    ) > "later-log-$index" 2>&1 &
+    peer=$!
+    while [ ! -f "later-prepared-$index" ]; do
+      if ! kill -0 "$peer" 2>/dev/null; then cat "later-log-$index" >&2; exit 92; fi
+      sleep 0.02
+    done
+  done
+  # The exact preparation has already captured its parent. Keep its process open
+  # to establish that publication can advance while this retry is still running.
+  for attempt in $(seq 1 200); do
+    if [ -f later-published-1 ] && [ -f later-published-2 ] && [ -f later-published-3 ]; then
+      : > published-during-recheck
+      break
+    fi
     sleep 0.02
   done
 fi
-"$@"
 printf '%s\n' admitted >> admissions
 if [ "$(wc -l < admissions)" -eq 1 ]; then
   for value in 1 2; do
@@ -261,7 +343,7 @@ if [ "$(wc -l < admissions)" -eq 1 ]; then
 fi
   `, { mode: 0o755 });
     const env = { ...process.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: '1', TEST_OVERLAP: overlap ? 'yes' : '',
-      TEST_NODE: process.execPath, TEST_GATE: gate, TEST_PEER: later, TEST_REF: ref };
+      TEST_NODE: process.execPath, TEST_GATE: gate, TEST_PEERS: later.join(' '), TEST_REF: ref };
     const child = spawn(process.execPath, [gate, '--candidate=' + candidate, '--ref=' + ref,
       '--packet=' + join(repo, 'packet'), '--message=' + join(repo, 'message')], { cwd: repo, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '';
@@ -271,13 +353,12 @@ fi
     const winners = (await readFile(join(repo, 'winners'), 'utf8')).trim().split('\n');
     assert.equal(winners.length, 2);
     if (overlap) {
-      const expires = performance.now() + 10_000;
-      while (git('show', 'HEAD:later.txt') !== 'later') {
-        assert.ok(performance.now() < expires, await readFile(join(repo, 'later-log'), 'utf8'));
-        await delay(20);
-      }
-      assert.equal(git('rev-parse', 'HEAD^^'), winners[1]);
-      assert.match(output, /priority recheck before publication/u);
+      assert.equal(await access(join(repo, 'published-during-recheck')).then(() => true, () => false), true,
+        'three disjoint packets published before the retry returned');
+      assert.equal(git('rev-parse', 'HEAD~4'), winners[1]);
+      assert.equal(git('log', '-4', '--reverse', '--format=%s'),
+        'test: later writer 1\ntest: later writer 2\ntest: later writer 3\ntest: selected');
+      assert.match(output, /reused preparation after disjoint ref advance/u);
       assert.equal(git('show', 'HEAD:leaf.mjs'), 'export const leaf = 2;');
     } else {
       assert.equal(git('rev-parse', 'HEAD^'), winners[1]);

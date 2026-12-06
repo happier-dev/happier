@@ -265,14 +265,14 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk) {
   const STAR = /^\s*export\s+\*\s+from\s+['"]([^'"]+)['"]/gmu;
   // Barrels re-export many modules: read each re-export level in one Git batch, not one process per file.
   // The textual star scan only batches I/O; the parsed tables still decide every verdict.
+  const prefetchedExports = new Set();
   const prefetchExportClosure = files => {
-    const visited = new Set();
-    for (let level = files; level.length;) {
+    for (let level = files.filter(file => !prefetchedExports.has(file)); level.length;) {
       prefetch(level);
-      for (const file of level) visited.add(file);
+      for (const file of level) prefetchedExports.add(file);
       level = [...new Set(level.filter(file => blobs.has(file) && EXPORT_PARSED.test(file)).flatMap(file =>
         [...read(file).matchAll(STAR)].map(match => resolveImport(file, match[1]))
-          .filter(target => target.kind === 'file').map(target => target.path)))].filter(file => !visited.has(file));
+          .filter(target => target.kind === 'file').map(target => target.path)))].filter(file => !prefetchedExports.has(file));
     }
   };
   // Every name a module exports, through its star re-exports (default is never re-exported by `*`).
@@ -580,6 +580,10 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk) {
           const diagnostic = source.parseDiagnostics[0];
           if (diagnostic) throw new Error(ts.flattenDiagnosticMessageText(diagnostic.messageText, ' '));
           const probes = [...resolved, ...additionalProbes.map(edge => ({ ...edge, target: resolveImport(file, edge.specifier) }))];
+          // The dirty probes also traverse named exports. Read their barrels before either
+          // probe can fall back to one synchronous Git process per member.
+          prefetchExportClosure([...new Set(probes
+            .filter(({ target, names }) => target.kind === 'file' && names.length).map(({ target }) => target.path))]);
           const checked = new Map();
           findMissingBindings(source, probes, changed, checked, true);
           findStrandedMembers(source, probes, checked);

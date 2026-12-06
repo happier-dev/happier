@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -51,6 +51,26 @@ test('post-commit producer closure can scan more source than fits as simultaneou
     `--base=${base}`, `--tree=${tree}`], { cwd: repo, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /commit gate: producer closure:/u);
+});
+
+test('the dirty producer probe batches blobs behind a wide star barrel', async t => {
+  const { repo, write, commit } = await fixture(t);
+  const producers = Array.from({ length: 24 }, (_, i) => `./leaf${i}.js`);
+  await Promise.all(producers.map((name, i) => write(`apps/ui/sources/${name.slice(2, -3)}.ts`,
+    `export const value${i} = { old: ${i} };\n`)));
+  await write('apps/ui/sources/barrel.ts', producers.map(name => `export * from '${name}';`).join('\n'));
+  const base = commit('apps/ui');
+  await write(hook, "import { value23 } from './barrel.js';\nexport const used = value23.added;\n");
+  const tree = commit(hook);
+  await write('apps/ui/sources/leaf23.ts', 'export const value23 = { old: 23, added: true };\n');
+  const trace = join(repo, 'git.trace');
+  const gate = fileURLToPath(new URL('./commitGate.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, [gate, `--base=${base}`, `--tree=${tree}`],
+    { cwd: repo, env: { ...process.env, GIT_TRACE: trace }, encoding: 'utf8' });
+  assert.match(result.stderr, /uncommitted producer member: .*value|uncommitted producer member: .* uses added/u);
+  const calls = await readFile(trace, 'utf8');
+  assert.equal((calls.match(/built-in: git cat-file blob /gu) ?? []).length, 0,
+    'read the barrel and its leaves in batches before probing members');
 });
 
 test('c456ebb6c75: a new call cannot rely on an import only in the checkout', async t => {
