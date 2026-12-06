@@ -92,6 +92,8 @@ export function useProviderConnectionModelsSection(input: Readonly<{
     const declaredManualModels = declaredConnectionId.success
         ? providerCatalog?.data?.manualModelsByConnectionId[declaredConnectionId.data] : undefined;
     const [editorError, setEditorError] = React.useState<string | null>(null);
+    // An unreadable context window is said once, under its own field; the models draft above it stays valid.
+    const [contextWindowError, setContextWindowError] = React.useState<string | null>(null);
     const [savingManualModels, setSavingManualModels] = React.useState(false);
     const [refreshingCatalog, setRefreshingCatalog] = React.useState(false);
     const [operationError, setOperationError] = React.useState<OperationError | null>(null);
@@ -116,6 +118,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         setGenerationModelId(null);
         setOutputAllowanceText(null);
         setEditorError(null);
+        setContextWindowError(null);
         setEditorOpen(input.startAdding === true);
         manualDraftDirtyRef.current = false;
     }, [input.startAdding]);
@@ -448,7 +451,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
             /^\d+$/.test(contextWindowText) ? Number(contextWindowText) : Number.NaN,
         );
         if (parsed.success) return save(parsed.data);
-        setEditorError(t('settingsProviders.models.outputAllowanceInvalid'));
+        setContextWindowError(t('settingsProviders.models.outputAllowanceInvalid'));
         return false;
     }, [addManualModels, contextWindowText, editingModelId, generationModelId, saveOutputAllowance, updateManualModel]);
 
@@ -533,6 +536,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         loadCancelledProviderMayContinue: modelLoad.cancelledProviderMayContinue,
         editorOpen: editorOpen || generationModel !== null,
         editorError,
+        contextWindowError,
         manualModelText,
         manualContextWindowText,
         manualEffortLevels,
@@ -555,6 +559,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
             setEditorOpen(open);
             if (!open) {
                 setEditorError(null);
+                setContextWindowError(null);
                 if (editingModelId !== null) {
                     setEditingModelId(null);
                     setManualEffortLevels([]);
@@ -573,6 +578,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
             if (!accountStillCurrent()) return;
             setManualContextWindowText(text);
             setEditorError(null);
+            setContextWindowError(null);
         },
         onManualEffortLevelsChange: (levels: ProviderReasoningEffortLevelV1[]) => {
             if (!accountStillCurrent()) return;
@@ -584,6 +590,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
             if (!accountStillCurrent() || editConnectionId !== connectionId || !declared) return;
             setManualModelText('');
             setEditorError(null);
+            setContextWindowError(null);
             setEditingModelId(modelId);
             setManualContextWindowText(String(declared.contextWindowTokens ?? ''));
             setManualEffortLevels(declared.reasoningEffortLevels ?? []);
@@ -596,6 +603,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
             setManualEffortLevels([]);
             setEditingModelId(null);
             setEditorError(null);
+            setContextWindowError(null);
             setOutputAllowanceText(null);
             setGenerationModelId(modelId);
             setEditorOpen(true);

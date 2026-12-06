@@ -538,6 +538,27 @@ describe('ProviderConnectionModelsSection', () => {
         expect(sectionState(screen).manualEffortLevels).toEqual([]);
     });
 
+    it('says an unreadable context window once, at its own field, and keeps the models draft', async () => {
+        const screen = await renderScreen(<ModelsSectionHost connectionId="pc_a" />);
+        await act(async () => {
+            await vi.waitFor(() => expect(renderedModelRowCount(screen)).toBe(1));
+        });
+        await openManualEditor(screen);
+        await act(async () => {
+            screen.findByTestId('provider-manual-model-ids')!.props.onChangeText?.('model-a');
+            screen.findByTestId('provider-manual-model-context-window')!.props.onChangeText?.('12k');
+        });
+        await act(async () => { await screen.findByType(InlineAddExpander).props.onSave?.(); });
+
+        expect(stored.writes).toBe(0);
+        expect(screen.findByTestId('provider-manual-model-context-window.error')).not.toBeNull();
+        expect(screen.findByTestId('provider-manual-model-ids.error')).toBeNull();
+        expect(screen.findByType(InlineAddExpander).props.helpText).toBe('settingsProviders.models.addHelp');
+
+        await act(async () => { screen.findByTestId('provider-manual-model-context-window')!.props.onChangeText?.('128000'); });
+        expect(screen.findByTestId('provider-manual-model-context-window.error')).toBeNull();
+    });
+
     it('edits a manual model\'s levels without dropping its name or the levels it already declares', async () => {
         await restoreAccount('account-a', undefined, [{ id: 'manual-a', name: 'Acme A', reasoningEffortLevels: ['low', 'high'], contextWindowTokens: 32768, addedAt: 1 }]);
         await account.selectMachine(account.serverId, 'machine-a');
