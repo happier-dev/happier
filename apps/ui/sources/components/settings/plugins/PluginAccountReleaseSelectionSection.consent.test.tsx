@@ -112,7 +112,10 @@ it('enables Account hosting only after the explicit hosting control is selected'
     expect(screen.findByTestId('release.clearCache')).toBeNull();
 });
 
-it('settles a Project scope edit and visibly refuses a stale revision from the same picker', async () => {
+it.each([
+    { source: 'on the server', refreshProjection: false },
+    { source: 'in the refreshed Account projection', refreshProjection: true },
+])('settles a Project scope edit and reports a conflict when the revision changed $source', async ({ refreshProjection }) => {
     vi.stubGlobal('window', { addEventListener() {}, removeEventListener() {},
         setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout });
     vi.stubGlobal('document', { addEventListener() {}, removeEventListener() {} });
@@ -121,25 +124,30 @@ it('settles a Project scope edit and visibly refuses a stale revision from the s
         machineId: 'machine-alpha', rootPath: '/alpha', label: 'Alpha', projectKey: 'alpha', createdAtMs: 1 }] });
     const screen = await renderScreen(<PluginProjectScopeItem pluginId={pluginId} testID="projectScope" />);
     const menu = () => screen.findAllByType(DropdownMenu)[0]!.props;
+    const open = async () => { await act(async () => { menu().onOpenChange(true); }); };
     const select = async (id: string) => {
-        await act(async () => { menu().onOpenChange(true); });
         await act(async () => { menu().onSelect(id); });
         await act(async () => { menu().onOpenChange(false); });
     };
     expect(menu().items.map((item: { id: string }) => item.id)).toContain('alpha');
+    await open();
     await select('alpha');
     await waitForHomeGovernance(() => expect(reader.readCurrentAccountIntent(pluginId)).toMatchObject({
         revision: 'intent-2', projectScope: { kind: 'only', projectKeys: ['alpha'] },
     }));
+    await open();
     advanceRevision();
+    if (refreshProjection) {
+        await act(async () => { await getSyncSingleton().refreshPluginAccountAvailability(); });
+        await waitForHomeGovernance(() => expect(reader.readCurrentAccountIntent(pluginId)?.revision).toBe('intent-external'));
+    }
     await select('__allProjects__');
-    await waitForHomeGovernance(() => expect(attempts).toHaveLength(2));
-    expect(attempts).toMatchObject([
-        { expectedRevision: 'intent-1', projectScope: { kind: 'only', projectKeys: ['alpha'] } },
-        { expectedRevision: 'intent-2', projectScope: null },
-    ]);
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('settings.writeContextChanged'));
+    expect(attempts).toMatchObject(refreshProjection
+        ? [{ expectedRevision: 'intent-1', projectScope: { kind: 'only', projectKeys: ['alpha'] } }]
+        : [{ expectedRevision: 'intent-1', projectScope: { kind: 'only', projectKeys: ['alpha'] } },
+            { expectedRevision: 'intent-2', projectScope: null }]);
     expect(readIntent().projectScope).toEqual({ kind: 'only', projectKeys: ['alpha'] });
-    await waitForHomeGovernance(() => expect(screen.findByTestId('projectScope.refusal')).not.toBeNull());
 });
 
 it('lists both Account Projects from one census when the Store scope opens cold', async () => {

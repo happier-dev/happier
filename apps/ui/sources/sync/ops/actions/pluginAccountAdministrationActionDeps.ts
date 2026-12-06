@@ -35,9 +35,10 @@ export function createPluginAccountAdministrationActionDeps(account: Pick<LazyAc
         if (actionId === PLUGIN_PROJECT_SCOPE_SET_ACTION_ID) {
             const edit = inputs[actionId].parse(input);
             const intent = reader.readCurrentAccountIntent(edit.pluginId);
+            if (intent === undefined) return { kind: 'unavailable' as const };
             // The unedited fields must come from the same revision as the submitted edit.
-            if (intent === undefined || (intent?.revision ?? null) !== edit.expectedRevision) {
-                return { kind: 'unavailable' as const };
+            if ((intent?.revision ?? null) !== edit.expectedRevision) {
+                return { kind: 'conflict' as const };
             }
             const setter = createActivePluginAccountAvailabilityIntentSetter({ captureLifetime: () => lifetime });
             // Preserve the unedited fields and forward the revision of the editor's original selection to the CAS.
