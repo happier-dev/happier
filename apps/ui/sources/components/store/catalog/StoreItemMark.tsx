@@ -23,11 +23,16 @@ import { ProviderIcon } from '@/providers/connection/ProviderIcon';
 import type { StoreKind } from './storeKinds';
 
 /** Each kind's glyph for Store navigation, Discover kind tiles and non-plugin items without artwork. */
-export const STORE_KIND_GLYPHS: Readonly<Record<StoreKind | 'bot', IconName>> =
+type StoreMarkKind = StoreKind | 'designTemplate' | 'workflow';
+
+export const STORE_KIND_GLYPHS: Readonly<Record<StoreMarkKind | 'bot', IconName>> =
   {
     app: 'rocket-launch',
     theme: 'palette',
     designSystem: 'stack',
+    designTemplate: 'layout',
+    workflow: 'tree-structure',
+    asset: 'image',
     pet: 'paw-print',
     browserExtension: 'globe',
     mcpServer: 'plug',
@@ -48,7 +53,7 @@ const GLYPH_PX = 20;
  * holds; the same item yields the same facts on Discover, a kind page, Search and its listing.
  */
 export type StoreMarkFacts = Readonly<{
-  kind: StoreKind;
+  kind: StoreMarkKind;
   title: string;
   /** Artwork its listing admitted (a registry item's icon). */
   brand?: HostCatalogMark | null;

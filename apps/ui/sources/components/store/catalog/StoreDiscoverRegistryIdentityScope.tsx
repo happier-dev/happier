@@ -40,6 +40,7 @@ export function StoreDiscoverRegistryIdentityScope(props: Readonly<{
     const theme = useKindIdentities('theme', projection.sources, props.presented);
     const pet = useKindIdentities('pet', projection.sources, props.presented);
     const designSystem = useKindIdentities('designSystem', projection.sources, props.presented);
+    const asset = useKindIdentities('asset', projection.sources, props.presented);
     const allItems = React.useMemo(
         () => [
             ...projection.items,
@@ -53,8 +54,9 @@ export function StoreDiscoverRegistryIdentityScope(props: Readonly<{
             ...theme,
             ...pet,
             ...designSystem,
+            ...asset,
         ],
-        [projection.items, skill, mcpServer, agent, plugin, app, starter, browserExtension, theme, pet, designSystem],
+        [projection.items, skill, mcpServer, agent, plugin, app, starter, browserExtension, theme, pet, designSystem, asset],
     );
     return <StoreRegistryIdentityProvider items={allItems}>{props.children}</StoreRegistryIdentityProvider>;
 }
