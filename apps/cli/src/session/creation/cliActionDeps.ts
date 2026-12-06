@@ -387,7 +387,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
     },
     sessionSpawnNew: async (input, continuation) => {
       const [{ resolveSessionSpawnManagedDefaults }, { createAccountServerActionDeps },
-        { agentSupportsSpawnConnectedServicesDefaults, requireSessionSpawnConnectedServicesPurposeCatalog },
+        { requireSessionSpawnConnectedServicesPurposeCatalog },
         { readSessionCreationAgentTarget }] = await Promise.all([
         import('./resolveSessionSpawnManagedDefaults'), import('@/api/accountServerActionDeps'),
         import('@/session/services/spawnConnectedServicesDefaults'), import('./resolveSessionCreationAgentTarget'),
@@ -949,12 +949,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             options: { ...candidateConfiguration?.options, [optionId]: { value: valueId, updatedAtMs } },
           };
         }
-        const purposeCatalog = defaultsContext && operation && agentSupportsSpawnConnectedServicesDefaults(resolvedAgentTarget.agentId)
-          ? defaultsContext.connectedPurposeCatalog?.status === 'ready' ? defaultsContext.connectedPurposeCatalog
-            : await requireSessionSpawnConnectedServicesPurposeCatalog({ credentials: defaultsCredentials,
-              operationContext: operation, ...(signal ? { signal } : {}) })
-          : undefined;
-        const defaultsSettings = pool ? poolSettings : operation?.readSnapshot()?.settings ?? poolSettings;
+        const defaultsSnapshot = operation?.readSnapshot();
+        let defaultsSettings = pool ? poolSettings : defaultsSnapshot?.settings ?? poolSettings;
         const defaults = await resolveSessionSpawnManagedDefaults({ executionTarget, agentTarget, projectContext,
           approvalProfileId, primaryTeamId, initialAccess, teamCredentialBindings,
           permissionMode: requestedPermissionMode, modelSelection: poolModelSelection ?? requestedModelSelection,
@@ -962,14 +958,22 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           connectedServices: poolBindings ?? (birthContext?.connectedServices === null ? null : requestedConnectedServices),
           identity, attestedContext, isolationOverride, sourceContext,
           ...(input.sessionPlacement ? { sessionPlacement: input.sessionPlacement } : {}) }, {
-          agentId: resolvedAgentTarget.agentId, accountSettings: defaultsSettings,
+          agentId: resolvedAgentTarget.agentId, get accountSettings() { return defaultsSettings; },
           openedMachineMetadata, startContext: context, admittedInput: input.admittedInput,
           ...(context?.sessionCreationDefaults ? { capturedContext: context.sessionCreationDefaults.context,
             authoredChoices: context.sessionCreationDefaults.authoredChoices,
             unavailableDefaults: context.sessionCreationDefaults.unavailableDefaults } : {}),
           ...(birthContext?.sessionPlacement ? { admittedWorkflowPlacement: birthContext.sessionPlacement } : {}),
           nativeSandboxAvailable: resolvedAgentTarget.nativeSandboxAvailable, machineIsolation,
-          ...(purposeCatalog ? { purposeCatalog } : {}),
+          purposeCatalog: defaultsSnapshot?.connectedPurposeCatalog,
+          ...(operation ? { readPurposeCatalog: async () => {
+            const catalog = await requireSessionSpawnConnectedServicesPurposeCatalog({
+              credentials: defaultsCredentials, operationContext: operation, signal,
+            });
+            // First activation may publish settings while retiring a legacy purpose source.
+            if (!pool) defaultsSettings = operation.readSnapshot()?.settings ?? poolSettings;
+            return catalog;
+          } } : {}),
           organizationPolicy: configuration.organizationPolicy,
           ...contextLoader,
           resolveTeamCredentialResourceCatalog: createSpawnConnectedServicesTeamResourceCatalogResolver({

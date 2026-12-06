@@ -116,6 +116,7 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   nativeSandboxAvailable?: boolean;
   accountSettings: unknown;
   purposeCatalog?: ConnectedAccountCatalogSnapshotV1;
+  readPurposeCatalog?: () => Promise<ConnectedAccountCatalogSnapshotV1>;
   organizationPolicy: OrganizationPolicyLoadResult;
   capturedContext?: ManagedSessionDefaultsContext;
   unavailableDefaults?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['unavailableDefaults'];
@@ -128,10 +129,7 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   signal?: AbortSignal;
 }>) {
   const targetKey = buildBackendTargetKeyV2(input.agentTarget);
-  const settings = params.accountSettings && typeof params.accountSettings === 'object' && !Array.isArray(params.accountSettings)
-    ? params.accountSettings as Readonly<Record<string, unknown>> : {};
-  const purposes = { agentId: params.agentId, accountSettings: settings, purposeCatalog: params.purposeCatalog };
-  const declarations = readAgentPurposeDefaults(purposes);
+  const declarations = readAgentPurposeDefaults({ agentId: params.agentId });
   const explicitPurposes = declarations.flatMap((entry): ManagedConnectedServiceDefaultV1[] => {
     if (input.connectedServices === null) return [{ ...entry, target: null, teamResource: null }];
     const binding = input.connectedServices?.bindingsByServiceId[buildQualifiedPluginContributionKey(entry.service)];
@@ -162,7 +160,23 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   }
   const sharedTeamIds = new Set(input.initialAccess?.grants.flatMap(({ subject }) => subject.kind === 'account' ? [] : [subject.teamId]));
   const policy = getOrganizationPolicySessionDefaults(params.organizationPolicy);
-  const memberDefaults = readSessionSpawnMemberDefaults(input.agentTarget, purposes);
+  // Explicit choices (including the native disposition for other optional
+  // sources) outrank saved member values. A policy lock also settles its
+  // purpose without consulting the member catalog.
+  const settledPurposes = new Set([
+    ...explicitPurposes,
+    ...(policy?.locked ? policy.values.connectedServicesByAgentTargetKey?.[targetKey] ?? [] : []),
+  ].map(entry => qualifiedPurposeKey(entry.purpose)));
+  const purposeCatalog = params.purposeCatalog?.status !== 'ready'
+    && declarations.some(entry => !settledPurposes.has(qualifiedPurposeKey(entry.purpose)))
+    && params.readPurposeCatalog
+    ? await params.readPurposeCatalog() : params.purposeCatalog;
+  const accountSettings = params.accountSettings;
+  const settings = accountSettings && typeof accountSettings === 'object' && !Array.isArray(accountSettings)
+    ? accountSettings as Readonly<Record<string, unknown>> : {};
+  const memberDefaults = readSessionSpawnMemberDefaults(input.agentTarget, {
+    agentId: params.agentId, accountSettings: settings, purposeCatalog,
+  });
   const captured = params.capturedContext ? { context: params.capturedContext, unavailableDefaults: params.unavailableDefaults }
     : readSessionSpawnConfigurationSource(input) === 'retained'
       ? { context: buildManagedSessionDefaultsContext({}), unavailableDefaults: params.unavailableDefaults }

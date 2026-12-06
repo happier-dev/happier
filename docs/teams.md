@@ -519,7 +519,10 @@ member preferences, without reading the custodian's Account settings. Its admitt
 Project, Team/Group and Home layers, explicit choices and locked policy still resolve
 through the same builder and resolver. Without an admitted Project selection, the
 no-box path omits Home and Team readers. A signed Account spawn may read Home's
-session-defaults projection without a Project. Recovery with retained source or provider
+session-defaults projection without a Project. Its connected-service defaults use the
+current requester purpose row when available. It reads a cold row only when a
+declared purpose can still take a saved member choice after explicit choices
+and organization locks. Recovery with retained source or provider
 configuration skips optional defaults reads. An unreadable layer is skipped independently;
 the creation context retains typed `unavailableDefaults` notes while the remaining layers
 resolve and creation continues. Already captured creation defaults are retained.

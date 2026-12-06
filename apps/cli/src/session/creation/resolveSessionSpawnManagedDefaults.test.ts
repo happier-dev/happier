@@ -185,6 +185,20 @@ describe('Session spawn defaults at admission', () => {
     });
     expect(resolved.connectedServices.bindingsByServiceId).not.toHaveProperty(serviceId);
   });
+  it('uses the admitted settings published while a cold purpose is loaded', async () => {
+    let settings = accountSettingsParse({});
+    const resolved = await resolveSessionSpawnManagedDefaults({ executionTarget: { serverId: 'home', machineId: 'machine' },
+      agentTarget: target }, {
+      agentId: 'codex', organizationPolicy: { status: 'absent' },
+      get accountSettings() { return settings; },
+      readPurposeCatalog: async () => {
+        settings = accountSettingsParse({ sessionDefaultPermissionModeByTargetKey: { [targetKey]: 'read-only' } });
+        return { status: 'ready', revision: 1, record: { key: 'purposes', value: { v: 1, bindings: [] } } };
+      },
+      readTeam: async () => team(), readHome: async () => ({ homeDefaults: null }),
+    });
+    expect(resolved.permissionMode).toBe('read-only');
+  });
   it.each([
     { caller: { kind: 'host' } as const, workKind: 'sessions', id: 'session' },
     { caller: { kind: 'workflowRun', runId: 'run', authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } as const, workKind: 'automationsWorkflows', id: 'workflow' },
@@ -289,6 +303,7 @@ describe('Session spawn defaults at admission', () => {
     { name: 'saved member defaults', surface: 'mcp' as const, layer: 'member', permission: 'read-only', modelId: 'member-model' },
     { name: 'CLI creation preparation reaches saved member defaults', surface: 'cli' as const, layer: 'member', permission: 'read-only', modelId: 'member-model' },
     { name: 'cold CLI preparation shares one Account settings read with admission', surface: 'cli' as const, layer: 'member', cold: true, permission: 'read-only', modelId: 'member-model' },
+    { name: 'cold explicit authentication does not request saved purposes', surface: 'mcp' as const, layer: 'explicit-source', cold: true, permission: 'safe-yolo', modelId: 'team-model' },
     { name: 'cold direct admission establishes the Account settings read baseline', surface: 'mcp' as const, layer: 'member', cold: true, permission: 'read-only', modelId: 'member-model' },
     { name: 'CLI Team Project defaults precede general member defaults', surface: 'cli' as const, layer: 'member', project: true, permission: 'safe-yolo', modelId: 'project-model' },
     { name: 'Machine approval profile is captured at Session birth', surface: 'cli' as const, layer: 'approval-machine', permission: 'safe-yolo', modelId: 'team-model' },
@@ -315,6 +330,7 @@ describe('Session spawn defaults at admission', () => {
     const custodianToken = `e30.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`;
     const reads: string[] = [];
     let settingsReads = 0;
+    let purposeReads = 0;
     const launched: SpawnDaemonSessionRequest[] = [];
     const groupsRead: string[] = [];
     let launchPool: SpawnSessionOptions['multiProviderPoolLaunchAdmission'];
@@ -377,6 +393,7 @@ describe('Session spawn defaults at admission', () => {
         return { status: 200, data: { version: 1, content: { t: 'plain', v: settings } } };
       }
       if ('cold' in testCase && String(url).endsWith('/v1/account/entity-rows/connected-accounts/purposes')) {
+        purposeReads++;
         return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: {
           key: 'purposes', value: ConnectedPurposeCatalogV1Schema.parse({ v: 1, bindings: [
             { purpose: purpose.purpose, target: { kind: 'account', account: { service, accountId: 'member-account' } } },
@@ -597,6 +614,7 @@ describe('Session spawn defaults at admission', () => {
       return;
     }
     const result = await spawn;
+    if ('cold' in testCase) expect(purposeReads).toBe(testCase.layer === 'explicit-source' ? 0 : 1);
     if (testCase.layer === 'multi-pool-forbidden') {
       expect(result).toMatchObject({ type: 'error', code: 'target_unavailable',
         failureCause: { errorCode: 'multi_provider_pool_unavailable' } });
@@ -651,9 +669,8 @@ describe('Session spawn defaults at admission', () => {
     expect(launched[0]).toMatchObject({ permissionMode: testCase.permission,
       ...(testCase.layer === 'team-resource' || testCase.layer === 'automatic' || testCase.layer === 'v2' ? {} : { modelSelection: model(testCase.modelId) }),
     });
-    // One settings acquisition plus the existing Connected Account purpose
-    // cutover's source read; preparation must not add a second acquisition.
-    if ('cold' in testCase) expect(settingsReads).toBe(2);
+    // A current destination row can satisfy demand without re-reading Account settings.
+    if ('cold' in testCase) expect(settingsReads).toBe(1);
     if ('project' in testCase) {
       expect(reads.filter(path => path.startsWith('/v1/projects/sources')))
         .toEqual(['/v1/projects/sources/selected']);
