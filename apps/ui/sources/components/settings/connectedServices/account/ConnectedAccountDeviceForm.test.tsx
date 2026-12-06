@@ -1,11 +1,12 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ConnectedAccountDeviceForm } from './ConnectedAccountDeviceForm';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
 import { installSignedOutAuthForTest } from '@/dev/testkit/fixtures/signedOutAuth';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { installTimerCensus } from '@/dev/testkit/performance/timerCensus';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 const openExternalUrlMock = vi.hoisted(() => vi.fn(async () => true));
 
@@ -17,14 +18,26 @@ vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks
 vi.mock('@/text', () => ({ t: (key: string) => key }));
 vi.mock('@/utils/url/openExternalUrl', () => ({ openExternalUrl: openExternalUrlMock }));
 
+const browser = await installBrowserRuntimeForTests({ url: 'https://device-code-form.test/' });
+let documentVisible = true;
+Object.defineProperty(browser.document, 'visibilityState', {
+    configurable: true,
+    get: () => documentVisible ? 'visible' : 'hidden',
+});
+
 await import('@/sync/ops/actions/defaultActionExecutor');
+const { ConnectedAccountDeviceForm } = await import('./ConnectedAccountDeviceForm');
 
 describe('ConnectedAccountDeviceForm', () => {
     let restoreAuth: () => void;
     beforeEach(async () => {
+        browser.activate();
+        documentVisible = true;
+        browser.document.dispatchEvent(new browser.window.Event('visibilitychange'));
         restoreAuth = installSignedOutAuthForTest();
     });
     afterEach(() => restoreAuth());
+    afterAll(() => browser.restore());
     it('opens the daemon-provided verification URL while automatic approval checks wait without duplicate recovery controls', async () => {
         const onPoll = vi.fn(async () => {});
         const onResume = vi.fn(async () => {});
@@ -129,5 +142,49 @@ describe('ConnectedAccountDeviceForm', () => {
 
         expect(onCancel).toHaveBeenCalledOnce();
         expect(screen.tree.findAll((node) => node.props.testID === 'connected-account-device:resume')).toHaveLength(0);
+    });
+
+    it.each(['layout', 'document'] as const)('stops the expiry countdown timer while %s is hidden and catches up on return', async (hiddenOwner) => {
+        vi.useFakeTimers();
+        const now = 1_700_000_000_000;
+        vi.setSystemTime(now);
+        const census = installTimerCensus();
+        let presented = true;
+        const props = { userCode: 'ABCD', expiresAtMs: now + 10_000, busy: false, onPoll: vi.fn(), onResume: vi.fn() };
+        const screen = await renderScreen(<ConnectedAccountDeviceForm {...props} />, {
+            wrapper: (wrapperProps) => (
+                <PluginSurfaceFocusEligibilityProvider active={presented}>
+                    {wrapperProps.children}
+                </PluginSurfaceFocusEligibilityProvider>
+            ),
+        });
+        const setVisible = async (active: boolean) => {
+            if (hiddenOwner === 'layout') {
+                presented = active;
+                await screen.update(<ConnectedAccountDeviceForm {...props} />);
+            } else {
+                await act(async () => {
+                    documentVisible = active;
+                    browser.document.dispatchEvent(new browser.window.Event('visibilitychange'));
+                });
+            }
+        };
+        try {
+            expect(vi.getTimerCount()).toBe(1);
+            await setVisible(false);
+            expect(vi.getTimerCount()).toBe(0);
+            const firesWhileVisible = census.readFires();
+            await act(async () => { vi.advanceTimersByTime(15_000); });
+            expect(census.readFires()).toEqual(firesWhileVisible);
+
+            // Returning after expiry immediately marks expired and keeps 0 timers running.
+            await setVisible(true);
+            expect(screen.findByTestId('connected-account-device:resume')).not.toBeNull();
+            expect(vi.getTimerCount()).toBe(0);
+        } finally {
+            await screen.unmount();
+            census.stop();
+            vi.useRealTimers();
+        }
     });
 });

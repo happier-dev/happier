@@ -50,14 +50,20 @@ function formatLeft(ms: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-/** Minutes and seconds left on the authorization link, ticking once a second while shown. */
+/** Minutes and seconds left on the authorization link, ticking once a second while shown until expiry. */
 function useTimeLeft(expiresAtMs: number): string {
   const [now, setNow] = React.useState(() => Date.now());
   const presented = useLayoutPresentationActive();
   useHostActivelyViewedEffect((viewed) => {
     if (!presented || !viewed) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
+    const current = Date.now();
+    setNow(current);
+    if (current >= expiresAtMs) return;
+    const timer = setInterval(() => {
+      const next = Date.now();
+      setNow(next);
+      if (next >= expiresAtMs) clearInterval(timer);
+    }, 1000);
     return () => clearInterval(timer);
   }, [expiresAtMs, presented]);
   return formatLeft(expiresAtMs - now);

@@ -94,14 +94,15 @@ function ActiveHomeWidgetPublication({ publisher, fingerprint, appState, subject
         refresh(false, () => mounted);
         return () => { mounted = false; };
     }, [refresh, appState, fingerprint, accountSubjects, offers, pendingActions, canPresentFailure]);
+    const hasPinnedWidgets = pinned.size > 0;
     React.useEffect(() => {
-        if (appState !== 'active') return;
+        if (appState !== 'active' || !hasPinnedWidgets) return;
         let mounted = true;
         const interval = setInterval(() => {
             refreshReads();
             refresh(true, () => mounted);
         }, homeWidgetRefreshIntervalMs);
         return () => { mounted = false; clearInterval(interval); };
-    }, [refresh, appState]);
+    }, [refresh, appState, hasPinnedWidgets]);
     return null;
 }

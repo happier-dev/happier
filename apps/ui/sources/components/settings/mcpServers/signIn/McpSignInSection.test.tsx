@@ -156,4 +156,52 @@ describe('MCP signing display lifecycle', () => {
       expect(remaining).toHaveLength(0);
     }
   });
+
+  it('retires the signing countdown interval once expiresAtMs has elapsed', async () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_000_000;
+    vi.setSystemTime(now);
+    const census = installTimerCensus(stack => stack.includes('McpSignInSection.tsx:') ? 'signing-display' : null);
+    const displayTimers = () => census.read().filter(timer => timer.consumer === 'signing-display' && timer.kind === 'interval');
+    const tree = await renderScreen(
+      <McpSignInSection
+        name="linear"
+        signIn={{
+          start: vi.fn(async () => {}),
+          cancel: vi.fn(async () => {}),
+          complete: vi.fn(async () => {}),
+          signOut: vi.fn(async () => {}),
+          busy: false,
+          view: {
+            state: 'signing',
+            authorizationUrl: 'https://issuer.test/authorize?state=abc',
+            expiresAtMs: now + 3_000,
+            machineName: 'This computer',
+          },
+        }}
+      />,
+      {
+        wrapper: (props) => (
+          <PluginSurfaceFocusEligibilityProvider active>{props.children}</PluginSurfaceFocusEligibilityProvider>
+        ),
+      },
+    );
+    try {
+      await tree.pressByTestIdAsync('mcp.server.signin:signing:use-phone');
+      expect(displayTimers()).toHaveLength(1);
+      expect(tree.getTextContent()).toContain('time=0:03');
+
+      await act(async () => { vi.advanceTimersByTime(3_000); });
+      expect(tree.getTextContent()).toContain('time=0:00');
+      expect(displayTimers()).toHaveLength(0);
+
+      const firesAtExpiry = census.readFires();
+      await act(async () => { vi.advanceTimersByTime(60_000); });
+      expect(census.readFires()).toEqual(firesAtExpiry);
+    } finally {
+      await tree.unmount();
+      census.stop();
+      vi.useRealTimers();
+    }
+  });
 });

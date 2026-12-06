@@ -6,10 +6,12 @@ import { isHappierPageRowNarrow } from '@happier-dev/plugin-ui/presentation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { fieldBoxShapeStyle } from '@/components/ui/forms/fieldBox';
 import { Icon } from '@/components/ui/icons/Icon';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { useHostActivelyViewedEffect } from '@/utils/runtime/useHostActivelyViewed';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
 import { ConnectedServiceSetupFlowActions } from '../setup/ConnectedServiceSetupFlowBody';
@@ -22,18 +24,19 @@ function formatExpiry(msLeft: number): string {
     return `${minutes}:${String(seconds).padStart(2, '0')}`;
 }
 
-/** The code's remaining life, ticking once a second in this leaf only while the code is shown. */
+/** The code's remaining life, ticking once a second in this leaf only while presented and viewed. */
 function useCodeExpiry(expiresAtMs: number | undefined): number | null {
+    const presented = useLayoutPresentationActive();
     const [now, setNow] = React.useState(() => Date.now());
     const expired = expiresAtMs !== undefined && expiresAtMs <= now;
-    React.useEffect(() => {
-        if (expiresAtMs === undefined) return;
+    useHostActivelyViewedEffect((viewed) => {
+        if (expiresAtMs === undefined || !presented || !viewed) return;
         const current = Date.now();
         setNow(current);
         if (expiresAtMs <= current) return;
         const timer = setInterval(() => setNow(Date.now()), 1000);
         return () => clearInterval(timer);
-    }, [expiresAtMs, expired]);
+    }, [expiresAtMs, expired, presented]);
     return expiresAtMs === undefined ? null : expiresAtMs - now;
 }
 
