@@ -1,4 +1,4 @@
-import * as React from 'react';
+import React from 'react';
 import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1585,6 +1585,7 @@ describe('Machines widget presentation', () => {
       const resolver = await import('@/sync/domains/machines/resolveServerScopedMachine');
       const { PluginUiScrollActivityProvider } = await import('@happier-dev/plugin-ui/advanced');
       const { createNearViewportTracker } = await import('@/components/widgets/nearViewport');
+      const windowedRows = size === 'medium' || size === 'full' || size === 'tall';
       const at = Date.now();
       const serverId = getActiveServerSnapshot().serverId;
       const scope = { serverId, accountId: 'owner' };
@@ -1606,14 +1607,34 @@ describe('Machines widget presentation', () => {
       await publishMachineInventoryForTest(scope, fleet);
       boundary.rpc.mockImplementation(() => new Promise(() => {}));
       const tracker = createNearViewportTracker({ initialViewportHeight: 420, quantum: 44, overscan: false });
+      const rowHeight = 48;
+      const lastRowIndex = size === 'full' ? 199 : 399;
+      const shellPositions = new WeakMap<object, number>();
+      class RowShell extends EventTarget { contains() { return false; } }
+      let lastShell: RowShell | undefined;
+      if (windowedRows) {
+        vi.stubGlobal('HTMLElement', RowShell);
+        vi.stubGlobal('Node', EventTarget);
+      }
+      const tracked = windowedRows ? { ...tracker, measureSpan: async (node: unknown) => {
+        const index = node instanceof RowShell ? shellPositions.get(node) : undefined;
+        return index === undefined ? null : { top: index * rowHeight, height: rowHeight };
+      } } : tracker;
       const render = vi.spyOn(working, 'useMachineWorkingCount');
       const observe = vi.spyOn(machineResourceStore, 'observe');
       const demand = vi.spyOn(machineResourceStore, 'demand');
-      const screen = await renderScreen(<PluginUiScrollActivityProvider tracker={tracker}>
+      const screen = await renderScreen(<PluginUiScrollActivityProvider tracker={tracked}>
         <WidgetPresentationProvider value={{ size, footprint: getWidgetSizeFootprintV1('home', size)! }}>
           <MachineFleetWidget input={{ metrics: ['cpu'] }} serverId={serverId} testID="fleet" />
         </WidgetPresentationProvider>
-      </PluginUiScrollActivityProvider>);
+      </PluginUiScrollActivityProvider>, { createNodeMock: element => {
+        const index = /^fleet\.row-window\.sweep-(\d+)$/.exec(String(element.props.testID))?.[1];
+        if (index === undefined) return null;
+        const shell = new RowShell();
+        shellPositions.set(shell, size === 'full' ? Number(index) % 200 : Number(index));
+        if (index === '399') lastShell = shell;
+        return shell;
+      } });
       const readInventory = () => storage.getState().machineRecordsByServerId[serverId]!;
       const push = (change: (row: typeof fleet[number]) => typeof fleet[number]) =>
         storage.getState().applyMachines([change(readInventory()[first]!)], false, {
@@ -1647,24 +1668,44 @@ describe('Machines widget presentation', () => {
         return stringify(value, ...args);
       });
       const mountObservers = new Set(observe.mock.calls.map(([key]) => key.machineId)).size;
-      const results: Array<Readonly<{ event: string; siblings: number; monitoring: number; identities: number; keys: number; admits: number; observers: number; named: number }>> = [];
+      const mountedRows = new Set(screen.findAll(node => typeof node.type === 'string'
+        && /^fleet\.(?:machine\.sweep-\d+|card\.sweep-\d+:open)$/.test(String(node.props.testID)))
+        .map(node => node.props.testID)).size;
+      const createElement = vi.spyOn(React, 'createElement');
+      const countRowElements = () => createElement.mock.calls.filter(([, props]) => {
+        const row = props as { entry?: unknown; compact?: boolean; testID?: string } | null | undefined;
+        return row?.entry && row.compact === false && row.testID?.startsWith('fleet.machine.sweep-');
+      }).length;
+      const results: Array<Readonly<{ event: string; elements: number; siblings: number; monitoring: number; identities: number; keys: number; admits: number; observers: number; named: number }>> = [];
       const record = async (event: string, id: string, run: () => void | Promise<void>) => {
-        render.mockClear(); observe.mockClear(); demand.mockClear();
+        render.mockClear(); observe.mockClear(); demand.mockClear(); createElement.mockClear();
         monitoringReads = 0; identityInputs = 0; demandKeys = 0; namedSubjects = 0;
         await act(async () => { await run(); });
         results.push({
-          event, siblings: render.mock.calls.filter(([target]) => target.machineId !== id).length,
+          event, elements: countRowElements(),
+          siblings: render.mock.calls.filter(([target]) => target.machineId !== id).length,
           monitoring: monitoringReads, identities: identityInputs, keys: demandKeys, admits: demand.mock.calls.length,
           observers: observe.mock.calls.length, named: namedSubjects,
         });
       };
       try {
-        if (size === 'large') {
-          expect(mountObservers).toBeGreaterThan(0);
-          expect(mountObservers).toBeLessThan(30);
-        } else expect(mountObservers).toBe(size === 'small' ? 0 : size === 'wide' ? 2 : 400);
         await record('reason', first, () => { push(row => ({ ...row, daemonStateVersion: row.daemonStateVersion + 1,
           daemonState: { resources: { ...resources, attention: attention(at - 180_000) } } })); });
+        console.info('R25 Fleet row-open counts', JSON.stringify({ size, mountedRows, mountObservers, reason: results[0] }));
+        if (size === 'large' || windowedRows) {
+          expect(mountObservers).toBeGreaterThan(0);
+          expect(mountObservers).toBeLessThan(30);
+          expect(mountedRows).toBeGreaterThan(0);
+          expect(mountedRows).toBeLessThan(30);
+        } else expect(mountObservers).toBe(size === 'small' ? 0 : 2);
+        if (windowedRows) {
+          expect(results[0]!.elements).toBe(1);
+          expect(results[0]!.siblings).toBe(0);
+          expect(screen.findByTestId(`fleet.machine.${first}.need`)).not.toBeNull();
+          const { router } = await import('expo-router');
+          await screen.pressByTestIdAsync(`fleet.machine.${first}.action`);
+          expect(router.push).toHaveBeenLastCalledWith(expect.stringContaining('processes'));
+        }
         const metadata = readInventory()[first]!.metadata!;
         await record('content', first, () => { push(row => ({ ...row, metadataVersion: row.metadataVersion + 1,
           metadata: { ...row.metadata!, homeDir: '/new-home-directory' } })); });
@@ -1678,7 +1719,7 @@ describe('Machines widget presentation', () => {
         await record('remove', added.id, () => publishMachineInventoryForTest(scope,
           Object.values(readInventory()).filter(row => row.id !== added.id)));
         await record('presence', first, () => { push(row => ({ ...row, active: false, activeAt: at + 1000 })); });
-        console.info('R25 Fleet counts', JSON.stringify({ size, mountObservers, results }));
+        console.info('R25 Fleet counts', JSON.stringify({ size, mountedRows, mountObservers, results }));
         for (const result of results) {
           if (['reason', 'content', 'off', 'on'].includes(result.event)) expect(result.siblings, result.event).toBe(0);
           else expect(result.siblings, result.event).toBeLessThan(10);
@@ -1689,14 +1730,41 @@ describe('Machines widget presentation', () => {
           expect(result.keys, result.event).toBeLessThanOrEqual(1 + result.observers);
           expect(result.named, result.event).toBeLessThanOrEqual(4);
         }
+        if (windowedRows) {
+          const { router } = await import('expo-router');
+          const last = 'fleet.machine.sweep-399';
+          expect(screen.findByTestId('fleet.row-window.sweep-399')).not.toBeNull();
+          expect(screen.findByTestId(last)).toBeNull();
+          const scrollTo = async (y: number) => act(async () => tracker.onScroll({
+            nativeEvent: { contentOffset: { x: 0, y }, layoutMeasurement: { width: 900, height: 420 },
+              contentSize: { width: 900, height: 400 * rowHeight } },
+          } as Parameters<typeof tracker.onScroll>[0]));
+          await scrollTo(lastRowIndex * rowHeight);
+          expect(screen.findByTestId(last)).not.toBeNull();
+          expect(screen.findByTestId(`${last}.strip`)).not.toBeNull();
+          vi.mocked(router.push).mockClear();
+          await screen.pressByTestIdAsync(last);
+          expect(router.push).toHaveBeenLastCalledWith(`/settings/machines/sweep-399?serverId=${encodeURIComponent(serverId)}`);
+          await act(async () => { lastShell!.dispatchEvent(new Event('focusin')); });
+          await scrollTo(0);
+          expect(screen.findByTestId(last)).not.toBeNull();
+          await act(async () => {
+            lastShell!.dispatchEvent(Object.assign(new Event('focusout'), { relatedTarget: new EventTarget() }));
+          });
+          expect(screen.findByTestId(last)).toBeNull();
+          await scrollTo(lastRowIndex * rowHeight);
+          expect(screen.findByTestId(last)).not.toBeNull();
+        }
       } finally {
+        createElement.mockRestore();
         encode.mockRestore(); rank.mockRestore(); identity.mockRestore(); resolve.mockRestore(); render.mockRestore(); observe.mockRestore(); demand.mockRestore();
         await screen.unmount();
+        if (windowedRows) vi.unstubAllGlobals();
       }
     },
   );
 
-  it.each(['medium', 'large'] as const)('only owns %s Fleet demand while the body presents meters, across one and two Machines', async (size) => {
+  it.each(['medium', 'large', 'full', 'tall'] as const)('only owns %s Fleet demand while the body presents meters, across one and two Machines', async (size) => {
     const serverId = getActiveServerSnapshot().serverId;
     const publish = (machines: readonly ReturnType<typeof createMachineFixture>[]) =>
       publishMachineInventoryForTest({ serverId, accountId: 'owner' }, machines);
@@ -1708,8 +1776,8 @@ describe('Machines widget presentation', () => {
     const { watches, restore } = await installFleetWatchBoundary(Date.now());
     const { machineResourceStore } = await import('@/sync/domains/machines/resources/machineResourceStore');
     const demand = vi.spyOn(machineResourceStore, 'demand');
-    const widget = (size: 'medium' | 'large' | 'small', metrics: readonly string[]) =>
-      <WidgetPresentationProvider value={{ size, footprint: getWidgetSizeFootprintV1('home', size)! }}>
+    const widget = (variant: typeof size | 'small', metrics: readonly string[]) =>
+      <WidgetPresentationProvider value={{ size: variant, footprint: getWidgetSizeFootprintV1('home', variant)! }}>
         <MachineFleetWidget input={{ metrics }} serverId={serverId} testID="fleet" />
       </WidgetPresentationProvider>;
     const screen = await renderScreen(widget(size, ['cpu']));

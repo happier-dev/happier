@@ -1,5 +1,5 @@
 import { selectMachineFleet } from '@/sync/domains/machines/identity/filterVisibleMachines';
-import * as React from 'react';
+import React from 'react';
 import { resolveMachineKindGlyph } from '@/components/machines/machineKindGlyph';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -50,7 +50,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Text } from '@/components/ui/text/Text';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
-import { resolveItemTextColumnInset } from '@/components/ui/lists/itemDensityMetrics';
+import { ITEM_COMPACT_MIN_HEIGHT_PX, resolveItemTextColumnInset } from '@/components/ui/lists/itemDensityMetrics';
 import { Typography } from '@/constants/Typography';
 import { HappierDisclosure, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
@@ -241,6 +241,8 @@ function FleetBody(props: MachineWidgetBodyProps) {
   const { style, metrics } = React.useMemo(() => resolveFleetPresentation(props.input, { style: deviceStyle, metrics: deviceMetrics }),
     [props.input, deviceStyle, deviceMetrics]);
   const { serverId, status, settled: machineListSettled, refresh, fleet, needs, needsByKey } = useMachineFleetModel(props.serverId, size !== 'large');
+  const [rowReasons] = React.useState(() => createFleetRowReasons(needsByKey));
+  React.useLayoutEffect(() => rowReasons.update(needsByKey), [rowReasons, needsByKey]);
   const rowFleet = size === 'large' ? NO_FLEET_ROWS : fleet;
   const order = useFleetRowOrder(rowFleet, needs);
   const ordered = React.useMemo(() => {
@@ -318,23 +320,98 @@ function FleetBody(props: MachineWidgetBodyProps) {
   // place, and when it recovers the block folds back into its calm row (lab rw FL "Order", MO).
   // Medium and Full are two rows high: offline machines are one quiet line at the end ("studio is offline",
   // "8 are offline", lab FL Medium), so a long offline list never runs past the card. Tall lists them.
-  const offlineLine = size === 'tall' ? null : describeRest([], offline, online.length);
-  const offlineEnd = size === 'tall' ? (offline.length > 0 ? (
-    <>
-      <Text style={styles.label}>{describeFleetUnreachable(offline, (count) => t('machines.widgets.body.fleet.offlineGroup', { count }), false)}</Text>
-      {rows(offline, false)}
-    </>
-  ) : null) : offlineLine ? <Text testID={`${props.testID}.rest`} numberOfLines={2} style={styles.rest}>{offlineLine}</Text> : null;
-  if (online.length === 0 && size !== 'tall' && offlineLine) {
-    return <>{freshness}<MachineWidgetState kind="unavailable" title={offlineLine} testID={props.testID} /></>;
+  if (online.length === 0 && size !== 'tall') {
+    const offlineLine = describeRest([], offline, 0);
+    if (offlineLine) return <>{freshness}<MachineWidgetState kind="unavailable" title={offlineLine} testID={props.testID} /></>;
   }
-  if (size === 'full') {
-    const half = Math.ceil(online.length / 2);
-    return <MachineWidgetColumn testID={props.testID}>{freshness}<MachineWidgetTwoColumns lead={rows(online.slice(0, half), false)}
-      rest={rows(online.slice(half), false)} />{offlineEnd}</MachineWidgetColumn>;
-  }
-  return <MachineWidgetColumn testID={props.testID}>{freshness}{rows(online, false)}{offlineEnd}</MachineWidgetColumn>;
+  return (
+    <MachineWidgetColumn testID={props.testID}>
+      {freshness}
+      <FleetWindowedRows size={size} online={online} offline={offline} reasons={rowReasons} style={style}
+        metrics={metrics} onOpen={openMachine} testID={props.testID} />
+    </MachineWidgetColumn>
+  );
 }
+
+/** Attention already owns the reasons. Publish their row changes to the bodies inside the window. */
+function createFleetRowReasons(initial: ReadonlyMap<string, MachineAttentionEntry>) {
+  let current = initial;
+  const listeners = new Map<string, () => void>();
+  return {
+    get: (key: string) => current.get(key) ?? null,
+    subscribe(key: string, listener: () => void) {
+      listeners.set(key, listener);
+      return () => { if (listeners.get(key) === listener) listeners.delete(key); };
+    },
+    update(next: typeof initial) {
+      if (current === next) return;
+      const previous = current;
+      current = next;
+      for (const [key, listener] of listeners) {
+        if (previous.get(key) !== next.get(key)) listener();
+      }
+    },
+  };
+}
+
+type FleetRowPresentation = Readonly<{
+  style: MachineSummaryStyle;
+  metrics: readonly MachineSummaryMetric[];
+  onOpen: (target: Readonly<{ serverId: string; machineId: string }>, tab?: MachinePageTabParams | null) => void;
+  testID: string;
+}>;
+
+const FleetWindowedRows = React.memo(function FleetWindowedRows(
+  props: FleetRowPresentation & Readonly<{
+    size: 'medium' | 'full' | 'tall';
+    online: readonly FleetMachine[];
+    offline: readonly FleetMachine[];
+    reasons: ReturnType<typeof createFleetRowReasons>;
+  }>,
+) {
+  usePreferredLanguage();
+  const { size, online, offline, ...presentation } = props;
+  const rows = (list: readonly FleetMachine[], start = 0) => list.length === 0 ? null : (
+    <ItemGroup header="none" surface="none" density="compact">
+      {list.map((entry, index) => {
+        const estimatedTop = (start + index) * ITEM_COMPACT_MIN_HEIGHT_PX;
+        return (
+          <NearViewportWindow key={entry.key} id={`${entry.key}:${estimatedTop}`} testID={`${props.testID}.row-window.${entry.machine.id}`}
+            pinned={false} estimatedTop={estimatedTop} estimatedHeight={ITEM_COMPACT_MIN_HEIGHT_PX}>
+            <FleetWindowedRowContent {...presentation} entry={entry} testID={`${props.testID}.machine.${entry.machine.id}`} />
+          </NearViewportWindow>
+        );
+      })}
+    </ItemGroup>
+  );
+  const offlineLine = size === 'tall' ? null : describeRest([], offline, online.length);
+  const half = Math.ceil(online.length / 2);
+  return (
+    <>
+      {size === 'full' ? <MachineWidgetTwoColumns lead={rows(online.slice(0, half))} rest={rows(online.slice(half))} /> : rows(online)}
+      {offlineLine ? <Text testID={`${props.testID}.rest`} numberOfLines={2} style={styles.rest}>{offlineLine}</Text> : null}
+      {size === 'tall' && offline.length > 0 ? (
+        <>
+          <Text style={styles.label}>{describeFleetUnreachable(offline, count => t('machines.widgets.body.fleet.offlineGroup', { count }), false)}</Text>
+          {rows(offline, online.length)}
+        </>
+      ) : null}
+    </>
+  );
+});
+
+const FleetWindowedRowContent = React.memo(function FleetWindowedRowContent(
+  { reasons, ...props }: FleetRowPresentation & Readonly<{
+    entry: FleetMachine;
+    reasons: ReturnType<typeof createFleetRowReasons>;
+  }>,
+) {
+  const key = props.entry.key;
+  const subscribe = React.useCallback((listener: () => void) => reasons.subscribe(key, listener), [reasons, key]);
+  const get = React.useCallback(() => reasons.get(key), [reasons, key]);
+  const need = React.useSyncExternalStore(subscribe, get, get);
+  return React.createElement(FleetMachineRow, { ...props, need, compact: false });
+});
 
 /** A meter's demand follows qualified, online membership, independent of row order or content. */
 function useFleetMeterKeys(serverId: string, rows: readonly FleetMachine[]): readonly MachineResourceKey[] {
@@ -415,14 +492,10 @@ function describeFleetUnreachable(
  * disclosure (height + opacity, instant under reduced motion); recovering folds it back, nothing else moves.
  * `compact` (Small) says only the reason, in a word, at the row's end.
  */
-const FleetMachineRow = React.memo(function FleetMachineRow(props: Readonly<{
+const FleetMachineRow = React.memo(function FleetMachineRow(props: FleetRowPresentation & Readonly<{
   entry: FleetMachine;
   need: MachineAttentionEntry | null;
   compact: boolean;
-  style: MachineSummaryStyle;
-  metrics: readonly MachineSummaryMetric[];
-  onOpen: (target: Readonly<{ serverId: string; machineId: string }>, tab?: MachinePageTabParams | null) => void;
-  testID: string;
 }>) {
   const { theme } = useUnistyles();
   const reducedMotion = useReducedMotionPreference();
