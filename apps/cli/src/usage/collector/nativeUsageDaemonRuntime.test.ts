@@ -14,6 +14,8 @@ import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSna
 import { configuration } from '@/configuration';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
+import { createDaemonConnectivityCoordinator } from '@/daemon/connection/createDaemonConnectivityCoordinator';
+import { registerMachineExternalSessionsRpcHandlers } from '@/api/machine/rpcHandlers.externalSessions';
 import { createExternalSessionObservationDaemonProjection } from '@/api/session/external/leases/createExternalSessionObservationDaemonProjection';
 import { createNativeUsageDaemonRuntime } from './nativeUsageDaemonRuntime';
 import { createNativeUsageCaptureStore } from './nativeUsageCaptureState';
@@ -34,6 +36,61 @@ vi.mock('node:fs', async importOriginal => {
 });
 
 describe('native usage daemon lifetime', () => {
+    it('resumes independent connectivity consumers while a consented usage publication is held', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-reconnect-'));
+        const authority = { serverId: configuration.activeServerId, accountId: 'account', machineId: 'machine' };
+        const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+        const custodyKey = storage.deriveOpaqueIdentity({ purpose: 'usage_accounting_identity',
+            value: JSON.stringify(['capture', authority.serverId, authority.accountId, authority.machineId]) });
+        const store = createNativeUsageCaptureStore({ path: join(directory, 'usage', `${custodyKey}.sealed`), authority, storage });
+        const descriptor = { agent: { pluginId: 'fixture.unavailable', localId: 'agent' },
+            source: { kind: 'fixture' }, sourceKey: 'fixture-root', root: directory, supported: false };
+        const sourceId = deriveNativeUsageAccountingIdentity({ authority, storage, ...descriptor }).sourceRootKey;
+        await store.save({ v: 1, authority, sources: [{ ...descriptor, sourceId, consented: true, pending: [{
+            nativeSessionId: 'native', observedAt: 10,
+            observation: { provider: 'fixture', source: 'native', scope: 'turn_delta', key: 'paid', modelId: 'model',
+                tokens: { input: 2, output: 3, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 5 },
+                cost: null, contextUsedTokens: null, contextWindowTokens: null },
+        }] }] });
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        const post = vi.spyOn(axios, 'post').mockImplementation(async () => {
+            await held;
+            return { status: 200, data: { ok: true } };
+        });
+        const features = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(FeaturesResponseSchema.parse({ features: {},
+            capabilities: { server: { usageAnalytics: { version: 1, eventsIngest: { path: '/v2/usage-events' },
+                query: { path: '/v2/usage/query' }, legacy: { usageReportsPath: '/v2/usage-reports', usageQueryPath: '/v1/usage/query' } } } } })));
+        const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
+        const registration = registerMachineExternalSessionsRpcHandlers({
+            rpcHandlerManager: { registerHandler: vi.fn() } as never,
+            nativeUsage: { authority, installationId: 'installation', activeServerDir: directory,
+                serverHttpBaseUrl: 'https://native-reconnect.test', token, storage,
+                readCredentials: async () => ({ token, encryption: null }), budgetRegistry: new ExecutionBudgetRegistry() },
+        });
+        const nextResume = vi.fn();
+        const coordinator = createDaemonConnectivityCoordinator({ resources: [registration.connectivityResource!,
+            { name: 'next', pause: () => {}, resume: nextResume }] });
+        const state = { attempt: 0, nextRetryAt: null, lastConnectedAt: null, lastDisconnectedAt: null, lastErrorMessage: null };
+        let reconnect: Promise<void> | undefined;
+        try {
+            await vi.waitFor(() => expect(post).toHaveBeenCalledOnce());
+            await coordinator.applyState({ ...state, phase: 'offline', reason: 'server_unreachable' });
+            reconnect = coordinator.applyState({ ...state, phase: 'online', reason: 'initial_connect' });
+            await vi.waitFor(() => expect(nextResume).toHaveBeenCalledOnce());
+            expect(post).toHaveBeenCalledOnce();
+            release();
+            await reconnect;
+            await vi.waitFor(async () => expect((await store.load()).sources[0].pending).toHaveLength(0));
+            expect(post).toHaveBeenCalledOnce();
+        } finally {
+            release();
+            await reconnect;
+            await registration.dispose();
+            post.mockRestore(); features.mockRestore();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
     it('discovers a fresh OpenCode source from the Account plugin settings record for this Home', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-native-opencode-settings-'));
         const serverId = configuration.activeServerId;

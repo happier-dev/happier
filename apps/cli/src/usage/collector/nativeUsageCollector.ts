@@ -637,6 +637,13 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             await initialize();
             await Promise.all([...active.values()].map(life => queue(life, false)));
         },
+        async retryPendingPublication() {
+            await initialize();
+            await Promise.all(sources.flatMap(source => {
+                const life = active.get(source.sourceId);
+                return life && source.pending.length > 0 ? [queue(life, false)] : [];
+            }));
+        },
         async dispose() {
             lifetime.abort();
             for (const life of active.values()) life.controller.abort();

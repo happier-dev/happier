@@ -1189,11 +1189,7 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
       name: 'externalSessionPassiveFollow',
       pause: () => passiveObservation?.pause(),
       resume: async () => {
-        try {
-          await nativeUsage?.flushPending();
-        } catch (error) {
-          logExternalSessionsInternalError('usage_accounting.reconnect', error);
-        }
+        nativeUsage?.requestPendingPublication();
         await repairOperationProgressProjections();
         await passiveObservation?.resume();
       },

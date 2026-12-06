@@ -211,6 +211,9 @@ describe('createExternalSessionObservationReconciler', () => {
             onChange: (change) => { changes.push(change); },
         });
         expect(observerInput?.managedEndpointSource).toEqual({ kind: 'managed-source' });
+        observerInput!.requestTranscriptRefresh('native-unlinked', 'native-session', { accounting: false });
+        observerInput!.requestReconcile('native-session', { accounting: false });
+        expect(changes).toHaveLength(0);
         observerInput!.requestTranscriptRefresh('native-unlinked', 'native-session');
         expect(changes).toEqual([{ reason: 'source_changed', changedNativeSessionIds: ['native-session'] }]);
         observerInput!.requestReconcile();

@@ -839,7 +839,7 @@ export function createExternalSessionObservationReconciler(
                     routeBatch(resource, batch.items, undefined, true);
                     notifyAccounting(resource, { reason: 'source_changed' });
                 },
-                requestReconcile: (nativeSessionId) => {
+                requestReconcile: (nativeSessionId, options) => {
                     if (
                         !observer.active
                         || resource.observer !== observer
@@ -849,11 +849,12 @@ export function createExternalSessionObservationReconciler(
                     }
                     requestObservedResourceReconciliation(resource);
                     requestObservedResourceTranscriptRefresh(resource);
+                    if (options?.accounting === false) return;
                     notifyAccounting(resource, { reason: 'source_changed',
                         ...(nativeSessionId ? { changedNativeSessionIds: [nativeSessionId] } : {}),
                     });
                 },
-                requestTranscriptRefresh: (linkKey, nativeSessionId) => {
+                requestTranscriptRefresh: (linkKey, nativeSessionId, options) => {
                     if (
                         !observer.active
                         || resource.observer !== observer
@@ -862,6 +863,7 @@ export function createExternalSessionObservationReconciler(
                         return;
                     }
                     requestTranscriptRefreshForLinkKey(resource, linkKey);
+                    if (options?.accounting === false) return;
                     notifyAccounting(resource, { reason: 'source_changed',
                         ...(nativeSessionId ? { changedNativeSessionIds: [nativeSessionId] } : {}),
                     });
