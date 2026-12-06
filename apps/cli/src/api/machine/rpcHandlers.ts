@@ -872,6 +872,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
   registerPetRpcHandlers({
     rpcHandlerManager,
     createAccountPet: params.deps?.createAccountPet,
+    readServerFeaturesSnapshot: params.deps?.resolveServerFeaturesSnapshot,
   });
   const registryTransfers = registerMachineRegistryTransferRpcHandlers({
     rpcHandlerManager,
