@@ -181,7 +181,7 @@ export function TeamSeatReviewSheet(
     phase.kind === 'adding' ||
     phase.kind === 'done' ||
     phase.kind === 'declined';
-  const seats = String(paidSeats + 1);
+  const seats = paidSeats + 1;
   const title =
     phase.kind === 'done'
       ? t('teams.billing.doneTitle', { name: subject.name })

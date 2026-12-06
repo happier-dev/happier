@@ -382,7 +382,7 @@ function SeatsSummary(
       >
         <Text
           variant="title"
-          emphasis="semibold"
+          emphasis="semiBold"
           style={styles.tabular}
           testID="team-seats-headline"
         >

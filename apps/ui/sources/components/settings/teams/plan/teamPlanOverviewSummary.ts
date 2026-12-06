@@ -4,7 +4,7 @@ import type { TeamSeatsV1 } from '@happier-dev/protocol/teams';
 import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
 import { supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
 import { formatQuotaResetDay, metricCopy } from '@/components/plans/planQuotaRows';
-import { t } from '@/text';
+import { t, type SupportedLanguage } from '@/text';
 
 /** Past this share of its limit, a pooled meter is named on the Team page (lab `ts2Overview-A`). */
 const NEAR_LIMIT = 0.8;
@@ -38,7 +38,7 @@ export function teamSeatsOverviewSummary(seats: TeamSeatsV1, locale: string): st
  */
 export function teamUsageOverviewSummary(
   quota: AccountPlanQuotaV1,
-  locale: string,
+  locale: SupportedLanguage,
 ): Readonly<{ warn: string | null; resets: string }> {
   let hottest: Readonly<{ metric: AccountPlanQuotaV1['meters'][number]['metric']; share: number }> | null = null;
   for (const meter of quota.meters) {
