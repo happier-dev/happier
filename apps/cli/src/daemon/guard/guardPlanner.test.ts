@@ -55,6 +55,18 @@ beforeAll(async () => {
 afterAll(async () => { await runtime?.dispose(); });
 
 describe('memory guard canonical ladder', () => {
+  it('ranks measured Linux Session PSS and excludes an unmeasured Session from memory release', () => {
+    const input = { policy, ownership, inventory, targets, now: 120000 };
+    const measured = planGuard({ ...input, sessionPssByPid: new Map([[tracked.pid, 17]]) });
+    expect(measured.ladder.steps.find(step => step.rung === 'idleSessions')?.candidates)
+      .toMatchObject([{ kind: 'session', footprintBytes: 17 }]);
+    const unavailable = planGuard({ ...input, sessionPssByPid: new Map() });
+    expect(unavailable.ladder.excluded).toContainEqual({
+      target: targets[2], reason: 'footprint_unknown', footprintBytes: null,
+    });
+    expect(unavailable.ladder.steps.find(step => step.rung === 'idleSessions')?.candidates).toEqual([]);
+  });
+
   it('admits an independently proven idle Session despite unrelated unavailable machine work', () => {
     const unrelatedUnknown: LiveWorkInventoryV1 = { coverage: 'unknown', items: [...inventory.items,
       { category: 'sync', ownerRef: {}, attribution: { kind: 'unknown' }, state: 'unknown' }] };

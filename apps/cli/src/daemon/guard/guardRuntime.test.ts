@@ -44,7 +44,7 @@ describe('memory guard episode on the incumbent minute sampler', () => {
   beforeEach(async () => { vi.useFakeTimers(); vi.setSystemTime(0); directory = await mkdtemp(join(tmpdir(), 'happier-memory-guard-')); });
   afterEach(async () => { vi.useRealTimers(); await rm(directory, { recursive: true, force: true }); });
 
-  async function setup(kind: 'browser' | 'session' | 'service' = 'browser', initiallyEnabled = true, nativeLowMemorySignal?: boolean, sessionCount = 1, policyWork?: GuardPolicyWork, monitoringIntervalMs = 60_000) {
+  async function setup(kind: 'browser' | 'session' | 'service' = 'browser', initiallyEnabled = true, nativeLowMemorySignal?: boolean, sessionCount = 1, policyWork?: GuardPolicyWork, monitoringIntervalMs = 60_000, sharedSessionHost = false) {
     let level: 'calm' | 'critical' | 'not_reported' = nativeLowMemorySignal === undefined ? 'critical' : 'not_reported';
     let lowMemorySignal = nativeLowMemorySignal;
     const pressureSource = nativeLowMemorySignal === undefined ? 'events' as const : 'none' as const;
@@ -102,6 +102,8 @@ describe('memory guard episode on the incumbent minute sampler', () => {
       pid: 10, start: { startTimeMs: 1 }, live: true, ownerCreatedAtMs: 0, stop: async () => {} };
     const roots = kind === 'session' ? sessions.map(session => session === tracked ? root : {
       ...root, pid: session.pid, owner: { kind: 'session' as const, sessionId: session.happySessionId! } }) : [root];
+    const hostRoot: HappierProcessRoot = { ...root, owner: { kind: 'happier' } };
+    const scope = '123456789abc';
     let present = true;
     let sessionHost: { pid: number; stop(signal: AbortSignal): Promise<boolean> } | undefined;
     let failed = false;
@@ -128,12 +130,19 @@ describe('memory guard episode on the incumbent minute sampler', () => {
         reads++;
         await duringNativeRead?.(readSignal);
         const browserIdle = browserOwners.readSessionIdle('browser');
-        const snapshot: Extract<ProcessCensusSnapshot, { status: 'ok' }> = { status: 'ok', capturedAtMs: Date.now(), logicalCpus: 1,
-          rows: present ? roots.map(root => ({ pid: root.pid, ppid: null, start: root.start, principal: { kind: 'uid' as const, value: '1' }, name: 'browser',
-            memory: footprint === undefined ? null : { bytes: footprint, kind: 'rss' }, cpuTimeUs: 0 })) : [] };
+        const nativeRoots = sharedSessionHost ? [hostRoot] : present ? roots : [];
+        const admittedRoots = [...(present ? roots : []), ...(sharedSessionHost ? [hostRoot] : [])];
+        const rows: Extract<ProcessCensusSnapshot, { status: 'ok' }>['rows'] = [
+          ...nativeRoots.map(root => ({ pid: root.pid, ppid: null, start: root.start, principal: { kind: 'uid' as const, value: '1' }, name: 'host',
+            memory: footprint === undefined ? null : { bytes: footprint, kind: 'rss' as const }, cpuTimeUs: 0 })),
+          ...(sharedSessionHost && present ? [{ pid: 40, ppid: 10, start: { startTimeMs: 2 },
+            ownerTag: `v1.${scope}.session.s`, principal: { kind: 'uid' as const, value: '1' }, name: 'provider',
+            memory: { bytes: 80, kind: 'rss' as const }, cpuTimeUs: 0 }] : []),
+        ];
+        const snapshot: Extract<ProcessCensusSnapshot, { status: 'ok' }> = { status: 'ok', capturedAtMs: Date.now(), logicalCpus: 1, rows };
         const facts = await inventory.read();
-        return { ownership: { status: 'ok', snapshot, roots: present ? roots : [], rows: resolveProcessOwnership({ snapshot,
-          roots: present ? roots : [], platform: 'darwin', daemonPrincipal: { kind: 'uid', value: '1' } }) }, inventory: facts, sessionHost,
+        return { ownership: { status: 'ok', snapshot, roots: admittedRoots, rows: resolveProcessOwnership({ snapshot,
+          roots: admittedRoots, daemonScopeKey: scope, platform: 'darwin', daemonPrincipal: { kind: 'uid', value: '1' } }) }, inventory: facts, sessionHost,
           targets: !present ? [] : kind === 'browser' ? [{ kind: 'browser', root, ownerRef: root, label: 'Browser', ...browserIdle,
             wayBack: [{ label: 'reopen', actionId: 'browser.view.open', input: { machineId: 'm' } }] }]
             : kind === 'service' ? [{ kind: 'service', scope: 'project', workspacePath: '/project',
@@ -431,6 +440,26 @@ describe('memory guard episode on the incumbent minute sampler', () => {
       ]));
     } finally { release?.(); await fixture.close(); }
   });
+  it('records a memory-driven Session stop while its shared host generation remains live', async () => {
+    const fixture = await setup('session', true, undefined, 1, undefined, 60_000, true);
+    try {
+      for (let minute = 0; minute < 6; minute++) {
+        await vi.advanceTimersByTimeAsync(60_000); await fixture.drain();
+      }
+      expect(fixture.stoppedIds).toEqual(['s']);
+      expect(fixture.runtime.readEpisode()).toMatchObject({ state: 'verifying' });
+
+      fixture.setPresent(false);
+      fixture.setAvailable(180);
+      fixture.setLevel('calm');
+      await fixture.drain();
+      await vi.advanceTimersByTimeAsync(60_000); await fixture.drain();
+      expect((await fixture.activity.list({ range: 'today' })).entries).toMatchObject([
+        { kind: 'stopped_session', subject: { sessionId: 's' }, outcome: 'done', freedBytes: 80 },
+      ]);
+    } finally { await fixture.close(); }
+  });
+
   it.each(['off', 'while_viewing'] as const)('records a proven stop when %s monitoring cannot supply a cooldown measurement', async mode => {
     const fixture = await setup();
     const releaseViewer = mode === 'while_viewing' ? fixture.sampler.demand('live') : undefined;

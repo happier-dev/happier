@@ -60,6 +60,8 @@ import { waitForChangeOrDeadline } from './lifecycle/waitForChangeOrDeadline';
 import { processRef } from './processes/view/processRef';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { createReadGuardFacts } from './guard/readGuardFacts';
+import { createLinuxPssReader } from '@/processes/census/linux';
+import { readLinuxProcFile } from '@/processes/census/linuxProcfs';
 import { readGuardSessionTitle } from './guard/readGuardSessionTitle';
 import { readCurrentSessionEligibility } from './guard/sessionEligibility';
 import { browserClose } from './guard/actuators/browserClose';
@@ -3242,6 +3244,7 @@ export async function startDaemon(
     const readGuardEligibility = async (tracked: TrackedSession, signal?: AbortSignal) =>
       withGuardAccess(tracked, access => readCurrentSessionEligibility({ access }), signal);
     const guardFacts = createReadGuardFacts({ ...guardSources,
+      ...(process.platform === 'linux' ? { readSessionPss: createLinuxPssReader({ readFile: readLinuxProcFile }) } : {}),
       trackedSessions: () => trackedSessionsByKey.values(),
       readInventory: scope => managedActivity.read(scope),
       readSessionEligibility: async (tracked, inventory, signal) =>

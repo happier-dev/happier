@@ -66,6 +66,7 @@ export function resolveProcessOwnership(input: Readonly<{
             .reverse().map(item => ({ pid: item.pid, name: item.name }));
         let fence = nativeFence?.root;
         let parent: HappierProcessRoot | undefined;
+        let sharedHostPid: number | undefined;
         let marker: HappierProcessRoot | undefined;
         let markerUnknown = nativeConflict;
         if (principal === 'self' && nativeFence === undefined) {
@@ -92,6 +93,7 @@ export function resolveProcessOwnership(input: Readonly<{
                 const candidates = (liveByPid.get(item.pid) ?? []).filter(root => root.owner.kind !== 'container' && row.start.startTimeMs >= root.start.startTimeMs);
                 if (!candidates.length) continue;
                 if (new Set(candidates.map(root => processOwnerKey(root.owner))).size === 1) parent = candidates[0];
+                else if (candidates.some(root => root.owner.kind === 'session')) sharedHostPid = item.pid;
                 break;
             }
             if (parent) evidence[1] = { kind: 'parent_chain', state: 'met', reason: 'live_root_chain' };
@@ -126,6 +128,11 @@ export function resolveProcessOwnership(input: Readonly<{
         }
         if (fence?.owner.kind === 'container') evidence[0] = { kind: 'fence', state: 'met', reason: 'linux_container' };
         let selected = fence ?? parent ?? marker;
+        // The daemon's Linux unit contains every provider in a shared host.
+        // Match a descendant to the live hosted Session's own birth-checked marker.
+        if (platform === 'linux' && fence?.owner.kind === 'happier'
+            && marker?.owner.kind === 'session' && marker.live
+            && marker.pid === sharedHostPid && row.pid !== sharedHostPid) selected = marker;
         // A lifecycle owner can end one captured subtree while its daemon owner
         // remains live. Only the exact native generation is ended; a shared tag
         // or another member of the same process group does not inherit that fact.

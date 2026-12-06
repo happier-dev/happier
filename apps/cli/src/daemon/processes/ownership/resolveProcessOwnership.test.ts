@@ -82,6 +82,26 @@ describe('resolveProcessOwnership', () => {
         expect(results[2]).toMatchObject({ level: 'proven', ownerEnded: false, owner: { kind: 'happier' } });
         expect(resolve([row(10), row(20, { ppid: 10, ownerTag: tag, start: { startTimeMs: 9999 } })], [daemon, ended])[1]?.level).toBe('proven');
     });
+    it('attributes provider children in a shared host native scope to their birth-matched Session', () => {
+        const cgroup = `/user.slice/${createHappierLinuxScopeName(`v1.${scope}.happier.daemon`)!}`;
+        const daemon = root({ owner: { kind: 'happier' }, ownerCreatedStartTimeMs: 500 });
+        const sessionA = root({ pid: 20, start: { startTimeMs: 2000 }, ownerCreatedStartTimeMs: 2050 });
+        const sessionB = root({ ...sessionA, owner: { kind: 'session', sessionId: 's2' }, ownerCreatedStartTimeMs: 2150 });
+        const rows = [
+            row(10, { cgroup }),
+            row(20, { ppid: 10, cgroup, ownerTag: `v1.${scope}.happier.daemon` }),
+            row(30, { ppid: 20, cgroup, ownerTag: `v1.${scope}.session.s1` }),
+            row(31, { ppid: 30, cgroup }),
+            row(40, { ppid: 20, cgroup, ownerTag: `v1.${scope}.session.s2` }),
+            row(21, { ppid: 20, cgroup, ownerTag: `v1.${scope}.session.s2` }),
+        ];
+        const host = root({ ...sessionA, owner: { kind: 'happier' } });
+        const result = resolve(rows, [daemon, sessionA, host, sessionB], { platform: 'linux' });
+        expect(result.map(item => item.owner)).toEqual([
+            daemon.owner, daemon.owner, sessionA.owner, sessionA.owner, sessionB.owner, daemon.owner,
+        ]);
+    });
+
     it('does not let an old launch fence steal a same-generation swapped live runner', () => {
         const ownerTag = `v1.${scope}.session.s1`;
         const old = root({ live: false, ownerCreatedStartTimeMs: 500 });

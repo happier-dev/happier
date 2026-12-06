@@ -1,9 +1,29 @@
 import { describe, expect, it } from 'vitest';
-import { createLinuxCensusReader } from './linux';
+import { createLinuxCensusReader, createLinuxPssReader } from './linux';
 
 function procStat(pid: number, cpu = 12, start = pid * 10) {
     return `${pid} (worker) ${['S', '1', '42', '42', '0', '42', ...Array(5).fill('0'), String(cpu), '8', ...Array(6).fill('0'), String(start), '4096', '3'].join(' ')}`;
 }
+
+describe('Linux proportional footprint', () => {
+    it('measures requested process generations, including valid zero PSS, and omits inaccessible or recycled PIDs', async () => {
+        let recycledReads = 0;
+        const read = createLinuxPssReader({
+            async readFile(path) {
+                const match = /^\/proc\/(\d+)\/(stat|smaps_rollup)$/u.exec(path);
+                if (!match) throw new Error('Unrequested procfs file');
+                const pid = Number(match[1]);
+                if (match[2] === 'stat') return procStat(pid, 12, pid * 10 + (pid === 44 ? recycledReads++ : 0));
+                if (pid === 43) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+                return `Rss: 777 kB\nPss: ${pid === 45 ? 0 : 17} kB\nPss_Dirty: 3 kB\n`;
+            },
+        });
+        const rows = [42, 43, 44, 45, 46].map(pid => ({
+            pid, start: { startTimeMs: pid * 100, native: `linux-proc:${pid === 46 ? 1 : pid * 10}` },
+        }));
+        expect(await read(rows)).toEqual(new Map([[42, 17 * 1024], [45, 0]]));
+    });
+});
 
 describe('Linux census freshness', () => {
     it('refreshes command, principal and generation evidence without retaining private fields across observations', async () => {

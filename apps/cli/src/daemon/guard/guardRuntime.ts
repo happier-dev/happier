@@ -10,7 +10,7 @@ import { waitForChangeOrDeadline } from '../lifecycle/waitForChangeOrDeadline';
 import type { LiveWorkReadScopeV1 } from '../lifecycle/managedActivity';
 import { equalProcessStart } from '../processes/ownership/types';
 import type { ActivityLog } from './activityLog';
-import { guardTargetRef, planGuard, planIdleSessions, projectGuardLadderV1, type GuardCandidate, type GuardConnectionMinute, type GuardFacts, type GuardLadderPreview, type GuardSessionHostCandidate, type IdleSessionCandidate } from './guardPlanner';
+import { guardTargetRef, isSharedGuardRoot, planGuard, planIdleSessions, projectGuardLadderV1, type GuardCandidate, type GuardConnectionMinute, type GuardFacts, type GuardLadderPreview, type GuardSessionHostCandidate, type IdleSessionCandidate } from './guardPlanner';
 
 /**
  * The memory rule acts only under real memory scarcity (owner ruling 2026-11-12, "only under memory pressure";
@@ -57,7 +57,7 @@ export type GuardRuntimeInput = Readonly<{
 }>;
 type Episode = { id: string; since: number; level: 'elevated' | 'critical'; failed: Set<string>; freedBytes: number;
   entries: MachineGuardActivityEntryV1[]; notified: boolean; exhausted: boolean };
-type Verification = { candidate: GuardCandidate | GuardSessionHostCandidate; availableBefore: number; goneAt?: number; cooldownMs: number };
+type Verification = { candidate: GuardCandidate | GuardSessionHostCandidate; availableBefore: number; goneAt?: number; cooldownMs: number; sharedSessionRoot: boolean };
 type Warning = { candidate: GuardCandidate | IdleSessionCandidate; anchor: number; stopAt: number; policy: string;
   rule: 'memory_guard' | 'idle_sessions' };
 
@@ -334,8 +334,17 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
             if (paused) nextAt = nextAt === undefined ? memoryPolicy.pausedUntil! : Math.min(nextAt, memoryPolicy.pausedUntil!);
             publish(published, plan.ladder);
             if (verification) {
-              const native = facts.ownership.status === 'ok' ? facts.ownership.snapshot.rows.find(row => row.pid === verification!.candidate.root.pid) : undefined;
-              if (facts.ownership.status === 'ok' && (!native || !equalProcessStart(native.start, verification.candidate.root.start))) verification.goneAt ??= now();
+              if (facts.ownership.status === 'ok') {
+                const { candidate, sharedSessionRoot } = verification;
+                const { pid, start } = candidate.root;
+                const session = sharedSessionRoot && candidate.kind === 'session' && candidate.target.kind === 'session'
+                  ? candidate.target.tracked : undefined;
+                const live = session
+                  ? facts.targets.some(target => target.kind === 'session' && target.tracked === session
+                    && target.root.pid === pid && equalProcessStart(target.root.start, start))
+                  : facts.ownership.snapshot.rows.some(row => row.pid === pid && equalProcessStart(row.start, start));
+                if (!live) verification.goneAt ??= now();
+              }
               const deadline = verification.goneAt === undefined ? undefined : verification.goneAt + verification.cooldownMs;
               if (deadline !== undefined && now() < deadline) nextAt = nextAt === undefined ? deadline : Math.min(nextAt, deadline);
               const delta = deadline !== undefined && memory && sample && sample.sampledAt >= deadline && sample.sampledAt > verification.goneAt!
@@ -462,7 +471,8 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
                     }
                     changed(); continue;
                   }
-                  verification = { candidate, availableBefore: fireMemory.availableBytes, cooldownMs: memoryPolicy.cooldownMs };
+                  verification = { candidate, availableBefore: fireMemory.availableBytes, cooldownMs: memoryPolicy.cooldownMs,
+                    sharedSessionRoot: candidate.kind === 'session' && isSharedGuardRoot(facts.ownership, candidate.root) };
                   if (candidate.kind !== 'session_host') publish({ state: 'verifying', since: episode.since,
                     step: candidate.step, expectedReturnBytes: candidate.footprintBytes });
                   changed(); continue;

@@ -73,6 +73,32 @@ async function mapWithConcurrency<T, R>(
     return results;
 }
 
+/** Measure only selected process generations, so smaps is never a full-host census. */
+export function createLinuxPssReader(boundary: Pick<LinuxCensusBoundary, 'readFile' | 'procRoot'>) {
+    const root = (boundary.procRoot ?? '/proc').replace(/\/+$/u, '');
+    return async (members: readonly Pick<ProcessCensusRow, 'pid' | 'start'>[]): Promise<ReadonlyMap<number, number>> => {
+        const observed = await mapWithConcurrency(members, LINUX_PROCFS_READ_CONCURRENCY, async ({ pid, start }) => {
+            const path = `${root}/${pid}`;
+            const matchesStart = async () => {
+                const stat = parseLinuxProcStat(String(await boundary.readFile(`${path}/stat`, 'utf8')));
+                return stat !== null && stat.startTimeMs === start.startTimeMs && `linux-proc:${stat.startTicks}` === start.native;
+            };
+            try {
+                if (!await matchesStart()) return null;
+                const smaps = String(await boundary.readFile(`${path}/smaps_rollup`, 'utf8'));
+                const match = /^Pss:[ \t]+(\d+)[ \t]+kB[ \t]*$/mu.exec(smaps);
+                if (!match) return null;
+                const bytes = Number(match[1]) * 1024;
+                return Number.isSafeInteger(bytes) && await matchesStart() ? [pid, bytes] as const : null;
+            } catch {
+                // A missing generation or inaccessible smaps contributes unknown.
+                return null;
+            }
+        });
+        return new Map(observed.filter(entry => entry !== null));
+    };
+}
+
 async function mapInSyncChunks<T, R>(
     items: readonly T[],
     chunkSize: number,

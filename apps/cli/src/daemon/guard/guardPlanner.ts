@@ -8,6 +8,7 @@ import type { TrackedSession } from '../types';
 import type { SessionEligibility, SessionEligibilityReason } from './sessionEligibility';
 import { readSessionActivityEligibility } from './sessionEligibility';
 import type { MachineGuardLadderV1 } from '@happier-dev/protocol/machines/guard/guardViewV1';
+import type { ProcessCensusRow } from '@/processes/census/processCensus';
 import { isSustainedV1 } from '@happier-dev/protocol/machines/vitals/isSustainedV1';
 
 export type GuardOwnership = Awaited<ReturnType<ReturnType<typeof createProcessOwnershipRuntime>['readOwners']>>;
@@ -45,6 +46,7 @@ export type GuardLadderPreview = Readonly<{
 }>;
 export type GuardFacts = Readonly<{ ownership: GuardOwnership; inventory: LiveWorkInventoryV1; targets: readonly GuardTarget[];
   sessionHost?: GuardSessionHost;
+  sessionPssByPid?: ReadonlyMap<number, number>;
   /** Machine facts, not the requester's stop-eligible subset or summed process RSS. */
   memoryUsage?: Readonly<{ inUseBytes: number; notHappiersBytes: number | null }> }>;
 export type IdleSessionCandidate = Readonly<{
@@ -54,8 +56,15 @@ export type IdleSessionCandidate = Readonly<{
 export type IdleSessionDecision = Readonly<{ candidate: IdleSessionCandidate; anchor: number;
   warnAt: number; stopAt: number; signature: string }>;
 
+/** Hosted Sessions own their Agent trees while the shared host remains live. */
+export function isSharedGuardRoot(ownership: GuardOwnership, root: HappierProcessRoot): boolean {
+  const key = processOwnerKey(root.owner);
+  return ownership.status === 'ok' && ownership.roots.some(item => item.live && item.pid === root.pid
+    && equalProcessStart(item.start, root.start) && processOwnerKey(item.owner) !== key);
+}
+
 /** Identity, ownership and optional measured footprint have one projection for both rules. */
-function createTargetCustodyReader(ownership: GuardOwnership) {
+function createTargetCustodyReader(ownership: GuardOwnership, sessionPssByPid?: ReadonlyMap<number, number>) {
   const nativeByPid = ownership.status === 'ok' ? new Map(ownership.snapshot.rows.map(row => [row.pid, row])) : null;
   const ownershipByPid = ownership.status === 'ok' ? new Map(ownership.rows.map(row => [row.pid, row])) : null;
   return { nativeByPid, read: (target: GuardTarget) => {
@@ -64,32 +73,51 @@ function createTargetCustodyReader(ownership: GuardOwnership) {
     const owned = ownershipByPid?.get(root.pid);
     const key = processOwnerKey(root.owner);
     const sameOwnerRoots = ownership.status === 'ok' ? ownership.roots.filter(item => processOwnerKey(item.owner) === key && item.live) : [];
-    // A session host's process is shared by its hosted Sessions: a hosted Session owns its own
-    // Agent tree, not the host process, which stays running for the others.
-    const sharedHost = ownership.status === 'ok' && ownership.roots.some(item => item.live && item.pid === root.pid
-      && processOwnerKey(item.owner) !== key);
+    const sharedHost = isSharedGuardRoot(ownership, root);
     const members = ownership.status === 'ok' ? ownership.rows.filter(row => row.owner && processOwnerKey(row.owner) === key
       && (target.kind === 'session' && sameOwnerRoots.length <= 1 || row.chain.some(item => item.pid === root.pid))) : [];
-    const memories = members.map(row => nativeByPid?.get(row.pid)?.memory?.bytes);
-    const footprintBytes = memories.length && memories.every((bytes): bytes is number => bytes !== undefined && Number.isFinite(bytes) && bytes >= 0)
-      ? memories.reduce((sum, bytes) => sum + bytes, 0) : null;
     let reason: GuardExclusionReason | undefined;
     if (!root.live || !native || !equalProcessStart(root.start, native.start)) reason = 'identity_changed';
     else if (!sharedHost && owned?.level === 'not_happier') reason = 'not_happier';
     else if (!sharedHost && (!owned?.owner || processOwnerKey(owned.owner) !== key || owned.ownerEnded
       || owned.level !== 'proven' && owned.level !== 'likely')
       || members.some(member => member.level !== 'proven' && member.level !== 'likely')) reason = 'ownership_unknown';
-    return { reason, footprintBytes };
+    const nativeMembers = members.map(row => {
+      const current = nativeByPid?.get(row.pid);
+      return current && equalProcessStart(row.start, current.start) ? current : undefined;
+    });
+    const memories = nativeMembers.map(process => {
+      if (!process) return undefined;
+      return target.kind === 'session' && sessionPssByPid !== undefined
+        ? sessionPssByPid.get(process.pid) : process.memory?.bytes;
+    });
+    const footprintBytes = memories.length && memories.every((bytes): bytes is number => bytes !== undefined && Number.isFinite(bytes) && bytes >= 0)
+      ? memories.reduce((sum, bytes) => sum + bytes, 0) : null;
+    return { reason, footprintBytes, nativeMembers };
   } };
 }
 
-/** The idle timer consumes canonical eligibility, not pressure or the memory ladder's RSS requirement. */
+export type ReadSessionPss = (members: readonly Pick<ProcessCensusRow, 'pid' | 'start'>[]) => Promise<ReadonlyMap<number, number>>;
+
+export async function readGuardSessionPss(ownership: GuardOwnership, targets: readonly GuardTarget[], read: ReadSessionPss) {
+  const custody = createTargetCustodyReader(ownership);
+  const selected = new Map<number, Pick<ProcessCensusRow, 'pid' | 'start'>>();
+  for (const target of targets) {
+    if (target.kind !== 'session') continue;
+    const { reason, nativeMembers } = custody.read(target);
+    if (reason) continue;
+    for (const member of nativeMembers) if (member) selected.set(member.pid, member);
+  }
+  return read([...selected.values()]);
+}
+
+/** The idle timer consumes Session eligibility independently of the memory-pressure ladder. */
 export function planIdleSessions(input: GuardFacts & Readonly<{ policy: MachineGuardPolicyV1['idleSessions']; now: number;
   keepRunningAnchors: ReadonlyMap<string, number>; blocked?: ReadonlyMap<string, Readonly<{ signature: string }>> }>): Readonly<{
     items: readonly IdleSessionDecision[]; nextAt?: number;
   }> {
   if (!input.policy.enabled) return { items: [] };
-  const custody = createTargetCustodyReader(input.ownership);
+  const custody = createTargetCustodyReader(input.ownership, input.sessionPssByPid);
   const items: IdleSessionDecision[] = [];
   for (const target of input.targets) {
     if (target.kind !== 'session' || !target.eligibility.eligible || target.root.owner.kind !== 'session'
@@ -134,7 +162,7 @@ export function planGuard(input: GuardFacts & Readonly<{ policy: MachineGuardPol
   const candidates: GuardCandidate[] = [];
   const excluded: Array<GuardLadderPreview['excluded'][number]> = [];
   const ownership = input.ownership;
-  const custody = createTargetCustodyReader(ownership);
+  const custody = createTargetCustodyReader(ownership, input.sessionPssByPid);
   let workingBytes = 0;
   let workingSessions = 0;
   let leftAloneSessions = 0;
