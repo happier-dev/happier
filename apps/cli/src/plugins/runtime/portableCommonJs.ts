@@ -69,9 +69,7 @@ const hostNamespaces = {
 } satisfies Record<PortableHostSpecifier, unknown>;
 
 // CommonJS interop exposes the same host exports to every portable artifact.
-const sharedHostModules: Readonly<Record<string, unknown>> = Object.fromEntries(
-    Object.entries(hostNamespaces).map(([specifier, namespace]) => [specifier, { __esModule: true, ...namespace }]),
-);
+const sharedHostModules = new Map<string, object>();
 const protocolHostModules = new Map<string, object>();
 
 function unknownHostModule(specifier: string): Error {
@@ -110,7 +108,13 @@ export async function loadPortableCommonJsModule(entryPath: string, hostModules?
     pluginModule.filename = entryPath;
     pluginModule.paths = nativeRequire.resolve.paths('@happier-dev/plugin-sdk') ?? [];
     const pluginRequire = Object.assign((specifier: string): unknown => {
-        if (Object.hasOwn(sharedHostModules, specifier)) return sharedHostModules[specifier];
+        if (Object.hasOwn(hostNamespaces, specifier)) {
+            const held = sharedHostModules.get(specifier);
+            if (held) return held;
+            const shared = { __esModule: true, ...hostNamespaces[specifier as keyof typeof hostNamespaces] };
+            sharedHostModules.set(specifier, shared);
+            return shared;
+        }
         const protocolModule = selectedProtocolModules.get(specifier);
         if (protocolModule) return protocolModule;
         // Never fall through to another Protocol copy beside the artifact.

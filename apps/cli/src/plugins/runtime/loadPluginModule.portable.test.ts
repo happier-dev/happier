@@ -27,6 +27,61 @@ const hasBun = Boolean(explicitBun) || spawnSync(bunCommand, ['--version'], { en
 const jitiEntry = createRequire(import.meta.url).resolve('jiti');
 
 describe('portable CommonJS plugin host modules', () => {
+    it('materializes a host namespace only when a portable artifact first requires it', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-portable-lazy-host-'));
+        const locale = join(root, 'locale.cjs');
+        const reads = join(root, 'locale-reads');
+        const entry = join(root, 'probe.mjs');
+        const owner = resolve(import.meta.dirname, 'portableCommonJs.ts');
+        try {
+            // A third-party export getter makes copying an unused namespace observable.
+            await writeFile(locale, [
+                "Object.defineProperty(exports, 'locale', { enumerable: true, get() {",
+                `require('node:fs').appendFileSync(${JSON.stringify(reads)}, 'read\\n');`,
+                "return 'fixture-locale';",
+                '} });',
+            ].join('\n'));
+            await build({
+                entryPoints: [owner],
+                bundle: true, splitting: true, outdir: root, outExtension: { '.js': '.mjs' },
+                platform: 'node', format: 'esm', conditions: ['happier-source'],
+                tsconfig: resolve(import.meta.dirname, '../../../tsconfig.json'),
+                banner: { js: 'import { createRequire as createPayloadRequire } from "node:module"; const require = createPayloadRequire(import.meta.url);' },
+                plugins: [{
+                    name: 'observe-locale-exports',
+                    setup(context) {
+                        context.onResolve({ filter: /^zod\/v4\/locales\/en\.js$/ }, ({ importer }) =>
+                            importer === owner ? { path: locale } : undefined);
+                    },
+                }],
+            });
+            await writeFile(join(root, 'first.cjs.bundle'), "module.exports.shared = require('zod/mini');");
+            await writeFile(join(root, 'second.cjs.bundle'), "module.exports.shared = require('zod/mini');");
+            await writeFile(join(root, 'locale.cjs.bundle'), "module.exports.shared = require('zod/v4/locales/en.js');");
+            await writeFile(entry, [
+                "import assert from 'node:assert/strict';",
+                "import { access, readFile } from 'node:fs/promises';",
+                "import { fileURLToPath } from 'node:url';",
+                "import { loadPortableCommonJsModule } from './portableCommonJs.mjs';",
+                "const load = name => loadPortableCommonJsModule(fileURLToPath(new URL(name, import.meta.url)), []);",
+                "const first = await load('first.cjs.bundle');",
+                "const second = await load('second.cjs.bundle');",
+                'assert.equal(first.shared, second.shared);',
+                'assert.equal(first.shared.__esModule, true);',
+                "assert.equal(typeof first.shared.string, 'function');",
+                "assert(Object.prototype.propertyIsEnumerable.call(first.shared, 'string'));",
+                "const reads = new URL('./locale-reads', import.meta.url);",
+                "await assert.rejects(access(reads), { code: 'ENOENT' }, 'unused host exports were read');",
+                "const locale = await load('locale.cjs.bundle');",
+                "assert.equal(locale.shared.locale, 'fixture-locale');",
+                "assert.equal(await readFile(reads, 'utf8'), 'read\\n');",
+            ].join('\n'));
+            await execute(process.execPath, [entry]);
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
     it('loads compiler output outside the installation with the host SDK and Zod identities', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-portable-host-'));
         const entryPath = join(root, 'entry.ts');
