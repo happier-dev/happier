@@ -45,31 +45,29 @@ describe('first-touch web subscription referral attribution', () => {
         billingRoutes(app, { env, fetchImpl });
         const account = await db.account.create({ data: { id: randomUUID(), encryptionMode: 'plain' } });
         const other = await db.account.create({ data: { id: randomUUID(), encryptionMode: 'plain' } });
-        const headers = { 'x-test-user-id': account.id };
         try {
-            const claim = (accountId: string, referralCode: string) => app.inject({
-                method: 'POST', url: '/v1/account/referral-attribution',
-                headers: { 'x-test-user-id': accountId }, payload: { referralCode },
+            const address = await app.listen({ host: '127.0.0.1', port: 0 });
+            const post = (accountId: string, path: string, payload: unknown) => fetch(`${address}${path}`, {
+                method: 'POST',
+                headers: { 'x-test-user-id': accountId, 'content-type': 'application/json', cookie: 'affonso_referral=third-cookie-id' },
+                body: JSON.stringify(payload),
             });
-            expect((await claim(account.id, 'first-cookie-id')).statusCode).toBe(200);
-            expect((await claim(account.id, 'later-cookie-id')).statusCode).toBe(200);
-            expect((await claim(other.id, 'other-cookie-id')).statusCode).toBe(200);
+            const claim = (accountId: string, referralCode: string) =>
+                post(accountId, '/v1/account/referral-attribution', { referralCode });
+            expect((await claim(account.id, 'first-cookie-id')).status).toBe(200);
+            expect((await claim(account.id, 'later-cookie-id')).status).toBe(200);
+            expect((await claim(other.id, 'other-cookie-id')).status).toBe(200);
             expect((await db.accountReferralAttribution.findUnique({ where: { accountId: account.id } }))?.referralCode)
                 .toBe('first-cookie-id');
 
-            const checkout = (product: string, returnUrl = 'https://app.happier.dev/settings/plan') => app.inject({
-                method: 'POST', url: '/v1/billing/checkout', headers: { ...headers, cookie: 'affonso_referral=third-cookie-id' },
-                payload: { product, returnUrl },
-            });
-            expect((await checkout('plan:pro:month')).statusCode).toBe(200);
+            const checkout = (product: string, returnUrl = 'https://app.happier.dev/settings/plan') =>
+                post(account.id, '/v1/billing/checkout', { product, returnUrl });
+            expect((await checkout('plan:pro:month')).status).toBe(200);
             expect(checkouts[0]?.metadata).toEqual({ reference_id: account.id, affonso_referral: 'first-cookie-id' });
-            expect((await checkout('plan:pro:month', 'happier://settings/plan')).statusCode).toBe(200);
+            expect((await checkout('plan:pro:month', 'happier://settings/plan')).status).toBe(200);
             expect(checkouts[1]?.metadata).toEqual({ reference_id: account.id });
-            expect((await app.inject({ method: 'POST', url: '/v1/billing/checkout',
-                headers: { ...headers, cookie: 'affonso_referral=third-cookie-id' },
-                payload: { product: 'supporter:once', amountCents: 500,
-                    returnUrl: 'https://app.happier.dev/settings/plan' },
-            })).statusCode).toBe(200);
+            expect((await post(account.id, '/v1/billing/checkout', { product: 'supporter:once', amountCents: 500,
+                returnUrl: 'https://app.happier.dev/settings/plan' })).status).toBe(200);
             expect(checkouts[2]?.metadata).toEqual({ reference_id: account.id });
         } finally {
             await app.close();
