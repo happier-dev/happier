@@ -39,7 +39,7 @@ test('shares sealed payloads across every completed bundle, including multiply l
   // No predecessor selection on a first build: the same retained pool still applies.
   const next = await make('runtime-next', 'same', 0o644, false);
   await withSourceBundlePublication({stackBaseDir:fixture.path('consumer'),outputDir:next.root,
-    record:{component:'daemon',runtimeDir:join(next.root,'apps/cli')}},async()=>{});
+    record:{runtimeDir:join(next.root,'apps/cli'),cliDir:join(next.root,'apps/cli')}},async()=>{});
   assert.equal((await lstat(next.file)).ino, before.ino);
   const beforeBytes = before.blocks * 512 * 3;
   const afterBytes = (await lstat(next.file)).blocks * 512;

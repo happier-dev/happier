@@ -330,7 +330,7 @@ export async function revisionReclaimableBytes(dir, linkedRemovals = []) {
 }
 
 /** Installations follow their retained base/bundle mounts, active consumers and
- * the existing newest-install fallback. Busy builders are skipped, never waited on. */
+ * the two newest completed installs. Busy builders are skipped, never waited on. */
 export async function sweepUnreferencedInstalls({ treesRoot, keep = new Set(), dryRun = false, signal,
   references = [], liveCommands = '', retiredBundles = [], retiredBases = [] }) {
   const result = { roots: [], bytes: 0 };
@@ -339,7 +339,8 @@ export async function sweepUnreferencedInstalls({ treesRoot, keep = new Set(), d
     .filter(entry => entry.isDirectory() && !entry.name.includes('.tmp-') && existsSync(join(root, entry.name, INSTALL_MARKER)));
   const dated = await Promise.all(entries.map(async entry => ({ name: entry.name, at: (await lstat(join(root, entry.name))).mtimeMs })));
   keep = new Set(keep);
-  if (dated.length) keep.add(dated.sort((a, b) => b.at - a.at)[0].name);
+  dated.sort((a, b) => b.at - a.at || a.name.localeCompare(b.name));
+  for (const { name } of dated.slice(0, 2)) keep.add(name);
   for (const name of await readBundleInstallReferences(treesRoot, retiredBundles)) keep.add(name);
   for (const { name } of dated) {
     const dir = join(root, name);

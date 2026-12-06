@@ -80,10 +80,12 @@ async function ownedDirectory(root, path) {
 export async function shareSourceImmutablePayload({ bundleRoot, outputDir, record, retainedRuntime, signal, onRefused }) {
   // Existing POSIX retirement only rewrites directory permissions. Windows
   // removal can change a read-only file's attributes, so it keeps private copies.
-  if (process.platform === 'win32' || !['daemon', 'server'].includes(record?.component)) return;
-  if (typeof record.runtimeDir !== 'string') return;
-  if (relative(outputDir, record.runtimeDir) !== join('apps', record.component === 'daemon' ? 'cli' : 'server')) return;
-  const roots = [relative(outputDir, record.runtimeDir)];
+  if (process.platform === 'win32' || typeof record?.runtimeDir !== 'string') return;
+  // Shared completion records identify the role by runtimeDir, including
+  // records emitted before the bundle had an explicit component field.
+  const runtimeRoot = relative(outputDir, record.runtimeDir);
+  if (runtimeRoot !== join('apps', 'cli') && runtimeRoot !== join('apps', 'server')) return;
+  const roots = [runtimeRoot];
   if (record.guestPayload?.root === join(outputDir, 'guest-payload')) roots.push('guest-payload');
   if (record.runtimeDependencyClosure?.captured) {
     roots.push('runtime-dependencies');

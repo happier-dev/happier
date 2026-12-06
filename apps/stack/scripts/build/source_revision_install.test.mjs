@@ -285,9 +285,11 @@ test('queued revision consumption pins an existing install until the consumer re
   const pins = [];
   const pinPath = fixture.path('capture');
   await prepareRevisionInstall({ repoDir, baseDir: first.baseDir, treesRoot, workspaceDirs, env, pins, pinPath });
-  const newest = join(treesRoot, 'installs', 'newest');
-  await mkdir(newest, { recursive: true });
-  await writeFile(join(newest, '.happier-revision-tree.json'), '{}');
+  for (const name of ['previous', 'newest']) {
+    const installed = join(treesRoot, 'installs', name);
+    await mkdir(installed, { recursive: true });
+    await writeFile(join(installed, '.happier-revision-tree.json'), '{}');
+  }
   await utimes(first.dir, 100, 100);
   const { sweepUnreferencedInstalls } = await import('./source_revision_install.mjs');
   await sweepUnreferencedInstalls({ treesRoot, keep: new Set() });
@@ -302,11 +304,11 @@ test('queued revision consumption pins an existing install until the consumer re
 });
 
 
-test('successful publication reclaims older unmounted revision installations', async t => {
+test('successful publication retains the newest two unmounted revision installations', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-publication-install-retention-' });
   const stacksRoot = fixture.path('stacks');
   const root = join(stacksRoot, 'source-revision-trees', 'installs');
-  for (const [name, at] of [['old', 1], ['new', 2]]) {
+  for (const [name, at] of [['old', 1], ['previous', 2], ['new', 3]]) {
     const dir = join(root, name);
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, '.happier-revision-tree.json'), '{}');
@@ -319,5 +321,6 @@ test('successful publication reclaims older unmounted revision installations', a
     record: { component: 'server' } }, async () => 'published');
   assert.equal(result, 'published');
   assert.equal(existsSync(join(root, 'old')), false);
+  assert.equal(existsSync(join(root, 'previous')), true);
   assert.equal(existsSync(join(root, 'new')), true);
 });
