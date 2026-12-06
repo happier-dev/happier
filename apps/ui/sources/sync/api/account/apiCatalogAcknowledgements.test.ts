@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { NOTIFICATION_CHANNELS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1, CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
@@ -20,6 +21,55 @@ const { applySavedSecretCatalogPage, getSavedSecretCatalogSnapshot } = await imp
 const { getRemoteHostCatalogSnapshot } = await import('@/sync/store/settings/remoteHostCatalogSnapshot');
 
 describe('catalog mutation acknowledgement', () => {
+    it('serves a finite metadata read and leaves legacy Settings maintenance to the first observer', async () => {
+        const { profileDefaults } = await import('@/sync/domains/profiles/profile');
+        const { useStorage } = await import('@/sync/domains/state/storageStore');
+        const rawSettings = { dismissedCLIWarnings: { global: { 'known-warning': true } } };
+        let countReads = false;
+        let settingsReads = 0;
+        let settingsWrites = 0;
+        let catalogReads = 0;
+        const account = await restoreServerAccountForTest({ serverUrl: 'https://catalog-retained-warning.example.test',
+            accountId: 'account-catalog-retained-warning', request: async (url, init) => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/health' || path === '/v1/features' || path === '/v1/features/authenticated') {
+                    return Response.json(createRootLayoutFeaturesResponse());
+                }
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+                if (path === '/v2/account/settings') {
+                    if (countReads) {
+                        if (init?.method === 'POST' || init?.method === 'PUT') settingsWrites++;
+                        else settingsReads++;
+                    }
+                    return Response.json({ version: 7, content: { t: 'plain', v: rawSettings } });
+                }
+                if (path === CONNECTED_PRESENTATION_ROWS_ROUTE_V1 || path === CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1) {
+                    catalogReads++;
+                    return Response.json({ status: 'present', revision: 4, content: { t: 'plain', v: { v: 1, entries: [] } } });
+                }
+                if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: 'account-catalog-retained-warning' });
+                return createEmptyAccountBootstrapHttpResponse(path, init) ?? Response.json({ error: 'not_found' }, { status: 404 });
+            } });
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { retainAccountSettingsRawSnapshot } = await import('@/sync/engine/settings/accountSettingsRawSnapshot');
+        const { observeConnectedMetadataCatalog, readConnectedMetadataCatalogSnapshot } = await import('@/sync/engine/settings/connectedMetadataCatalogEngine');
+        const context = await captureLazyActionAccountContext(account.home.id);
+        const scope = context.accountLifetime.scope;
+        let stopObserving: (() => void) | undefined;
+        try {
+            await vi.waitFor(() => expect(useStorage.getState().isDataReady).toBe(true));
+            retainAccountSettingsRawSnapshot(scope, 7, rawSettings);
+            countReads = true;
+            const first = await readConnectedMetadataCatalogSnapshot(scope);
+            expect(first.presentation.status).toBe('ready');
+            await expect(readConnectedMetadataCatalogSnapshot(scope)).resolves.toBe(first);
+            expect({ catalogReads, settingsReads, settingsWrites }).toEqual({ catalogReads: 2, settingsReads: 0, settingsWrites: 0 });
+            stopObserving = observeConnectedMetadataCatalog(scope);
+            await vi.waitFor(() => expect(settingsReads).toBeGreaterThan(0));
+        } finally { stopObserving?.(); context.dispose(); await account.dispose(); }
+    });
+
     it.each(['database_transaction_conflict_exhausted', 'database_transaction_timeout'] as const)(
         'keeps Provider server transaction refusal %s retryable with its typed cause and no automatic replay', async errorCode => {
         let writes = 0;

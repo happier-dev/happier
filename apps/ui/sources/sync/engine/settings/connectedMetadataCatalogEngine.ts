@@ -1,4 +1,6 @@
 import { CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1, CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1, CONNECTED_PRESENTATION_SOURCE_ROOTS_V1, CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
+import { connectedMetadataSourceNeedsCleanupV1 } from '@happier-dev/protocol/connect/connectedMetadataCatalogV1';
+import { readRetainedAccountSettingsRaw } from './accountSettingsRawSnapshot';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readConnectedMetadataCatalogProjection } from '@/sync/api/account/apiConnectedMetadataCatalog';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
@@ -7,20 +9,20 @@ import { homeAccountChangeAffectsPrivateAccountRows } from '@/sync/runtime/orche
 import { homeAccountChangeRowsAlreadyHeld } from '@/sync/runtime/orchestration/homeAccountChange';
 import { applyConnectedMetadataCatalogSnapshot, beginConnectedMetadataCatalogLoad, getConnectedMetadataCatalog } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
 
-type Target = ScopedLoadTarget & Readonly<{ scope: ServerAccountScope }>;
+type Target = ScopedLoadTarget & Readonly<{ scope: ServerAccountScope; displayOnly?: boolean }>;
 const targetFor = (scope: ServerAccountScope): Target => ({ key: `connected-metadata:${serverAccountScopeKeySuffix(scope)}`, serverId: scope.serverId, scope });
 const publicationGuards = new Map<string, () => void>();
 /** Targets whose last completed read left source or history cleanup pending. */
 const sourceCleanupPending = new Set<string>();
 const loader = createScopedSnapshotLoader<Target>({
     subscribeRetainedInvalidation: subscribeAccountCatalogInvalidation,
-    load: async ({ key, scope }, context) => {
+    load: async ({ key, scope, displayOnly }, context) => {
         const guard = publicationGuards.get(key);
         try { guard?.(); } catch { return; }
         beginConnectedMetadataCatalogLoad(scope);
         return context.readWithMaintenance<Awaited<ReturnType<typeof readConnectedMetadataCatalogProjection>>>({
             read: publication => readConnectedMetadataCatalogProjection(scope, undefined, guard,
-                { ...publication, mayMaintain: context.isObserved, sourceCleanupPending: sourceCleanupPending.has(key) }),
+                { ...publication, mayMaintain: () => !displayOnly || context.isObserved(), sourceCleanupPending: sourceCleanupPending.has(key) }),
             publish: (projection, current) => {
                 if (projection.cleanup) {
                     if (projection.cleanup.status === 'cleanup-pending') sourceCleanupPending.add(key);
@@ -32,11 +34,14 @@ const loader = createScopedSnapshotLoader<Target>({
             getPublication: () => getConnectedMetadataCatalog(scope),
         });
     },
-    shouldLoadOnObserve: ({ scope }) => {
+    shouldLoadOnObserve: ({ key, scope, displayOnly }) => {
         const snapshot = getConnectedMetadataCatalog(scope);
         const isCurrentRevision = (row: typeof snapshot.presentation | typeof snapshot.acknowledgements) =>
             row.status === 'ready' || (row.status === 'partial' && typeof row.revision === 'number');
-        return !isCurrentRevision(snapshot.presentation) || !isCurrentRevision(snapshot.acknowledgements);
+        return !isCurrentRevision(snapshot.presentation) || !isCurrentRevision(snapshot.acknowledgements)
+            || (!displayOnly && connectedMetadataSourceNeedsCleanupV1({
+                rawSettings: readRetainedAccountSettingsRaw(scope), cleanupPending: sourceCleanupPending.has(key),
+            }));
     },
     // Advisory wakes schedule a read without withdrawing the admitted snapshot.
     invalidateServer: () => undefined,
@@ -66,7 +71,7 @@ export function retainAcknowledgedConnectedMetadataCatalog(scope: ServerAccountS
     loader.retain(targetFor(scope)).release();
 }
 export async function readConnectedMetadataCatalogSnapshot(scope: ServerAccountScope, signal?: AbortSignal) {
-    const target = targetFor(scope);
+    const target = { ...targetFor(scope), displayOnly: true };
     const retention = loader.retain(target);
     try {
         await loader.readIfNeeded(target, signal);
