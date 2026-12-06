@@ -167,7 +167,7 @@ it.each(['credentials', 'account'] as const)('admits a row-only rule candidate o
     const { useActivityAttentionSummarySource } = await import('./useActivityAttentionSource');
     const { collectActivitySourceSessionAddresses } = await import('./activitySourceSessionAddresses');
     const hook = await renderHook(() => ({ membership: useActivityPersonalSessionMembership(), source: useActivityAttentionSummarySource() }), {
-        wrapper: ({ children }) => <ActivityPersonalSessionMembershipProvider enabled>{children}</ActivityPersonalSessionMembershipProvider>,
+        wrapper: ({ children }) => <ActivityPersonalSessionMembershipProvider enabled receiverBackgroundReady>{children}</ActivityPersonalSessionMembershipProvider>,
     });
     const candidates = () => collectActivitySourceSessionAddresses(hook.getCurrent().source, false);
     await vi.waitFor(() => expect(candidates()).toContainEqual({ serverId, sessionId: foreign.id }));
@@ -310,14 +310,29 @@ it.each(['follow', 'rule', 'pending'] as const)('settles a foreign original only
         configureSocket: configureConnectedServerSocketBoundary,
         request: createSessionReadBatchFetchBoundary(homes.request) });
     await vi.waitFor(() => expect(getStorage().getState().isDataReady).toBe(true));
-    const publications = new Set<ReturnType<typeof useActivityPersonalSessionMembership>>();
     if (!represented) vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    if (!represented) {
+        const hidden = await renderHook(() => useActivityPersonalSessionMembership(), {
+            wrapper: ({ children }) => <ActivityPersonalSessionMembershipProvider enabled>{children}</ActivityPersonalSessionMembershipProvider>,
+        });
+        await vi.waitFor(() => expect(hidden.getCurrent().followRulesByServerId?.[serverId]?.status).toBe('ready'));
+        for (let cycle = 0; cycle < 6; cycle++) {
+            await flushHookEffects({ cycles: 1, advanceTimersMs: 100 });
+        }
+        const receiverReads = homes.requests.filter(({ path, input }) =>
+            /\/(?:messages|follows\/occurrence-routes)$/.test(path)
+            || (path === '/v2/sessions/query' && input && typeof input === 'object'
+                && 'scope' in input && input.scope === 'all_accessible'));
+        expect(receiverReads.map(({ path }) => path)).toEqual([]);
+        await hidden.unmount();
+    }
+    const publications = new Set<ReturnType<typeof useActivityPersonalSessionMembership>>();
     const hook = await renderHook(() => {
         const membership = useActivityPersonalSessionMembership();
         publications.add(membership);
         return membership;
     }, {
-        wrapper: ({ children }) => <ActivityPersonalSessionMembershipProvider enabled>{children}</ActivityPersonalSessionMembershipProvider>,
+        wrapper: ({ children }) => <ActivityPersonalSessionMembershipProvider enabled receiverBackgroundReady>{children}</ActivityPersonalSessionMembershipProvider>,
     });
     await vi.waitFor(() => expect(hook.getCurrent().followRulesByServerId?.[serverId]?.status).toBe('ready'));
     await vi.waitFor(() => expect(homes.requests.some(request => request.path === '/v2/sessions/query'
@@ -507,7 +522,7 @@ it('keeps personal membership identity when an equal refetch moves only the quer
         membershipIdentities.add(membership.membershipByServerId);
         return membership;
     }, {
-        wrapper: ({ children }) => <ActivityPersonalSessionMembershipProvider enabled>{children}</ActivityPersonalSessionMembershipProvider>,
+        wrapper: ({ children }) => <ActivityPersonalSessionMembershipProvider enabled receiverBackgroundReady>{children}</ActivityPersonalSessionMembershipProvider>,
     });
     await vi.waitFor(() => expect([...hook.getCurrent().membershipByServerId[serverId] ?? []].sort()).toEqual(['own-one', 'own-two']));
     await vi.waitFor(() => expect(hook.getCurrent().statesByServerId[serverId]?.phase).toBe('ready'));
@@ -597,7 +612,7 @@ it('batches the cold Follow candidate census on a 665-Machine Home and stays qui
     await vi.waitFor(() => expect(getStorage().getState().isDataReady).toBe(true));
     await vi.waitFor(() => expect(getStorage().getState().machineListByServerId[serverId]).toHaveLength(machines.length));
     const hook = await renderHook(() => useActivityPersonalSessionMembership(), {
-        wrapper: ({ children }) => <ActivityPersonalSessionMembershipProvider enabled>{children}</ActivityPersonalSessionMembershipProvider>,
+        wrapper: ({ children }) => <ActivityPersonalSessionMembershipProvider enabled receiverBackgroundReady>{children}</ActivityPersonalSessionMembershipProvider>,
     });
     const candidateReads = () => homes.requests.filter(request => request.path === '/v2/sessions/query'
         && (request.input as { scope?: string } | undefined)?.scope === 'all_accessible').length;
@@ -737,7 +752,7 @@ it.each([false, true])('opens the Follow candidate corpus on presentation or bac
         } });
     await vi.waitFor(() => expect(getStorage().getState().isDataReady).toBe(true));
     const mount = () => renderHook(() => useActivityPersonalSessionMembership(), {
-        wrapper: ({ children }) => <ActivityPersonalSessionMembershipProvider enabled>{children}</ActivityPersonalSessionMembershipProvider>,
+        wrapper: ({ children }) => <ActivityPersonalSessionMembershipProvider enabled receiverBackgroundReady>{children}</ActivityPersonalSessionMembershipProvider>,
     });
     const candidateReads = () => homes.requests.filter(request => request.path === '/v2/sessions/query'
         && (request.input as { scope?: string } | undefined)?.scope === 'all_accessible').length;

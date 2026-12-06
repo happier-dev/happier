@@ -875,6 +875,9 @@ requests in the live published view. Only a Session's owning Account can match
 through its private Agent state. The device applies its private rule selectors
 to those rows. A Home that lacks the candidate query or can no longer prove its
 retained Changes coverage serves the ordinary readable corpus for catch-up.
+In current development source, a browser tab holds this private receiver open
+while a surface presents Follow results. Native and desktop hosts also admit
+background catch-up once launch is usable.
 
 In current development source, a newly committed direct grant and an assignment by another
 Account publish a content-free `session-personal-event` to the named recipient. The shared

@@ -1033,8 +1033,10 @@ function RootBootAuthProvider({ state, children }: { state: AppBootReadyState | 
 
 function AppActivityOwner(props: React.PropsWithChildren): React.ReactElement {
     const { isAuthenticated } = useAuth();
-    const receiverBackgroundReady = useLaunchUsable();
-    const WorkSources = Platform.OS === 'ios' || isDesktopHost() ? InboxWorkSourcesBoundary : React.Fragment;
+    const launchUsable = useLaunchUsable();
+    const desktopHost = isDesktopHost();
+    const receiverBackgroundReady = launchUsable && (Platform.OS !== 'web' || desktopHost);
+    const WorkSources = Platform.OS === 'ios' || desktopHost ? InboxWorkSourcesBoundary : React.Fragment;
     return <ActivityPersonalSessionMembershipProvider enabled={isAuthenticated} receiverBackgroundReady={receiverBackgroundReady}>
         <WorkSources>{props.children}</WorkSources>
     </ActivityPersonalSessionMembershipProvider>;

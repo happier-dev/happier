@@ -333,10 +333,7 @@ export function ActivityPersonalSessionMembershipProvider(props: React.PropsWith
     });
     const activeRules = activeServer.serverId ? personalInputs.rules[activeServer.serverId] : undefined;
     const acquired = activeRules?.status === 'ready' ? activeRules : null;
-    // Visible Activity can request the complete corpus during launch. The rule
-    // receiver still runs in the background once the destination has painted.
-    const waitsForBackgroundReady = props.receiverBackgroundReady === false;
-    const receiverDemanded = presentingConsumers > 0 || !waitsForBackgroundReady;
+    const receiverDemanded = presentingConsumers > 0 || props.receiverBackgroundReady === true;
     const receiverEnabled = props.enabled && receiverDemanded
         && acquired?.rules.some(rule => rule.receiver.kind === 'account' && rule.definition.enabled) === true;
     const receiverServerIds = React.useMemo(() => activeServer.serverId ? [activeServer.serverId] : [], [activeServer.serverId]);
@@ -382,7 +379,7 @@ export function ActivityPersonalSessionMembershipProvider(props: React.PropsWith
     React.useLayoutEffect(() => { committedMembershipRef.current = value.membershipByServerId; }, [value.membershipByServerId]);
 
     return (
-        <ActivityFollowCandidatesDemandContext.Provider value={waitsForBackgroundReady ? demandCandidates : null}>
+        <ActivityFollowCandidatesDemandContext.Provider value={demandCandidates}>
             <ActivityPersonalSessionMembershipContext.Provider value={value}>
                 {props.children}
             </ActivityPersonalSessionMembershipContext.Provider>
@@ -392,7 +389,7 @@ export function ActivityPersonalSessionMembershipProvider(props: React.PropsWith
 
 const ActivityFollowCandidatesDemandContext = React.createContext<(() => () => void) | null>(null);
 
-/** A presented full-corpus consumer can open the same receiver before background readiness. */
+/** Presented full-corpus consumers hold receiver demand while their surface is visible. */
 export function useActivityFollowCandidatesDemand(enabled = true): void {
     const demand = React.useContext(ActivityFollowCandidatesDemandContext);
     const presentation = useLayoutPresentationSignal();
