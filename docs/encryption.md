@@ -5624,6 +5624,10 @@ Account, transfer ID and direction. Chunks authenticate their sequence and
 whether they end the transfer. Resume retains the same admitted manifest and
 stream key. Restart uses a new transfer context and key.
 
+With the protected writer profile active, the daemon serves prepared
+filesystem export manifests and chunks only through an admitted finite
+carrier. The filesystem publication remains releasable when admission fails.
+
 The filesystem Action upload writer still follows its currently admitted
 profile. Selecting the new profile there requires the prepare receipt to
 bind the peer's recipient to the admitted carrier before the first write.

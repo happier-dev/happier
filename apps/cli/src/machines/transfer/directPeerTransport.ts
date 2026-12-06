@@ -1,4 +1,5 @@
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import * as fsPromises from 'node:fs/promises';
@@ -852,6 +853,7 @@ export function createDirectPeerTransferApp(params: Readonly<{
   };
 
   const canReadPublication = (publication: StoredPublishedTransfer, admission: FiniteCarrierAdmission | undefined): boolean => {
+    if (pqcWriterActivationEnabled && publication.filesystemScope && !admission) return false;
     const pinned = publication.finiteDownload?.admission;
     if (pinned && (!admission || admission.homeId !== pinned.homeId
       || admission.accountId !== pinned.accountId || admission.grantId !== pinned.grantId)) return false;

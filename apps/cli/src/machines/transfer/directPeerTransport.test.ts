@@ -12,6 +12,10 @@ import { createDirectTransferImportSessionManager } from './directTransferImport
 import { resolveMachineTransferRuntimeConfig } from './transferRuntimeConfig';
 import { createBufferTransferPayloadSource, createFileTransferPayloadSource } from './transferPayloadSource';
 
+const writerActivation = vi.hoisted(() => ({ enabled: false }));
+vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({
+  get pqcWriterActivationEnabled() { return writerActivation.enabled; },
+}));
 const fileOpenBoundary = vi.hoisted(() => ({ observe: vi.fn() }));
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
@@ -306,6 +310,46 @@ describe('direct peer machine transfer', () => {
     } finally { release({ destinationPath: '/received', sizeBytes: 0, manifestHash: 'sha256:empty' }); unsubscribe(); await registry.dispose(); }
   });
 
+  it('requires finite admission to open and read a protected filesystem export', async () => {
+    writerActivation.enabled = true;
+    const registry = createDirectPeerTransferRegistry({ advertisedPort: 46001 });
+    const admission = { homeId: 'home', accountId: 'requester', grantId: 'grant' };
+    let admitted: typeof admission | undefined;
+    const bytes = Buffer.from([0, 255, 128, 10]);
+    const published = registry.publishTransfer({
+      transferId: 'protected-export', payload: bytes,
+      filesystemScope: { rootPath: '/repo', requesterAccountId: admission.accountId },
+    });
+    const app = createDirectPeerTransferApp({
+      readPublishedTransfer: registry.readPublishedTransfer,
+      readFiniteCarrierAdmission: () => admitted,
+    });
+    try {
+      const transferId = published.transferId;
+      const headers = { authorization: `Bearer ${published.transferToken}` };
+      const classicalKey = Buffer.alloc(32, 1).toString('base64');
+      const open = (recipient: string) => app.inject({ method: 'POST', url: buildDirectPeerOpenUrl(transferId),
+        headers: { ...headers, 'x-happier-transfer-recipient-public-key': recipient } });
+      const chunk = (recipient?: string) => app.inject({ method: 'GET', url: buildDirectPeerChunkUrl(transferId, 0),
+        headers: recipient ? { ...headers, 'x-happier-transfer-recipient-public-key': recipient } : headers });
+      expect.soft((await open(classicalKey)).statusCode).toBe(401);
+      expect.soft((await chunk(classicalKey)).statusCode).toBe(401);
+
+      admitted = admission;
+      const recipient = await createFiniteTransferRecipient();
+      const manifest = await open(recipient.recipientPublicKeyBase64);
+      expect(manifest.statusCode).toBe(200);
+      const receiver = await openFiniteTransfer({ context: { ...admission, transferId, direction: 'download' },
+        manifest: manifest.json(), recipient });
+      const response = await chunk();
+      expect(response.statusCode).toBe(200);
+      expect(Buffer.from(await receiver.openChunk(0, response.json().payloadBase64))).toEqual(bytes);
+    } finally {
+      await app.close();
+      await registry.dispose();
+    }
+  });
+
   it('settles an export only after the owning destination acknowledges verified binary bytes', async () => {
     const registry = createDirectPeerTransferRegistry({ advertisedPort: 46001 });
     const scope = { rootPath: '/repo', requesterAccountId: 'account-one', destinationId: 'destination-one' };
@@ -382,6 +426,7 @@ describe('direct peer machine transfer', () => {
     } finally { await registry.dispose(); }
   });
   afterEach(() => {
+    writerActivation.enabled = false;
     delete process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_ADVERTISED_HOSTS;
     delete process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_BIND_PORT;
     delete process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_TTL_MS;
