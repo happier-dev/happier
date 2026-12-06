@@ -10,6 +10,7 @@ import { usageSignatureAccent } from '@/components/settings/usage/usageAccent';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Tooltip } from '@/components/ui/overlays/Tooltip';
 import { CapacityRing } from '@/components/ui/progress/CapacityRing';
+import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { MachineResourceAvailability } from '@/sync/domains/machines/resources/useMachineResourceSummary';
@@ -43,6 +44,22 @@ const RING_SIZE = { under: 16, inline: 14, cells: 16, tiles: 28, preview: 14, fa
 /** The popover row's aligned columns (machine-surfaces-1204 round 3): one fixed cell per metric, its meter inside it. */
 const COLUMN_WIDTH = 46;
 const COLUMN_METER_WIDTH = 36;
+/**
+ * A list whose rows can also show a machine's size ("8 vCPU", with its glyph; machine-pick-1204 p-cols) needs a wider
+ * cell: every row of that list, live or sized, draws in it so the columns stay aligned, and the meter spans the cell.
+ */
+const SIZE_COLUMN_WIDTH = 64;
+const SIZE_GLYPH = 16;
+
+/**
+ * How a list draws its columns: `cells` is the cell its rows need (`figure` for live readings only, `size` when a row
+ * may show a size instead), and `disk` whether the disk column says how much is used or how much is free (a picker
+ * asks "will this fit?", so it says what is free; the meter still fills by what is used).
+ */
+export type MachineSummaryColumnsShape = Readonly<{ cells?: 'figure' | 'size'; disk?: 'used' | 'free' }>;
+
+/** A machine's size, when it is not reporting live: what it has (published host facts, or what a preset makes). */
+export type MachineSizeFacts = Readonly<{ cpuCores?: number | null; memoryBytes?: number | null; diskBytes?: number | null }>;
 /** The Needs-you readings' meter is one step heavier than a row's, so the reading that needs you leads. */
 const READING_METER_HEIGHT = 4;
 const ROW_METER_HEIGHT = 3;
@@ -91,6 +108,8 @@ export type MachineSummaryStripProps = Readonly<{
      * alert threshold stands, as a share used (CPU and disk; memory alerts on pressure, so it has none).
      */
     readingFacts?: Readonly<{ attention?: MachineResourceAttentionV1 | null; thresholds?: Partial<Readonly<Record<'cpu' | 'disk', number>>> }>;
+    /** `columns` only: the list's column shape (`MachineSummaryColumnCaptions` takes the same). */
+    columns?: MachineSummaryColumnsShape;
     testID?: string;
 }>;
 
@@ -118,9 +137,9 @@ export const MachineSummaryStrip = React.memo(function MachineSummaryStrip(props
     }
     // A failed watch or read keeps its values, one step dimmer: the freshness line says why (M-15).
     const stale = props.availability?.kind === 'reporting' && (props.availability.freshness === 'stale' || props.availability.readStatus !== undefined);
-    if (props.layout === 'fact') return <MachineMemoryFact instruments={instruments} stale={stale} testID={props.testID} />;
+    if (props.layout === 'fact') return <MachineMemoryFact instruments={instruments} metric={props.metrics[0] === 'disk' ? 'disk' : 'memory'} stale={stale} testID={props.testID} />;
     if (props.layout === 'columns' || props.layout === 'readings') {
-        return <MachineSummaryColumns instruments={instruments} metrics={props.metrics} summary={summary}
+        return <MachineSummaryColumns instruments={instruments} metrics={props.metrics} summary={summary} shape={props.columns}
             readings={props.layout === 'readings'} readingFacts={props.readingFacts} stale={stale} testID={props.testID} />;
     }
     // Held in a const so the narrowing reaches the instruments drawn below.
@@ -419,16 +438,19 @@ const MachineSummaryColumns = React.memo(function MachineSummaryColumns(props: R
     summary: MachineResourceSummaryV1 | null;
     readings: boolean;
     readingFacts?: MachineSummaryStripProps['readingFacts'];
+    shape?: MachineSummaryColumnsShape;
     stale: boolean;
     testID?: string;
 }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const shown = props.metrics.filter(metric => metric !== 'network');
+    const sized = props.shape?.cells === 'size';
+    const diskFree = props.shape?.disk === 'free';
     const thresholds = props.readingFacts?.thresholds;
     return (
         <View testID={props.testID} accessible accessibilityLabel={describeMachineSummary(props.instruments, shown)}
-            style={[props.readings ? styles.readings : styles.columns, props.stale ? styles.stale : null]}>
+            style={[props.readings ? styles.readings : styles.columns, sized && !props.readings ? styles.sizeColumns : null, props.stale ? styles.stale : null]}>
             {shown.map(metric => {
                 const instrument = props.instruments?.[metric] ?? null;
                 const tone = instrument?.tone ?? 'calm';
@@ -438,15 +460,15 @@ const MachineSummaryColumns = React.memo(function MachineSummaryColumns(props: R
                     ? props.summary.memory.pressure === 'critical' ? t('machineVitals.memory.levels.critical')
                         : props.summary.memory.pressure === 'elevated' ? t('machineVitals.memory.levels.elevated') : null
                     : null;
-                const figure = props.readings ? pressureWord ?? usedFigure(metric, instrument, metric !== 'cpu') : usedFigure(metric, instrument, false);
+                const figure = props.readings ? pressureWord ?? usedFigure(metric, instrument, metric !== 'cpu') : metric === 'disk' && diskFree ? instrument?.figure ?? null : usedFigure(metric, instrument, false);
                 const meter = <MachineSummaryMeter used={instrument?.used ?? null} color={meterColor} trackColor={theme.colors.border.subtle}
-                    width={props.readings ? undefined : COLUMN_METER_WIDTH} height={props.readings ? READING_METER_HEIGHT : ROW_METER_HEIGHT} />;
+                    width={props.readings ? undefined : sized ? SIZE_COLUMN_WIDTH : COLUMN_METER_WIDTH} height={props.readings ? READING_METER_HEIGHT : ROW_METER_HEIGHT} />;
                 if (!props.readings) {
                     return (
                         <Tooltip key={metric} label={instrument?.exact ?? ''}>
-                            <View style={styles.column}>
+                            <View style={[styles.column, sized ? styles.sizeColumn : null]}>
                                 <Text numberOfLines={1} style={[styles.columnFigure, { color: toneColor }]}>{figure ?? ' '}</Text>
-                                {instrument?.used == null ? <View style={styles.columnMeterSlot} /> : meter}
+                                {instrument?.used == null ? <View style={[styles.columnMeterSlot, sized ? styles.sizeColumn : null]} /> : meter}
                             </View>
                         </Tooltip>
                     );
@@ -474,15 +496,19 @@ const MachineSummaryColumns = React.memo(function MachineSummaryColumns(props: R
 /** The column names over the rows' `columns` ("CPU · Memory · Disk"), in the same cells, so each name stands on its column. */
 export const MachineSummaryColumnCaptions = React.memo(function MachineSummaryColumnCaptions(props: Readonly<{
     metrics: readonly MachineSummaryMetric[];
+    shape?: MachineSummaryColumnsShape;
 }>) {
     const styles = stylesheet;
     const shown = props.metrics.filter(metric => metric !== 'network');
+    const sized = props.shape?.cells === 'size';
     if (shown.length === 0) return null;
     return (
-        <View style={styles.columns} testID="machines.summary.column-captions">
+        <View style={[styles.columns, sized ? styles.sizeColumns : null]} testID="machines.summary.column-captions">
             {shown.map(metric => (
-                <View key={metric} style={styles.columnCaptionCell}>
-                    <Text numberOfLines={1} style={styles.columnCaption}>{machineSummaryMetricTitle(metric)}</Text>
+                <View key={metric} style={[styles.columnCaptionCell, sized ? styles.sizeCaptionCell : null]}>
+                    <Text numberOfLines={1} style={styles.columnCaption}>
+                        {metric === 'disk' && props.shape?.disk === 'free' ? t('machineSummary.diskFree') : machineSummaryMetricTitle(metric)}
+                    </Text>
                 </View>
             ))}
         </View>
@@ -490,20 +516,23 @@ export const MachineSummaryColumnCaptions = React.memo(function MachineSummaryCo
 });
 
 /**
- * "19 GB free" in meta ink (MPG-35). Pressure reads as a sentence, never a bare level word: tight memory stays
- * quiet ink, and only memory that is short speaks, in the attention tone (healthy is quiet; amber needs you).
+ * "19 GB free" in meta ink (MPG-35), or the disk's "118 GB free" (a phone picker row's one fact). Memory pressure
+ * reads as a sentence, never a bare level word: tight memory stays quiet ink, and only memory that is short speaks, in
+ * the attention tone (healthy is quiet; amber needs you). A disk past its threshold keeps its figure, in its tone.
  */
 const MachineMemoryFact = React.memo(function MachineMemoryFact(props: Readonly<{
     instruments: Readonly<Record<MachineSummaryMetric, MachineSummaryInstrument>> | null;
+    metric: 'memory' | 'disk';
     stale: boolean;
     testID?: string;
 }>) {
     const { theme } = useUnistyles();
-    const memory = props.instruments?.memory ?? null;
+    const memory = props.instruments?.[props.metric] ?? null;
     if (!memory?.figure) return null;
-    const label = memory.tone === 'calm' ? t('machineSummary.memoryFreeFact', { free: memory.figure })
+    const label = memory.tone === 'calm' || props.metric === 'disk' ? t('machineSummary.memoryFreeFact', { free: memory.figure })
         : memory.tone === 'crit' ? t('machineAttention.words.memoryCritical') : t('machineAttention.words.memoryElevated');
-    const color = memory.tone === 'crit' ? theme.colors.state.attention.textForeground : theme.colors.text.secondary;
+    const color = props.metric === 'disk' ? resolveMachineResourceToneColor(memory.tone, theme.colors)
+        : memory.tone === 'crit' ? theme.colors.state.attention.textForeground : theme.colors.text.secondary;
     const body = (
         <Text testID={props.testID} numberOfLines={1} accessible accessibilityLabel={memory.exact ?? undefined}
             style={[stylesheet.fact, { color }, props.stale ? stylesheet.stale : null]}>
@@ -513,7 +542,79 @@ const MachineMemoryFact = React.memo(function MachineMemoryFact(props: Readonly<
     return memory.exact ? <Tooltip label={memory.exact}>{body}</Tooltip> : body;
 });
 
+const SIZE_GLYPHS = { cpu: 'cpu', memory: 'memory', disk: 'hard-drives' } as const;
+
+/** One size cell's figure: "8 vCPU", "32 GB", or null when the machine never said. */
+function sizeFigure(metric: 'cpu' | 'memory' | 'disk', size: MachineSizeFacts | null): string | null {
+    if (metric === 'cpu') return size?.cpuCores ? t('machineSummary.sizeCpu', { count: Math.round(size.cpuCores) }) : null;
+    const bytes = metric === 'memory' ? size?.memoryBytes : size?.diskBytes;
+    return bytes ? formatHappierDataBytes(bytes, { kind: metric === 'disk' ? 'storage' : 'memory' }) : null;
+}
+
+/**
+ * The same columns as a reporting row's, for a machine that is not reporting (asleep, offline) or a preset: what it
+ * has, each figure after its glyph, in the list's `size` cells (machine-pick-1204 p-cols). An unknown size says "—",
+ * never a guess. Disk is the whole disk here (what a machine that wakes up has), never a stale free reading.
+ */
+export const MachineSizeColumns = React.memo(function MachineSizeColumns(props: Readonly<{
+    size: MachineSizeFacts | null;
+    metrics: readonly MachineSummaryMetric[];
+    testID?: string;
+}>) {
+    const { theme } = useUnistyles();
+    const styles = stylesheet;
+    const shown = props.metrics.filter((metric): metric is 'cpu' | 'memory' | 'disk' => metric !== 'network');
+    const figures = shown.map(metric => [metric, sizeFigure(metric, props.size)] as const);
+    const label = figures.map(([metric, figure]) => `${machineSummaryMetricTitle(metric)} ${figure ?? t('machineSummary.sizeUnknown')}`).join(', ');
+    return (
+        <View testID={props.testID} accessible accessibilityLabel={label} style={[styles.columns, styles.sizeColumns]}>
+            {figures.map(([metric, figure]) => (
+                <View key={metric} style={[styles.sizeCell, styles.sizeColumn]}>
+                    <Icon name={SIZE_GLYPHS[metric]} size={SIZE_GLYPH} color={theme.colors.text.tertiary} />
+                    <Text numberOfLines={1} style={[styles.sizeFigure, figure === null ? styles.sizeUnknown : null]}>{figure ?? '—'}</Text>
+                </View>
+            ))}
+        </View>
+    );
+});
+
+/** A phone row's one fact for a machine that is not reporting, or a preset: "8 vCPU · 32 GB" (machine-pick-1204, 390). */
+export const MachineSizeFact = React.memo(function MachineSizeFact(props: Readonly<{ size: MachineSizeFacts | null; testID?: string }>) {
+    const facts = [sizeFigure('cpu', props.size), sizeFigure('memory', props.size)].filter((fact): fact is string => fact !== null);
+    if (facts.length === 0) return null;
+    return <Text testID={props.testID} numberOfLines={1} style={[stylesheet.fact, stylesheet.sizeFact]}>{facts.join(' · ')}</Text>;
+});
+
 const stylesheet = StyleSheet.create((theme) => ({
+    sizeColumns: {
+        gap: theme.space.s10,
+    },
+    sizeColumn: {
+        width: SIZE_COLUMN_WIDTH,
+    },
+    sizeCaptionCell: {
+        width: SIZE_COLUMN_WIDTH + theme.space.s4,
+    },
+    sizeCell: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'flex-end',
+        gap: theme.space.s4,
+    },
+    sizeFigure: {
+        ...Typography.variant('meta'),
+        ...Typography.tabular(),
+        color: theme.colors.text.secondary,
+        // A long size ("53.7 GB") takes a little of the gap on its left rather than an ellipsis.
+        flexShrink: 0,
+    },
+    sizeFact: {
+        ...Typography.tabular(),
+        color: theme.colors.text.tertiary,
+    },
+    sizeUnknown: {
+        color: theme.colors.text.tertiary,
+    },
     row: {
         flexDirection: 'row',
         alignItems: 'center',

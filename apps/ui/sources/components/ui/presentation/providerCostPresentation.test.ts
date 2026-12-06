@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { formatDeclaredPlanPrice, formatDeclaredPlanSource, formatPriceSource, formatProviderPrice, presentManagedPresetCost } from './providerCostPresentation';
+import { formatDeclaredPlanPrice, formatDeclaredPlanSource, formatPriceSource, formatProviderPrice } from './providerCostPresentation';
 
 const price = { amount: '5.00', currency: 'USD', unit: 'month', source: 'https://api.example.test/v1/pricing', observedAt: Date.UTC(2026, 10, 18) };
 
@@ -26,15 +26,6 @@ describe('provider cost presentation', () => {
     expect(formatDeclaredPlanPrice({ amount: '0.30', currency: 'USD', unit: '1M requests' })).toBe('$0.30 per 1M requests');
   });
 
-  it('presents local, priced and unpriced managed costs through one owner', () => {
-    expect(presentManagedPresetCost({ billing: { location: 'local', stoppedBilling: 'not-billed' }, provider: 'Lima', runsOn: 'Mac' }))
-      .toEqual({ detail: 'Runs on Mac' });
-    // A free local machine is quiet: no "No bill", and nothing at all when its computer has no name to show.
-    expect(presentManagedPresetCost({ billing: { location: 'local', stoppedBilling: 'not-billed' }, provider: 'Docker' })).toBeNull();
-    expect(presentManagedPresetCost({ prices: [price], provider: 'Vercel' }))
-      .toMatchObject({ value: '$5.00 a month' });
-    expect(presentManagedPresetCost({ provider: 'Vercel' })?.value).toBeTruthy();
-  });
 
   it('keeps price amount formatting out of deploy and approval UI', () => {
     const root = fileURLToPath(new URL('../..', import.meta.url));

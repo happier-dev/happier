@@ -549,6 +549,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         loading: "正在加载机器预设…",
         loadFailed: "无法加载机器预设。请重试。",
         keyPendingTitle: "与你共享的预设",
+        loadFailedShort: "预设未加载",
+        manage: "管理",
         keyPendingReason: "团队管理员打开 Happier 后，你就可以使用它。",
         archiveFailed: "无法归档此预设。",
         ownerPersonal: "你的",

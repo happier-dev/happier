@@ -3,7 +3,7 @@ import { buildManagedConfigurationReceipt, describeManagedConfigurationSummary, 
 import { ValidatedLaunchSnapshotV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { presentQualifiedConnectedAccountTarget } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 import { t } from '@/text';
-import { formatPriceSource, presentManagedCost, presentManagedPresetCost } from '@/components/ui/presentation/providerCostPresentation';
+import { formatPriceSource, presentManagedCost } from '@/components/ui/presentation/providerCostPresentation';
 import { describeRetention, describeRetentionPolicy, formatRetentionDuration } from './managedRetentionPresentation';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { describeApprovalActionFields } from '@happier-dev/protocol/actions/actionApprovalPresentation';
@@ -133,18 +133,6 @@ describe('a preset offered as a new machine in the picker (lab m-pick)', () => {
     it('never repeats the Keep rule captured at review once the preset follows the defaults', () => {
         expect(describeManagedPresetOffer({ reviewedFacts: { ...reviewedFacts, nativeFacts } })).toBe('CX32 · Falkenstein');
         expect(describeManagedPresetOffer({})).toBeUndefined();
-    });
-    it('names only the computer a free local machine runs on, a returned price with when it was read, and says provider charges apply when unpriced', () => {
-        const local = { location: 'local' as const, stoppedBilling: 'not-billed' as const };
-        expect(presentManagedPresetCost({ billing: local, provider: 'Lima', runsOn: 'Mac Studio' })).toEqual({
-            detail: t('managedMachines.price.runsOn', { computer: 'Mac Studio' }) });
-        const price = reviewedFacts.prices[0]!;
-        const headline = presentManagedCost({ kind: 'price', prices: [price] });
-        expect(presentManagedPresetCost({ prices: [price], billing: reviewedFacts.billing, provider: 'Hetzner' })).toEqual({
-            value: `${headline.value} ${headline.unit}`, detail: formatPriceSource(price, null) });
-        // A cloud machine without a returned price never shows a figure, and never a blank that reads as free (PLAN §3).
-        expect(presentManagedPresetCost({ billing: reviewedFacts.billing, provider: 'Hetzner' })).toEqual({
-            value: t('managedMachines.price.unavailable', { provider: null }) });
     });
 });
 describe('one managed configuration receipt projection', () => {

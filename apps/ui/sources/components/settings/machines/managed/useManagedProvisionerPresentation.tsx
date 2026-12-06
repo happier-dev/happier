@@ -1,12 +1,10 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
 import { useItemSubtitleTextStyle } from '@/components/ui/lists/ItemSubtitleText';
-import { Typography } from '@/constants/Typography';
-import { useDeviceType } from '@/utils/platform/responsive';
-import { describeManagedPresetFacts, describeManagedPresetOffer, type ManagedConfigurationReceiptInput } from './managedConfigurationPresentation';
-import { presentManagedPresetCost } from '@/components/ui/presentation/providerCostPresentation';
+import { describeManagedPresetFacts, describeManagedPresetOffer, describeManagedPresetSize, type ManagedConfigurationReceiptInput } from './managedConfigurationPresentation';
+import { MachineSizeColumns, MachineSizeFact } from '@/components/machines/summary/MachineSummaryStrip';
 import type { ManagedControllerV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { describeArchiveChoiceConsequence } from './managedRetentionPresentation';
@@ -370,40 +368,6 @@ function useManagedPresetMarkPresentation(props: Readonly<{ serverId: string; ac
     return { creation, presentation };
 }
 
-const presetCostStyles = StyleSheet.create(theme => ({
-    column: { alignItems: 'flex-end' },
-    value: { ...Typography.tabular(), color: theme.colors.text.primary, textAlign: 'right' },
-    detail: { color: theme.colors.text.secondary, textAlign: 'right' },
-}));
-
-/**
- * A preset offer's cost column in the machine picker (lab m-pick): the computer a free local machine runs on (by its
- * name, never an id), or the provider's returned price with when it was read. It reads the billing its provisioner
- * declares through the mark's own read; an unpriced cloud preset draws nothing rather than a guess.
- */
-export function ManagedPresetCost(props: Readonly<{
-    serverId: string;
-    accountScope?: ServerAccountScope | null;
-    preset: ManagedPresetMarkSource & Readonly<{ reviewedFacts?: OpenedManagedMachinePresetV1['reviewedFacts'] }>;
-    /** The machine that manages it, by name; a local machine runs there. */
-    runsOn?: string;
-    testID?: string;
-}>) {
-    const { creation, presentation } = useManagedPresetMarkPresentation(props);
-    // A phone keeps a short value beside the title: where a local machine runs stays on the preset's page,
-    // while a price keeps the time it was read (never a price without its time).
-    const phone = useDeviceType() === 'phone';
-    const cost = creation ? presentManagedPresetCost({ prices: props.preset.reviewedFacts?.prices,
-        billing: props.preset.reviewedFacts?.billing ?? presentation.billing, provider: presentation.title, runsOn: phone ? undefined : props.runsOn }) : null;
-    if (!cost) return null;
-    return (
-        <View style={presetCostStyles.column} testID={props.testID}>
-            {cost.value ? <Text variant="body" numberOfLines={1} style={presetCostStyles.value}>{cost.value}</Text> : null}
-            {cost.detail ? <Text variant="meta" numberOfLines={1} style={presetCostStyles.detail}>{cost.detail}</Text> : null}
-        </View>
-    );
-}
-
 /**
  * What the chosen end of a new machine (Keep, Stop or Delete) means for its bill, under that choice (T3 R3). The
  * provider is named through the mark's own identity read; the billing facts are the reviewed receipt's, else the
@@ -446,6 +410,44 @@ export function ManagedPresetOfferLine(props: Readonly<{
         .filter(Boolean).join(' · ');
     return line ? <Text numberOfLines={1} style={rowSubtitleStyle}>{line}</Text> : null;
 }
+
+/**
+ * A preset row in the composer picker (machine-pick-1204 p-cols, approved): what it makes beside its name ("Linux
+ * machine", else its provider), the line under it (where it runs and its Keep it rule, its size being in the columns)
+ * and its size in the picker's columns, or on a phone one fact. Each reads the mark's own identity read; nothing more.
+ */
+export function ManagedPresetPickerKind(props: Readonly<{ serverId: string; accountScope?: ServerAccountScope | null; preset: ManagedPresetMarkSource }>) {
+    const { theme } = useUnistyles();
+    const { creation, presentation } = useManagedPresetMarkPresentation(props, 'offer');
+    const kind = creation ? presentation.kindTitle ?? presentation.title : null;
+    return kind ? <Text variant="meta" numberOfLines={1} style={{ color: theme.colors.text.tertiary, flexShrink: 1 }}>{kind}</Text> : null;
+}
+
+export function ManagedPresetPickerLine(props: Readonly<{
+    serverId: string;
+    accountScope?: ServerAccountScope | null;
+    preset: ManagedPresetMarkSource & Parameters<typeof describeManagedPresetOffer>[0];
+}>) {
+    const { creation, presentation } = useManagedPresetMarkPresentation(props, 'offer');
+    const rowSubtitleStyle = useItemSubtitleTextStyle();
+    const facts = describeManagedPresetFacts({ ...props.preset, providerTitle: creation ? presentation.title : null,
+        ...(creation ? { launch: creation.launch, savedLaunchPresentation: presentation.savedLaunchPresentation } : {}) });
+    const line = [...facts.place, ...(facts.keep ? [facts.keep] : [])].join(' · ');
+    return line ? <Text numberOfLines={1} style={rowSubtitleStyle}>{line}</Text> : null;
+}
+
+export function ManagedPresetPickerColumns(props: Readonly<{
+    serverId: string;
+    accountScope?: ServerAccountScope | null;
+    preset: ManagedPresetMarkSource & Parameters<typeof describeManagedPresetSize>[0];
+    phone: boolean;
+}>) {
+    const { creation, presentation } = useManagedPresetMarkPresentation(props, 'offer');
+    const size = describeManagedPresetSize({ ...props.preset,
+        ...(creation ? { launch: creation.launch, savedLaunchPresentation: presentation.savedLaunchPresentation } : {}) });
+    return props.phone ? <MachineSizeFact size={size} /> : <MachineSizeColumns size={size} metrics={MANAGED_PRESET_PICKER_METRICS} />;
+}
+const MANAGED_PRESET_PICKER_METRICS = ['cpu', 'memory', 'disk'] as const;
 
 /**
  * A preset's offer facts apart (the Presets table: its provider and place under the name, its size in its own

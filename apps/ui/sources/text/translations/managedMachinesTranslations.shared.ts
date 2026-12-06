@@ -557,6 +557,8 @@ export const managedMachinesEn = {
         empty: "Save the choices you use to create machines.",
         loading: "Loading machine presets…",
         loadFailed: "Machine presets couldn’t load. Try again.",
+        loadFailedShort: "Presets didn’t load",
+        manage: "Manage",
         keyPendingTitle: "Preset shared with you",
         keyPendingReason: "You can use it once a Team manager has Happier open.",
         archiveFailed: "This preset couldn’t be archived.",

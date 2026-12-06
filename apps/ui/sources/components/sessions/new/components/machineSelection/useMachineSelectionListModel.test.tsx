@@ -18,6 +18,12 @@ import type { ManagedMachineSelectionOffer } from './managedMachineSelection';
 import { buildManagedMachineSelectionOffers } from './managedMachineSelection';
 import { ITEM_STATUS_SUBTITLE_MAX_LINES } from '@/components/ui/lists/itemTextClamp';
 
+/** What a row says of its state: the word beside its name (machine-pick-1204 p-cols), then its line. */
+function rowStatus(option: { titleAccessory?: unknown; subtitle?: string } | undefined): string {
+    const word = (option?.titleAccessory as { props?: { word?: string } } | undefined)?.props?.word;
+    return [word, option?.subtitle].filter(Boolean).join(' · ');
+}
+
 import type {
     BuildMachineSelectionListModelParams,
     useMachineSelectionListModel as UseMachineSelectionListModel,
@@ -393,7 +399,7 @@ describe('useMachineSelectionListModel', () => {
             expect(firstStaticOption(rendered.getCurrent()).disabled).toBe(false);
             await act(async () => publishMachineActivity(machine, { active: false, activeAt: now },
                 fixture.groups.flatMap(group => group.machines.filter(row => row.id === machine.id))));
-            expect(firstStaticOption(rendered.getCurrent()).subtitle).toContain('settingsOverview.machineOffline');
+            expect(rowStatus(firstStaticOption(rendered.getCurrent()))).toContain('machineDetailPage.offline');
             expect(firstStaticOption(rendered.getCurrent()).disabled).toBe(true);
         } finally { await rendered.unmount(); vi.useRealTimers(); }
     });
@@ -531,8 +537,8 @@ describe('useMachineSelectionListModel', () => {
             renders++;
             return useMachineSelectionListModel(buildParams(fixture, handlers));
         }, { initialProps: makeFixture(guest) });
-        const subtitle = () => rendered.getCurrent().rootStep.sections.flatMap(section => section.kind === 'static'
-            ? section.options : []).find(option => option.id === guest.id)?.subtitle;
+        const subtitle = () => rowStatus(rendered.getCurrent().rootStep.sections.flatMap(section => section.kind === 'static'
+            ? section.options : []).find(option => option.id === guest.id));
         try {
             expect(subtitle()).toContain(t('managedPower.asleep'));
             const before = renders;
@@ -636,7 +642,8 @@ describe('useMachineSelectionListModel', () => {
         expect(rendered.getCurrent().rootStep).toBe(first);
     });
 
-    it.each(['session', 'finite', 'service-start'] as const)('keeps %s managed recipe selection separate from published artifacts and exact machines', async purpose => {
+    // The composer picker (session) splits Presets from the actions group: see "orders Recent, Favorites, Presets…" below.
+    it.each(['finite', 'service-start'] as const)('keeps %s managed recipe selection separate from published artifacts and exact machines', async purpose => {
         const fixture = createFixture();
         const handlers = makeHandlers();
         const selection = { kind: 'preset', homeId: 'server-a', id: 'recipe', revision: 3 } as const;
@@ -1785,15 +1792,16 @@ describe('useMachineSelectionListModel', () => {
         // presence dot leading it (online / offline) instead of a trailing "● Online" label. An online
         // machine then says what it is (lab m-pick "Online · Linux"); an offline one keeps last-seen only.
         expect(canonicalRows.get('m-1')?.subtitle).toBe('settingsOverview.machineOnline · macOS');
-        expect(canonicalRows.get('m-2')?.subtitle).toBe('settingsOverview.machineOffline');
+        // Not online, the composer picker says the state beside the name (machine-pick-1204 p-cols), its dot with it.
+        expect(rowStatus(canonicalRows.get('m-2'))).toBe('machineDetailPage.offline · AllMachines.lastSeen');
         expect(canonicalRows.get('m-1')?.subtitleLeading).toBeTruthy();
-        expect(canonicalRows.get('m-2')?.subtitleLeading).toBeTruthy();
+        expect(canonicalRows.get('m-2')?.titleAccessory).toBeTruthy();
         await canonical.unmount();
 
         const decided = await renderHook(() => useMachineSelectionListModel(params(true)));
         const rows = rowsOf(decided.getCurrent());
         expect(rows.get('m-2')?.disabled).toBe(false);
-        expect(rows.get('m-2')?.subtitle).toBe('settingsOverview.machineOffline · offline but eligible');
+        expect(rowStatus(rows.get('m-2'))).toBe('machineDetailPage.offline · Offline but eligible · allMachines.lastSeen');
         expect(rows.get('m-1')?.disabled).toBe(true);
         expect(rows.get('m-1')?.subtitle).toBe('settingsOverview.machineOnline · macOS · update required');
 
@@ -1863,37 +1871,64 @@ describe('useMachineSelectionListModel', () => {
 });
 
 describe('useMachineSelectionListModel · Run on order (lab m-pick)', () => {
-    it('lists existing machines first, then machines that do not exist yet, then Connect a computer', async () => {
+    it('orders Recent, Favorites, Presets, your machines, then one actions group (machine-pick-1204, approved)', async () => {
         const fixture = createFixture();
         const handlers = makeHandlers();
         const onConnectMachine = vi.fn();
+        const onOpenManagedPresets = vi.fn();
+        const oneOff = vi.fn();
         const rendered = await renderHook(() => useMachineSelectionListModel({
             ...buildParams(fixture, handlers),
             temporaryComputers: [{ serverId: 'server-a', artifactTarget: 'linux-x64', selected: false,
                 workspace: null, onSelect: vi.fn() }],
-            managedMachines: [{ id: 'managed-machine:server-a:one-off', homeId: 'server-a', kind: 'one-off',
-                title: 'One-off', onSelect: vi.fn() }],
+            managedMachines: [{ id: 'managed-machine:server-a:preset:node:1', homeId: 'server-a', kind: 'preset', presetId: 'node',
+                title: 'Node 22', onSelect: vi.fn() },
+            { id: 'managed-machine:server-a:one-off', homeId: 'server-a', kind: 'one-off', title: 'One-off', onSelect: oneOff }],
             onConnectMachine,
+            onOpenManagedPresets,
         }));
-        const ids = rendered.getCurrent().rootStep.sections.map((section) => section.id);
-        const firstNew = ids.indexOf('managed-machines');
-        expect(firstNew).toBeGreaterThan(0);
-        // Every machine section (recent, favorites, yours, shared) precedes the not-yet-machines; Connect closes the list.
-        expect(ids.slice(firstNew)).toEqual(['managed-machines', 'temporary-computer', 'connect']);
-
-        // "Connect a computer…" is the list's last row, its own group after New machine and temporary computers.
-        const newMachine = rendered.getCurrent().rootStep.sections[firstNew];
-        if (newMachine?.kind !== 'static') throw new Error('expected the New machine section');
-        expect(newMachine.options.map((option) => option.id)).toEqual(['managed-machine:server-a:one-off']);
-        const last = rendered.getCurrent().rootStep.sections.at(-1);
-        if (last?.kind !== 'static') throw new Error('expected the Connect section');
-        const connect = last.options.at(-1);
-        expect(connect).toMatchObject({
-            label: 'managedMachines.picker.connectComputer',
-            subtitle: 'managedMachines.picker.connectComputerHelp',
-        });
-        connect?.onSelect?.();
+        const sections = rendered.getCurrent().rootStep.sections;
+        const ids = sections.map((section) => section.id);
+        // Presets come right after Favorites; every existing machine follows; one untitled actions group ends the list.
+        expect(ids.indexOf('managed-machines')).toBe(ids.indexOf('favorites') + 1);
+        expect(ids.indexOf('all')).toBeGreaterThan(ids.indexOf('managed-machines'));
+        expect(ids.at(-1)).toBe('actions');
+        const presets = sections.find((section) => section.id === 'managed-machines');
+        if (presets?.kind !== 'static') throw new Error('expected the Presets section');
+        expect(presets).toMatchObject({ title: 'machinePresets.short', count: 1, action: { label: 'machinePresets.manage' } });
+        expect(presets.options.map((option) => option.id)).toEqual(['managed-machine:server-a:preset:node:1']);
+        presets.action?.onPress();
+        expect(onOpenManagedPresets).toHaveBeenCalledTimes(1);
+        const actions = sections.at(-1);
+        if (actions?.kind !== 'static') throw new Error('expected the actions group');
+        expect(actions.title).toBeUndefined();
+        expect(actions.options.map((option) => option.id)).toEqual([
+            'managed-machine:server-a:one-off', 'connect-machine', 'temporary-computer:server-a:linux-x64',
+        ]);
+        actions.options[0]?.onSelect?.();
+        expect(oneOff).toHaveBeenCalledTimes(1);
+        actions.options[1]?.onSelect?.();
         expect(onConnectMachine).toHaveBeenCalledTimes(1);
+        await rendered.unmount();
+    });
+
+    it('says a Presets read that failed in one row inside Presets, with Retry (machine-pick-1204 p-error)', async () => {
+        const fixture = createFixture();
+        const retry = vi.fn();
+        const rendered = await renderHook(() => useMachineSelectionListModel({
+            ...buildParams(fixture, makeHandlers()),
+            managedMachines: [{ id: 'managed-machine:server-a:one-off', homeId: 'server-a', kind: 'one-off', title: 'One-off', onSelect: vi.fn() }],
+            managedMachinesFailure: { onRetry: retry },
+            onOpenManagedPresets: vi.fn(),
+        }));
+        const presets = rendered.getCurrent().rootStep.sections.find((section) => section.id === 'managed-machines');
+        if (presets?.kind !== 'static') throw new Error('expected the Presets section');
+        expect(presets.count).toBeUndefined();
+        expect(presets.options).toHaveLength(1);
+        expect(presets.options[0]).toMatchObject({ label: 'machinePresets.loadFailedShort' });
+        expect(presets.options[0]?.disabled).toBeFalsy();
+        presets.options[0]?.onSelect?.();
+        expect(retry).toHaveBeenCalledTimes(1);
         await rendered.unmount();
     });
 

@@ -549,6 +549,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         loading: "プリセットを読み込み中…",
         loadFailed: "プリセットを読み込めませんでした。もう一度お試しください。",
         keyPendingTitle: "共有されたプリセット",
+        loadFailedShort: "プリセットを読み込めませんでした",
+        manage: "管理",
         keyPendingReason: "チーム管理者がHappierを開くと使えます。",
         archiveFailed: "このプリセットをアーカイブできませんでした。",
         ownerPersonal: "自分",

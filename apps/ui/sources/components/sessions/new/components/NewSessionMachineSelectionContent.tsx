@@ -48,6 +48,8 @@ export type NewSessionMachineSelectionContentProps<TMachine extends MachineDispl
     onSelectPool?: (selection: ServerScopedMachinePoolSelection) => void;
     temporaryComputers?: readonly TemporaryComputerSelection[];
     managedMachines?: readonly ManagedMachineSelectionOffer[];
+    /** With host-supplied `managedMachines`: the presets read failed, said in one row inside Presets with Retry. */
+    managedMachinesFailure?: Readonly<{ onRetry: () => void }> | null;
     selectedManagedMachine?: ManagedMachineSelectionDraft | null;
     managedPlacementPreset?: Extract<ManagedSessionPlacementV1, { kind: 'preset' }> | null;
     managedPlacementSourceLabel?: string | null;
@@ -132,6 +134,7 @@ export function NewSessionMachineSelectionContent<TMachine extends MachineDispla
         projectionHandler.current?.(serverId, projection);
     }, []);
     const managedMachines = props.managedMachines ?? (loadedOffers?.serverId === props.selectedServerId ? loadedOffers.offers : undefined);
+    const [presetsFailure, setPresetsFailure] = React.useState<Readonly<{ onRetry: () => void }> | null>(null);
     const listModel = useMachineSelectionListModel<TMachine>({
         purpose: 'session',
         groups: props.groups,
@@ -147,6 +150,7 @@ export function NewSessionMachineSelectionContent<TMachine extends MachineDispla
         onSelectPool: props.onSelectPool,
         temporaryComputers: props.temporaryComputers,
         managedMachines,
+        managedMachinesFailure: (props.managedMachines !== undefined ? props.managedMachinesFailure : presetsFailure) ?? undefined,
         selectedManagedMachine: props.selectedManagedMachine,
         managedPlacementPreset: props.managedPlacementPreset,
         managedPlacementSourceLabel: props.managedPlacementSourceLabel,
@@ -196,7 +200,7 @@ export function NewSessionMachineSelectionContent<TMachine extends MachineDispla
         {props.managedMachines === undefined && props.selectedServerId && props.onSelectManagedMachine ?
             <React.Suspense fallback={null}><ManagedMachineSelectionOffers key={props.selectedServerId} serverId={props.selectedServerId}
                 currentUiContextForegroundOverlay={props.currentUiContextForegroundOverlay}
-                onOffers={receiveOffers} onUse={props.onSelectManagedMachine} startsSession={props.managedMachineStartsSession}
+                onOffers={receiveOffers} onFailure={setPresetsFailure} onUse={props.onSelectManagedMachine} startsSession={props.managedMachineStartsSession}
                 allowPrewarm={props.allowManagedMachinePrewarm ?? props.managedMachineStartsSession !== undefined}
                 onConfigure={props.onConfigureManagedMachine} presentConfiguration={props.presentManagedMachineConfiguration} /></React.Suspense> : null}
         <SelectionList

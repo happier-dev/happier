@@ -549,6 +549,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         loading: "S’estan carregant els valors predefinits…",
         loadFailed: "No s’han pogut carregar els valors predefinits. Torna-ho a provar.",
         keyPendingTitle: "Valor predefinit compartit amb tu",
+        loadFailedShort: "No s’han carregat els valors predefinits",
+        manage: "Gestiona",
         keyPendingReason: "El podràs fer servir quan un administrador de l’equip tingui Happier obert.",
         archiveFailed: "No s’ha pogut arxivar aquest valor predefinit.",
         ownerPersonal: "Teu",

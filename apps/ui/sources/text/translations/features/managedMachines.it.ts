@@ -549,6 +549,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         loading: "Caricamento dei preset…",
         loadFailed: "Impossibile caricare i preset. Riprova.",
         keyPendingTitle: "Preset condiviso con te",
+        loadFailedShort: "Preset non caricati",
+        manage: "Gestisci",
         keyPendingReason: "Potrai usarlo quando chi gestisce il team avrà Happier aperto.",
         archiveFailed: "Impossibile archiviare questo preset.",
         ownerPersonal: "Tuo",

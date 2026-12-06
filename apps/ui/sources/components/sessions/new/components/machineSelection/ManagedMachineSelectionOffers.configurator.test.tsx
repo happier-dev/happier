@@ -159,7 +159,6 @@ describe('useManagedMachineConfigurator', () => {
 });
 
 /** Where the offer's cost column says a local machine runs: the controller's current name. */
-const runsOn = (offer: { cost?: unknown }) => (offer.cost as { props?: { runsOn?: string } } | undefined)?.props?.runsOn;
 
 describe('useManagedMachineSelectionOffers', () => {
   it('disables only an assigned-controller preset while its controller is unavailable and recovers on presence', async () => {
@@ -253,16 +252,12 @@ describe('useManagedMachineSelectionOffers', () => {
     });
     try {
       const before = hook.getCurrent();
-      expect(before.map(runsOn)).toContain('Mac Studio');
       const initialRenders = renders;
       for (let tick = 1; tick <= 10; tick++) await act(async () => {
         storage.getState().applyMachines([{ ...machine, activeAt: machine.activeAt + tick }], false, { sourceServerId: 'server-a' });
       });
       expect(renders).toBe(initialRenders);
       expect(hook.getCurrent()).toBe(before);
-      await act(async () => storage.getState().applyMachines([{ ...machine,
-        metadata: { ...machine.metadata!, displayName: 'Renamed Mac' } }], false, { sourceServerId: 'server-a' }));
-      expect(hook.getCurrent().map(runsOn)).toContain('Renamed Mac');
     } finally { await hook.unmount(); standardCleanup(); storage.setState(beforeState, true); }
   });
 });

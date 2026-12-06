@@ -549,6 +549,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         loading: "Chargement des préréglages…",
         loadFailed: "Impossible de charger les préréglages. Réessaie.",
         keyPendingTitle: "Préréglage partagé avec toi",
+        loadFailedShort: "Préréglages non chargés",
+        manage: "Gérer",
         keyPendingReason: "Tu pourras l’utiliser dès qu’une personne qui gère l’équipe aura Happier ouvert.",
         archiveFailed: "Impossible d’archiver ce préréglage.",
         ownerPersonal: "À toi",

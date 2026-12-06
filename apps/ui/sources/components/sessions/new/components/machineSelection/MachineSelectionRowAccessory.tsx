@@ -14,12 +14,13 @@ import { resolveMachinePickerPresence } from '../resolveMachinePickerPresence';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { SelectionListOptionStateContext } from '@/components/ui/selectionList/SelectionListOptionStateContext';
 import { Icon } from '@/components/ui/icons/Icon';
+import { Text } from '@/components/ui/text/Text';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { useManagedProvisionerPresentation } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
 import { useThisComputerMachineId } from '@/components/machines/add/useMachineAddPaths';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { resolveMachineKindGlyph } from '@/components/machines/machineKindGlyph';
-import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
+import { MachineSelectionRowColumns } from './MachineSelectionRowColumns';
 
 type AccessoryPressEvent = Readonly<{ stopPropagation?: () => void; nativeEvent?: unknown }>;
 
@@ -48,6 +49,25 @@ export function MachinePresenceDot(props: Readonly<{
             <StatusDot
                 color={presence.selectable ? theme.colors.status.connected : theme.colors.status.disconnected}
             />
+        </View>
+    );
+}
+
+/**
+ * A machine that is not online says so beside its name (machine-pick-1204 p-cols): its quiet presence dot (which keeps
+ * the row's readiness state) and the word, "Asleep" or "Offline", in the quiet meta ink.
+ */
+export function MachineStateTag(props: Readonly<{
+    machine: MachineDisplayRenderable;
+    serverId?: string | null;
+    word: string;
+    readinessTestID?: string;
+}>): React.ReactElement {
+    const { theme } = useUnistyles();
+    return (
+        <View style={stylesheet.stateTag}>
+            <MachinePresenceDot machine={props.machine} serverId={props.serverId} readinessTestID={props.readinessTestID} />
+            <Text variant="meta" numberOfLines={1} style={{ color: theme.colors.text.tertiary }}>{props.word}</Text>
         </View>
     );
 }
@@ -94,6 +114,11 @@ export type MachineSelectionRowAccessoryProps<TMachine extends MachineDisplayRen
     showFavoriteToggle: boolean;
     isFavorite: boolean;
     onToggleFavorite?: (machine: TMachine) => void;
+    /**
+     * The composer picker's CPU · Memory · Disk free columns (machine-pick-1204 p-cols), or on a phone its one trailing
+     * fact; other lists keep the held memory fact.
+     */
+    columns?: Readonly<{ phone: boolean }>;
 }>;
 
 const stylesheet = StyleSheet.create((theme) => ({
@@ -101,6 +126,12 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s8,
+    },
+    stateTag: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s4,
+        flexShrink: 0,
     },
     favoriteButton: {
         alignItems: 'center',
@@ -143,7 +174,9 @@ export function MachineSelectionRowAccessory<TMachine extends MachineDisplayRend
     return (
         <View style={styles.container}>
             {/* MPG-35: the memory a reporting machine has free (or its pressure word in tone), from the held summary. */}
-            {online ? <MachineMemoryFact machineId={props.machine.id} serverId={props.serverId ?? null} /> : null}
+            {props.columns ? (
+                <MachineSelectionRowColumns machineId={props.machine.id} serverId={props.serverId ?? null} online={online} phone={props.columns.phone} />
+            ) : online ? <MachineMemoryFact machineId={props.machine.id} serverId={props.serverId ?? null} /> : null}
             {props.showCliGlyphs ? (
                 <MachineCliGlyphs
                     machineId={props.machine.id}

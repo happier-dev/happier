@@ -549,6 +549,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         loading: "Rechnervorlagen werden geladen…",
         loadFailed: "Rechnervorlagen konnten nicht geladen werden. Versuche es erneut.",
         keyPendingTitle: "Mit dir geteilte Vorlage",
+        loadFailedShort: "Vorlagen nicht geladen",
+        manage: "Verwalten",
         keyPendingReason: "Du kannst sie nutzen, sobald jemand aus der Teamverwaltung Happier offen hat.",
         archiveFailed: "Diese Vorlage konnte nicht archiviert werden.",
         ownerPersonal: "Deine",

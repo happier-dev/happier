@@ -549,6 +549,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         loading: "正在載入機器預設組合…",
         loadFailed: "無法載入機器預設組合。請再試一次。",
         keyPendingTitle: "與你分享的預設組合",
+        loadFailedShort: "預設組合未載入",
+        manage: "管理",
         keyPendingReason: "團隊管理員開啟 Happier 後，你就可以使用它。",
         archiveFailed: "無法封存此預設組合。",
         ownerPersonal: "你的",

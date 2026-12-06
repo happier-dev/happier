@@ -22,8 +22,11 @@ import {
     type MachineSelectionBucketId,
     type MachineSelectionFavoriteGroupPlacement,
 } from './buildMachineSelectionBuckets';
-import { MachinePresenceDot, MachineRowMark, MachineSelectionRowAccessory } from './MachineSelectionRowAccessory';
-import { describeMachinePresenceLine, projectMachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
+import { MachinePresenceDot, MachineRowMark, MachineSelectionRowAccessory, MachineStateTag } from './MachineSelectionRowAccessory';
+import { MachinePickerColumnCaptions } from './MachineSelectionRowColumns';
+import { describeMachinePresenceLine, describeMachineRuntimePresence, projectMachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
+import { formatLastSeen } from '@/utils/sessions/sessionUtils';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { describeAsleepDestinationClause } from '@/components/settings/machines/managed/managedLifecyclePresentation';
 import { formatOSPlatform } from '@/utils/sessions/sessionUtils';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -207,6 +210,8 @@ export type BuildMachineSelectionListModelParams<TMachine extends MachineDisplay
     temporaryComputers?: readonly TemporaryComputerSelection[];
     /** Accessible presets and one-off configuration, supplied by the managed projection owner. */
     managedMachines?: readonly ManagedMachineSelectionOffer[];
+    /** The presets read failed: Presets says so in one row with Retry (machine-pick-1204 p-error). */
+    managedMachinesFailure?: Readonly<{ onRetry: () => void }>;
     selectedManagedMachine?: ManagedMachineSelectionDraft | null;
     managedPlacementPreset?: Extract<ManagedSessionPlacementV1, { kind: 'preset' }> | null;
     /** Which default placed the preset ("Team default"): the matching row's trailing provenance. */
@@ -234,6 +239,10 @@ export type BuildMachineSelectionListModelParams<TMachine extends MachineDisplay
 
 
 const NO_PRESET_SERVERS: readonly string[] = Object.freeze([]);
+/** The column names on a picker section's header line (machine-pick-1204 p-cols). */
+const MACHINE_PICKER_CAPTIONS = <MachinePickerColumnCaptions />;
+/** A Presets header with no rows to name columns for still keeps "Presets · Manage" together, as its siblings do. */
+const MACHINE_PICKER_NO_CAPTIONS = <></>;
 const NO_OUTCOME_CLAUSE = (): string | null => null;
 
 /**
@@ -275,7 +284,26 @@ function machineSubtitle(machine: MachineDisplayRenderable): string | undefined 
  */
 function machineStatusLine(machine: MachineDisplayRenderable, scope: MachineReachabilityScope | null | undefined, detail: string | undefined, managedMachine?: ManagedMachineV1,
     ownerNamedByGroup = false, outcome?: string | null): string {
-    const presence = describeMachinePresenceLine(machine, undefined, projectMachineManagedPresence(machine, managedMachine), scope);
+    return machineStatusParts(machine, scope, detail, managedMachine, ownerNamedByGroup, outcome, false).line;
+}
+
+/**
+ * The same facts with the state said beside the name (machine-pick-1204 p-cols): a machine that is not online names
+ * its state ("Asleep", "Offline") inline after its name, and the line under it keeps what follows ("Starts when you
+ * send", "Last seen 2 h ago"). Online rows keep "Online · …" on the line, led by their dot.
+ */
+function machineStatusParts(machine: MachineDisplayRenderable, scope: MachineReachabilityScope | null | undefined, detail: string | undefined,
+    managedMachine: ManagedMachineV1 | undefined, ownerNamedByGroup: boolean, outcome: string | null | undefined,
+    stateBesideName: boolean): Readonly<{ state: string | null; line: string }> {
+    const presence = describeMachineRuntimePresence(machine, undefined, projectMachineManagedPresence(machine, managedMachine), scope);
+    if (stateBesideName && !presence.online && presence.status !== 'unknown') {
+        const ownership = ownerNamedByGroup ? null : describeMachineSharedOwnership(machine);
+        const seen = presence.nativeWord || presence.lastSeenAt === null ? null
+            : t('allMachines.lastSeen', { when: formatLastSeen(presence.lastSeenAt, false) });
+        const line = [ownership, detail, seen].filter(Boolean).join(' · ');
+        return { state: presence.nativeWord || (presence.lastSeenAt !== null ? t('machineDetailPage.offline') : presence.label),
+            line: line ? line.charAt(0).toLocaleUpperCase() + line.slice(1) : '' };
+    }
     // An online machine says what it is ("Online · Linux", lab m-pick); an offline one keeps its
     // last-seen time as its only fact, so the line stays short.
     // A shared machine's ownership fact already names its platform ("Ben's · Linux"); say it once.
@@ -285,7 +313,7 @@ function machineStatusLine(machine: MachineDisplayRenderable, scope: MachineReac
     // away one keeps its last-seen time alone.
     const clause = presence.online ? outcome : null;
     const platform = presence.online && !ownership && !clause ? formatOSPlatform(machine.metadata?.platform ?? undefined) : '';
-    return [presence.label, ownership, platform, detail, clause].filter(Boolean).join(' · ');
+    return { state: null, line: [presence.label, ownership, platform, detail, clause].filter(Boolean).join(' · ') };
 }
 
 function buildOptionTestID(testIdPrefix: string | undefined, machine: MachineDisplayRenderable): string | undefined {
@@ -520,6 +548,9 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
         machineIds: group.machines.map(machine => machine.id) })), [params.groups]);
     const presenceKey = useMachinePresenceSnapshot(readPresenceMachines, readPresence, presenceTargets);
     const outcomeClauseFor = useMachineRowOutcomeClauses(params.groups, params.isolationWorkKind);
+    // The composer picker's columns (machine-pick-1204 p-cols); a phone collapses each row's to one trailing fact.
+    const phone = useDeviceType() === 'phone';
+    const pickerColumns = React.useMemo(() => purpose === 'session' ? { phone } : undefined, [phone, purpose]);
 
     // The row handlers are BEHAVIOUR, not data, so they are held in a ref and
     // invoked through stable wrappers instead of being memo dependencies.
@@ -864,7 +895,59 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
         // using one you have; once a machine exists, "Connect a machine…" is the list's last row, its own group (lab m-pick).
         const noMachineYet = purpose === 'session' && !hasPools
             && params.groups.every((group) => !group.loading && !group.signedOut && !group.error && group.machines.length === 0);
-        const managedMachineSection: SelectionListSectionDescriptor | null = managedMachines.length > 0
+        const buildManagedOfferOption = (offer: ManagedMachineSelectionOffer): SelectionListOption => ({
+            id: offer.id,
+            testID: params.testIdPrefix ? `${params.testIdPrefix}-${offer.id}` : undefined,
+            label: offer.title,
+            subtitle: offer.unavailableText ?? (purpose === 'finite'
+                ? [offer.subtitle, t('managedMachines.picker.createdOnRun')].filter(Boolean).join(' · ')
+                : offer.subtitle),
+            // The drawn line names the provider first (lab m-pick); an unavailable offer says only why,
+            // and that reason is the row's status: it takes the status allowance instead of being cut.
+            ...(offer.unavailableText !== undefined ? { subtitleLines: ITEM_STATUS_SUBTITLE_MAX_LINES }
+                : pickerColumns && offer.columnsLine ? { subtitleContent: offer.columnsLine }
+                : offer.subtitleLine ? { subtitleContent: offer.subtitleLine(
+                    purpose === 'finite' ? t('managedMachines.picker.createdOnRun') : undefined) } : {}),
+            // The composer picker names the preset's kind beside its name ("Vercel sandbox", machine-pick-1204 p-cols).
+            ...(pickerColumns && offer.kindTag ? { titleAccessory: offer.kindTag } : {}),
+            // A preset carries its provider's mark; "One-off machine…" reads as making a new one.
+            icon: offer.mark ?? <Icon name={offer.kind === 'one-off' ? 'plus-circle' : MANAGED_PRESET_GLYPH} size={24} color={theme.colors.text.secondary} />,
+            ...(offer.id === inheritedPresetOptionId ? { rightAccessory: (
+                <Text variant="meta" style={{ color: theme.colors.text.secondary }}>{params.managedPlacementSourceLabel}</Text>
+            ) } : pickerColumns && offer.columns ? { rightAccessory: offer.columns } : {}),
+            disabled: offer.disabled === true || (offer.draft
+                ? !hasSelectManagedMachine
+                : !offer.onSelect),
+            onSelect: () => selectManagedMachine(offer.id),
+        } satisfies SelectionListOption);
+        // The composer picker (machine-pick-1204, approved): saved presets are their own section after Favorites, and
+        // "One-off machine…" joins the actions group that ends the list. A failed read is one row in Presets, with Retry.
+        const presetsFirstClass = pickerColumns !== undefined && !noMachineYet && managedMachines.length > 0;
+        const presetOffers = presetsFirstClass ? managedMachines.filter(offer => offer.kind !== 'one-off') : managedMachines;
+        const oneOffOffer = presetsFirstClass ? managedMachines.find(offer => offer.kind === 'one-off') ?? null : null;
+        const presetsFailure = presetsFirstClass ? params.managedMachinesFailure : undefined;
+        const presetsFailureOption: SelectionListOption | null = presetsFailure ? {
+            id: 'managed-presets-failed',
+            testID: params.testIdPrefix ? `${params.testIdPrefix}-managed-presets-failed` : undefined,
+            label: t('machinePresets.loadFailedShort'),
+            accessibilityLabel: `${t('machinePresets.loadFailedShort')} ${t('common.retry')}`,
+            icon: <Icon name="warning" size={20} color={theme.colors.text.secondary} />,
+            rightAccessory: <Text variant="label" style={{ color: theme.colors.text.primary }}>{t('common.retry')}</Text>,
+            onSelect: presetsFailure.onRetry,
+        } : null;
+        const managedMachineSection: SelectionListSectionDescriptor | null = presetsFirstClass ? {
+            kind: 'static',
+            id: 'managed-machines',
+            title: t('machinePresets.short'),
+            ...(presetsFailureOption ? {} : { count: presetOffers.length }),
+            ...(hasOpenManagedPresets ? { action: {
+                label: t('machinePresets.manage'), onPress: openManagedPresets,
+                testID: params.testIdPrefix ? `${params.testIdPrefix}-managed-presets` : undefined,
+            } } : {}),
+            rightAccessory: !presetsFailureOption && presetOffers.length > 0 ? MACHINE_PICKER_CAPTIONS : MACHINE_PICKER_NO_CAPTIONS,
+            ...(!presetsFailureOption && presetOffers.length === 0 ? { resultHint: t('machinePresets.empty') } : {}),
+            options: presetsFailureOption ? [presetsFailureOption] : presetOffers.map(buildManagedOfferOption),
+        } : managedMachines.length > 0
             ? {
                 kind: 'static',
                 id: 'managed-machines',
@@ -873,28 +956,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                     label: t('machinePresets.short'), onPress: openManagedPresets,
                     testID: params.testIdPrefix ? `${params.testIdPrefix}-managed-presets` : undefined,
                 } } : {}),
-                options: [...managedMachines.map((offer) => ({
-                    id: offer.id,
-                    testID: params.testIdPrefix ? `${params.testIdPrefix}-${offer.id}` : undefined,
-                    label: offer.title,
-                    subtitle: offer.unavailableText ?? (purpose === 'finite'
-                        ? [offer.subtitle, t('managedMachines.picker.createdOnRun')].filter(Boolean).join(' · ')
-                        : offer.subtitle),
-                    // The drawn line names the provider first (lab m-pick); an unavailable offer says only why,
-                    // and that reason is the row's status: it takes the status allowance instead of being cut.
-                    ...(offer.unavailableText !== undefined ? { subtitleLines: ITEM_STATUS_SUBTITLE_MAX_LINES }
-                        : offer.subtitleLine ? { subtitleContent: offer.subtitleLine(
-                            purpose === 'finite' ? t('managedMachines.picker.createdOnRun') : undefined) } : {}),
-                    // A preset carries its provider's mark; "One-off machine…" reads as making a new one.
-                    icon: offer.mark ?? <Icon name={offer.kind === 'one-off' ? 'plus-circle' : MANAGED_PRESET_GLYPH} size={24} color={theme.colors.text.secondary} />,
-                    ...(offer.id === inheritedPresetOptionId ? { rightAccessory: (
-                        <Text variant="meta" style={{ color: theme.colors.text.secondary }}>{params.managedPlacementSourceLabel}</Text>
-                    ) } : offer.cost ? { rightAccessory: offer.cost } : {}),
-                    disabled: offer.disabled === true || (offer.draft
-                        ? !hasSelectManagedMachine
-                        : !offer.onSelect),
-                    onSelect: () => selectManagedMachine(offer.id),
-                } satisfies SelectionListOption))],
+                options: managedMachines.map(buildManagedOfferOption),
             }
             : null;
         const connectSection: SelectionListSectionDescriptor | null = !connectMachineOption ? null
@@ -1066,28 +1128,42 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
             && !temporaryComputers[0]!.selected
             ? temporaryComputers[0]!.unavailableText ?? t('newSession.temporaryComputer.unavailable.unreachable')
             : null;
-        const temporaryComputerSection: SelectionListSectionDescriptor | null = temporaryComputers.length > 0
+        const temporaryComputerRows: SelectionListOption[] = temporaryComputerNotice !== null ? [] : temporaryComputers.length === 1
+            ? temporaryComputerOptions
+            : [{
+                id: 'temporary-computer',
+                label: t('newSession.temporaryComputer.publishedTitle'),
+                subtitle: t('newSession.temporaryComputer.subtitle'),
+                icon: <Icon name="desktop" size={24} color={theme.colors.text.secondary} />,
+                openStep: {
+                    id: 'temporary-computer-platform',
+                    title: t('newSession.temporaryComputer.choosePlatform'),
+                    sections: [{ kind: 'static', id: 'platforms', options: temporaryComputerOptions }],
+                },
+            }];
+        // In the composer picker an available Temporary computer is the actions group's last row; one that can't be
+        // checked keeps its own titled line with Retry after the group.
+        const temporaryComputerJoinsActions = presetsFirstClass && temporaryComputers.length > 0 && temporaryComputerNotice === null;
+        const temporaryComputerSection: SelectionListSectionDescriptor | null = temporaryComputers.length > 0 && !temporaryComputerJoinsActions
             ? {
                 kind: 'static',
                 id: 'temporary-computer',
                 title: t('newSession.temporaryComputer.publishedTitle'),
                 ...(temporaryComputerRetry ? { action: temporaryComputerRetry } : {}),
                 ...(temporaryComputerNotice !== null ? { resultHint: temporaryComputerNotice } : {}),
-                options: temporaryComputerNotice !== null ? [] : temporaryComputers.length === 1
-                    ? temporaryComputerOptions
-                    : [{
-                        id: 'temporary-computer',
-                        label: t('newSession.temporaryComputer.publishedTitle'),
-                        subtitle: t('newSession.temporaryComputer.subtitle'),
-                        icon: <Icon name="desktop" size={24} color={theme.colors.text.secondary} />,
-                        openStep: {
-                            id: 'temporary-computer-platform',
-                            title: t('newSession.temporaryComputer.choosePlatform'),
-                            sections: [{ kind: 'static', id: 'platforms', options: temporaryComputerOptions }],
-                        },
-                    }],
+                options: temporaryComputerRows,
             }
             : null;
+        // The actions group that ends the composer picker, unpinned and untitled (machine-pick-1204):
+        // One-off machine… · Connect a machine… · Temporary computer.
+        const actionRows = presetsFirstClass ? [
+            ...(oneOffOffer ? [buildManagedOfferOption(oneOffOffer)] : []),
+            ...(connectMachineOption ? [connectMachineOption] : []),
+            ...(temporaryComputerJoinsActions ? temporaryComputerRows : []),
+        ] : [];
+        const tailSections: readonly (SelectionListSectionDescriptor | null)[] = presetsFirstClass
+            ? [actionRows.length > 0 ? { kind: 'static', id: 'actions', options: actionRows } : null, temporaryComputerSection]
+            : [managedMachineSection, temporaryComputerSection, connectSection];
         if (params.groups.length === 0 && !hasPools) {
             return {
                 presentationOptionIds,
@@ -1098,7 +1174,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                     id: 'machine-root',
                     inputPlaceholder,
                     emptyStateLabel: params.emptyStateLabel ?? t('newSession.noMachinesFound'),
-                    sections: [managedMachineSection, temporaryComputerSection, connectSection].filter(
+                    sections: [...(presetsFirstClass ? [managedMachineSection] : []), ...tailSections].filter(
                         (section) => section !== null,
                     ),
                 },
@@ -1134,24 +1210,29 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                         availability.selectable, availability.reason, copySetupKey, params.workerPlacement?.workspace,
                         machinesByEnrolledMachineIdByServerId[group.serverId]?.[machine.id], bucket.id === 'shared', isFavorite,
                         params.showCliGlyphs, params.autoDetectCliGlyphs, params.showFavorites, favoriteToggle, params.testIdPrefix, scopeForServer(group.serverId),
-                        outcomeClauseFor(group.serverId, machine.id),
-                    ], () => ({
+                        outcomeClauseFor(group.serverId, machine.id), pickerColumns,
+                    ], () => {
+                        const status = machineStatusParts(machine, scopeForServer(group.serverId), availability.reason ?? presentation?.subtitle,
+                            machinesByEnrolledMachineIdByServerId[group.serverId]?.[machine.id], bucket.id === 'shared',
+                            outcomeClauseFor(group.serverId, machine.id), pickerColumns !== undefined);
+                        return {
                         id: machine.id,
                         testID: buildOptionTestID(params.testIdPrefix, machine),
                         label: presentation?.title ?? machineNames.get(machine.id) ?? machine.id,
                         // A name still arriving holds the title slot with the quiet bar (the name owner decides), never "Loading…".
                         ...(!presentation?.title && isMachineDisplayNamePending(machine) ? { labelContent: MACHINE_NAME_PENDING_TITLE } : {}),
                         labelEllipsizeMode: 'middle',
-                        subtitle: machineStatusLine(machine, scopeForServer(group.serverId), availability.reason ?? presentation?.subtitle,
-                            machinesByEnrolledMachineIdByServerId[group.serverId]?.[machine.id], bucket.id === 'shared',
-                            outcomeClauseFor(group.serverId, machine.id)),
-                        subtitleLeading: (
+                        subtitle: status.line,
+                        ...(status.state !== null ? { titleAccessory: (
+                            <MachineStateTag machine={machine} serverId={group.serverId} word={status.state}
+                                readinessTestID={buildReadinessTestID(params.testIdPrefix, machine)} />
+                        ) } : { subtitleLeading: (
                             <MachinePresenceDot
                                 machine={machine}
                                 serverId={group.serverId}
                                 readinessTestID={buildReadinessTestID(params.testIdPrefix, machine)}
                             />
-                        ),
+                        ) }),
                         icon: (
                             <MachineRowMark
                                 machineId={machine.id}
@@ -1172,13 +1253,15 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                                 showFavoriteToggle={params.showFavorites}
                                 isFavorite={isFavorite}
                                 onToggleFavorite={favoriteToggle}
+                                columns={pickerColumns}
                             />
                         ),
                         onSelect: () => {
                             if (!resolveRowAvailability(machine, group.serverId, params.resolveMachineAvailability, purpose, resolveMachinePlacementFacts, params.workerSubject, scopeForServer(group.serverId)).selectable) return;
                             selectMachine(machine);
                         },
-                    } satisfies SelectionListOption));
+                    } satisfies SelectionListOption;
+                    });
                 };
                 for (const machine of bucket.machines) presentationOptionIds.add(machine.id);
                 const offlineMachines = bucket.machines.filter((machine) => offlineIdSet.has(machine.id));
@@ -1207,6 +1290,9 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                         ? describeMachineSharedGroupTitle(bucket.custodian)
                         : params.sectionTitles?.[bucket.id] === null ? undefined
                         : params.sectionTitles?.[bucket.id] ?? bucketTitle(bucket.id),
+                    // The composer picker counts each group but Recent, and names the columns on its header line.
+                    ...(pickerColumns && bucket.id !== 'recent' ? { count: bucket.machines.length } : {}),
+                    ...(pickerColumns ? { rightAccessory: MACHINE_PICKER_CAPTIONS } : {}),
                     options,
                 };
             });
@@ -1224,7 +1310,11 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
             }
             // Machines that exist come first; machines that don't exist yet follow: New machine
             // (presets, a one-off), a Temporary computer, then connecting one closes the list (lab m-pick).
-            for (const section of [managedMachineSection, temporaryComputerSection, connectSection]) if (section) sections.push(section);
+            if (presetsFirstClass && managedMachineSection) {
+                const after = Math.max(sections.findIndex(section => section.id === 'favorites'), sections.findIndex(section => section.id === 'recent'));
+                sections.splice(after + 1, 0, managedMachineSection);
+            }
+            for (const section of tailSections) if (section) sections.push(section);
 
             return {
                 presentationOptionIds,
@@ -1359,7 +1449,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
             };
             return [...machineSections, poolSection];
         });
-        for (const section of [managedMachineSection, temporaryComputerSection, connectSection]) if (section) sections.push(section);
+        for (const section of [...(presetsFirstClass ? [managedMachineSection] : []), ...tailSections]) if (section) sections.push(section);
 
         const selectedOptionId = managedOptionId ?? (temporaryComputer?.selected
             ? temporaryComputerOptionId
@@ -1440,6 +1530,8 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
         scopeForServer,
         language,
         outcomeClauseFor,
+        pickerColumns,
+        params.managedMachinesFailure,
     ]);
     const selectedOption = React.useMemo(() => {
         if (model.selectedOptionId === null) return null;

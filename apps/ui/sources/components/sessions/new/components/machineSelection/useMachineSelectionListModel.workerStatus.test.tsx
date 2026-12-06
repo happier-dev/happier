@@ -24,6 +24,12 @@ import { consumeActionOperationSnapshotPush } from '@/sync/domains/actionOperati
 import { installNewSessionComponentsCommonModuleMocks } from '../newSessionComponentsTestHelpers';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 
+/** What a row says of its state: the word beside its name (machine-pick-1204 p-cols), then its line. */
+function rowStatus(option: { titleAccessory?: unknown; subtitle?: string } | undefined): string {
+    const word = (option?.titleAccessory as { props?: { word?: string } } | undefined)?.props?.word;
+    return [word, option?.subtitle].filter(Boolean).join(' · ');
+}
+
 const rpc = vi.hoisted(() => ({ operation: vi.fn() }));
 const workerStatus = vi.fn();
 const modal = vi.hoisted(() => ({ show: vi.fn<import('@/modal').IModal['show']>(() => 'copy-modal') }));
@@ -478,15 +484,15 @@ describe('worker destination list demand', () => {
         expect(option?.disabled).toBe(!selectable);
         if (selectable && !online) {
             expect(hook.getCurrent().managedWakeByServerId[serverId]?.guest).toBe('asleep');
-            expect(option?.subtitle).toContain('managedPower.asleep');
-            expect(option?.subtitle).toContain('managedWake.startsOnSend');
+            expect(rowStatus(option)).toContain('managedPower.asleep');
+            expect(rowStatus(option).toLowerCase()).toContain('managedwake.startsonsend');
         } else if (online) {
             expect(option?.subtitle).not.toContain('managedWake.startsOnSend');
         } else {
             // Asleep is a state, not a failure: a row Send does not start says what does, never "unavailable".
-            expect(option?.subtitle).toContain('managedPower.asleep');
-            expect(option?.subtitle).toContain(newSessionWake?.kind === 'unavailable' && newSessionWake.reason === 'controller_unavailable'
-                ? 'managedPower.startsWhenManagerOnline' : 'managedPower.ownerStartsIt');
+            expect(rowStatus(option)).toContain('managedPower.asleep');
+            expect(rowStatus(option).toLowerCase()).toContain((newSessionWake?.kind === 'unavailable' && newSessionWake.reason === 'controller_unavailable'
+                ? 'managedPower.startsWhenManagerOnline' : 'managedPower.ownerStartsIt').toLowerCase());
             expect(option?.subtitle).not.toContain('common.unavailable');
         }
         await hook.unmount();

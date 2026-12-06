@@ -549,6 +549,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         loading: "Wczytywanie ustawień maszyn…",
         loadFailed: "Nie udało się wczytać ustawień maszyn. Spróbuj ponownie.",
         keyPendingTitle: "Udostępnione Ci ustawienie maszyny",
+        loadFailedShort: "Nie wczytano ustawień",
+        manage: "Zarządzaj",
         keyPendingReason: "Użyjesz go, gdy osoba zarządzająca zespołem będzie mieć otwarte Happier.",
         archiveFailed: "Nie udało się zarchiwizować tego ustawienia.",
         ownerPersonal: "Twoje",

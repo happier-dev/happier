@@ -124,6 +124,19 @@ const stylesheet = StyleSheet.create((theme) => ({
     monoLabel: {
         ...Typography.mono(),
     },
+    labelBesideTrailing: {
+        flexGrow: 0,
+        flexShrink: 1,
+        flexBasis: 'auto',
+    },
+    trailingGap: {
+        flex: 1,
+        minWidth: theme.space.s8,
+    },
+    actionSeparator: {
+        marginRight: theme.space.s6,
+        marginLeft: theme.space.s6,
+    },
     count: {
         color: theme.colors.text.tertiary,
         fontSize: Platform.select({ ios: 13, default: 12 }),
@@ -146,6 +159,22 @@ export function SelectionListSectionHeader(
     const isCard = presentation === 'card';
     if (props.title === undefined || props.title.length === 0) return null;
     const title = props.title;
+    // A header with trailing context (a list's column names) keeps its count and action beside its title, "Presets 5 ·
+    // Manage", and gives the trailing edge to that context; otherwise the action holds the trailing edge.
+    const trailing = props.rightAccessory != null && props.rightAccessory !== false;
+    const action = props.action ? (
+        <>
+            {trailing ? <Text style={[styles.count, styles.actionSeparator]}>·</Text> : null}
+            <HappierPressable
+                testID={props.action.testID}
+                accessibilityRole="link"
+                accessibilityLabel={props.action.label}
+                onPress={props.action.onPress}
+            >
+                <Text style={styles.action}>{props.action.label}</Text>
+            </HappierPressable>
+        </>
+    ) : null;
     // In `grid` mode the header's own box becomes the row's single cell, so the
     // visible chrome — padding, typography, the count accessory — stays on the
     // exact same node it has always been on, and only a role-carrying row is
@@ -165,22 +194,15 @@ export function SelectionListSectionHeader(
         >
             <Text
                 {...(surface ? { dataSet: { ...surface, state: surface.state ?? 'default' } } : {})}
-                style={[styles.label, presentation === 'section' ? styles.sectionLabel : null, props.monoTitle ? styles.monoLabel : null, themeSurfaceStyles.surface(themeSurfaceEnabled ? surface : undefined)]}
+                style={[styles.label, trailing ? styles.labelBesideTrailing : null, presentation === 'section' ? styles.sectionLabel : null, props.monoTitle ? styles.monoLabel : null, themeSurfaceStyles.surface(themeSurfaceEnabled ? surface : undefined)]}
             >{title}</Text>
             {typeof props.count === 'number' ? (
                 <Text style={[styles.count, Typography.tabular()]}>{String(props.count)}</Text>
             ) : null}
+            {trailing ? action : null}
+            {trailing ? <View style={styles.trailingGap} /> : null}
             {props.rightAccessory}
-            {props.action ? (
-                <HappierPressable
-                    testID={props.action.testID}
-                    accessibilityRole="link"
-                    accessibilityLabel={props.action.label}
-                    onPress={props.action.onPress}
-                >
-                    <Text style={styles.action}>{props.action.label}</Text>
-                </HappierPressable>
-            ) : null}
+            {trailing ? null : action}
         </View>
     );
     if (gridAria === null) return header;

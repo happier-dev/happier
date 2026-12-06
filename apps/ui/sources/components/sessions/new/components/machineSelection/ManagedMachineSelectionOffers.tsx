@@ -12,15 +12,15 @@ import { resolveManagedWakeAvailability } from '@/sync/domains/pending/managedWa
 import { describeMachinePresenceLine } from '@/utils/sessions/machinePresenceLine';
 import { useManagedMachineCreationPreference } from '@/components/settings/machines/managed/useManagedMachineAccountSettings';
 import { useMachinePresets } from '@/components/settings/machines/managed/useMachinePresets';
-import { MANAGED_PROVISIONER_MARK_SIZE, ManagedPresetCost, ManagedPresetMark, ManagedPresetOfferLine } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
+import { MANAGED_PROVISIONER_MARK_SIZE, ManagedPresetMark, ManagedPresetOfferLine, ManagedPresetPickerColumns, ManagedPresetPickerKind, ManagedPresetPickerLine } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
 import { describeManagedPresetOffer } from '@/components/settings/machines/managed/managedConfigurationPresentation';
 import { describeManagedPresetKeyPending } from '@/components/settings/machines/managed/managedNativeFailurePresentation';
 import { presentManagedOneOffMachineFlow } from '@/components/settings/machines/managed/ManagedOneOffMachineFlow';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { useDeviceType } from '@/utils/platform/responsive';
 export type { ManagedMachineConfigurationContinuation } from './managedMachineSelection';
 import { t } from '@/text';
 import { buildManagedMachineSelectionOffers, type ManagedMachineConfigurationContinuation, type ManagedMachineDestinationProjection, type ManagedMachineSelectionOffer, type ManagedMachineUse } from './managedMachineSelection';
@@ -53,6 +53,8 @@ type OffersProps = Readonly<{
     currentUiContextForegroundOverlay?: boolean;
     initialConfiguration?: ManagedMachineConfigurationContinuation;
     onOffers: (serverId: string, offers: readonly ManagedMachineSelectionOffer[], projection: ManagedMachineDestinationProjection) => void;
+    /** The presets read failed (with its Retry) or holds again: the picker says so in one row inside Presets. */
+    onFailure?: (failure: Readonly<{ onRetry: () => void }> | null) => void;
     onUse: ManagedMachineUse;
     presentConfiguration?: PresentManagedMachineConfiguration;
     /**
@@ -126,6 +128,7 @@ export function useManagedMachineSelectionOffers(input: Readonly<{
     configure: (preset: (OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1) | null) => void;
 }>): readonly ManagedMachineSelectionOffer[] {
     const { homeId, binding, serverId, presets, configure } = input;
+    const phone = useDeviceType() === 'phone';
     const controllerIds = React.useMemo(() => presets?.flatMap(preset => preset.controller ? [preset.controller.machineId] : []) ?? [], [presets]);
     const names = useMachineDisplayNamesById(controllerIds, { serverId });
     const store = getStorage();
@@ -164,10 +167,13 @@ export function useManagedMachineSelectionOffers(input: Readonly<{
         markFor: preset => <ManagedPresetMark serverId={serverId} accountScope={binding.scope} preset={preset} size={MANAGED_PROVISIONER_MARK_SIZE.rail} />,
         // A local machine runs on the machine that manages it; a pool-backed preset names none (the pool picks one).
         lineFor: (preset, extra) => <ManagedPresetOfferLine serverId={serverId} accountScope={binding.scope} preset={preset} extra={extra} />,
-        costFor: preset => <ManagedPresetCost serverId={serverId} accountScope={binding.scope} preset={preset}
-            runsOn={preset.controllerPoolId || !preset.controller ? undefined : names[preset.controller.machineId]} />,
+        pickerPartsFor: preset => ({
+            kindTag: <ManagedPresetPickerKind serverId={serverId} accountScope={binding.scope} preset={preset} />,
+            columnsLine: <ManagedPresetPickerLine serverId={serverId} accountScope={binding.scope} preset={preset} />,
+            columns: <ManagedPresetPickerColumns serverId={serverId} accountScope={binding.scope} preset={preset} phone={phone} />,
+        }),
         onConfigure: configure,
-    }) : [], [homeId, binding, presets, serverId, names, unavailable, configure]);
+    }) : [], [homeId, binding, presets, serverId, names, unavailable, configure, phone]);
 }
 
 function CurrentManagedMachineSelectionOffers(props: OffersProps & Readonly<{ binding: ServerCredentialAccountScopeBinding }>) {
@@ -191,10 +197,18 @@ function CurrentManagedMachineSelectionOffers(props: OffersProps & Readonly<{ bi
     React.useEffect(() => { props.onOffers(props.serverId, offers, {
         state: !binding?.isCurrent() || state?.loading !== false || !!state?.error ? 'pending' : 'available', rowCount: offers.length,
     }); }, [offers, binding, state?.loading, state?.error, props.serverId, props.onOffers]);
+    const onFailure = props.onFailure;
+    const failed = Boolean(state?.error);
+    // One stable Retry, so a re-render with the same failure publishes nothing new.
+    const retry = useEventCallback(() => { presets.refresh(); });
+    React.useEffect(() => {
+        if (!onFailure) return;
+        onFailure(failed ? { onRetry: retry } : null);
+        return () => onFailure(null);
+    }, [failed, onFailure, retry]);
     return <>
         {approval.approvalId ? <AttentionBanner testID="managed-machine-selection-approval" title={t('approvals.title')} description={t('approvals.status.open')}
             action={{ label: t('approvals.details'), onPress: openApproval }} /> : null}
-        {state?.error ? <SurfaceStateCard kind="error" title={t('machinePresets.loadFailed')} diagnosticCode={state.error}
-            action={{ label: t('common.retry'), onPress: presets.refresh }} /> : null}
+
     </>;
 }

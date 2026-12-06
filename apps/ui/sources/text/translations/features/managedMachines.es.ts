@@ -549,6 +549,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         loading: "Cargando ajustes predefinidos…",
         loadFailed: "No se pudieron cargar los ajustes predefinidos. Inténtalo de nuevo.",
         keyPendingTitle: "Ajuste predefinido compartido contigo",
+        loadFailedShort: "No se cargaron los ajustes predefinidos",
+        manage: "Gestionar",
         keyPendingReason: "Podrás usarlo cuando alguien que gestione el equipo tenga Happier abierto.",
         archiveFailed: "No se pudo archivar este ajuste predefinido.",
         ownerPersonal: "Tuyo",

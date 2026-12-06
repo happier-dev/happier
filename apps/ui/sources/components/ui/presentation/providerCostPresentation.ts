@@ -1,13 +1,11 @@
-import type { ManagedConfigurationFactsV1, ProviderPriceFactV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
+import type { ProviderPriceFactV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import {
   formatProviderAmount,
   formatPriceUnit as formatSharedPriceUnit,
   presentManagedCost as presentSharedManagedCost,
-  resolveManagedConfigurationCost,
   type ManagedCost,
   type ManagedPriceLabels,
 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
-import type { BillingCapabilitiesV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import type { ProviderAmountV1 } from '@happier-dev/protocol/common/providerAmountV1';
 import { t } from '@/text';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
@@ -76,28 +74,16 @@ export function formatDeclaredPlanPrice(price: ProviderAmountV1): string {
   return `${formatProviderAmount(price)} ${formatPriceUnit(price.unit)}`;
 }
 
+/** The price Setup can attribute to this deploy when the account's declared plan is free. */
+export function formatFreeDeclaredPlanPrice(price: ProviderAmountV1 | undefined): string | null {
+  return price && Number(price.amount) === 0 ? formatDeclaredPlanPrice(price) : null;
+}
+
 /** One observed price with its public pricing page, when it has one: "$0.05 a month · digitalocean.com". */
 export function formatProviderPrice(price: ProviderPriceFactV1, pricingPage?: string): string {
   const headline = presentManagedCost({ kind: 'price', prices: [price] });
   const page = sourceName(pricingPage);
   return page ? `${headline.value} ${headline.unit} · ${page}` : `${headline.value} ${headline.unit}`;
-}
-
-/**
- * A preset offer's cost column (lab m-pick): "No bill" and the computer it runs on for a local machine, or the
- * provider's returned price with when it was read. Unpriced says provider charges apply: the column never guesses a figure.
- */
-export function presentManagedPresetCost(input: Readonly<{
-  prices?: ManagedConfigurationFactsV1['prices']; billing?: BillingCapabilitiesV1; provider: string | null; runsOn?: string;
-}>): Readonly<{ value?: string; detail?: string }> | null {
-  const cost = resolveManagedConfigurationCost({ prices: input.prices, billing: input.billing, provider: input.provider });
-  // Unpriced: the owner's short "Provider charges apply" (the offer line already names the provider), never a
-  // blank that reads as free and never a figure.
-  if (cost.kind === 'unpriced') return { value: presentManagedCost({ kind: 'unpriced', provider: null }).value };
-  const headline = presentManagedCost(cost);
-  // A local machine costs nothing, and a healthy free state stays quiet: only the computer it runs on, when named.
-  if (cost.kind === 'local') return input.runsOn ? { detail: t('managedMachines.price.runsOn', { computer: input.runsOn }) } : null;
-  return { value: `${headline.value} ${headline.unit}`, detail: formatPriceSource(cost.prices[0], null) };
 }
 
 export { formatProviderAmount };

@@ -549,6 +549,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         loading: "Загрузка пресетов…",
         loadFailed: "Не удалось загрузить пресеты. Попробуйте ещё раз.",
         keyPendingTitle: "Пресет, которым с вами поделились",
+        loadFailedShort: "Пресеты не загрузились",
+        manage: "Управлять",
         keyPendingReason: "Станет доступен, когда у администратора команды будет открыт Happier.",
         archiveFailed: "Не удалось архивировать этот пресет.",
         ownerPersonal: "Ваш",

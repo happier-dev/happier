@@ -67,8 +67,12 @@ export type ManagedMachineSelectionOffer = Readonly<{
     subtitleLine?: (extra?: string) => ReactNode;
     /** A preset's provider mark; the one-off entry has none. */
     mark?: ReactNode;
-    /** The right-hand cost column ("No bill · Runs on devbox", a returned price); nothing when unpriced. */
-    cost?: ReactNode;
+    /** The composer picker's size columns for a preset ("2 vCPU", its memory and disk, "—" when unknown), or on a phone one fact. */
+    columns?: ReactNode;
+    /** The composer picker's line under the name: where it runs and its Keep it rule, its size being in the columns. */
+    columnsLine?: ReactNode;
+    /** What the preset makes, beside its name ("Vercel sandbox"). */
+    kindTag?: ReactNode;
     draft?: ManagedMachineSelectionDraft;
     disabled?: boolean;
     unavailableText?: string;
@@ -143,8 +147,9 @@ export function buildManagedMachineSelectionOffers(params: Readonly<{
     describeUnavailable?: (preset: OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1) => string | undefined;
     describeUnopened?: (preset: UnopenedManagedMachinePresetV1) => Readonly<{ title: string; reason: string }> | null;
     markFor?: (preset: OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1) => ReactNode;
-    costFor?: (preset: OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1) => ReactNode;
     lineFor?: (preset: OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1, extra?: string) => ReactNode;
+    /** The composer picker's parts for a preset row: its kind beside the name, its line and its size columns. */
+    pickerPartsFor?: (preset: OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1) => Pick<ManagedMachineSelectionOffer, 'kindTag' | 'columnsLine' | 'columns'>;
     onConfigure: (preset: (OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1) | null) => void;
 }>): readonly ManagedMachineSelectionOffer[] {
     return [...params.presets.flatMap((entry): ManagedMachineSelectionOffer[] => {
@@ -169,8 +174,8 @@ export function buildManagedMachineSelectionOffers(params: Readonly<{
             subtitle: params.describeOffer?.(preset),
             ...(unavailableText === undefined ? {} : { disabled: true, unavailableText }),
             ...(params.markFor ? { mark: params.markFor(preset) } : {}),
-            ...(params.costFor ? { cost: params.costFor(preset) } : {}),
             ...(params.lineFor ? { subtitleLine: (extra?: string) => params.lineFor!(preset, extra) } : {}),
+            ...(params.pickerPartsFor ? params.pickerPartsFor(preset) : {}),
             onSelect: () => params.onConfigure(preset),
         }];
     }), {

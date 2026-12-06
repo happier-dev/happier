@@ -310,6 +310,19 @@ export function describeManagedPresetFacts(preset: ManagedPresetOfferInput,
     return { provider: preset.providerTitle && preset.providerTitle !== preset.name ? preset.providerTitle : null, size, place, keep };
 }
 
+/**
+ * A preset's size as numbers (the composer picker's size columns, machine-pick-1204): the provider's reviewed size, else
+ * what its saved options say. A dimension neither says stays unknown, never guessed.
+ */
+export function describeManagedPresetSize(preset: Pick<ManagedPresetOfferInput, 'reviewedFacts' | 'launch' | 'savedLaunchPresentation'>): Readonly<{
+    cpuCores?: number; memoryBytes?: number; diskBytes?: number;
+}> | null {
+    const native = preset.reviewedFacts?.nativeFacts?.size;
+    const saved = !native && preset.launch ? savedConfigurationFacts(preset.launch, preset.savedLaunchPresentation?.inputHints).size : undefined;
+    const size = native ?? saved;
+    return size ? { cpuCores: size.cpuCores, memoryBytes: size.memoryBytes, diskBytes: size.diskBytes } : null;
+}
+
 export function describeManagedPresetOffer(preset: ManagedPresetOfferInput,
     localized: (value: PluginLocalizedStringV2) => string = fallbackLocalized): string | undefined {
     const facts = describeManagedPresetFacts(preset, localized);

@@ -549,6 +549,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         loading: "Carregando predefinições…",
         loadFailed: "Não foi possível carregar as predefinições. Tente novamente.",
         keyPendingTitle: "Predefinição partilhada contigo",
+        loadFailedShort: "As predefinições não carregaram",
+        manage: "Gerenciar",
         keyPendingReason: "Vais poder usá-la quando alguém que gere a equipa tiver o Happier aberto.",
         archiveFailed: "Não foi possível arquivar esta predefinição.",
         ownerPersonal: "Sua",
