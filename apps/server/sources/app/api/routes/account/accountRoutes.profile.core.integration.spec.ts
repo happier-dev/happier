@@ -87,6 +87,25 @@ describe("Account profile (integration)", () => {
         );
     });
 
+    it("publishes repair candidates only when requested, including encrypted custody with zero Teams", async () => {
+        const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
+        await withAuthenticatedTestApp((app) => accountRoutes(app), async (app) => {
+            const headers = { "x-test-user-id": account.id };
+            const profile = await app.inject({ method: "GET", url: "/v1/account/profile", headers });
+            expect(profile.json().repairCandidates).toBeUndefined();
+            const query = { method: "GET" as const, url: "/v1/account/profile?includeRepairCandidates=1", headers };
+            const empty = await app.inject(query);
+            expect(empty.statusCode).toBe(200);
+            const candidates = { artifacts: false, tasks: false, savedSecrets: false, machinePresets: false, teamLabels: false };
+            expect(empty.json().repairCandidates).toEqual(candidates);
+            await db.savedSecretResource.create({ data: { ownerAccountId: account.id, displayName: "Retained secret",
+                kind: "token", encryptionMode: "e2ee", storedContent: "opaque-fixture" } });
+            const populated = await app.inject(query);
+            expect(populated.statusCode).toBe(200);
+            expect(populated.json().repairCandidates).toEqual({ ...candidates, savedSecrets: true });
+        });
+    });
+
     it("projects a stored 0.2 Antigravity profile and revision through qualified V4 without scalar peer leakage", async () => {
         const account = await db.account.create({
             data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" },

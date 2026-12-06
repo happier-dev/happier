@@ -65,11 +65,15 @@ describe('sync AccountChange catch-up projection · Team envelope repair', () =>
             recipientEnvelope: newEnvelope?.envelope ?? null }, readPolicy: { kind: 'team-resource' } })).toBe('Saved before join');
     });
 
-    it('opens a preset for a later Team member after Sessions settles, using one bootstrap census and no preset screen', async () => {
+    it.each(['bootstrap candidate', 'preset change after Profile'] as const)(
+        'repairs a preset for a later Team member after Sessions settles (%s)',
+        async (source) => {
         const { default: nacl } = await import('tweetnacl');
         const { openManagedMachinePresetContentV1, sealManagedMachinePresetContentV1 } =
             await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
         const { MachinePresetActionInputSchemasV1 } = await import('@happier-dev/protocol/machines/managed/machinePresetActionsV1');
+        const { MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1 } =
+            await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
         const managerCredentials = { token: ACCOUNT_TOKEN, secret: encodeBase64(new Uint8Array(32).fill(75), 'base64url') };
         const manager = await createEncryptionFromAuthCredentials(managerCredentials);
         const member = nacl.box.keyPair();
@@ -103,6 +107,12 @@ describe('sync AccountChange catch-up projection · Team envelope repair', () =>
                 if (path === '/v2/sessions') {
                     sessionListStarted.resolve();
                     return sessionListReply.promise.then(response => response.clone());
+                }
+                if (path === '/v1/account/profile') {
+                    expect(new URL(url).searchParams.get('includeRepairCandidates')).toBe('1');
+                    return Promise.resolve(jsonResponse({ id: ACCOUNT_ID, repairCandidates: {
+                        artifacts: false, tasks: false, savedSecrets: false, machinePresets: source === 'bootstrap candidate', teamLabels: false,
+                    } }));
                 }
                 if (path.endsWith('/owed')) repairReads.push(path);
                 if (path === '/v1/account/encryption/currentness') {
@@ -142,6 +152,12 @@ describe('sync AccountChange catch-up projection · Team envelope repair', () =>
         };
         try {
             await sessionListStarted.promise;
+            if (source === 'preset change after Profile') {
+                changesResponse.mockResolvedValueOnce({ changes: [{ cursor: 1, changedAt: 1, kind: 'account',
+                    entityId: MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1, hint: null }], nextCursor: 1 });
+                const runtime = syncRuntime as unknown as SyncAccountChangeCatchUpHarness;
+                await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+            }
             await awaitRepairs();
             expect(repairReads).toEqual([]);
             expect(openForMember()).toBeNull();
@@ -149,14 +165,10 @@ describe('sync AccountChange catch-up projection · Team envelope repair', () =>
             sessionListReply.resolve(jsonResponse({ sessions: [], nextCursor: null, hasNext: false }));
             await restore;
         }
-        await waitForHomeGovernance(() => expect(labelCensuses).toBe(1));
+        await waitForHomeGovernance(() => expect(openForMember()).not.toBeNull());
         await awaitRepairs();
-        expect([...repairReads].sort()).toEqual([
-            '/v1/account/saved-secrets/resources/envelope-census/owed',
-            '/v1/tasks/recipients/owed',
-            '/v1/artifacts/access/recipients/owed',
-            owed,
-        ].sort());
+        expect(labelCensuses).toBe(0);
+        expect(repairReads).toEqual([owed]);
         expect(requests).toEqual([`GET ${owed}`, `POST ${update}`]);
         expect(openForMember()).toMatchObject({ name: 'Saved before join' });
     });
@@ -185,6 +197,11 @@ describe('sync AccountChange catch-up projection · Team envelope repair', () =>
             if (path === '/v1/account/encryption/currentness' && 'secret' in credentials) {
                 return Promise.resolve(jsonResponse(createAccountEncryptionCurrentnessFixtureForCredentials(credentials)));
             }
+            if (path === '/v1/account/profile') {
+                return Promise.resolve(jsonResponse({ id: ACCOUNT_ID, repairCandidates: {
+                    artifacts: false, tasks: false, savedSecrets: false, machinePresets: false, teamLabels: false,
+                } }));
+            }
             if (path === '/v2/teams/label-envelopes') {
                 labelReads.push(init?.method ?? 'GET');
                 if (failLabelRead) {
@@ -210,9 +227,9 @@ describe('sync AccountChange catch-up projection · Team envelope repair', () =>
         await waitForHomeGovernance(() => expect(getActiveServerAccountScope()).not.toBeNull());
         await Promise.all([runtime.teamLabelEnvelopeSync.awaitQueue(), runtime.teamResourceEnvelopeSync.awaitQueue()]);
         expect({ labels: labelReads, savedSecrets: owedReads, repaired: repairReads.sort() }).toEqual({
-            labels: mode === 'e2ee' ? ['GET'] : [],
-            savedSecrets: mode === 'e2ee' ? ['GET'] : [],
-            repaired: mode === 'e2ee' ? expectedRepairReads : [],
+            labels: [],
+            savedSecrets: [],
+            repaired: [],
         });
         owedReads.length = 0;
         labelReads.length = 0;

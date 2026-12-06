@@ -1,3 +1,4 @@
+import type { AccountEnvelopeRepairCandidatesV1 } from '@happier-dev/protocol/account/profile';
 import { loadAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
 import { loadAccountProfile } from '@/sync/domains/state/accountProfilePersistence';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
@@ -17,6 +18,8 @@ import type { ArtifactSavedByV1 } from '@happier-dev/protocol/artifacts/artifact
 import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { SESSION_MESSAGES_PAGE_SIZE, type SessionMessageV1, type SessionMessagesPageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1, isMachineProjectionChangeKindV1, readAccountSettingsVersionChangeV1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { readTaskResourceChangeEntityIdV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import { repairTeamLabelEnvelopes } from './ops/teams/teamLabelEnvelopes';
 import { repairTeamResourceEnvelopes } from './ops/teams/resourceEnvelopeRepairs';
 import { projectSessionMetadataForWire } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
@@ -1496,6 +1499,13 @@ class Sync {
     private metadataUpgradeDiscovery = new SessionMetadataUpgradeDiscovery();
     private teamLabelEnvelopeSync: InvalidateSync;
     private teamResourceEnvelopeSync: InvalidateSync;
+    private bootstrapEnvelopeRepairProfile: {
+        isCurrent: () => boolean;
+        acceptsProfile: boolean;
+        changes: Partial<Record<keyof AccountEnvelopeRepairCandidatesV1, true>>;
+        candidates?: AccountEnvelopeRepairCandidatesV1;
+    } | null = null;
+    private pendingResourceEnvelopeRepair: { scope: ServerAccountScope; candidates: AccountEnvelopeRepairCandidatesV1 } | null | undefined;
     private fetchSessionsInFlight: {
         isCurrent: () => boolean;
         promise: Promise<FetchSessionsResult | undefined>;
@@ -1934,7 +1944,18 @@ class Sync {
             this.profileSync = new InvalidateSync(this.fetchProfile, { onError, onSuccess, onRetry, pause, backoff, shouldRetry });
             this.teamResourceEnvelopeSync = new InvalidateSync(async () => {
                 const context = this.captureTeamEnvelopeRepairContext();
-                if (context) await repairTeamResourceEnvelopes({ ...context, artifactDataKeys: this.artifactDataKeys });
+                const selected = this.pendingResourceEnvelopeRepair;
+                this.pendingResourceEnvelopeRepair = undefined;
+                if (!context || (selected && !areServerAccountScopesEqual(selected.scope, context.scope))) return;
+                try {
+                    await repairTeamResourceEnvelopes({ ...context, artifactDataKeys: this.artifactDataKeys,
+                        candidates: selected?.candidates });
+                } catch (error) {
+                    if (context.isCurrent() && this.pendingResourceEnvelopeRepair === undefined) {
+                        this.pendingResourceEnvelopeRepair = selected;
+                    }
+                    throw error;
+                }
             }, { pause, backoff, shouldRetry,
                 onError: (error) => log.log(`Team resource envelope repair deferred: ${error instanceof Error ? error.message : 'unavailable'}`) });
             // A failed label census retries only labels. The resource owners do not
@@ -3759,6 +3780,8 @@ class Sync {
     private resetServerScopedRuntimeState = (targetToReset?: SyncServerTarget | null) => {
         this.bootstrapPauseWaitController?.abort();
         this.bootstrapForegroundReady = null;
+        this.bootstrapEnvelopeRepairProfile = null;
+        this.pendingResourceEnvelopeRepair = undefined;
         this.appliedPendingQueueOwner = null;
         this.projectAccountRowsRuntime = null;
         storage.getState().clearProjectAccountRowsScope();
@@ -8943,6 +8966,7 @@ class Sync {
       }
 
       private invalidateTeamEnvelopeRepairs(options?: { rerunIfStarted?: boolean }) {
+          this.pendingResourceEnvelopeRepair = null;
           this.teamResourceEnvelopeSync.invalidateCoalesced(options);
           this.teamLabelEnvelopeSync.invalidateCoalesced(options);
       }
@@ -9418,12 +9442,18 @@ class Sync {
           void routeReady.then(() => {
               if (this.bootstrapForegroundReady === routeReady) this.bootstrapForegroundReady = null;
           });
+          const repairProfile: NonNullable<Sync['bootstrapEnvelopeRepairProfile']> = {
+              isCurrent, acceptsProfile: true, changes: {},
+          };
           const coreFirstAttempts = await Promise.allSettled([
               settingsReady,
               initialBaseReady.then(() => {
-                  if (isCurrent()) return this.profileSync.invalidateAndAwait({ settleOnFirstAttempt: true });
+                  if (!isCurrent()) return;
+                  this.bootstrapEnvelopeRepairProfile = repairProfile;
+                  return this.profileSync.invalidateAndAwait({ settleOnFirstAttempt: true });
               }),
           ]);
+          repairProfile.acceptsProfile = false;
           if (!isCurrent()) return;
           // A failed Settings attempt must not make core ready before Profile's
           // own first attempt settles. Preserve the existing visible error path.
@@ -9481,7 +9511,24 @@ class Sync {
           // failed its first attempt, let repair proceed while Settings retries.
           const repairsReady = coreFirstAttempts[0].status === 'rejected' ? routeReady : sessionsFirstAttempt;
           const wakeEnvelopeRepairs = () => {
-              if (isCurrent()) this.invalidateTeamEnvelopeRepairs();
+              if (this.bootstrapEnvelopeRepairProfile !== repairProfile) return;
+              this.bootstrapEnvelopeRepairProfile = null;
+              if (!isCurrent()) return;
+              const context = this.captureTeamEnvelopeRepairContext();
+              if (!context) return;
+              if (!repairProfile.candidates) {
+                  this.invalidateTeamEnvelopeRepairs();
+                  return;
+              }
+              const candidates = { ...repairProfile.candidates, ...repairProfile.changes };
+              if (candidates.artifacts || candidates.tasks || candidates.savedSecrets || candidates.machinePresets) {
+                  // An already queued live wake has broader authority than this bootstrap snapshot.
+                  if (this.pendingResourceEnvelopeRepair === undefined) {
+                      this.pendingResourceEnvelopeRepair = { scope: context.scope, candidates };
+                  }
+                  this.teamResourceEnvelopeSync.invalidateCoalesced();
+              }
+              if (candidates.teamLabels) this.teamLabelEnvelopeSync.invalidateCoalesced();
           };
           // No surface waits for a repair: it never starts beside the destination's first paint.
           void Promise.allSettled([repairsReady, whenLaunchUsable()]).then(wakeEnvelopeRepairs);
@@ -11676,15 +11723,22 @@ class Sync {
         const targetCurrent = this.createAppliedTransportScopeGuard(target);
         const shouldContinue = () => this.serverScopeGeneration === generation && targetCurrent();
         const profileScope = this.pendingSettingsScope;
+        const pendingRepairProfile = this.bootstrapEnvelopeRepairProfile;
+        const repairProfile = pendingRepairProfile?.acceptsProfile && pendingRepairProfile.isCurrent() ? pendingRepairProfile : null;
         const appRail = readNavigationPlacementPreferences(readNavigationSurfacePlacements(storage.getState().localSettings), 'appRail');
         await fetchAndApplyProfile({
             credentials,
             request: this.createAppliedTransportRequest(target),
             shouldContinue,
+            includeRepairCandidates: repairProfile !== null,
             includeDeploymentArrival: profileScope !== null && appRail?.placements.deployments === undefined
                 && !readAppRailArrival(profileScope, 'deployments'),
             applyProfile: (profile) => {
                 if (!shouldContinue()) return;
+                if (repairProfile?.isCurrent() && this.bootstrapEnvelopeRepairProfile === repairProfile
+                    && profile.repairCandidates && profile.id === getActiveServerAccountScope()?.accountId) {
+                    repairProfile.candidates = profile.repairCandidates;
+                }
                 if (profileScope) {
                     storage.getState().applyProfileForScope(profileScope, profile);
                     return;
@@ -14691,9 +14745,25 @@ class Sync {
                             const changes = replayedChanges.filter(change =>
                                 publishedAccountChangeCursors.get(`${change.kind}:${change.entityId}`) !== change.cursor);
                             if (changes.length === 0) return;
+                            const repairProfile = this.bootstrapEnvelopeRepairProfile;
                             if (changes.some(change => change.kind === 'account'
                                 && change.entityId === TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1)) {
+                                // The existing full Team wake supersedes the pending bootstrap selection.
+                                if (repairProfile?.isCurrent()) this.bootstrapEnvelopeRepairProfile = null;
                                 this.invalidateTeamEnvelopeRepairs({ rerunIfStarted: true });
+                            } else if (repairProfile?.isCurrent()) {
+                                // A scoped durable change can arrive after the Profile snapshot
+                                // and before the deferred bootstrap census starts.
+                                for (const change of changes) {
+                                    if (change.kind === 'artifact') repairProfile.changes.artifacts = true;
+                                    if (change.kind === 'savedSecretResource') repairProfile.changes.savedSecrets = true;
+                                    if (change.kind === 'kv' && readTaskResourceChangeEntityIdV1(change.entityId)) {
+                                        repairProfile.changes.tasks = true;
+                                    }
+                                    if (change.kind === 'account' && change.entityId === MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1) {
+                                        repairProfile.changes.machinePresets = true;
+                                    }
+                                }
                             }
                             // A failed row still retries through the full materialization
                             // plan. Only newly observed rows describe a new projection wake.

@@ -895,7 +895,7 @@ async function answerForEndpointBody(
     if (!answer && record && method === 'POST' && route === '/v2/sessions/read-batch') {
         return undefined;
     }
-    if (!answer && path === '/v1/account/profile') {
+    if (!answer && method === 'GET' && route === '/v1/account/profile') {
         let accountId: string | null = null;
         try { accountId = token ? parseToken(token) : null; } catch { /* Invalid external bearer stays unauthenticated. */ }
         return accountId ? Response.json(AccountProfileSchema.parse({ id: accountId }))

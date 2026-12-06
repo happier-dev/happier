@@ -152,9 +152,20 @@ export const LinkedIdentityManagementV1Schema = lazyZodSchema(() => z.strictObje
 })));
 export type LinkedIdentityManagementV1 = z.infer<typeof LinkedIdentityManagementV1Schema>;
 
+/** False rules out repair work for a family. True asks its existing repair owner to check. */
+const AccountEnvelopeRepairCandidatesV1Schema = lazyZodSchema(() => z.object({
+  artifacts: z.boolean(),
+  tasks: z.boolean(),
+  savedSecrets: z.boolean(),
+  machinePresets: z.boolean(),
+  teamLabels: z.boolean(),
+}));
+export type AccountEnvelopeRepairCandidatesV1 = z.infer<typeof AccountEnvelopeRepairCandidatesV1Schema>;
+
 export const AccountProfileSchema = lazyZodSchema(() => z.pipe(z.looseObject({
   id: z.string(),
   deploymentArrival: z.optional(z.boolean()),
+  repairCandidates: z.optional(AccountEnvelopeRepairCandidatesV1Schema),
   timestamp: z._default(z.optional(z.number().check(z.int(), z.minimum(0))), 0),
   name: z.optional(z.nullable(z.string())),
   firstName: z._default(z.optional(z.nullable(z.string())), null),

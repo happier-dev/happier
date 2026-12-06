@@ -90,6 +90,12 @@ export async function readSavedSecretAuthorizedAccountIdPageInTx(
     return rows.map(row => row.recipient_id);
 }
 
+export async function hasSavedSecretEnvelopeRepairCandidatesInTx(tx: Tx, accountId: string): Promise<boolean> {
+    // The custodian can itself be owed a replacement envelope with no other grants.
+    return (await tx.savedSecretResource.findFirst({ where: { ownerAccountId: accountId, encryptionMode: "e2ee" },
+        select: { id: true } })) !== null;
+}
+
 export async function readOwedSavedSecretCandidateAccountIdsInTx(tx: Tx, accountId: string): Promise<readonly string[]> {
     const { id, audience, ownedEncrypted } = savedSecretAudienceQuery();
     const rows = await tx.$queryRaw<{ recipient_id: string }[]>(prismaRuntime.sql`

@@ -333,9 +333,15 @@ export async function commitTaskRecipientKeyEnvelopesInTx(tx: Tx, input: TaskAct
  * grants are loaded in one query, their audiences resolved in memory from the loaded grant graph, and recipient
  * readiness rows + key envelopes fetched in two batched queries regardless of N.
  */
+const owedTaskCandidateFilter = { ...taskRowsWhere, grants: { some: {} } } as const;
+
+export async function hasTaskEnvelopeRepairCandidatesInTx(tx: Tx, accountId: string): Promise<boolean> {
+    return (await tx.userKVStore.findFirst({ where: { accountId, ...owedTaskCandidateFilter }, select: { id: true } })) !== null;
+}
+
 export async function listOwedTaskRecipientCensusesInTx(tx: Tx, actorAccountId: string): Promise<TaskOwedRecipientCensusPageV1> {
     const candidates = await tx.userKVStore.findMany({
-        where: { accountId: actorAccountId, ...taskRowsWhere, grants: { some: {} } },
+        where: { accountId: actorAccountId, ...owedTaskCandidateFilter },
         orderBy: { id: 'asc' },
         select: { ...taskCredentialFactsSelect(), key: true, value: true },
     });

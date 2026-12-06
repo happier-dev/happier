@@ -399,6 +399,7 @@ export async function fetchAndApplyProfile(params: {
     credentials: AuthCredentials;
     applyProfile: (profile: Profile) => void;
     includeDeploymentArrival?: boolean;
+    includeRepairCandidates?: boolean;
     request?: ServerFetch;
     shouldContinue?: () => boolean;
 }): Promise<void> {
@@ -407,7 +408,12 @@ export async function fetchAndApplyProfile(params: {
     if (!shouldContinue()) return;
 
     const request = params.request ?? serverFetch;
-    const response = await request(params.includeDeploymentArrival ? '/v1/account/profile?includeDeploymentArrival=1' : '/v1/account/profile', {
+    const query = new URLSearchParams();
+    if (params.includeDeploymentArrival) query.set('includeDeploymentArrival', '1');
+    if (params.includeRepairCandidates) query.set('includeRepairCandidates', '1');
+    const search = query.toString();
+    const path = search ? `/v1/account/profile?${search}` : '/v1/account/profile';
+    const response = await request(path, {
         headers: {
             'Authorization': `Bearer ${credentials.token}`,
             'Content-Type': 'application/json',

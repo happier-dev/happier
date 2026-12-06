@@ -1137,6 +1137,15 @@ export async function readArtifactBatchForCaller(input: Readonly<{
 
 type AccessResult<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; error: ArtifactAccessErrorCodeV1 }>;
 
+const owedArtifactGrantFilter = { grants: { some: {} } } as const;
+const owedArtifactSourceFilter = { kind: { in: [...projectSourceDeploymentContentStoredKinds] } };
+
+export async function hasArtifactEnvelopeRepairCandidatesInTx(tx: Tx, accountId: string): Promise<boolean> {
+    return (await tx.artifact.findFirst({ select: { id: true }, where: {
+        accountId, ...artifactVisibleWhere, OR: [owedArtifactGrantFilter, owedArtifactSourceFilter],
+    } })) !== null;
+}
+
 /**
  * An Artifact can have readers through direct grants or through a Project Source content reference. The ordinary
  * owner census verifies the actual reference and custody, live membership, envelope rows and recipient readiness.
@@ -1145,11 +1154,10 @@ async function readOwedArtifactRecipientCensusPageInTx(tx: Tx, actorAccountId: s
     const page = { orderBy: { id: 'asc' }, take: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, select: { id: true } } as const;
     const where = { accountId: actorAccountId, ...artifactVisibleWhere,
         ...(cursor === null ? {} : { id: { gt: cursor } }) };
-    const granted = await tx.artifact.findMany({ ...page, where: { ...where, grants: { some: {} } } });
-    const sourceContent = { kind: { in: [...projectSourceDeploymentContentStoredKinds] } };
+    const granted = await tx.artifact.findMany({ ...page, where: { ...where, ...owedArtifactGrantFilter } });
     // Merge only one bounded grant page, using the database's id ordering for the shared cursor.
     const candidates = await tx.artifact.findMany({ ...page, where: {
-        ...where, ...(granted.length === 0 ? sourceContent : { OR: [sourceContent, { id: { in: granted.map(row => row.id) } }] }),
+        ...where, ...(granted.length === 0 ? owedArtifactSourceFilter : { OR: [owedArtifactSourceFilter, { id: { in: granted.map(row => row.id) } }] }),
     } });
     const rows = await readArtifactAudienceRowsInTx(tx, candidates.map(candidate => candidate.id));
     const audiences = new Map(rows.map(row => [row.id, resolveArtifactAudienceFromFacts(row)]));

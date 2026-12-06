@@ -4,10 +4,10 @@ import { type Fastify } from "../../types";
 import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { buildAccountConnectedServicesProjection } from "./connectedServicesProjection";
-import { afterTx, inReadSnapshot, inTx, transactionResult } from "@/storage/inTx";
+import { afterTx, inReadSnapshot, inTx, transactionResult, type Tx } from "@/storage/inTx";
 import { buildLinkedIdentityManagementProjectionInTx } from "@/app/auth/providers/accountLinkedIdentityManagement";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
-import { AccountNameUpdateRequestV1Schema, AccountNameUpdateResponseV1Schema } from "@happier-dev/protocol/account/profile";
+import { AccountNameUpdateRequestV1Schema, AccountNameUpdateResponseV1Schema, type AccountEnvelopeRepairCandidatesV1 } from "@happier-dev/protocol/account/profile";
 import { projectAccountNameToLegacyFieldsV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 import { acquireAccountChangePublicationLocksInTx, enqueueAccountChangePublication, markAccountChanged } from "@/app/changes/markAccountChanged";
 import { buildUpdateAccountUpdate, eventRouter } from "@/app/events/eventRouter";
@@ -15,6 +15,25 @@ import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { z } from "zod/v4";
 import { readDeploymentArrivalInTx } from "@/app/deployments/deploymentReadService";
 import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorContext";
+
+import { hasArtifactEnvelopeRepairCandidatesInTx } from "@/app/artifacts/artifactAccessService";
+import { hasTaskEnvelopeRepairCandidatesInTx } from "@/app/todos/taskAccessService";
+import { hasSavedSecretEnvelopeRepairCandidatesInTx } from "@/app/account/savedSecrets/savedSecretRecipientAudience";
+import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from "@/app/teams/memberships/effectiveMembership";
+
+async function readEnvelopeRepairCandidatesInTx(tx: Tx, accountId: string): Promise<AccountEnvelopeRepairCandidatesV1> {
+    const membership = { accountId, ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE };
+    const [artifacts, tasks, savedSecrets, team, presetTeam] = await Promise.all([
+        hasArtifactEnvelopeRepairCandidatesInTx(tx, accountId),
+        hasTaskEnvelopeRepairCandidatesInTx(tx, accountId),
+        hasSavedSecretEnvelopeRepairCandidatesInTx(tx, accountId),
+        tx.teamMembership.findFirst({ where: membership, select: { id: true } }),
+        tx.teamMembership.findFirst({ where: { ...membership, team: { ...membership.team,
+            managedMachinePresets: { some: { archivedAt: null } },
+        } }, select: { id: true } }),
+    ]);
+    return { artifacts, tasks, savedSecrets, teamLabels: team !== null, machinePresets: presetTeam !== null };
+}
 
 export function registerAccountProfileRoute(app: Fastify): void {
     app.post('/v1/account/profile', {
@@ -57,7 +76,7 @@ export function registerAccountProfileRoute(app: Fastify): void {
     });
     app.get('/v1/account/profile', {
         preHandler: app.authenticate,
-        schema: { querystring: z.object({ includeDeploymentArrival: z.literal('1').optional() }) },
+        schema: { querystring: z.object({ includeDeploymentArrival: z.literal('1').optional(), includeRepairCandidates: z.literal('1').optional() }) },
         config: {
             rateLimit: resolveApiHotEndpointRateLimit(process.env, "account.profile"),
         },
@@ -65,7 +84,7 @@ export function registerAccountProfileRoute(app: Fastify): void {
         const requestHomeEnv = await readRequestHomeEnv(request);
         const userId = request.userId;
         const connectedServiceAccountGroupsEnabled = isServerFeatureEnabledForRequest("connectedServices.accountGroups", requestHomeEnv);
-        const { user, connectedServiceProjection, linkedProviders, linkedIdentityManagementV1, deploymentArrival } = await inReadSnapshot(async tx => {
+        const { user, connectedServiceProjection, linkedProviders, linkedIdentityManagementV1, deploymentArrival, repairCandidates } = await inReadSnapshot(async tx => {
             const user = await tx.account.findUniqueOrThrow({
                 where: { id: userId },
                 select: {
@@ -83,11 +102,12 @@ export function registerAccountProfileRoute(app: Fastify): void {
                 includeGroups: connectedServiceAccountGroupsEnabled,
                 env: requestHomeEnv,
             });
-            const [currentLinkedProviders, currentManagement, deploymentArrival] = await Promise.all([
+            const [currentLinkedProviders, currentManagement, deploymentArrival, repairCandidates] = await Promise.all([
                 fetchLinkedProvidersForAccount({ tx, accountId: userId }),
                 buildLinkedIdentityManagementProjectionInTx(tx, { accountId: userId, env: requestHomeEnv }),
                 request.query.includeDeploymentArrival === '1'
                     ? readDeploymentArrivalInTx(tx, userId, readTeamOperationAuthenticationFromRequest(request)) : undefined,
+                request.query.includeRepairCandidates === '1' ? readEnvelopeRepairCandidatesInTx(tx, userId) : undefined,
             ]);
             return {
                 user,
@@ -95,6 +115,7 @@ export function registerAccountProfileRoute(app: Fastify): void {
                 linkedProviders: currentLinkedProviders,
                 linkedIdentityManagementV1: currentManagement,
                 deploymentArrival,
+                repairCandidates,
             };
         });
         return reply.send({
@@ -112,6 +133,7 @@ export function registerAccountProfileRoute(app: Fastify): void {
             connectedAccountsV4: connectedServiceProjection.connectedAccountsV4,
             connectedAccountGroupsV4: connectedServiceProjection.connectedAccountGroupsV4,
             ...(deploymentArrival === undefined ? {} : { deploymentArrival }),
+            ...(repairCandidates === undefined ? {} : { repairCandidates }),
         });
     });
 }
