@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { readWidgetFrameCaptionNamed } from '@/components/widgets/widgetCatalog';
+import { readWidgetFrameCaptionNamed, readWidgetFrameScopeSaidByPage } from '@/components/widgets/widgetCatalog';
 
 const usage = (id: string) => ({ kind: 'builtin' as const, id });
 
@@ -27,5 +27,34 @@ describe('readWidgetFrameCaptionNamed', () => {
   it('holds nothing for a card that never names anything, or for a widget that is not a Usage card', () => {
     expect(readWidgetFrameCaptionNamed(usage('usage_sources') as never, {}, false)).toBe(false);
     expect(readWidgetFrameCaptionNamed(usage('machine_vitals') as never, {}, false)).toBe(false);
+  });
+});
+
+// The frame held the phone caption line by one rule (the card follows any page slot) and the card dropped its period by
+// another (its period equals the chip's): a card pinned to the chip's own value, or one following the page's agents but
+// pinned to another period, moved 14 px when its body disagreed (USAGE-UI-HELD-R3 residual). One decision serves both.
+describe('readWidgetFrameScopeSaidByPage', () => {
+  const page = { layoutId: 'overview', periodKey: JSON.stringify({ relative: '30days' }), session: null, metric: 'tokens' as const,
+    basisSaid: false, costBasisKind: null };
+  const slots = { period: {}, agents: {}, session: {} };
+  const follows = { 'query.period': { kind: 'context' as const, slot: 'period' }, 'query.agents': { kind: 'context' as const, slot: 'agents' } };
+  const daily = usage('usage_daily') as never;
+
+  it('is said when the card follows the chip\'s period, and the frame then holds no line for a scope card', () => {
+    expect(readWidgetFrameScopeSaidByPage(daily, follows, slots, page)).toBe(true);
+    expect(readWidgetFrameCaptionNamed(daily, follows, readWidgetFrameScopeSaidByPage(daily, follows, slots, page))).toBe(false);
+  });
+
+  it('is not said for a card pinned to its own period, even one equal to the chip, nor one that only follows other slots', () => {
+    const pinned = { 'query.period': { kind: 'value' as const, value: { relative: '30days' } }, 'query.agents': follows['query.agents'] };
+    expect(readWidgetFrameScopeSaidByPage(daily, pinned, slots, page)).toBe(false);
+    expect(readWidgetFrameCaptionNamed(daily, pinned, false)).toBe(true);
+  });
+
+  it('is not said for a card pinned to its own Session, on a page with no period chip, or off the page', () => {
+    expect(readWidgetFrameScopeSaidByPage(daily, { ...follows, 'query.session': { kind: 'value', value: 'session-2' } }, slots, page)).toBe(false);
+    expect(readWidgetFrameScopeSaidByPage(daily, follows, slots, { ...page, periodKey: null })).toBe(false);
+    expect(readWidgetFrameScopeSaidByPage(daily, follows, undefined, null)).toBe(false);
+    expect(readWidgetFrameScopeSaidByPage(usage('machine_vitals') as never, follows, slots, page)).toBe(false);
   });
 });

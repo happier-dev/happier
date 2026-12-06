@@ -8,6 +8,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { UsageAccountingMetricSchema, type UsageAccountingMetric, type UsageHistoryReadState, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import type { UsageBuiltinWidgetIdV1 } from '@happier-dev/protocol/widgets';
+import { UsageCardScopeSaidContext, UsagePageCaptionFactsContext } from './usageWidgetCaption';
 import {
   canRetryUsageCoverageFailure, isUsageCoverageFailure, isUsageQuotaOwnershipUnproven, needsNewerServer,
   usagePageReadFamily, usageScopeRefusalCode,
@@ -161,17 +162,8 @@ export function usagePeriodPhrase(query: Pick<UsageQuery, 'period' | 'timeZoneOf
   return oneSession ? `${sessionLabel} · ${period}` : period;
 }
 
-/**
- * The facts the Usage page already says once: the filter bar's period chip and Tokens | Cost lens, and, when the view
- * holds a card that leads with money, that card's basis chip.
- */
-type UsagePageCaptionFacts = Readonly<{ layoutId: string | null; periodKey: string | null; session: string | null; metric: UsageAccountingMetric | null;
-  basisSaid: boolean; costBasisKind: string | null }>;
-
 /** The cards whose lead money carries the basis chip (`UsageCostBasisChip`): a view with one says the basis there once. */
 export const USAGE_COST_BASIS_CHIP_WIDGETS: ReadonlySet<string> = new Set(['usage_cost_facts', 'usage_period_summary']);
-const UsagePageCaptionFactsContext = React.createContext<UsagePageCaptionFacts | null>(null);
-
 /** Mounted by the Usage page around its cards. Home, boards and a share mount none, so their cards keep naming both. */
 export function UsagePageCaptionHost(props: Readonly<{
   layoutId?: string | null;
@@ -208,16 +200,15 @@ export function useUsageCostBasisChipRepeatsPage(kind: string | null, appCalls: 
 }
 
 /**
- * What a card's caption still has to say about its period and measure: on the Usage page a card that reads the page's
- * own period or metric names neither, because the period chip and the lens say them once (design clarity 1203 §3.4).
- * A card that overrides either keeps naming it, and so does every card off the page.
+ * What a card's caption still has to say about its period and measure: on the Usage page a card that follows the page's
+ * period (and Session, "This session", 82 #9) names neither, because the period chip says them once (design clarity 1203
+ * §3.4); its frame decided that with `isUsageCardScopeSaidByPage` and holds the caption line by the same answer. A card
+ * reading the page's lens names no metric. A card that pins either keeps naming it, and so does every card off the page.
  */
 export function useUsageCardCaptionFacts(query: Pick<UsageQuery, 'period' | 'timeZoneOffsetMinutes'> & Partial<Pick<UsageQuery, 'session' | 'metric'>>,
   options?: Readonly<{ viewerOwn?: boolean }>): Readonly<{ period: string | null; metric: string | null; basisSaid: boolean }> {
   const page = React.useContext(UsagePageCaptionFactsContext);
-  // A card reading the Session the page's scope chip names ("This session") says neither, as for the period chip (82 #9).
-  const samePeriod = page?.periodKey != null && usageQuerySingleSession(query) === page.session
-    && JSON.stringify(query.period) === page.periodKey;
+  const samePeriod = React.useContext(UsageCardScopeSaidContext);
   const metric = query.metric === undefined ? null : query.metric === 'cost' ? t('usage.cost') : t('usage.tokens');
   return {
     period: samePeriod ? null : usagePeriodPhrase(query, options),

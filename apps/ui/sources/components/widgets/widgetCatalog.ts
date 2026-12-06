@@ -12,7 +12,7 @@ import { BUILTIN_WIDGET_DESCRIPTORS_V1, readBuiltinWidgetDescriptorV1, readWidge
 import { t } from '@/text';
 import { readUsageBreakdownsInstanceTitle } from '@/components/settings/usage/usageBreakdownTitle';
 import { isUsageBuiltinWidgetId } from '@/components/settings/usage/widgets/usageBuiltinWidgetId';
-import { isUsageWidgetCaptionNamed, readUsageWidgetCaptionKind } from '@/components/settings/usage/widgets/usageWidgetCaption';
+import { isUsageCardScopeSaidByPage, isUsageWidgetCaptionNamed, readUsageWidgetCaptionKind, type UsagePageCaptionFacts } from '@/components/settings/usage/widgets/usageWidgetCaption';
 import { localizeBuiltinInputHints, localizeBuiltinInputLabel } from '@/text/builtinInputPrompts';
 import { isAtmosphereMomentOn, readAtmosphereMoments } from '@/components/atmosphere/atmosphereMoments';
 
@@ -159,17 +159,27 @@ export function readWidgetFrameSourcePolicy(
 /**
  * Whether a frame whose body names its source holds that line before the body mounts: only when the widget's
  * definition declares words there for this Style (`readUsageWidgetCaptionKind`), and, for words that only name the
- * widget's period or measure, only when it does not follow the page that already says them. A card with nothing to
+ * widget's period or measure, only when the page does not already say them (`readWidgetFrameScopeSaidByPage`). A card with nothing to
  * say keeps its header from the first paint.
  */
 export function readWidgetFrameCaptionNamed(
     definition: WidgetDefinitionRefV1,
     bindings: WidgetInstanceV1['bindings'],
-    followsPage: boolean,
+    scopeSaidByPage: boolean,
 ): boolean {
     if (definition.kind !== 'builtin' || !isUsageBuiltinWidgetId(definition.id)) return false;
     const style = bindings.style?.kind === 'value' && typeof bindings.style.value === 'string' ? bindings.style.value : undefined;
-    return isUsageWidgetCaptionNamed(readUsageWidgetCaptionKind(definition.id, style), followsPage);
+    return isUsageWidgetCaptionNamed(readUsageWidgetCaptionKind(definition.id, style), scopeSaidByPage);
+}
+
+/** Whether the Usage page already says this card's period and Session (`isUsageCardScopeSaidByPage`); its body reads the same answer. */
+export function readWidgetFrameScopeSaidByPage(
+    definition: WidgetDefinitionRefV1,
+    bindings: WidgetInstanceV1['bindings'],
+    slots: Readonly<Record<string, unknown>> | undefined,
+    page: UsagePageCaptionFacts | null,
+): boolean {
+    return definition.kind === 'builtin' && isUsageBuiltinWidgetId(definition.id) && isUsageCardScopeSaidByPage(bindings, slots, page);
 }
 
 /** The one decision for a built-in withdrawn by the person's own switch. */

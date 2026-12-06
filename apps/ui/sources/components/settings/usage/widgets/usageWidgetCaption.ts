@@ -1,4 +1,6 @@
-import type { UsageBuiltinWidgetIdV1 } from '@happier-dev/protocol/widgets';
+import * as React from 'react';
+import type { UsageAccountingMetric } from '@happier-dev/protocol/inputs/usageQuery';
+import type { UsageBuiltinWidgetIdV1, WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
 
 import { USAGE_CALENDAR_ART_STYLES } from './usageRhythmStyle';
 
@@ -57,6 +59,35 @@ export function readUsageWidgetCaptionKind(id: UsageBuiltinWidgetIdV1, style: st
 }
 
 /** Whether the card's caption line has words before its facts arrive: its own, or a scope the page does not say. */
-export function isUsageWidgetCaptionNamed(kind: UsageWidgetCaptionKind, followsPage: boolean): boolean {
-  return kind === 'own' || (kind === 'scope' && !followsPage);
+export function isUsageWidgetCaptionNamed(kind: UsageWidgetCaptionKind, scopeSaidByPage: boolean): boolean {
+  return kind === 'own' || (kind === 'scope' && !scopeSaidByPage);
 }
+
+/**
+ * The facts the Usage page already says once: the filter bar's period chip and Tokens | Cost lens, and, when the view
+ * holds a card that leads with money, that card's basis chip. Mounted by the Usage page (`UsagePageCaptionHost`);
+ * Home, boards and a share mount none, so their cards keep naming their scope.
+ */
+export type UsagePageCaptionFacts = Readonly<{ layoutId: string | null; periodKey: string | null; session: string | null;
+  metric: UsageAccountingMetric | null; basisSaid: boolean; costBasisKind: string | null }>;
+export const UsagePageCaptionFactsContext = React.createContext<UsagePageCaptionFacts | null>(null);
+
+/**
+ * The one decision whether the Usage page already says a card's period and Session, read by the frame (to hold the
+ * caption line from the first paint) and by the card (to leave both out of its words), so the two never disagree.
+ * The page says them when its filter bar shows a period chip (a Session page shows none) and the card follows that
+ * chip's period slot without pinning a Session of its own. A card pinned to its own period keeps naming it, even
+ * when the value happens to match the chip, because it will not move with it.
+ */
+export function isUsageCardScopeSaidByPage(bindings: WidgetInstanceV1['bindings'], slots: Readonly<Record<string, unknown>> | undefined,
+  page: UsagePageCaptionFacts | null): boolean {
+  if (page?.periodKey == null || !slots || !Object.hasOwn(slots, 'period')) return false;
+  const entries = Object.entries(bindings);
+  const followsPeriod = entries.some(([, binding]) => binding.kind === 'context' && binding.slot === 'period');
+  const ownSession = entries.some(([key, binding]) => (key === 'session' || key === 'query.session')
+    && binding.kind === 'value' && binding.value != null);
+  return followsPeriod && !ownSession;
+}
+
+/** What the card's frame decided with `isUsageCardScopeSaidByPage`; a card with no Usage frame names its scope. */
+export const UsageCardScopeSaidContext = React.createContext(false);

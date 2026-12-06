@@ -71,8 +71,9 @@ import { isWidgetFollowingSurfaceSlot, useWidgetInstanceBindingLabel } from '@/c
 import { useWidgetInstanceDescriptors } from '@/components/widgets/surface/useWidgetInstanceDescriptor';
 import { WidgetSurface } from '@/components/widgets/surface/WidgetSurface';
 import { runAcknowledgedWidgetSetupCommand, widgetGroupSurfaceContext, widgetProvidedContext, type WidgetSurfaceContext } from '@/components/widgets/surface/widgetSurfaceSetup';
-import { isBuiltinWidgetSwitchedOff, readWidgetDescriptor, readWidgetFrameCaptionNamed, readWidgetFrameSourcePolicy, resolveWidgetInstanceTitle, widgetCandidateHoldsHtml, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
+import { isBuiltinWidgetSwitchedOff, readWidgetDescriptor, readWidgetFrameCaptionNamed, readWidgetFrameScopeSaidByPage, readWidgetFrameSourcePolicy, resolveWidgetInstanceTitle, widgetCandidateHoldsHtml, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { useAtmosphereMoments } from '@/components/atmosphere/atmosphereMoments';
+import { UsageCardScopeSaidContext, UsagePageCaptionFactsContext } from '@/components/settings/usage/widgets/usageWidgetCaption';
 import { t } from '@/text';
 import { PluginSurfaceFocusEligibilityProvider, usePluginSurfaceCurrentUiContextEligibility, usePluginSurfaceFocusEligibility, usePresentedValue } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useMeasuredNearViewport } from '@/components/widgets/nearViewport';
@@ -826,8 +827,11 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
     // A body that names nothing here releases the source line its definition holds (fix 19).
     const [captionHeld, setCaptionHeld] = React.useState(true);
     const sourcePolicy = readWidgetFrameSourcePolicy(instance.definition, surface.owner);
-    // Before the body mounts, the line is held only for a card its definition says will name something here.
-    const captionNamed = readWidgetFrameCaptionNamed(instance.definition, instance.bindings, followsPage);
+    // Before the body mounts, the line is held only for a card its definition says will name something here; the body
+    // reads the same scope answer, so the held line and the card's words agree.
+    const usagePage = React.useContext(UsagePageCaptionFactsContext);
+    const scopeSaidByPage = readWidgetFrameScopeSaidByPage(instance.definition, instance.bindings, itemContext?.slots, usagePage);
+    const captionNamed = readWidgetFrameCaptionNamed(instance.definition, instance.bindings, scopeSaidByPage);
     const [bodyMeta, setBodyMeta] = React.useState<React.ReactNode>(null);
     // An unnamed widget may take its name and mark from its body ("CPU", not the generic "Metric"); a given name wins.
     const [bodyIdentity, setBodyIdentity] = React.useState<WidgetFrameBodyIdentity | null>(null);
@@ -989,6 +993,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
             <WidgetFrameBodyActionsContext.Provider value={setBodyActions}>
             <HappierDataValuesMenuContext.Provider value={values.lend}>
             <WidgetFrameInstanceIdContext.Provider value={instance.id}>
+            <UsageCardScopeSaidContext.Provider value={scopeSaidByPage}>
             <WidgetAboutContext.Provider value={definition.about ?? null}>
             {/* A header naming the followed value also says its state once (O2); this body then leaves it out. */}
             <WidgetGroupSubjectStateScope instanceId={instance.id} follows={groupNamesFollowed}>
@@ -1012,6 +1017,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
             />
             </WidgetGroupSubjectStateScope>
             </WidgetAboutContext.Provider>
+            </UsageCardScopeSaidContext.Provider>
             </WidgetFrameInstanceIdContext.Provider>
             </HappierDataValuesMenuContext.Provider>
             </WidgetFrameBodyActionsContext.Provider>
@@ -1022,7 +1028,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
             </View>
             </PluginSurfaceFocusEligibilityProvider>
         ) : <View testID={`${testID}.deferred`} style={{ minHeight: lastBodyHeight.read() }} />,
-    }), [active, collapsed, focusEligible, currentUiEligible, lastBodyHeight, candidate, definition.about, edit.onRepairInputs, groupNamesFollowed, instance, onBodyLayout, values.lend, bodyInstance, providedContext, context.projectContext, groupContext, runtime, surface, testID, size, props.admittedViewer, props.othersCanWrite, props.isCurrent, props.isReadPending]);
+    }), [active, collapsed, focusEligible, currentUiEligible, lastBodyHeight, candidate, definition.about, edit.onRepairInputs, groupNamesFollowed, instance, onBodyLayout, values.lend, bodyInstance, scopeSaidByPage, providedContext, context.projectContext, groupContext, runtime, surface, testID, size, props.admittedViewer, props.othersCanWrite, props.isCurrent, props.isReadPending]);
 
     if (switchedOff) return null;
     return (

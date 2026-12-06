@@ -23,6 +23,7 @@ import { WidgetFrameBodyCaptionContext, WidgetFrameBodyIdentityContext } from '@
 import { usageQaAccountingFixture } from '@/dev/testkit/fixtures/usageQaAccountingFixture';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { UsageWidgetBatchProvider } from './usageWidgetBatch';
+import { UsageCardScopeSaidContext } from './usageWidgetCaption';
 import { readUsageWidgetQueryOverrides } from '../usageWidgetPageContext';
 import type { UsageWidgetBodyModel } from '../useUsageWidgetResource';
 import { usageSourceAgentId } from '@/sync/domains/usage/usageLabels';
@@ -48,37 +49,25 @@ describe('a Usage body still reading', () => {
 
 describe('card captions on the Usage page (design clarity 1203 §3.4)', () => {
   const query = normalizeUsageQuery({ period: { relative: '30days' }, metric: 'tokens' });
-  const onPage = (period: typeof query.period | null, metric: 'tokens' | 'cost' | null) =>
+  // The frame decides once whether the page says the card's period (`isUsageCardScopeSaidByPage`); the card reads it.
+  const onPage = (scopeSaid: boolean, metric: 'tokens' | 'cost' | null) =>
     function PageHost(props: React.PropsWithChildren) {
-      return <UsagePageCaptionHost period={period} metric={metric} basisSaid={false}>{props.children}</UsagePageCaptionHost>;
+      return <UsagePageCaptionHost period={query.period} metric={metric} basisSaid={false}>
+        <UsageCardScopeSaidContext.Provider value={scopeSaid}>{props.children}</UsageCardScopeSaidContext.Provider>
+      </UsagePageCaptionHost>;
     };
   it('says neither the period nor the metric a card shares with the page, so the card has no caption line', async () => {
-    const hook = await renderHook(() => useUsageCardCaptionFacts(query), { wrapper: onPage(query.period, 'tokens') });
+    const hook = await renderHook(() => useUsageCardCaptionFacts(query), { wrapper: onPage(true, 'tokens') });
     expect(hook.getCurrent()).toEqual({ period: null, metric: null, basisSaid: false });
     expect(joinUsageCaption(hook.getCurrent().metric, hook.getCurrent().period)).toBe(false);
   });
-  it('keeps naming a period or metric the card overrides', async () => {
-    const hook = await renderHook(() => useUsageCardCaptionFacts(query),
-      { wrapper: onPage({ relative: '7days' }, 'cost') });
+  it('keeps naming a period the frame says the page does not say, and a metric other than the lens', async () => {
+    const hook = await renderHook(() => useUsageCardCaptionFacts(query), { wrapper: onPage(false, 'cost') });
     expect(hook.getCurrent()).toEqual({ period: usagePeriodPhrase(query), metric: t('usage.tokens'), basisSaid: false });
   });
   it('keeps both off the page (Home, a board, a share)', async () => {
     const hook = await renderHook(() => useUsageCardCaptionFacts(query));
     expect(joinUsageCaption(hook.getCurrent().metric, hook.getCurrent().period)).toBe(`${t('usage.tokens')} · ${usagePeriodPhrase(query)}`);
-  });
-  it('says neither the session nor the period when the page\'s scope chip already reads "This session" (82 #9)', async () => {
-    const sessionQuery = normalizeUsageQuery({ period: { relative: '30days' }, metric: 'tokens', session: 'session-1' });
-    const hook = await renderHook(() => useUsageCardCaptionFacts(sessionQuery), { wrapper: function PageHost(props: React.PropsWithChildren) {
-      return <UsagePageCaptionHost period={sessionQuery.period} session="session-1" metric="tokens" basisSaid={false}>{props.children}</UsagePageCaptionHost>;
-    } });
-    expect(hook.getCurrent().period).toBeNull();
-    // A card reading another Session than the page's chip keeps naming it.
-    const other = await renderHook(() => useUsageCardCaptionFacts({ ...sessionQuery, session: 'session-2' }), { wrapper: onPage(query.period, 'tokens') });
-    expect(other.getCurrent().period).toBe(usagePeriodPhrase({ ...sessionQuery, session: 'session-2' }));
-  });
-  it('keeps the period on a Session page, whose filter bar has no period chip', async () => {
-    const hook = await renderHook(() => useUsageCardCaptionFacts(query), { wrapper: onPage(null, 'tokens') });
-    expect(hook.getCurrent().period).toBe(usagePeriodPhrase(query));
   });
 });
 
