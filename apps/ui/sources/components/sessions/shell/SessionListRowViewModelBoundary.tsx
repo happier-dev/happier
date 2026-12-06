@@ -134,10 +134,15 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
         ? readCollectionPluginDetails(props.pluginDetails, undefined, branch, 'mark', true) : null;
     const showPullRequest = props.rowDetailPullRequest === true;
     const showChanges = props.rowDetailChanges === true;
+    const selectScmFacts = React.useCallback(
+        (snapshot: Parameters<typeof readSessionListScmFacts>[0]) =>
+            readSessionListScmFacts(snapshot, branch, showPullRequest, showChanges),
+        [branch, showPullRequest, showChanges],
+    );
     const scm = useSessionProjectScmSummarySelection(
         props.item.serverId && (showPullRequest || showChanges) ? props.item.sessionId : null,
         props.item.serverId,
-        snapshot => readSessionListScmFacts(snapshot, branch, showPullRequest, showChanges),
+        selectScmFacts,
         surfaceDataActive,
     );
     const standing = props.item.serverId
@@ -163,14 +168,60 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
             await deleteSessionDraft({ scope: draftScope, address: { kind: 'session', sessionId } });
         }
         : undefined), [draftScope, hasDraft, sessionId]);
+    const audiencePresentationsBySessionKey = React.useMemo(
+        () => (rowKey && props.audience !== undefined ? new Map([[rowKey, props.audience]]) : undefined),
+        [rowKey, props.audience],
+    );
+    const homeObservations = React.useMemo(
+        () => (props.item.serverId && props.homeObservation ? { [props.item.serverId]: props.homeObservation } : undefined),
+        [props.item.serverId, props.homeObservation],
+    );
+    const rowContext = React.useMemo(
+        () => (props.rowContextEnabled === undefined ? undefined : {
+            rowContextEnabled: props.rowContextEnabled,
+            rowContextIdentityDisplay: props.rowContextIdentityDisplay,
+            rowContextGroupServerId: props.rowContextGroupServerId,
+            rowContextGroupProjectKey: props.rowContextGroupProjectKey,
+            rowContextGroupFallbackKey: props.rowContextGroupFallbackKey,
+            rowContextBaseline: props.rowContextBaseline,
+            rowContextProjectTitle: props.rowContextProjectTitle,
+            rowContextProjectFaviconServerId: props.rowContextProjectFaviconServerId,
+            rowContextProjectFaviconMachineId: props.rowContextProjectFaviconMachineId,
+            rowContextProjectFaviconWorkspacePath: props.rowContextProjectFaviconWorkspacePath,
+            rowContextStatusWords: props.rowContextStatusWords,
+            rowDetailCurrentWork: props.rowDetailCurrentWork,
+            rowDetailProgress: props.rowDetailProgress,
+            rowDetailProject: props.rowDetailProject,
+            rowDetailBranch: props.rowDetailBranch,
+            rowDetailMachine: props.rowDetailMachine,
+            rowDetailPullRequest: props.rowDetailPullRequest,
+            rowDetailChanges: props.rowDetailChanges,
+        }),
+        [
+            props.rowContextEnabled,
+            props.rowContextIdentityDisplay,
+            props.rowContextGroupServerId,
+            props.rowContextGroupProjectKey,
+            props.rowContextGroupFallbackKey,
+            props.rowContextBaseline,
+            props.rowContextProjectTitle,
+            props.rowContextProjectFaviconServerId,
+            props.rowContextProjectFaviconMachineId,
+            props.rowContextProjectFaviconWorkspacePath,
+            props.rowContextStatusWords,
+            props.rowDetailCurrentWork,
+            props.rowDetailProgress,
+            props.rowDetailProject,
+            props.rowDetailBranch,
+            props.rowDetailMachine,
+            props.rowDetailPullRequest,
+            props.rowDetailChanges,
+        ],
+    );
     const rowViewModel = React.useMemo<SessionListRowViewModel>(() => buildSessionListRowViewModel({
         appearanceColor,
-        audiencePresentationsBySessionKey: rowKey && props.audience !== undefined
-            ? new Map([[rowKey, props.audience]])
-            : undefined,
-        homeObservations: props.item.serverId && props.homeObservation
-            ? { [props.item.serverId]: props.homeObservation }
-            : undefined,
+        audiencePresentationsBySessionKey,
+        homeObservations,
         item: props.item,
         unscopedSelectionIsUnique: props.unscopedSelectionIsUnique,
         reachableSessionDisplay: props.reachableSessionDisplay,
@@ -192,48 +243,12 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
         scm,
         pluginContext,
         pluginMark,
-        rowContext: props.rowContextEnabled === undefined ? undefined : {
-            rowContextEnabled: props.rowContextEnabled,
-            rowContextIdentityDisplay: props.rowContextIdentityDisplay,
-            rowContextGroupServerId: props.rowContextGroupServerId,
-            rowContextGroupProjectKey: props.rowContextGroupProjectKey,
-            rowContextGroupFallbackKey: props.rowContextGroupFallbackKey,
-            rowContextBaseline: props.rowContextBaseline,
-            rowContextProjectTitle: props.rowContextProjectTitle,
-            rowContextProjectFaviconServerId: props.rowContextProjectFaviconServerId,
-            rowContextProjectFaviconMachineId: props.rowContextProjectFaviconMachineId,
-            rowContextProjectFaviconWorkspacePath: props.rowContextProjectFaviconWorkspacePath,
-            rowContextStatusWords: props.rowContextStatusWords,
-            rowDetailCurrentWork: props.rowDetailCurrentWork,
-            rowDetailProgress: props.rowDetailProgress,
-            rowDetailProject: props.rowDetailProject,
-            rowDetailBranch: props.rowDetailBranch,
-            rowDetailMachine: props.rowDetailMachine,
-            rowDetailPullRequest: props.rowDetailPullRequest,
-            rowDetailChanges: props.rowDetailChanges,
-        },
+        rowContext,
     }), [
         appearanceColor,
-        props.rowContextEnabled,
-        props.rowContextIdentityDisplay,
-        props.rowContextGroupServerId,
-        props.rowContextGroupProjectKey,
-        props.rowContextGroupFallbackKey,
-        props.rowContextBaseline,
-        props.rowContextProjectTitle,
-        props.rowContextProjectFaviconServerId,
-        props.rowContextProjectFaviconMachineId,
-        props.rowContextProjectFaviconWorkspacePath,
-        props.rowContextStatusWords,
-        props.rowDetailCurrentWork,
-        props.rowDetailProgress,
-        props.rowDetailProject,
-        props.rowDetailBranch,
-        props.rowDetailMachine,
-        props.rowDetailPullRequest,
-        props.rowDetailChanges,
-        props.audience,
-        props.homeObservation,
+        audiencePresentationsBySessionKey,
+        homeObservations,
+        rowContext,
         props.activeColorMode,
         props.attentionStandingEnabled,
         props.attentionStandingPolicy,
@@ -260,7 +275,7 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
 
     const previewAddress = React.useMemo(() => props.rowDetailLatestMessage
         ? normalizeSessionAddress(props.item.serverId, props.item.sessionId) : null,
-    [props.item.serverId, props.item.sessionId, props.rowDetailLatestMessage, props.compact, props.compactMinimal]);
+    [props.item.serverId, props.item.sessionId, props.rowDetailLatestMessage]);
     const subscribePreview = React.useCallback((listener: () => void) =>
         previewAddress ? subscribeSessionListLatestMessage(previewAddress, listener) : () => {}, [previewAddress]);
     const readPreview = React.useCallback(() =>

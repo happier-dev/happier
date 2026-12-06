@@ -170,6 +170,21 @@ function LegendListTranscriptRendererInner<TItem>(
     const initialPlacementAtEnd = retainedEntry?.isPinned === false
         ? false : props.frame.rendererOptions.initialPlacement.atEnd;
     const captureRetainedViewportRef = React.useRef<() => void>(() => undefined);
+    const webRetainedViewportCaptureTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+    const cancelWebRetainedViewportCapture = React.useCallback(() => {
+        const timer = webRetainedViewportCaptureTimerRef.current;
+        if (timer !== null) {
+            clearTimeout(timer);
+            webRetainedViewportCaptureTimerRef.current = null;
+        }
+    }, []);
+    const scheduleWebRetainedViewportCapture = React.useCallback(() => {
+        cancelWebRetainedViewportCapture();
+        webRetainedViewportCaptureTimerRef.current = setTimeout(() => {
+            webRetainedViewportCaptureTimerRef.current = null;
+            captureRetainedViewportRef.current();
+        }, LEGEND_USER_SCROLL_WRITE_SUPPRESSION_MS);
+    }, [cancelWebRetainedViewportCapture]);
     const restoreRetainedViewportRef = React.useRef<(snapshot: RetainedViewport) => void>(() => undefined);
     const hiddenRetainedViewportRef = React.useRef<Readonly<{
         dataKey: string;
@@ -770,6 +785,7 @@ function LegendListTranscriptRendererInner<TItem>(
         lastViewportHeightRef.current = nextHeight;
         if (isWebFrame && props.viewportRetention) {
             if (nextHeight === 0 && previousHeight !== null && previousHeight > 0) {
+                cancelWebRetainedViewportCapture();
                 // A retained route or phone panel hides this mounted list with display:none.
                 // Its zero-size DOM cannot replace the last physically captured reading row.
                 const viewport = retainedViewports.get(props.viewportRetention)?.get(props.dataKey);
@@ -787,7 +803,7 @@ function LegendListTranscriptRendererInner<TItem>(
         if (previousHeight === null || Math.abs(previousHeight - nextHeight) < 1) return;
         advanceMovementEpoch();
         requestHeldIntentSettle();
-    }, [advanceMovementEpoch, isWebFrame, props.dataKey, props.viewportRetention, requestHeldIntentSettle]);
+    }, [advanceMovementEpoch, cancelWebRetainedViewportCapture, isWebFrame, props.dataKey, props.viewportRetention, requestHeldIntentSettle]);
 
     const recordVisualBottomSlotHeight = React.useCallback((nextHeight: number) => {
         const previousHeight = lastVisualBottomSlotHeightRef.current;
@@ -1055,16 +1071,24 @@ function LegendListTranscriptRendererInner<TItem>(
         }
         emitRendererAtEndState({ offsetMoved, pendingCause: cause, webMovementFact });
         tryAcknowledgeInitialPresentationSettlement();
-        // Web capture checks the physical row against the viewport; only a stale Legend
-        // window needs the buffered-row fallback. Native Fabric capture belongs to settlement.
-        if (isWebFrame) captureRetainedViewportRef.current();
+        // Web capture checks the physical row against the viewport; coalesce detached scroll
+        // ticks to scroll-idle settlement (and capture synchronously on unmount/drag-end) so
+        // active scrolling never forces synchronous getBoundingClientRect layout reflows.
+        if (isWebFrame && props.viewportRetention) {
+            if (heldScrollIntentRef.current?.kind === 'end') {
+                cancelWebRetainedViewportCapture();
+                captureRetainedViewportRef.current();
+            } else {
+                scheduleWebRetainedViewportCapture();
+            }
+        }
         if (webMovementFact) {
             props.onScroll?.(event, webMovementFact);
         } else {
             props.onScroll?.(event);
         }
         if (pendingViewportCauseRef.current === cause) pendingViewportCauseRef.current = 'layout';
-    }, [emitRendererAtEndState, hasLiveKeyedHeldIntent, hasPendingHeldIntentCorrection, heldIntentSettleUntilRef, invalidateNativePhysicalViewportCapture, isWebFrame, latchHeldEndIntent, paneHeaderScrollSink, props.frame.rendererOptions.continuousFollow.endThresholdRatio, props.onScroll, props.onStartReachedThreshold, props.webDomObservation, readRendererAtEndState, readWebScrollMetrics, releaseHeldScrollIntent, requestHeldIntentSettle, scrollActivity, tryAcknowledgeInitialPresentationSettlement, userScrollIntent]);
+    }, [cancelWebRetainedViewportCapture, emitRendererAtEndState, hasLiveKeyedHeldIntent, hasPendingHeldIntentCorrection, heldIntentSettleUntilRef, heldScrollIntentRef, invalidateNativePhysicalViewportCapture, isWebFrame, latchHeldEndIntent, paneHeaderScrollSink, props.frame.rendererOptions.continuousFollow.endThresholdRatio, props.onScroll, props.onStartReachedThreshold, props.viewportRetention, props.webDomObservation, readRendererAtEndState, readWebScrollMetrics, releaseHeldScrollIntent, requestHeldIntentSettle, scheduleWebRetainedViewportCapture, scrollActivity, tryAcknowledgeInitialPresentationSettlement, userScrollIntent]);
 
     const handleLegendWheel = React.useCallback((event: unknown) => {
         invalidateNativePhysicalViewportCapture();
@@ -1343,7 +1367,10 @@ function LegendListTranscriptRendererInner<TItem>(
         }
     }, [data, hasActiveEntryPlacement, heldScrollIntentRef, isWebFrame, observeNativePhysicalViewport, props.dataKey, props.keyExtractor, props.viewportRetention, readWebScrollMetrics, resolveSourceIndex, retainedEntry]);
     useCommittedTranscriptRef(captureRetainedViewportRef, captureRetainedViewport);
-    React.useLayoutEffect(() => () => captureRetainedViewportRef.current(), [props.dataKey, props.viewportRetention]);
+    React.useLayoutEffect(() => () => {
+        cancelWebRetainedViewportCapture();
+        captureRetainedViewportRef.current();
+    }, [cancelWebRetainedViewportCapture, props.dataKey, props.viewportRetention]);
 
     React.useImperativeHandle(ref, (): TranscriptListShellRef<TItem> => ({
         armVisibleAnchorHold,
@@ -1608,7 +1635,11 @@ function LegendListTranscriptRendererInner<TItem>(
         lastDragEndAtMsRef.current = Date.now();
         lastUserInteractionAtMsRef.current = Date.now();
         userScrollIntent.setGestureActive({ active: false, atMs: Date.now(), gesture: 'drag' });
-    }, [userScrollIntent]);
+        if (isWebFrame && props.viewportRetention) {
+            cancelWebRetainedViewportCapture();
+            captureRetainedViewportRef.current();
+        }
+    }, [cancelWebRetainedViewportCapture, isWebFrame, props.viewportRetention, userScrollIntent]);
     const beginWebScrollbarDrag = React.useCallback(() => {
         lastUserInteractionAtMsRef.current = Date.now();
         pendingViewportCauseRef.current = 'user';

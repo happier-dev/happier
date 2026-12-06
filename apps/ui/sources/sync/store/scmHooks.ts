@@ -2,6 +2,12 @@ import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
 import { getStorage, useStorage } from '@/sync/domains/state/storageStore';
+import { subscribeStoragePaths } from '@/sync/domains/state/storageSubscriptions';
+import {
+    captureServerProfileScopeResolver,
+    getServerProfileLegacyServerIds,
+} from '@/sync/domains/server/serverProfiles';
+import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { projectManager } from '@/sync/runtime/orchestration/projectManager';
 import { tryBuildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { resolveSessionScmScopeFromState } from './domains/managedSessionScmScope';
@@ -24,13 +30,61 @@ function useScmValue<T>(scope: WorkspaceScopeBase | null, read: (state: StorageS
     return useActiveGatedExternalStore(gate, subscribe, getSnapshot);
 }
 
+function buildSessionScmScopeSubscriptionPaths(
+    sessionId: string | null,
+    serverId: string | null | undefined,
+    resolveScopeId: ReturnType<typeof captureServerProfileScopeResolver>,
+): readonly (readonly PropertyKey[])[] {
+    if (!sessionId) return [];
+    const normalizedServerId = typeof serverId === 'string' ? serverId.trim() : '';
+    if (!normalizedServerId) {
+        return [
+            ['state', 'sessions', sessionId],
+            ['state', 'sessionListRowsByServerId'],
+            ['state', 'sessionListViewDataByServerId'],
+            ['state', 'machines'],
+            ['state', 'machineListByServerId'],
+        ];
+    }
+    const homeKeys = [...new Set([
+        normalizedServerId,
+        resolveScopeId(normalizedServerId),
+        ...getServerProfileLegacyServerIds(normalizedServerId),
+    ])];
+    const paths: (readonly PropertyKey[])[] = [
+        ['state', 'sessions', sessionId],
+        ['state', 'machines'],
+    ];
+    for (const homeKey of homeKeys) {
+        paths.push(['state', 'sessionListRowsByServerId', homeKey, sessionId]);
+        paths.push(['state', 'machineListByServerId', homeKey]);
+    }
+    return paths;
+}
+
 function useSessionScmValue<T>(sessionId: string | null, serverId: string | null | undefined,
-    read: (state: StorageState) => T, gate?: ActiveSignal): T {
-    const scope = useStorage(useShallow(state => {
+    read: (state: StorageState) => T, gate = ALWAYS_ACTIVE): T {
+    const store = getStorage();
+    const profileGeneration = useServerProfilesGeneration();
+    const resolveScopeId = React.useMemo(() => captureServerProfileScopeResolver(), [profileGeneration]);
+    const scopePaths = React.useMemo(
+        () => buildSessionScmScopeSubscriptionPaths(sessionId, serverId, resolveScopeId),
+        [sessionId, serverId, resolveScopeId],
+    );
+    const subscribeScope = React.useCallback((listener: () => void) => (
+        scopePaths.length === 0
+            ? () => {}
+            : subscribeStoragePaths(scopePaths, event => {
+                if (event.kind === 'state') listener();
+            })
+    ), [scopePaths]);
+    const selectScope = useShallow((state: StorageState) => {
         if (!sessionId) return null;
         return resolveSessionScmScopeFromState(state, sessionId, serverId)
             ?? (serverId == null ? state.getProjectForSession(sessionId)?.key ?? null : null);
-    }));
+    });
+    const getScopeSnapshot = () => selectScope(store.getState());
+    const scope = useActiveGatedExternalStore(gate, subscribeScope, getScopeSnapshot);
     return useScmValue(scope, read, gate);
 }
 

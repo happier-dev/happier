@@ -143,6 +143,9 @@ import {
     useLocalSetting,
     useSetting,
 } from '@/sync/domains/state/storage';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import type { StorageState } from '@/sync/store/types';
+import type { SessionActionExecutionOperations } from '@/components/sessions/actions/sessionActionTypes';
 import { readSessionModelSelectionFromMetadata } from '@/sync/domains/models/readSessionModelSelectionIntent';
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
@@ -707,14 +710,28 @@ const SessionItemContent = React.memo(
         const contextMenuAnchorRef = React.useRef<View>(null);
         // The row's picture: an accepted Pin to rail travels from here (lab `b-rail` signature move).
         const identityRef = React.useRef<View>(null);
-        const followEditor = useAccountSessionFollowEditorHost({
-            serverId: serverId ?? null,
-            sessionId: resolvedSession.id,
-            anchorRef: contextMenuAnchorRef,
-        });
-        const isRailPinned = useStorage(state => serverId
-            ? state.sessionOrganizationPinsBySessionKey[buildSessionOrganizationSessionKey(serverId, resolvedSession.id)]?.railPinned === true
-            : false);
+        const followTriggerRef = React.useRef<React.ComponentRef<typeof Pressable>>(null);
+        const openFollowEditorRef = React.useRef<SessionActionExecutionOperations['openFollowEditor'] | undefined>(undefined);
+        const [followEnabled, setFollowEnabled] = React.useState(false);
+        const [followEditorOpen, setFollowEditorOpen] = React.useState(false);
+        const handleOpenFollowEditor = React.useCallback<NonNullable<SessionActionExecutionOperations['openFollowEditor']>>(
+            (target) => openFollowEditorRef.current?.(target) ?? Promise.resolve(),
+            [],
+        );
+        const railPinSessionKey = serverId
+            ? buildSessionOrganizationSessionKey(serverId, resolvedSession.id)
+            : null;
+        const railPinScope = React.useMemo<StorageSubscriptionScope | undefined>(
+            () => railPinSessionKey ? { sessionOrganizationPinsBySessionKey: [railPinSessionKey] } : undefined,
+            [railPinSessionKey],
+        );
+        const selectIsRailPinned = React.useCallback(
+            (state: StorageState) => railPinSessionKey
+                ? state.sessionOrganizationPinsBySessionKey[railPinSessionKey]?.railPinned === true
+                : false,
+            [railPinSessionKey],
+        );
+        const isRailPinned = useStorage(selectIsRailPinned, railPinScope);
         const sessionActionTarget = React.useMemo(() => createSessionActionTarget({
             session: resolvedSession,
             serverId: serverId ?? null,
@@ -723,11 +740,11 @@ const SessionItemContent = React.memo(
             isPinned: Boolean(pinned),
             isRailPinned,
             attentionStandingEnabled: attentionStandingEnabled === true,
-            followEnabled: followEditor.enabled,
+            followEnabled,
             attentionStanding: isAttentionStanding === true,
         }), [
             attentionStandingEnabled,
-            followEditor.enabled,
+            followEnabled,
             currentUserId,
             isAttentionStanding,
             isRailPinned,
@@ -1129,7 +1146,7 @@ const SessionItemContent = React.memo(
             closeMenus: closeRowMenus,
             target: sessionActionTarget,
             showTriageShortcuts: rowLayout !== undefined,
-            onOpenFollowEditor: followEditor.openEditor,
+            onOpenFollowEditor: handleOpenFollowEditor,
             sessionName: sessionNameResolved,
             hideInactiveSessions: Boolean(hideInactiveSessions),
             iconColor: rowActionIconColor,
@@ -1808,7 +1825,7 @@ const SessionItemContent = React.memo(
                         sessionId: resolvedSession.id, serverId: serverId ?? null,
                     })}>
                     <Pressable
-                        ref={followEditor.triggerRef}
+                        ref={followTriggerRef}
                         {...{ dataSet: themeSurfaceDataSet('session-row', 'root', rowSurfaceState) }}
                         testID={`session-list-item-${occurrenceTestId}`}
                         accessibilityRole="button"
@@ -2042,6 +2059,19 @@ const SessionItemContent = React.memo(
             ) : null}
         </>;
 
+        const mountFollowEditorHost = moreMenuOpen || contextMenuOpen || snoozeOpen || followEditorOpen;
+        const followEditorNode = mountFollowEditorHost ? (
+            <SessionItemFollowEditorHost
+                serverId={serverId ?? null}
+                sessionId={resolvedSession.id}
+                anchorRef={contextMenuAnchorRef}
+                triggerRef={followTriggerRef}
+                openEditorRef={openFollowEditorRef}
+                onEnabledChange={setFollowEnabled}
+                onOpenChange={setFollowEditorOpen}
+            />
+        ) : null;
+
         if (!swipeEnabled) {
             return (
                 <GlassSurface
@@ -2060,7 +2090,7 @@ const SessionItemContent = React.memo(
                 >
                     {itemContent}
                     {menuNodes}
-                    {followEditor.editor}
+                    {followEditorNode}
                 </GlassSurface>
             );
         }
@@ -2103,11 +2133,40 @@ const SessionItemContent = React.memo(
                     {itemContent}
                 </Swipeable>
                 {menuNodes}
-                {followEditor.editor}
+                {followEditorNode}
             </GlassSurface>
         );
     },
 );
+
+/** Mounts Follow feature/router/viewport hooks only while a row menu or the Follow editor is open. */
+const SessionItemFollowEditorHost = React.memo(function SessionItemFollowEditorHost(props: Readonly<{
+    serverId: string | null;
+    sessionId: string;
+    anchorRef: React.RefObject<View | null>;
+    triggerRef: React.RefObject<React.ComponentRef<typeof Pressable> | null>;
+    openEditorRef: React.MutableRefObject<SessionActionExecutionOperations['openFollowEditor'] | undefined>;
+    onEnabledChange: (enabled: boolean) => void;
+    onOpenChange: (open: boolean) => void;
+}>) {
+    const followEditor = useAccountSessionFollowEditorHost({
+        serverId: props.serverId,
+        sessionId: props.sessionId,
+        anchorRef: props.anchorRef,
+    });
+    followEditor.triggerRef.current = props.triggerRef.current;
+    props.openEditorRef.current = followEditor.openEditor;
+    React.useLayoutEffect(() => {
+        props.onEnabledChange(followEditor.enabled);
+    }, [followEditor.enabled, props.onEnabledChange]);
+    React.useLayoutEffect(() => {
+        props.onOpenChange(followEditor.open);
+    }, [followEditor.open, props.onOpenChange]);
+    React.useEffect(() => () => {
+        props.openEditorRef.current = undefined;
+    }, [props.openEditorRef]);
+    return followEditor.editor;
+});
 
 /** The row's guard word (lab `rg` G3-2): amber "Stops in 4:52" while Keep running is still possible; a quiet moon after. */
 function SessionRowGuardWord(props: Readonly<{ guardState: SessionListGuardState }>) {
