@@ -41,6 +41,18 @@ test('the populated Session birth journey budgets zero unrelated transcript and 
     .map(failure => [failure.endpoint, failure.excess]), routes.map(endpoint => [endpoint, 1]));
 });
 
+test('cold Home budgets the exact layout read and rejects Artifact query-hint writes', async () => {
+  const { journeys } = await import('./journeys/registry.mjs');
+  const { checkJustifications } = await import('./justification.mjs');
+  const layout = { order: 1, endpoint: 'POST /v1/artifacts/read', requestBytes: 64, decodedBytes: 128, sqlStatements: 0 };
+  const flow = { status: 'ok', requests: 1, requestDetails: [layout] };
+  const run = { flows: { cold: flow } };
+  assert.equal(checkJustifications(run, journeys).failed, false);
+  flow.requests++;
+  flow.requestDetails.push({ ...layout, order: 2, endpoint: 'POST /v1/artifacts/query-hints/batch' });
+  assert.match(checkJustifications(run, journeys).output, /UNJUSTIFIED cold http POST \/v1\/artifacts\/query-hints\/batch/);
+});
+
 test('registered minimums reject overlapping entries and distinguish SQL overages from missing fingerprints', async () => {
   const { journeys } = await import('./journeys/registry.mjs');
   const { checkJustifications, compileJustification } = await import('./justification.mjs');
