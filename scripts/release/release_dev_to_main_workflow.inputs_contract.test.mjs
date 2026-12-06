@@ -21,7 +21,7 @@ test('release workflow uses compact grouped inputs', async () => {
   }
 
   assert.equal(inputs.checks_profile, undefined, 'the public release profile owns its checks mapping');
-  assert.deepEqual(inputs.validation_profile.options, ['auto', 'integrated', 'stable']);
+  assert.deepEqual(inputs.validation_profile.options, ['auto', 'integrated', 'stable', 'hotfix']);
   assert.equal(inputs.validation_profile.default, 'auto');
   assert.equal(inputs.release_message, undefined, 'release notes come from the exact candidate changelog projection');
   assert.equal(inputs.public_sdk_release_approval.type, 'string');

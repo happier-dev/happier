@@ -610,7 +610,7 @@ test('CLI candidate-only mode finalizes one signed native matrix without a GitHu
   assert.deepEqual(candidate.needs, ['prepare', 'build_native', 'finalize_darwin']);
   assert.equal(
     candidate.if,
-    "${{ inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_only == true }}",
+    "${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_only == true) }}",
   );
   assert.equal(
     jobs.publish.if,
@@ -618,7 +618,7 @@ test('CLI candidate-only mode finalizes one signed native matrix without a GitHu
   );
   assert.equal(
     jobs.promote_existing.if,
-    "${{ inputs.retry_version != '' && inputs.resume_version == '' && inputs.candidate_only != true }}",
+    "${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version != '' && inputs.resume_version == '' && inputs.candidate_only != true) }}",
   );
   assert.equal(candidate.permissions?.contents, 'read');
   assert.equal(candidate.permissions?.['id-token'], undefined);
@@ -685,7 +685,7 @@ test('CLI candidate-only mode finalizes one signed native matrix without a GitHu
     'candidate-only mode must not contain a GitHub Release writer',
   );
 
-  const guardSource = JSON.stringify(jobs.trusted_ref_guard);
+  const guardSource = JSON.stringify(jobs.prepare);
   assert.match(guardSource, /CANDIDATE_ONLY/);
   assert.match(guardSource, /RETRY_VERSION/);
   assert.match(
@@ -694,8 +694,8 @@ test('CLI candidate-only mode finalizes one signed native matrix without a GitHu
     'candidate-only plus retry must fail closed before any recovery publisher can run',
   );
   assert.match(guardSource, /Candidate-only mode requires a direct workflow dispatch/);
-  const trustedRefStep = jobs.trusted_ref_guard.steps.find(
-    (step) => step.name === 'Reject cross-repository or untrusted workflow control',
+  const trustedRefStep = jobs.prepare.steps.find(
+    (step) => step.name === 'Validate publisher inputs',
   );
   assert.equal(trustedRefStep?.env?.TOP_LEVEL_WORKFLOW_REF, '${{ github.workflow_ref }}');
   assert.match(guardSource, /Candidate-only mode cannot run through a reusable workflow caller/);
@@ -707,7 +707,7 @@ test('CLI candidate-only mode finalizes one signed native matrix without a GitHu
     (step) => step.name === 'Enforce candidate source equals workflow head',
   );
   assert.ok(candidateHeadGuard);
-  assert.equal(candidateHeadGuard?.if, 'inputs.candidate_only == true');
+  assert.equal(candidateHeadGuard?.if, "${{ inputs.retry_version == '' && inputs.resume_version == '' && (inputs.candidate_only == true) }}");
   assert.equal(candidateHeadGuard?.env?.GITHUB_WORKFLOW_HEAD_SHA, '${{ github.sha }}');
   assert.match(candidateHeadGuard?.run ?? '', /git -C \.candidate-source rev-parse HEAD/);
 });
@@ -728,7 +728,7 @@ test('CLI publishing can promote one exact signed candidate run without rebuildi
       `reusable CLI publishing must accept exact ${inputName}`,
     );
   }
-  const guardRuns = workflow.jobs.trusted_ref_guard.steps
+  const guardRuns = workflow.jobs.prepare.steps
     .map((step) => String(step.run ?? ''))
     .join('\n');
   assert.match(
@@ -770,7 +770,7 @@ test('CLI publishing can promote one exact signed candidate run without rebuildi
   const build = workflow.jobs.build_native;
   assert.equal(
     build.if,
-    "${{ inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_run_id == '' }}",
+    "${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_run_id == '') }}",
     'selecting a prior candidate must make every native builder job unreachable',
   );
 
@@ -789,7 +789,7 @@ test('CLI publishing can promote one exact signed candidate run without rebuildi
   const provenanceStep = prepare.steps.find(
     (step) => step.name === 'Verify exact candidate run provenance',
   );
-  assert.equal(provenanceStep?.if, "inputs.candidate_run_id != ''");
+  assert.equal(provenanceStep?.if, "${{ inputs.retry_version == '' && inputs.resume_version == '' && (inputs.candidate_run_id != '') }}");
   assert.match(
     String(provenanceStep?.run ?? ''),
     /verify-github-candidate-run\.mjs[\s\S]*?--expected-workflow-path "\.github\/workflows\/publish-cli-binaries\.yml"[\s\S]*?--channel "\$RELEASE_CHANNEL"[\s\S]*?--expected-head-sha "\$CANDIDATE_SOURCE_SHA"[\s\S]*?--artifact-name "\$CANDIDATE_ARTIFACT_NAME"/,
@@ -960,4 +960,26 @@ test('the plugin package ships its managed runtime while the CLI payload remains
     false,
     'Go source/build inputs must not become a second npm binary distribution surface',
   );
+});
+
+
+test('CLI candidate input admission accepts a matching direct workflow and refuses a different channel', async () => {
+  const workflow = YAML.parse(await readFile(workflowPath, 'utf8'));
+  const admission = workflow.jobs.prepare.steps.find((step) => step.name === 'Validate publisher inputs');
+  const workflowRef = 'happier-dev/happier/.github/workflows/publish-cli-binaries.yml@refs/heads/dev';
+  const context = {
+    inputs: { channel: 'dev', candidate_only: 'true', retry_version: '', resume_version: '', candidate_run_id: '', candidate_version: '', candidate_source_sha: '' },
+    github: { event_name: 'workflow_dispatch', workflow_ref: workflowRef },
+    job: { workflow_repository: 'happier-dev/happier', workflow_ref: workflowRef },
+  };
+  const environment = Object.fromEntries(Object.entries(admission.env).map(([key, value]) => {
+    const [, scope, field] = /^\$\{\{ (inputs|github|job)\.([a-z_]+) \}\}$/.exec(value);
+    return [key, context[scope][field]];
+  }));
+  for (const [channel, expected] of [['dev', 0], ['stable', 1]]) {
+    const result = spawnSync('bash', ['-c', admission.run], {
+      encoding: 'utf8', env: { PATH: process.env.PATH, ...environment, CHANNEL: channel },
+    });
+    assert.equal(result.status, expected, `${channel}: ${result.stderr}`);
+  }
 });

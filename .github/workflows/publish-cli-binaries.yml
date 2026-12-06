@@ -192,6 +192,8 @@ jobs:
           CANDIDATE_SOURCE_SHA: ${{ inputs.candidate_source_sha }}
           EVENT_NAME: ${{ github.event_name }}
           TOP_LEVEL_WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_REF: ${{ job.workflow_ref }}
         run: |
           set -euo pipefail
           candidate_identity_count=0

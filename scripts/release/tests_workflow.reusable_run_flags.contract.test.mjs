@@ -272,10 +272,10 @@ test('native Windows service tests run on ordinary source CI while installer cer
 });
 
 
-test('performance push CI preserves main and release workflows preserve in-progress work', async () => {
+test('performance and release workflows preserve in-progress work', async () => {
   const performance = YAML.parse(await readWorkflow('.github/workflows/performance.yml'));
   for (const branch of ['dev', 'v0.3', 'main']) {
-    assert.equal(evaluateWorkflowExpression(performance.concurrency['cancel-in-progress'], { event_name: 'push', ref_name: branch }), branch !== 'main');
+    assert.equal(evaluateWorkflowExpression(performance.concurrency['cancel-in-progress'], { event_name: 'push', ref_name: branch }), false);
   }
   for (const name of ['release.yml', 'release-channel.yml']) {
     const release = YAML.parse(await readWorkflow(`.github/workflows/${name}`));

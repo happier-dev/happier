@@ -128,7 +128,6 @@ test('signed publishers bind trusted control checkouts to the called workflow re
       promote_existing: 'Checkout trusted workflow control bytes',
     },
     'publish-runner-binaries.yml': {
-      release_actor_guard: 'Checkout trusted workflow control bytes',
       prepare: 'Checkout trusted workflow control bytes',
       finalize_publish: 'Checkout trusted workflow control bytes',
       promote_existing: 'Checkout trusted workflow control bytes',

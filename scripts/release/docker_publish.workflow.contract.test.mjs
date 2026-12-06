@@ -149,11 +149,14 @@ test('publish-docker supports workflow_call and is wired from release workflow',
   assert.match(release, /build_dev_box:/);
   assert.match(release, /server_version:\s*\${{\s*needs\.publish_server_runtime\.outputs\.version\s*}}/);
   assert.match(release, /cli_version:\s*\${{\s*needs\.publish_cli_binaries\.outputs\.version\s*}}/);
-  assert.match(
-    release,
-    /build_relay:\s*\$\{\{\s*inputs\.force_deploy == true \|\| needs\.plan\.outputs\.publish_server == 'true' \|\| needs\.plan\.outputs\.changed_ui == 'true' \|\| needs\.plan\.outputs\.changed_server == 'true' \|\| needs\.plan\.outputs\.changed_shared == 'true'\s*\}\}/,
-    'relay should rebuild when fresh server runtime artifacts are published for embedding',
-  );
+  const relayBuild = Function('needs', 'inputs', `return (${dockerJob.with.build_relay.replace(/^\$\{\{\s*|\s*\}\}$/g, '')});`);
+  for (const output of ['publish_server', 'changed_ui', 'changed_server', 'changed_shared']) {
+    assert.equal(relayBuild({ plan: { outputs: { [output]: 'true' } } }, {}), true,
+      `relay embeds fresh server artifacts for ${output}`);
+  }
+  assert.equal(relayBuild({ plan: { outputs: { publish_server_runtime_needed: 'true' } } }, { validation_profile: 'hotfix' }), true);
+  assert.equal(relayBuild({ plan: { outputs: { changed_ui: 'true' } } }, { validation_profile: 'hotfix' }), false,
+    'hotfix image scope consumes the admitted server selection');
   assert.match(
     release,
     /build_dev_box:\s*\$\{\{\s*inputs\.force_deploy == true \|\| needs\.plan\.outputs\.publish_cli == 'true' \|\| needs\.plan\.outputs\.changed_cli == 'true' \|\| needs\.plan\.outputs\.changed_cli_stack_shared == 'true' \|\| needs\.plan\.outputs\.changed_shared == 'true'\s*\}\}/,

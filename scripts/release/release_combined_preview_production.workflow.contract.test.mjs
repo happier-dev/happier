@@ -16,9 +16,9 @@ async function workflow(name) {
   return parse(await readFile(join(repoRoot, '.github', 'workflows', name), 'utf8'));
 }
 
-test('the top-level release authority owns combined dispatch and one shared source validation', async () => {
+test('the top-level release authority retires preview dispatch while retaining combined plumbing and shared validation', async () => {
   const release = await workflow('release.yml');
-  assert.ok(release.on.workflow_dispatch.inputs.environment.options.includes('preview-and-production'));
+  assert.deepEqual(release.on.workflow_dispatch.inputs.environment.options, ['production']);
   const preview = release.jobs.release_preview;
   const production = release.jobs.release_production;
   assert.equal(preview.uses, './.github/workflows/release-channel.yml');
@@ -27,7 +27,7 @@ test('the top-level release authority owns combined dispatch and one shared sour
   assert.equal(production.with.confirm, 'release dev to main');
   assert.equal(preview.with.authorized_promotion_source_sha, '${{ inputs.authorized_promotion_source_sha }}');
   assert.equal(production.with.authorized_promotion_source_sha, '${{ inputs.authorized_promotion_source_sha }}');
-  assert.equal(release.jobs.source_validation.with.base_refs, "${{ inputs.environment == 'preview-and-production' && 'preview,main' || inputs.environment == 'preview' && 'preview' || 'main' }}");
+  assert.equal(release.jobs.source_validation.with.base_refs, "${{ needs.release_preflight.outputs.validation_profile == 'hotfix' && needs.release_preflight.outputs.base_ref || inputs.environment == 'preview-and-production' && 'preview,main' || inputs.environment == 'preview' && 'preview' || 'main' }}");
   const advance = release.jobs.advance_release_issues;
   assert.match(advance.if, /needs\.release_preview\.outputs\.release_complete == 'true' \|\| needs\.release_production\.outputs\.release_complete == 'true'/u);
   assert.doesNotMatch(advance.if, /needs\.release_(?:preview|production)\.result/u);

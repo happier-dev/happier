@@ -126,7 +126,7 @@ for (const [name, buildJobs] of [
     const parsed = workflow(name);
     assert.ok(parsed.on.workflow_dispatch.inputs.resume_version);
     assert.ok(parsed.on.workflow_call.inputs.resume_version);
-    const guardName = name === 'publish-runner-binaries.yml' ? 'release_actor_guard' : 'prepare';
+    const guardName = 'prepare';
     const guard = parsed.jobs[guardName];
     const guardSource = guard.steps.map((step) => step.run ?? '').join('\n');
     assert.match(guardSource, /verify-release-candidate-identity\.mjs/);

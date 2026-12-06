@@ -9,7 +9,7 @@ test('native store and APK publication start from their own candidate while web 
   const { jobs } = await workflow('release-channel.yml');
   for (const id of ['publish_ui_native', 'publish_ui_apk']) {
     assert.equal(jobs[id]?.uses, './.github/workflows/build-ui-mobile-local.yml');
-    assert.deepEqual(jobs[id].needs, ['plan']);
+    assert.deepEqual(jobs[id].needs, ['plan', 'trusted_decisions']);
     assert.ok(jobs.release_verify.needs.includes(id));
     assert.ok(jobs.release_status.needs.includes(id));
   }

@@ -52,17 +52,19 @@ test('next publishes its Worker without promoting a release branch and shares ca
   const workflow = parse(await loadWorkflow('promote-website.yml'));
   const steps = workflow.jobs.deploy_cloudflare.steps;
   const publish = steps.find((step) => step.name === 'Publish to Cloudflare');
+  const candidate = 'a'.repeat(40);
   for (const [environment, expected] of [
     ['next', '--yes wrangler@4 deploy --env next --message promote candidate'],
     ['production', '--yes wrangler@4 deploy --message promote candidate'],
     ['preview', '--yes wrangler@4 versions upload --preview-alias preview --message promote candidate'],
   ]) {
     // npx is the external publisher boundary; execute the real workflow switch.
-    const result = spawnSync('bash', ['-c', `npx() { printf '%s ' "$@"; };\n${publish.run}`], {
-      encoding: 'utf8', env: { ...process.env, DEPLOY_ENVIRONMENT: environment, RELEASE_SHA: 'candidate' },
+    const result = spawnSync('bash', ['-c', `npx() { printf '%s ' "$@"; }; export -f npx;\n${publish.run}`], {
+      cwd: join(repoRoot, publish['working-directory']),
+      encoding: 'utf8', env: { ...process.env, DEPLOY_ENVIRONMENT: environment, RELEASE_SHA: candidate },
     });
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout.trim(), expected);
+    assert.equal(result.stdout.trim(), expected.replace('candidate', candidate));
   }
   for (const step of workflow.jobs.promote.steps.filter((step) =>
     step.id === 'app_token' || step.id === 'before' || step.id === 'after' || step.name === 'Promote exact release SHA')) {
@@ -89,8 +91,9 @@ test('promote-website publishes to Cloudflare and not to the Dokploy webhook', a
   const raw = await loadWorkflow('promote-website.yml');
   assert.doesNotMatch(raw, /node scripts\/pipeline\/deploy\/trigger-webhooks\.mjs/);
   assert.doesNotMatch(raw, /CF_WEBHOOK_DEPLOY_CLIENT_(ID|SECRET)/);
-  assert.match(raw, /wrangler@4 deploy/);
-  assert.match(raw, /wrangler@4 versions upload --preview-alias preview/);
+  assert.match(raw, /bash \.\.\/\.\.\/scripts\/pipeline\/cloudflare\/publish-worker\.sh/);
+  assert.match(raw, /--environment "\$DEPLOY_ENVIRONMENT"/);
+  assert.match(raw, /--release-sha "\$RELEASE_SHA"/);
 });
 
 // Cloudflare credentials must stay out of the job that builds candidate code,

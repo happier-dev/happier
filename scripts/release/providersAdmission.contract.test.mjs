@@ -13,7 +13,7 @@ const contracts = load('.github/workflows/providers-contracts.yml');
 const dispatch = load('.github/workflows/tests-dispatch.yml');
 const actorAction = './.github/actions/release-actor-guard';
 const dependencies = (job) => job.needs === undefined ? [] : [job.needs].flat();
-const inherited = inheritedCallerAdmission('tests.yml');
+const inherited = inheritedCallerAdmission('tests.yml', { 'tests.yml': tests, 'providers-contracts.yml': contracts, 'tests-dispatch.yml': dispatch });
 function requiresProviderSelection(expression) {
   for (const input of ['inputs.select_jobs_explicitly', 'inputs.run_providers']) {
     assert.ok(everyTruthyPathRequires(expression, (atom) => atom === input), `missing required ${input}`);

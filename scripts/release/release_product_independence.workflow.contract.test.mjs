@@ -22,6 +22,7 @@ test('one shared verification preserves each product promotion despite sibling f
     }
     const needs = Object.fromEntries(Object.keys(workflow.jobs).map((id) => [id, { result: 'failure', outputs: {} }]));
     needs.plan.result = 'success';
+    needs.trusted_decisions.result = 'success';
     needs.verify_candidates.outputs[`${product}_verified`] = 'true';
     needs[`publish_${publisher}`] = { result: 'success', outputs: { version: '1.2.3-preview.4' } };
     assert.equal(evaluate(verifier.if, needs), true, `${product} verifies despite sibling failure`);
@@ -73,7 +74,9 @@ test('signed engine acquisition gates only runtime consumers in a mixed release'
 test('web deployment requires its signed candidate while unrelated products may fail', () => {
   const needs = Object.fromEntries(Object.keys(workflow.jobs).map((id) => [id, { result: 'failure', outputs: {} }]));
   needs.plan.result = 'success';
-  needs.plan.outputs = { deploy_ui_requested: 'true', deploy_ui_web: 'true' };
+    needs.trusted_decisions.result = 'success';
+  needs.plan.outputs = { deploy_ui_web: 'true' };
+  needs.trusted_decisions.outputs.deploy_ui_requested = 'true';
   for (const result of ['false', '']) {
     needs.verify_candidates.outputs.ui_web_verified = result;
     assert.equal(evaluate(workflow.jobs.deploy_ui.if, needs), false, `web deployment refuses ${result} signature/identity verification`);
