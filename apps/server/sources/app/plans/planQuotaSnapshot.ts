@@ -4,7 +4,7 @@ import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { readHostedVoiceQuota } from '@/app/voice/hostedVoiceQuota';
 import { readSandboxWalletInTx } from '@/app/sandboxes/sandboxLedger';
 import { measuredVaultBytes } from '@/app/economics/operatorCosts';
-import { readHostedAccountLimitsInTx, readHostedTeamLimitsInTx,
+import { readHostedAccountLimitsInTx, readHostedTeamLimitsInTx, type HostedAccountLimitsResult,
     TEAM_LIMIT_SCALING_DIMENSION } from './accountPlanEntitlement';
 import { formatUtcUsagePeriod, MAX_HOSTED_USAGE_BUCKET_UNITS, RESETTABLE_HOSTED_USAGE_BUCKET_METRICS,
     utcUsagePeriodExpiresAt } from './hostedUsageBucket';
@@ -55,9 +55,11 @@ async function readBucketMetersInTx(tx: Tx, input: Readonly<{
 /** Demand-only Account quota projection; ordinary plan reads never call it. */
 export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
     accountId: string; env: NodeJS.ProcessEnv; now?: Date; extraAlwaysOnServers?: number;
+    entitlement?: HostedAccountLimitsResult;
 }>): Promise<AccountPlanQuotaV1 | null> {
     const now = input.now ?? new Date();
-    const entitlement = await readHostedAccountLimitsInTx(tx, input.accountId, input.env, now, { includeVoiceBilling: true });
+    const entitlement = input.entitlement
+        ?? await readHostedAccountLimitsInTx(tx, input.accountId, input.env, now, { includeVoiceBilling: true });
     if (!entitlement.ok) return null;
     const ownerKind = entitlement.team ? 'team' : 'account';
     const ownerId = entitlement.team?.id ?? input.accountId;

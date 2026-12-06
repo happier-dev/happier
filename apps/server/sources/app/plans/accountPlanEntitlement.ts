@@ -428,6 +428,29 @@ export type HostedAccountLimitsResult =
     }>
     | Readonly<{ ok: false; error: 'plan_config_unavailable' | 'account_not_found' }>;
 
+/** Projects the already selected Account entitlement for quota and admission readers. */
+export function resolveHostedAccountLimits(
+    table: ResolvedLimitTable,
+    entitlement: NonNullable<Awaited<ReturnType<typeof readAccountPlanEntitlementInTx>>>,
+    capacity: AlwaysOnCapacity | null,
+): HostedAccountLimitsResult {
+    if (table.plans.size > 0 && entitlement.account.plan !== null && !table.plans.has(entitlement.account.plan)) {
+        return { ok: false, error: 'plan_config_unavailable' };
+    }
+    const selfHosted = table.plans.size === 0;
+    const limits = withAlwaysOnLimits(entitlement.resolved.limits, capacity);
+    return {
+        ok: true,
+        selfHosted,
+        plan: entitlement.resolved.plan,
+        inGrace: entitlement.resolved.graceEndsAt !== null,
+        voiceBillingBlocked: (entitlement.team ?? entitlement.account).planVoiceBillingBlocked === true,
+        team: entitlement.team,
+        limits,
+        allowances: resolveAccountAllowances(limits, { selfHosted }),
+    };
+}
+
 /**
  * Fail-closed limit reader for spend-bearing hosted resources (Voice, Managed Servers,
  * Server Monitors & probes, Automations, Webhooks, Hosted Homes, Hosted Analytics).
@@ -446,19 +469,9 @@ export async function readHostedAccountLimitsInTx(
     if (!table.ok) return { ok: false, error: 'plan_config_unavailable' };
     const entitlement = await readHostedBaseEntitlementInTx(tx, accountId, table, now, options);
     if (!entitlement.ok) return entitlement;
-    const selfHosted = table.plans.size === 0;
-    const limits = withAlwaysOnLimits(entitlement.resolved.limits, table.config?.alwaysOn
-        ? await readAlwaysOnCapacityInTx(tx, accountId, table, entitlement.resolved) : null);
-    return {
-        ok: true,
-        selfHosted,
-        plan: entitlement.resolved.plan,
-        inGrace: entitlement.resolved.graceEndsAt !== null,
-        voiceBillingBlocked: (entitlement.team ?? entitlement.account).planVoiceBillingBlocked === true,
-        team: entitlement.team,
-        limits,
-        allowances: resolveAccountAllowances(limits, { selfHosted }),
-    };
+    const capacity = table.config?.alwaysOn
+        ? await readAlwaysOnCapacityInTx(tx, accountId, table, entitlement.resolved) : null;
+    return resolveHostedAccountLimits(table, entitlement, capacity);
 }
 
 export type ResolvedTeamLimits = Readonly<{

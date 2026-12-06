@@ -2,7 +2,7 @@ import type { AccountPlanResponseV1, PlanPriceV1, SupporterOfferV1 } from "@happ
 import { SERVER_MONITOR_ADD_ON_PACK_SIZE } from "@happier-dev/protocol/plans/accountPlanV1";
 
 import { readArtifactStorageUsageInTx } from "@/app/artifacts/artifactStorageService";
-import { countAccountManagedServersInTx, countAccountServerMonitorsInTx, readAccountManagedServerEnrollmentsInTx, readAccountPlanEntitlementInTx, readAlwaysOnCapacityInTx, withAlwaysOnLimits } from "./accountPlanEntitlement";
+import { countAccountManagedServersInTx, countAccountServerMonitorsInTx, readAccountManagedServerEnrollmentsInTx, readAccountPlanEntitlementInTx, readAlwaysOnCapacityInTx, resolveHostedAccountLimits, withAlwaysOnLimits } from "./accountPlanEntitlement";
 import { readBillingConfig } from "@/app/billing/readBillingConfig";
 import { isActiveSupporterRecord } from "@/app/billing/supporterRecords";
 import { countAccountPinsInTx } from "@/app/session/organization/sessionPinLimit";
@@ -41,7 +41,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
     const now = params.now ?? new Date();
     const table = resolveLimitTable(params.env);
     const [entitlement, pinnedSessions, record] = await Promise.all([
-        readAccountPlanEntitlementInTx(tx, params.accountId, table, now, { includeVoiceBilling: false }),
+        readAccountPlanEntitlementInTx(tx, params.accountId, table, now, { includeVoiceBilling: params.includeQuota === true && params.bits.plans }),
         countAccountPinsInTx(tx, params.accountId, params.authentication),
         tx.supporterRecord.findUnique({
             where: { accountId: params.accountId },
@@ -70,6 +70,8 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
     const supporter = params.bits.supporter ? config?.supporter ?? defaultSupporterOffer() : null;
     const quota = params.includeQuota && params.bits.plans
         ? await readAccountQuotaSnapshotInTx(tx, { accountId: params.accountId, env: params.env, now,
+            ...(table.ok && { entitlement: resolveHostedAccountLimits(table, entitlement,
+                table.config?.alwaysOn ? alwaysOnCapacity : null) }),
             ...(alwaysOnCapacity && { extraAlwaysOnServers: alwaysOnCapacity.status === 'active'
                 ? alwaysOnCapacity.managedServers.addOnUnits : 0 }) })
         : null;

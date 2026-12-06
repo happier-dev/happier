@@ -146,8 +146,8 @@ describe("Account plan state on a real database", () => {
             statements.length = 0;
             await client.$transaction(tx => readAccountPlanInTx(tx, { ...params, includeQuota: true }));
             expect(statements.some(query => /HostedUsageBucket|UsageGrant/.test(query))).toBe(true);
-            // The plan projection and hosted quota each need one entitlement read; Voice reuses the hosted result.
-            expect(statements.filter(query => /FROM\s+"Account"\s+account/i.test(query))).toHaveLength(2);
+            // Plan, quota, and Voice consume the same Account entitlement decision.
+            expect(statements.filter(query => /FROM\s+"Account"\s+account/i.test(query))).toHaveLength(1);
         } finally { await client.$disconnect(); }
     });
 
