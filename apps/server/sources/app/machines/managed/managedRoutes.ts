@@ -217,6 +217,19 @@ export async function requireManagedPolicyRequest(request: FastifyRequest, path:
     };
     return publicationTx ? verify(publicationTx) : inTx(verify, { readOnly: true });
 }
+async function requireSignedManagedPolicyControllerInTx(tx: Tx, input: Pick<
+    z.infer<typeof ManagedPolicyCensusInputV1Schema>, 'homeId' | 'controller' | 'proof'
+>, custodianAccountId: string) {
+    const { homeId, controller, proof } = input;
+    const current = await requireManagedControllerInTx(tx, { homeId, controller, custodianAccountId });
+    if (!current?.installationPublicKey || !verifyMachineInstallationProof({
+        payload: { version: 1, machineId: controller.machineId, installationId: controller.installationId,
+            accountId: custodianAccountId, managedPolicyCensus: { homeId } },
+        proof, publicKey: current.installationPublicKey,
+    })) throw new ManagedMachineError('permission_denied');
+    return current;
+}
+
 async function respond(reply: FastifyReply, execute: () => Promise<unknown>) {
     try { return reply.send(await execute()); }
     catch (error) {
@@ -281,15 +294,10 @@ export function registerManagedMachineRoutes(app: Fastify): void {
             return skipManagedMachineSetup({ actorAccountId: request.userId, input: request.body });
         }));
     app.post('/v1/machines/managed/controller/policies', { preHandler: app.authenticate, schema: { body: ManagedPolicyCensusInputV1Schema, response: { 200: ManagedPolicyCensusOutputV1Schema } } }, async (request, reply) => respond(reply, async () => {
-        const { homeId, controller, proof, managedId, managedIds, target } = request.body;
+        const { homeId, controller, managedId, managedIds, target } = request.body;
         const selectedIds = managedId ? [managedId] : managedIds && [...new Set(managedIds)];
         return inReadSnapshot(async tx => {
-            await requireManagedControllerInTx(tx, { homeId, controller, custodianAccountId: request.userId });
-            const current = await tx.machine.findUniqueOrThrow({ where: { id: controller.machineId },
-                include: { managedResource: { select: { id: true } } } }).then(decodeMachineStoredContent);
-            if (!current.installationPublicKey || !verifyMachineInstallationProof({ payload: { version: 1, machineId: controller.machineId,
-                installationId: controller.installationId, accountId: request.userId, managedPolicyCensus: { homeId } }, proof,
-                publicKey: current.installationPublicKey })) throw new ManagedMachineError('permission_denied');
+            const current = await requireSignedManagedPolicyControllerInTx(tx, request.body, request.userId);
             const wakeRequest = { actorAccountId: request.userId, request: { homeId, controller } };
             const wakeRead = selectedIds ? { targets: [], presetAcquisitions: undefined } : await readAdmittedManagedWakeTargetsInTx(tx, wakeRequest);
             const targets = wakeRead.targets;
@@ -297,7 +305,12 @@ export function registerManagedMachineRoutes(app: Fastify): void {
             const installedController = { controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId };
             const nativeCredentials = request.body.includeNativeCredentialBindings;
             const accountAccess = !nativeCredentials && selectedIds
-                && await resolveSignedManagedAccountExecutorInTx(tx, current, { custodianAccountId: request.userId });
+                && await resolveSignedManagedAccountExecutorInTx(tx, {
+                    ...current,
+                    managedResource: await tx.managedMachine.findUnique({
+                        where: { enrolledMachineId: current.id }, select: { id: true },
+                    }),
+                }, { custodianAccountId: request.userId });
             const controllerless = { controllerMachineId: null } as const;
             const guestStop = { ...controllerless, enrolledMachineId: controller.machineId,
                 retention: jsonPathEquals(['effect'], 'stop') };
@@ -361,13 +374,9 @@ export function registerManagedMachineRoutes(app: Fastify): void {
         });
     }));
     app.post('/v1/machines/managed/controller/bind-preset-run', { preHandler: app.authenticate, schema: { body: ManagedPresetRunBindInputV1Schema, response: { 200: ManagedPresetRunBindOutputV1Schema } } }, async (request, reply) => respond(reply, async () => {
-        const { homeId, controller, proof, runId, managedId, enrolledMachineId } = request.body;
+        const { homeId, controller, runId, managedId, enrolledMachineId } = request.body;
         return inTx(async tx => {
-            await requireManagedControllerInTx(tx, { homeId, custodianAccountId: request.userId, controller });
-            const current = await tx.machine.findUnique({ where: { id: controller.machineId } }).then(decodeMachineStoredContent);
-            if (!current?.installationPublicKey || !verifyMachineInstallationProof({ payload: { version: 1, machineId: controller.machineId,
-                installationId: controller.installationId, accountId: request.userId, managedPolicyCensus: { homeId } }, proof,
-                publicKey: current.installationPublicKey })) throw new ManagedMachineError('permission_denied');
+            await requireSignedManagedPolicyControllerInTx(tx, request.body, request.userId);
             return bindPresetAcquiredMachineToAutomationRunInTx(tx, {
                 custodianAccountId: request.userId,
                 homeId,
@@ -379,13 +388,9 @@ export function registerManagedMachineRoutes(app: Fastify): void {
         });
     }));
     app.post('/v1/machines/managed/controller/bind-preset-target', { preHandler: app.authenticate, schema: { body: ManagedPresetTargetBindInputV1Schema, response: { 200: ManagedPresetRunBindOutputV1Schema } } }, async (request, reply) => respond(reply, async () => {
-        const { homeId, controller, proof, target, managedId, enrolledMachineId } = request.body;
+        const { homeId, controller, target, managedId, enrolledMachineId } = request.body;
         return inTx(async tx => {
-            await requireManagedControllerInTx(tx, { homeId, custodianAccountId: request.userId, controller });
-            const current = await tx.machine.findUnique({ where: { id: controller.machineId } }).then(decodeMachineStoredContent);
-            if (!current?.installationPublicKey || !verifyMachineInstallationProof({ payload: { version: 1, machineId: controller.machineId,
-                installationId: controller.installationId, accountId: request.userId, managedPolicyCensus: { homeId } }, proof,
-                publicKey: current.installationPublicKey })) throw new ManagedMachineError('permission_denied');
+            await requireSignedManagedPolicyControllerInTx(tx, request.body, request.userId);
             if (target.kind === 'webhook-delivery') {
                 return bindPresetAcquiredMachineToWebhookDeliveryInTx(tx, {
                     custodianAccountId: request.userId,

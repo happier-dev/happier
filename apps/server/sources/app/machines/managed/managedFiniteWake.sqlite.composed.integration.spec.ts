@@ -486,6 +486,32 @@ describe('finite managed wake original Action authority (real storage)', () => {
         } finally { emitted.mockRestore(); restoreEnv(env); }
     });
 
+    it('reuses the admitted installation for signed policy census and preset binding', async () => {
+        const test = await setup();
+        const controller = { machineId: test.controller.id, installationId: test.controller.installationId! };
+        const proof = createManagedPolicyCensusProofV1({ homeId, controller, custodianAccountId: test.account.id,
+            privateKey: test.controllerKeys.secretKey });
+        const base = { homeId, controller, proof };
+        const runId = randomUUID();
+        const bind = { managedId: test.row.id, enrolledMachineId: test.guest.id };
+        await withAuthenticatedTestApp(registerManagedMachineRoutes, async app => {
+            for (const [phase, route, payload, expected] of [
+                ['broad', 'policies', base, { machines: [{ id: test.row.id }] }],
+                ['exact', 'policies', { ...base, managedId: test.row.id }, { machines: [{ id: test.row.id }] }],
+                ['run', 'bind-preset-run', { ...base, ...bind, runId }, { code: 'admission_unavailable' }],
+                ['target', 'bind-preset-target', { ...base, ...bind, target: { kind: 'automation-run', runId } }, { code: 'admission_unavailable' }],
+            ] as const) {
+                const observed = await measure(`signed-managed-controller-${phase}`, () => app.inject({
+                    method: 'POST', url: `/v1/machines/managed/controller/${route}`,
+                    headers: { 'x-test-user-id': test.account.id }, payload,
+                }));
+                expect.soft(observed.value.json()).toMatchObject(expected);
+                expect.soft(observed.queries.filter(query => query.model === 'machine'
+                    && (query.method === 'findUnique' || query.method === 'findUniqueOrThrow')), phase).toHaveLength(1);
+            }
+        });
+    });
+
     it.runIf(process.env.HAPPIER_DB_PROVIDER === 'postgres')('reads the signed managed policy census and wake worklist in one snapshot', async () => {
         const { measurePostgresCreate } = await import('./managedProjectionVolume.testkit');
         const test = await setup();
