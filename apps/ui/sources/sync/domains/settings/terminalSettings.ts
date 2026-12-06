@@ -1,4 +1,7 @@
 import type { Settings } from './settings';
+import { isExtendedTerminalHost, isReleasedMachineTerminalHost, type TerminalHost } from './terminalHostValues';
+
+export { TERMINAL_HOSTS, type TerminalHost } from './terminalHostValues';
 
 export type TerminalSpawnOptions = {
     mode: 'tmux';
@@ -7,15 +10,14 @@ export type TerminalSpawnOptions = {
         isolated: boolean;
         tmpDir: string | null;
     };
-} | { mode: 'zellij' } | { mode: 'herdr'; herdr: { sessionName: string } } | { mode: 'agent_manager' };
-
-export const TERMINAL_HOSTS = ['none', 'tmux', 'zellij', 'herdr', 'agent_manager'] as const;
-export type TerminalHost = typeof TERMINAL_HOSTS[number];
+} | { mode: 'zellij' } | { mode: 'herdr'; herdr: { sessionName: string } } | { mode: 'herdr_core' } | { mode: 'agent_manager' };
 
 export const TERMINAL_HOST_DISPLAY_NAMES = {
     tmux: 'tmux',
     zellij: 'Zellij',
     herdr: 'Herdr',
+    // Herdr (the terminal app) and herdr-core (`hc`) are separate runtimes.
+    herdr_core: 'Herdr Core (hc)',
     agent_manager: 'agent-manager',
 } as const satisfies Record<Exclude<TerminalHost, 'none'>, string>;
 
@@ -24,10 +26,11 @@ type MachineTerminalHostSettings = Pick<Settings, 'sessionTmuxByMachineId' | 'se
 type TerminalHostSettings = AccountTerminalHostSettings & MachineTerminalHostSettings;
 
 export function buildAccountTerminalSettingsPatch(host: TerminalHost): AccountTerminalHostSettings {
+    const extended = isExtendedTerminalHost(host);
     return {
-        sessionTerminalHost: host === 'agent_manager' ? 'legacy' : host,
+        sessionTerminalHost: extended ? 'legacy' : host,
         sessionUseTmux: host === 'tmux',
-        sessionExtendedTerminalHost: host === 'agent_manager' ? host : null,
+        sessionExtendedTerminalHost: extended ? host : null,
     };
 }
 
@@ -40,7 +43,7 @@ export function readMachineTerminalHostOverride(settings: MachineTerminalHostSet
     if (host) return host;
     // Released UIs choosing Herdr or Zellij write the map above, which wins.
     const extendedHost = settings.sessionExtendedTerminalHostByMachineId?.[machineId];
-    if (extendedHost === 'agent_manager') return extendedHost;
+    if (isExtendedTerminalHost(extendedHost)) return extendedHost;
     return override ? 'none' : null;
 }
 
@@ -76,8 +79,8 @@ export function buildMachineTerminalSettingsPatch(params: {
             }),
             useTmux: host === 'tmux',
         };
-        if (host === 'herdr' || host === 'zellij') hostByMachineId[machineId] = host;
-        if (host === 'agent_manager') extendedHostByMachineId[machineId] = host;
+        if (isReleasedMachineTerminalHost(host)) hostByMachineId[machineId] = host;
+        if (isExtendedTerminalHost(host)) extendedHostByMachineId[machineId] = host;
     }
     return {
         sessionTmuxByMachineId: tmuxByMachineId,
@@ -109,7 +112,7 @@ export function resolveTerminalSpawnOptions(params: {
     if (selectedHost === 'none') return null;
     if (selectedHost === 'zellij') return { mode: 'zellij' };
     if (selectedHost === 'herdr') return { mode: 'herdr', herdr: { sessionName: 'default' } };
-    if (selectedHost === 'agent_manager') return { mode: 'agent_manager' };
+    if (isExtendedTerminalHost(selectedHost)) return { mode: selectedHost };
 
     // NOTE: empty string means "use current/most recent tmux session".
     const sessionName = (override ? normalizeTmuxSessionName(override.sessionName) : null)

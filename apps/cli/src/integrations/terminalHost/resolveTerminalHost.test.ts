@@ -54,6 +54,18 @@ describe('resolveTerminalHost', () => {
       .toMatchObject({ status: 'disabled', reason: 'agent_manager_unsupported_on_windows' });
     expect(resolveTerminalHost({ ...params, preference: 'auto' })).toMatchObject({ adapter: { kind: 'tmux' } });
   });
+  it('uses herdr-core only when explicitly selected, never as an automatic or Herdr substitute', () => {
+    const adapters = { herdr_core: adapter('herdr_core'), herdr: adapter('herdr'), tmux: adapter('tmux') };
+    const base = { platform: { os: 'linux', arch: 'x64' }, tmuxAvailable: true, zellijAvailable: false } as const;
+    expect(resolveTerminalHost({ ...base, preference: 'herdr_core', adapters }))
+      .toMatchObject({ status: 'resolved', adapter: { kind: 'herdr_core' } });
+    expect(resolveTerminalHost({ ...base, preference: 'auto', adapters }))
+      .toMatchObject({ status: 'resolved', adapter: { kind: 'tmux' } });
+    expect(resolveTerminalHost({ ...base, preference: 'herdr_core', adapters: { herdr: adapter('herdr'), tmux: adapter('tmux') } }))
+      .toMatchObject({ status: 'disabled', reason: 'herdr_core_unavailable' });
+    expect(resolveTerminalHost({ ...base, platform: { os: 'win32', arch: 'x64' }, preference: 'herdr_core', adapters }))
+      .toMatchObject({ status: 'disabled', reason: 'herdr_core_unsupported_on_windows' });
+  });
   it('prefers tmux on POSIX auto when tmux is available', () => {
     const result = resolveTerminalHost({
       preference: 'auto',

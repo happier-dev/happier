@@ -84,6 +84,8 @@ On macOS and Linux, a Happier CLI with agent-manager support can host sessions i
 agent-manager `0.50.0` or newer. Choose it in Session settings or in a machine override
 when it appears in the picker. Attaching to its rows also needs `tmux` on that machine.
 
+Development builds can also host unified Claude sessions in a running herdr-core (`hc`) server; `happier attach <session-id>` then runs `hc attach` on the session's terminal. See [Herdr Core](/sessions/claude-unified-terminal#herdr-core).
+
 ### Windows interactive-host sessions
 
 On **Windows**, tmux is often not the right answer. Happier also supports Windows-specific remote session modes:
@@ -110,7 +112,7 @@ In the app:
 
 1. Open **Settings**
 2. Open **Session**
-3. Choose **Terminal host for new sessions**: **None**, **tmux**, **zellij**, or **Herdr**
+3. Choose **Terminal host for new sessions**: **None**, **tmux**, **zellij**, or **Herdr** (development builds also list **Herdr Core (hc)**)
 
 New sessions with a real terminal surface start in the selected host. Server-backed Codex and OpenCode sessions open their local TUI against the same provider session. ACP and other headless runtimes stay headless. Machine details can override the account-wide choice.
 

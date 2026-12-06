@@ -66,6 +66,12 @@ describe('projectSyncedSessionAuthoringFields', () => {
         }));
     });
 
+    it('leaves a herdr-core terminal selection out of the synchronized draft', () => {
+        // Released draft readers reject the whole document on a terminal mode they do not know.
+        expect(projectSyncedSessionAuthoringFields({ terminal: { mode: 'herdr_core' } })).toEqual({});
+        expect(projectSyncedSessionAuthoringFields({ terminal: { mode: 'zellij' } })).toEqual({ terminal: { mode: 'zellij' } });
+    });
+
     it('isolates a malformed catalogued field without dropping valid siblings', () => {
         expect(projectSyncedSessionAuthoringFields({
             targetType: 'new_session',

@@ -1739,6 +1739,61 @@ inventory withdraws its choices; a failed discovery retains the last published
 choices. This accommodates V2's initially empty plugin inventory without polling
 or weakening validation against the server's current model inventory.
 
+herdr-core (`hc`, the terminal server behind the Herdr app) is a separate runtime from the
+Herdr terminal multiplexer: its API has terminals, labels and documents, not sessions,
+workspaces and panes. It is therefore its own explicit host, `herdr_core`, owned by
+`integrations/herdrCore`, and is never selected by `auto` or as a substitute for `herdr`.
+The implementation follows herdr-core's published protocol (generation 1, from `hc schema`
+and its `schema/README.md`, observed on `0.1.22`):
+
+- `endpoint.ts` resolves the client socket by herdr-core's documented endpoint order
+  (`HC_SOCKET`, `HC_TERMINAL_SOCKET` inside a terminal, then the directory selected for
+  `HC_SESSION` using the runtime, per-user, and state directory rules). It checks for a
+  socket only in that directory. It never starts a core. A missing socket fails launch closed
+  with `installation_unavailable`. A core is admitted by the protocol generation and methods
+  `hello` advertises, not by parsing a version.
+- `client.ts` speaks JSON-RPC over that socket, one request per plain-mode connection.
+  Literal input for runtime controls has no request method (`terminal.send` always submits and
+  `terminal.keys` accepts only named keys), so it uses a framed attach stream at the terminal's
+  current size and tags the bytes as `AUTOMATIC_INPUT` when negotiated, leaving herdr-core's
+  human quiet period and draft detection untouched. The client checks the program identity
+  in the attach reply and again after Core acknowledges detach, since detach can discard a
+  queued exit notification.
+- `adapter.ts` launches through the shared `terminalHost/launchSpec.ts` handoff (also used by
+  Herdr and Agent Manager), so launch environment never
+  crosses the host API. A herdr-core terminal starts in the core's environment, so the adapter
+  refuses a `preparedLaunch` (an optional native client whose spec expects its host to supply
+  the environment) as `not_started`. The adapter keeps the handoff when a launch error
+  could have occurred after dispatch. Liveness, adoption, input and `happier attach`
+  (`terminal/attachment/herdrCoreAttach.ts`) require a live process, the session label, and
+  the managed runner's command. Herdr Core can restart a lost kept terminal as a shell
+  with the same address and labels. Happier retires the attachment and leaves that shell available.
+  Herdr Core keeps a
+  finished terminal (its last screen and exit code) until it is removed, which tmux, zellij and
+  Herdr panes do not, so the shared confirmed-dead retirement in
+  `terminal/attachment/terminalHostDisposition.ts` calls the optional adapter hook
+  `releaseEndedHost`; the herdr-core adapter removes the record only when it is finished and
+  still describes the session's managed runner. A failure there is logged and never holds
+  the retirement. Placement copies `herdr.space` from the live terminal
+  whose folder most closely contains the session directory, the documented way for an
+  `hc`-started terminal to opt into a space; the app's layout document is not read.
+- Prompt delivery is one `terminal.send` under the shared prompt-submission owner and the
+  prompt write budget. A `blocked` status (a permission or question dialog) is read before
+  the write is authorized and defers with `permission_blocked`. The core holds a send while a
+  person has an unsent draft (up to 60 s) and cancels it when the client disconnects (observed
+  on `0.1.22`), so a send that outlives the budget is not delivered late.
+
+The daemon hosts only the provider-presentation launch on this host (the Claude unified
+terminal). `isTerminalPresentationHostable` in `daemon/spawnHooks.ts` refuses runner and
+optional-client presentations with a spawn error instead of running them outside the selected
+host; a provider with no terminal presentation starts headless, as with every other host. The
+daemon also admits the running core before spawning the runner, resolving the socket from the
+runner's environment (a session or profile environment can name another core), so a missing or
+unsupported core is a spawn refusal (`terminal_host_unavailable`) and not a failure inside the
+runner. Running a provider manually inside an `hc` terminal does not adopt that terminal.
+Session metadata records `terminal.herdrCore = { sessionName, socketPath, terminalId }`, and
+`happier attach` runs `hc attach <terminalId>` against the recorded socket.
+
 Herdr-specific transport lives in `integrations/herdr`. In current development source, the socket client maps
 Windows marker endpoints to Herdr's namespaced pipe address and preserves already-qualified pipe
 names regardless of prefix casing. This transport correction does not enable Windows direct terminal
