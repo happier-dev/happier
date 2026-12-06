@@ -1,13 +1,15 @@
 import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
+import { registeredBudgets } from '../../apps/stack/scripts/perf/journeys/registry.mjs';
 import { checkCensusBudgets, formatCensusBudgetBreach } from '../../apps/stack/scripts/perf/request-census.mjs';
 
 const byteMeasurements = { bodyWire: 'responseBodyWireBytes', encoded: 'encodedBytes', decoded: 'decodedBytes' };
 
 function endpointOrigins(base, head, { flow, metric }) {
   const [, byteEndpoint, byteField] = /^routeBytes:(.*):([^:]+)$/u.exec(metric) ?? [];
-  const endpoint = metric.startsWith('routes:') ? metric.slice('routes:'.length) : byteEndpoint;
+  const [, countGroup, countEndpoint] = /^(routes|idleRoutes|repeatReadsAfterSocket):(.+)$/u.exec(metric) ?? [];
+  const endpoint = countEndpoint ?? byteEndpoint;
   if (!endpoint) return '';
   const byteMeasurement = byteMeasurements[byteField];
   const labels = capture => {
@@ -27,8 +29,12 @@ function endpointOrigins(base, head, { flow, metric }) {
   };
   const hasCompleteBytes = (capture, values) => [...values.values()].every(value => value !== null) &&
     [...values.values()].reduce((sum, value) => sum + value, 0) === (capture.flows[flow].routeBytes?.[endpoint]?.[byteField] ?? 0);
-  const previous = labels(base);
   const current = labels(head);
+  if (countGroup === 'repeatReadsAfterSocket') {
+    // Repeated identical responses are projected by endpoint rather than by individual origin.
+    return ` | observed callers: ${[...current.keys()].slice(0, 3).join(', ') || 'unattributed'}`;
+  }
+  const previous = labels(base);
   if (byteMeasurement && (!hasCompleteBytes(base, previous) || !hasCompleteBytes(head, current))) {
     return ` | origin: ${[...current.keys()].slice(0, 3).join(', ') || 'unattributed'} (byte attribution unavailable)`;
   }
@@ -136,26 +142,48 @@ export async function rollingRequestCensus({ git, state, reportRed = () => {} })
     if (registration) {
       visited.add(registration);
       const fixture = registration.slice(0, -'.json'.length);
-      const name = `replay-${fixture}-${head}.json`;
-      if (completed.has(name) || names.includes(name)) continue;
-      let pair, result, range;
+      const headName = `replay-${fixture}-${head}.json`;
+      let config, revisionsToReplay;
       try {
-        const { base, budgets, replay } = JSON.parse(await readFile(join(fixtures, registration), 'utf8'));
-        if (base?.revision === head && base.fixture === fixture && budgets?.bed === fixture) continue;
+        config = JSON.parse(await readFile(join(fixtures, registration), 'utf8'));
+        if (config.journeys !== undefined) {
+          if (config.budgets !== undefined) throw new Error('Choose registered journey budgets or a measured fixture budget');
+          config.budgets = registeredBudgets(fixture, config.journeys);
+        }
+        const { base, budgets, replayAfter } = config;
         if (!history.has(base?.revision) || base.fixture !== fixture || budgets?.bed !== fixture ||
             !Object.keys(budgets.flows ?? {}).length || !checkCensusBudgets(base, budgets).ok) {
           throw new Error('Expected a calibrated, landed baseline for the registered fixture');
         }
-        range = `${base.revision}..${head}`;
-        await mkdir(inbox, { recursive: true });
-        const candidate = await runFixtureReplay({ replay, head, fixture, scratch: inbox });
-        pair = { base, head: candidate, budgets };
-        result = judge(pair, history);
-        await writeJson(join(inbox, name), pair);
+        if (replayAfter !== undefined && (!history.has(replayAfter) || history.get(replayAfter) > history.get(base.revision))) {
+          throw new Error('Expected replayAfter to be a landed commit at or after the calibrated baseline');
+        }
+        revisionsToReplay = replayAfter === undefined
+          ? [head]
+          : revisions.slice(0, history.get(replayAfter)).reverse();
       } catch (error) {
-        result = { status: 'INCOMPLETE', fixture, range, lines: [error.message] };
+        if (!completed.has(headName) && !names.includes(headName)) {
+          await publish(headName, { status: 'INCOMPLETE', fixture, lines: [error.message] });
+        }
+        continue;
       }
-      await publish(name, result);
+      const { base, budgets, replay } = config;
+      for (const revision of revisionsToReplay) {
+        const name = `replay-${fixture}-${revision}.json`;
+        if (revision === base.revision || completed.has(name) || names.includes(name)) continue;
+        const range = `${base.revision}..${revision}`;
+        let result;
+        try {
+          await mkdir(inbox, { recursive: true });
+          const candidate = await runFixtureReplay({ replay, head: revision, fixture, scratch: inbox });
+          const pair = { base, head: candidate, budgets };
+          result = judge(pair, history);
+          await writeJson(join(inbox, name), pair);
+        } catch (error) {
+          result = { status: 'INCOMPLETE', fixture, range, lines: [error.message] };
+        }
+        await publish(name, result);
+      }
       continue;
     }
     if (!names.length) {

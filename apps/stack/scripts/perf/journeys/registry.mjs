@@ -1,0 +1,84 @@
+import { readFile } from 'node:fs/promises';
+
+const phases = (start, end) => ({ start, end });
+export const controlledIdleWindowMs = 300_000;
+const route = (path, readiness) => ({ path, readiness });
+
+// Census and byte capture share the same browser window. Fixture collectors
+// supply observations through the census projection when the journey crosses
+// process boundaries or needs a provisioned resource.
+export const journeys = Object.freeze({
+  cold: { core: true, browser: { operation: 'cold' },
+    ade: { metric: 'A1-web-cold', ...phases('navigationStartMs', 'firstSessionRowPaintMs') } },
+  revisit: { browser: { operation: 'revisit' } },
+  idle60: { browser: { operation: 'idle60' } },
+  settings: { core: true, browser: route('/settings') },
+  accountSecurity: { core: true, browser: route('/settings/account/security', '[data-testid^="settings-account-security-"]') },
+  machines: { core: true, browser: route('/machines', '[data-testid="machines.index.collection:stage"]') },
+  notifications: { browser: route('/settings/notifications') },
+  store: { browser: route('/plugins') },
+  projects: { browser: route('/projects') },
+  inbox: { browser: route('/inbox') },
+  search: { browser: route('/search?q=message') },
+  newSession: { browser: route('/new') },
+  workflows: { browser: route('/workflows') },
+  workflow: { browser: { path: '/workflows/', option: 'workflow' } },
+  workflowRun: { browser: { path: '/workflows/runs/', option: 'workflow-run' } },
+  sessionShort: { browser: { operation: 'session', option: 'session-short' } },
+  session: { core: true, browser: { operation: 'session', option: 'session' } },
+  scrollBack: { browser: { operation: 'scrollBack', option: 'session' } },
+  switch: { core: true, browser: { operation: 'switch', option: 'session-2' },
+    ade: { metric: 'A11-warm-switch', ...phases('switchStartMs', 'sessionContentPaintedMs') } },
+  sessionBirthSmall: { core: true, fixture: 'small', steps: ['send first input', 'join launch action to Session', 'observe first visible text'],
+    ade: { metric: 'A4-first-request', ...phases('startTapMs', 'firstProviderRequestMs') } },
+  sessionBirthPopulated: { core: true, fixture: 'large', steps: ['send first input', 'join launch action to Session', 'observe first visible text'],
+    ade: { metric: 'A4-first-request', ...phases('startTapMs', 'firstProviderRequestMs') } },
+  workflowCreate: { core: true, steps: ['create Workflow', 'read back saved Workflow'] },
+  workflowExecute: { core: true, steps: ['run saved Workflow', 'observe terminal run state'] },
+  deploymentCreate: { core: true, steps: ['create Deployment with enrolled Machine', 'observe operational receipt'] },
+  sandboxCreate: { core: true, steps: ['create Sandbox or managed Machine', 'observe availability receipt'] },
+  home: { browser: route('/') },
+  turn: { browser: { operation: 'turn', option: 'session' } },
+  stream: { browser: { operation: 'stream', option: 'session' } },
+  stop: { browser: { operation: 'stop', option: 'session' } },
+  sendAfterStop: { browser: { operation: 'sendAfterStop', option: 'session' } },
+  idleVisible: { browser: { operation: 'idleVisible' }, budget: { idleMs: controlledIdleWindowMs } },
+  idleHidden: { browser: { operation: 'idleHidden' } },
+  resume: { browser: { operation: 'resume' } },
+});
+
+export function registeredBudgets(fixture, names) {
+  if (!Array.isArray(names) || !names.length || new Set(names).size !== names.length) {
+    throw new Error('Select distinct journeys for a registered budget');
+  }
+  return { bed: fixture, flows: Object.fromEntries(names.map(name => {
+    const budget = Object.hasOwn(journeys, name) ? journeys[name].budget : undefined;
+    if (!budget) throw new Error('No registered journey budget for ' + name);
+    return [name, budget];
+  })) };
+}
+
+export const browserJourneyNames = Object.keys(journeys).filter(name => journeys[name].browser);
+
+export function adeMetric(metric) {
+  return Object.values(journeys).find(journey => journey.ade?.metric === metric)?.ade;
+}
+
+export async function readJourneyDefinition(id, override) {
+  if (!/^[a-zA-Z0-9._-]+$/.test(id)) throw new Error('Invalid journey id');
+  const definition = JSON.parse(await readFile(override ?? new URL(`${id}.json`, import.meta.url), 'utf8'));
+  if (definition.id !== id) throw new Error('Journey id does not match definition');
+  return definition;
+}
+
+// Existing CI execution cases and their capture policies. Their executable
+// steps remain in the corresponding journey definitions in this directory.
+export const validationJourneys = [
+  { journey: 'J1', cache: 'cold', timing: true, question: 'How much work is required to restore into a populated Home?' },
+  { journey: 'J1', cache: 'warm', timing: true, pr: true, question: 'Does an authenticated Home reload perform more work?' },
+  { journey: 'J13', cache: 'warm', question: 'Does a settled Home create work with no named consumer?' },
+  { journey: 'J4-stream', cache: 'warm', pr: true, countRepeats: 2, question: 'Does another Session streaming invalidate unrelated mounted content?' },
+  { journey: 'J5', cache: 'warm', question: 'How much work is required to open New Session?' },
+  { journey: 'J14', cache: 'warm', question: 'Does one approval settle its exact Inbox item?' },
+  { journey: 'Stop', cache: 'warm', question: 'Does Stop reach and settle the actual Session lifecycle owner?' },
+];

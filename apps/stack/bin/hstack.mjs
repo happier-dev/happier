@@ -391,6 +391,7 @@ function shouldSkipBundledWorkspacePreflight(argv) {
   // Keep them available while an unrelated CLI/workspace publication owns the
   // shared build lock (notably for inspecting or repairing a running target).
   if (command === 'dev-targets' || command === 'dev-vm') return true;
+  if (command === 'perf') return true; // Observes an already prepared QA target.
 
   // The TUI must render before repository publication can block. Its long-lived
   // child delegates dependency admission to the server, daemon, and Expo owners,

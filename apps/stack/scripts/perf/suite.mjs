@@ -1,0 +1,183 @@
+import { execFile } from 'node:child_process';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { parseArgs, promisify } from 'node:util';
+import { summarizeAdemark } from './ademark.mjs';
+import { journeys, registeredBudgets } from './journeys/registry.mjs';
+import {
+  budgetsFromRuns, checkCensusBudgets, formatBytesTable, formatCensusBudgetBreach,
+  formatRequestDetailsTable, projectCensusObservation, runLive,
+} from './request-census.mjs';
+
+const suites = ['requests', 'bytes', 'ademark', 'timing', 'all', 'core'];
+const string = { type: 'string' };
+const options = Object.fromEntries([
+  'suite', 'flow', 'compare', 'out', 'observations', 'samples', 'platform', 'fixture', 'revision', 'budgets',
+  'cdp', 'page-id', 'ui', 'server', 'session', 'session-2', 'session-short',
+  'workflow', 'workflow-run', 'quiet-ms', 'max-ms', 'boot-ms', 'sql-header',
+].map(name => [name, string]));
+const load = async path => JSON.parse(await readFile(path, 'utf8'));
+const revision = /^[a-f0-9]{40}$/u;
+const platforms = ['web', 'native', 'tauri', 'backend'];
+
+async function loadComparison(ref, runs, cwd) {
+  try {
+    return await load(resolve(cwd, ref));
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  const { stdout } = await promisify(execFile)('git', ['rev-parse', '--verify', '--end-of-options', ref + '^{commit}'], { cwd });
+  const sha = stdout.trim();
+  const baseline = await load(join(runs, sha + '.json'));
+  if (baseline.revision !== sha) throw new Error('Baseline artifact does not identify the selected revision');
+  return baseline;
+}
+
+function timingRow(row) {
+  return Object.fromEntries(['windowMs', 'readyMs', 'firstRowMs', 'firstTextMs', 'startMs', 'stopMs']
+    .filter(field => Number.isFinite(row[field]) && row[field] >= 0).map(field => [field, row[field]]));
+}
+
+function compareSuite(run, baseline) {
+  if (run.fixture !== baseline.fixture || !run.fixture || run.platform !== baseline.platform) {
+    throw new Error('Comparison requires the same named fixture and platform');
+  }
+  if (run.platform === 'web' && !run.revision && baseline.revision) {
+    throw new Error('Comparison to an identified web capture requires the current loaded revision');
+  }
+  const flowNames = Object.keys(run.flows);
+  const timing = Object.fromEntries(flowNames.flatMap(flow => {
+    const before = baseline.flows?.[flow];
+    const after = run.flows[flow];
+    if (before?.status !== 'ok' || after.status !== 'ok') return [];
+    const metrics = Object.entries(after.timing).filter(([name]) => Number.isFinite(before.timing?.[name]));
+    if (before.ade?.metric === after.ade?.metric && after.ade && before.ade.n === after.ade.n) {
+      for (const field of ['p50', 'p90']) {
+        metrics.push([`ade.${field}`, after.ade[field]]);
+      }
+    }
+    return [[flow, Object.fromEntries(metrics.map(([name, value]) => {
+      const prior = name.startsWith('ade.') ? before.ade[name.slice(4)] : before.timing[name];
+      return [name, { before: prior, after: value, delta: value - prior }];
+    }))]];
+  }));
+  if (['timing', 'ademark'].includes(run.suite)) {
+    const notRun = flowNames.filter(flow => !Object.keys(timing[flow] ?? {}).length);
+    return { ok: !notRun.length, timing, failures: [], notRun };
+  }
+  const comparable = flowNames.filter(flow => baseline.flows?.[flow]?.status === 'ok' && Number.isSafeInteger(baseline.flows[flow].requests));
+  const absent = flowNames.filter(flow => !comparable.includes(flow));
+  const baselineCensus = { flows: Object.fromEntries(comparable.map(flow => [flow, baseline.flows[flow]])) };
+  const measureBytes = ['bytes', 'all', 'core'].includes(run.suite);
+  const unavailable = [];
+  if (measureBytes) {
+    for (const [flow, row] of Object.entries(baselineCensus.flows)) {
+      if (!Number.isSafeInteger(row.bytes?.httpEncoded) || !Number.isSafeInteger(row.bytes?.httpDecoded)
+        || Object.keys(row.routes ?? {}).some(route => !Number.isSafeInteger(row.routeBytes?.[route]?.encoded)
+          || !Number.isSafeInteger(row.routeBytes?.[route]?.decoded))) {
+        unavailable.push(flow);
+        delete baselineCensus.flows[flow];
+      }
+    }
+  }
+  const result = checkCensusBudgets(run, budgetsFromRuns([baselineCensus], run.fixture, measureBytes ? ['httpEncoded', 'httpDecoded'] : []));
+  const notRun = [...absent, ...unavailable, ...result.notRun];
+  return { ok: result.ok && !notRun.length, timing, failures: result.failures, notRun };
+}
+
+export async function runSuite(args, cwd = process.cwd()) {
+  const { values } = parseArgs({ args, options });
+  const { suite, flow, observations, samples, cdp } = values;
+  if (!suites.includes(suite)) throw new Error('Expected --suite ' + suites.join('|'));
+  if (flow && !Object.hasOwn(journeys, flow)) throw new Error('Unknown journey ' + flow);
+  if (cdp && (!values.ui || !values.server)) throw new Error('--cdp requires --ui and --server');
+  if (!observations && !samples && !cdp) throw new Error('Provide --cdp, --observations, or --samples');
+  const observation = observations ? await load(resolve(cwd, observations)) : null;
+  const samplesCapture = samples ? await load(resolve(cwd, samples)) : null;
+  const platform = values.platform ?? observation?.platform ?? samplesCapture?.platform ?? 'web';
+  if (!platforms.includes(platform) || (cdp && platform !== 'web')
+    || [observation, samplesCapture].some(input => input?.platform && input.platform !== platform)) {
+    throw new Error('The capture and runner must use the same platform');
+  }
+  const fixture = values.fixture ?? observation?.fixture ?? samplesCapture?.bed ?? null;
+  if (fixture !== null && (typeof fixture !== 'string' || !/^[a-z0-9._-]+$/iu.test(fixture))
+    || (observation?.fixture && observation.fixture !== fixture)
+    || (samplesCapture && samplesCapture.bed !== fixture)) throw new Error('Capture fixture identities must match');
+  const rev = values.revision ?? observation?.revision ?? samplesCapture?.rev ?? null;
+  if (rev !== null && (typeof rev !== 'string' || !revision.test(rev))
+    || (observation?.revision && observation.revision !== rev) || (samplesCapture && samplesCapture.rev !== rev)) throw new Error('Capture revisions must match');
+  const names = flow ? [flow] : Object.keys(journeys).filter(name => {
+    const journey = journeys[name];
+    if (suite === 'core') return journey.core;
+    if (suite === 'ademark') return journey.ade && samplesCapture?.flows?.[name];
+    return Object.hasOwn(observation?.flows ?? {}, name) || (cdp && journey.core)
+      || Object.hasOwn(samplesCapture?.flows ?? {}, name);
+  });
+  if (!names.length) throw new Error('The input has no matching registered journeys');
+  const liveNames = cdp ? names.filter(name => journeys[name].browser) : [];
+  const live = liveNames.length ? await runLive({ ...values, flows: liveNames.join(','), requests: true }) : null;
+  const run = { version: 1, suite, platform, fixture, revision: rev, at: new Date().toISOString(), flows: {} };
+  const requireCensus = suite !== 'ademark' && !(suite === 'timing' && !observation && !cdp);
+  const requireAde = suite === 'ademark';
+  let incomplete = false;
+  for (const name of names) {
+    const input = observation?.flows?.[name];
+    const row = live?.flows[name] ?? (Array.isArray(input?.requests) && Array.isArray(input?.frames)
+      ? projectCensusObservation(name, input) : null);
+    const ade = journeys[name].ade;
+    const markSamples = samplesCapture?.flows?.[name];
+    const marks = ade && Array.isArray(markSamples) && markSamples.length
+      ? summarizeAdemark({ ...samplesCapture, metric: ade.metric, samples: markSamples }, markSamples.length) : null;
+    if (journeys[name].fixture && fixture !== journeys[name].fixture && input) {
+      throw new Error('Journey ' + name + ' requires fixture ' + journeys[name].fixture);
+    }
+    const status = (requireCensus && row?.status !== 'ok') || (requireAde && !marks) || (!row && !marks)
+      ? row?.status === 'failed' ? 'failed' : 'not-run' : 'ok';
+    run.flows[name] = { ...row, status, timing: timingRow(live?.flows[name] ?? input ?? {}), ade: marks };
+    if (markSamples && marks) run.flows[name].ade.samples = markSamples.map(sample => ({
+      [ade.start]: sample[ade.start], [ade.end]: sample[ade.end],
+    }));
+    incomplete ||= status !== 'ok';
+  }
+  const runs = resolve(cwd, '.happier/qa/perf/suites');
+  if (values.compare) {
+    run.comparison = compareSuite(run, await loadComparison(values.compare, runs, cwd));
+  }
+  const budgeted = names.filter(name => journeys[name].budget);
+  if (values.budgets || (budgeted.length && requireCensus)) {
+    const configured = values.budgets ? await load(resolve(cwd, values.budgets)) : registeredBudgets(fixture, budgeted);
+    if (configured.bed !== fixture) throw new Error('Named fixture must match the measured budget');
+    const flows = Object.fromEntries(names.filter(name => Object.hasOwn(configured.flows, name))
+      .map(name => [name, configured.flows[name]]));
+    const result = checkCensusBudgets(run, { ...configured, flows });
+    const missing = values.budgets ? names.filter(name => !Object.hasOwn(flows, name)) : [];
+    run.budgets = { ok: result.ok && !missing.length, failures: result.failures, notRun: [...result.notRun, ...missing] };
+  }
+  const output = resolve(cwd, values.out ?? join(runs, run.at.replace(/[:.]/gu, '-') + '-' + process.pid + '.json'));
+  await mkdir(dirname(output), { recursive: true });
+  await writeFile(output, JSON.stringify(run, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+  console.log('| Flow | Status | HTTP requests | Window ms | ADE p50 ms | ADE p90 ms |');
+  console.log('| --- | --- | ---: | ---: | ---: | ---: |');
+  for (const [name, row] of Object.entries(run.flows)) {
+    console.log(`| ${name} | ${row.status} | ${row.requests ?? '—'} | ${row.windowMs ?? '—'} | ${row.ade?.p50 ?? '—'} | ${row.ade?.p90 ?? '—'} |`);
+  }
+  if (['bytes', 'all', 'core'].includes(suite)) console.log(formatBytesTable(run));
+  const table = formatRequestDetailsTable(run);
+  if (table) console.log(table);
+  for (const verdict of [run.budgets, run.comparison].filter(Boolean)) {
+    for (const failure of verdict.failures) console.log(formatCensusBudgetBreach(failure));
+    for (const name of verdict.notRun) console.log(`NOT RUN ${name}`);
+  }
+  if (run.comparison?.timing) {
+    console.log('| Flow | Timing metric | Before ms | After ms | Delta ms |');
+    console.log('| --- | --- | ---: | ---: | ---: |');
+    for (const [name, metrics] of Object.entries(run.comparison.timing)) {
+      for (const [metric, values] of Object.entries(metrics)) {
+        console.log(`| ${name} | ${metric} | ${values.before} | ${values.after} | ${values.delta} |`);
+      }
+    }
+  }
+  console.log(output);
+  if (run.comparison?.failures.length || run.budgets?.failures.length) return 1;
+  return incomplete || run.comparison?.ok === false || run.budgets?.ok === false ? 2 : 0;
+}

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, readdir, rm, watch, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, watch, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
 
+const boardPoster = fileURLToPath(new URL('../board/postBoardEntry.mjs', import.meta.url));
 const verifier = fileURLToPath(new URL('./commitPackageTypecheck.mjs', import.meta.url));
 
 test('rolling census judges landed ranges newest first independently of the type verdict lock', async t => {
@@ -72,7 +73,7 @@ test('rolling census judges landed ranges newest first independently of the type
   assert.equal((await published).status, 'GREEN');
 });
 
-test('a post-commit kick replays the newest landed revision and reports endpoint origins', async t => {
+test('a post-commit kick replays every enrolled revision and posts endpoint origins to the board', async t => {
   const repo = await mkdtemp(join(tmpdir(), 'happier-rolling-census-replay-'));
   t.after(() => rm(repo, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
@@ -84,7 +85,7 @@ test('a post-commit kick replays the newest landed revision and reports endpoint
     return git('rev-parse', 'HEAD');
   };
   const base = commit('measured baseline');
-  const skipped = commit('superseded before replay');
+  const intermediate = commit('superseded before replay');
   const head = commit('candidate');
   const state = join(repo, 'state');
   const fixture = 'retained-small';
@@ -109,14 +110,21 @@ test('a post-commit kick replays the newest landed revision and reports endpoint
   });
   await mkdir(registration, { recursive: true });
   await mkdir(results, { recursive: true });
+  const board = join(repo, '.project', 'plans', '2026-10-26-implementation', 'BOARD.md');
+  await mkdir(join(board, '..'), { recursive: true });
+  await writeFile(board, '# Coordination board\n');
+  await mkdir(join(repo, 'scripts', 'board'), { recursive: true });
+  await copyFile(boardPoster, join(repo, 'scripts', 'board', 'postBoardEntry.mjs'));
   await writeFile(replay, `import { appendFile, writeFile } from 'node:fs/promises';
 const [revision, fixture, output] = process.argv.slice(2);
 await appendFile(${JSON.stringify(attempts)}, revision + '\\n');
-if (revision !== ${JSON.stringify(head)} || fixture !== ${JSON.stringify(fixture)}) process.exit(2);
-await writeFile(output, ${JSON.stringify(JSON.stringify(capture(head, 2, 100)))});
+if (fixture !== ${JSON.stringify(fixture)}) process.exit(2);
+const captures = ${JSON.stringify({ [intermediate]: capture(intermediate, 1, 80), [head]: capture(head, 2, 100) })};
+await writeFile(output, JSON.stringify(captures[revision]));
 `);
   await writeFile(join(registration, fixture + '.json'), JSON.stringify({
     replay: [process.execPath, replay],
+    replayAfter: base,
     base: capture(base, 1, 80),
     budgets: { bed: fixture, flows: { birth: { requests: 1, routes: { [route]: 1 },
       bytes: { httpBodyWire: 80 }, routeBytes: { [route]: { bodyWire: 80 } } } } },
@@ -124,6 +132,17 @@ await writeFile(output, ${JSON.stringify(JSON.stringify(capture(head, 2, 100)))}
   const run = mode => spawnSync(process.execPath, [verifier, mode], {
     cwd: repo, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state }, encoding: 'utf8',
   });
+  const boardUpdates = watch(join(board, '..'), { signal: AbortSignal.timeout(10_000) });
+  const posted = (async () => {
+    for await (const event of boardUpdates) {
+      if (event.filename !== 'BOARD.md') continue;
+      const content = await readFile(board, 'utf8');
+      if (content.includes(`RED ${base}..${head}`)) return content;
+    }
+  })();
+  // Handle an early assertion failure before awaiting the board observation.
+  posted.catch(() => {});
+  t.after(() => boardUpdates.return());
   await withWorkspaceBundleLock(async () => {
     const updates = watch(results, { signal: AbortSignal.timeout(10_000) });
     const published = (async () => {
@@ -138,9 +157,14 @@ await writeFile(output, ${JSON.stringify(JSON.stringify(capture(head, 2, 100)))}
       && line.includes('ui / change-feed / hydrate / client.ts#read (+1 request)')), result.lines.join('\n'));
     assert.ok(result.lines.some(line => line.includes(`RED ${base}..${head} birth routeBytes:${route}:bodyWire: 100 > 80 (+20)`)
       && line.endsWith('daemon / change-feed / hydrate / sync.ts#read (+20 B)')), result.lines.join('\n'));
-    assert.equal(await readFile(attempts, 'utf8'), head + '\n');
+    assert.equal(await readFile(attempts, 'utf8'), intermediate + '\n' + head + '\n');
+    const intermediateVerdict = await readFile(join(results, `replay-${fixture}-${intermediate}.json`), 'utf8');
+    assert.equal(JSON.parse(intermediateVerdict).status, 'GREEN');
     const pair = JSON.parse(await readFile(join(state, 'census', 'inbox', resultName), 'utf8'));
     assert.equal(pair.head.revision, head);
-    assert.notEqual(pair.head.revision, skipped);
+    const handoff = await posted;
+    assert.match(handoff, /FLOW-CENSUS-1206 → P03 ORCH — CLAIM — Request budget RED/u);
+    assert.ok(handoff.includes(`RED ${base}..${head} birth routes:${route}: 2 > 1 (+1)`));
+    assert.ok(handoff.includes('client.ts#read (+1 request)'));
   }, { lockPath: join(state, 'rolling.lock') });
 });

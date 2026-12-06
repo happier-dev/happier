@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { shouldIncludeLogRecord, compareRuns, formatJourneyGap, safeUrl, summarizeJourneyPhases, summarizeLogs, transferCounts } from './analysis.mjs';
+import { readJourneyDefinition } from './journeys/registry.mjs';
 import { startCapture } from './capture.mjs';
 import { evaluateSettledHome } from './profiling.mjs';
 import { readLocalJourneyRecords, startHostObserver } from './host-snapshot.mjs';
@@ -76,8 +77,7 @@ async function compare(before, after) {
 }
 
 async function journey(id, options, runtime = {}) {
-  if (!/^[a-zA-Z0-9._-]+$/.test(id)) throw new Error('Invalid journey id');
-  const definition = runtime.definition ?? JSON.parse(await readFile(options.journey ?? join(here, 'journeys', `${id}.json`), 'utf8'));
+  const definition = runtime.definition ?? await readJourneyDefinition(id, options.journey);
   if (definition.id !== id) throw new Error('Journey id does not match definition');
   const session = options.session;
   if (typeof session !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(session)) throw new Error('--session=<lane> is required');
@@ -408,6 +408,15 @@ async function printRecentJourneys([countOption, ...paths]) {
 
 export async function runPerformanceCli(argv = process.argv.slice(2), runtime = {}) {
   const [mode, id, after] = argv;
+  if (mode === 'run') {
+    try {
+      process.exitCode = await (await import('./suite.mjs')).runSuite(argv.slice(1), process.env.HAPPIER_STACK_INVOKED_CWD);
+    } catch (error) {
+      console.error(error.message);
+      process.exitCode = 1;
+    }
+    return;
+  }
   if (mode === 'recent') return await printRecentJourneys(argv.slice(1));
   if (mode === 'ademark' || mode === 'paired') {
     try {
@@ -426,7 +435,7 @@ export async function runPerformanceCli(argv = process.argv.slice(2), runtime = 
   }));
   if (mode === 'compare' && id && after) await compare(id, after);
   else if (mode === 'journey' && id) await journey(id, options, runtime).catch(error => { console.error(error.message); process.exitCode = 1; });
-  else console.log('node apps/ui/scripts/perf/agentBrowserUiPerfAudit.mjs journey J1|J13|J13-settled --session=P0-H --cdp=http://127.0.0.1:PORT --url=QA_URL --home-selector=CSS --cache=cold|warm --ui-mode=export|dev --capture-mode=timing|counts [--profiling] [--backend-profile=server,daemon] [--restore-stdin] [--out=NEW_DIRECTORY] [--journey=JSON_PATH] [--page-id=ID]\nnode apps/ui/scripts/perf/agentBrowserUiPerfAudit.mjs compare BEFORE_DIRECTORY AFTER_DIRECTORY\nnode apps/stack/scripts/perf/perf.mjs ademark --bed NAME --host HOST --n COUNT --samples PATH\nnode apps/stack/scripts/perf/perf.mjs recent --last=N LOCAL_LOG [LOCAL_LOG ...]\nnode apps/stack/scripts/perf/perf.mjs paired CONFIG.json\nnode apps/stack/scripts/perf/perf.mjs ademark --paired CONFIG.json');
+  else console.log('hstack perf run --suite requests|bytes|ademark|timing|all|core [--flow NAME] [--compare REF]\nnode apps/ui/scripts/perf/agentBrowserUiPerfAudit.mjs journey J1|J13|J13-settled --session=P0-H --cdp=http://127.0.0.1:PORT --url=QA_URL --home-selector=CSS --cache=cold|warm --ui-mode=export|dev --capture-mode=timing|counts [--profiling] [--backend-profile=server,daemon] [--restore-stdin] [--out=NEW_DIRECTORY] [--journey=JSON_PATH] [--page-id=ID]\nnode apps/ui/scripts/perf/agentBrowserUiPerfAudit.mjs compare BEFORE_DIRECTORY AFTER_DIRECTORY\nnode apps/stack/scripts/perf/perf.mjs ademark --bed NAME --host HOST --n COUNT --samples PATH\nnode apps/stack/scripts/perf/perf.mjs recent --last=N LOCAL_LOG [LOCAL_LOG ...]\nnode apps/stack/scripts/perf/perf.mjs paired CONFIG.json\nnode apps/stack/scripts/perf/perf.mjs ademark --paired CONFIG.json');
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await runPerformanceCli();

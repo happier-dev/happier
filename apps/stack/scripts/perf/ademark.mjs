@@ -2,17 +2,13 @@ import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { percentile } from './analysis.mjs';
 
-const clocksByMetric = {
-  'A1-web-cold': ['navigationStartMs', 'firstSessionRowPaintMs'],
-  'A11-warm-switch': ['switchStartMs', 'sessionContentPaintedMs'],
-  'A4-first-request': ['startTapMs', 'firstProviderRequestMs'],
-};
+import { adeMetric } from './journeys/registry.mjs';
 
 export async function replayAdemarkSamples(args) {
   if (args[0] === '--paired' && args.length === 2) {
     const { runPairedCommands } = await import('./paired-command.mjs');
     return await runPairedCommands(args[1], (run, { bed, host, metric }) => {
-      if (!bed || !host || !Object.hasOwn(clocksByMetric, metric) || run?.metric !== metric
+      if (!bed || !host || !adeMetric(metric) || run?.metric !== metric
           || run.bed !== bed || run.host !== host || run.unit !== 'ms'
           || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(run.rev)
           || !Number.isFinite(run.p50) || run.p50 < 0) {
@@ -44,18 +40,22 @@ export async function replayAdemarkSamples(args) {
   if (input?.bed !== bed || input.host !== host) {
     throw new Error('ADEMark samples must match the selected bed and host');
   }
-  const { rev, at, metric, samples } = input;
+  return summarizeAdemark(input, n, values['include-bed']);
+}
+
+export function summarizeAdemark(input, n, includeBed = false) {
+  const { rev, at, metric, samples, host, bed } = input;
   if (typeof rev !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(rev)
       || typeof at !== 'string' || !Number.isFinite(Date.parse(at)) || new Date(at).toISOString() !== at) {
     throw new Error('ADEMark samples require a full revision and a UTC ISO capture timestamp');
   }
-  if (typeof metric !== 'string' || !Object.hasOwn(clocksByMetric, metric)) {
+  if (typeof metric !== 'string' || !adeMetric(metric)) {
     throw new Error('Unknown ADEMark timing metric');
   }
   if (!Array.isArray(samples) || samples.length !== n) {
     throw new Error('ADEMark sample count does not match --n');
   }
-  const [start, end] = clocksByMetric[metric];
+  const { start, end } = adeMetric(metric);
   const durations = samples.map((sample, index) => {
     const startMs = sample?.[start];
     const endMs = sample?.[end];
@@ -65,5 +65,5 @@ export async function replayAdemarkSamples(args) {
     }
     return durationMs;
   });
-  return { metric, unit: 'ms', n, ...(values['include-bed'] ? { bed } : {}), p50: percentile(durations, .5), p90: percentile(durations, .9), host, rev, at };
+  return { metric, unit: 'ms', n, ...(includeBed ? { bed } : {}), p50: percentile(durations, .5), p90: percentile(durations, .9), host, rev, at };
 }

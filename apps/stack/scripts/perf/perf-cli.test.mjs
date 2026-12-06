@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { runNodeCapture } from '../testkit/core/run_node_capture.mjs';
@@ -83,4 +83,59 @@ test('local history reports a missing first-text boundary even when elapsed cove
   assert.equal(result.code, 2, result.stderr);
   assert.match(result.stdout, /session-creation.*INCOMPLETE/);
   assert.match(result.stdout, /Missing journey boundary: first_assistant_text/);
+});
+
+test('perf run projects one named observation and detects an extra attributed request against its baseline', async t => {
+  const temp = await createTempFixture(t, { prefix: 'perf-suite-' });
+  const script = fileURLToPath(new URL('./perf.mjs', import.meta.url));
+  const input = temp.path('capture.json');
+  const before = temp.path('before.json');
+  const after = temp.path('after.json');
+  const request = { method: 'GET', url: '/v1/settings?cursor=secret', process: 'ui',
+    origin: '1;ui;settings;open;settings.ts#onNavigation;', trigger: 'route-open', phase: 'action',
+    requestBytes: 0, decodedBytes: 14, encodedBytes: 70, sqlStatements: 0, durationMs: 21 };
+  const capture = requests => writeFile(input, JSON.stringify({
+    fixture: 'small', flows: { settings: { requests, frames: [], windowMs: 40, readyMs: 22 } },
+  }));
+  const args = ['run', '--suite', 'requests', '--flow', 'settings', '--observations', input];
+  await capture([request]);
+  const baseline = await runNodeCapture([script, ...args, '--out', before]);
+  assert.equal(baseline.code, 0, baseline.stderr);
+  const saved = await readFile(before, 'utf8');
+  assert.doesNotMatch(saved, /cursor=secret/);
+  const settings = JSON.parse(saved).flows.settings;
+  assert.deepEqual(settings.timing, { windowMs: 40, readyMs: 22 });
+  const row = settings.requestDetails[0];
+  assert.deepEqual([row.endpoint, row.callSite, row.trigger, row.phase, row.requestBytes, row.decodedBytes, row.sqlStatements, row.durationMs],
+    ['GET /v1/settings', 'settings.ts#onNavigation', 'route-open', 'action', 0, 14, 0, 21]);
+  await capture([request, request]);
+  const changed = await runNodeCapture([script, ...args, '--compare', before, '--out', after]);
+  assert.equal(changed.code, 1, changed.stderr);
+  assert.match(changed.stdout, /settings\.ts#onNavigation/);
+  assert.equal(JSON.parse(await readFile(after, 'utf8')).comparison.ok, false);
+});
+
+test('native and Tauri ADE imports use the same markers, retain per-repeat evidence, and compare matched samples', async t => {
+  const temp = await createTempFixture(t, { prefix: 'perf-ade-suite-' });
+  const script = fileURLToPath(new URL('./perf.mjs', import.meta.url));
+  const path = temp.path('samples.json');
+  for (const platform of ['native', 'tauri']) {
+    const before = temp.path(platform + '-before.json');
+    const after = temp.path(platform + '-after.json');
+    const args = ['run', '--suite', 'ademark', '--flow', 'switch', '--platform', platform, '--samples', path];
+    const sample = values => writeFile(path, JSON.stringify({
+      platform, bed: 'test-fixture', host: 'qa', rev: 'a'.repeat(40), at: '2026-12-06T00:00:00.000Z',
+      flows: { switch: values.map(value => ({ switchStartMs: 100, sessionContentPaintedMs: 100 + value })) },
+    }));
+    await sample([10, 20, 40]);
+    const baseline = await runNodeCapture([script, ...args, '--out', before]);
+    assert.equal(baseline.code, 0, baseline.stderr);
+    await sample([9, 18, 30]);
+    const compared = await runNodeCapture([script, ...args, '--out', after, '--compare', before]);
+    assert.equal(compared.code, 0, compared.stderr);
+    const saved = JSON.parse(await readFile(after, 'utf8'));
+    assert.equal(saved.flows.switch.ade.p90, 30);
+    assert.deepEqual(saved.comparison.timing.switch['ade.p50'], { before: 20, after: 18, delta: -2 });
+    assert.equal(saved.flows.switch.ade.samples.length, 3);
+  }
 });

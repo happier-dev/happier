@@ -14,11 +14,14 @@ import { deflateRawSync } from 'node:zlib';
 import { randomBytes } from 'node:crypto';
 import { RPC_METHODS } from '../../../../packages/protocol/src/rpc/methods.ts';
 import { compactRequestOriginFrame, encodeRequestOrigin, readRequestOrigin, REQUEST_ORIGIN_HEADER } from '../../../../packages/protocol/src/telemetryRequestOrigin.ts';
+import { browserJourneyNames, controlledIdleWindowMs, journeys } from './journeys/registry.mjs';
 import { networkRouteClass, requestFingerprint, safeUrl, socketFrameClassification } from './analysis.mjs';
 
 // Route classes that materialize collections, including paged reads.
 export const SNAPSHOT_ROUTE_CLASSES = Object.freeze(['session-read-batch', 'session-list', 'organization-full', 'machine-list', 'artifact-list']);
 const TOTALS = ['requests', 'socketEvents', 'snapshotReads', 'commits', 'renders'];
+const transportRoute = /^(?:GET|POST) \/v1\/updates\/?$/u;
+const COUNT_GROUPS = ['routes', 'socket', 'repeatReadsAfterSocket'];
 const RESPONSE_BYTE_FIELDS = { httpEncoded: 'encoded', httpDecoded: 'decoded', httpBodyWire: 'bodyWire' };
 
 function responseByteField(metric) {
@@ -137,7 +140,7 @@ function attributedRpcCall(frame, salt) {
     const { traceId, requestId, requestOrigin, ...callContent } = call;
     return { endpoint: `RPC ${knownRpcMethods.has(method) ? method : 'other'}`,
       timestamp: frame.timestamp, process: frame.process ?? 'ui', origin: readRequestOrigin(requestOrigin),
-      phase: frame.phase, trigger: frame.trigger,
+      phase: frame.phase, trigger: frame.trigger, requestBytes: Buffer.byteLength(payload),
       fingerprint: requestFingerprint({ method: 'RPC', postData: JSON.stringify(callContent) }, salt) };
   } catch {
     return null;
@@ -147,6 +150,15 @@ function attributedRpcCall(frame, salt) {
 // Timing identifies the measured phase. Only a collector that observes a
 // causal trigger can supply its code; a browser initiator type is separate.
 const captureCode = value => typeof value === 'string' && /^[a-z][a-z0-9-]{0,63}$/u.test(value) ? value : 'unobserved';
+
+const requestMeasurements = ['durationMs', 'requestBytes', 'encodedBytes', 'decodedBytes', 'responseBodyWireBytes', 'sqlStatements'];
+const observedMetric = (request, metric) => metric === 'durationMs'
+  ? Number.isFinite(request[metric]) && request[metric] >= 0 : isByteCount(request[metric]);
+
+function compactInitiatorFrame(frame) {
+  return compactRequestOriginFrame(frame)
+    ?? /\/(?:_expo\/static\/js\/web\/)([a-z0-9._-]+\.js:[1-9]\d{0,7}:[1-9]\d{0,7})$/iu.exec(frame)?.[1];
+}
 
 function summarizeRequestAttribution({ flow, requests, frames, pushWindows, usableAt, includeRequests }) {
   const requestDetails = [];
@@ -165,7 +177,9 @@ function summarizeRequestAttribution({ flow, requests, frames, pushWindows, usab
     const callSite = origin?.callSite ?? 'unattributed';
     if (includeRequests) {
       requestDetails.push({ order: requestDetails.length + 1, endpoint, process, owner, purpose, callSite,
-        phase: captureCode(request.phase), trigger: captureCode(request.trigger), initiator: captureCode(request.initiator) });
+        phase: captureCode(request.phase), trigger: captureCode(request.trigger), initiator: captureCode(request.initiator),
+        initiatorStack: Array.isArray(request.initiatorStack) ? request.initiatorStack.filter(frame => typeof frame === 'string').map(compactInitiatorFrame).filter(Boolean) : [],
+        ...Object.fromEntries(requestMeasurements.filter(metric => observedMetric(request, metric)).map(metric => [metric, request[metric]])) });
     }
     const key = JSON.stringify([flow, endpoint, process, owner, purpose, callSite]);
     const entry = groups.get(key) ?? {
@@ -175,9 +189,9 @@ function summarizeRequestAttribution({ flow, requests, frames, pushWindows, usab
     };
     groups.set(key, entry);
     entry.row.count++;
-    for (const metric of ['durationMs', 'requestBytes', 'encodedBytes', 'decodedBytes', 'responseBodyWireBytes']) {
+    for (const metric of requestMeasurements) {
       const observed = request[metric];
-      if (!Number.isFinite(observed) || observed < 0) continue;
+      if (!observedMetric(request, metric)) continue;
       const measurements = entry.row.measurements ??= {};
       const measurement = measurements[metric] ??= { count: 0, total: 0 };
       measurement.count++;
@@ -264,6 +278,21 @@ function accountChangeKinds(payload) {
   } catch { return []; }
 }
 
+function idleApplicationRoutes(observed, idleMs) {
+  if (observed.idleMs !== idleMs || !isByteCount(observed.windowMs) || observed.windowMs < idleMs ||
+      !observed.routes || !Array.isArray(observed.attribution)) return null;
+  const routes = Object.entries(observed.routes);
+  if (!routes.every(([, count]) => isByteCount(count)) ||
+      routes.reduce((total, [, count]) => total + count, 0) !== observed.requests) return null;
+  const application = new Map(routes.filter(([route]) => !transportRoute.test(route)));
+  for (const row of observed.attribution) {
+    if (!row.endpoint?.startsWith('RPC ')) continue;
+    if (!isByteCount(row.count)) return null;
+    application.set(row.endpoint, (application.get(row.endpoint) ?? 0) + row.count);
+  }
+  return application;
+}
+
 // Budget = the accepted measured count. Any flow total, route or socket key above
 // its budget fails; a key without a budget has budget 0. Decreases are reported
 // so the budget can be lowered deliberately.
@@ -272,6 +301,16 @@ export function checkCensusBudgets(run, budgets) {
   for (const [flow, budget] of Object.entries(budgets.flows ?? {})) {
     const observed = run.flows?.[flow];
     if (!observed || observed.status !== 'ok') { notRun.push(flow); continue; }
+    if (budget.idleMs !== undefined) {
+      if (budget.idleMs !== controlledIdleWindowMs) throw new Error(`Invalid ${flow} idle window budget`);
+      const routes = idleApplicationRoutes(observed, budget.idleMs);
+      if (!routes) { notRun.push(flow); continue; }
+      for (const [route, count] of routes) {
+        if (count > 0) failures.push({ flow, metric: `idleRoutes:${route}`, budget: 0, observed: count });
+      }
+      continue;
+    }
+    if (budget.repeatReadsAfterSocket && !observed.repeatReadsAfterSocket) { notRun.push(flow); continue; }
     const byteMetrics = Object.keys(budget.bytes ?? {});
     if (byteMetrics.some(metric => {
       const field = responseByteField(metric);
@@ -287,7 +326,8 @@ export function checkCensusBudgets(run, budgets) {
       else if (actual < allowed) decreases.push({ flow, metric, budget: allowed, observed: actual });
     };
     for (const total of TOTALS) compare(total, observed[total], budget[total]);
-    for (const group of ['routes', 'socket']) {
+    for (const group of COUNT_GROUPS) {
+      if (group === 'repeatReadsAfterSocket' && !budget[group]) continue;
       for (const key of new Set([...Object.keys(budget[group] ?? {}), ...Object.keys(observed[group] ?? {})])) {
         compare(`${group}:${key}`, observed[group]?.[key], budget[group]?.[key]);
       }
@@ -309,14 +349,17 @@ export function formatCensusBudgetBreach({ flow, metric, observed, budget }, com
     : `OVER BUDGET ${flow} ${metric}: ${observed} > ${budget}`;
 }
 
-export function budgetsFromRuns(runs, bed, byteMetrics = []) {
+export function budgetsFromRuns(runs, bed, byteMetrics = [], wasteMetrics = []) {
+  if (wasteMetrics.some(group => group !== 'repeatReadsAfterSocket')) throw new Error('Unknown request waste metric');
   const flows = {};
   for (const run of runs) {
     for (const [flow, observed] of Object.entries(run.flows ?? {})) {
       if (observed.status !== 'ok') continue;
       const budget = flows[flow] ??= { routes: {}, socket: {} };
       for (const total of TOTALS) budget[total] = Math.max(budget[total] ?? 0, observed[total] ?? 0);
-      for (const group of ['routes', 'socket']) {
+      for (const group of ['routes', 'socket', ...wasteMetrics]) {
+        if (wasteMetrics.includes(group) && !observed[group]) throw new Error(`Missing ${flow} ${group} measurement`);
+        budget[group] ??= {};
         for (const [key, value] of Object.entries(observed[group] ?? {})) budget[group][key] = Math.max(budget[group][key] ?? 0, value);
       }
       for (const metric of byteMetrics) {
@@ -340,8 +383,6 @@ export function budgetsFromRuns(runs, bed, byteMetrics = []) {
 
 // ---- live driver -----------------------------------------------------------
 
-const FLOW_ORDER = ['cold', 'revisit', 'idle60', 'settings', 'notifications', 'store', 'projects', 'inbox', 'search', 'newSession', 'workflows', 'workflow', 'workflowRun', 'sessionShort', 'session', 'scrollBack', 'switch', 'home', 'turn', 'stream', 'stop', 'sendAfterStop', 'idleVisible', 'idleHidden', 'resume'];
-const SCREENS = { settings: '/settings', notifications: '/settings/notifications', store: '/plugins', projects: '/projects', inbox: '/inbox', search: '/search?q=message', newSession: '/new', workflows: '/workflows', home: '/' };
 const SHORT_PROMPT = 'Reply with the single word: ok';
 const LONG_PROMPT = 'Write the integers from 1 to 400 separated by single spaces, nothing else.';
 // The fake Claude's long-stream prompt: `lsl <rounds> <deltas> <deltaMs>` streams that many text deltas, so bytes per delta are known.
@@ -403,7 +444,7 @@ const hashBody = async body => {
   return createHash('sha256').update(body).digest('hex').slice(0, 16);
 };
 
-function recorder(cdp, serverOrigin, { shapes = false, includeRequests = false } = {}) {
+function recorder(cdp, serverOrigin, { shapes = false, includeRequests = false, sqlHeader } = {}) {
   let phase = 'action';
   let window = null, lastRequestAt = Date.now();
   const inflight = new Map(), push = new Map();
@@ -442,6 +483,8 @@ function recorder(cdp, serverOrigin, { shapes = false, includeRequests = false }
       row.process = 'ui';
       row.phase = phase;
       row.initiator = event.initiator?.type;
+      if (includeRequests) row.initiatorStack = event.initiator?.stack?.callFrames?.map(frame =>
+        `${frame.url}:${frame.lineNumber + 1}:${frame.columnNumber + 1}`);
       const identityHeaders = Object.entries(event.request.headers ?? {})
         .map(([name, value]) => [name.toLowerCase(), value])
         .filter(([name]) => name !== REQUEST_ORIGIN_HEADER).sort(([a], [b]) => a.localeCompare(b));
@@ -461,6 +504,10 @@ function recorder(cdp, serverOrigin, { shapes = false, includeRequests = false }
     const entry = inflight.get(event.requestId);
     if (!entry) return;
     entry.row.status = event.response.status;
+    if (sqlHeader && entry.kind === 'request' && new URL(entry.row.url).origin === serverOrigin) {
+      const value = Object.entries(event.response.headers ?? {}).find(([name]) => name.toLowerCase() === sqlHeader)?.[1];
+      if (typeof value === 'string' && /^\d+$/u.test(value) && isByteCount(Number(value))) entry.row.sqlStatements = Number(value);
+    }
     entry.row.cached = Boolean(event.response.fromDiskCache || event.response.fromServiceWorker || event.response.fromPrefetchCache);
   });
   cdp.on('Network.dataReceived', event => {
@@ -499,7 +546,7 @@ function recorder(cdp, serverOrigin, { shapes = false, includeRequests = false }
     async start(flow = window?.flow) {
       phase = 'action';
       window = { flow, salt: randomBytes(16), requests: [], preflights: [], assets: [], frames: [], pending: [],
-        pushWindows: [...push.values()].filter(active => active.openedAt !== undefined), startMs: Date.now() }; lastRequestAt = Date.now();
+        pushWindows: [...push.values()].filter(active => active.openedAt !== undefined), startMs: performance.now() }; lastRequestAt = Date.now();
       await evaluate(cdp, 'globalThis.__happierPerfProbe?.reset()');
       window.includeRequests = includeRequests;
     },
@@ -507,10 +554,11 @@ function recorder(cdp, serverOrigin, { shapes = false, includeRequests = false }
     // A document load replaces the page, so its probe starts counting at the new document.
     async stop() {
       const done = window; window = null;
+      const windowMs = Math.floor(performance.now() - done.startMs);
       await Promise.all(done.pending);
       const probe = await evaluate(cdp, 'globalThis.__happierPerfProbe ? (({ commits, renders, components, longTasks, diagnostics }) => ({ commits, renders, components, longTasks, diagnostics: diagnostics && { updateRoots: diagnostics.updateRoots } }))(globalThis.__happierPerfProbe.collect()) : null').catch(() => null);
       if (!probe) throw new Error('browser probe unavailable: reload the page after attaching');
-      return { ...summarizeCensusFlow({ ...done, probe }), windowMs: Date.now() - done.startMs };
+      return { ...summarizeCensusFlow({ ...done, probe }), windowMs };
     },
     async quiet(quietMs, maxMs) {
       const t0 = Date.now();
@@ -552,7 +600,7 @@ const setHidden = (cdp, hidden) => evaluate(cdp, `(() => { const h = ${hidden}; 
 
 const push = (cdp, path) => evaluate(cdp, `(() => { history.pushState({}, '', ${JSON.stringify(path)}); dispatchEvent(new PopStateEvent('popstate', { state: {} })); return true; })()`);
 
-async function runLive(options) {
+export async function runLive(options) {
   const { cdp, clearScripts } = await attach(options.cdp, options['page-id'], {
     attribution: Boolean(options.attribution), serverOrigin: new URL(options.server).origin,
   });
@@ -564,14 +612,14 @@ async function runLive(options) {
 }
 
 async function runAttached(options, cdp) {
-  const rec = recorder(cdp, new URL(options.server).origin, { shapes: Boolean(options.shapes), includeRequests: options.requests === true });
+  const rec = recorder(cdp, new URL(options.server).origin, { shapes: Boolean(options.shapes), includeRequests: options.requests === true, sqlHeader: parseSqlHeader(options['sql-header']) });
   if (options.throttle) {
     const profile = THROTTLE_PROFILES[options.throttle];
     if (!profile) throw new Error(`--throttle must be one of ${Object.keys(THROTTLE_PROFILES).join(', ')}`);
     await cdp.send('Network.emulateNetworkConditions', { offline: false, ...profile });
   }
   const flows = {};
-  const selected = options.flows ? options.flows.split(',') : FLOW_ORDER;
+  const selected = options.flows ? options.flows.split(',') : browserJourneyNames;
   const quietMs = Number(options['quiet-ms'] ?? 3000), maxMs = Number(options['max-ms'] ?? 60000);
   const appUrl = `${options.ui.replace(/\/$/, '')}/?server=${encodeURIComponent(options.server)}&happier_hmr=0`;
   const measure = async (flow, action) => {
@@ -626,13 +674,18 @@ async function runAttached(options, cdp) {
   });
   await measure('revisit', load);
   await measure('idle60', async () => { await push(cdp, '/'); await delay(60000); return {}; });
-  for (const flow of ['settings', 'notifications', 'store', 'projects', 'inbox', 'search', 'newSession', 'workflows']) {
-    await measure(flow, async () => { await push(cdp, SCREENS[flow]); return settle(); });
-  }
-  // A saved Workflow and a Workflow run, opened by id.
-  for (const [flow, option, path] of [['workflow', 'workflow', '/workflows/'], ['workflowRun', 'workflow-run', '/workflows/runs/']]) {
-    if (options[option]) await measure(flow, async () => { await push(cdp, path + options[option]); return settle(); });
-  }
+  const measureRoutes = async home => {
+    for (const [flow, { browser }] of Object.entries(journeys)) {
+      if (!browser?.path || (browser.path === '/') !== home || (browser.option && !options[browser.option])) continue;
+      await measure(flow, async () => {
+        await push(cdp, browser.path + (browser.option ? encodeURIComponent(options[browser.option]) : ''));
+        const readyMs = browser.readiness && await waitFor(cdp, `[...document.querySelectorAll(${JSON.stringify(browser.readiness)})].some(e => e.getClientRects().length > 0)`, maxMs);
+        if (readyMs === null) throw new Error('flow readiness element did not render');
+        return { ...(browser.readiness ? { readyMs } : {}), ...(await settle()) };
+      });
+    }
+  };
+  await measureRoutes(false);
   // Open a Session: time to the composer and to the first visible transcript row.
   const openSession = async id => {
     const t0 = Date.now();
@@ -670,7 +723,7 @@ async function runAttached(options, cdp) {
       return {};
     });
   }
-  await measure('home', async () => { await push(cdp, '/'); return settle(); });
+  await measureRoutes(true);
   if (options.session) {
     const onSession = async () => {
       await push(cdp, `/session/${options.session}`);
@@ -701,8 +754,14 @@ async function runAttached(options, cdp) {
     });
     await measure('sendAfterStop', async () => { await send(cdp, SHORT_PROMPT); return turnEnd(180000); });
   }
-  const idleMs = Number(options['idle-ms'] ?? 300000);
-  await measure('idleVisible', async () => { await push(cdp, '/'); await rec.quiet(quietMs, maxMs); await rec.start(); await delay(idleMs); return { idleMs }; });
+  const idleMs = Number(options['idle-ms'] ?? controlledIdleWindowMs);
+  await measure('idleVisible', async () => {
+    await push(cdp, '/');
+    await rec.quiet(quietMs, maxMs);
+    await rec.start();
+    await delay(idleMs);
+    return { idleMs };
+  });
   // Hidden, as when the user switches away from the app.
   await measure('idleHidden', async () => {
     await push(cdp, '/');
@@ -769,14 +828,14 @@ export function formatAttributionTable(run) {
   return lines.length > 2 ? lines.join('\n') : '';
 }
 
-function formatRequestDetailsTable(run) {
+export function formatRequestDetailsTable(run) {
   const lines = [
-    '| flow | request | phase | trigger | initiator | endpoint | process | purpose | call site |',
-    '|---|---:|---|---|---|---|---|---|---|',
+    '| flow | request | phase | trigger | initiator | endpoint | process | purpose | call site | stack | request B | response wire B | decoded B | duration ms | SQL |',
+    '|---|---:|---|---|---|---|---|---|---|---|---:|---:|---:|---:|---:|',
   ];
   for (const [flow, capture] of Object.entries(run.flows)) {
     for (const row of capture.requestDetails ?? []) {
-      lines.push(`| ${flow} | ${row.order} | ${row.phase} | ${row.trigger} | ${row.initiator} | ${row.endpoint} | ${row.process} | ${row.purpose} | ${row.callSite} |`);
+      lines.push(`| ${flow} | ${row.order} | ${row.phase} | ${row.trigger} | ${row.initiator} | ${row.endpoint} | ${row.process} | ${row.purpose} | ${row.callSite} | ${row.initiatorStack?.join(' ← ') || '—'} | ${row.requestBytes ?? '—'} | ${row.responseBodyWireBytes ?? row.encodedBytes ?? '—'} | ${row.decodedBytes ?? '—'} | ${row.durationMs?.toFixed(1) ?? '—'} | ${row.sqlStatements ?? '—'} |`);
     }
   }
   return lines.length > 2 ? lines.join('\n') : '';
@@ -789,6 +848,17 @@ function parseArgs(argv) {
     if (match) options[match[1]] = match[2] ?? true;
   }
   return options;
+}
+
+function parseSqlHeader(name) {
+  if (name === undefined) return undefined;
+  if (typeof name !== 'string' || !/^x-happier-[a-z0-9-]+$/iu.test(name)) throw new Error('Expected the dev/QA SQL counter header name');
+  return name.toLowerCase();
+}
+
+export function projectCensusObservation(flow, capture, includeRequests = true) {
+  const window = Number.isFinite(capture.windowMs) && capture.windowMs >= 0 ? { windowMs: capture.windowMs } : {};
+  return { status: 'ok', ...summarizeCensusFlow({ ...capture, flow, includeRequests }), ...window };
 }
 
 async function main() {
@@ -804,7 +874,8 @@ async function main() {
     const runs = await Promise.all(String(options.runs ?? '').split(',').filter(Boolean).map(async file => JSON.parse(await readFile(file, 'utf8'))));
     if (!runs.length) throw new Error('--write-budgets needs --runs=a.json[,b.json]');
     const byteMetrics = options['response-bytes'] === undefined ? [] : String(options['response-bytes']).split(',');
-    await writeFile(options['write-budgets'], JSON.stringify(budgetsFromRuns(runs, options.bed ?? null, byteMetrics), null, 2) + '\n');
+    const wasteMetrics = options['request-waste'] === undefined ? [] : String(options['request-waste']).split(',');
+    await writeFile(options['write-budgets'], JSON.stringify(budgetsFromRuns(runs, options.bed ?? null, byteMetrics, wasteMetrics), null, 2) + '\n');
     return 0;
   }
   let run;
@@ -814,13 +885,13 @@ async function main() {
     // common clock. Only the normal census projection is written.
     const { flows } = JSON.parse(await readFile(options.observations, 'utf8'));
     run = { flows: Object.fromEntries(Object.entries(flows).map(([flow, capture]) => [
-      flow, { status: 'ok', ...summarizeCensusFlow({ ...capture, flow, includeRequests: options.requests === true }) },
+      flow, projectCensusObservation(flow, capture, options.requests === true),
     ])) };
     if (options.out) await writeFile(options.out, JSON.stringify(run, null, 1) + '\n', { mode: 0o600 });
   } else {
     if (!options.cdp || !options.ui || !options.server) throw new Error('--cdp, --ui and --server are required (or --input=run.json or --observations=capture.json)');
-    if (options.flows !== undefined && (typeof options.flows !== 'string' || options.flows.split(',').some(flow => !FLOW_ORDER.includes(flow)))) {
-      throw new Error(`--flows must name a subset of: ${FLOW_ORDER.join(', ')}`);
+    if (options.flows !== undefined && (typeof options.flows !== 'string' || options.flows.split(',').some(flow => !browserJourneyNames.includes(flow)))) {
+      throw new Error(`--flows must name a subset of: ${browserJourneyNames.join(', ')}`);
     }
     run = await runLive(options);
     if (options.out) await writeFile(options.out, JSON.stringify(run, null, 1) + '\n', { mode: 0o600 });

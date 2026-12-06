@@ -114,6 +114,8 @@ Use these numbers in `PATTERN-HIT` relays. The examples come from the Session bi
 
 ## 4. Measure before and after
 
+For QA performance tooling, extend apps/stack/scripts/perf and its journey registry, never a private script.
+
 Every optimization claim needs a measured before and after, or an explicit reason measurement wasn't feasible. Recipes, pitfalls and the CI tiers are in [references/measurement.md](references/measurement.md). In short:
 
 - validate the measuring tool with a control run before trusting its result; use the readiness and instrumentation checks in the measurement pitfalls;

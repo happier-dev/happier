@@ -60,6 +60,34 @@ test('any count above its budget fails, including a route the budget never saw',
   assert.deepEqual(checkCensusBudgets({ flows: {} }, budgets).notRun, ['turn']);
 });
 
+test('the five-minute idle budget allows transport but catches new application HTTP and RPC', () => {
+  const flow = (requests, frames = []) => ({ status: 'ok', idleMs: 300_000, windowMs: 300_015,
+    ...summarizeCensusFlow({ requests, frames }) });
+  const transport = [{ method: 'GET', url: '/v1/updates/?EIO=4&transport=polling' }];
+  const capture = idleVisible => ({ flows: { idleVisible } });
+  const budgets = { flows: { idleVisible: { idleMs: 300_000 } } };
+  const clean = flow(transport);
+  assert.equal(checkCensusBudgets(capture(clean), budgets).ok, true);
+  assert.deepEqual(checkCensusBudgets(capture({ ...clean, idleMs: 60_000 }), budgets).notRun, ['idleVisible']);
+  const incident = flow([...transport, { method: 'GET', url: '/v1/discussions/attention' }], [
+    { direction: 'sent', opcode: 1, payload: '42["rpc-call",{"method":"fixture:regression"}]' },
+  ]);
+  assert.deepEqual(checkCensusBudgets(capture(incident), budgets).failures.map(row => row.metric), [
+    'idleRoutes:GET /v1/discussions/attention', 'idleRoutes:RPC other',
+  ]);
+});
+
+test('budgeted repeat reads after push fail even when the endpoint count is unchanged', () => {
+  const route = 'GET /v2/changes';
+  const options = { status: 'ok', requests: 3, routes: { [route]: 3 } };
+  const run = repeats => ({ flows: { home: { ...options, repeatReadsAfterSocket: { [route]: repeats } } } });
+  const budgets = budgetsFromRuns([run(0)], 'fixture', [], ['repeatReadsAfterSocket']);
+  assert.deepEqual(checkCensusBudgets(run(3), budgets).failures, [
+    { flow: 'home', metric: `repeatReadsAfterSocket:${route}`, budget: 0, observed: 3 },
+  ]);
+  assert.deepEqual(checkCensusBudgets({ flows: { home: options } }, budgets).notRun, ['home']);
+});
+
 test('a flow counts React commits, renders and long-task blocked time from the browser probe, and budgets them', () => {
   const probe = { commits: 4, renders: 120, components: { SessionRow: { renders: 90, commits: 3 }, Header: { renders: 30, commits: 4 } },
     longTasks: [{ atMs: 1, durationMs: 80 }, { atMs: 2, durationMs: 40 }, { atMs: 3, durationMs: 150 }] };

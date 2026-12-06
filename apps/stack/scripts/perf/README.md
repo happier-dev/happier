@@ -501,6 +501,98 @@ export timing-mode runs with both instruments observed OFF on each side;
 otherwise they are unavailable. Legacy unspecified-mode bundles never qualify. Inspect captured host
 load and gaps before treating any comparison as a performance result.
 
+## Running the suites
+
+Run against a signed-in disposable browser that you own. Start it with the
+Stack browser owner and supply its CDP endpoint and page ID. For named cuts,
+verify the loaded Home and daemon revision and the served export before and
+after each run. Pass the full verified revision and use the same fixture
+name only for captures with the same seeded data, actions and measurement
+configuration.
+
+```sh
+hstack perf run --suite requests --flow settings --fixture small \
+  --cdp "$QA_CDP" --page-id "$QA_PAGE" --ui "$QA_UI" --server "$QA_HOME" \
+  --revision "$QA_REV" --out settings.json
+hstack perf run --suite bytes --flow session --fixture small \
+  --cdp "$QA_CDP" --page-id "$QA_PAGE" --ui "$QA_UI" --server "$QA_HOME" \
+  --session "$QA_SESSION" --revision "$QA_REV" --compare before.json
+```
+
+`requests` prints the census and individual rows. `bytes` adds the wire
+table. `timing` shows durations and compares available timing metrics.
+`ademark` scores the registry's start and end marks. `all` prints all
+available measurements. `core` selects the core journey set and reports
+missing coverage. Use `--flow` for one run window. Each invocation writes a
+single JSON report. Without `--out` it uses a unique file in
+`.happier/qa/perf/suites`. `--compare` accepts a saved report or a Git ref
+whose attested report you saved at `.happier/qa/perf/suites/<full-sha>.json`.
+A timing comparison reports deltas. Use paired A/A and A/B to establish a
+noise floor before drawing a timing conclusion.
+
+The per-request table contains the normalized endpoint, call site, browser
+initiator, available project-relative stack frames, observed trigger, phase,
+byte sizes, duration and SQL statement count. The SQL field accepts a count
+from the observation producer or the opted-in, exact Home dev/QA response
+header named by `--sql-header`. Blank cells mean unavailable. A declaration
+of purpose or the time a request ran does not identify a causal trigger.
+
+Combine `--cdp` and `--observations CAPTURE.json` to collect browser flows and
+fixture-side requests in one run. Supply `fixture`, `revision` and `platform` at the top
+level, and `requests` and `frames` arrays per captured flow. Session birth,
+Workflow create/run, Deployment create and Sandbox/Machine create currently
+consume fixture-side observations. Use first text for Session birth, saved
+readback and terminal run state for Workflows, and the operational receipt for
+Deployment and Sandbox/Machine create. For birth use the registry's `small`
+and `large` fixtures, respectively. A missing capture is reported as
+`not-run`.
+
+Derive ceilings with the census `--write-budgets` on at least two comparable
+runs. Use `--budgets FILE` with the suite to check the measured fixture.
+Use exact Home/daemon/session-host measurements as post-commit inputs and
+named-cut browser measurements for UI regressions. Deploy the registrations
+through the existing rolling worker below. A registration can select a
+registry-owned invariant using `journeys: ["idleVisible"]` instead of inline
+budgets. A named-cut browser capture belongs in a paired inbox submission.
+Exit 1 identifies an overage and exit 2 identifies missing coverage.
+
+### Native and Tauri ADE replay
+
+Use the approved native development client or the approved Tauri build on an
+owned device or isolated desktop profile. Load the same named disposable QA
+bed for each repeat. For a cold capture, terminate and relaunch the client,
+then collect launch and first visible Session row marks on one clock. For a
+warm switch, open both target Sessions before timing, then record the switch
+action and the destination content paint. For first provider request, join
+the start action to the first provider dispatch through the same launch.
+Export the observed pairs with these registry keys and submit them as one
+sample file.
+
+```json
+{
+  "platform": "native",
+  "bed": "agent-qa-perf-suite-1206-bed",
+  "host": "qa-device",
+  "rev": "466a68ba1971b61173974261ba4cd8252e06618b",
+  "at": "2026-12-06T10:00:00.000Z",
+  "flows": {
+    "switch": [
+      { "switchStartMs": 1000, "sessionContentPaintedMs": 1040 },
+      { "switchStartMs": 2000, "sessionContentPaintedMs": 2050 }
+    ]
+  }
+}
+```
+
+```sh
+hstack perf run --suite ademark --platform native --flow switch --samples native.json
+hstack perf run --suite ademark --platform tauri --flow switch --samples tauri.json
+```
+
+Set `platform` to `tauri` in the Tauri artifact. Retain the loaded build,
+bed, device and clock evidence with the sample file. This replay consumes
+observed marks supplied by the device capture. It does not launch a client.
+
 ## Paired timings
 
 Run `node apps/stack/scripts/perf/perf.mjs paired CONFIG.json` on the workload
@@ -734,12 +826,16 @@ registered disposable QA bed. Use that bed's shared Expo URL with
 the server selection in the starting URL.
 
 The existing post-commit kick starts census replay under its separate worker
-lock. Each fixture selects the latest landed first-parent head at admission.
-The worker publishes the resulting base/head pair through the same inbox
-and tests it against the registered calibration. Endpoint RED rows include
-the exact commit range and the observed attribution labels, with request
-deltas when available. Run `--rolling-census` to activate a new fixture
-registration against the current head.
+lock. To replay every commit, set `replayAfter` in the fixture registration to
+the full landed first-parent revision at enrollment. The worker attempts each
+subsequent revision in order, even when several commits arrive before it starts.
+The calibration revision may precede enrollment. Registrations without
+`replayAfter` still select the latest landed head at admission. Use an admitted
+worker that can supply the exact loaded roles for each revision. A superseded
+revision that the worker cannot load produces an `INCOMPLETE` verdict.
+The worker publishes base/head pairs through the same inbox and posts endpoint
+RED rows with the exact commit range, request delta and observed caller.
+Run `--rolling-census` after publishing a registration to process its backlog.
 
 Add `--response-bytes=httpDecoded`, `--response-bytes=httpEncoded`, or both
 comma-separated when generating ceilings from comparable captures. The
@@ -748,6 +844,23 @@ checker reports overages for the flow total and individual endpoints.
 encoded responses including headers. Generation takes the observed maximum
 for each metric. Record any additional noise allowance with the fixture
 basis. A capture missing a required byte measurement reports `NOT RUN`.
+
+Use `--request-waste=repeatReadsAfterSocket` together with `--write-budgets` to
+derive per-endpoint ceilings for identical GET responses after a socket event.
+This catches repeated reads when the total for an endpoint is flat. Use matched
+captures with the same digest and socket instrumentation. The RED row gives
+the endpoint delta and the observed caller labels. Request order in this signal
+cannot identify which callback caused a repeat.
+
+On a disposable fixture with no authored row changes, use the existing
+`idleVisible` census with its five-minute window. Use `{ "idleMs": 300000 }` as
+that flow's budget. All application HTTP routes and observed outgoing Socket.IO
+RPCs have a ceiling of zero. Engine.IO transport HTTP is excluded. RPCs carried
+over Engine.IO long-polling require the fixture-side observations described
+above. The checker requires both the requested five-minute window and its
+recorded duration. Keep the fixture's controlled exact-row changes in a
+separate replay with joined change evidence and measured endpoint ceilings.
+A live shared Account receiving unrelated changes cannot calibrate idle budgets.
 
 ### Bytes on the wire (P03-NET-BYTES)
 
