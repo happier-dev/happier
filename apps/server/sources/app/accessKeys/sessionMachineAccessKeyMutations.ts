@@ -1,4 +1,5 @@
-import type { MachineAdmission } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MachineAccessRoleV1Schema, type MachineAdmission, type SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { buildMachineAdmissionFactsSelect, resolveMachineAdmissionFromFactsInTx, type MachineAdmissionFacts } from "@/app/machines/machineAccess";
@@ -60,12 +61,25 @@ export interface SessionMachineBindingFacts {
     readonly machine: MachineAdmissionFacts | null;
 }
 
+type SessionMachineBindingAdmission = Readonly<{
+    state: SessionMachineBindingState;
+    receipt?: SocketRpcMachineAdmissionContextV1;
+}>;
+
 /** The Session must belong to the Account and the Machine must be available. */
 export async function readSessionMachineBindingStateInTx(
     tx: Tx,
     binding: SessionMachineAccessKeyBinding,
     retainedAccessKeyFacts?: SessionMachineBindingFacts,
 ): Promise<SessionMachineBindingState> {
+    return (await readSessionMachineBindingAdmissionInTx(tx, binding, retainedAccessKeyFacts)).state;
+}
+
+export async function readSessionMachineBindingAdmissionInTx(
+    tx: Tx,
+    binding: SessionMachineAccessKeyBinding,
+    retainedAccessKeyFacts?: SessionMachineBindingFacts,
+): Promise<SessionMachineBindingAdmission> {
     const facts = retainedAccessKeyFacts ?? await (async () => {
         const [session, machine] = await Promise.all([
             tx.session.findFirst({
@@ -79,7 +93,7 @@ export async function readSessionMachineBindingStateInTx(
         ]);
         return { session, machine };
     })();
-    if (facts.session?.accountId !== binding.accountId) return "missing";
+    if (facts.session?.accountId !== binding.accountId) return { state: "missing" };
     // Finite Workflow work keeps its admitted assignment. The Run owner settles
     // that authority; ordinary Sessions still use current Machine admission.
     if (facts.session.originKind === 'run_step' && facts.session.originRunId
@@ -88,8 +102,16 @@ export async function readSessionMachineBindingStateInTx(
             runId: facts.session.originRunId, machineId: binding.machineId,
             admittedMachineInstallationId: facts.machine.installationId,
             run: { accountId: binding.accountId, workflowCustodyState: 'pending' },
-        }, select: { machineId: true } });
-        if (activeAssignment) return 'available';
+        }, select: { admittedMachineRole: true } });
+        if (activeAssignment) {
+            const role = MachineAccessRoleV1Schema.safeParse(activeAssignment.admittedMachineRole);
+            const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(facts.machine.account);
+            return { state: 'available', ...(role.success && mode.status === 'ready' ? {
+                receipt: { actorAccountId: binding.accountId, custodianAccountId: facts.machine.accountId,
+                    machineId: binding.machineId, installationId: facts.machine.installationId,
+                    role: role.data, encryptionMode: mode.mode },
+            } : {}) };
+        }
     }
     return readRequesterMachineAvailabilityInTx(tx, binding, facts.machine, retainedAccessKeyFacts !== undefined);
 }
@@ -100,15 +122,18 @@ async function readRequesterMachineAvailabilityInTx(
     binding: SessionMachineAccessKeyBinding,
     machine: MachineAdmissionFacts | null,
     hasRetainedAccessKey: boolean,
-): Promise<SessionMachineBindingState> {
+): Promise<SessionMachineBindingAdmission> {
     if (machine?.accountId === binding.accountId && machine.installationId === null) {
-        return classifyMachineAvailabilityState(machine) === "available" ? "available" : "missing";
+        return { state: classifyMachineAvailabilityState(machine) === "available" ? "available" : "missing" };
     }
     const admission = await resolveMachineAdmissionFromFactsInTx(tx, machine, {
         actorAccountId: binding.accountId, machineId: binding.machineId,
     });
-    if (admission.kind === "admitted") return "available";
-    return projectSessionMachineAccessWithdrawal(admission, hasRetainedAccessKey && machine !== null) ?? "missing";
+    if (admission.kind === "admitted") {
+        const { kind: _kind, disconnectedDiagnostic: _diagnostic, ...receipt } = admission;
+        return { state: "available", receipt };
+    }
+    return { state: projectSessionMachineAccessWithdrawal(admission, hasRetainedAccessKey && machine !== null) ?? "missing" };
 }
 
 /** A denied current grant only proves withdrawal alongside an exact retained binding to a known Machine. */

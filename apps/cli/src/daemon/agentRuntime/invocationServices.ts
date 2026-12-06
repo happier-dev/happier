@@ -1566,6 +1566,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
             signal, serverId: params.serverId, serverBaseUrl: params.serverBaseUrl, machineId: params.machineId,
             sessionId, credentials: params.credentials, custodianAccountId: params.externalActionAccountId,
             tracked, origin: isolationOrigin, readOrigin: params.resolveCurrentMachineExecutionOriginContext,
+            nativeRequester: runSnapshot?.nativeRequester,
             isCurrent: () => authorizeOperation(undefined) && isCurrentTrackedSession(params.trackedSessionsByKey, tracked)
               && tracked.reportMarkerCustody?.retiring !== true,
             ...(params.resolveRequesterSessionRuntimeContext ? { resolveRuntime: (requestSignal: AbortSignal) =>
@@ -1644,8 +1645,10 @@ getApiMachineForSessions: () => ApiMachineClient | null;
             ...(readMemberTranscriptFilesystem ? { readMemberTranscriptFilesystem } : {}),
             agentIsolation: createAgentIsolationSessionContext({
               machine: params.agentIsolation, managedHappierBinaryPath: params.agentIsolation?.managedHappierBinaryPath,
-              sessionRequester: tracked.requesterWorkAttributionV1,
-              sessionRequesterHomeServerIdentityId: tracked.requesterSessionRuntimeContext?.bootstrap.homeServerIdentityId,
+              ...(runSnapshot?.nativeRequester !== undefined
+                ? { requesterIdentity: runSnapshot.nativeRequester ?? { kind: 'unknown', reason: 'session_requester_unavailable' } }
+                : { sessionRequester: tracked.requesterWorkAttributionV1,
+                    sessionRequesterHomeServerIdentityId: tracked.requesterSessionRuntimeContext?.bootstrap.homeServerIdentityId }),
               sessionCustodianAccountId: params.externalActionAccountId,
               hostHomeServerIdentityId: isolationOrigin?.machineId === params.machineId ? isolationOrigin.serverIdentityId : null,
               resolveRequesterIdentity: resolveIsolationIdentity,

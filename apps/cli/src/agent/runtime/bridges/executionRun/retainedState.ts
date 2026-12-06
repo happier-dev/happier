@@ -21,6 +21,7 @@ import { SessionOwnerCompatibilityViewV1Schema } from '@happier-dev/protocol/ses
 import { ReviewOutputSelectionSchema } from '@happier-dev/protocol/reviews/reviewNarration';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
 import { ProjectSourcesReadInputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceRefV1';
+import { ExecutionRunNativeRequesterIdentitySchema } from '@/agent/runtime/session/process/executionRunSnapshotProtocol';
 
 /** Private lifecycle custody, independent of the daemon's disposable visibility marker. */
 const RetainedRunStateSchema = z.strictObject({
@@ -30,6 +31,7 @@ const RetainedRunStateSchema = z.strictObject({
   workflowOriginSessionId: z.optional(z.string().check(z.minLength(1))),
   installedReviewCustody: z.optional(z.literal('refused')),
   sessionId: z.nullable(z.string().check(z.minLength(1))), depth: z.number().check(z.int(), z.nonnegative()),
+  nativeRequester: z.optional(z.nullable(ExecutionRunNativeRequesterIdentitySchema)),
   intent: ExecutionRunIntentSchema, roleId: z.optional(z.string()), launchProfileId: z.optional(z.string()),
   profileId: z.optional(z.nullable(z.string())), profileSourceCustody: z.optional(z.nullable(PluginSourceCustodyV1Schema)),
   backendTarget: BackendTargetRefSchema, backendId: z.string().check(z.minLength(1)), instructions: z.string(),

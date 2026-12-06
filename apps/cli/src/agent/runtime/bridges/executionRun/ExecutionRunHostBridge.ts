@@ -447,7 +447,8 @@ export type ExecutionRunHostBridgeOptions = Readonly<{
     signal?: AbortSignal;
   }>) => Promise<VoicePromptPreparation>;
   executionRunProfileCatalog?: ExecutionRunProfileContributionCatalog;
-  resolveExecutionRunProfileCatalog?: (backendTarget?: ExecutionRunManagerStartParams['backendTarget'], runnerAgentTarget?: ExecutionRunManagerStartParams['runnerAgentTarget']) =>
+  resolveExecutionRunProfileCatalog?: (backendTarget?: ExecutionRunManagerStartParams['backendTarget'],
+    runnerAgentTarget?: ExecutionRunManagerStartParams['runnerAgentTarget'], nativeRequester?: ExecutionRunManagerStartParams['nativeRequester']) =>
     | Promise<ExecutionRunProfileCatalogResolution>
     | ExecutionRunProfileCatalogResolution;
   happyHomeDir?: string;
@@ -569,7 +570,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private readonly voiceAgentManager: VoiceAgentManager;
   private executionRunProfileCatalog: ExecutionRunProfileContributionCatalog;
   private readonly resolveExecutionRunProfileCatalogOption:
-    | ((backendTarget?: ExecutionRunManagerStartParams['backendTarget']) => Promise<ExecutionRunProfileCatalogResolution> | ExecutionRunProfileCatalogResolution)
+    | NonNullable<ExecutionRunHostBridgeOptions['resolveExecutionRunProfileCatalog']>
     | null;
   private readonly onPublicStateUpdated: ((run: ExecutionRunPublicState) => void) | null;
   private readonly publishedBackendReadiness = new WeakMap<ExecutionRunBackendController, boolean | undefined>();
@@ -1317,7 +1318,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   }
 
   private async resolveExecutionRunProfileCatalog(backendTarget?: ExecutionRunManagerStartParams['backendTarget'], runId?: string,
-    reuseLiveRuntimeOnly = false, runnerAgentTarget?: ExecutionRunManagerStartParams['runnerAgentTarget']): Promise<Readonly<{
+    reuseLiveRuntimeOnly = false, runnerAgentTarget?: ExecutionRunManagerStartParams['runnerAgentTarget'],
+    nativeRequester?: ExecutionRunManagerStartParams['nativeRequester']): Promise<Readonly<{
     profileCatalog: ExecutionRunProfileContributionCatalog;
     engineRegistry?: ResolvedCliEngineRegistry;
     release?: () => Promise<void>;
@@ -1338,7 +1340,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     }
     const run = runId ? this.runs.get(runId) : undefined;
     const resolved = await resolver(backendTarget, runnerAgentTarget
-      ?? (run ? resolveExecutionRunResumeBackendOptions({ run }).runnerAgentTarget : undefined));
+      ?? (run ? resolveExecutionRunResumeBackendOptions({ run }).runnerAgentTarget : undefined),
+      nativeRequester === undefined ? run?.nativeRequester : nativeRequester);
     if (!isExecutionRunProfileCatalogResolution(resolved)) {
       throw executionRunContributionSnapshotUnavailable();
     }
@@ -2751,7 +2754,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     }
     if (retained) await this.recoverRetainedRuns();
     this.ensurePermissionResponseTargetHandlerRegistered();
-    const resolution = await this.resolveExecutionRunProfileCatalog(params.backendTarget, retained?.runId, false, params.runnerAgentTarget).catch(async (error: unknown) => {
+    const resolution = await this.resolveExecutionRunProfileCatalog(params.backendTarget, retained?.runId, false,
+      params.runnerAgentTarget, params.nativeRequester).catch(async (error: unknown) => {
       await admittedAccount?.release().catch(() => {});
       throw markExecutionRunStartPreparationFailure(error, 'execution_run_contribution_snapshot_unavailable');
     });

@@ -10,6 +10,7 @@ import { ExecutionRunCancelTurnRequestSchema } from '@happier-dev/protocol/execu
 import { ExecutionRunGetRequestSchema, ExecutionRunListRequestSchema, readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails, ExecutionRunTransportErrorCodeSchema, type ExecutionRunStartFailureDetailsV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunStartAdmissionRequestSchema, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { canUseLocalRuntimeReviewAccount, projectRpcRequesterWorkAttribution } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { resolveHostRequesterAgentExecutionIdentity, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createPullRequestComparisonPageReader } from '@/scm/comparisons/readPullRequestComparisonPage';
 import { executeScmSourceReadForRequester } from '@/scm/hostingProviders/resolveRefForHost';
@@ -556,6 +557,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         actionRequestId: _callerActionRequestId,
         requesterWorkAttributionV1: _callerAttribution,
         requesterExecutionAuthorization: _callerRequesterExecutionAuthorization,
+        nativeRequester: _callerNativeRequester,
         projectLaunchContext: _callerProjectLaunchContext,
         projectSetupOperation: _callerProjectSetupOperation,
         runReportPolicy: _callerRunReportPolicy,
@@ -566,18 +568,38 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       } = parsed.data;
       const attachedRequesterAuthorization = sessionId === null ? undefined : params.context.attachedRequesterAuthorization
         ?? actionOptions?.externalActionExecutionAuthorization;
-      const requesterWorkAttributionV1 = attachedRequesterAuthorization
-        ? projectRpcRequesterWorkAttribution({ callerInputAuthorization: attachedRequesterAuthorization }, params.context.serverId)
-        : parsed.data.intent === 'side_question'
-        ? projectRpcRequesterWorkAttribution(actionOptions?.runtimeAccountContext, params.context.serverId)
-        : params.context.sessionId === sessionId
-        && params.context.readRequesterWorkAttributionV1
-        ? await params.context.readRequesterWorkAttributionV1()
-        : actionOptions?.requesterWorkAttributionV1;
+      const caller: RpcActionExecutorContext | undefined = actionOptions?.runtimeAccountContext;
+      const openedRequester = readRequesterAccountActionTransportContext(attachedRequesterAuthorization);
+      const machineAdmission = caller?.machineAdmission ?? caller?.admittedHostWorkflowRequester;
+      const localRoot = caller?.authenticatedLocalRootCustody;
+      const binding = attachedRequesterAuthorization?.binding ?? caller?.callerInputAuthorization?.binding;
+      const hasAdmittedRequester = !!(binding || machineAdmission || localRoot
+        || caller?.requesterWorkAttributionV1 || caller?.requesterSessionBootstrap);
+      const requesterWorkAttributionV1 = sessionId === null ? actionOptions?.requesterWorkAttributionV1
+        : projectRpcRequesterWorkAttribution(attachedRequesterAuthorization
+            ? { callerInputAuthorization: attachedRequesterAuthorization } : caller, params.context.serverId)
+          ?? (!hasAdmittedRequester && params.context.sessionId === sessionId
+            ? await params.context.readRequesterWorkAttributionV1?.() : undefined)
+          ?? actionOptions?.requesterWorkAttributionV1;
+      let nativeRequester: Parameters<ExecutionRunHostBridgeContract['start']>[0]['nativeRequester'];
+      if (sessionId !== null && hasAdmittedRequester) {
+        nativeRequester = null;
+        const receiver = machineAdmission ?? binding ?? localRoot;
+        const home = params.context.readHomeServerIdentityId?.();
+        if (receiver && receiver.machineId === params.context.machineId) {
+          const identity = resolveHostRequesterAgentExecutionIdentity(selectHostRequesterExecutionIdentity({
+            actionContext: { ...caller, externalActionExecutionAuthorization: attachedRequesterAuthorization },
+            hostHomeServerIdentityId: home === undefined ? binding?.serverIdentityId ?? localRoot?.serverIdentityId ?? null : home,
+            hostCustodianAccountId: machineAdmission?.custodianAccountId ?? binding?.custodianAccountId ?? localRoot?.accountId,
+            hostExecutionTarget: { machineId: receiver.machineId, installationId: receiver.installationId },
+          }));
+          if (identity.kind === 'isolated') nativeRequester = identity;
+        }
+      }
       const requester = sessionId === null ? readDetachedRunRequester(actionOptions?.externalActionExecutionAuthorization) : undefined;
       // Work with captured requester custody reads through that Account.
       let promptCredentials = attachedRequesterAuthorization
-        ? readRequesterAccountActionTransportContext(attachedRequesterAuthorization)?.credentials
+        ? openedRequester?.credentials
         : sessionId === null && actionOptions?.externalActionExecutionAuthorization
           ? requester?.credentials
           : requester?.credentials ?? await params.context.readPromptCredentials?.() ?? undefined;
@@ -614,6 +636,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         ...(params.context.projectSetupOperation ? { projectSetupOperation: params.context.projectSetupOperation } : {}),
         accountSettings,
         ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
+        ...(nativeRequester !== undefined ? { nativeRequester } : {}),
         // The accepted Action context supplies role content and write policy;
         // the public request carries identity only.
         resolvedRole: parsed.data.roleId ? actionOptions?.agentStartContext?.roles[parsed.data.roleId] : undefined,

@@ -22,6 +22,14 @@ import { PortableRuntimeDescriptorV1Schema } from '@happier-dev/protocol/session
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { TeamCredentialProviderModelSelectionV1Schema, TeamCredentialRequestProtocolKindV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { RequesterWorkAttributionV1Schema } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
+
+export const ExecutionRunNativeRequesterIdentitySchema = z.strictObject({
+  kind: z.literal('isolated'),
+  requester: asHostProtocolZod(RequesterWorkAttributionV1Schema),
+  separationRequired: z.boolean(),
+});
+export type ExecutionRunNativeRequesterIdentity = z.infer<typeof ExecutionRunNativeRequesterIdentitySchema>;
 
 const StrictBackendTargetRefV2Schema = lazyZodSchema(() => zMini.pipe(
   zMini.strictObject(BackendTargetRefV2Schema.shape),
@@ -48,7 +56,10 @@ const ProviderLaunchRefusalShape = {
 export const RUNNER_EXECUTION_RUN_SNAPSHOT_OPERATIONS = lazyActionSpecArray(() => [
   z.strictObject({ kind: z.literal('execution_run.snapshot.acquire_v1'),
     backendTarget: z.optional(asHostProtocolZod(StrictBackendTargetRefV2Schema)),
-    runnerAgentTarget: z.optional(asHostProtocolZod(AgentExecutionTargetV1Schema)) }),
+    runnerAgentTarget: z.optional(asHostProtocolZod(AgentExecutionTargetV1Schema)),
+    // The authenticated host runner carries its admitted Agent identity, without
+    // Account credentials or person break-glass. Null records withheld custody.
+    nativeRequester: z.optional(z.nullable(ExecutionRunNativeRequesterIdentitySchema)) }),
   z.strictObject({ kind: z.literal('execution_run.snapshot.release_v1'), snapshotId: z.uuid() }),
   z.strictObject({ kind: z.literal('execution_run.native_offered_model.read_v1'),
     backendTarget: asHostProtocolZod(StrictBackendTargetRefV2Schema), modelId: z.string().check(z.minLength(1)),

@@ -8,6 +8,7 @@ import { resolveRequesterSessionExecutionIdentityForHost, type RequesterSessionR
 import { captureOrdinaryRequesterSessionAccountCustodyForHost } from '@/daemon/sessionEncryption/ordinaryRequesterSessionAccountCustody';
 import type { TrackedSession } from '@/daemon/types';
 import type { StoredCredentials } from '@/persistence';
+import type { ExecutionRunNativeRequesterIdentity } from '@/agent/runtime/session/process/executionRunSnapshotProtocol';
 
 /** One invocation-owned qualification per tracked runtime. Each native launch
  * owns its wait and fresh authority checks, never a sibling's shared read. */
@@ -21,6 +22,7 @@ export function createRunnerIsolationIdentity(input: Readonly<{
   custodianAccountId?: string | null;
   tracked: TrackedSession;
   origin: CurrentMachineExecutionOriginContext | null;
+  nativeRequester?: ExecutionRunNativeRequesterIdentity | null;
   readOrigin?: (signal?: AbortSignal) => Promise<CurrentMachineExecutionOriginContext | null>;
   isCurrent(): boolean;
   resolveRuntime?: (signal: AbortSignal) => Promise<RequesterSessionRuntimeContext | null>;
@@ -88,6 +90,15 @@ export function createRunnerIsolationIdentity(input: Readonly<{
   const resolve = async (launchSignal?: AbortSignal): Promise<HostRequesterExecutionIdentity> => {
     const signal = launchSignal ? AbortSignal.any([input.signal, launchSignal]) : input.signal;
     signal.throwIfAborted();
+    if (input.nativeRequester !== undefined) {
+      const admitted = input.nativeRequester;
+      if (!admitted || admitted.requester.serverId !== input.origin?.serverIdentityId
+        || admitted.requester.machineId !== input.machineId || !input.isCurrent()) return unavailable();
+      const installation = await waitForObservation(readInstallationIdentityIfExists(), signal).catch(() => null);
+      signal.throwIfAborted();
+      return input.isCurrent() && installation?.installationId === admitted.requester.installationId
+        ? admitted : unavailable();
+    }
     const { identity: resolved, runtime } = await waitForObservation(readIdentity(), signal);
     signal.throwIfAborted();
     if (!runtime && resolved.kind === 'isolated') {
@@ -104,7 +115,7 @@ export function createRunnerIsolationIdentity(input: Readonly<{
    * (the Agent itself, started at Session open) does not wait for the Home round trip.
    * Its outcome is observed by every launch through `resolve`, which awaits the same read. */
   const prefetch = () => {
-    if (!input.signal.aborted) void readIdentity().catch(() => undefined);
+    if (input.nativeRequester === undefined && !input.signal.aborted) void readIdentity().catch(() => undefined);
   };
   return { resolve, isCurrent, prefetch };
 }

@@ -164,6 +164,12 @@ export function createSharedGatewayRegistryTestkit(input: Readonly<{
         const serving = controller.retainServingSlots?.(changed);
         return await resolveExecutablePluginRuntimeRegistry({ happyHomeDir, contributes, generationAuthority,
             ...(input.agentIsolation ? { agentIsolation: input.agentIsolation } : {}),
+            ...(input.includeBundledDeclarations ? {
+                resolveDevelopmentSourceAuthority: ({ pluginId, rootPath }) => ({
+                    kind: 'development' as const, registeredRootId: `shared-gateway:${pluginId}`,
+                    canonicalRoot: rootPath, observedRevision: 1,
+                }),
+            } : {}),
             connectedAccounts: purposeBindingOwner,
             ...(serving ? { servingPluginOccurrences: serving.occurrencesByPluginId, retainedActivationRegistryLeases: serving.leases } : {}),
             managedProviderOperationAuthority: operationAuthority, resolveCurrentMachineId: () => 'machine',

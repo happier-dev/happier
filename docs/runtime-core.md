@@ -1516,6 +1516,11 @@ keeps its existing binding. Native offered-model evidence is read through that
 snapshot's daemon service, using its admitted Agent catalog and the owning
 Session's Account context. Unknown models still refuse structured-output admission;
 Provider and Team selections cannot borrow a native model's capabilities.
+Attached Run admission sends the admitted requester's Agent execution identity
+through the authenticated runner channel. The daemon uses it for native launch,
+and resumable Runs keep it in their sealed Run state. A withheld requester remains unavailable
+for that Run. Signed Side Question starts that can replay the transcript request
+the asking Account's content context through the existing Action authorization.
 Continued Review narration uses the controller's retained reader and Agent
 projection; recovered Runs reacquire them through the same snapshot owner.
 Admission prepares profile

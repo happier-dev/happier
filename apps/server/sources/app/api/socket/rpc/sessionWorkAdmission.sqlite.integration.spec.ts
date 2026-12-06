@@ -116,7 +116,10 @@ describe('Session work admission after Machine grant withdrawal', () => {
             // Home admits a fresh Run start only for the Session's own Account and forwards that proof.
             expect(await call(SESSION_RPC_METHODS.EXECUTION_RUN_START)).toMatchObject({ ok: true, result: { delivered: true } });
             expect(emitWithAck.mock.calls[0]?.[1]).toMatchObject({
-                authorization: { kind: 'session.write', sessionId: session.id, authority: 'sessionOwner' } });
+                authorization: { kind: 'session.write', sessionId: session.id, authority: 'sessionOwner' },
+                machineAdmission: { actorAccountId: guest.id, custodianAccountId: custodian.id,
+                    machineId: machine.id, installationId: machine.installationId },
+            });
 
             for (const method of workMethods) {
                 expect(await call(method), method).toMatchObject({ ok: true, result: { delivered: true } });

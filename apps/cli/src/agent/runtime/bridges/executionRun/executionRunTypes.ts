@@ -47,6 +47,8 @@ export type ExecutionRunNativeOfferedModelReader = (request: Readonly<{
 export type ExecutionRunManagerStartParams = Readonly<{
   replay?: import('@happier-dev/protocol').ExecutionRunReplaySeedRequest;
   requesterExecutionAuthorization?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationV1;
+  /** Settled requester identity for this attached native start. Never an Action input. */
+  nativeRequester?: import('@/agent/runtime/session/process/executionRunSnapshotProtocol').ExecutionRunNativeRequesterIdentity | null;
   /** Host-prepared background for the bounded first turn. */
   sideQuestionReplaySeed?: string;
   /** Original nonsecret Review output choice, independent of the reviewer's own input. */
@@ -211,6 +213,8 @@ export type ExecutionRunState = Readonly<{
   promoted?: boolean;
   /** Live original admission; public state excludes it and private retention stores only its token. */
   executionAuthorization?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationV1;
+  /** Private native identity held with this live Run. */
+  nativeRequester?: ExecutionRunManagerStartParams['nativeRequester'];
   /** The accepted occurrence's invocation, never reconstructed from authored input or persisted. */
   actionInvocation?: ExecutionRunManagerStartParams['actionInvocation'];
   /** Current controller's live setup facts; never persisted or exposed as public Run state. */

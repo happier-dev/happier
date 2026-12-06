@@ -4,7 +4,7 @@ import { requireAgentIsolationMaterialNativeIdentity, projectAgentIsolationOpera
   type AgentLaunchMaterialization, type AgentLaunchOperationMaterialization } from './agentLaunchMaterials';
 import { isUnqualifiedSharedAgentIsolationStatus, projectMemberNativeOperationSnapshot,
   resolveHostRequesterAgentPlacementForHost, selectHostRequesterExecutionIdentity,
-  type HostAgentIsolationLaunchContext, type HostAgentIsolationLaunchSnapshot } from './agentIsolationLaunchPolicy';
+  type HostAgentIsolationLaunchContext, type HostAgentIsolationLaunchSnapshot, type HostRequesterExecutionIdentity } from './agentIsolationLaunchPolicy';
 import type { RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { readAgentIsolationNativeIdentity } from './agentIsolationNativeIdentity';
 import type { AgentIsolationMemberRequester, AgentIsolationDaemonObservation } from './provisioning';
@@ -61,6 +61,7 @@ export function createAgentIsolationSessionContext(input: Readonly<{
   machine?: HostAgentIsolationLaunchContext;
   managedHappierBinaryPath: string | undefined;
   sessionRequester?: RequesterWorkAttributionV1;
+  requesterIdentity?: HostRequesterExecutionIdentity;
   sessionRequesterHomeServerIdentityId?: string | null;
   sessionCustodianAccountId?: string | null;
   hostHomeServerIdentityId?: string | null;
@@ -68,7 +69,7 @@ export function createAgentIsolationSessionContext(input: Readonly<{
   providerEnvironmentKeys?: readonly string[];
   readMaterial(): AgentLaunchMaterialization | undefined;
 }>): HostAgentIsolationLaunchContext {
-  const requesterIdentity = selectHostRequesterExecutionIdentity({ sessionRequester: input.sessionRequester,
+  const requesterIdentity = input.requesterIdentity ?? selectHostRequesterExecutionIdentity({ sessionRequester: input.sessionRequester,
     sessionRequesterHomeServerIdentityId: input.sessionRequesterHomeServerIdentityId,
     sessionCustodianAccountId: input.sessionCustodianAccountId, hostHomeServerIdentityId: input.hostHomeServerIdentityId });
   const home = input.sessionRequesterHomeServerIdentityId ?? input.hostHomeServerIdentityId;

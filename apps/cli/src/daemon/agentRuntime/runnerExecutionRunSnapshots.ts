@@ -9,7 +9,7 @@ import {
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { resolveRunnerAgentSessionDescriptorForLease } from '@/daemon/spawn/prepareAgentRuntimeSessionBridge';
 import type { PluginReloadController, PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
-import { RunnerExecutionRunSnapshotV1Schema, type RunnerExecutionRunSnapshotV1 } from '@/agent/runtime/session/process/executionRunSnapshotProtocol';
+import { RunnerExecutionRunSnapshotV1Schema, type RunnerExecutionRunSnapshotV1, type ExecutionRunNativeRequesterIdentity } from '@/agent/runtime/session/process/executionRunSnapshotProtocol';
 import type { AgentRuntimeDaemonServiceRoutes } from '@/daemon/controlServer';
 import type { TrackedSession } from '@/daemon/types';
 import { resolveReviewScmScope } from '@/agent/reviews/scope/resolve';
@@ -37,6 +37,7 @@ type Held = Readonly<{ context: Context;
   }>;
   projection: ReturnType<typeof RunnerExecutionRunSnapshotV1Schema.parse>;
   backendTarget?: ExecutionRunProviderLaunchRequest['backendTarget'];
+  nativeRequester?: ExecutionRunNativeRequesterIdentity | null;
   provider: { resources: ReturnType<typeof createProviderLaunchResourceScope>; retired: boolean;
     request?: ExecutionRunProviderLaunchRequest;
     preparation?: Promise<PreparedExecutionRunProviderLaunch & { voiceStreamingEndpoint?: BackgroundTaskStreamingEndpoint }> };
@@ -116,6 +117,7 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ controller?:
           if (!await context.isCurrent()) return unavailable();
           held.set(projection.snapshotId, { context, snapshot, projection,
             ...(operation.backendTarget ? { backendTarget: operation.backendTarget } : {}),
+            nativeRequester: operation.nativeRequester,
             provider: { resources: createProviderLaunchResourceScope(), retired: false } });
           return { ok: true as const, result: projection };
         } catch (error) {

@@ -377,6 +377,12 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     approvalScope: { subjectKinds: ['machine'], machineRuntimeDemand: true },
     approvalPolicy: { agentDefaultForInput: executionRunStartAgentAsk },
     originalExecution: { machineAdmission: 'requester_own_work' },
+    requesterAccountContentDemandForInput: (input, context) => {
+      const request = readRecord(input);
+      return typeof (request.sessionId ?? context.defaultSessionId) === 'string'
+        && request.sessionId !== null && request.intent === 'side_question'
+        && readRecord(request.replay).kind === 'side_question.v1';
+    },
     approvalPresentation: { teamCredentialSources: selectTeamCredentialSourcesForApproval },
     machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
     title: 'Start execution run',

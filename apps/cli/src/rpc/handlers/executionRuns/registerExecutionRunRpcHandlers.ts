@@ -80,6 +80,7 @@ export type ExecutionRunRpcHandlerContext = Readonly<{
   machineId?: string;
   /** Stable qualified Home identity; never the transport URL. */
   serverId?: string;
+  readHomeServerIdentityId?: () => string | null | undefined;
   /** Authenticated runtime Account identity for strict V2 execution origins. */
   runtimeAccountId?: string;
   /** Accepted Session custody observation, never metadata or public request input. */

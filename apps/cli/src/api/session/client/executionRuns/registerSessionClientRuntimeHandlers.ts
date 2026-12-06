@@ -1307,6 +1307,7 @@ export function registerSessionClientRuntimeHandlers(
             }
         },
         serverUrl: approvalServerApiUrl,
+        readHomeServerIdentityId: () => params.session?.getServerIdentityId(),
         readRequesterWorkAttributionV1,
         parentProvider,
         browserControl: params.getBrowserDaemonControlRoutes?.() ?? null,

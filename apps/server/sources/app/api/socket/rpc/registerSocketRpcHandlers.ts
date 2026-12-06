@@ -118,7 +118,8 @@ import {
 } from "@/app/ephemeralRunner/materializedRunnerPrincipalCurrentness";
 
 import { canCallSessionScopedRpcMethod, canRegisterSessionScopedRpcMethod, hasCurrentSessionActionRpcSourceBinding,
-    hasCurrentSessionScopedMachineAccessInTx, readSessionScopedSocketBinding } from "../sessionScopedBinding";
+    hasCurrentSessionScopedMachineAccessInTx, readCurrentAttachedRunMachineAdmissionInTx,
+    readSessionScopedSocketBinding } from "../sessionScopedBinding";
 import {
     canEphemeralRunnerMachineRegisterRpcMethod,
     type RestrictedSocketAdmission,
@@ -1926,6 +1927,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
             const sessionAuthorization = machineSessionDelete && methodSessionAuthorization
                 ? { ...methodSessionAuthorization, routeToSessionOwnerDaemon: false }
                 : detachedMachine ? null : methodSessionAuthorization;
+            let attachedRunAdmission: SocketRpcMachineAdmissionContextV1 | undefined;
+            let attachedRunSessionId: string | undefined;
             const isScmWorkEvidenceBatch = method === RPC_METHODS.SCM_WORK_EVIDENCE_READ
                 || method.slice(method.indexOf(':') + 1) === RPC_METHODS.SCM_WORK_EVIDENCE_READ;
             if (isScmWorkEvidenceBatch) {
@@ -2028,8 +2031,20 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         // operation is a new admission under the Session owner's Machine grant.
                         const target = await readCurrentCommittedSessionInputMachineTargetForSessionInTx(
                             db, { ...session, id: sessionId }, { admittedWork: true });
-                        if (!target || !await hasCurrentSessionScopedMachineAccessInTx({ tx: db,
-                            accountId: session.accountId, machineId: target.machineId, sessionId })) {
+                        if (!target) {
+                            callback?.(buildForbiddenRpcResponse());
+                            return;
+                        }
+                        const binding = { tx: db, accountId: session.accountId, machineId: target.machineId, sessionId };
+                        if (sessionAuthorization.method === SESSION_RPC_METHODS.EXECUTION_RUN_START) {
+                            const admission = await readCurrentAttachedRunMachineAdmissionInTx(binding);
+                            if (!admission || admission.installationId !== target.installationId) {
+                                callback?.(buildForbiddenRpcResponse());
+                                return;
+                            }
+                            attachedRunAdmission = admission;
+                            attachedRunSessionId = sessionId;
+                        } else if (!await hasCurrentSessionScopedMachineAccessInTx(binding)) {
                             callback?.(buildForbiddenRpcResponse());
                             return;
                         }
@@ -2533,6 +2548,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
             const signedSessionTarget = verifiedExternalAction?.sessionRpcTarget
                 ?? (transitionSessionTarget ? { sessionId: transitionSessionTarget.sessionId,
                     machineId: verifiedExternalAction!.binding.machineId } : null);
+            const exactSessionTarget = signedSessionTarget ?? (attachedRunAdmission && attachedRunSessionId
+                ? { sessionId: attachedRunSessionId, machineId: attachedRunAdmission.machineId } : null);
             const homeAdmittedAbort = verifiedExternalAction?.sessionRpcTarget?.homeAdmittedAbort === true;
             const decisionMachine = requesterApprovalMachine;
             const targetSpecificGuard = explicitMachineStopRequest
@@ -2555,7 +2572,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                             targetUserId,
                             presence: params.sessionPublisherPresence,
                             ...(callerInputViewer ? { sessionId: callerInputViewer.sessionId } : {}),
-                            ...(signedSessionTarget ?? {}),
+                            ...(exactSessionTarget ?? {}),
                         });
             const finiteWakeCurrent = finiteWake && (finiteWake.kind === 'ready' || finiteWake.kind === 'not-needed')
                 ? finiteWake.isCurrent : undefined;
@@ -2628,7 +2645,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 ...(disconnectedMachineDiagnostic ? { disconnectedMachineDiagnostic } : {}),
                 ...(receivingMachineAdmission ? { receivingMachineAdmission } : {}),
                 ...(admittedMachineTarget ? { admittedMachineTarget } : {}),
-                ...(protectedRawSession ? { createMachineAdmission: protectedRawSession.createMachineAdmission } : {}),
+                ...(attachedRunAdmission ? { createMachineAdmission: async () => attachedRunAdmission ?? null }
+                    : protectedRawSession ? { createMachineAdmission: protectedRawSession.createMachineAdmission } : {}),
                 ...(transferRouting ? { transferRouting } : {}),
                 ...(workspaceSyncSourceRouting ? { workspaceSyncSourceRouting } : {}),
                 ...(workspaceSyncTargetRouting ? { workspaceSyncTargetRouting } : {}),

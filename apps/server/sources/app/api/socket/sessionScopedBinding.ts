@@ -6,7 +6,7 @@ import { observeSessionScopedBindingStage } from "@/app/monitoring/metrics/sessi
 import { db } from "@/storage/db";
 import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
 import type { Tx } from "@/storage/inTx";
-import { readSessionMachineBindingStateInTx, type SessionMachineBindingState } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
+import { readSessionMachineBindingAdmissionInTx, readSessionMachineBindingStateInTx, type SessionMachineBindingState } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { buildMachineAdmissionFactsSelect, projectActiveMachineAdmissionFromFacts } from '@/app/machines/machineAccess';
@@ -124,24 +124,32 @@ type SessionScopedMachineBinding = Readonly<{
     currentFacts?: CurrentSessionScopedMachineAccessFacts;
 }>;
 
-async function readCurrentSessionScopedMachineAccessStateInTx(params: SessionScopedMachineBinding): Promise<SessionMachineBindingState> {
+async function readCurrentSessionScopedMachineBindingInTx(params: SessionScopedMachineBinding): ReturnType<typeof readSessionMachineBindingAdmissionInTx> {
     if (params.lockAuthority && resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'postgres') {
         const machines = await params.tx.$queryRawUnsafe<Array<{ id: string }>>('SELECT "id" FROM "Machine" WHERE "id" = $1 FOR SHARE', params.machineId);
-        if (machines.length === 0) return "missing";
+        if (machines.length === 0) return { state: "missing" };
         const keys = await params.tx.$queryRawUnsafe<Array<{ accountId: string }>>(
             'SELECT "accountId" FROM "AccessKey" WHERE "accountId" = $1 AND "machineId" = $2 AND "sessionId" = $3 FOR SHARE',
             params.accountId, params.machineId, params.sessionId,
         );
         // An absent lookup does not lock a future tuple. Do not borrow a key
         // created after this authority read from the unlocked ordinary reread.
-        if (keys.length === 0) return "missing";
+        if (keys.length === 0) return { state: "missing" };
     }
     const accessKey = !params.lockAuthority && params.currentFacts !== undefined
         ? params.currentFacts
         : await readCurrentSessionScopedMachineAccessFactsInTx(params);
     if (!accessKey || accessKey.session.accountId !== params.accountId
-        || classifyMachineAvailabilityState(accessKey.machine) !== "available") return "missing";
-    return readSessionMachineBindingStateInTx(params.tx, params, accessKey);
+        || classifyMachineAvailabilityState(accessKey.machine) !== "available") return { state: "missing" };
+    return readSessionMachineBindingAdmissionInTx(params.tx, params, accessKey);
+}
+
+async function readCurrentSessionScopedMachineAccessStateInTx(params: SessionScopedMachineBinding) {
+    return (await readCurrentSessionScopedMachineBindingInTx(params)).state;
+}
+
+export async function readCurrentAttachedRunMachineAdmissionInTx(params: SessionScopedMachineBinding): Promise<SocketRpcMachineAdmissionContextV1 | null> {
+    return (await readCurrentSessionScopedMachineBindingInTx(params)).receipt ?? null;
 }
 
 /** Revalidates the exact machine/session access relationship inside the caller's transaction. */

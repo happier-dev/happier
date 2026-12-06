@@ -1,7 +1,10 @@
 import { expect, it, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { doesExternalActionConsumeRequesterAccountContentV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
+import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -107,12 +110,17 @@ it('retains the admitted attached Run requester and refuses a different person s
         const executor = createExecutionRunRpcActionExecutor({ manager: bridge,
           context: { sessionId, cwd: fixture.directory, runtimeAccountId: fixture.requesterWorkAttributionV1.accountId,
             serverId: fixture.requesterWorkAttributionV1.serverId, serverUrl: fixture.serverHttpBaseUrl,
+            machineId: guest.authorization.binding.machineId, readHomeServerIdentityId: () => 'fixture-home',
             readRequesterWorkAttributionV1: async () => fixture.requesterWorkAttributionV1,
             readPromptCredentials: async () => fixture.credentials },
           policy: resolveExecutionRunPolicy({}), isExecutionRunsEnabled: () => true,
         });
         const context = buildActionExecutorContextForRpc({ defaultSessionId: sessionId,
           serverId: fixture.requesterWorkAttributionV1.serverId, callerInputAuthorization: guest.authorization,
+          machineAdmission: { actorAccountId: guestAccountId, custodianAccountId: fixture.requesterWorkAttributionV1.accountId,
+            machineId: guest.authorization.binding.machineId, installationId: guest.authorization.binding.installationId,
+            role: 'use', encryptionMode: 'plain' },
+          verifyMachineAdmissionCurrent: async () => true,
           callerAuthority: 'account_automation' });
         const request = { sessionId, permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
           ioMode: 'request_response', instructions: 'Reply with the current task.' } as const;
@@ -123,6 +131,7 @@ it('retains the admitted attached Run requester and refuses a different person s
         expect(delegate.ok, JSON.stringify(delegate)).toBe(true);
         const { runId: delegateId } = ExecutionRunStartResponseSchema.parse(delegate.ok && delegate.result);
         expect(bridge.get(delegateId)).toMatchObject({ requesterWorkAttributionV1: { accountId: guestAccountId },
+          nativeRequester: { kind: 'isolated', requester: { accountId: guestAccountId }, separationRequired: true },
           executionAuthorization: guest.authorization });
         await Promise.race([delegateNative.waitForInputs(1), bridge.waitForTerminal(delegateId)]);
         expect(delegateNative.opens).toHaveLength(1);
@@ -130,14 +139,23 @@ it('retains the admitted attached Run requester and refuses a different person s
 
         const questionNative = createNativeSessionBoundary();
         fixture.nativeOpen.mockImplementation(questionNative.open);
-        const question = await executor.execute('execution.run.start', { ...request, intent: 'side_question', replay,
+        const questionInput = { ...request, intent: 'side_question', replay,
           backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
           retentionPolicy: 'resumable', ioMode: 'streaming',
-          launchOrigin: { kind: 'session', sessionId } }, context);
+          launchOrigin: { kind: 'session', sessionId } } as const;
+        const signedContext = buildActionExecutorContextForRpc({ defaultSessionId: sessionId,
+          serverId: fixture.requesterWorkAttributionV1.serverId, callerAuthority: 'account_automation',
+          callerInputAuthorization: retainVerifiedExternalActionRequester({
+            authorization: guest.authorization, isCurrent: guest.isCurrent,
+          }) });
+        const question = await executor.execute('execution.run.start', questionInput, signedContext);
         expect(question.ok, JSON.stringify(question)).toBe(true);
         const { runId: questionId } = ExecutionRunStartResponseSchema.parse(question.ok && question.result);
         await Promise.race([questionNative.waitForInputs(1), bridge.waitForTerminal(questionId)]);
         expect(bridge.getPublic(questionId)).toMatchObject({ status: 'running', sideQuestionContextMode: 'native_fork' });
+        expect(bridge.get(questionId)).toMatchObject({
+          nativeRequester: { kind: 'isolated', requester: { accountId: guestAccountId }, separationRequired: true },
+        });
         await expect(executor.execute('execution.run.stop', { sessionId, runId: questionId, sideQuestion: true }, {
           defaultSessionId: sessionId, authority: 'present_user', surface: 'rpc',
           requesterWorkAttributionV1: fixture.requesterWorkAttributionV1,
@@ -145,6 +163,12 @@ it('retains the admitted attached Run requester and refuses a different person s
         questionNative.complete('The current task is to answer the question.');
         await bridge.waitForTerminal(questionId);
         expect(bridge.getPublic(questionId)).toMatchObject({ status: 'succeeded' });
+        expect(await readRetainedExecutionRunRecord(questionId)).toMatchObject({ state: {
+          nativeRequester: { kind: 'isolated', requester: { accountId: guestAccountId }, separationRequired: true },
+        } });
+        expect(doesExternalActionConsumeRequesterAccountContentV1({
+          actionId: 'execution.run.start', input: questionInput, target: { kind: 'session', sessionId },
+        })).toBe(true);
       } finally {
         await guest.dispose();
       }

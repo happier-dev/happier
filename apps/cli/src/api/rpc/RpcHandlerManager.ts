@@ -65,6 +65,7 @@ import { doesWorkspaceSyncSourceRootMatchRouting, doesWorkspaceSyncSourceWriterT
     doesWorkspaceSyncSeedRootMatchRouting, doesWorkspaceSyncFinitePrepareRequestMatchRouting,
     doesWorkspaceSyncTargetPrepareMatchAdmittedAction, markTrustedMachineRpcStruct } from '@/api/machine/machineRpcAuthorization';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { resolveExternalActionRootInvocationAuthority, isReviewedMachineRpcChild } from '@/api/externalActionExecutionAuthorization';
 import { doesWorkspaceSyncCopyRetirementRootMatchV1, WorkspaceSyncCommittedCopyTargetV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1';
 import { openRetainedCheckoutTeardownV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -1316,7 +1317,12 @@ export class RpcHandlerManager {
                     || !isDeepStrictEqual(prepared.authorization.binding, callerInputAuthorization.binding)) {
                     return await deny('requester_account_binding');
                 }
-                callerInputAuthorization = prepared.authorization;
+                // The authenticated Home admitted the exact signed Run input.
+                // Preserve that root for the Agent launch after opening its Account ports.
+                callerInputAuthorization = source === 'authenticated_home_socket' && sessionInputAuthorizationMatchesRequest
+                    && (targetMethod === SESSION_RPC_METHODS.EXECUTION_RUN_START || targetMethod === SESSION_RPC_METHODS.SIDE_QUESTION_START_V1)
+                    ? retainVerifiedExternalActionRequester({ authorization: prepared.authorization, isCurrent: async () => !controller.signal.aborted })
+                    : prepared.authorization;
                 requesterInvocation = prepared.invocation;
             }
 

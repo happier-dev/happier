@@ -247,7 +247,8 @@ type ExecuteBoundedRun = (args: {
  * never a profile hook or backend start request. */
 export function omitExecutionRunRoleCompositionContext(
   params: ExecutionRunManagerStartParams,
-): Omit<ExecutionRunManagerStartParams, 'signal' | 'resolvedRole' | 'roleSessionMetadata' | 'promptCredentials' | 'requesterWorkAttributionV1'> {
+): Omit<ExecutionRunManagerStartParams,
+  'signal' | 'resolvedRole' | 'roleSessionMetadata' | 'promptCredentials' | 'requesterWorkAttributionV1' | 'nativeRequester'> {
   const {
     signal: _signal,
     resolvedRole: _resolvedRole,
@@ -255,6 +256,7 @@ export function omitExecutionRunRoleCompositionContext(
     promptCredentials: _promptCredentials,
     reviewNarration: _reviewNarration,
     requesterWorkAttributionV1: _requesterWorkAttributionV1,
+    nativeRequester: _nativeRequester,
     ...startParams
   } = params;
   return startParams;
@@ -827,6 +829,7 @@ async function startAdmittedExecutionRunInWorkspace(
       runId,
       ...(args.params.actionInvocation ? { actionInvocation: args.params.actionInvocation } : {}),
       ...(executionAuthorization ? { executionAuthorization } : {}),
+      ...(args.params.nativeRequester !== undefined ? { nativeRequester: args.params.nativeRequester } : {}),
       ...(readScmComparisonOperations() ? { scmComparisonOperations: readScmComparisonOperations() } : {}),
       ...(args.params.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: args.params.requesterWorkAttributionV1 } : {}),
       ...(args.params.installedReviewCustody ? { installedReviewCustody: args.params.installedReviewCustody } : {}),
