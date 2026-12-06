@@ -1,8 +1,13 @@
 import { getCachedServerFeaturesSnapshot, retryServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resolveRuntimeFeatureDecisionFromSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
+import {
+    captureActiveServerAccountScopeLifetime,
+    selectActiveServerAccountScopeForServer,
+} from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { storage } from '@/sync/domains/state/storage';
 import { createScopedSnapshotLoader } from '@/sync/engine/scope/scopedSnapshotLoader';
+import { subscribeAccountCatalogInvalidation } from '@/sync/engine/settings/accountCatalogInvalidation';
 import { refreshMachinePools } from '@/sync/ops/machinePools';
 import { isHomeAdministrationAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
@@ -61,6 +66,20 @@ const loader = createScopedSnapshotLoader<MachinePoolProjectionTarget>({
         return !Array.isArray(state.machinePoolListByServerId[target.serverId])
             || state.machinePoolListStatusByServerId[target.serverId] !== 'idle';
     },
+    subscribeRetainedInvalidation: (target, handlers) => {
+        const activeScope = selectActiveServerAccountScopeForServer(
+            captureActiveServerAccountScopeLifetime()?.scope ?? null,
+            target.serverId,
+        );
+        const accountId = activeScope?.accountId
+            ?? storage.getState().machinePoolAccountIdByServerId[target.serverId]
+            ?? '';
+        return subscribeAccountCatalogInvalidation(
+            { scope: activeScope ?? { serverId: target.serverId, accountId } },
+            handlers,
+        );
+    },
+    retainFiniteReads: false,
     invalidateServer: (serverId) => {
         storage.getState().setMachinePoolListStatus(serverId, 'loading');
     },
