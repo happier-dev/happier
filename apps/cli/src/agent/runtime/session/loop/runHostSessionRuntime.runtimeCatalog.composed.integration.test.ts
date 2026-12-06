@@ -27,10 +27,11 @@ import { UpdateSchema, UserMessageSchema } from '@/api/types';
 import * as machineRpcTransport from '@/session/transport/rpc/machineRpc';
 import * as storedAuthTransport from '@/auth/validateStoredAuthTokenAgainstActiveServer';
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { createProductionFreshWorkflowSessionConversation, createProductionWorkflowSessionStepExecutor } from '@/daemon/workflows/sessionStepExecutor';
+import { createProductionWorkflowSessionStepExecutor } from '@/daemon/workflows/sessionStepExecutor';
+import { createAdmittedFreshWorkflowSessionConversation } from '@/daemon/workflows/workflowSessionStartup.testkit';
 import { registerPrivateSpawnSessionRpcHandlers } from '@/rpc/handlers/sessionLifecycle';
 import { createSpawnNewSessionLifecycleActionHandler } from '@/session/actions/lifecycle/createSpawnNewSessionLifecycleActionHandler';
-import type { RpcHandler } from '@/api/rpc/types';
+import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
 import type { WorkflowStepExecutor } from '@/daemon/workflows/coordinator';
 import type { SessionRuntimeControls } from '@/rpc/handlers/sessionControls';
 import { resolveExecutionRunChildSelection } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
@@ -64,7 +65,12 @@ import { prepareSessionRunnerRestartAdmission } from '../input/sessionProviderIn
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { CheckpointCodeRollbackResultSchema } from '@happier-dev/protocol/sessions/control/rollback/checkpointCodeRollback';
 import { buildRepositoryCheckpointRefs } from '@/scm/checkpoints';
+import { createHostScmCommandRunner } from '@/scm/runtime';
+import { runRepositoryCheckpointPhaseHere } from '@/scm/checkpoints/repositoryCheckpointPhase';
+import type { RepositoryCheckpointPhaseRequest } from '@/scm/checkpoints/repositoryCheckpointPhase';
 import { createRunnerPluginMcpPort } from '../process/runnerPluginMcp';
+import { createLifecycleQueueControls } from './lifecycle.testkit';
+import { createProjectSessionRuntimeFixture, type ProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
 import { AgentRuntimeDaemonServiceRequestV1Schema } from '../process/agentRuntimeDaemonServiceProtocol';
 import type { DaemonAgentRuntimeTurnContributionsBridge } from '../process/agentRuntimeDaemonTurnContributionsBridge';
 
@@ -98,7 +104,7 @@ import { emptyMcpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serve
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowReadResponseV1Schema, type McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { SessionMcpSelectionV1Schema } from '@happier-dev/protocol/mcp/servers/sessionSelectionV1';
 import { emptyPromptLibraryRecordV1, readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
-import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRowMutationV1Schema, PromptLibraryRowMutationResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema, PromptLibraryRowsInitializationV1Schema, PromptLibraryRowsInitializationResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { readSessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { createSkillStore } from '@/prompts/skills/store/skillStore';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
@@ -149,8 +155,8 @@ vi.mock('@/agent/catalog/snapshot', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/agent/catalog/snapshot')>();
   return {
     ...actual,
-    readAgentCatalogSnapshot: () => (
-      readAgentCatalogSnapshotOverride() ?? actual.readAgentCatalogSnapshot()
+    readAgentCatalogSnapshot: (...args: Parameters<typeof actual.readAgentCatalogSnapshot>) => (
+      readAgentCatalogSnapshotOverride(...args) ?? actual.readAgentCatalogSnapshot(...args)
     ),
   };
 });
@@ -188,6 +194,7 @@ import { beginActivePromptLibraryCatalogRefresh, commitActiveProfileCatalog, com
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
+import { resolveMergedContributionRegistry } from '@/plugins/projection/registry/merged';
 import { resolveBuiltInContributions } from '@/plugins/projection/registry/resolveBuiltInContributions';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -866,7 +873,8 @@ function createHarness(sessionId = 'session-1', fixture: Readonly<{
       },
       updateSession: () => undefined,
     }),
-    createPermissionModeQueueStateFn: () => ({
+    createPermissionModeQueueStateFn: (params: Parameters<typeof createPermissionModeQueueState>[0]) => ({
+      ...createLifecycleQueueControls(queue, params.readManualCompactionAvailable),
       messageQueue: queue,
       rebindSession: () => undefined,
       getCurrentPermissionMode: () => 'default',
@@ -949,6 +957,50 @@ function createHarness(sessionId = 'session-1', fixture: Readonly<{
     },
     createSessionFixture: createHarnessSessionFixture,
   };
+}
+
+function bindHarnessToStoredAccountSession(harness: ReturnType<typeof createHarness>, home: ProjectSessionRuntimeFixture): void {
+  if (!home.storedTerminalSignIn) throw new Error('Missing fixture terminal sign-in');
+  const { attribution, serverHttpBaseUrl } = home.bootstrap;
+  harness.opts.credentials = home.storedTerminalSignIn;
+  harness.session.getServerBinding = () => ({ serverId: attribution.serverId, serverUrl: serverHttpBaseUrl });
+  const initialize = harness.deps.initializeBackendApiContextFn;
+  harness.deps.initializeBackendApiContextFn = async () => ({ ...await initialize(), machineId: attribution.machineId });
+}
+
+function bindHarnessAccountSnapshotToHome(harness: ReturnType<typeof createHarness>, origin?: string): void {
+  const snapshot = getActiveAccountSettingsSnapshot();
+  if (!snapshot) throw new Error('Account fixture snapshot missing');
+  const readScope = () => resolveAccountSettingsScopeKey(harness.opts.credentials);
+  const scopeKey = origin ? runWithServerHttpBaseUrl(origin, readScope) : readScope();
+  const scopedSnapshot = { ...snapshot, scopeKey };
+  setActiveAccountSettingsSnapshot(scopedSnapshot);
+  harness.opts.accountSettingsContext = { ...scopedSnapshot, whenRefreshed: null };
+}
+
+async function admitHarnessAccountMcp(harness: ReturnType<typeof createHarness>): Promise<void> {
+  const catalog = emptyMcpServerCatalogV1();
+  const home = await createProjectSessionRuntimeFixture({
+    accountId: 'native-mcp-account', storeTerminalSignIn: true,
+    serverId: 'native-mcp-home', serverUrl: 'https://native-mcp-home.test',
+    homeServerIdentityId: 'srv_runtime_catalog_native_mcp_fixture', mcpCatalog: catalog,
+    readAdditionalHttpResponse: async url => new URL(url).pathname === '/v1/artifacts'
+      ? { status: 200, data: artifactListResponse(url, []) } : undefined,
+  });
+  bindHarnessToStoredAccountSession(harness, home);
+  const post = vi.spyOn(axios, 'post').mockImplementation(async url => {
+    expect(url).toBe(`${home.bootstrap.serverHttpBaseUrl}${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`);
+    return { status: 200, data: ProjectAccountRowListResponseV1Schema.parse({ status: 'listed', coverage: 'complete', rows: [] }) };
+  });
+  onTestFinished(() => post.mockRestore());
+  const snapshot = {
+    ...home.bootstrap.accountSettingsContext,
+    scopeKey: resolveAccountSettingsScopeKey(harness.opts.credentials),
+    mcpServerCatalog: { status: 'ready' as const, authority: 'active' as const, revision: 1, diagnostics: [], catalog },
+  };
+  setActiveAccountSettingsSnapshot(snapshot);
+  harness.opts.accountSettingsContext = { ...snapshot, whenRefreshed: null };
+  onTestFinished(() => resetActiveAccountSettingsSnapshotForTests());
 }
 
 function setSessionRuntimeFactory(
@@ -1053,6 +1105,9 @@ async function useShellBridgeRuntimeFixture(config: HostSessionRuntimeConfig) {
   // declaration through that same controller, and retain its suite lifetime.
   shellBridgeRuntimeFixture ??= await createAuthoredAdmittedPluginRuntimeFixture({
     controller: pluginReloadController,
+    // Publish the full declaration census. Activation is scoped to the authored
+    // plugin so the shared fixture keeps bundled declarations without starting them.
+    resolveContributes: happyHomeDir => resolveMergedContributionRegistry({ happyHomeDir }),
     plugins: [{
       manifest: createPluginManifestV2Fixture({
         id: 'com.acme.review',
@@ -1355,7 +1410,9 @@ describe('runHostSessionRuntime', () => {
     harness.session.rpcHandlerManager = rpc;
     rpc.registerHandler(SESSION_RPC_METHODS.EXECUTION_RUN_START, async () => ({ started: true }));
     delete harness.deps.runPermissionModePromptLoopFn;
+    delete harness.deps.createPermissionModeQueueStateFn;
     harness.config.startRuntimeBeforeFirstPrompt = true;
+    harness.session.hasPendingProviderInput.mockReturnValue(false);
     let stop: (() => Promise<void>) | undefined;
     let stopping: Promise<void> | undefined;
     let observed = false;
@@ -1363,16 +1420,24 @@ describe('runHostSessionRuntime', () => {
     const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     harness.config.onRuntimeStopReady = (requestStop: () => Promise<void>) => { stop = requestStop; };
     harness.config.onAfterStart = async () => {
+      let release: Awaited<ReturnType<typeof prepareSessionRunnerRestartAdmission>> = null;
       try {
-        const release = await prepareSessionRunnerRestartAdmission({ expectedPid: process.pid, signal: new AbortController().signal,
+        release = await prepareSessionRunnerRestartAdmission({ expectedPid: process.pid, signal: new AbortController().signal,
           callRpc: (request, signal) => rpc.invokeLocal(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION, request, { signal }) });
         expect(release).not.toBeNull();
-        await expect(rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, {}))
-          .resolves.toMatchObject({ errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE });
+        const caller = new AbortController();
+        const blockedStart = rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, {}, { signal: caller.signal });
+        await new Promise<void>(resolve => setImmediate(resolve));
+        caller.abort();
+        await expect(blockedStart).resolves.toMatchObject({ errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE });
         await release?.();
         await expect(rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, {})).resolves.toEqual({ started: true });
         observed = true;
-      } finally { stopping = stop?.(); void stopping?.catch(() => undefined); }
+      } finally {
+        await release?.();
+        stopping = stop?.();
+        void stopping?.catch(() => harness.session.close());
+      }
     };
     try {
       await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
@@ -1380,12 +1445,7 @@ describe('runHostSessionRuntime', () => {
       expect(observed).toBe(true);
     } finally { exit.mockRestore(); }
   });
-  it.each([
-    { name: 'legacy void', outcome: undefined, warns: false },
-    { name: 'applied', outcome: { status: 'applied' as const }, warns: false },
-    { name: 'deferred', outcome: { status: 'applied' as const, timing: 'next_idle' as const }, warns: true },
-    { name: 'unsupported', outcome: { status: 'unsupported' as const }, warns: true },
-  ])('classifies an external Agent native MCP policy update outcome: $name', async ({ outcome, warns }) => {
+  it('admits an external Agent native MCP startup with ordinary Account Session custody', async () => {
     const harness = createHarness('session-1', { managedMcpSelection: 'account-default' });
     const agentId = 'acme-native-policy';
     const fixture = createExternalContributionFixtures(agentId);
@@ -1397,7 +1457,19 @@ describe('runHostSessionRuntime', () => {
       contributes: createResolvedContributionRegistry({ agents: [{ ...fixture.agent,
         richDefinition: { ...fixture.agent.richDefinition, definition }, catalogEntry: createManifestAgentCatalogEntry({
           agentId, pluginId: fixture.agent.pluginId, definition, cli: null, provenance: 'external' }) }] }) } };
-    harness.opts.credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'policy-account' })).toString('base64url')}.signature`, encryption: null };
+    const home = await createProjectSessionRuntimeFixture({ accountId: 'policy-account', storeTerminalSignIn: true,
+      serverId: 'runtime-catalog-policy', serverUrl: 'https://runtime-catalog-policy.test',
+      homeServerIdentityId: 'srv_runtime_catalog_fixture', mcpCatalog: emptyMcpServerCatalogV1(),
+      readAdditionalHttpResponse: async url => new URL(url).pathname === '/v1/artifacts'
+        ? { status: 200, data: artifactListResponse(url, []) } : undefined,
+    });
+    bindHarnessToStoredAccountSession(harness, home);
+    const { serverHttpBaseUrl } = home.bootstrap;
+    const projectRows = vi.spyOn(axios, 'post').mockImplementation(async url => {
+      expect(url).toBe(`${serverHttpBaseUrl}${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`);
+      return { status: 200, data: ProjectAccountRowListResponseV1Schema.parse({ status: 'listed', coverage: 'complete', rows: [] }) };
+    });
+    onTestFinished(() => projectRows.mockRestore());
     const snapshot = {
       source: 'network' as const, settings: accountSettingsParse({}), rawSettings: {},
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(harness.opts.credentials),
@@ -1405,19 +1477,20 @@ describe('runHostSessionRuntime', () => {
         catalog: emptyMcpServerCatalogV1() },
     };
     setActiveAccountSettingsSnapshot(snapshot);
+    harness.opts.accountSettingsContext = { ...snapshot, whenRefreshed: null };
     delete harness.deps.resolveRunnerMcpServersFn;
-    const updates: RuntimeTurnConfigUpdate[] = [];
-    harness.runtime.updateSessionRuntimeConfig = async (update: RuntimeTurnConfigUpdate) => {
-      updates.push(update);
-      return update.workspaceWrites === undefined ? outcome : await unsupportedRuntimeConfigUpdate();
-    };
-    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    const open = vi.fn(harness.config.createSessionRuntime!);
+    setSessionRuntimeFactory(harness.config, open);
     try {
       await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
-      expect(updates.some(update => update.mcpToolPolicy !== undefined)).toBe(true);
-      expect(warn.mock.calls.some(([message]) => String(message).includes('MCP tool policy configuration update'))).toBe(warns);
+      expect(open).toHaveBeenCalledWith(expect.objectContaining({
+        mcpServers: expect.objectContaining({ happier: expect.anything() }),
+        mcpToolPolicy: {},
+      }));
+      expect(harness.runtime.updateSessionRuntimeConfig).not.toHaveBeenCalledWith(
+        expect.objectContaining({ mcpToolPolicy: expect.anything() }),
+      );
     } finally {
-      warn.mockRestore();
       resetActiveAccountSettingsSnapshotForTests();
     }
   });
@@ -1426,6 +1499,15 @@ describe('runHostSessionRuntime', () => {
     const harness = createHarness();
     const rpc = new RpcHandlerManager({ scopePrefix: harness.session.sessionId, encryptionMode: 'plain' });
     harness.session.rpcHandlerManager = rpc;
+    // The test substitutes the native Agent. Bind its host-owned SCM ports to
+    // real Git execution so the rollback observes the repository and its refs.
+    const runScmCommand = createHostScmCommandRunner({ isCurrent: () => true });
+    harness.runtime.runScmCommand = runScmCommand;
+    harness.runtime.runScmCheckpointPhase = (request: RepositoryCheckpointPhaseRequest) =>
+      runRepositoryCheckpointPhaseHere(request, { scmCommandRunner: runScmCommand });
+    harness.config.checkpointToolSource = {
+      protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+    };
     const root = await mkdtemp(join(tmpdir(), 'happier-host-checkpoint-rollback-'));
     const execFile = promisify(execFileCallback);
     const git = async (...args: string[]) => (await execFile('git', args, { cwd: root })).stdout.trim();
@@ -1443,6 +1525,7 @@ describe('runHostSessionRuntime', () => {
         metadata: { path: repoRoot, permissionMode: 'default', permissionModeUpdatedAt: Date.now() },
       });
       harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof import('@/agent/runtime/runPermissionModePromptLoop').runPermissionModePromptLoop>[0]) => {
+        expect(params.checkpointLifecycle).toBeDefined();
         await params.checkpointLifecycle?.onBeforePromptDispatch?.({ messageId: 'message-1', prompt: 'edit' });
         await params.checkpointLifecycle?.onTurnStarted?.({ messageId: 'message-1', turnId: 'turn-1' });
         await writeFile(join(root, 'tracked.txt'), 'agent change\n');
@@ -1460,16 +1543,26 @@ describe('runHostSessionRuntime', () => {
         const wrongDirectory = CheckpointCodeRollbackResultSchema.parse(await invoke({ ...request, cwd: tmpdir() }));
         expect(wrongDirectory).toMatchObject({ status: 'unavailable', diagnostics: ['checkpoint_rollback_worktree_mismatch'] });
         expect(await readFile(join(root, 'tracked.txt'), 'utf8')).toBe('agent change\n');
-        const executor = createCliActionExecutor({
-          token: '', sessionId: harness.session.sessionId, mode: 'plain', ctx: null,
-          pluginActionExecutionOwner: 'current_process',
-          actionsSettingsProvider: createScopedRuntimeActionSettingsProvider(normalizeActionsSettingsV1({
-            v: 1, approvalWaivedSurfaces: { 'session.checkpoint_code_rollback': ['agent'] },
-          })),
-          invokeBoundSessionRpc: async (method, input) => await rpc.invokeLocal(method, input),
+        const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
+        const { createCliActionDeps } = await import('@/session/actions/createCliActionDeps');
+        const executor = createActionExecutor({
+          ...createCliActionDeps({
+            token: harness.opts.credentials!.token, sessionId: harness.session.sessionId, mode: 'plain', ctx: null,
+            pluginActionExecutionOwner: 'current_process',
+            actionsSettingsProvider: createScopedRuntimeActionSettingsProvider(normalizeActionsSettingsV1({})),
+            invokeBoundSessionRpc: async (method, input) => await rpc.invokeLocal(method, input),
+          }),
+          // The app supplies the user's confirmation through its presentation port.
+          presentUserActionConfirmation: async ({ actionId, input }) => {
+            expect(actionId).toBe('session.checkpoint_code_rollback');
+            expect(input).toMatchObject(request);
+            return true;
+          },
         });
         const executed = await executor.execute('session.checkpoint_code_rollback', request, {
-          surface: 'agent', authority: 'account_automation', defaultSessionId: harness.session.sessionId,
+          surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+          approvalProfileId: null,
+          defaultSessionId: harness.session.sessionId,
         });
         expect(executed, JSON.stringify(executed)).toMatchObject({ ok: true });
         if (!executed.ok) throw new Error('Checkpoint Action failed');
@@ -1598,13 +1691,17 @@ describe('runHostSessionRuntime', () => {
             }
             if (operation.kind === 'mcp.plugin.discover') return { ok: true,
               result: { kind: 'mcp.plugin.discovered', detectedServers: [] } };
+            if (operation.kind === 'mcp.plugin.materialize') {
+              expect(operation.servers).toMatchObject([{ id: 'optional-linear' }]);
+              return { ok: true, result: { kind: 'mcp.plugin.materialized', servers: operation.servers } };
+            }
             if (operation.kind === 'mcp.plugin.close') return { ok: true, result: { kind: 'mcp.plugin.closed' } };
             throw new Error(`Unexpected daemon operation: ${operation.kind}`);
           } });
         onTestFinished(() => pluginMcp.dispose());
         const daemonBridge: DaemonAgentRuntimeTurnContributionsBridge = {
           pluginMcp: pluginMcp.port,
-          resolvePrompt: async () => ({ kind: 'prompt', toolContributions: [], assetContributions: [] }),
+          resolvePrompt: async () => ({ kind: 'prompt', promptAssetBlocks: [], toolPromptContributions: [] }),
           resolveAgentComposition: async () => ({ kind: 'composition', managedPluginIds: [], selectedTools: [],
             selectedToolBindings: [], promptAssetBlocks: [], toolPromptContributions: [], additionalInstructions: [] }),
           resolveComposerReference: async () => { throw new Error('No composer reference in this launch'); },
@@ -1628,6 +1725,7 @@ describe('runHostSessionRuntime', () => {
         delete harness.deps.createPermissionModeQueueStateFn;
       }
       const home = await mkdtemp(join(tmpdir(), 'happier-fix1-composed-'));
+      const store = createSkillStore({ happyHomeDir: home });
       const nativeReturnHome = createEnvKeyScope(['HAPPIER_HOME_DIR']);
       onTestFinished(async () => {
         if (parallelNativeReturn) {
@@ -1635,6 +1733,7 @@ describe('runHostSessionRuntime', () => {
           nativeReturnHome.restore();
           reloadConfiguration();
         }
+        await store.retire();
         await rm(home, { recursive: true, force: true });
       });
       if (parallelNativeReturn) {
@@ -1650,17 +1749,30 @@ describe('runHostSessionRuntime', () => {
         } } });
       }
       const admittedRoute = 'http://127.0.0.1:59173';
-      if (scenario === 'admitted-route') {
-        vi.spyOn(harness.session, 'getServerBinding').mockReturnValue({
-          ...harness.session.getServerBinding(), serverUrl: admittedRoute,
+      const useAccountHome = !harness.config.localWorkflow;
+      let readScenarioHome: ((url: string) => Promise<{ status: number; data: unknown } | undefined>) | undefined;
+      if (useAccountHome) {
+        const fixture = await createProjectSessionRuntimeFixture({
+          accountId: 'optional-account', storeTerminalSignIn: true,
+          serverId: 'runtime-catalog-optional',
+          serverUrl: scenario === 'admitted-route' ? admittedRoute : 'https://runtime-catalog-optional.test',
+          homeServerIdentityId: 'srv_runtime_catalog_optional_fixture',
+          readAdditionalHttpResponse: url => readScenarioHome?.(url) ?? Promise.resolve(undefined),
         });
+        bindHarnessToStoredAccountSession(harness, fixture);
       }
       const settings = accountSettingsParse({ mcpServersStrictMode: false });
       const scopeKey = resolveAccountSettingsScopeKey(harness.opts.credentials);
       harness.opts.accountSettingsContext = { source: 'network', settings, scopeKey,
         settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], whenRefreshed: null };
-      const rules = scenario === 'missing-skill' || coldMcpCatalog ? [{ id: 'everywhere', skillId: 'missing-skill',
+      const unreadableSkill = scenario === 'missing-skill' || coldMcpCatalog;
+      const observesSkillRead = unreadableSkill || loadingRole || scenario.startsWith('parallel-capabilities')
+        || scenario === 'admitted-route' || scenario === 'retired-during-skills' || scenario === 'capabilities-timing';
+      const skillId = unreadableSkill ? 'missing-skill' : 'startup-skill';
+      const selectedSkillPath = '/v1/artifacts/' + skillId;
+      const rules = observesSkillRead ? [{ id: 'everywhere', skillId,
         target: { t: 'allMachines' as const }, enabled: true, createdAt: 1, updatedAt: 1 }] : [];
+      const skillRules = { key: 'skill-rules' as const, value: { v: 1 as const, rules } };
       const mcpCatalog: McpServerCatalogV1 = { v: 1,
         servers: [{ id: 'optional-linear', name: 'optional-linear', transport: 'stdio', stdio: { command: 'echo', args: [] },
           env: { HAPPIER_FIX1_MISSING_KEY: { t: 'literal', v: '${HAPPIER_FIX1_MISSING_KEY}' } }, createdAt: 1, updatedAt: 1 }],
@@ -1669,7 +1781,7 @@ describe('runHostSessionRuntime', () => {
       setActiveAccountSettingsSnapshot({ source: 'network', settings, rawSettings: {}, scopeKey,
         settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
         ...(selectedRole ? {} : { promptLibraryCatalog: { status: 'ready' as const, rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ revision: 1,
-          record: key === 'skill-rules' ? { key, value: { v: 1, rules } } : emptyPromptLibraryRecordV1(key) })),
+          record: key === 'skill-rules' ? skillRules : emptyPromptLibraryRecordV1(key) })),
           tombstones: [], diagnostics: [] } }),
         ...(coldMcpCatalog ? {} : { mcpServerCatalog: {
           status: 'ready', authority: 'active', revision: 1, diagnostics: [], catalog: mcpCatalog,
@@ -1677,9 +1789,15 @@ describe('runHostSessionRuntime', () => {
       });
       vi.stubEnv('HAPPIER_FIX1_MISSING_KEY', undefined);
       vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
-      const missing = { id: 'missing-skill', ownerAccountId: 'optional-account', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
-        header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_bundle.v2', title: 'Unavailable skill', bundleSchemaId: 'skills.skill_md_v1' }),
-        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+      const skillArtifact = {
+        id: skillId, ownerAccountId: 'optional-account', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
+        header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_bundle.v2', title: 'Startup skill', bundleSchemaId: 'skills.skill_md_v1' }),
+        body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, createdAtMs: 1, updatedAtMs: 1, entries: [{
+          path: 'SKILL.md', contentKind: 'utf8',
+          contentBase64: Buffer.from('---\nname: startup-skill\ndescription: Startup fixture\n---\nUse the startup fixture.').toString('base64'),
+        }] }) }),
+        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+      };
       // HTTP/daemon IPC and the native Agent are external boundaries. The real
       // runner, MCP bridge/materializer, skill resolver and prompt owner compose here.
       let inventoryReads = 0;
@@ -1688,7 +1806,6 @@ describe('runHostSessionRuntime', () => {
       const releaseMcpNotice = createDeferred<void>();
       const mcpCatalogIssued = createDeferred<void>();
       const releaseMcpCatalog = createDeferred<void>();
-      let skillInventoryStarted = false;
       let selectedSkillReadStarted = false;
       let boundaryActive = 0;
       let boundaryPeak = 0;
@@ -1735,9 +1852,10 @@ describe('runHostSessionRuntime', () => {
               preparationFailures.push(error);
               return params.formatPromptErrorMessage(error);
             },
-            sendReady: () => {
+            onAfterLoopBoundary: async boundary => {
+              await params.onAfterLoopBoundary?.(boundary);
+              if (boundary.reason !== 'turn_completed') return;
               settledTurns += 1;
-              params.sendReady();
               if (settledTurns === 1) {
                 beginActivePromptLibraryCatalogRefresh({ scopeKey, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken() });
                 params.messageQueue.push({ text: 'ROLE_SECOND_TURN', localId: null }, { permissionMode: 'default' });
@@ -1745,8 +1863,9 @@ describe('runHostSessionRuntime', () => {
             } });
         };
       }
-      const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      readScenarioHome = async url => {
         const path = new URL(String(url)).pathname;
+        if (useAccountHome && (path === '/v1/account/encryption' || path === '/v1/account/encryption/currentness')) return undefined;
         if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
         if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
           mode: 'plain', version: 0, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0,
@@ -1784,14 +1903,14 @@ describe('runHostSessionRuntime', () => {
                 ? { key, value: { v: 1, overrides: { builder: { roleId: 'builder', instructionsOverride: 'ROLE_SECOND_CONTEXT' } } } }
                 : key === 'role-overrides' && loadingRole
                   ? { key, value: { v: 1, overrides: { builder: { roleId: 'builder', instructionsOverride: 'ROLE_ACCOUNT_CONTEXT' } } } }
-                : emptyPromptLibraryRecordV1(key) } })),
+                : key === 'skill-rules' ? skillRules : emptyPromptLibraryRecordV1(key) } })),
           } };
         }
-        if (path === '/v1/artifacts') {
-          skillInventoryStarted = true;
+        if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, []) };
+        if (path === selectedSkillPath) {
+          selectedSkillReadStarted = true;
           if (scenario === 'capabilities-timing') await observeCapabilityLatency();
-          // Role discovery now lists headers before opening selected bodies.
-          // Withdraw the catalog at that real read boundary, even for an empty inventory.
+          // Withdraw Role catalog custody while a selected skill is being read.
           if (loadingRole && !invalidatedDuringRoleInventory) {
             invalidatedDuringRoleInventory = true;
             beginActivePromptLibraryCatalogRefresh({ scopeKey, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken() });
@@ -1802,7 +1921,7 @@ describe('runHostSessionRuntime', () => {
             resetActiveAccountSettingsSnapshotForTests();
             setActiveAccountSettingsSnapshot(snapshot);
           }
-          return { status: 200, data: scenario === 'missing-skill' ? [missing] : [] };
+          return unreadableSkill ? { status: 503, data: {} } : { status: 200, data: skillArtifact };
         }
         if (parallelNativeReturn && path === `/v1/artifacts/${selectedRoleId}`) {
           roleArtifactsRequested = true;
@@ -1816,30 +1935,33 @@ describe('runHostSessionRuntime', () => {
             dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
           } };
         }
-        if (path === '/v1/artifacts/missing-skill') {
-          selectedSkillReadStarted = true;
-          return coldMcpCatalog ? { status: 503, data: {} } : { status: 404, data: { error: 'not_found' } };
-        }
+        if (useAccountHome) return undefined;
         throw new Error(`Unexpected optional-capability HTTP path: ${path}`);
-      });
+      };
+      const get = useAccountHome ? vi.mocked(axios.get)
+        : vi.spyOn(axios, 'get').mockImplementation(async url => {
+          const response = await readScenarioHome!(url);
+          if (!response) throw new Error(`Missing optional-capability Home response: ${new URL(url).pathname}`);
+          return response;
+        });
       const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
         if (new URL(String(url)).pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
           return { status: 200, data: ProjectAccountRowListResponseV1Schema.parse({ status: 'listed', coverage: 'complete', rows: [] }) };
         }
         if (!settingsRefresh) throw new Error('Unexpected Project/Prompt write');
-        expect(new URL(String(url)).pathname).toBe('/v1/account/entity-rows/prompt-library/role-overrides');
-        const mutation = PromptLibraryRowMutationV1Schema.parse(body);
-        expect(mutation).toMatchObject({ expectedRevision: 'absent', sourceSettingsVersion: 2 });
+        expect(new URL(String(url)).pathname).toBe(PROMPT_LIBRARY_ROWS_ROUTE_V1);
+        const mutation = PromptLibraryRowsInitializationV1Schema.parse(body);
+        expect(mutation).toMatchObject({ sourceSettingsVersion: 2, rows: [{ key: 'role-overrides' }] });
         roleOverrideWritten = true;
         // The real source reader has privately accepted Settings v2. An
         // independent domain now publishes from the still-v1 ambient owner.
         expect(getActiveAccountSettingsSnapshot()?.settingsVersion).toBe(1);
         expect(commitActiveProfileCatalog({ scopeKey, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
           catalog: profiles })).toBe(true);
-        return { status: 200, data: PromptLibraryRowMutationResponseV1Schema.parse({ status: 'updated', revision: 1, cursor: 1 }) };
+        return { status: 200, data: PromptLibraryRowsInitializationResponseV1Schema.parse({ status: 'updated',
+          rows: [{ key: 'role-overrides', revision: 1, cursor: 1 }] }) };
       });
       const catalog = vi.spyOn(daemonControl, 'readDaemonPluginCatalog').mockResolvedValue({ kind: 'available', plugins: [], tools: [] });
-      const store = createSkillStore({ happyHomeDir: home });
       const ensure = vi.spyOn(daemonControl, 'ensureSkillSessionDirHttp').mockImplementation(input => store.ensureSkillSessionDir(input));
       delete harness.deps.resolveRunnerMcpServersFn;
       delete harness.deps.cleanupBackendRunResourcesFn;
@@ -1917,9 +2039,9 @@ describe('runHostSessionRuntime', () => {
         }
         if (parallelCapabilities) {
           await Promise.race([mcpNoticeIssued.promise, running]);
-          // Home inventory must progress while the independent MCP notice's
+          // The selected skill read must progress while the independent MCP notice's
           // transcript commit is pending. Native open still joins both owners.
-          await vi.waitFor(() => expect(skillInventoryStarted).toBe(true));
+          await vi.waitFor(() => expect(selectedSkillReadStarted).toBe(true));
           expect(opened).toBe(false);
           if (scenario === 'parallel-capabilities-retired') {
             const snapshot = getActiveAccountSettingsSnapshot()!;
@@ -1977,7 +2099,7 @@ describe('runHostSessionRuntime', () => {
         }
         if (scenario === 'admitted-route') {
           expect(get.mock.calls.length).toBeGreaterThan(0);
-          expect(get.mock.calls.some(call => new URL(String(call[0])).pathname === '/v1/artifacts')).toBe(true);
+          expect(get.mock.calls.some(call => new URL(String(call[0])).pathname === selectedSkillPath)).toBe(true);
           expect(get.mock.calls.map(call => String(call[0])).filter(url => new URL(url).origin !== admittedRoute)).toEqual([]);
         }
         const events: readonly unknown[] = harness.session.enqueueSessionEventCommitted.mock.calls
@@ -1987,8 +2109,8 @@ describe('runHostSessionRuntime', () => {
           { kind: 'mcp_server', name: 'optional_linear', itemId: 'optional-linear', code: 'missing_value_ref', detail: 'env:HAPPIER_FIX1_MISSING_KEY' },
         ]);
         const skills = notices.flatMap(notice => notice?.items ?? []).filter(item => item.kind === 'skill');
-        expect(skills).toEqual(scenario === 'missing-skill' || coldMcpCatalog
-          ? [expect.objectContaining({ itemId: 'missing-skill', detail: 'content_unreadable' })] : []);
+        const expectedSkillDetail = unreadableSkill ? 'content_unreadable' : scenario === 'selected-role-loading' ? 'skill_rules_changed' : null;
+        expect(skills).toEqual(expectedSkillDetail ? [expect.objectContaining({ detail: expectedSkillDetail })] : []);
       } finally {
         releaseMcpNotice.resolve();
         releaseMcpCatalog.resolve();
@@ -1996,8 +2118,8 @@ describe('runHostSessionRuntime', () => {
         releaseNativeReturnRead.resolve();
         releaseRoleArtifact.resolve();
         await capabilityRun?.catch(() => undefined);
-        get.mockRestore(); post?.mockRestore(); catalog.mockRestore(); ensure.mockRestore(); constructionDiagnostic.mockRestore();
-        await store.releaseSkillSessionDirs('session-1'); await store.collectSkillCache({ libraryDigests: [] });
+        if (!useAccountHome) get.mockRestore();
+        post.mockRestore(); catalog.mockRestore(); ensure.mockRestore(); constructionDiagnostic.mockRestore();
         vi.unstubAllEnvs(); resetActiveAccountSettingsSnapshotForTests();
       }
     },
@@ -2008,6 +2130,7 @@ describe('runHostSessionRuntime', () => {
     const { db } = await import('../../../../../../server/sources/storage/db');
     const { createAuthenticatedTestApp } = await import('../../../../../../server/sources/app/api/testkit/sqliteFastify');
     const { registerPromptLibraryRoutes } = await import('../../../../../../server/sources/app/account/prompts/registerPromptLibraryRoutes');
+    const { registerProjectAccountRowRoutes } = await import('../../../../../../server/sources/app/api/routes/projects/registerProjectAccountRowRoutes');
     const { registerAccountEncryptionRoutes } = await import('../../../../../../server/sources/app/api/routes/account/registerAccountEncryptionRoutes');
     const { buildPromptLibraryPhysicalKeyV1, PROMPT_LIBRARY_ACCOUNT_ROW_PREFIX_V1, PromptLibraryRecordV1Schema } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
     const sqlite = await createLightSqliteHarness({ tempDirPrefix: 'happier-ctx-source-runner-', initEncrypt: true });
@@ -2034,9 +2157,10 @@ describe('runHostSessionRuntime', () => {
           preparationFailures.push(error);
           return params.formatPromptErrorMessage(error);
         },
-        sendReady: () => {
+        onAfterLoopBoundary: async boundary => {
+          await params.onAfterLoopBoundary?.(boundary);
+          if (boundary.reason !== 'turn_completed') return;
           settledTurns += 1;
-          params.sendReady();
           if (settledTurns === 1) {
             const current = getActiveAccountSettingsSnapshot();
             if (!current?.scopeKey) throw new Error('Missing Bot Account');
@@ -2064,6 +2188,7 @@ describe('runHostSessionRuntime', () => {
           value: new TextEncoder().encode(JSON.stringify({ t: 'plain', v: emptyPromptLibraryRecordV1('coding') })) },
       ] });
       registerPromptLibraryRoutes(app);
+      registerProjectAccountRowRoutes(app);
       registerAccountEncryptionRoutes(app);
       harness.opts.credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: account.id })).toString('base64url')}.signature`, encryption: null };
       harness.opts.startedBy = 'daemon';
@@ -2083,11 +2208,17 @@ describe('runHostSessionRuntime', () => {
           revision: 1, diagnostics: [], catalog: emptyMcpServerCatalogV1() } });
       // HTTP and Agent execution are genuine external boundaries. Route, SQLite,
       // persisted-mode admission, credential custody and prompt preparation stay real.
+      vi.spyOn(axios, 'post').mockImplementation(async (url, payload, options) => {
+        expect(options?.headers?.Authorization).toBe(`Bearer ${harness.opts.credentials.token}`);
+        const response = await app.inject({ method: 'POST', url: new URL(String(url)).pathname,
+          headers: { 'x-test-user-id': account.id }, payload });
+        return { status: response.statusCode, data: response.body ? response.json() : undefined, headers: response.headers };
+      });
       vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
         const path = new URL(String(url)).pathname;
         const authorization = options?.headers?.Authorization;
         expect(authorization).toBe(`Bearer ${harness.opts.credentials.token}`);
-        if (path === '/v1/artifacts') return { status: 200, data: [document] };
+        if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, [document]) };
         if (path === '/v1/artifacts/context-source') return { status: 200, data: document };
         const response = await app.inject({ method: 'GET', url: path, headers: { 'x-test-user-id': account.id } });
         if (settledTurns === 1 && path === '/v1/account/entity-rows/prompt-library') {
@@ -2134,6 +2265,8 @@ describe('runHostSessionRuntime', () => {
     'applies a recorded Account invalidation through Session-client hydration with unchanged Session selection %j', async ({ overridden, miswired, duringPreparation, startupMaintenance, loadingAtAdmission, mcpRules, startOff, operationsOnly }) => {
     const { createLightSqliteHarness } = await import('../../../../../../server/sources/testkit/lightSqliteHarness');
     const { createAuthenticatedTestApp } = await import('../../../../../../server/sources/app/api/testkit/sqliteFastify');
+    const { changesRoutes } = await import('../../../../../../server/sources/app/api/routes/changes/changesRoutes');
+    const { sessionRoutes } = await import('../../../../../../server/sources/app/api/routes/session/sessionRoutes');
     const { accountRoutes } = await import('../../../../../../server/sources/app/api/routes/account/accountRoutes');
     const { artifactsRoutes } = await import('../../../../../../server/sources/app/api/routes/artifacts/artifactsRoutes');
     const { registerWorkflowRunStorageRoutes } = await import('../../../../../../server/sources/app/api/routes/automations/registerWorkflowRunStorageRoutes');
@@ -2176,6 +2309,11 @@ describe('runHostSessionRuntime', () => {
     rootScope.patch({ HAPPIER_SERVER_UI_DIR: undefined, HAPPIER_SERVER_UI_REQUIRED: '0' });
     enableOptionalStatics(app);
     accountRoutes(app); artifactsRoutes(app); registerWorkflowRunStorageRoutes(app);
+    changesRoutes(app); sessionRoutes(app);
+    if (mcpRules) {
+      const { machinesRoutes } = await import('../../../../../../server/sources/app/api/routes/machines/machinesRoutes');
+      machinesRoutes(app);
+    }
     const preparationRead = createDeferred<void>();
     const releasePreparation = createDeferred<void>();
     const maintenanceRead = createDeferred<void>();
@@ -2206,7 +2344,31 @@ describe('runHostSessionRuntime', () => {
       accountId: account.id, key: buildPromptLibraryPhysicalKeyV1(key), version: 1,
       value: new TextEncoder().encode(JSON.stringify({ t: 'plain', v: emptyPromptLibraryRecordV1(key) })),
     } });
-    const credentials = { token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' }), encryption: null };
+    const actionCredentials = { token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' }), encryption: null };
+    const credentials = mcpRules ? await (async () => {
+      const { readOrCreateInstallationIdentity } = await import('@/daemon/identity/store');
+      const { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } =
+        await import('@happier-dev/protocol/machines/machineStoredContent');
+      const home = join(sqlite.baseDir, 'terminal-home');
+      const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+      env.patch({ HAPPIER_HOME_DIR: home });
+      reloadConfiguration();
+      onTestFinished(() => { env.restore(); reloadConfiguration(); });
+      await persistence.writeStoredCredentialsForServerId(configuration.activeServerId, {
+        token: await auth.createToken(account.id, undefined, { kind: 'terminal', authority: 'account_automation', signIn: 'new' }),
+        encryption: null,
+      });
+      const stored = await persistence.readStoredCredentialsForServerId(configuration.activeServerId);
+      if (!stored) throw new Error('Missing persisted MCP terminal sign-in');
+      const installation = await readOrCreateInstallationIdentity();
+      await db.machine.create({ data: {
+        id: 'machine-1', accountId: account.id, active: true, installationId: installation.installationId,
+        metadata: encodePlainMachineStoredContent({ host: 'account-rule-fixture', platform: process.platform,
+          happyCliVersion: '0.0.0', happyHomeDir: home, homeDir: home }),
+        dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+      } });
+      return stored;
+    })() : actionCredentials;
     const sockets = new Server(app.server, { path: '/v1/updates' });
     sockets.use((socket, next) => {
       void (async () => {
@@ -2228,6 +2390,7 @@ describe('runHostSessionRuntime', () => {
       accountId: account.id, metadata: '{}', encryptionMode: 'plain' } });
     harness.opts.credentials = credentials;
     harness.opts.startedBy = 'daemon';
+    if (mcpRules) harness.session.getServerIdentityId = () => 'srv_account_rule_fixture';
     // Daemon IPC is outside this host process. Admit its exact typed marker
     // receipt, keeping the host's real lifecycle observation and drain intact.
     const notifyTurnMarker: NonNullable<import('./lifecycle').SessionLoopLifecycleDeps['notifyDaemonConnectedServiceTurnLifecycleFn']> = async body => {
@@ -2243,7 +2406,7 @@ describe('runHostSessionRuntime', () => {
     const scopeKey = resolveAccountSettingsScopeKey(credentials);
     setActiveAccountSettingsSnapshot({ source: 'network', settings, rawSettings: {}, scopeKey,
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [] });
-    const executor = createActionExecutor({ ...createCliActionDeps({ token: credentials.token, credentials,
+    const executor = createActionExecutor({ ...createCliActionDeps({ token: actionCredentials.token, credentials: actionCredentials,
       serverId: configuration.activeServerId, serverIdentityId: configuration.activeServerId, serverHttpBaseUrl: url,
       sessionId: 'account-client', mode: 'plain', ctx: null }) });
     const actionContext = { surface: 'ui' as const, authority: 'present_user' as const };
@@ -2252,7 +2415,7 @@ describe('runHostSessionRuntime', () => {
     let admissionHydration: Promise<unknown> | undefined;
     let networkClient: ApiSessionClient | null = null;
     let restoreAccountRefresh = () => {};
-    const readCredentials = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+    const readCredentials = mcpRules ? undefined : vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
     // Real Session termination reaches process exit; substitute only this OS boundary.
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     const settleTurn = createDeferred<void>();
@@ -2367,21 +2530,18 @@ describe('runHostSessionRuntime', () => {
       harness.config.startRuntimeBeforeFirstPrompt = true;
       harness.session.hasPendingProviderInput.mockReturnValue(false);
       delete harness.deps.runPermissionModePromptLoopFn;
-      const turnReady = createDeferred<void>();
-      let awaitingSettlementReady = false;
-      // Push/Ready delivery is a genuine outward boundary; keep the real turn settlement.
-      const sendReady = harness.deps.sendReadyWithPushNotificationFn;
-      harness.deps.sendReadyWithPushNotificationFn = (params: unknown) => {
-        sendReady(params);
-        if (awaitingSettlementReady) turnReady.resolve();
+      let settledTurns = 0;
+      harness.config.lifecycleHooks = {
+        ...harness.config.lifecycleHooks,
+        onAfterLoopBoundary: boundary => {
+          if (boundary.reason === 'turn_completed') settledTurns += 1;
+        },
       };
       let root = '';
       const acknowledged: string[][] = [];
-      const restoredAck = createDeferred<void>();
       const refresh = vi.fn(async ({ skills }: Parameters<NonNullable<import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionRuntime['refreshSkills']>>[0]) => {
         const delivery = AgentSessionSkillDeliveryV1Schema.parse(skills);
         acknowledged.push(delivery.items.map(skill => skill.skillId));
-        if (delivery.items.some(skill => skill.skillId === item.skillId)) restoredAck.resolve();
         return { kind: 'applied' as const };
       });
       const createRuntime = harness.config.createSessionRuntime!;
@@ -2399,7 +2559,7 @@ describe('runHostSessionRuntime', () => {
       const startupPrepared = createDeferred<void>();
       setSessionRuntimeFactory(harness.config, async params => {
         root = params.skills?.skillsRoot ?? '';
-        if (mcpRules) expect(Object.keys(params.mcpServers ?? {}).filter(name => name !== 'happier')).toEqual(startOff ? [] : ['rule-mcp']);
+        if (mcpRules) expect(Object.keys(params.mcpServers ?? {}).filter(name => name !== 'happier')).toEqual(startOff ? [] : ['rule_mcp']);
         if (duringPreparation) {
           try {
             if (!params.resolveFreshSessionSystemPrompt) throw new Error('Missing production startup prompt binding');
@@ -2472,7 +2632,7 @@ describe('runHostSessionRuntime', () => {
       run = runHostSessionRuntime(harness.opts, harness.config, harness.deps);
       if (duringPreparation) await startupPrepared.promise;
       await vi.waitFor(() => expect(harness.metrics.onAfterStartCalls).toBeGreaterThan(0));
-      if (duringPreparation) await vi.waitFor(() => expect(harness.metrics.defaultReadyCalls).toBeGreaterThan(0));
+      if (duringPreparation) await vi.waitFor(() => expect(settledTurns).toBe(1));
       if (loadingAtAdmission) {
         releaseAdmissionCatalog.resolve();
         await admissionHydration;
@@ -2499,14 +2659,20 @@ describe('runHostSessionRuntime', () => {
       await writeRuleFromOtherClient(loadingAtAdmission || startOff ? 'on' : 'off');
       await vi.waitFor(() => expect(wakes.slice(beforeWake)).toContainEqual(recordedAccountChange));
       if (!miswired) {
-        await Promise.all(refreshAccount.mock.results.map(result => result.type === 'return' ? result.value : Promise.reject(result.value)));
-        if (mcpRules) expect(getActiveAccountSettingsSnapshot()?.mcpServerCatalog).toMatchObject({ status: 'ready', catalog: {
-          bindings: [expect.objectContaining({ serverId: 'rule-mcp', enabled: startOff === true })] } });
-        const catalog = getActiveAccountSettingsSnapshot()?.promptLibraryCatalog;
-        const read = catalog ? readPromptLibraryCatalogRecordV1({ catalog, key: 'skill-rules' }) : null;
-        if (!mcpRules) expect(read).toMatchObject({ status: 'ready', record: { value: { rules: expect.arrayContaining([
-          expect.objectContaining({ skillId: item.skillId, enabled: loadingAtAdmission === true }),
-        ]) } } });
+        // Observing the Home's send does not mean the receiving Session applied the update.
+        await vi.waitFor(() => {
+          const snapshot = getActiveAccountSettingsSnapshot();
+          if (mcpRules) {
+            expect(snapshot?.mcpServerCatalog).toMatchObject({ status: 'ready', catalog: {
+              bindings: [expect.objectContaining({ serverId: 'rule-mcp', enabled: startOff === true })] } });
+            return;
+          }
+          const catalog = snapshot?.promptLibraryCatalog;
+          const read = catalog ? readPromptLibraryCatalogRecordV1({ catalog, key: 'skill-rules' }) : null;
+          expect(read).toMatchObject({ status: 'ready', record: { value: { rules: expect.arrayContaining([
+            expect.objectContaining({ skillId: item.skillId, enabled: loadingAtAdmission === true }),
+          ]) } } });
+        });
       }
       const row = await app.inject({ method: 'GET', url: `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/skill-rules`, headers: { authorization: `Bearer ${credentials.token}` } });
       expect(PromptLibraryRowReadResponseV1Schema.safeParse(row.json()).success).toBe(true);
@@ -2533,14 +2699,15 @@ describe('runHostSessionRuntime', () => {
       expect(refresh).not.toHaveBeenCalled();
       expect(restart).not.toHaveBeenCalled();
       if (!loadingAtAdmission) expect(await readFile(join(root, 'rule-sample', 'SKILL.md'), 'utf8')).toContain('Supporting instructions');
-      awaitingSettlementReady = true;
+      const beforeSettlement = settledTurns;
       settleTurn.resolve();
-      await turnReady.promise;
+      await vi.waitFor(() => expect(settledTurns).toBeGreaterThan(beforeSettlement));
       if (mcpRules) {
         if (overridden || miswired) expect(restart).not.toHaveBeenCalled();
         else {
           expect(restart).toHaveBeenCalledExactlyOnceWith({ sessionId: harness.session.sessionId,
-            mode: 'force_current_cli', reason: 'capability_selection_change' });
+            mode: 'force_current_cli', reason: 'capability_selection_change' },
+          { signal: expect.any(AbortSignal) });
           expect(readPendingCapabilityApplyV1(harness.session.getMetadataSnapshot()).mcp).toBe(true);
           expect(applyNotice()?.text).toBe('Changes apply at the next turn');
           // Restore the actual launch set before a busy refusal gets another
@@ -2574,9 +2741,7 @@ describe('runHostSessionRuntime', () => {
         const requireIdleAcknowledgement = () => vi.waitFor(() => expect(acknowledged).toHaveLength(2));
         if (miswired) await expect(requireIdleAcknowledgement()).rejects.toThrow();
         else {
-          if (loadingAtAdmission) await requireIdleAcknowledgement();
-          else await restoredAck.promise;
-          expect(acknowledged).toHaveLength(2);
+          await requireIdleAcknowledgement();
           if (loadingAtAdmission) expect(acknowledged[1]).not.toContain(item.skillId);
           else expect(acknowledged[1]).toContain(item.skillId);
         }
@@ -2595,7 +2760,7 @@ describe('runHostSessionRuntime', () => {
         settleTurn.resolve();
         if (run) { await harness.metrics.killHandler?.(); harness.queue.close(); await run; }
       } finally {
-        restoreAccountRefresh(); await networkClient?.close(); readCredentials.mockRestore();
+        restoreAccountRefresh(); await networkClient?.close(); readCredentials?.mockRestore();
         ensure.mockRestore(); restart.mockRestore(); observer.close(); eventRouter.clearIo(); await new Promise<void>(resolve => sockets.close(() => resolve()));
         resetActiveAccountSettingsSnapshotForTests(); releaseHome(); await app.close();
         await store.releaseSkillSessionDirs('session-1'); await store.collectSkillCache({ libraryDigests: [] }); await sqlite.close();
@@ -2847,7 +3012,11 @@ describe('runHostSessionRuntime', () => {
       if (!userMessageHandler) throw new Error('Expected the real Session queue callback');
       userMessageHandler({ role: 'user', content: { type: 'text', text: 'Reply exactly QA_FIN21_REPLY.' },
         localId: 'queued-workflow-input', meta: {} });
-      await runPermissionModePromptLoop({ ...params, shouldExit: () => completed, sendReady: () => { params.sendReady(); completed = true; } });
+      await runPermissionModePromptLoop({ ...params, shouldExit: () => completed,
+        onAfterLoopBoundary: async boundary => {
+          await params.onAfterLoopBoundary?.(boundary);
+          if (boundary.reason === 'turn_completed') completed = true;
+        } });
     };
     const home = await mkdtemp(join(tmpdir(), 'queued-workflow-startup-'));
     const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
@@ -2879,6 +3048,10 @@ describe('runHostSessionRuntime', () => {
             parentRegistrationPending = false;
             response.end(JSON.stringify({ status: 'unavailable' }));
           });
+        } else if (request.url === '/v1/account/encryption') {
+          response.end(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
+        } else if (request.url === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
+          response.end(JSON.stringify(ProjectAccountRowListResponseV1Schema.parse({ status: 'listed', coverage: 'complete', rows: [] })));
         } else response.end(JSON.stringify({ success: true }));
       });
     });
@@ -2888,9 +3061,13 @@ describe('runHostSessionRuntime', () => {
       if (!address || typeof address === 'string') throw new Error('Expected daemon listener');
       envScope.patch({ HAPPIER_HOME_DIR: home });
       reloadConfiguration();
+      const origin = `http://127.0.0.1:${address.port}`;
+      const serverId = harness.session.getServerBinding().serverId;
+      harness.session.getServerBinding = () => ({ serverId, serverUrl: origin });
+      bindHarnessAccountSnapshotToHome(harness, origin);
       writeDaemonState({ pid: process.pid, httpPort: address.port, startedAt: Date.now(),
         startedWithCliVersion: 'test', controlToken: 'test-token' });
-      await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+      await runWithServerHttpBaseUrl(origin, () => runHostSessionRuntime(harness.opts, harness.config, harness.deps));
       await registrationClosed.promise;
       expect(authRequests).toEqual([expect.objectContaining({ agentId: harness.config.policyAgentId,
         sessionId: harness.session.sessionId, runnerPid: process.pid, initialEmpty: true })]);
@@ -3155,6 +3332,12 @@ describe('runHostSessionRuntime', () => {
               ? { status: 'applied', connectedServices: { v: 2, bindingsByServiceId: {} } }
               : { status: 'unavailable' }));
           }
+        } else if (request.url === '/v1/account/encryption') {
+          response.end(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
+        } else if (request.url === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
+          response.end(JSON.stringify(ProjectAccountRowListResponseV1Schema.parse({
+            status: 'listed', coverage: 'complete', rows: [],
+          })));
         } else response.end(JSON.stringify({ success: true }));
       });
     });
@@ -3164,14 +3347,20 @@ describe('runHostSessionRuntime', () => {
       if (!address || typeof address === 'string') throw new Error('Daemon boundary did not bind');
       envScope.patch({ HAPPIER_HOME_DIR: home });
       reloadConfiguration();
+      const origin = `http://127.0.0.1:${address.port}`;
+      const serverId = harness.session.getServerBinding().serverId;
+      harness.session.getServerBinding = () => ({ serverId, serverUrl: origin });
+      bindHarnessAccountSnapshotToHome(harness, origin);
+      const runParent = () => runWithServerHttpBaseUrl(origin,
+        () => runHostSessionRuntime(harness.opts, harness.config, harness.deps));
       writeDaemonState({ pid: process.pid, httpPort: address.port, startedAt: Date.now(),
         startedWithCliVersion: 'test', controlToken: 'test-token' });
       if (viaGateway) {
         await withCodexNativeAttachFixture(async ({ openConfiguredSession }) => {
           await openConfiguredSession();
-          await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+          await runParent();
         }, { models: publications.services.models, providerBinding: gatewayBinding });
-      } else await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+      } else await runParent();
     } finally {
       publications.dispose();
       diagnostics.mockRestore();
@@ -3240,6 +3429,7 @@ describe('runHostSessionRuntime', () => {
       if (!address || typeof address === 'string') throw new Error('Daemon boundary did not bind');
       envScope.patch({ HAPPIER_HOME_DIR: home });
       reloadConfiguration();
+      bindHarnessAccountSnapshotToHome(harness);
       writeDaemonState({ pid: process.pid, httpPort: address.port, startedAt: Date.now(),
         startedWithCliVersion: 'test', controlToken: 'test-token' });
       await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
@@ -3258,43 +3448,79 @@ describe('runHostSessionRuntime', () => {
   });
 
   it('completes a fresh Workflow Agent step through real spawn, Session runtime and exact input observation', async () => {
-    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'composed-workflow-account' })).toString('base64url')}.signature`, encryption: null };
+    const [{ createLightSqliteHarness }, { db }, { inTx }, { createAuthenticatedTestApp },
+      { registerSessionMessageRoutes }, { registerSessionTurnMutationRoute }, { sessionPendingRoutes },
+      { createSessionInputReplyProgressInTx }, { SKILL_SESSION_DIR_PATH, SkillSessionDirControlRequestSchema }] = await Promise.all([
+      import('../../../../../../server/sources/testkit/lightSqliteHarness'),
+      import('../../../../../../server/sources/storage/db'),
+      import('../../../../../../server/sources/storage/inTx'),
+      import('../../../../../../server/sources/app/api/testkit/sqliteFastify'),
+      import('../../../../../../server/sources/app/api/routes/session/registerSessionMessageRoutes'),
+      import('../../../../../../server/sources/app/api/routes/session/registerSessionTurnMutationRoute'),
+      import('../../../../../../server/sources/app/api/routes/session/pendingRoutes'),
+      import('../../../../../../server/sources/app/session/messages/sessionMessageReply'),
+      import('@/prompts/skills/store/controlRoutes'),
+    ]);
+    const database = await createLightSqliteHarness({ tempDirPrefix: 'workflow-runtime-home-', initAuth: false });
+    onTestFinished(() => database.close());
+    const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const app = createAuthenticatedTestApp();
+    onTestFinished(() => app.close());
+    registerSessionMessageRoutes(app);
+    registerSessionTurnMutationRoute(app);
+    sessionPendingRoutes(app);
+    const homeHeaders = { 'x-test-user-id': account.id };
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: account.id })).toString('base64url')}.signature`, encryption: null };
     const harness = createHarness('session-1', { credentials });
     harness.session.sessionId = 'workflow-composed-session';
     harness.config.policyAgentId = 'claude';
     const directory = await mkdtemp(join(tmpdir(), 'workflow-runtime-composition-'));
+    const skillStore = createSkillStore({ happyHomeDir: directory });
     const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
     const input = createDeferred<import('@/api/types').UserMessage>();
     const loopReady = createDeferred<void>();
     let runtimeRun: Promise<void> | null = null;
     let inputLocalId: string | null = null;
-    let metadata = createTestMetadata({ path: directory, machineId: 'machine-1', permissionMode: 'default', flavor: 'claude' });
+    let inputSeq: number | null = null;
+    let messageSequence = 0;
+    const turnId = 'workflow-composed-turn';
+    const mcpSelectionV1 = SessionMcpSelectionV1Schema.parse({ managedServersEnabled: false });
+    let metadata = createTestMetadata({ path: directory, machineId: 'machine-1', permissionMode: 'default',
+      flavor: 'claude', mcpSelectionV1 });
     let userHandler: ((message: import('@/api/types').UserMessage) => boolean | void) | null = null;
     let completed = false;
     const prompts: string[] = [];
-    const transcript: { id: string; seq: number; localId: string | null; createdAt: number; updatedAt: number; content: { t: 'plain'; v: unknown } }[] = [];
+    await db.session.create({ data: { id: harness.session.sessionId, accountId: account.id,
+      tag: randomUUID(), encryptionMode: 'plain', metadata: '{}', active: true } });
     const authRequests: unknown[] = [];
     const unexpectedRequests: string[] = [];
     harness.session.getMetadataSnapshot = () => metadata;
     harness.session.hasPendingProviderInput = (localId?: string) => localId !== undefined && localId === inputLocalId;
-    harness.session.getCommittedUserMessageSeq = (localId: string) => localId === inputLocalId ? 1 : null;
+    harness.session.getCommittedUserMessageSeq = (localId: string) => localId === inputLocalId ? inputSeq : null;
+    harness.session.getLastObservedMessageSeq = () => messageSequence;
+    harness.session.enqueueSessionTurnMutation = vi.fn(async (value: unknown) => {
+      const mutation = SessionTurnMutationV1Schema.parse(value);
+      const response = await app.inject({ method: 'POST', url: `/v1/sessions/${mutation.sessionId}/turns/mutations`,
+        headers: homeHeaders, payload: mutation });
+      expect(response.statusCode, response.body).toBe(200);
+    });
     harness.session.onUserMessage = (handler: typeof userHandler) => { userHandler = handler; };
     harness.session.enqueueAgentMessageCommitted = async (_agent: unknown, body: unknown) => {
-      transcript.push({ id: `output-${transcript.length}`, seq: transcript.length + 1, localId: null,
-        createdAt: Date.now(), updatedAt: Date.now(), content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', data: body } } } });
-      return { persisted: true, delivered: true };
+      const message = await db.sessionMessage.create({ data: { sessionId: harness.session.sessionId, messageRole: 'agent',
+        seq: ++messageSequence, content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', data: JSON.parse(JSON.stringify(body)) } } } } });
+      return { persisted: true, delivered: true, committedSequence: message.seq };
     };
     harness.session.enqueueSessionEventCommitted = async (event: unknown) => {
-      transcript.push({ id: `event-${transcript.length}`, seq: transcript.length + 1, localId: null,
-        createdAt: Date.now(), updatedAt: Date.now(), content: { t: 'plain', v: { role: 'event', content: { type: 'event', data: event } } } });
-      return { persisted: true, delivered: true };
+      const message = await db.sessionMessage.create({ data: { sessionId: harness.session.sessionId, messageRole: 'event',
+        seq: ++messageSequence, content: { t: 'plain', v: { role: 'event', content: { type: 'event', data: JSON.parse(JSON.stringify(event)) } } } } });
+      return { persisted: true, delivered: true, committedSequence: message.seq };
     };
     for (const key of ['createPermissionModeQueueStateFn', 'createSessionMetadataFn', 'createProviderEnforcedPermissionHandlerFn',
       'registerKillSessionHandlerFn', 'sendReadyWithPushNotificationFn', 'cleanupBackendRunResourcesFn']) delete harness.deps[key];
     // Only process bootstrap and the native Agent are substituted. Queue,
     // permissions, spawn normalization, input admission and observation stay real.
     harness.deps.initializeBackendRunSessionFn = async (params: InitializeBackendRunSessionOptions) => {
-      metadata = params.metadata;
+      metadata = { ...params.metadata, mcpSelectionV1 };
       return { session: harness.session, reconnectionHandle: null, reportedSessionId: harness.session.sessionId, attachedToExistingSession: false };
     };
     harness.runtime.openedWithoutConnectedServices = () => true;
@@ -3306,28 +3532,36 @@ describe('runHostSessionRuntime', () => {
     let providerOutcome: ((outcome: HostProviderInputOutcomeEvidence) => void) | null = null;
     harness.runtime.setOnPromptDeliveryOutcome = (handler: typeof providerOutcome) => { providerOutcome = handler; };
     harness.runtime.sendTurnPrompt = async (prompt: string, meta?: { localId?: string }) => {
-      if (!meta?.localId || meta.localId !== inputLocalId) throw new Error('Lost Workflow input correspondence');
+      if (!meta?.localId || meta.localId !== inputLocalId || inputSeq === null) throw new Error('Lost Workflow input correspondence');
       prompts.push(prompt);
-      providerOutcome?.({ type: 'input-accepted', localInputId: meta.localId, userMessageSeq: 1,
-        delivery: { kind: 'newTurn', turnId: 'workflow-composed-turn' } });
-      const base = { sessionId: harness.session.sessionId, emittedAtMs: Date.now() };
-      harness.runtime.emitRuntimeMessage({ ...base, kind: 'transcript-message-committed', sequence: 1,
+      providerOutcome?.({ type: 'input-accepted', localInputId: meta.localId, userMessageSeq: inputSeq,
+        delivery: { kind: 'newTurn', turnId } });
+      const base = { sessionId: harness.session.sessionId, turnId, emittedAtMs: Date.now() };
+      harness.runtime.emitRuntimeMessage({ ...base, kind: 'input-accepted', sequence: 1,
+        inputIds: [meta.localId], delivery: { kind: 'newTurn', turnId } });
+      harness.runtime.emitRuntimeMessage({ ...base, kind: 'turn-start', sequence: 2, startedBy: 'host' });
+      harness.runtime.emitRuntimeMessage({ ...base, kind: 'transcript-message-committed', sequence: 3,
         messageId: 'workflow-answer', role: 'assistant', text: 'QA_FIN21_REPLY' });
+      harness.runtime.emitRuntimeMessage({ ...base, kind: 'turn-complete', sequence: 4 });
     };
     harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
       loopReady.resolve();
       const message = await input.promise;
       if (!userHandler) throw new Error('Missing real Session queue callback');
       userHandler(message);
-      await runPermissionModePromptLoop({ ...params, shouldExit: () => completed, sendReady: () => { params.sendReady(); completed = true; } });
+      await runPermissionModePromptLoop({ ...params, shouldExit: () => completed,
+        onAfterLoopBoundary: async boundary => {
+          await params.onAfterLoopBoundary?.(boundary);
+          if (boundary.reason === 'turn_completed') completed = true;
+        } });
     };
     const rawSession = () => createSessionRecordFixture({ id: harness.session.sessionId, active: true, encryptionMode: 'plain',
       machineId: 'machine-1', metadata: JSON.stringify(metadata) });
-    const server = createServer((request, response) => {
+    const server = createServer(async (request, response) => {
       let body = '';
       request.setEncoding('utf8');
-      request.on('data', (chunk: string) => { body += chunk; });
-      request.on('end', () => {
+      try {
+        for await (const chunk of request) body += chunk;
         const path = new URL(request.url ?? '/', 'http://localhost').pathname;
         response.setHeader('content-type', 'application/json');
         let data: unknown;
@@ -3339,33 +3573,58 @@ describe('runHostSessionRuntime', () => {
         } else if (path === '/v1/account/encryption/currentness') data = { mode: 'plain', version: 1, signingKeyFingerprint: null,
           contentKeyFingerprint: null, updatedAt: 1, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } };
         else if (path === '/v1/account/encryption') data = { mode: 'plain', updatedAt: 1 };
+        else if (path === '/v1/features/authenticated' || path === '/v1/features') data = FeaturesResponseSchema.parse({
+          features: {}, capabilities: { serverIdentity: { serverIdentityId: 'server-1' } },
+        });
         else if (path === '/v1/machines/machine-1') data = { machine: {
           id: 'machine-1', kind: 'persistent', storageMode: 'plain',
           dataEncryptionKey: Buffer.from(JSON.stringify({ t: 'plain', v: null })).toString('base64'),
         } };
         else if (path === '/v2/sessions/lookup-by-tags') data = { sessions: [] };
+        else if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) data = ProjectAccountRowListResponseV1Schema.parse({
+          status: 'listed', coverage: 'complete', rows: [],
+        });
         else if (path === `/v2/sessions/${harness.session.sessionId}`) data = { session: rawSession() };
-        else if (path.includes('/messages/by-local-id/')) {
-          const requestedLocalId = decodeURIComponent(path.slice(path.lastIndexOf('/') + 1));
-          const message = transcript.find(row => row.localId === requestedLocalId);
-          if (!message) { response.statusCode = 404; data = { error: 'Message not found' }; }
-          else data = { message };
+        else if (path === SKILL_SESSION_DIR_PATH && request.method === 'POST') {
+          const { startupIdentity: _remoteProcess, ...content } = SkillSessionDirControlRequestSchema.parse(JSON.parse(body));
+          data = await skillStore.ensureSkillSessionDir(content);
+        } else if (request.method === 'GET' && (
+          path.startsWith(`/v2/sessions/${harness.session.sessionId}/messages/`)
+          || path === `/v2/sessions/${harness.session.sessionId}/pending`
+          || path === `/v1/sessions/${harness.session.sessionId}/messages`
+          || path === `/v1/sessions/${harness.session.sessionId}/turns`
+        )) {
+          const read = await app.inject({ method: 'GET', url: request.url!, headers: homeHeaders });
+          response.statusCode = read.statusCode;
+          data = read.json();
         }
-        else if (path === `/v1/sessions/${harness.session.sessionId}/messages`) data = { messages: transcript };
         else if (path === '/v1/account/settings') data = { settings: null, settingsVersion: 0 };
         else if (path === '/session-activity-changed') data = { success: true };
         // This transport fixture supplies exact HTTP facts, not a socket server
         // or a parent Run store. Optional invalidation/origin reads are unavailable.
-        else if (path === '/v1/updates/' || path === '/v3/automations/runs/workflow-storage') {
+        else if (path === '/v1/updates/' || path === '/v3/automations/runs/workflow-storage'
+          || path === '/v1/artifacts/builtin%3Afull-trust') {
           response.statusCode = 404; data = { error: 'Not found' };
         }
         else if (path.startsWith('/session/')) data = { success: true };
         else { unexpectedRequests.push(`${request.method} ${path}`); response.statusCode = 404; data = { error: 'Not found' }; }
         response.end(JSON.stringify(data));
-      });
+      } catch (error) {
+        response.statusCode = 500;
+        response.end(JSON.stringify({ error: String(error) }));
+      }
     });
     const privateHandlers = new Map<string, RpcHandler>();
-    registerPrivateSpawnSessionRpcHandlers({ rpcHandlerManager: { registerHandler: (method, handler) => { privateHandlers.set(method, handler); } },
+    const registrar: RpcHandlerRegistrar = { registerHandler: (method, handler) => { privateHandlers.set(method, handler); } };
+    const agentRegistry = runtimeRegistryLease?.registry;
+    if (!agentRegistry) throw new Error('Missing fixture Agent registry');
+    const { registerDaemonContributionRegistryProjectionHandler } = await import('@/rpc/handlers/daemonContributionRegistryProjection');
+    registerDaemonContributionRegistryProjectionHandler(registrar, {
+      resolveRuntimeRegistry: async () => agentRegistry,
+      resolveGeneration: async () => 1,
+      resolveInstalledPackages: async () => [],
+    });
+    registerPrivateSpawnSessionRpcHandlers({ rpcHandlerManager: registrar,
       spawnLifecycleHandler: createSpawnNewSessionLifecycleActionHandler({ spawnSession: async options => {
         Object.assign(harness.opts, options);
         runtimeRun = runHostSessionRuntime(harness.opts, harness.config, harness.deps);
@@ -3374,18 +3633,46 @@ describe('runHostSessionRuntime', () => {
         return { type: 'success', sessionId: harness.session.sessionId,
           sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } } };
       } }) });
-    const rpc = vi.spyOn(machineRpcTransport, 'callMachineRpc').mockImplementation(async ({ method, request }) => {
+    const { prepareSessionCreationTarget } = await import('@/session/creation/prepareSessionCreationTarget');
+    const { SessionCreationTargetPreparationRequestV1Schema } = await import(
+      '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1');
+    const unexpectedMachineMethods: string[] = [];
+    const machineBoundary: typeof machineRpcTransport.callExactMachineRpc = async ({ method, request, signal }) => {
+      if (method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT || method === RPC_METHODS.DAEMON_SESSION_CREATION_PREPARE) {
+        return prepareSessionCreationTarget({ request: SessionCreationTargetPreparationRequestV1Schema.parse(request), signal });
+      }
+      if (method === RPC_METHODS.CAPABILITIES_DETECT) {
+        return { protocolVersion: 1, results: { 'cli.claude': {
+          ok: true, checkedAt: 1, data: {
+            installed: true, version: null, latestVersion: null, update: { supported: false, command: null },
+            signIn: { status: 'signedIn', loginSupport: 'unsupported' }, platform: { supported: true },
+            install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [],
+          },
+        } } };
+      }
       const handler = privateHandlers.get(method);
-      if (!handler) throw new Error(`Unexpected Machine transport ${method}`);
+      if (!handler) {
+        unexpectedMachineMethods.push(method);
+        throw new Error(`Unexpected Machine transport ${method}`);
+      }
       return handler(request);
-    });
+    };
+    const exactRpc = vi.spyOn(machineRpcTransport, 'callExactMachineRpc').mockImplementation(machineBoundary);
+    const rpc = vi.spyOn(machineRpcTransport, 'callMachineRpc').mockImplementation(machineBoundary);
     // The external Home enrollment carrier is not needed to exercise creation.
     const auth = vi.spyOn(storedAuthTransport, 'validateStoredAuthTokenAgainstActiveServer').mockResolvedValue({ state: 'valid', httpStatus: 200 });
-    const admission: NonNullable<Parameters<typeof createProductionFreshWorkflowSessionConversation>[0]['machineAdmissionTransport']> = async request => {
-      if (request.content.t !== 'plain') throw new Error('Expected plain Account input');
+    const admission: NonNullable<Parameters<typeof createAdmittedFreshWorkflowSessionConversation>[0]['machineAdmissionTransport']> = async request => {
+      if (request.content.t !== 'plain' || !request.reply) throw new Error('Expected plain Workflow input with reply custody');
+      const reply = await inTx(tx => createSessionInputReplyProgressInTx(tx, {
+        accountId: account.id, requestSessionId: harness.session.sessionId, reply: request.reply!,
+      }));
+      if (!reply) throw new Error('Home refused original Workflow reply custody');
       inputLocalId = request.localId;
       const message = { ...UserMessageSchema.parse(request.content.v), localId: request.localId };
-      transcript.push({ id: 'workflow-input', seq: 1, localId: request.localId, createdAt: Date.now(), updatedAt: Date.now(), content: request.content });
+      const stored = await db.sessionMessage.create({ data: { sessionId: harness.session.sessionId, messageRole: 'user',
+        seq: ++messageSequence, localId: request.localId, content: { t: 'plain', v: JSON.parse(JSON.stringify(request.content.v)) },
+        replyProgress: reply, replyDisposition: reply.disposition } });
+      inputSeq = stored.seq;
       input.resolve(message);
       if (!runtimeRun) throw new Error('Input admitted without a spawned runtime');
       await runtimeRun;
@@ -3398,8 +3685,13 @@ describe('runHostSessionRuntime', () => {
       envScope.patch({ HAPPIER_HOME_DIR: directory });
       reloadConfiguration();
       writeDaemonState({ pid: process.pid, httpPort: address.port, startedAt: Date.now(), startedWithCliVersion: 'test', controlToken: 'test-token' });
-      const createFreshConversation = createProductionFreshWorkflowSessionConversation({ credentials, serverId: 'server-1',
-        machineId: 'machine-1', workDepth: 0, originRunId: 'workflow-composed-run', machineAdmissionTransport: admission });
+      const origin = `http://127.0.0.1:${address.port}`;
+      harness.session.getServerBinding = () => ({ serverId: 'server-1', serverUrl: origin });
+      bindHarnessAccountSnapshotToHome(harness, origin);
+      const createFreshConversation = runWithServerHttpBaseUrl(origin, () => createAdmittedFreshWorkflowSessionConversation({
+        credentials, serverId: 'server-1', machineId: 'machine-1', workDepth: 0, originRunId: 'workflow-composed-run',
+        machineAdmissionTransport: admission,
+      }));
       const execute = createProductionWorkflowSessionStepExecutor({ credentials, machineId: 'machine-1', workDepth: 0, machineAdmissionTransport: admission,
         createFreshConversation, resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
         resolveExistingSessionConversation: async () => null });
@@ -3412,18 +3704,27 @@ describe('runHostSessionRuntime', () => {
         authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
         workspace: { machineId: 'machine-1', directory, checkoutRootPath: directory }, beforeInputAdmission: async () => {},
         onInputAccepted: async () => {} } satisfies Parameters<WorkflowStepExecutor>[0];
-      const result = await runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, () => execute(params));
+      const result = await runWithServerHttpBaseUrl(origin, () => execute(params));
       expect(unexpectedRequests).toEqual([]);
-      expect(result, JSON.stringify(transcript)).toEqual({ kind: 'completed', result: 'QA_FIN21_REPLY' });
+      expect(unexpectedMachineMethods).toEqual([]);
+      expect(harness.session.enqueueSessionTurnMutation).toHaveBeenCalledWith(expect.objectContaining({
+        action: 'complete', turnId, transcriptAnchors: expect.objectContaining({ userMessageSeqs: [inputSeq],
+          finalAssistantMessageSeq: expect.any(Number) }),
+      }));
+      const answer = await db.sessionMessage.findFirstOrThrow({ where: { sessionId: harness.session.sessionId, messageRole: 'agent' } });
+      expect(result, JSON.stringify(result)).toMatchObject({ kind: 'completed', result: 'QA_FIN21_REPLY',
+        replyOutcome: { kind: 'answer', result: { sessionId: harness.session.sessionId, messageId: answer.id } },
+      });
       expect(authRequests).toEqual([expect.objectContaining({ agentId: 'claude', sessionId: harness.session.sessionId })]);
       expect(prompts).toHaveLength(1);
       expect(prompts[0]).toContain('Reply exactly QA_FIN21_REPLY.');
       expect(completed).toBe(true);
       expect(harness.session.observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({ kind: 'accepted', localId: inputLocalId }));
     } finally {
-      rpc.mockRestore(); auth.mockRestore();
+      exactRpc.mockRestore(); rpc.mockRestore(); auth.mockRestore();
       await clearDaemonStateForTestTeardown(); envScope.restore(); reloadConfiguration();
       await new Promise<void>(resolve => server.close(() => resolve()));
+      await skillStore.retire();
       await rm(directory, { recursive: true, force: true });
     }
   });
@@ -3436,6 +3737,7 @@ describe('runHostSessionRuntime', () => {
     } });
     // Use the real permission queue owner so startup exercises live-work admission.
     delete harness.deps.createPermissionModeQueueStateFn;
+    onTestFinished(installEmptyProjectAccountRowsHttpBoundary());
     const sessionCreationTag = 'create:v1:9Qf8pTqHIQxEYXv3sHohC0y7sD2pRqclZxY_V_GKcJ0';
     const initializeBackendRunSessionFn = vi.fn(harness.deps.initializeBackendRunSessionFn);
     harness.deps.initializeBackendRunSessionFn = initializeBackendRunSessionFn;
@@ -3601,6 +3903,7 @@ describe('runHostSessionRuntime', () => {
         endpoints: [{ kind: 'https', url: configuration.serverUrl }],
       } });
     harness.session.getMetadataSnapshot = () => createTestMetadata({ path: '/tmp/workspace', permissionMode: 'default',
+      mcpSelectionV1: SessionMcpSelectionV1Schema.parse({ managedServersEnabled: false }),
       work: { memoryEnabled: false, promptStack: [{ id: 'session.instructions', enabled: true, required: true,
         placement: 'system_append', ref: { kind: 'doc', artifactId: 'voice-persona' } }] } });
     // Account HTTP is the boundary. Real Artifact admission and the shared
@@ -3622,8 +3925,12 @@ describe('runHostSessionRuntime', () => {
     });
     onTestFinished(() => get.mockRestore());
     const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
-      if (new URL(String(url)).pathname === '/v1/artifacts/read') return artifactReadResponse(body,
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/artifacts/read') return artifactReadResponse(body,
         artifactId => artifactId === document.id ? document : null);
+      if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
+        return { status: 200, data: ProjectAccountRowListResponseV1Schema.parse({ status: 'listed', coverage: 'complete', rows: [] }) };
+      }
       throw new Error(`Unexpected Voice preparation POST ${url}`);
     });
     onTestFinished(() => post.mockRestore());
@@ -4595,6 +4902,28 @@ describe('runHostSessionRuntime', () => {
   it('scopes next-turn composition tool selection through the existing native MCP session context', async () => {
     const harness = createHarness('session-1', { managedMcpSelection: 'account-default' });
     harness.config.policyAgentId = 'claude';
+    const home = await createProjectSessionRuntimeFixture({
+      accountId: 'native-tool-selection', storeTerminalSignIn: true,
+      serverId: 'native-tool-selection', serverUrl: 'https://native-tool-selection.test',
+      homeServerIdentityId: 'srv_runtime_catalog_fixture', mcpCatalog: emptyMcpServerCatalogV1(),
+      readAdditionalHttpResponse: async url => new URL(url).pathname === '/v1/artifacts'
+        ? { status: 200, data: artifactListResponse(url, []) } : undefined,
+    });
+    bindHarnessToStoredAccountSession(harness, home);
+    const projectRows = vi.spyOn(axios, 'post').mockImplementation(async url => {
+      expect(url).toBe(`${home.bootstrap.serverHttpBaseUrl}${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`);
+      return { status: 200, data: ProjectAccountRowListResponseV1Schema.parse({ status: 'listed', coverage: 'complete', rows: [] }) };
+    });
+    onTestFinished(() => projectRows.mockRestore());
+    const snapshot = {
+      ...home.bootstrap.accountSettingsContext,
+      scopeKey: resolveAccountSettingsScopeKey(harness.opts.credentials),
+      mcpServerCatalog: { status: 'ready' as const, authority: 'active' as const, revision: 1, diagnostics: [],
+        catalog: emptyMcpServerCatalogV1() },
+    };
+    setActiveAccountSettingsSnapshot(snapshot);
+    harness.opts.accountSettingsContext = { ...snapshot, whenRefreshed: null };
+    onTestFinished(() => resetActiveAccountSettingsSnapshotForTests());
     let mcpSession: Readonly<{
       getActiveAgentCompositionToolSelection?: () => unknown;
     }> | null = null;
@@ -4866,15 +5195,15 @@ describe('runHostSessionRuntime', () => {
       const receiveText = harness.session.onUserMessage.mock.calls.at(-1)?.[0];
       expect(receiveText).toBeTypeOf('function');
       params.messageQueue.push({ text: 'Finish current work', localId: null }, { permissionMode: 'default' });
-      let readyCount = 0;
       let stopped = false;
       const compactAdmitted = createDeferred<void>();
       const loop = runPermissionModePromptLoop({ ...params,
         shouldExit: () => stopped,
-        sendReady: () => {
-          readyCount += 1;
-          if (readyCount === 2) compactAdmitted.resolve();
-          if (readyCount === 3) stopped = true;
+        onAfterLoopBoundary: async boundary => {
+          await params.onAfterLoopBoundary?.(boundary);
+          if (boundary.reason !== 'turn_completed') return;
+          if (compact.mock.calls.length === 1) compactAdmitted.resolve();
+          if (compact.mock.calls.length === 2) stopped = true;
         },
         formatPromptErrorMessage: error => { throw error; },
       });
@@ -5047,7 +5376,11 @@ describe('runHostSessionRuntime', () => {
       harness.queue.push({ text: 'Continue after idle maintenance.', localId: null }, { permissionMode: 'default' });
       let completed = false;
       await runPermissionModePromptLoop({ ...params, shouldExit: () => completed,
-        sendReady: () => { completed = true; } });
+        onAfterLoopBoundary: async boundary => {
+          await params.onAfterLoopBoundary?.(boundary);
+          if (boundary.reason === 'turn_completed') completed = true;
+        },
+      });
       expect(harness.runtime.sendPrompt).toHaveBeenCalledWith(expect.stringContaining('Continue after idle maintenance.'));
       expect(completed).toBe(true);
     };
@@ -5121,7 +5454,9 @@ describe('runHostSessionRuntime', () => {
       throw observerFailure;
     });
 
-    await expect(runHostSessionRuntime(harness.opts, harness.config, harness.deps)).rejects.toBe(observerFailure);
+    await expect(runHostSessionRuntime(harness.opts, harness.config, harness.deps)).rejects.toMatchObject({
+      code: 'runtime_event_subscription_required', reason: 'subscription_failed',
+    });
     await Promise.resolve();
     expect(harness.session.enqueueRegisteredSessionStateFieldMutation.mock.calls)
       .not.toContainEqual([
@@ -5152,32 +5487,26 @@ describe('runHostSessionRuntime', () => {
   });
 
   it('does not emit idle keepAlive heartbeats at the thinking cadence', async () => {
-    vi.useFakeTimers();
+    const { runSessionLoopLifecycle } = await import('./lifecycle');
     const harness = createHarness();
-    let releaseLoop!: () => void;
-    let resolveLoopStarted!: () => void;
-    const loopStarted = new Promise<void>((resolve) => {
-      resolveLoopStarted = resolve;
-    });
-    harness.deps.runPermissionModePromptLoopFn = async () => {
-      resolveLoopStarted();
-      await new Promise<void>((resolve) => {
-        releaseLoop = resolve;
-      });
+    // Start the full lifecycle with a controlled clock, after the host's
+    // real startup transport, filesystem, and process work has finished.
+    harness.deps.runSessionLoopLifecycleFn = async (params: Parameters<typeof runSessionLoopLifecycle>[0]) => {
+      vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
+      try {
+        await runSessionLoopLifecycle(params);
+      } finally {
+        vi.useRealTimers();
+      }
     };
-
-    const runtimePromise = runHostSessionRuntime(harness.opts, harness.config, harness.deps);
-    try {
-      await loopStarted;
+    harness.deps.runPermissionModePromptLoopFn = async () => {
       expect(harness.session.keepAlive).toHaveBeenCalledTimes(1);
 
       await vi.advanceTimersByTimeAsync(2_000);
       expect(harness.session.keepAlive).toHaveBeenCalledTimes(1);
-    } finally {
-      releaseLoop?.();
-      await runtimePromise;
-      vi.useRealTimers();
-    }
+    };
+
+    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
   });
 
   it('does not double-send keepAlive when a thinking update is immediately flushed', async () => {
@@ -5716,6 +6045,7 @@ describe('runHostSessionRuntime', () => {
 
   it('keeps provider-owned child credentials redacted for the whole runtime lifetime and releases them on factory failure', async () => {
     const harness = createHarness();
+    harness.session.hasPendingProviderInput.mockReturnValue(false);
     const credential = 'provider-runtime-redaction-secret-value';
     harness.config.policyAgentId = 'codex';
     harness.opts.backendTarget = { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' };
@@ -5775,6 +6105,7 @@ describe('runHostSessionRuntime', () => {
 
   it('closes the current session when required continuation verification refuses during runtime creation', async () => {
     const harness = createHarness();
+    harness.session.hasPendingProviderInput.mockReturnValue(false);
     harness.config.policyAgentId = 'codex';
     const continuationError = new Error('Agent session continuation is unreachable.');
     continuationError.name = 'AgentSessionContinuationUnreachableError';
@@ -6116,7 +6447,7 @@ describe('runHostSessionRuntime', () => {
     const settlements: string[] = [];
     harness.deps.sessionLoopLifecycleDeps = {
       daemonTurnContributionsBridge: {
-        resolvePrompt: async () => ({ kind: 'prompt', toolContributions: [], assetContributions: [] }),
+        resolvePrompt: async () => ({ kind: 'prompt', promptAssetBlocks: [], toolPromptContributions: [] }),
         resolveAgentComposition: async () => ({ kind: 'composition', managedPluginIds: [], selectedTools: [],
           selectedToolBindings: [], promptAssetBlocks: [], toolPromptContributions: [], additionalInstructions: [] }),
         resolveComposerReference: async () => { throw new Error('No reference in this edit'); },
@@ -6591,10 +6922,10 @@ describe('runHostSessionRuntime', () => {
     const forkOverrides = resolveForkInheritedOverridesFromMetadata({
       summary: { text: 'Pre-existing title', updatedAt: 123 },
     }, null);
-    harness.session.getMetadataSnapshot = () => ({
-      path: '/tmp/workspace',
+    await harness.session.updateMetadata((current: Metadata) => ({
+      ...current,
       ...forkOverrides.metadata,
-    });
+    }));
     harness.config.sessionState = {
       facet: {
         capabilities: {
@@ -6671,7 +7002,7 @@ describe('runHostSessionRuntime', () => {
     harness.deps.createPermissionModeQueueStateFn = (params: any) => {
       currentPermissionMode = params.initialPermissionMode;
       return {
-        messageQueue: harness.queue,
+        messageQueue: harness.queue, ...createLifecycleQueueControls(harness.queue),
         rebindSession: () => undefined,
         getCurrentPermissionMode: () => currentPermissionMode,
         setCurrentPermissionMode: (mode: PermissionMode | undefined) => {
@@ -6712,6 +7043,7 @@ describe('runHostSessionRuntime', () => {
           happyLibDir: '/tmp/lib',
           happyToolsDir: '/tmp/tools',
           path: '/tmp/bootstrap-workspace',
+          mcpSelectionV1: SessionMcpSelectionV1Schema.parse({ managedServersEnabled: false }),
           permissionMode: 'acceptEdits' as const,
           permissionModeUpdatedAt: Date.now(),
         },
@@ -6925,6 +7257,7 @@ describe('runHostSessionRuntime', () => {
     try {
       envScope.patch({ HAPPIER_HOME_DIR: home });
       reloadConfiguration();
+      bindHarnessAccountSnapshotToHome(harness);
       const { createLocalAgentNativeResumeRecordStore } = await import('@/session/agentTransition/agentNativeReturn');
       const { resolveVendorResumeIdForExistingSession } = await import('@/daemon/spawn/resolveVendorResumeIdForExistingSession');
       const store = createLocalAgentNativeResumeRecordStore();
@@ -6933,7 +7266,10 @@ describe('runHostSessionRuntime', () => {
       await store.writeAgentNativeResumeRecord({ ...key, ...record });
       await harness.session.updateMetadata((metadata: Metadata) => ({ ...metadata, flavor: 'claude', claudeSessionId: resumeId }));
       const running = runHostSessionRuntime(harness.opts, harness.config, harness.deps);
-      await mcpStarted.promise;
+      await Promise.race([
+        mcpStarted.promise,
+        running.then(() => { throw new Error('Runtime exited before MCP preparation'); }),
+      ]);
       const stopping = requestStop();
       releaseMcp.resolve();
       await Promise.all([running, stopping]);
@@ -6967,6 +7303,7 @@ describe('runHostSessionRuntime', () => {
     try {
       envScope.patch({ HAPPIER_HOME_DIR: home });
       reloadConfiguration();
+      bindHarnessAccountSnapshotToHome(harness);
       const { createLocalAgentNativeResumeRecordStore } = await import('@/session/agentTransition/agentNativeReturn');
       const { resolveVendorResumeIdForExistingSession } = await import('@/daemon/spawn/resolveVendorResumeIdForExistingSession');
       const store = createLocalAgentNativeResumeRecordStore();
@@ -6992,6 +7329,7 @@ describe('runHostSessionRuntime', () => {
   it('releases pre-runtime durable custody when the provider runtime factory fails', async () => {
     loggerDebugMock.mockClear();
     const harness = createHarness();
+    harness.session.hasPendingProviderInput.mockReturnValue(false);
     harness.config.policyAgentId = 'grok';
     const factoryFailure = new Error('provider factory failed before runtime ownership');
     const reconnectionCancel = vi.fn(() => {
@@ -7062,6 +7400,7 @@ describe('runHostSessionRuntime', () => {
 
   it('disposes the constructed runtime when post-factory authority reconciliation fails', async () => {
     const harness = createHarness();
+    harness.session.hasPendingProviderInput.mockReturnValue(false);
     const reconciliationFailure = new Error(
       'active model authority reconciliation failed',
     );
@@ -7160,7 +7499,7 @@ describe('runHostSessionRuntime', () => {
     harness.deps.createPermissionModeQueueStateFn = (params: any) => {
       currentPermissionMode = params.initialPermissionMode;
       return {
-        messageQueue: harness.queue,
+        messageQueue: harness.queue, ...createLifecycleQueueControls(harness.queue),
         rebindSession: () => undefined,
         getCurrentPermissionMode: () => currentPermissionMode,
         setCurrentPermissionMode: (mode: PermissionMode | undefined) => {
@@ -7381,7 +7720,7 @@ describe('runHostSessionRuntime', () => {
     expect(runTerminalRemoteSessionModeLoopFn).not.toHaveBeenCalled();
   });
 
-  it('defers server pending materialization while the primary runtime turn is active', async () => {
+  it('lets Home decide Pending eligibility during and after a primary runtime turn', async () => {
     const harness = createHarness();
     harness.session.getPendingQueueState = vi.fn(() => ({ known: true, pendingCount: 1, pendingVersion: 1 }));
 
@@ -7398,7 +7737,9 @@ describe('runHostSessionRuntime', () => {
         startedBy: 'host',
       });
 
-      await expect(params.beforePendingMaterialize?.()).resolves.toBe(false);
+      await vi.waitFor(() => expect(harness.session.enqueueSessionTurnMutation)
+        .toHaveBeenCalledWith(expect.objectContaining({ action: 'begin', turnId: 'turn-1' })));
+      await expect(params.beforePendingMaterialize?.()).resolves.toBe(true);
 
       harness.runtime.emitRuntimeMessage({
         kind: 'turn-complete',
@@ -7409,6 +7750,8 @@ describe('runHostSessionRuntime', () => {
         emittedAtMs: 456,
       });
 
+      await vi.waitFor(() => expect(harness.session.enqueueSessionTurnMutation)
+        .toHaveBeenCalledWith(expect.objectContaining({ action: 'complete', turnId: 'turn-1' })));
       await expect(params.beforePendingMaterialize?.()).resolves.toBe(true);
     };
 
@@ -8303,6 +8646,7 @@ describe('runHostSessionRuntime', () => {
 
   it('rejects legacy loop-compatible runtimes on the shared session path', async () => {
     const harness = createHarness();
+    harness.session.hasPendingProviderInput.mockReturnValue(false);
     const legacyRuntime = {
       beginTurn: vi.fn(),
       startOrLoad: vi.fn(async () => undefined),
@@ -8447,7 +8791,7 @@ describe('runHostSessionRuntime', () => {
     const harness = createHarness();
     const dispatchSelection = { agentTargetKey: 'agent:happier.agent.qwen/qwen', providerConnectionId: null, modelId: 'model-at-dispatch' } as const;
     harness.opts.modelSelection = { v: 1, updatedAt: 1, ref: dispatchSelection };
-    let metadata: Metadata = { path: '/tmp/workspace', permissionMode: 'default' };
+    let metadata: Metadata = { ...harness.session.getMetadataSnapshot(), path: '/tmp/workspace', permissionMode: 'default' };
     harness.session.getMetadataSnapshot = () => metadata;
     harness.session.updateMetadata.mockImplementation(async (update: unknown) => {
       metadata = typeof update === 'function' ? (update as (current: Metadata) => Metadata)(metadata) : metadata;
@@ -9137,6 +9481,7 @@ describe('runHostSessionRuntime', () => {
     // construction and lifecycle publication remain real, including Pending custody.
     harness.session.updateMetadataAsCurrentPublisher.mockRejectedValue(failure);
     await expect(runHostSessionRuntime(harness.opts, harness.config, harness.deps)).rejects.toBe(failure);
+    expect(harness.session.observeProviderInputSettlement).not.toHaveBeenCalled();
     expect(harness.session.enqueueSessionTurnMutation).toHaveBeenCalledWith(expect.objectContaining({
       action: 'fail', issue: expect.objectContaining({ code: 'preparation_pending', source: 'dependency_failure' }),
     }));
@@ -9535,27 +9880,27 @@ describe('runHostSessionRuntime', () => {
     const metadataWriteReleased = new Promise<void>((resolve) => {
       releaseMetadataWrite = resolve;
     });
-    let notifyMetadataWriteStarted!: () => void;
-    const metadataWriteStarted = new Promise<void>((resolve) => {
-      notifyMetadataWriteStarted = resolve;
-    });
     let blockMetadataWrites = false;
-    let modelListener: ((snapshot: { models: readonly { id: string; name: string }[] | null }) => void) | null = null;
+    let snapshot: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionModelsSnapshot = { models: null };
+    const modelListeners = new Set<(value: typeof snapshot) => void>();
     harness.runtime.models = {
-      read: () => ({ models: null }),
-      subscribe: (listener: (snapshot: { models: readonly { id: string; name: string }[] | null }) => void) => {
-        modelListener = listener;
-        listener({ models: null });
-        return { dispose: () => { modelListener = null; } };
+      read: () => snapshot,
+      subscribe: (listener: (value: typeof snapshot) => void) => {
+        modelListeners.add(listener);
+        listener(snapshot);
+        return { dispose: () => modelListeners.delete(listener) };
       },
     };
-    harness.session.updateMetadata.mockImplementation(async () => {
-      if (!blockMetadataWrites) return;
-      order.push('metadata:start');
-      notifyMetadataWriteStarted();
-      await metadataWriteReleased;
-      if (closed) throw new Error('session_closed');
-      order.push('metadata:end');
+    const updateMetadata = harness.session.updateMetadata.getMockImplementation();
+    if (!updateMetadata) throw new Error('Missing fixture metadata writer');
+    harness.session.updateMetadata.mockImplementation(async update => {
+      if (blockMetadataWrites) {
+        order.push('metadata:start');
+        await metadataWriteReleased;
+        if (closed) throw new Error('session_closed');
+        order.push('metadata:end');
+      }
+      await updateMetadata(update);
     });
     harness.session.close.mockImplementation(async () => {
       closed = true;
@@ -9568,18 +9913,23 @@ describe('runHostSessionRuntime', () => {
     }) => {
       await params.startupCoordinator?.start();
       blockMetadataWrites = true;
-      modelListener?.({ models: [{ id: 'runtime', name: 'Runtime' }] });
-      await metadataWriteStarted;
-      const onBeforeSessionClose = params.deps.onBeforeSessionClose;
-      expect(onBeforeSessionClose).toBeTypeOf('function');
-      let drained = false;
-      const drain = onBeforeSessionClose!().then(() => { drained = true; });
-      await new Promise((resolve) => setImmediate(resolve));
-      expect(drained).toBe(false);
-      expect(order).toEqual(['metadata:start']);
-      releaseMetadataWrite();
-      await drain;
-      await params.session.close();
+      snapshot = { currentModelId: 'runtime', currentModelEvidence: 'provider_observed',
+        models: [{ id: 'runtime', name: 'Runtime' }] };
+      for (const listener of modelListeners) listener(snapshot);
+      try {
+        await vi.waitFor(() => expect(order, `model subscribers: ${modelListeners.size}`).toEqual(['metadata:start']));
+        const onBeforeSessionClose = params.deps.onBeforeSessionClose;
+        expect(onBeforeSessionClose).toBeTypeOf('function');
+        let drained = false;
+        const drain = onBeforeSessionClose!().then(() => { drained = true; });
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(drained).toBe(false);
+        releaseMetadataWrite();
+        await drain;
+        await params.session.close();
+      } finally {
+        releaseMetadataWrite();
+      }
     };
 
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
@@ -9600,9 +9950,15 @@ describe('runHostSessionRuntime', () => {
       runHostSessionRuntime(harness.opts, harness.config, harness.deps),
     ).rejects.toBe(refreshFailure);
 
-    expect(harness.handlers.has(
-      SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION,
-    )).toBe(false);
+    const transition = harness.handlers.get(SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION);
+    expect(transition).toBeTypeOf('function');
+    await expect(transition?.({
+      v: 1,
+      selection: { agentTargetKey: 'agent:happier.agent.qwen/qwen', providerConnectionId: null, modelId: 'next-model' },
+    })).resolves.toMatchObject({
+      ok: false, status: 'owner_unavailable', reason: 'session_model_transition_startup_incomplete',
+    });
+    expect(harness.runtime.updateSessionRuntimeConfig).not.toHaveBeenCalled();
     expect(
       harness.session.activateDurableMutationDelivery,
     ).not.toHaveBeenCalled();
@@ -9712,9 +10068,13 @@ describe('runHostSessionRuntime', () => {
     // The direct CLI birth accepts a Team sidecar without teamId. Home supplies
     // the qualified binding in the attach snapshot, not the opened runtime.
     const { teamId: _teamId, ...launchBinding } = acceptedTeamCredentialBinding;
-    const birth = buildCommittedLaunchMetadata({ directory, options: {
-      directory, modelSelection: captured, teamCredentialBindings: [launchBinding],
-    } });
+    const birth = {
+      ...buildCommittedLaunchMetadata({ directory, options: {
+        directory, modelSelection: captured, teamCredentialBindings: [launchBinding],
+      } }),
+      mcpSelectionV1: SessionMcpSelectionV1Schema.parse({ managedServersEnabled: false }),
+    };
+    harness.session.hasPendingProviderInput.mockReturnValue(false);
     const currentNative = () => ({ ...birth,
       modelSelectionIntentV1: { v: 1 as const, updatedAt: 11, selection } });
     let metadata = kind === 'newer_native_snapshot' ? currentNative() : birth;
@@ -9762,7 +10122,10 @@ describe('runHostSessionRuntime', () => {
       harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
         let settled = false;
         params.messageQueue.push({ text: 'Team prompt', localId: 'team-prompt' }, { permissionMode: 'default', modelSelection: selection });
-        await runPermissionModePromptLoop({ ...params, shouldExit: () => settled, sendReady: () => { settled = true; } });
+        await runPermissionModePromptLoop({ ...params, shouldExit: () => settled, onAfterLoopBoundary: async boundary => {
+          await params.onAfterLoopBoundary?.(boundary);
+          if (boundary.reason === 'turn_completed') settled = true;
+        } });
         expect(harness.runtime.sendPrompt).toHaveBeenCalledOnce();
       };
     }
@@ -9776,7 +10139,7 @@ describe('runHostSessionRuntime', () => {
         } });
         expect(metadata).not.toHaveProperty('modelSelectionIntentV1');
       } else {
-        await expect(run).rejects.toMatchObject({ code: 'agent_startup_model_reconciliation_failed' });
+        await expect(run).rejects.toMatchObject({ code: 'provider_binding_changed' });
         expect(metadata.modelSelectionIntentV1).toEqual({ v: 1, updatedAt: 11, selection });
         expect(metadata).not.toHaveProperty('modelSelectionIntentV2');
       }
@@ -9889,6 +10252,7 @@ describe('runHostSessionRuntime', () => {
   it('classifies a spawn-only Agent native model change as restart-required before runtime effect', async () => {
     const harness = createHarness();
     let metadata: Record<string, unknown> = {
+      ...harness.session.getMetadataSnapshot(),
       path: '/tmp/workspace',
       permissionMode: 'default',
     };
@@ -9979,7 +10343,9 @@ describe('runHostSessionRuntime', () => {
       let shouldExit = false;
       let completed = 0;
       await runPermissionModePromptLoop({ ...params, shouldExit: () => shouldExit,
-        sendReady: async () => {
+        onAfterLoopBoundary: async boundary => {
+          await params.onAfterLoopBoundary?.(boundary);
+          if (boundary.reason !== 'turn_completed') return;
           if (++completed > 2) { shouldExit = true; return; }
           if (completed === 1) await expect(transition?.({ v: 1, selection })).resolves.toMatchObject({ ok: false, status: 'restart_required' });
           params.messageQueue.push({ text: 'Use the newly selected model', localId: `ordinary-send-after-restart-${completed}` }, {
@@ -10034,7 +10400,10 @@ describe('runHostSessionRuntime', () => {
       expect(params.messageQueue.size()).toBe(1);
       let shouldExit = false;
       await runPermissionModePromptLoop({ ...params, shouldExit: () => shouldExit,
-        sendReady: () => { shouldExit = true; } });
+        onAfterLoopBoundary: async boundary => {
+          await params.onAfterLoopBoundary?.(boundary);
+          if (boundary.reason === 'turn_completed') shouldExit = true;
+        } });
     };
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
     expect(harness.runtime.sendTurnPrompt).toHaveBeenCalled();
@@ -10059,6 +10428,7 @@ describe('runHostSessionRuntime', () => {
       ref: activeSelection,
     };
     let metadata: any = {
+      ...harness.session.getMetadataSnapshot(),
       path: '/tmp/workspace',
       permissionMode: 'default',
       modelSelectionIntentV1: {
@@ -10075,6 +10445,15 @@ describe('runHostSessionRuntime', () => {
           : update;
       },
     );
+    const models = { currentModelId: activeSelection.modelId, currentModelEvidence: 'provider_observed' as const,
+      models: [{ id: activeSelection.modelId, name: 'Active model' }] };
+    harness.runtime.models = {
+      read: () => models,
+      subscribe: (listener: (value: typeof models) => void) => {
+        listener(models);
+        return { dispose() {} };
+      },
+    };
     harness.deps.runSessionLoopLifecycleFn = async (params: any) => {
       let providerAccepted = false;
       const result = await params.transitionModelSelection(
@@ -10116,6 +10495,7 @@ describe('runHostSessionRuntime', () => {
       },
     };
     let metadata: any = {
+      ...harness.session.getMetadataSnapshot(),
       path: '/tmp/workspace',
       permissionMode: 'default',
       modelSelectionIntentV1: {
@@ -10132,6 +10512,15 @@ describe('runHostSessionRuntime', () => {
           : update;
       },
     );
+    const incumbent = { currentModelId: 'old-model', currentModelEvidence: 'provider_observed' as const,
+      models: [{ id: 'old-model', name: 'Old model' }] };
+    harness.runtime.models = {
+      read: () => incumbent,
+      subscribe: (listener: (value: typeof incumbent) => void) => {
+        listener(incumbent);
+        return { dispose() {} };
+      },
+    };
     harness.runtime.updateSessionRuntimeConfig.mockResolvedValue(undefined);
 
     harness.deps.runPermissionModePromptLoopFn = async () => {
@@ -10172,6 +10561,7 @@ describe('runHostSessionRuntime', () => {
       },
     };
     let metadata: any = {
+      ...harness.session.getMetadataSnapshot(),
       path: '/tmp/workspace',
       permissionMode: 'default',
       modelSelectionIntentV1: {
@@ -10234,7 +10624,7 @@ describe('runHostSessionRuntime', () => {
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
   });
 
-  it('revokes stale active proof when contradictory runtime readback cannot be restored', async () => {
+  it('revokes stale active proof when the runtime reports a different model', async () => {
     const harness = createHarness();
     harness.opts.modelSelection = {
       v: 1,
@@ -10246,6 +10636,7 @@ describe('runHostSessionRuntime', () => {
       },
     };
     let metadata: any = {
+      ...harness.session.getMetadataSnapshot(),
       path: '/tmp/workspace',
       permissionMode: 'default',
       modelSelectionIntentV1: {
@@ -10257,6 +10648,7 @@ describe('runHostSessionRuntime', () => {
     let currentModelId = 'old-model';
     const readModels = () => ({
       currentModelId,
+      currentModelEvidence: 'provider_observed' as const,
       models: [
         { id: 'old-model', name: 'Old model' },
         { id: 'next-model', name: 'Next model' },
@@ -10290,10 +10682,6 @@ describe('runHostSessionRuntime', () => {
         currentModelId = update.modelId ?? currentModelId;
         publishModels();
         return { status: 'applied' as const };
-      })
-      .mockResolvedValueOnce({
-        status: 'failed' as const,
-        reason: 'runtime_restore_failed',
       });
 
     harness.deps.runPermissionModePromptLoopFn = async () => {
@@ -10318,14 +10706,12 @@ describe('runHostSessionRuntime', () => {
       publishModels();
 
       await vi.waitFor(() => {
-        expect(harness.runtime.updateSessionRuntimeConfig)
-          .toHaveBeenCalledTimes(2);
-      });
-      await vi.waitFor(() => {
         expect(metadata.sessionModelsV1.currentModelId).toBe('old-model');
-        expect(metadata.sessionModelsV1.activeSelectionV1?.selection.modelId)
-          .toBe('old-model');
+        expect(metadata.sessionModelsV1.activeSelectionV1).toMatchObject({
+          selection: { ...selection, modelId: 'old-model' }, source: 'runtime_readback',
+        });
       });
+      expect(harness.runtime.updateSessionRuntimeConfig).toHaveBeenCalledOnce();
     };
 
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
@@ -10339,6 +10725,7 @@ describe('runHostSessionRuntime', () => {
       } };
     }
     let metadata: any = {
+      ...harness.session.getMetadataSnapshot(),
       path: '/tmp/workspace',
       permissionMode: 'default',
     };
@@ -10380,6 +10767,7 @@ describe('runHostSessionRuntime', () => {
       },
     };
     let metadata: any = {
+      ...harness.session.getMetadataSnapshot(),
       path: '/tmp/workspace',
       permissionMode: 'default',
       modelSelectionIntentV1: {
@@ -10648,6 +11036,7 @@ describe('runHostSessionRuntime', () => {
       },
     };
     let metadata: any = {
+      ...harness.session.getMetadataSnapshot(),
       path: '/tmp/workspace',
       permissionMode: 'default',
       modelSelectionIntentV1: {
@@ -11408,20 +11797,21 @@ describe('runHostSessionRuntime', () => {
           shouldExit: () => abort.signal.aborted, getAbortSignal: () => abort.signal,
           resolveFreshSessionSystemPrompt: async () => requestedPlan,
           readSessionPromptPlanDeliveryState: () => ({ startupInstructionsSupported: true, revisionChanges: 'resume' }),
-          onPromptFailure: async error => {
+          onPromptFailure: async (error, info) => {
+            await params.onPromptFailure?.(error, info);
             failures++;
             expect(error).toMatchObject({ code: 'agent_startup_failed' });
+            expect(opens).toBe(2);
+            expect(params.inputConsumer!.readProviderInputAdmission()).toEqual({ kind: 'admitted' });
+            requestedPlan = initialPlan;
+            params.messageQueue.push({ text: 'later', localId: 'later' }, { permissionMode: 'default' });
           },
-          sendReady: async () => {
+          onAfterLoopBoundary: async boundary => {
+            await params.onAfterLoopBoundary?.(boundary);
+            if (boundary.reason !== 'turn_completed') return;
             if (++ready === 1) {
               requestedPlan = 'CHANGED_HOST_PLAN';
               params.messageQueue.push({ text: 'failed', localId: 'failed' }, { permissionMode: 'default' });
-            } else if (ready === 2) {
-              expect(failures).toBe(1);
-              expect(opens).toBe(2);
-              expect(params.inputConsumer!.readProviderInputAdmission()).toEqual({ kind: 'admitted' });
-              requestedPlan = initialPlan;
-              params.messageQueue.push({ text: 'later', localId: 'later' }, { permissionMode: 'default' });
             } else abort.abort();
           },
         });
@@ -11702,6 +12092,7 @@ describe('runHostSessionRuntime', () => {
 
   it('passes resolved MCP servers to the provider runtime', async () => {
     const harness = createHarness('session-1', { managedMcpSelection: 'account-default' });
+    await admitHarnessAccountMcp(harness);
     harness.config.flavor = 'claude';
     harness.config.policyAgentId = 'claude';
 
@@ -11741,6 +12132,7 @@ describe('runHostSessionRuntime', () => {
 
   it('passes resolved MCP servers to an external Agent that declares native MCP delivery', async () => {
     const harness = createHarness('session-1', { managedMcpSelection: 'account-default' });
+    await admitHarnessAccountMcp(harness);
     const agentId = 'com.acme.review/review';
     const catalog = getResolvedContributionRegistry();
     readAgentCatalogSnapshotOverride.mockReturnValue({
@@ -11923,7 +12315,9 @@ describe('runHostSessionRuntime', () => {
             unsetEnvironmentVariables: [], sensitiveEnvironmentVariableNames: [] }),
         }),
         // Only native process/RPC transport is supplied by the fixture.
-        createInvocationServices: async () => ({ ...createUnavailablePluginServices(), exec: fixture.exec }),
+        createInvocationServices: async () => ({ ...createUnavailablePluginServices(), exec: fixture.exec,
+          logger: { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} },
+        }),
       });
       if (!plan.config.createSessionRuntime) throw new Error('Native Session factory missing');
       setSessionRuntimeFactory(harness.config, plan.config.createSessionRuntime);
@@ -11938,7 +12332,10 @@ describe('runHostSessionRuntime', () => {
         kind: 'rejected_before_effect', localId: 'continuation-original', reason: 'provider_rejected_before_acceptance',
         retryable: false, diagnostic: expect.objectContaining({ code: 'codex_continuation_unreachable', severity: 'error' }),
       }));
-      await vi.waitFor(() => expect(blockWrites).toEqual([{ reason: 'provider_rejected_before_acceptance' }]));
+      await vi.waitFor(() => expect(blockWrites).toEqual([{
+        reason: 'provider_rejected_before_acceptance',
+        runtimeIssueV1: expect.objectContaining({ code: 'codex_continuation_unreachable', source: 'agent_session_error', status: 'failed' }),
+      }]));
       expect(custody.hasPendingProviderInput('continuation-original')).toBe(false);
       expect(harness.session.close).toHaveBeenCalledOnce();
       const mutations = harness.session.enqueueSessionTurnMutation.mock.calls.map(([mutation]: readonly unknown[]) =>
@@ -12022,7 +12419,7 @@ describe('runHostSessionRuntime', () => {
         sessionId: storedSession.id, getSocket: () => null, requestReconnect: () => undefined });
       onTestFinished(async () => { await turns.close(); await app.close(); await database.close(); });
       const harness = createHarness(storedSession.id);
-    harness.queue.pushIsolate({ text: 'Original request', localId: 'startup-original' }, { permissionMode: 'default' });
+      harness.session.hasPendingProviderInput.mockReturnValue(false);
       const accountPost = vi.mocked(axios.post).getMockImplementation();
       if (!accountPost) throw new Error('Expected the Account HTTP boundary');
       vi.mocked(axios.post).mockImplementation(async (url, data, config) => {
@@ -12095,6 +12492,7 @@ describe('runHostSessionRuntime', () => {
 
   it('releases durable custody when MCP resolution fails before runtime construction', async () => {
     const harness = createHarness('session-1', { managedMcpSelection: 'account-default' });
+    await admitHarnessAccountMcp(harness);
     const mcpFailure = new Error('MCP resolution failed before provider construction');
     const createSessionRuntime = vi.fn(harness.config.createSessionRuntime!);
     const runSessionLoopLifecycleFn = vi.fn(async () => undefined);
@@ -12119,6 +12517,7 @@ describe('runHostSessionRuntime', () => {
 
   it('admits Session startup with a typed notice when optional daemon plugin tools are unavailable', async () => {
     const harness = createHarness('session-1', { managedMcpSelection: 'account-default' });
+    await admitHarnessAccountMcp(harness);
     harness.config.flavor = 'grok';
     harness.config.policyAgentId = 'grok';
     let admittedMcpServers: unknown;
@@ -12129,8 +12528,6 @@ describe('runHostSessionRuntime', () => {
     });
     // Exercise real MCP/catalog logic; the loopback daemon is the network boundary.
     delete harness.deps.resolveRunnerMcpServersFn;
-    const home = await mkdtemp(join(tmpdir(), 'catalog-startup-failure-'));
-    const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
     const server = createServer((request, response) => {
       request.resume();
       request.on('end', () => {
@@ -12142,19 +12539,6 @@ describe('runHostSessionRuntime', () => {
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
       const address = server.address();
       if (!address || typeof address === 'string') throw new Error('expected daemon listener');
-      envScope.patch({ HAPPIER_HOME_DIR: home });
-      reloadConfiguration();
-      // The daemon refusal is downstream of the already admitted Account MCP
-      // catalog. Publish that prerequisite through its canonical snapshot owner.
-      harness.opts.accountSettingsContext = {
-        source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
-        loadedAtMs: Date.now(), settingsSecretsReadKeys: [], whenRefreshed: null,
-      };
-      setActiveAccountSettingsSnapshot({
-        ...harness.opts.accountSettingsContext,
-        scopeKey: resolveAccountSettingsScopeKey(harness.opts.credentials),
-        mcpServerCatalog: { status: 'ready', catalog: emptyMcpServerCatalogV1(), revision: 1, authority: 'active', diagnostics: [] },
-      });
       writeDaemonState({ pid: process.pid, httpPort: address.port, startedAt: Date.now(), startedWithCliVersion: 'test', controlToken: 'test-token' });
       await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
       expect(admittedMcpServers).toMatchObject({ happier: expect.objectContaining({ command: expect.any(String) }) });
@@ -12169,12 +12553,8 @@ describe('runHostSessionRuntime', () => {
       }));
       expect(harness.metrics.cleanupCalls).toBe(1);
     } finally {
-      resetActiveAccountSettingsSnapshotForTests();
       await clearDaemonStateForTestTeardown();
-      envScope.restore();
-      reloadConfiguration();
       await new Promise<void>((resolve) => server.close(() => resolve()));
-      await rm(home, { recursive: true, force: true });
     }
   });
 
@@ -12195,7 +12575,10 @@ describe('runHostSessionRuntime', () => {
       resetActiveAccountSettingsSnapshotForTests();
       params.messageQueue.push({ text: 'Continue the goal', localId: 'person-context-refusal' }, { permissionMode: 'default' });
       await runPermissionModePromptLoop({ ...params, shouldExit: () => settled,
-        sendReady: () => { settled = true; } });
+        onPromptFailure: async (error, info) => {
+          await params.onPromptFailure?.(error, info);
+          settled = true;
+        } });
     };
     try {
       await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
@@ -12302,6 +12685,7 @@ describe('runHostSessionRuntime', () => {
     ['Role', 503], ['Role', 403], ['Project', 503], ['Project', 403], ['Account currentness', 503],
   ] as const)('classifies a Home %s startup read and lets existing respawn recover only transient failures (HTTP %s)', async (source, status) => {
     let preparationReads = 0;
+    let startupHomeUnavailable = true;
     const requests: string[] = [];
     const server = createServer((request, response) => {
       request.resume();
@@ -12309,7 +12693,9 @@ describe('runHostSessionRuntime', () => {
       requests.push(path);
       const preparationPath = source === 'Role' ? '/v1/artifacts/startup-role' : source === 'Account currentness'
         ? '/v1/account/encryption/currentness' : `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`;
-      const unavailable = path === preparationPath && ++preparationReads === 1;
+      if (path === preparationPath) preparationReads += 1;
+      const unavailable = path === preparationPath
+        && (source === 'Account currentness' ? startupHomeUnavailable : preparationReads === 1);
       response.statusCode = unavailable ? status : 200;
       response.setHeader('content-type', 'application/json');
       response.end(JSON.stringify(unavailable ? { error: status === 503 ? 'database_connection_unavailable' : 'forbidden', private: 'PRIVATE_RESPONSE' }
@@ -12318,7 +12704,8 @@ describe('runHostSessionRuntime', () => {
           header: encodePlainArtifactStoredContent({ kind: 'role.v1' }), body: encodePlainArtifactStoredContent({ body: JSON.stringify(BUILT_IN_ROLES_V1.builder) }),
           dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }
         : path === '/v1/account/encryption' ? { mode: 'plain', updatedAt: 1 }
-        : path === '/v1/account/encryption/currentness' ? { mode: 'plain', version: 0, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 }
+        : path === '/v1/account/encryption/currentness' ? { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+          recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } }
         : path === '/v1/account/entity-rows/mcp' ? { status: 'present', revision: 1,
           content: { t: 'plain', v: { v: 1, servers: [], bindings: [] } } }
         : path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list` ? ProjectAccountRowListResponseV1Schema.parse({ status: 'listed', coverage: 'complete', rows: [] })
@@ -12328,7 +12715,30 @@ describe('runHostSessionRuntime', () => {
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('Expected Home listener');
     const serverUrl = `http://127.0.0.1:${address.port}`;
-    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'role-start-account' })).toString('base64url')}.signature`, encryption: null };
+    const homeHttp = axios.create();
+    let forwardCurrentness = false;
+    const home = source === 'Account currentness' ? await createProjectSessionRuntimeFixture({
+      accountId: 'role-start-account', storeTerminalSignIn: true, serverId: 'startup-account-home', serverUrl,
+      homeServerIdentityId: 'srv_startup_account_fixture', accountSettings: { mcpServersStrictMode: true },
+      readAdditionalHttpResponse: async (url, request) => {
+        const path = new URL(url).pathname;
+        if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, []) };
+        if (forwardCurrentness && (path === '/v1/account/encryption/currentness' || path === '/v1/account/entity-rows/mcp')) {
+          return await homeHttp.get(url, { ...request, validateStatus: () => true });
+        }
+        return undefined;
+      },
+    }) : null;
+    forwardCurrentness = true;
+    await home?.channel.pushInvalidCurrentness('role-start-account');
+    if (home) {
+      const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, request) => {
+        expect(url).toBe(`${serverUrl}${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`);
+        return await homeHttp.post(url, body, request);
+      });
+      onTestFinished(() => post.mockRestore());
+    }
+    const credentials = home?.storedTerminalSignIn ?? { token: `header.${Buffer.from(JSON.stringify({ sub: 'role-start-account' })).toString('base64url')}.signature`, encryption: null };
     const snapshot = { source: 'network' as const,
       settings: accountSettingsParse(source === 'Account currentness' ? { mcpServersStrictMode: true } : {}), rawSettings: {},
       scopeKey: runWithServerHttpBaseUrl(serverUrl, () => resolveAccountSettingsScopeKey(credentials)), settingsVersion: 1, loadedAtMs: 1,
@@ -12346,7 +12756,11 @@ describe('runHostSessionRuntime', () => {
       attempts.push(harness);
       harness.opts.credentials = credentials;
       harness.opts.accountSettingsContext = snapshot;
-      if (source === 'Account currentness') delete harness.deps.resolveRunnerMcpServersFn;
+      if (home) {
+        bindHarnessToStoredAccountSession(harness, home);
+        harness.session.getServerIdentityId = () => 'srv_startup_account_fixture';
+        delete harness.deps.resolveRunnerMcpServersFn;
+      }
       const metadata = harness.session.getMetadataSnapshot();
       harness.session.getMetadataSnapshot = () => ({ ...metadata,
         ...(source === 'Role' ? { mcpSelectionV1: { v: 1, managedServersEnabled: false, forceIncludeServerIds: [], forceExcludeServerIds: [] } } : {}),
@@ -12363,7 +12777,11 @@ describe('runHostSessionRuntime', () => {
         if (pendingInitialInput) params.messageQueue.push({ text: 'RETAINED_INITIAL_PROMPT', localId: 'initial-role-start' }, { permissionMode: 'default' });
         await runPermissionModePromptLoop({ ...params, getAbortSignal: () => cancellation.signal,
           formatPromptErrorMessage: error => { promptFailures.push(String(error)); return params.formatPromptErrorMessage(error); },
-          shouldExit: () => settled || cancellation.signal.aborted, sendReady: () => { settled = true; } });
+          shouldExit: () => settled || cancellation.signal.aborted,
+          onAfterLoopBoundary: async boundary => {
+            await params.onAfterLoopBoundary?.(boundary);
+            if (boundary.reason === 'turn_completed') settled = true;
+          } });
       };
       return runWithServerHttpBaseUrl(serverUrl, () => runHostSessionRuntime(harness.opts, harness.config, harness.deps));
     };
@@ -12373,11 +12791,13 @@ describe('runHostSessionRuntime', () => {
     });
     try {
       const failureError: unknown = await start().catch((error: unknown) => error);
-      expect(failureError).toMatchObject(source === 'Account currentness'
+      expect(failureError, JSON.stringify({ requests, preparationReads, admittedCount: admitted.length })).toMatchObject(source === 'Account currentness'
         ? { code: 'mcp_catalog_unavailable', reason: 'unreachable' }
         : { code: status === 503 ? 'preparation_pending' : 'attachment_unavailable',
           reason: status === 503 ? 'unavailable' : 'locked' });
-      expect(preparationReads).toBe(1);
+      const refusedReads = preparationReads;
+      if (home) expect(refusedReads, JSON.stringify(requests)).toBeGreaterThan(0);
+      else expect(refusedReads, JSON.stringify(requests)).toBe(1);
       expect(admitted).toEqual([]);
       expect(pendingInitialInput).toBe(true);
       const mutations: unknown[] = attempts[0]!.session.enqueueSessionTurnMutation.mock.calls.map(([mutation]: readonly unknown[]) => mutation);
@@ -12393,7 +12813,13 @@ describe('runHostSessionRuntime', () => {
       const recovery = createDeferred<void>();
       const manager = createSessionRunnerRespawnManager({ enabled: true, maxRestarts: 1, baseDelayMs: 0, maxDelayMs: 0, jitterMs: 0,
         isSessionAlreadyRunning: () => false, readStartupFailure: async () => failure.issue,
-        spawnSession: async () => { await start(); respawned = true; return { type: 'success' }; },
+        spawnSession: async () => {
+          startupHomeUnavailable = false;
+          await home?.channel.pushInvalidCurrentness('role-start-account');
+          await start();
+          respawned = true;
+          return { type: 'success' };
+        },
         onRespawnSuccess: () => recovery.resolve(),
         onRespawnTerminal: ({ reason }) => { terminal.push(reason); recovery.resolve(); }, random: () => 0, logDebug: () => {}, logWarn: () => {} });
       manager.handleUnexpectedExit({ trackingKey: legacyPidSessionTrackingKey(111), startedBy: 'daemon', pid: 111, happySessionId: 'session-1', processStartTimeMs: 0,
@@ -12401,7 +12827,7 @@ describe('runHostSessionRuntime', () => {
       await recovery.promise;
       if (status === 503) {
         expect(respawned).toBe(true);
-        expect(preparationReads).toBeGreaterThan(1);
+        expect(preparationReads).toBeGreaterThan(refusedReads);
         expect(promptFailures).toEqual([]);
         expect(admitted).toEqual([expect.stringContaining('RETAINED_INITIAL_PROMPT')]);
         expect(pendingInitialInput).toBe(false);
@@ -12459,7 +12885,7 @@ describe('runHostSessionRuntime', () => {
       .toEqual(['begin', 'fail']);
     expect(harness.session.enqueueSessionTurnMutation.mock.calls.map(([mutation]: readonly [unknown]) => SessionTurnMutationV1Schema.parse(mutation)))
       .toContainEqual(expect.objectContaining({ action: 'fail', issue: expect.objectContaining({
-          failureCause: { phase: 'client_start', failureReason: 'unclassified_provider_error' },
+          failureCause: expect.objectContaining({ phase: 'client_start', failureReason: 'unclassified_provider_error' }),
       }) }));
     expect(harness.session.enqueueAgentMessageCommitted).toHaveBeenCalled();
     expect(JSON.stringify(harness.session.enqueueAgentMessageCommitted.mock.calls)).not.toContain('PRIVATE_CONSTRUCTION_CONTEXT');
@@ -12570,6 +12996,7 @@ describe('runHostSessionRuntime', () => {
 
   it('resolves and passes native MCP servers for the Grok catalog policy', async () => {
     const harness = createHarness('session-1', { managedMcpSelection: 'account-default' });
+    await admitHarnessAccountMcp(harness);
     harness.config.flavor = 'grok';
     harness.config.policyAgentId = 'grok';
 
@@ -12600,6 +13027,7 @@ describe('runHostSessionRuntime', () => {
 
   it('passes the MCP account settings snapshot to the provider runtime', async () => {
     const harness = createHarness('session-1', { managedMcpSelection: 'account-default' });
+    await admitHarnessAccountMcp(harness);
     const runnerAccountSettings = {
       actionsSettingsV1: {
         v: 1,
@@ -12662,7 +13090,7 @@ describe('runHostSessionRuntime', () => {
 
     try {
       await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
-      expect(capturedAccountSettings).toBe(runnerAccountSettings);
+      expect(capturedAccountSettings).toEqual({ actionsSettingsV1: accountSettingsParse(runnerAccountSettings).actionsSettingsV1 });
     } finally {
       resetActiveAccountSettingsSnapshotForTests();
     }
@@ -12670,6 +13098,7 @@ describe('runHostSessionRuntime', () => {
 
   it('threads an explicitly scoped Action policy to the Session tool transports without ambient Account settings', async () => {
     const harness = createHarness('session-1', { managedMcpSelection: 'account-default' });
+    harness.config.runtimeAuthority = { scope: 'session', sessionCredentials: harness.opts.credentials, accountCredentials: null };
     const scopedActionsSettings = {
       v: 1 as const,
       actions: {
@@ -12682,12 +13111,8 @@ describe('runHostSessionRuntime', () => {
     const actionsSettingsProvider = Object.freeze({
       getActionsSettings: () => scopedActionsSettings,
     });
-    const pluginRuntimeRegistryLease = Object.freeze({
-      registry: Object.freeze({}),
-      source: 'ephemeral' as const,
-      durableRevision: 7,
-      release: vi.fn(async () => undefined),
-    });
+    const pluginRuntimeRegistryLease = runtimeRegistryLease;
+    if (!pluginRuntimeRegistryLease) throw new Error('Missing Plugin registry lease');
     Object.assign(harness.config, {
       runtimeActionSettingsProvider: actionsSettingsProvider,
       pluginRuntimeRegistryLease,
@@ -12718,10 +13143,12 @@ describe('runHostSessionRuntime', () => {
       accountCredentials: null,
     };
     let readCredentials: (() => Promise<unknown>) | undefined;
+    let prepareNativeGoalOwner: ((signal: AbortSignal) => Promise<void>) | undefined;
     const createRuntimeOriginal = harness.config.createSessionRuntime;
     if (!createRuntimeOriginal) throw new Error('Expected session runtime factory in harness');
     setSessionRuntimeFactory(harness.config, (params: any) => {
       readCredentials = params.readCredentials;
+      prepareNativeGoalOwner = params.prepareNativeGoalOwner;
       return createRuntimeOriginal(params);
     });
 
@@ -12729,6 +13156,9 @@ describe('runHostSessionRuntime', () => {
 
     expect(readCredentials).toBeTypeOf('function');
     await expect(readCredentials!()).resolves.toEqual(sessionCredentials);
+    if (!prepareNativeGoalOwner) throw new Error('Expected native Goal owner entry point');
+    await expect(prepareNativeGoalOwner(new AbortController().signal))
+      .rejects.toMatchObject({ code: 'content_unavailable' });
   });
 
   it('sanitizes ambient Account settings before Session-scoped callbacks and MCP resolution', async () => {
@@ -12788,6 +13218,7 @@ describe('runHostSessionRuntime', () => {
 
   it('uses attached session metadata for runtime metadata, runtime directory, and MCP directory resolution', async () => {
     const harness = createHarness('session-1', { managedMcpSelection: 'account-default' });
+    await admitHarnessAccountMcp(harness);
     harness.config.flavor = 'claude';
     harness.config.policyAgentId = 'claude';
     const attachedMetadata = {
@@ -12851,7 +13282,7 @@ describe('runHostSessionRuntime', () => {
     expect(capturedSessionLocation).toEqual({
       path: '/srv/attached-workspace',
       host: harness.config.machineMetadata.host,
-      machineId: 'machine-1',
+      machineId: 'machine',
     });
   });
 
@@ -12892,6 +13323,7 @@ describe('runHostSessionRuntime', () => {
       },
     };
     let attachedMetadata: Record<string, unknown> = {
+      ...harness.session.getMetadataSnapshot(),
       path: '/srv/attached-workspace',
       providerBindingV1: { ...nextBinding, connectionRevision: 3 },
     };
@@ -12989,15 +13421,26 @@ describe('runHostSessionRuntime', () => {
 
   it('requires the existing daemon acknowledgement for authority-backed runner attaches', async () => {
     const harness = createHarness();
+    const { writePrivateBearerFile } = await import('@/daemon/privateBearerFile');
+    const { AgentRuntimeRunnerBootstrapV1Schema } = await import('@/agent/runtime/session/process/agentRuntimeRunnerProtocol');
+    const directory = await mkdtemp(join(tmpdir(), 'runner-attach-ack-'));
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    const bootstrapPath = join(directory, 'runner-bootstrap.json');
+    await writePrivateBearerFile({ path: bootstrapPath, contents: JSON.stringify(AgentRuntimeRunnerBootstrapV1Schema.parse({
+      v: 1,
+      descriptor: { v: 1, pluginId: 'happier.agent.qwen', pluginVersion: '1.0.0', agentId: 'qwen', backendId: 'qwen',
+        occurrenceId: 'runner-attach-ack', sourceCustody: { kind: 'bundled_first_party',
+          packagedRuntime: { kind: 'pinned_runner_snapshot', snapshotId: 'runner-fixture' } } },
+    })) });
     harness.opts.existingSessionId = 'existing-runner-123';
     const previousBootstrap =
       process.env[HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY];
     const previousAuthority =
       process.env[HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY];
     process.env[HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY] =
-      '/tmp/runner-bootstrap.json';
+      bootstrapPath;
     process.env[HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY] =
-      '/tmp/runner-authority.json';
+      join(directory, 'runner-authority.json');
 
     const initializeBackendRunSessionFn = vi.fn(async (
       params: InitializeBackendRunSessionOptions,
@@ -13123,8 +13566,9 @@ describe('runHostSessionRuntime', () => {
     }));
   });
 
-  it('skips native MCP resolution for shell-bridge providers', async () => {
+  it('does not deliver native MCP servers to shell-bridge providers', async () => {
     const harness = createHarness('session-1', { managedMcpSelection: 'account-default' });
+    await admitHarnessAccountMcp(harness);
     await useShellBridgeRuntimeFixture(harness.config);
 
     let capturedMcpServers: any = null;
@@ -13140,19 +13584,14 @@ describe('runHostSessionRuntime', () => {
       };
     });
 
-    const resolveRunnerMcpServersFn = vi.fn(async () => ({
-      happierMcpServer: { stop: () => undefined },
-      mcpServers: { happier: { command: 'built-in' } },
-    }));
+    delete harness.deps.resolveRunnerMcpServersFn;
+    harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
+      await params.onAfterStart?.();
+      expect(harness.handlers.has(SESSION_RPC_METHODS.SESSION_AGENT_TOOL_CALL_V1)).toBe(true);
+    };
+    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
 
-    await runHostSessionRuntime(harness.opts, harness.config, {
-      ...harness.deps,
-      resolveRunnerMcpServersFn,
-    });
-
-    expect(resolveRunnerMcpServersFn).not.toHaveBeenCalled();
     expect(capturedMcpServers).toEqual({});
-    expect(harness.handlers.has(SESSION_RPC_METHODS.SESSION_AGENT_TOOL_CALL_V1)).toBe(true);
   });
 
   it('uses the Happier session id, not the vendor runtime session id, for shell-bridge prompt instructions', async () => {
@@ -13331,7 +13770,7 @@ describe('runHostSessionRuntime', () => {
     harness.deps.createPermissionModeQueueStateFn = (params: any) => {
       inFlightSteer = params.inFlightSteer;
       return {
-        messageQueue: harness.queue,
+        messageQueue: harness.queue, ...createLifecycleQueueControls(harness.queue),
         rebindSession: () => undefined,
         getCurrentPermissionMode: () => 'default',
         setCurrentPermissionMode: () => undefined,
@@ -14215,7 +14654,7 @@ describe('runHostSessionRuntime', () => {
     const harness = createHarness();
     const rebindSession = vi.fn();
     harness.deps.createPermissionModeQueueStateFn = () => ({
-      messageQueue: harness.queue,
+      messageQueue: harness.queue, ...createLifecycleQueueControls(harness.queue),
       rebindSession,
       getCurrentPermissionMode: () => 'default',
       setCurrentPermissionMode: () => undefined,
@@ -14252,7 +14691,8 @@ describe('runHostSessionRuntime', () => {
       persisted: true,
       delivered: true,
     }));
-    initialSession.getMetadataSnapshot = vi.fn(() => ({ profileId: 'profile-1' }));
+    const initialMetadata = initialSession.getMetadataSnapshot();
+    initialSession.getMetadataSnapshot = vi.fn(() => ({ ...initialMetadata, profileId: 'profile-1' }));
     initialSession.waitForMetadataUpdate = vi.fn(async () => false);
     initialSession.popPendingMessage = vi.fn(async () => false);
 
@@ -14264,7 +14704,7 @@ describe('runHostSessionRuntime', () => {
         persisted: true,
         delivered: true,
       })),
-      getMetadataSnapshot: vi.fn(() => ({ profileId: 'profile-2' })),
+      getMetadataSnapshot: vi.fn(() => ({ ...initialMetadata, profileId: 'profile-2' })),
       waitForMetadataUpdate: vi.fn(async () => true),
       popPendingMessage: vi.fn(async () => true),
     };
@@ -14319,7 +14759,7 @@ describe('runHostSessionRuntime', () => {
 
     expect(swappedSession.keepAlive).toHaveBeenCalledWith(false, 'remote');
     expect(swappedSession.enqueueSessionEventCommitted).toHaveBeenCalledWith({ type: 'ready' });
-    expect(metadataAfterBoundary).toEqual({ profileId: 'profile-2' });
+    expect(metadataAfterBoundary).toMatchObject({ profileId: 'profile-2' });
     expect(metadataWaitAfterBoundary).toBe(true);
     expect(popPendingAfterBoundary).toBe(true);
     expect(initialSession.enqueueSessionEventCommitted).not.toHaveBeenCalledWith({ type: 'ready' });
@@ -14400,7 +14840,7 @@ describe('runHostSessionRuntime', () => {
     harness.deps.createPermissionModeQueueStateFn = (params: any) => {
       observed = params.resolvePermissionModeQueueKey ?? null;
       return {
-        messageQueue: harness.queue,
+        messageQueue: harness.queue, ...createLifecycleQueueControls(harness.queue),
         rebindSession: () => undefined,
         getCurrentPermissionMode: () => 'default',
         setCurrentPermissionMode: () => undefined,
@@ -14446,7 +14886,7 @@ describe('runHostSessionRuntime', () => {
   });
 
   it('uses an explicit policy agent id instead of inferring customAcp from the flavor', async () => {
-    const harness = createHarness('session-1', { managedMcpSelection: 'account-default' });
+    const harness = createHarness();
     const createSessionMetadataFn = vi.fn(() => ({
       state: { controlledByUser: false },
       metadata: { path: '/tmp/workspace', permissionMode: 'default', permissionModeUpdatedAt: Date.now() },
@@ -14456,22 +14896,18 @@ describe('runHostSessionRuntime', () => {
     harness.config.policyAgentId = 'claude';
     harness.opts.accountSettingsContext = {
       source: 'network',
-      settings: {
+      settings: accountSettingsParse({
         sessionDefaultPermissionModeByTargetKey: {
           [buildBackendTargetKey({ kind: 'builtInAgent', agentId: 'claude' })]: 'read-only',
           [buildBackendTargetKey({ kind: 'configuredAcpBackend', backendId: 'custom-kiro' })]: 'yolo',
         },
-      } as any,
+      }),
       settingsVersion: 1,
       loadedAtMs: Date.now(),
       settingsSecretsReadKeys: [],
       whenRefreshed: null,
     };
     harness.deps.createSessionMetadataFn = createSessionMetadataFn;
-    harness.deps.resolveRunnerMcpServersFn = vi.fn(async () => ({
-      happierMcpServer: { stop: () => undefined },
-      mcpServers: { happier: { command: 'built-in' } },
-    }));
 
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
 
@@ -14479,7 +14915,6 @@ describe('runHostSessionRuntime', () => {
       flavor: 'acp:custom-kiro',
       permissionMode: 'read-only',
     }));
-    expect(harness.deps.resolveRunnerMcpServersFn).toHaveBeenCalledTimes(1);
   });
 
   it('treats unknown ACP flavors as custom ACP policy family instead of falling back to the default built-in agent', async () => {
@@ -14534,13 +14969,23 @@ describe('runHostSessionRuntime', () => {
     const settingsSecretsReadKeys = [new Uint8Array(32).fill(4)];
     harness.opts.accountSettingsContext = {
       source: 'network',
-      settings: {} as any,
+      settings: accountSettingsParse({}),
       settingsVersion: 1,
       loadedAtMs: 1,
       settingsSecretsReadKeys,
       whenRefreshed: null,
     };
 
+    const snapshot = { ...harness.opts.accountSettingsContext, scopeKey: resolveAccountSettingsScopeKey(harness.opts.credentials) };
+    resetActiveAccountSettingsSnapshotForTests();
+    setActiveAccountSettingsSnapshot(snapshot);
+    harness.opts.accountSettingsContext = snapshot;
+    onTestFinished(() => resetActiveAccountSettingsSnapshotForTests());
+
+    let keysDuringRuntime: ReadonlyArray<Uint8Array> | undefined;
+    harness.deps.runPermissionModePromptLoopFn = async () => {
+      keysDuringRuntime = observedGetAccountSettingsSecretsReadKeys?.();
+    };
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
 
     expect(createProviderEnforcedPermissionHandlerFn).toHaveBeenCalledWith(
@@ -14548,7 +14993,7 @@ describe('runHostSessionRuntime', () => {
         getAccountSettingsSecretsReadKeys: expect.any(Function),
       }),
     );
-    expect(observedGetAccountSettingsSecretsReadKeys?.()).toEqual(settingsSecretsReadKeys);
+    expect(keysDuringRuntime).toEqual(settingsSecretsReadKeys);
   });
 
   it('lets a restricted runtime truthfully declare that Activity owner delivery requires the Home', async () => {
@@ -14611,20 +15056,22 @@ describe('runHostSessionRuntime', () => {
     };
     harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
       const prepare = params.prepareHostContext!;
+      const modelId = params.readActiveModelSelection?.().modelId ?? null;
+      expect(modelId).toBeTypeOf('string');
+      const reportUsage = (sequence: number, usedTokens: number) => harness.runtime.emitRuntimeMessage({
+        kind: 'usage-observed', sequence, sessionId: 'session-1', emittedAtMs: sequence,
+        observationId: `worker-budget-usage-${sequence}`, source: 'provider', scope: 'session_cumulative', modelId,
+        context: {
+          v: 1, modelId, usedTokens, windowTokens: 1_000,
+          totalProcessedTokens: null, baselineTokens: null, isAutoCompactEnabled: null,
+          categories: null, observedAtMs: sequence, source: 'provider_live',
+        },
+      });
+      reportUsage(1, 0);
       const before = await prepare({ signal: new AbortController().signal, requiredPrompt: 'required', contextOnlyWorkerUpdate: update });
       expect(before?.contextOnlyWorkerUpdate?.truncated).toBe(true);
       expect(before?.contextOnlyWorkerUpdate?.transcriptPointer).toEqual(update.transcriptPointer);
-      const modelId = params.readActiveModelSelection?.().modelId ?? null;
-      expect(modelId).toBeTypeOf('string');
-      harness.runtime.emitRuntimeMessage({
-        kind: 'usage-observed', sequence: 1, sessionId: 'session-1', emittedAtMs: 1,
-        observationId: 'worker-budget-usage', source: 'provider', scope: 'session_cumulative', modelId,
-        context: {
-          v: 1, modelId, usedTokens: 96, windowTokens: 100,
-          totalProcessedTokens: null, baselineTokens: null, isAutoCompactEnabled: null,
-          categories: null, observedAtMs: 1, source: 'provider_live',
-        },
-      });
+      reportUsage(2, 996);
       const after = await prepare({ signal: new AbortController().signal, requiredPrompt: 'required', contextOnlyWorkerUpdate: update });
       expect(after?.contextOnlyWorkerUpdate).toBeNull();
       expect(after?.contextOnlyWorkerDisposition).toBe('deferred');
@@ -14648,7 +15095,7 @@ describe('runHostSessionRuntime', () => {
     harness.session.hasPendingProviderInput = vi.fn(() => false);
     const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(mode => mode.permissionMode,
       { batcher: combinePermissionModeQueuedPrompts });
-    harness.deps.createPermissionModeQueueStateFn = () => ({ messageQueue: queue, rebindSession: () => undefined,
+    harness.deps.createPermissionModeQueueStateFn = () => ({ messageQueue: queue, ...createLifecycleQueueControls(queue), rebindSession: () => undefined,
       getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => undefined,
       getCurrentPermissionModeUpdatedAt: () => 0, setCurrentPermissionModeUpdatedAt: () => undefined });
     const controller = new AbortController();
@@ -14781,6 +15228,9 @@ describe('runHostSessionRuntime', () => {
 
     let providerOutcome: ((outcome: HostProviderInputOutcomeEvidence) => void) | null = null;
     const runtime = harness.runtime;
+    runtime.updateSessionRuntimeConfig.mockResolvedValue({ status: 'applied', timing: 'current_window' });
+    const cancellation = new AbortController();
+    onTestFinished(() => cancellation.abort());
     runtime.setOnPromptDeliveryOutcome = vi.fn((handler: ((outcome: HostProviderInputOutcomeEvidence) => void) | null) => {
       providerOutcome = handler;
     });
@@ -14801,7 +15251,12 @@ describe('runHostSessionRuntime', () => {
       await runPermissionModePromptLoop({
         ...params,
         shouldExit: () => shouldExit,
-        sendReady: () => { shouldExit = true; },
+        getAbortSignal: () => cancellation.signal,
+        onPromptFailure: async error => { await params.onPromptFailure?.(error); throw error; },
+        onAfterLoopBoundary: async boundary => {
+          await params.onAfterLoopBoundary?.(boundary);
+          if (boundary.reason === 'turn_completed') shouldExit = true;
+        },
       });
     };
 
@@ -14905,19 +15360,15 @@ describe('runHostSessionRuntime', () => {
     });
     harness.session.runSessionFollowSourceRequest = sourceHome.runSessionFollowSourceRequest.bind(sourceHome);
     harness.session.reconcileSessionInputForProviderDispatch = sourceHome.reconcileSessionInputForProviderDispatch.bind(sourceHome);
-    const runtime = {
-      ...harness.runtime,
-      readSessionIdentity: vi.fn(() => ({ sessionId: null })),
-      updateSessionRuntimeConfig: vi.fn(unsupportedRuntimeConfigUpdate),
-      beginTurnLifecycle: vi.fn(),
-      waitForTurnCompletion: vi.fn(async () => undefined),
-      sendTurnPrompt: vi.fn(async () => undefined),
-    };
-    setSessionRuntimeFactory(harness.config, () => ({ operations: runtime, nativeRuntime: runtime }));
+    const runtime = harness.runtime;
+    runtime.updateSessionRuntimeConfig.mockResolvedValue({ status: 'applied', timing: 'current_window' });
+    const cancellation = new AbortController();
+    onTestFinished(() => cancellation.abort());
     harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
       if (!userMessageHandler) throw new Error('Expected the production admitted-input binding');
       userMessageHandler(admitted.message);
-      await runPermissionModePromptLoop({ ...params, shouldExit: () => shouldExit });
+      await runPermissionModePromptLoop({ ...params, shouldExit: () => shouldExit, getAbortSignal: () => cancellation.signal,
+        onPromptFailure: async error => { await params.onPromptFailure?.(error); throw error; } });
     };
 
     try {
@@ -14938,6 +15389,7 @@ describe('runHostSessionRuntime', () => {
   });
 
   it.each(['plain', 'legacy', 'late', 'attached', 'wake', 'step'] as const)('resolves Workflow origin delivery for the host Session (%s)', async (delivery) => {
+    const diagnosticStart = loggerDebugMock.mock.calls.length;
     const accountId = 'origin-account';
     const harness = createHarness('session-1', { credentials: {
       token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null,
@@ -15037,10 +15489,16 @@ describe('runHostSessionRuntime', () => {
           ctx, directory: '/tmp/host-wake', launchEnv: {}, permissionMode: 'default', happierSessionId: harness.session.sessionId,
           initialModelId: 'claude-haiku-4-5', initialEffort: 'low', publishTranscriptMessages: true,
         }), { kind: 'create', sessionId: harness.session.sessionId, cwd: '/tmp/host-wake' }, context);
-        const runtime = createNativeAgentSessionOperations(native, harness.session.sessionId, undefined, undefined, undefined, undefined, undefined, {
+        const { AgentSessionConfigurationSnapshotV1Schema } = await import('@happier-dev/protocol/runtime/agentSessionV1');
+        const configuration = AgentSessionConfigurationSnapshotV1Schema.parse({
+          mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 },
+          permissionIntent: { value: 'default', updatedAtMs: 1 }, options: {},
+        });
+        const runtime = createNativeAgentSessionOperations(native, harness.session.sessionId, undefined, undefined, undefined, configuration, undefined, {
           context, cwd: '/tmp/host-wake', connectedAccounts: [],
           capabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
-          cancellation: { declared: true }, configuration: { declared: false }, compaction: { capability: null },
+          cancellation: { declared: true }, configuration: { declared: true, updateConfiguration: request => native.updateConfiguration!(request) },
+          compaction: { capability: null },
         });
         const snapshot = createTurnAssistantTextSnapshotStore();
         let observedSeq = 16;
@@ -15071,17 +15529,25 @@ describe('runHostSessionRuntime', () => {
         const testController = new AbortController();
         harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
           await runPermissionModePromptLoop({ ...params, getAbortSignal: () => testController.signal,
-            shouldExit: () => finished, sendReady: () => { finished = true; } });
+            shouldExit: () => finished,
+            onPromptFailure: async error => { await params.onPromptFailure?.(error); throw error; },
+            onAfterLoopBoundary: async boundary => {
+              await params.onAfterLoopBoundary?.(boundary);
+              if (boundary.reason === 'turn_completed') finished = true;
+            } });
           // The next pull flushes the Workflow owner's accepted-delivery ACKs.
           await params.prepareHostContext?.({ signal: new AbortController().signal, requiredPrompt: '' });
         };
         const running = runHostSessionRuntime(harness.opts, harness.config, harness.deps);
-        void running.catch(() => undefined);
+        let runtimeError: unknown;
+        void running.catch(error => { runtimeError = error; });
         try {
-          await vi.waitFor(() => expect(exec.written, JSON.stringify({ requests,
-            workflowErrors: loggerDebugMock.mock.calls.filter(([label]) => String(label).includes('Workflow origin context unavailable')),
+          const readProviderInputs = () => exec.written.filter(record => record && typeof record === 'object'
+            && Reflect.get(record, 'type') === 'user');
+          await vi.waitFor(() => expect(readProviderInputs(), JSON.stringify({ requests, runtimeError: String(runtimeError),
+            workflowErrors: loggerDebugMock.mock.calls.slice(diagnosticStart).filter(([label]) => String(label).includes('Workflow origin context unavailable')),
           })).toHaveLength(1));
-          expect(JSON.stringify(exec.written)).toContain('DEFAULT_ORIGIN_RESULT');
+          expect(JSON.stringify(readProviderInputs())).toContain('DEFAULT_ORIGIN_RESULT');
           const { resolveCausalPermissionMode } = await import('@/agent/permissions/causalPermissionMode');
           const witness = runtime.readActiveTurnPermissionWitness?.();
           const permission = resolveCausalPermissionMode({ currentPermissionMode: 'yolo', context: {
@@ -15097,8 +15563,9 @@ describe('runHostSessionRuntime', () => {
             usage: { input_tokens: 1, output_tokens: 1 } });
           await exec.resolveExit();
           await running;
-          if (delivery === 'step') expect(permission)
-            .toMatchObject({ ok: true, authority: 'admittedSessionInputV1', effectiveMode: 'default' });
+          expect(permission).toMatchObject(delivery === 'step'
+            ? { ok: true, authority: 'admittedSessionInputV1', effectiveMode: 'default' }
+            : { ok: false, reason: 'causal_permission_authority_invalid' });
           expect(mutations).toContainEqual(expect.objectContaining({ action: 'begin',
             ...(delivery === 'step' ? { initiator: 'workflow', workDepth: 1,
               workflowInvocation: { runId: run.id, invocationRecordId: invocationId } } : { initiator: 'host' }) }));
@@ -15117,8 +15584,7 @@ describe('runHostSessionRuntime', () => {
           finished = true;
           testController.abort();
           await exec.resolveExit();
-          await runtime.resetOrDisposeRuntime('session_end');
-          await running;
+          await running.catch(() => undefined);
         }
         return;
       }
@@ -15129,8 +15595,8 @@ describe('runHostSessionRuntime', () => {
           expect(context?.workerUpdates ?? []).toEqual([]);
           await params.prepareHostContext?.(input);
           expect(requests).toEqual(delivery === 'legacy' ? ['delivery.pull'] : []);
-          expect(loggerDebugMock).not.toHaveBeenCalledWith(
-            expect.stringContaining('Workflow origin context unavailable'), expect.anything());
+          expect(loggerDebugMock.mock.calls.slice(diagnosticStart).filter(([message]) =>
+            String(message).includes('Workflow origin context unavailable'))).toEqual([]);
           if (delivery !== 'late') return;
           bound = true;
           publishSessionFollowWakeInvalidation(harness.session.sessionId);
@@ -15156,7 +15622,7 @@ describe('runHostSessionRuntime', () => {
     harness.session.hasPendingProviderInput = vi.fn(() => false);
     const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>((mode) => mode.permissionMode, { batcher: combinePermissionModeQueuedPrompts });
     harness.deps.createPermissionModeQueueStateFn = () => ({
-      messageQueue: queue, rebindSession: () => undefined,
+      messageQueue: queue, ...createLifecycleQueueControls(queue), rebindSession: () => undefined,
       getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => undefined,
       getCurrentPermissionModeUpdatedAt: () => 0, setCurrentPermissionModeUpdatedAt: () => undefined,
     });
@@ -15184,16 +15650,17 @@ describe('runHostSessionRuntime', () => {
       return { persisted: true, delivered: false };
     });
     const prompts: string[] = [];
-    const runtime = {
-      ...harness.runtime, readSessionIdentity: vi.fn(() => ({ sessionId: null })),
-      updateSessionRuntimeConfig: vi.fn(unsupportedRuntimeConfigUpdate), beginTurnLifecycle: vi.fn(),
-      sendTurnPrompt: vi.fn(async (prompt: string) => { prompts.push(prompt); }),
-      waitForTurnCompletion: vi.fn(async () => undefined),
-    };
-    setSessionRuntimeFactory(harness.config, () => ({ operations: runtime, nativeRuntime: runtime }));
+    harness.runtime.readSessionIdentity = vi.fn(() => ({ sessionId: null }));
+    harness.runtime.updateSessionRuntimeConfig = async () => ({ status: 'applied', timing: 'current_window' });
+    harness.runtime.sendPrompt.mockImplementation(async (prompt: string) => { prompts.push(prompt); });
     let completed = false;
     harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
-      await runPermissionModePromptLoop({ ...params, shouldExit: () => completed, sendReady: () => { completed = true; } });
+      await runPermissionModePromptLoop({ ...params, shouldExit: () => completed,
+        onPromptFailure: async error => { await params.onPromptFailure?.(error); throw error; },
+        onAfterLoopBoundary: async boundary => {
+          await params.onAfterLoopBoundary?.(boundary);
+          if (boundary.reason === 'turn_completed') completed = true;
+        } });
     };
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
     expect(prompts).toEqual([expect.stringContaining('result from run-one')]);
@@ -15232,7 +15699,8 @@ describe('runHostSessionRuntime', () => {
           status: 'running', startedAtMs: index + 1,
         };
         await finishExecutionRun({
-          runId: run.runId, next: { status: index === 0 ? 'failed' : 'succeeded', finishedAtMs: index + 2 }, toolResult: { output },
+          runId: run.runId, next: { status: index === 0 ? 'failed' : 'succeeded', finishedAtMs: index + 2 },
+          toolResult: { output: index === 0 ? { summary: output } : output },
           runs: new Map([[run.runId, run]]), controllers: new Map(), budgetRegistry: null,
           parentProvider: 'acme.parent', sendAcp: async () => undefined,
           enqueueMarkerWrite: async (_runId, write) => { await write(); }, terminalMarkerWritePromises: new Map(),
@@ -15250,7 +15718,7 @@ describe('runHostSessionRuntime', () => {
       }));
       const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>((mode) => mode.permissionMode, { batcher: combinePermissionModeQueuedPrompts });
       harness.deps.createPermissionModeQueueStateFn = () => ({
-        messageQueue: queue, rebindSession: () => undefined,
+        messageQueue: queue, ...createLifecycleQueueControls(queue), rebindSession: () => undefined,
         getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => undefined,
         getCurrentPermissionModeUpdatedAt: () => 0, setCurrentPermissionModeUpdatedAt: () => undefined,
       });
@@ -15260,16 +15728,17 @@ describe('runHostSessionRuntime', () => {
         return { persisted: true, delivered: false };
       });
       const prompts: string[] = [];
-      const runtime = {
-        ...harness.runtime, readSessionIdentity: vi.fn(() => ({ sessionId: null })),
-        updateSessionRuntimeConfig: vi.fn(unsupportedRuntimeConfigUpdate), beginTurnLifecycle: vi.fn(),
-        sendTurnPrompt: vi.fn(async (prompt: string) => { prompts.push(prompt); }),
-        waitForTurnCompletion: vi.fn(async () => undefined),
-      };
-      setSessionRuntimeFactory(harness.config, () => ({ operations: runtime, nativeRuntime: runtime }));
+      harness.runtime.readSessionIdentity = vi.fn(() => ({ sessionId: null }));
+      harness.runtime.updateSessionRuntimeConfig = async () => ({ status: 'applied', timing: 'current_window' });
+      harness.runtime.sendPrompt.mockImplementation(async (prompt: string) => { prompts.push(prompt); });
       let completed = false;
       harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
-        await runPermissionModePromptLoop({ ...params, shouldExit: () => completed, sendReady: () => { completed = true; } });
+        await runPermissionModePromptLoop({ ...params, shouldExit: () => completed,
+          onPromptFailure: async error => { await params.onPromptFailure?.(error); throw error; },
+          onAfterLoopBoundary: async boundary => {
+            await params.onAfterLoopBoundary?.(boundary);
+            if (boundary.reason === 'turn_completed') completed = true;
+          } });
       };
       await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
       expect(prompts).toHaveLength(1);
@@ -15508,7 +15977,7 @@ describe('runHostSessionRuntime', () => {
             supportsSteer: runtime.supportsInFlightSteer?.(), canSteer: runtime.canSteerPrompt?.(),
           })).toBe(true), { timeout: 10_000 });
           await vi.waitFor(() => expect(written()).toHaveLength(2));
-          for (const runId of runIds) expect(written()[1]).not.toContain(`RESULT_${runId}`);
+          for (const runId of runIds) expect(written()[1]).not.toContain(`worker_id="${runId}"`);
           expect(await registry.readPendingExecutionRunWorkerUpdates()).toHaveLength(2);
           if (!persisted) {
             expect(workerEvents).toHaveLength(0);
@@ -15526,7 +15995,7 @@ describe('runHostSessionRuntime', () => {
             runtimeError: runtimeError instanceof Error ? runtimeError.message : runtimeError,
             nativeEvents: nativeEvents.map(event => event.kind), diagnostics: loggerDebugMock.mock.calls.slice(-12),
           })).toHaveLength(3));
-          for (const runId of runIds) expect(written()[2]).toContain(`RESULT_${runId}`);
+          for (const runId of runIds) expect(written()[2]).toContain(`worker_id="${runId}"`);
           expect(workerEvents).toHaveLength(2);
           await provider.observeTerminalLifecycle({ agentId: 'claude', type: 'prompt_submitted',
             turnId: null, promptText: written()[2], observedAtMs: Date.now(), source: 'hook' });
@@ -15594,17 +16063,12 @@ describe('runHostSessionRuntime', () => {
   });
 
   it.each(['default', 'yolo'] as const)('admits consecutive read-only workflow steps under a %s baseline without steering a busy provider', async (baseline) => {
+    onTestFinished(installEmptyProjectAccountRowsHttpBoundary());
     const harness = createHarness();
     harness.session.hasPendingProviderInput = vi.fn(() => false);
-    const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>((mode) => mode.permissionMode, { batcher: combinePermissionModeQueuedPrompts });
-    harness.deps.createPermissionModeQueueStateFn = () => ({
-      messageQueue: queue,
-      rebindSession: () => undefined,
-      getCurrentPermissionMode: () => baseline,
-      setCurrentPermissionMode: () => undefined,
-      getCurrentPermissionModeUpdatedAt: () => 0,
-      setCurrentPermissionModeUpdatedAt: () => undefined,
-    });
+    harness.opts.permissionMode = baseline;
+    await harness.session.updateMetadata(metadata => ({ ...metadata, permissionMode: baseline, permissionModeUpdatedAt: 1 }));
+    delete harness.deps.createPermissionModeQueueStateFn;
     const steps = [
       { localInputId: 'isolated-step-1', text: 'FIRST_REQUIRED_STEP' },
       { localInputId: 'isolated-step-2', text: 'SECOND_REQUIRED_STEP' },
@@ -15626,38 +16090,42 @@ describe('runHostSessionRuntime', () => {
     };
     const firstTurnWaiting = createDeferred<void>();
     const finishFirstTurn = createDeferred<void>();
-    let shouldExit = false;
+    const controller = new AbortController();
+    onTestFinished(() => { controller.abort(); finishFirstTurn.resolve(); });
     let completedTurns = 0;
     const dispatchedModes: PermissionMode[] = [];
     let readAppliedMode: () => PermissionMode = () => baseline;
     const sendTurnPrompt = vi.fn(async (_prompt: string) => { dispatchedModes.push(readAppliedMode()); });
-    const runtime = {
-      ...harness.runtime,
-      readSessionIdentity: vi.fn(() => ({ sessionId: null })),
-      updateSessionRuntimeConfig: vi.fn(async () => ({ status: 'applied' as const })),
-      beginTurnLifecycle: vi.fn(),
-      supportsInFlightSteer: () => true,
-      canSteerPrompt: () => true,
-      steerInFlightTurn: vi.fn(async () => undefined),
-      sendTurnPrompt,
-      waitForTurnCompletion: vi.fn(async () => {
-        if (completedTurns === 0) {
-          firstTurnWaiting.resolve();
-          await finishFirstTurn.promise;
-        }
-      }),
-    };
+    const runtime = harness.runtime;
+    runtime.readSessionIdentity = vi.fn(() => ({ sessionId: null }));
+    runtime.updateSessionRuntimeConfig = async () => ({ status: 'applied', timing: 'current_window' });
+    runtime.beginTurnLifecycle = vi.fn();
+    runtime.supportsInFlightSteer = () => true;
+    runtime.canSteerPrompt = () => true;
+    runtime.steerInFlightTurn = vi.fn(async () => undefined);
+    runtime.sendTurnPrompt = sendTurnPrompt;
+    runtime.waitForTurnCompletion = vi.fn(async () => {
+      if (completedTurns === 0) {
+        firstTurnWaiting.resolve();
+        await finishFirstTurn.promise;
+      }
+    });
     harness.session.enqueueAgentMessageCommitted = vi.fn(async () => ({ persisted: true, delivered: false }));
     setSessionRuntimeFactory(harness.config, () => ({ operations: runtime, nativeRuntime: runtime }));
     harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
       readAppliedMode = () => params.permissionHandler.getPermissionMode();
       await runPermissionModePromptLoop({
-        ...params, shouldExit: () => shouldExit,
-        sendReady: () => { completedTurns += 1; shouldExit = completedTurns === 2; },
+        ...params, shouldExit: () => completedTurns === 2 || controller.signal.aborted,
+        getAbortSignal: () => controller.signal,
+        onPromptFailure: async error => { await params.onPromptFailure?.(error); throw error; },
+        onAfterLoopBoundary: async boundary => {
+          await params.onAfterLoopBoundary?.(boundary);
+          if (boundary.reason === 'turn_completed') completedTurns += 1;
+        },
       });
     };
     const run = runHostSessionRuntime(harness.opts, harness.config, harness.deps);
-    await firstTurnWaiting.promise;
+    await Promise.race([firstTurnWaiting.promise, run]);
     expect(sendTurnPrompt.mock.calls.map(([prompt]) => prompt)).toEqual(['FIRST_REQUIRED_STEP']);
     expect(runtime.steerInFlightTurn).not.toHaveBeenCalled();
     finishFirstTurn.resolve();
@@ -15677,7 +16145,7 @@ describe('runHostSessionRuntime', () => {
     harness.session.hasPendingProviderInput = vi.fn(() => false);
     const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>((mode) => mode.permissionMode, { batcher: combinePermissionModeQueuedPrompts });
     harness.deps.createPermissionModeQueueStateFn = () => ({
-      messageQueue: queue,
+      messageQueue: queue, ...createLifecycleQueueControls(queue),
       rebindSession: () => undefined,
       getCurrentPermissionMode: () => 'default',
       setCurrentPermissionMode: () => undefined,
@@ -15724,10 +16192,17 @@ describe('runHostSessionRuntime', () => {
       order.push(`provider:${meta?.localId}`);
     });
     let completedTurns = 0;
+    const controller = new AbortController();
+    onTestFinished(() => controller.abort());
     harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
       await runPermissionModePromptLoop({
-        ...params, shouldExit: () => completedTurns === 2,
-        sendReady: () => { completedTurns += 1; },
+        ...params, shouldExit: () => completedTurns === 2 || controller.signal.aborted,
+        getAbortSignal: () => controller.signal,
+        onPromptFailure: async error => { await params.onPromptFailure?.(error); throw error; },
+        onAfterLoopBoundary: async boundary => {
+          await params.onAfterLoopBoundary?.(boundary);
+          if (boundary.reason === 'turn_completed') completedTurns += 1;
+        },
       });
     };
 
@@ -15841,7 +16316,7 @@ describe('runHostSessionRuntime', () => {
     harness.session.hasPendingProviderInput = vi.fn(() => admissions.length > 0);
     const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(mode => mode.permissionMode,
       { batcher: combinePermissionModeQueuedPrompts });
-    harness.deps.createPermissionModeQueueStateFn = () => ({ messageQueue: queue, rebindSession: () => undefined,
+    harness.deps.createPermissionModeQueueStateFn = () => ({ messageQueue: queue, ...createLifecycleQueueControls(queue), rebindSession: () => undefined,
       getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => undefined,
       getCurrentPermissionModeUpdatedAt: () => 0, setCurrentPermissionModeUpdatedAt: () => undefined });
     const controller = new AbortController();
@@ -15954,7 +16429,7 @@ describe('runHostSessionRuntime', () => {
     const runtime = {
       ...harness.runtime,
       readSessionIdentity: vi.fn(() => ({ sessionId: null })),
-      updateSessionRuntimeConfig: vi.fn(unsupportedRuntimeConfigUpdate),
+      updateSessionRuntimeConfig: vi.fn(async () => ({ status: 'applied' as const, timing: 'current_window' as const })),
       beginTurnLifecycle: vi.fn(),
       waitForTurnCompletion: vi.fn(async () => undefined),
       setOnPromptDeliveryOutcome: vi.fn((handler: ((outcome: HostProviderInputOutcomeEvidence) => void) | null) => {
@@ -15976,15 +16451,19 @@ describe('runHostSessionRuntime', () => {
       if (!userMessageHandler) throw new Error('Expected the production admitted-input binding');
       userMessageHandler(admitted.message);
       let completedTurns = 0;
-      let shouldExit = false;
+      const controller = new AbortController();
+      onTestFinished(() => controller.abort());
       await runPermissionModePromptLoop({
         ...params,
-        shouldExit: () => shouldExit,
-        sendReady: () => {
+        shouldExit: () => completedTurns === 2 || controller.signal.aborted,
+        getAbortSignal: () => controller.signal,
+        onPromptFailure: async error => { await params.onPromptFailure?.(error); throw error; },
+        onAfterLoopBoundary: async boundary => {
+          await params.onAfterLoopBoundary?.(boundary);
+          if (boundary.reason !== 'turn_completed') return;
           completedTurns += 1;
           if (completedTurns === 1) userMessageHandler?.({ role: 'user', localId: 'after-follow-acceptance',
             content: { type: 'text', text: 'Continue after accepting the original.' }, meta: {} });
-          else shouldExit = true;
         },
       });
     };

@@ -32,6 +32,17 @@ export const machineMetadata = {
   happyLibDir: '/tmp/.happier/lib',
 };
 
+export function createLifecycleQueueControls(
+  messageQueue: MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>,
+  isAvailable: () => boolean = () => false,
+): Pick<SessionLoopLifecycleParams['permissionModeState'], 'manualCompaction' | 'replaySeedRetirement' | 'releaseRejectedBeforeProviderPromptIdentity'> {
+  return {
+    manualCompaction: createManualCompactionQueue({ queue: messageQueue, readText: message => message.text, isAvailable }),
+    replaySeedRetirement: createUnsettledReplaySeedRetirement(),
+    releaseRejectedBeforeProviderPromptIdentity: vi.fn(),
+  };
+}
+
 export function createLifecycleParams(overrides?: Readonly<{
   policyAgentId?: string;
   checkpointToolSource?: RuntimeCheckpointToolSourceV1;
@@ -122,14 +133,12 @@ export function createLifecycleParams(overrides?: Readonly<{
     },
     permissionModeState: {
       rebindSession: vi.fn(),
-      releaseRejectedBeforeProviderPromptIdentity: vi.fn(),
       getCurrentPermissionMode: vi.fn(() => 'default' as const),
       getCurrentPermissionModeUpdatedAt: vi.fn(() => 0),
       setCurrentPermissionMode: vi.fn(),
       setCurrentPermissionModeUpdatedAt: vi.fn(),
       messageQueue,
-      manualCompaction: createManualCompactionQueue({ queue: messageQueue, readText: message => message.text, isAvailable: () => false }),
-      replaySeedRetirement: createUnsettledReplaySeedRetirement(),
+      ...createLifecycleQueueControls(messageQueue),
     },
     sessionSwapStrategy: {
       requestSessionSwap: vi.fn(async () => undefined),

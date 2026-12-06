@@ -13,7 +13,7 @@ import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
-import type { StoredCredentials } from '@/persistence';
+import { readStoredCredentialsForServerId, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol';
 import type { McpServerCatalogV1 } from '@happier-dev/protocol';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -26,6 +26,7 @@ export type ProjectSessionRuntimeFixture = Readonly<{
   signal: AbortSignal;
   readonly bootstrap: AdmittedRequesterSessionBootstrap;
   createBootstrap(): Promise<AdmittedRequesterSessionBootstrap>;
+  storedTerminalSignIn: StoredCredentials | null;
   installation: MachineInstallationIdentityV1;
   channel: RequesterCurrentnessSocketHarness;
   isHomeCurrent(): boolean;
@@ -38,6 +39,7 @@ export async function createProjectSessionRuntimeFixture(options: Readonly<{
   registerCleanup?: (cleanup: () => void | Promise<void>) => void;
   serverId?: string; serverUrl?: string; accountSettings?: Readonly<Record<string, unknown>>; boundSessionId?: string;
   credentials?: StoredCredentials;
+  storeTerminalSignIn?: boolean;
   accountId?: string;
   homeServerIdentityId?: string;
   machineAccess?: Readonly<{ custodianAccountId: string; role: 'use' | 'manage' }>;
@@ -47,6 +49,15 @@ export async function createProjectSessionRuntimeFixture(options: Readonly<{
   readAdditionalHttpResponse?: (url: string, request: import('axios').AxiosRequestConfig | undefined) => Promise<Readonly<{ status: number; data: unknown }> | undefined>;
 }> = {}): Promise<ProjectSessionRuntimeFixture> {
   const accountId = options.accountId ?? 'requester';
+  const serverId = options.serverId ?? 'session-home';
+  const serverUrl = options.serverUrl ?? 'https://session-home.test';
+  const credentials = options.credentials ?? {
+    token: `e30.${Buffer.from(JSON.stringify({
+      sub: accountId,
+      ...(options.storeTerminalSignIn ? { provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } } : {}),
+    })).toString('base64url')}.signature`,
+    encryption: null,
+  };
   const mcpCatalog = options.mcpCatalog ? McpServerCatalogV1Schema.parse(options.mcpCatalog) : undefined;
   const lifetime = new AbortController();
   const registerCleanup = options.registerCleanup ?? onTestFinished;
@@ -59,8 +70,13 @@ export async function createProjectSessionRuntimeFixture(options: Readonly<{
     ...(options.serverUrl ? { HAPPIER_SERVER_URL: options.serverUrl } : {}) });
   reloadConfiguration();
   if (options.homeServerIdentityId) {
-    await seedTestServerProfile({ id: options.serverId ?? 'session-home', homeId: options.homeServerIdentityId,
-      serverUrl: options.serverUrl ?? 'https://session-home.test' });
+    await seedTestServerProfile({ id: serverId, homeId: options.homeServerIdentityId, serverUrl });
+  }
+  let storedTerminalSignIn: StoredCredentials | null = null;
+  if (options.storeTerminalSignIn) {
+    await writeStoredCredentialsForServerId(serverId, credentials);
+    storedTerminalSignIn = await readStoredCredentialsForServerId(serverId);
+    if (!storedTerminalSignIn) throw new Error('Stored Account credentials unavailable');
   }
   const installation = await readOrCreateInstallationIdentity();
   const channel = await createRequesterCurrentnessSocketHarness();
@@ -83,15 +99,16 @@ export async function createProjectSessionRuntimeFixture(options: Readonly<{
   };
   const machineAccess = options.machineAccess ?? { custodianAccountId: accountId, role: 'manage' as const };
   const nativeFetch = globalThis.fetch;
-  vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input, init) => {
+  const fetchHome = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
     // The composed seed fixture owns its listening port and real transfer HTTP.
     if (url.hostname === '127.0.0.1' && url.pathname.startsWith('/machine-transfers/')) return await nativeFetch(input, init);
     const path = url.pathname;
     if (path === '/v1/account/profile') return Response.json({ id: accountId });
     throw new Error(`Unexpected Home fetch: ${path}`);
-  }));
-  vi.spyOn(axios, 'get').mockImplementation(async (url: string, requestOptions) => {
+  });
+  registerCleanup(() => fetchHome.mockRestore());
+  const getHome = vi.spyOn(axios, 'get').mockImplementation(async (url: string, requestOptions) => {
     const supplied = await options.readAdditionalHttpResponse?.(url, requestOptions);
     if (supplied !== undefined) return supplied;
     if (url.endsWith('/v1/account/profile')) {
@@ -130,12 +147,12 @@ export async function createProjectSessionRuntimeFixture(options: Readonly<{
     } } };
     throw new Error(`Unexpected Home read: ${new URL(url).pathname}`);
   });
+  registerCleanup(() => getHome.mockRestore());
   let currentBootstrap: Awaited<ReturnType<typeof prepareRequesterSessionBootstrap>> = null;
   const createBootstrap = async () => {
-    const prepared = await prepareRequesterSessionBootstrap({ credentials: options.credentials ?? {
-      token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null },
-      attribution: { serverId: options.serverId ?? 'session-home', accountId, machineId: 'machine', installationId: installation.installationId },
-      boundary: { serverId: options.serverId ?? 'session-home', serverHttpBaseUrl: options.serverUrl ?? 'https://session-home.test', happyHomeDir: directory },
+    const prepared = await prepareRequesterSessionBootstrap({ credentials,
+      attribution: { serverId, accountId, machineId: 'machine', installationId: installation.installationId },
+      boundary: { serverId, serverHttpBaseUrl: serverUrl, happyHomeDir: directory },
       ...(options.homeServerIdentityId ? { homeServerIdentityId: options.homeServerIdentityId } : {}),
       ...(options.boundSessionId ? { boundSessionId: options.boundSessionId } : {}),
       verifyMachineAdmissionCurrent: async () => current });
@@ -158,5 +175,5 @@ export async function createProjectSessionRuntimeFixture(options: Readonly<{
   return { directory, signal: lifetime.signal, get bootstrap() {
     if (!currentBootstrap) throw new Error('Session admission unavailable');
     return currentBootstrap.admitted;
-  }, createBootstrap, installation, channel, isHomeCurrent: () => current, retire: () => { current = false; }, mutatePromptLibraryRow };
+  }, createBootstrap, storedTerminalSignIn, installation, channel, isHomeCurrent: () => current, retire: () => { current = false; }, mutatePromptLibraryRow };
 }

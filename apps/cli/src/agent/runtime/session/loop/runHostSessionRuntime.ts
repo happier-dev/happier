@@ -4553,6 +4553,13 @@ async function runHostedSessionRuntime(
     modelTransitionRpc.settle(null);
     if (runtimeStopRequested) rejectRuntimeStop(error);
     let preparationFailurePublished = false;
+    const metadataPublicationPending = error instanceof Error && 'code' in error
+      && error.code === 'metadata_tuple_ambiguous';
+    const retryPreparationInReplacementRunner = metadataPublicationPending
+      || readHttpStatus(error) !== null
+      || isRetryableAccountEncryptionCurrentnessError(error)
+      || isRetryableMcpServerCatalogUnavailableError(error)
+      || (error instanceof Error && error.cause instanceof HomeReadPreparationError);
     if (!lifecycleOwnsConstructionResources) {
       await publishStartupSkillNotices?.();
       if (hostOwnsSessionConstructionCleanup) {
@@ -4570,6 +4577,10 @@ async function runHostedSessionRuntime(
         const startupAdmissionRefusal = error instanceof SessionRuntimeActivitySnapshotRejectedError;
         const deferredFailureProjection: { afterInput?: () => Promise<void> } = {};
         if (startupIssue && !startupInputRefusal && !startupAdmissionRefusal) {
+          const preparationPending = startupIssue.code === 'preparation_pending'
+            && startupIssue.source === 'dependency_failure';
+          const retainPendingForReplacement = constructedRuntimeForConstructionCleanup !== null
+            && preparationPending && retryPreparationInReplacementRunner;
           // Construction failures happen after Session custody but before the live
           // loop can own a turn. Publish through the same canonical lifecycle owner
           // before releasing durable delivery so the Session cannot become an
@@ -4589,7 +4600,9 @@ async function runHostedSessionRuntime(
                   });
                 }
               };
-              if (startupPhase === 'agent_runtime_open' && serveRefusedStartupInputs) {
+              // After a successful open, transient Home preparation failure
+              // leaves the original Pending for the replacement runner.
+              if (startupPhase === 'agent_runtime_open' && serveRefusedStartupInputs && !retainPendingForReplacement) {
                 // The caller can offer its original only after Session creation.
                 // Publish failed status now; order the transcript after that input.
                 deferredFailureProjection.afterInput = project;
@@ -4599,8 +4612,7 @@ async function runHostedSessionRuntime(
             issue: startupIssue,
             allocateWhenIdle: true,
           });
-          preparationFailurePublished = startupIssue.code === 'preparation_pending'
-            && startupIssue.source === 'dependency_failure';
+          preparationFailurePublished = preparationPending;
         }
         // A refusal wakes the daemon's exact-runner Stop owner. Put the failed
         // turn in the Session's durable delivery path before sending it.
@@ -4675,13 +4687,7 @@ async function runHostedSessionRuntime(
     // Keep the existing disposition for other typed preparation refusals.
     // A transient Home read needs a nonzero process exit so the daemon's existing
     // respawn policy can consume preparation_pending and retain the initial input.
-    const metadataPublicationPending = error instanceof Error && 'code' in error
-      && error.code === 'metadata_tuple_ambiguous';
-    if (preparationFailurePublished && !metadataPublicationPending
-      && readHttpStatus(error) === null
-      && !isRetryableAccountEncryptionCurrentnessError(error)
-      && !isRetryableMcpServerCatalogUnavailableError(error)
-      && !(error instanceof Error && error.cause instanceof HomeReadPreparationError)) return;
+    if (preparationFailurePublished && !retryPreparationInReplacementRunner) return;
     throw error;
   }
   } finally {
