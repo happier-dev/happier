@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // The exact-tree safety checks and ref lock shared by every commit writer.
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { clearsWorkingDependencyInputDrift, RELOAD_DEPENDENCY_INPUTS } from '../../apps/stack/scripts/runtime/launch/reloadDependencyInputs.mjs';
@@ -43,18 +44,15 @@ async function measureCheck(notes, check, run) {
   }
 }
 
-export async function runCommitGate({ repo, base, tree, env = process.env, phase = 'commit', cacheDir = env.P03_GATE_CACHE }) {
+const defaultCacheDir = env => env.P03_GATE_CACHE || join(homedir(), '.happier-stack/cache/p03-commit-gate');
+
+export async function runCommitGate({ repo, base, tree, env = process.env, phase = 'commit', cacheDir = defaultCacheDir(env) }) {
   assertCommitGateDisk(env, repo, cacheDir);
   return await runFastCommitGate({ repo, base, tree, phase, cacheDir, env });
 }
 
-async function runFastCommitGate({ repo, base, tree, phase = 'commit', cacheDir = process.env.P03_GATE_CACHE, env = process.env }) {
-  const scratch = cacheDir ? undefined : allocateRegisteredScratch('commit-scratch', commitGateScratchRoot(), 'happier-commit-gate-');
-  try {
-    return await judgeFastCommit({ repo, base, tree, cacheDir: resolve(cacheDir ?? scratch), phase, env });
-  } finally {
-    if (scratch) await removeHappierTempDirAsync(scratch);
-  }
+async function runFastCommitGate({ repo, base, tree, phase = 'commit', env = process.env, cacheDir = defaultCacheDir(env) }) {
+  return await judgeFastCommit({ repo, base, tree, cacheDir: resolve(cacheDir), phase, env });
 }
 
 async function judgeFastCommit({ repo, base, tree, cacheDir, phase, env }) {
@@ -284,7 +282,7 @@ async function preparePacket({ repo, ref, packet, message, priority, replayScrat
   const head = git(['rev-parse', '--verify', ref]).trim();
   const timing = { admissionWaitMs: Math.max(0, started - submitted), applyMs: 0, recheckMs: 0 };
   try {
-    assertCommitGateDisk(process.env, repo, replayScratchRoot, process.env.P03_GATE_CACHE);
+    assertCommitGateDisk(process.env, repo, replayScratchRoot, defaultCacheDir(process.env));
     const applyAt = performance.now();
     const exact = await composePacketAgainstHead({ git, head, packet, replayScratchRoot });
     timing.applyMs = performance.now() - applyAt;
@@ -344,12 +342,12 @@ function reportHold(repo, { refUpdateMs, publicationApplyMs, publicationChecksMs
   }
 }
 
-/** Prepare concurrently, then serialize replay decisions and publication. */
+/** Prepare at the front of the writer queue, then serialize replay decisions and publication. */
 export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, createCommit, replayScratchRoot, message,
   candidate, dry = false }) {
   const git = gitIn(repo);
   const arrival = Number(process.env.HAPPIER_COMMIT_GATE_ARRIVED_AT) || Date.now();
-  assertCommitGateDisk(process.env, repo, replayScratchRoot, process.env.P03_GATE_CACHE);
+  assertCommitGateDisk(process.env, repo, replayScratchRoot, defaultCacheDir(process.env));
   const priority = candidate && !dry && await identifyHeadRestoration({ repo, git, ref, packet, message, replayScratchRoot });
   const land = async priority => {
     const timing = { admissionWaitMs: 0, applyMs: 0, recheckMs: 0, refUpdateMs: 0, attempts: 0, reused: 0,

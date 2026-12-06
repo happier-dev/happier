@@ -1,3 +1,4 @@
+// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
@@ -325,6 +326,11 @@ test('a board event rereads only the changed board and skips unchanged lane repo
       appendFileSync(${JSON.stringify(trace)}, JSON.stringify(file) + '\\n');
       return readFile.call(this, file, ...args);
     };
+    const open = fs.open;
+    fs.open = function (file, ...args) {
+      appendFileSync(${JSON.stringify(trace)}, JSON.stringify(file) + '\\n');
+      return open.call(this, file, ...args);
+    };
   `);
   const ready = heading('Other, Programme', 'CLAIM', 'watching');
   const work = heading('Programme', 'ASK', 'new board work');
@@ -340,4 +346,61 @@ test('a board event rereads only the changed board and skips unchanged lane repo
   assert.equal(reads.filter((file) => file === report).length, 1, 'unchanged report reads');
   assert.equal(reads.filter((file) => file === f.second).length, 1, 'unchanged board reads');
   assert.equal(reads.filter((file) => file === f.board).length, 2, 'changed board reads');
+});
+
+test('append traffic reads only new board bytes and the changed report', async (t) => {
+  const f = await fixture(t);
+  const trace = path.join(f.root, 'bytes.jsonl');
+  f.preload = path.join(f.root, 'trace.mjs');
+  await fs.writeFile(f.preload, `
+    import fs from 'node:fs/promises';
+    import { appendFileSync } from 'node:fs';
+    const log = (file, bytes) => appendFileSync(${JSON.stringify(trace)}, JSON.stringify([file, bytes]) + '\\n');
+    const readFile = fs.readFile;
+    fs.readFile = async function (file, ...args) {
+      const result = await readFile.call(this, file, ...args);
+      log(file, Buffer.byteLength(result));
+      return result;
+    };
+    const open = fs.open;
+    fs.open = async function (file, ...args) {
+      const handle = await open.call(this, file, ...args);
+      for (const method of ['read', 'readFile']) {
+        const original = handle[method];
+        handle[method] = async function (...args) {
+          const result = await original.call(this, ...args);
+          log(file, result.bytesRead ?? Buffer.byteLength(result));
+          return result;
+        };
+      }
+      return handle;
+    };
+  `);
+  const changed = path.join(f.root, 'lanes', 'changed.md');
+  const unchanged = path.join(f.root, 'lanes', 'unchanged.md');
+  await Promise.all([fs.writeFile(changed, 'STATUS: RUNNING\n'), fs.writeFile(unchanged, 'STATUS: RUNNING\n')]);
+  const ready = heading('Other, Programme', 'CLAIM', 'watching');
+  // Continue a fence from the initial read, even when the appended bytes look like a post.
+  const baseline = ready + '\n' + 'lasté 🚀\n'.repeat(5000) + '\x60\x60\x60\n';
+  const hidden = heading('Programme', 'ASK', 'inside the existing fence');
+  const appended = hidden + '\n\x60\x60\x60\n' + heading('Elsewhere') + '\n';
+  await fs.writeFile(f.board, baseline);
+  const run = start(t, f);
+  await run.line();
+  await fs.appendFile(f.board, appended);
+  // A normal append still delivers the next real post.
+  const next = heading('Other, Programme', 'CLAIM', 'outside the fence') + '\n';
+  await fs.appendFile(f.board, next);
+  const until = performance.now() + 4000;
+  while (!(await fs.readFile(f.seen, 'utf8')).includes('outside the fence')) {
+    assert.ok(performance.now() < until, 'appended heading reached the watcher');
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  await fs.writeFile(changed, 'STATUS: DONE\n');
+  assert.deepEqual(await run.done, [ready, next.trim(), changed + ': STATUS: DONE']);
+  const reads = (await fs.readFile(trace, 'utf8')).trim().split('\n').map(JSON.parse);
+  const bytes = file => reads.filter(([read]) => read === file).reduce((sum, [, count]) => sum + count, 0);
+  assert.equal(bytes(f.board), Buffer.byteLength(baseline + appended + next));
+  assert.equal(bytes(unchanged), Buffer.byteLength('STATUS: RUNNING\n'));
+  assert.equal(bytes(changed), Buffer.byteLength('STATUS: RUNNING\nSTATUS: DONE\n'));
 });

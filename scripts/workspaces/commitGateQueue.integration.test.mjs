@@ -1,3 +1,4 @@
+// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -38,34 +39,28 @@ async function writerFixture(t) {
   return { repo, git, start };
 }
 
-test('three ordinary writers publish in arrival order even when newer writers prepare first',
+test('queued writers prepare once, against their publication parent',
   { skip: !hasFlock, timeout: 10_000 }, async t => {
     const { git, start } = await writerFixture(t);
     const oldestReady = Promise.withResolvers();
-    const middleReady = Promise.withResolvers();
     const releaseOldest = Promise.withResolvers();
-    const releaseMiddle = Promise.withResolvers();
+    const bases = [];
     const oldest = start(1, () => {
       oldestReady.resolve();
       return releaseOldest.promise;
     });
     await oldestReady.promise;
-    const middle = start(2, () => {
-      middleReady.resolve();
-      return releaseMiddle.promise;
-    });
-    await middleReady.promise;
-    const newest = start(3);
+    const middle = start(2, () => bases.push(git('rev-parse', 'HEAD')));
+    const newest = start(3, () => bases.push(git('rev-parse', 'HEAD')));
     try {
-      assert.equal(await Promise.race([newest, delay(400, 'waiting', { ref: false })]), 'waiting');
-      releaseOldest.resolve();
-      assert.equal(await oldest, 1);
+      assert.equal(await Promise.race([middle, delay(250, 'waiting', { ref: false })]), 'waiting');
+      assert.deepEqual(bases, [], 'queued preparations before the first publication');
     } finally {
       releaseOldest.resolve();
-      releaseMiddle.resolve();
       await Promise.all([oldest, middle, newest]);
     }
     assert.equal(git('log', '-3', '--reverse', '--format=%s'), 'writer 1\nwriter 2\nwriter 3');
+    assert.deepEqual(bases, [git('rev-parse', 'HEAD^^'), git('rev-parse', 'HEAD^')]);
   });
 
 test('an abandoned older ordinary ticket is reaped without blocking publication',
@@ -81,7 +76,7 @@ test('an abandoned older ordinary ticket is reaped without blocking publication'
 
 for (const dependencySucceeds of [false, true]) {
   test(
-    `a source packet waits to publish while an older dependency packet prepares (${dependencySucceeds ? 'reuses verdict for disjoint HEAD' : 'isolates failure'})`,
+    `a source packet waits to publish while an older dependency packet prepares (${dependencySucceeds ? 'prepares after publication' : 'isolates failure'})`,
     { skip: !hasFlock }, async t => {
     const repo = await mkdtemp(join(tmpdir(), 'happier-exact-commit-gate-'));
     t.after(() => rm(repo, { recursive: true, force: true }));
@@ -153,11 +148,8 @@ for (const dependencySucceeds of [false, true]) {
     }
     const source = start('source', clean, 2);
     try {
-      while (!await access(join(repo, 'source-admissions')).then(() => true, () => false)) {
-        assert.ok(performance.now() < expires, 'the source writer should prepare while the dependency grant is held');
-        await delay(20);
-      }
       assert.equal(await Promise.race([source, delay(400, 'waiting', { ref: false })]), 'waiting');
+      await assert.rejects(access(join(repo, 'source-admissions')), { code: 'ENOENT' });
       assert.equal(git(['rev-parse', 'HEAD']), base);
       await access(join(repo, 'dependency-grant'));
     } finally {
@@ -169,7 +161,7 @@ for (const dependencySucceeds of [false, true]) {
     assert.match(cleanResult.output, /the packet changes no dependency input/u);
     assert.equal(git(['show', 'HEAD:notes.txt']), 'selected');
     await assert.rejects(access(join(repo, 'source-grant')), { code: 'ENOENT' });
-    assert.equal((await readFile(join(repo, 'source-admissions'), 'utf8')).trim(), base);
+    assert.equal((await readFile(join(repo, 'source-admissions'), 'utf8')).trim(), dependencySucceeds ? dependency : base);
 
     const dependencyResult = await dependent;
     assert.equal((await readFile(join(repo, 'dependency-admissions'), 'utf8')).trim(), base);
@@ -228,14 +220,13 @@ set -eu
 while [ "$1" != -- ]; do shift; done; shift
 if [ -n "\${TEST_LATER:-}" ]; then
   "$@"
-  : > later-prepared
   exit
 fi
 if [ -f admissions ] && [ -n "$TEST_OVERLAP" ]; then
   TEST_LATER=1 HAPPIER_COMMIT_GATE_ARRIVED_AT=2 "$TEST_NODE" "$TEST_GATE" \
     --candidate="$TEST_PEER" --ref="$TEST_REF" --packet="$PWD/later-packet" --message="$PWD/message" > later-log 2>&1 &
   peer=$!
-  while [ ! -f later-prepared ]; do
+  while ! find .git/p03-commit-partial.lock.writers -name '0000000000000002-*' -print | grep -q .; do
     if ! kill -0 "$peer" 2>/dev/null; then cat later-log >&2; exit 92; fi
     sleep 0.02
   done

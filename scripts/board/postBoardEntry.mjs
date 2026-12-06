@@ -36,9 +36,10 @@ export function parseBoardHeading(heading) {
   return { sender: sender.trim(), to, entries: addresseeEntries(to), kind, subject };
 }
 
-export function readBoardEntries(content) {
+export function readBoardEntries(content, continuation = {}) {
   const posts = [];
-  let entry, fence, comment = false;
+  let entry;
+  let { fence, comment = false } = continuation;
   for (const line of content.split(/\r?\n/u)) {
     if (fence) {
       const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/u.exec(line)?.[1];
@@ -57,11 +58,12 @@ export function readBoardEntries(content) {
       if (entry) posts.push(entry);
     } else entry?.body.push(line);
   }
+  Object.assign(continuation, { fence, comment });
   return posts;
 }
 
-export function readBoardHeadings(content) {
-  return readBoardEntries(content).map(({ body, ...heading }) => heading);
+export function readBoardHeadings(content, continuation) {
+  return readBoardEntries(content, continuation).map(({ body, ...heading }) => heading);
 }
 
 /** The owning lane marks a full cut explicitly. Board prose is advisory. */

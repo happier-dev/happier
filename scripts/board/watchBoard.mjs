@@ -78,7 +78,8 @@ async function main() {
   const record = (item) => fs.appendFile(seenPath, JSON.stringify(item) + '\n');
   const watchers = new Map();
   const observedRoots = new Set();
-  let pending = new Set();
+  const boardPositions = new Map();
+  let pending = new Map();
   let notify;
   let watchError;
   function observe(directory, source, relevant) {
@@ -86,9 +87,15 @@ async function main() {
     const existing = watchers.get(directory);
     if (existing) { existing.subscriptions.push(subscription); return; }
     const subscriptions = [subscription];
-    const watcher = watch(directory, (_event, filename) => {
+    const watcher = watch(directory, (event, name) => {
+      const filename = name === null ? null : String(name);
       for (const { source, relevant } of subscriptions) {
-        if (filename === null || relevant(String(filename))) pending.add(source);
+        if (filename !== null && !relevant(filename)) continue;
+        const change = pending.get(source) ?? { files: new Set(), rescan: false };
+        if (filename === null || directory !== source && observedRoots.has(source)) change.rescan = true;
+        else change.files.add(filename);
+        if (event === 'rename' && directory !== source) change.replaced = true;
+        pending.set(source, change);
       }
       if (pending.size > 0) notify?.();
     });
@@ -98,6 +105,43 @@ async function main() {
   const read = async (file) => {
     try { return await fs.readFile(file, 'utf8'); } catch (error) { if (error.code === 'ENOENT') return ''; throw error; }
   };
+  async function readBoard(board, change) {
+    let file;
+    try { file = await fs.open(board, 'r'); }
+    catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      boardPositions.delete(board);
+      return { content: '', parser: {} };
+    }
+    try {
+      const stat = await file.stat();
+      const last = boardPositions.get(board);
+      if (!change?.rescan && !change?.replaced && last?.dev === stat.dev && last.ino === stat.ino
+        && stat.size === last.offset && stat.mtimeMs === last.mtimeMs && stat.ctimeMs === last.ctimeMs) return { content: '', parser: last.parser };
+      const append = !change?.rescan && !change?.replaced && last?.dev === stat.dev && last.ino === stat.ino
+        && last.endedLine && stat.size > last.offset;
+      // Canonical posts and rotations replace the board. A growing, retained
+      // inode is the fast path for append events; replacements may edit history.
+      const offset = append ? last.offset : 0;
+      const parser = append ? last.parser : {};
+      let bytes;
+      if (append) {
+        bytes = Buffer.alloc(stat.size - offset);
+        let read = 0;
+        while (read < bytes.length) {
+          const { bytesRead } = await file.read(bytes, read, bytes.length - read, offset + read);
+          if (!bytesRead) break;
+          read += bytesRead;
+        }
+        bytes = bytes.subarray(0, read);
+      } else {
+        bytes = await file.readFile();
+      }
+      boardPositions.set(board, { dev: stat.dev, ino: stat.ino, offset: offset + bytes.length, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs,
+        endedLine: bytes.at(-1) === 10, parser });
+      return { content: bytes.toString('utf8'), parser };
+    } finally { await file.close(); }
+  }
   async function scan(initial, changed) {
     let wake = false;
     const silent = initial && baseline;
@@ -106,17 +150,28 @@ async function main() {
     for (const root of roots) {
       if (!initial && !changed.has(root)) continue;
       let entries;
+      const change = changed?.get(root);
       try {
+        if (change?.replaced && observedRoots.delete(root)) {
+          watchers.get(root)?.watcher.close();
+          watchers.delete(root);
+        }
         if (!observedRoots.has(root)) {
           observe(root, root, (filename) => filename.endsWith('.md'));
           observedRoots.add(root);
         }
-        entries = await fs.readdir(root, { withFileTypes: true });
+        entries = initial || change?.rescan || change?.replaced
+          ? (await fs.readdir(root, { withFileTypes: true })).filter(entry => entry.isFile()).map(entry => entry.name)
+          : change.files;
       }
       catch (error) { if (error.code === 'ENOENT') continue; throw error; }
       for (const entry of entries) {
-        if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
-        const file = path.join(root, entry.name);
+        if (!entry.endsWith('.md')) continue;
+        const file = path.join(root, entry);
+        if (!initial && !change?.rescan && !change?.replaced) {
+          const info = await fs.lstat(file).catch(error => { if (error.code !== 'ENOENT') throw error; });
+          if (!info?.isFile()) continue;
+        }
         const content = await read(file);
         const lines = content.split(/\r?\n/);
         const title = '# ' + path.basename(file, '.md');
@@ -138,8 +193,8 @@ async function main() {
     }
     for (const board of boards) {
       if (!initial && !changed.has(board)) continue;
-      const content = await read(board);
-      for (const { heading, sender, entries, kind } of readBoardHeadings(content)) {
+      const { content, parser } = await readBoard(board, changed?.get(board));
+      for (const { heading, sender, entries, kind } of readBoardHeadings(content, parser)) {
         // Exact names only: a post that merely mentions a lane never reaches it.
         const addressed = (entry) => entry !== undefined && [...entry.names].some((name) => names.has(name));
         const broadcast = entries.some((entry) => entry.raw.toLowerCase() === 'all leads') && ['URGENT', 'RULING', 'HOLD'].includes(kind);
@@ -176,7 +231,7 @@ async function main() {
       if (pending.size === 0) await new Promise((resolve) => { notify = resolve; });
       notify = undefined;
       const changed = pending;
-      pending = new Set();
+      pending = new Map();
       if (changed.size > 0 && await scan(false, changed)) return;
     }
   } finally {
