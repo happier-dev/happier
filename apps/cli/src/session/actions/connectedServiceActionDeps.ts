@@ -38,13 +38,12 @@ import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnected
 import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import type { ConnectedMetadataCatalogV1 } from '@happier-dev/protocol/connect/connectedMetadataCatalogV1';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
-import type { readAccountSettingsV2Raw } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 
 export function createCliConnectedServiceQuotaAccountRead(input: Readonly<{
   credentials: StoredCredentials;
   serverHttpBaseUrl: string;
   storage: Awaited<ReturnType<typeof resolveCliAccountStorageContext>>;
-  source: Awaited<ReturnType<typeof readAccountSettingsV2Raw>>;
+  source: Readonly<{ raw: Readonly<Record<string, unknown>>; version: number }>;
   settings: ReturnType<typeof accountSettingsParse>;
   signal?: AbortSignal;
 }>) {
@@ -90,6 +89,7 @@ export function createCliConnectedServiceAction(params: Readonly<{
   requirePublishedQuotaSource?: true;
   openTeamCredentialQuotaTunnel?: import('@/providers/broker/teamCredentialQuotaClient').TeamCredentialQuotaTunnelOpen;
   quotaAccountRead?: ReturnType<typeof createCliConnectedServiceQuotaAccountRead>;
+  quotaHead?: import('@/api/client/qualifiedConnectedAccountApi').QualifiedProviderAccountUsageHeadV4;
   readHomeDomainAction?(): ActionExecutorDeps['homeDomainAction'];
   resolveHeaders(context: ActionExecutorContext, actionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>): Readonly<Record<string, string>> | null;
   callMachineAction(input: Readonly<{ machineId: string; serverId?: string; method: string; request: unknown; signal?: AbortSignal; timeoutMs?: number | null;
@@ -448,11 +448,11 @@ export function createCliConnectedServiceAction(params: Readonly<{
         const { readProviderAccountUsageQuotaV4 } = await import('@/daemon/connectedServices/accountUsage/readQuota');
         await assertReadCurrent();
         const base = serverHttpBaseUrl;
-        const headers = authorizeRequest({ method: 'GET', path: '/v1/account/encryption/currentness' });
-        if (!headers) throw Object.assign(new Error('action_authorization_unavailable'), { code: 'action_authorization_unavailable' });
         const { runWithServerHttpBaseUrl } = await import("@/api/client/serverHttpBaseUrl");
         const result = await runWithServerHttpBaseUrl(base, async () => {
           const admitted = params.quotaAccountRead ?? await (async () => {
+            const headers = authorizeRequest({ method: 'GET', path: '/v1/account/encryption/currentness' });
+            if (!headers) throw Object.assign(new Error('action_authorization_unavailable'), { code: 'action_authorization_unavailable' });
             const { readAccountSettingsV2Raw } = await import("@/settings/accountSettings/updateAccountSettingsV2WithRetry");
             const storage = await resolveCliAccountStorageContext({ credentials: params.credentials, serverBaseUrl: base,
               authorizationHeaders: headers, signal });
@@ -472,6 +472,7 @@ export function createCliConnectedServiceAction(params: Readonly<{
           await assertReadCurrent();
           return await readProviderAccountUsageQuotaV4(input, {
             credentials: params.credentials, accountMode: admitted.mode,
+            ...(params.quotaHead ? { head: params.quotaHead } : {}),
             ...(params.requirePublishedQuotaSource ? { requirePublishedQuotaSource: true } : {}),
             targets: admitted.targets,
             readEnteredMonthlyPrice: () => admitted.readEnteredMonthlyPrice(input.source.ref, { assertCurrent: assertReadCurrent, authorizeRequest }),

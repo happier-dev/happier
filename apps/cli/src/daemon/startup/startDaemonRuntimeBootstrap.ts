@@ -749,7 +749,6 @@ export async function startDaemonConnectedServiceRuntime(
     const {
       fetchTimeoutMs,
       probeIntervalMs: quotasTickMs,
-      discoveryIntervalMs,
       quotaPersistenceMaxConsecutiveFailures,
     } = resolveConnectedServiceQuotasDaemonOptions(params.processEnv);
     const groupSwitchCheckMinIntervalMs = resolvePositiveIntEnv(
@@ -857,7 +856,6 @@ export async function startDaemonConnectedServiceRuntime(
       // No Agent contributes a legacy quota fetcher; account quota reads go through the
       // connected-account runtime `quota()` owner.
       fetchTimeoutMs,
-      discoveryIntervalMs,
       probeIntervalMs: quotasTickMs,
       runtimeQuotaSnapshots: connectedServiceQuotaRuntimeSnapshots,
       accountUsageStore: params.providerAccountUsageStore,

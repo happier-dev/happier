@@ -28,8 +28,11 @@ export function normalizeServerHttpBaseUrl(serverUrl: string): string {
 
 export function resolveServerHttpBaseUrl(): string {
   return invocationServerHttpBaseUrl.getStore()
-    ?? runtimePublication?.origin
-    ?? normalizeServerHttpBaseUrl(configuration.apiServerUrl);
+    ?? resolveActiveHomeHttpBaseUrl();
+}
+
+export function resolveActiveHomeHttpBaseUrl(): string {
+  return runtimePublication?.origin ?? normalizeServerHttpBaseUrl(configuration.apiServerUrl);
 }
 
 /** A live daemon consumer follows carrier replacement within its original Home. */

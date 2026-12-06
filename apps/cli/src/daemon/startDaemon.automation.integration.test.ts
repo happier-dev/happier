@@ -505,7 +505,6 @@ vi.mock('./connectedServices/quotas/resolveConnectedServiceQuotasDaemonOptions',
   ...await importOriginal<typeof import('./connectedServices/quotas/resolveConnectedServiceQuotasDaemonOptions')>(),
   resolveConnectedServiceQuotasDaemonOptions: vi.fn(() => ({
     fetchTimeoutMs: 1_000,
-    discoveryIntervalMs: 60_000,
     failureBackoffMinMs: 1_000,
     failureBackoffMaxMs: 60_000,
     failureBackoffJitterPct: 0,

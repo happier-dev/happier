@@ -7,7 +7,11 @@ export type SingleFlightIntervalLoopHandle<WakeReason extends string = never> = 
   resume: () => void;
 }>;
 
-export type SingleFlightLoopSchedule = Readonly<{ nextAutomaticRunAfterMs: number | null }>;
+export type SingleFlightLoopSchedule = Readonly<{
+  nextAutomaticRunAfterMs: number | null;
+  /** A scoped run cannot move work outside its scope to a later deadline. */
+  preserveEarlierAutomaticRun?: true;
+}>;
 
 export function startSingleFlightIntervalLoop<WakeReason extends string = never>(args: Readonly<{
   intervalMs: number;
@@ -79,11 +83,15 @@ export function startSingleFlightIntervalLoop<WakeReason extends string = never>
     activeRun = Promise.resolve(result)
       .then((result) => {
         failureCount = 0;
-        nextAutomaticRunAtMs = result?.nextAutomaticRunAfterMs === null ? null
+        const proposedRunAt = result?.nextAutomaticRunAfterMs === null ? null
           : Date.now() + (typeof result?.nextAutomaticRunAfterMs === 'number'
             && Number.isFinite(result.nextAutomaticRunAfterMs)
             && result.nextAutomaticRunAfterMs > 0
             ? Math.max(1, Math.floor(result.nextAutomaticRunAfterMs)) : intervalMs);
+        if (!result?.preserveEarlierAutomaticRun || nextAutomaticRunAtMs === null
+          || (proposedRunAt !== null && proposedRunAt < nextAutomaticRunAtMs)) {
+          nextAutomaticRunAtMs = proposedRunAt;
+        }
       })
       .catch((error) => {
         if (failureBackoffMs > 0) {

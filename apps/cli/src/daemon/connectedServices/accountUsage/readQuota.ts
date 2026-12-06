@@ -2,7 +2,7 @@ import { ConnectedServiceQuotaGetInputV1Schema, openProviderAccountUsageRecordV4
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { StoredCredentials } from '@/persistence';
 import type { UsagePacingTargetsV1 } from '@happier-dev/protocol/account/settings/usagePacingPreferencesV1';
-import { resolveQualifiedProviderAccountUsageSourceV4, readQualifiedProviderAccountUsageRecordV4, readQualifiedProviderAccountUsageHistoryV4 } from '@/api/client/qualifiedConnectedAccountApi';
+import { resolveQualifiedProviderAccountUsageSourceV4, readQualifiedProviderAccountUsageRecordV4, readQualifiedProviderAccountUsageHistoryV4, type QualifiedProviderAccountUsageHeadV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { requireAccountEncryptionCredentials } from '@/api/client/encryptionKey';
 import type { ProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
 import type { PendingResetStartsReadInputV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
@@ -25,6 +25,7 @@ export type ProviderAccountUsageReadOptions = Readonly<{
   /** Usage needs a published source to distinguish absence from an unobserved record. */
   requirePublishedQuotaSource?: true;
   expectedCredentialIncarnation?: string;
+  head?: QualifiedProviderAccountUsageHeadV4;
   /** Reset admission needs B evidence, without an Account-wide Pending read. */
   includePendingWork?: boolean;
   authorizeRequest?: (request: Readonly<{ method: 'GET'; path: string }>) => Readonly<Record<string, string>> | null;
@@ -35,14 +36,14 @@ export async function readProviderAccountUsageQuotaV4(input: ConnectedServiceQuo
   await options.assertCurrent?.();
   const transport = { token: options.credentials.token, signal: options.signal, authorizeRequest: options.authorizeRequest,
     requestPurpose: 'connected-accounts:quota-qualification' as const };
-  const resolution = await resolveQualifiedProviderAccountUsageSourceV4({ ...transport, source: request.source,
+  const resolution = options.head ? options.head.resolution : await resolveQualifiedProviderAccountUsageSourceV4({ ...transport, source: request.source,
     expectedCredentialIncarnation: options.expectedCredentialIncarnation });
   await options.assertCurrent?.();
   if (!resolution && options.requirePublishedQuotaSource) {
     throw createActionExecuteFailureError({ ok: false, errorCode: 'unsupported', error: 'unsupported' });
   }
   const material = options.accountMode === 'e2ee' ? requireAccountEncryptionCredentials(options.credentials).encryption : undefined;
-  const recordRead = resolution ? readQualifiedProviderAccountUsageRecordV4({ ...transport, recordId: resolution.recordId }) : null;
+  const recordRead = options.head ? options.head.record : resolution ? readQualifiedProviderAccountUsageRecordV4({ ...transport, recordId: resolution.recordId }) : null;
   const historyRead = request.history && resolution ? Promise.all([
     readQualifiedProviderAccountUsageHistoryV4({ ...transport, query: { recordId: resolution.recordId, history: request.history } }),
     readQualifiedProviderAccountUsageDaySummariesV4({ ...transport, query: { recordId: resolution.recordId, range: request.history.range } }),

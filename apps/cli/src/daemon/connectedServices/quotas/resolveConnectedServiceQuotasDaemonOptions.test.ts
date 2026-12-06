@@ -6,7 +6,6 @@ describe('resolveConnectedServiceQuotasDaemonOptions', () => {
   it('has no fetch deadline unless explicitly configured', () => {
     const opts = resolveConnectedServiceQuotasDaemonOptions({});
     expect(opts.fetchTimeoutMs).toBeUndefined();
-    expect(opts.discoveryIntervalMs).toBe(15 * 60_000);
     expect(opts.probeIntervalMs).toBe(60_000);
   });
 
@@ -49,18 +48,6 @@ describe('resolveConnectedServiceQuotasDaemonOptions', () => {
       HAPPIER_CONNECTED_SERVICES_QUOTAS_FETCH_TIMEOUT_MS: 'nope',
     });
     expect(opts.fetchTimeoutMs).toBeUndefined();
-  });
-
-  it('honors the pool membership discovery interval', () => {
-    const shorter = resolveConnectedServiceQuotasDaemonOptions({
-      HAPPIER_CONNECTED_SERVICES_QUOTAS_DISCOVERY_INTERVAL_MS: '1234',
-    });
-    expect(shorter.discoveryIntervalMs).toBe(1234);
-
-    const longer = resolveConnectedServiceQuotasDaemonOptions({
-      HAPPIER_CONNECTED_SERVICES_QUOTAS_DISCOVERY_INTERVAL_MS: '90000',
-    });
-    expect(longer.discoveryIntervalMs).toBe(90_000);
   });
 
 });

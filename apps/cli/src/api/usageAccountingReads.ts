@@ -47,8 +47,8 @@ export async function readUsageAccountingSnapshots(input: Readonly<{
   if (input.reads.length === 0) return [];
   const reads = input.reads.map(({ query, period }) => ({ query, period,
     request: usageQueryToAnalyticsRequest({ ...query, period }, input.nowMs, input.projectScopeKeys) }));
-  const batch = reads.length > 1;
-  const compact = batch && await input.readCompactSupport();
+  const compact = await input.readCompactSupport();
+  const batch = compact || reads.length > 1;
   const unique = (selected: typeof reads) => [...new Map(selected.map(({ request }) =>
     [getUsageAnalyticsQueryRequestKey(request), request])).values()];
   const body = projectNativeJsonValueForTransport(!batch ? reads[0]!.request : compact ? {

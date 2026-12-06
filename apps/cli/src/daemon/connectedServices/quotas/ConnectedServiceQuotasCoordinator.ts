@@ -232,7 +232,7 @@ function canReuseScheduledQuotaObservation(input: Readonly<{
 type PluginConnectedAccountQuotaSnapshot = NonNullable<ConnectedAccountRuntimeEstablishedResult<Readonly<{ kind: 'quota' }>>>;
 
 type PendingQuotaConsentRead<T> = Readonly<{ signal?: AbortSignal; result: Promise<T> }>;
-type QuotaPoolMembership = Readonly<{ loadedAt: number; accountIds: ReadonlySet<string> }>;
+type QuotaPoolMembership = ReadonlySet<string>;
 type QualifiedQuotaConsentFacts = {
   context?: ConnectedAccountStatusConsentContext | null;
   pendingContext?: PendingQuotaConsentRead<ConnectedAccountStatusConsentContext | null>;
@@ -883,7 +883,6 @@ export class ConnectedServiceQuotasCoordinator {
   private readonly now: () => number;
   private readonly randomBytes: (length: number) => Uint8Array;
   private readonly fetchTimeoutMs: number | null;
-  private readonly discoveryIntervalMs: number;
   private readonly probeIntervalMs: number;
   private readonly runtimeQuotaSnapshots: ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore | null;
   private readonly accountUsageStore: Pick<ProviderAccountUsageStore, 'recordSnapshot' | 'resolveRecordId' | 'retainSourcesForProfile'> & Partial<Pick<ProviderAccountUsageStore, 'publishAdvancedSnapshot'>> & AccountUsageStoreForAuthGroupSwitchState | null;
@@ -964,7 +963,6 @@ export class ConnectedServiceQuotasCoordinator {
     now: () => number;
     randomBytes: (length: number) => Uint8Array;
     fetchTimeoutMs?: number;
-    discoveryIntervalMs?: number;
     /** Existing external acquisition cadence when a probe yields no observation. */
     probeIntervalMs?: number;
     runtimeQuotaSnapshots?: ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore | null;
@@ -1025,10 +1023,6 @@ export class ConnectedServiceQuotasCoordinator {
         : null;
     const defaults = resolveConnectedServiceQuotasDaemonOptions({});
     this.probeIntervalMs = params.probeIntervalMs ?? defaults.probeIntervalMs;
-    this.discoveryIntervalMs =
-      typeof params.discoveryIntervalMs === 'number' && Number.isFinite(params.discoveryIntervalMs)
-        ? Math.max(1, Math.trunc(params.discoveryIntervalMs))
-        : defaults.discoveryIntervalMs;
     this.runtimeQuotaSnapshots = params.runtimeQuotaSnapshots ?? null;
     this.accountUsageStore = params.accountUsageStore ?? null;
     this.authGroupSwitchCoordinator = params.authGroupSwitchCoordinator ?? null;
@@ -3843,16 +3837,15 @@ export class ConnectedServiceQuotasCoordinator {
     if (context.accountScoped || !context.consent || consented) {
       return { gated: true, consented };
     }
-    const now = this.now();
     let members = facts.membership;
-    if (runtime.listGroups && (!members || now - members.loadedAt >= this.discoveryIntervalMs)) {
+    if (runtime.listGroups && !members) {
       const read = facts.pendingMembership && facts.pendingMembership.signal === signal ? facts.pendingMembership : {
         signal,
-        result: runtime.listGroups({ service: profile.ref.service, signal }).then(groups => ({ loadedAt: now,
-          accountIds: new Set(groups.flatMap(group => group.members.flatMap(member =>
+        result: runtime.listGroups({ service: profile.ref.service, signal }).then(groups =>
+          new Set(groups.flatMap(group => group.members.flatMap(member =>
             member.enabled && isOwnedQualifiedConnectedAccountGroupMemberV4(member) ? [member.connectedAccountId] : [],
           ))),
-        })).catch(() => {
+        ).catch(() => {
           signal?.throwIfAborted();
           logger.infoFile('[ConnectedServices] Pool membership unavailable; keeping the last known members', { serviceId: serviceKey });
           return facts.membership;
@@ -4606,20 +4599,54 @@ export class ConnectedServiceQuotasCoordinator {
     qualifiedGroupTargets: ReadonlyArray<ActiveGroupQuotaSwitchTarget>;
     v4Support: QualifiedConnectedAccountV4Support;
     scheduleAt: (deadline: number) => void;
-  }>): Promise<void> {
+    refreshRecordIds?: ReadonlySet<string>;
+  }>): Promise<boolean> {
     const runtime = this.qualifiedConnectedAccountRuntime;
-    if (!runtime || input.v4Support !== 'advertised') return;
+    if (!runtime || input.v4Support !== 'advertised') return false;
+    const addressedByService = new Map<string, { service: QualifiedConnectedAccountServiceRef; profileKeys: Set<string> }>();
+    const refreshRecordIds = input.refreshRecordIds;
+    if (refreshRecordIds?.size) {
+      const covered = new Set<string>();
+      for (const [key, schedule] of this.qualifiedQuotaScheduleByKey) {
+        // An unresolved profile may be another credential for the addressed record.
+        if (schedule.recordId === null) {
+          covered.clear();
+          break;
+        }
+        if (!refreshRecordIds.has(schedule.recordId)) continue;
+        const service = parseQualifiedPluginContributionKey(schedule.serviceKey);
+        if (!service) {
+          covered.clear();
+          break;
+        }
+        const addressed = addressedByService.get(schedule.serviceKey) ?? { service, profileKeys: new Set<string>() };
+        addressed.profileKeys.add(key);
+        addressedByService.set(schedule.serviceKey, addressed);
+        covered.add(schedule.recordId);
+      }
+      if (covered.size !== refreshRecordIds.size) addressedByService.clear();
+    }
     let profiles: readonly QualifiedConnectedAccountProfileV4[];
     try {
       input.signal?.throwIfAborted();
-      profiles = await runtime.listScheduledAccounts(undefined, input.signal);
+      if (addressedByService.size > 0) {
+        const scopedProfiles = await Promise.all([...addressedByService.values()].map(async ({ service, profileKeys }) => {
+          const listed = await runtime.listScheduledAccounts(service, input.signal);
+          return listed.filter(profile => profileKeys.has(`qualified:${qualifiedAccountQuotaKey(profile.ref)}`));
+        }));
+        profiles = scopedProfiles.flat();
+        const expectedProfileCount = [...addressedByService.values()].reduce((count, item) => count + item.profileKeys.size, 0);
+        if (profiles.length !== expectedProfileCount) addressedByService.clear();
+      } else profiles = [];
+      if (addressedByService.size === 0) profiles = await runtime.listScheduledAccounts(undefined, input.signal);
       input.signal?.throwIfAborted();
     } catch {
       input.signal?.throwIfAborted();
       input.scheduleAt(input.now + this.probeIntervalMs);
-      return;
+      return addressedByService.size > 0;
     }
-    this.qualifiedHealth?.retainScheduledQualifiedHealthAccounts(profiles);
+    const addressed = addressedByService.size > 0;
+    if (!addressed) this.qualifiedHealth?.retainScheduledQualifiedHealthAccounts(profiles);
 
     // Canonical qualified target view: current session targets grouped deterministically by
     // qualified service + group. The legacy scalar projection is intentionally not consulted
@@ -4629,6 +4656,7 @@ export class ConnectedServiceQuotasCoordinator {
       groupId: string;
     }>();
     for (const target of input.qualifiedGroupTargets) {
+      if (addressed && !addressedByService.has(target.serviceId)) continue;
       const service = parseQualifiedPluginContributionKey(target.serviceId);
       const groupId = target.groupId.trim();
       if (!service || !groupId) continue;
@@ -4698,11 +4726,13 @@ export class ConnectedServiceQuotasCoordinator {
     const refreshAtResetForNotifications = notifications !== undefined && UsageQuotaNotificationKindV1Schema.options.some(
       kind => isUsageQuotaNotificationEnabled(notifications, kind),
     );
-    const currentKeys = new Set(profiles.map(profile => `qualified:${qualifiedAccountQuotaKey(profile.ref)}`));
-    for (const [key, schedule] of this.qualifiedQuotaScheduleByKey) {
-      if (!currentKeys.has(key)) {
-        this.qualifiedQuotaScheduleByKey.delete(key);
-        if (schedule.recordId) this.usageDaySummaryAdmission.authorityChanged(schedule.recordId);
+    if (!addressed) {
+      const currentKeys = new Set(profiles.map(profile => `qualified:${qualifiedAccountQuotaKey(profile.ref)}`));
+      for (const [key, schedule] of this.qualifiedQuotaScheduleByKey) {
+        if (!currentKeys.has(key)) {
+          this.qualifiedQuotaScheduleByKey.delete(key);
+          if (schedule.recordId) this.usageDaySummaryAdmission.authorityChanged(schedule.recordId);
+        }
       }
     }
     // Summary reads depend on the retained detail from every due profile.
@@ -4819,14 +4849,14 @@ export class ConnectedServiceQuotasCoordinator {
         refreshAtResetForNotifications,
       });
       try {
-        const usageIdentity = await this.qualifiedConnectedAccountRuntime?.resolveUsageIdentity?.(profile.ref.service, input.signal);
-        input.signal?.throwIfAborted();
-        if (usageIdentity) this.retainQualifiedAccountUsageContext(profile, usageIdentity);
         const failureState = this.failureStateByBindingKey.get(key);
         if (!this.shouldRunQualifiedQuotaOperation(
           profile,
           'quota_read',
         )) {
+          const usageIdentity = await this.qualifiedConnectedAccountRuntime?.resolveUsageIdentity?.(profile.ref.service, input.signal);
+          input.signal?.throwIfAborted();
+          if (usageIdentity) this.retainQualifiedAccountUsageContext(profile, usageIdentity);
           trace.reason = 'unavailable';
           return;
         }
@@ -5140,9 +5170,10 @@ export class ConnectedServiceQuotasCoordinator {
         targets: this.resolveCurrentQualifiedGroupSwitchTargets(switchEvaluationTargets),
       });
     }
+    return addressed;
   }
 
-  public async tickOnce(signal?: AbortSignal): Promise<SingleFlightLoopSchedule> {
+  public async tickOnce(signal?: AbortSignal, refreshRecordIds?: ReadonlySet<string>): Promise<SingleFlightLoopSchedule> {
     signal?.throwIfAborted();
     const now = Math.max(0, Math.trunc(this.now()));
     let nextRunAt: number | null = null;
@@ -5157,12 +5188,13 @@ export class ConnectedServiceQuotasCoordinator {
 
     const qualifiedGroupTargets = this.listCurrentQualifiedGroupQuotaTargets();
 
-    await this.pollQualifiedConnectedAccountQuotas({
+    const addressed = await this.pollQualifiedConnectedAccountQuotas({
       signal,
       accountMode,
       now,
       scheduleAt,
       qualifiedGroupTargets,
+      refreshRecordIds,
       v4Support:
         qualifiedPeerClass === 'advertised_v4'
           ? 'advertised'
@@ -5172,6 +5204,7 @@ export class ConnectedServiceQuotasCoordinator {
             : 'indeterminate',
     });
     signal?.throwIfAborted();
-    return { nextAutomaticRunAfterMs: nextRunAt === null ? null : Math.max(1, nextRunAt - this.now()) };
+    return { nextAutomaticRunAfterMs: nextRunAt === null ? null : Math.max(1, nextRunAt - this.now()),
+      ...(addressed ? { preserveEarlierAutomaticRun: true } : {}) };
   }
 }

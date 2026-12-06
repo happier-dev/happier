@@ -62,6 +62,23 @@ describe('startSingleFlightIntervalLoop', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('keeps an earlier scheduled run when a scoped wake proposes a later deadline', async () => {
+    vi.useFakeTimers();
+    const task = vi.fn()
+      .mockResolvedValueOnce({ nextAutomaticRunAfterMs: 125 })
+      .mockResolvedValueOnce({ nextAutomaticRunAfterMs: 200, preserveEarlierAutomaticRun: true })
+      .mockResolvedValue({ nextAutomaticRunAfterMs: null });
+    const loop = startSingleFlightIntervalLoop({ intervalMs: 50, task });
+    try {
+      await vi.advanceTimersByTimeAsync(70);
+      loop.trigger();
+      await vi.advanceTimersByTimeAsync(104);
+      expect(task).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(task).toHaveBeenCalledTimes(3);
+    } finally { await loop.stop(); vi.useRealTimers(); }
+  });
+
   it.each([0, -1, Number.NaN])('retains the ordinary interval for an invalid task delay (%s)', async delay => {
     vi.useFakeTimers();
     try {

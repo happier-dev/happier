@@ -21,6 +21,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readQualifiedConnectedAccountQuotaV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { projectProviderAccountUsageSnapshotToConnectedServiceQuotaSnapshotV1 } from '@happier-dev/protocol/connect/accountUsage';
 import type { startDaemonConnectedServiceRuntime } from '../../startup/startDaemonRuntimeBootstrap';
+import { createConnectedServiceQuotaLoopCoordinator } from '../../startup/connectedServiceLoopCoordinators';
 import { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import type { createRequesterSessionControlRuntimeFixture } from '../../testkit/requesterSessionControlRuntimeFixture';
 import { admitRequesterSessionBootstrap } from '../../sessionEncryption/requesterSessionCredentials';
@@ -258,6 +259,8 @@ it.each(['covered-observation', 'exhausted-backoff'] as const)('bounds unchanged
   let fetchedAt = failing ? now - 130_000 : now;
   let summariesAvailable = true;
   const requests = { accounts: 0, quotas: 0, summaries: 0 };
+  let identityReads = 0;
+  let fullInventoryReads = 0;
   const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
     switch (new URL(String(url)).pathname) {
       case '/v4/connect/qualified/accounts':
@@ -304,7 +307,14 @@ it.each(['covered-observation', 'exhausted-backoff'] as const)('bounds unchanged
       getConnectedServiceCredentialSealed: async () => null },
     qualifiedConnectedAccountRuntime: {
       resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: fixture.owner,
-      listScheduledAccounts: (_service, signal) => inventory.listCoordinatorAccounts(signal, profile.ref.service),
+      resolveUsageIdentity: async (service) => {
+        identityReads++;
+        return fixture.resolveUsageIdentity(service);
+      },
+      listScheduledAccounts: (service, signal) => {
+        if (!service) fullInventoryReads++;
+        return inventory.listCoordinatorAccounts(signal, service ?? profile.ref.service);
+      },
       writeProviderAccountUsage: async () => ({ success: true }),
     },
   });
@@ -318,6 +328,7 @@ it.each(['covered-observation', 'exhausted-backoff'] as const)('bounds unchanged
     initial: { nextAutomaticRunAfterMs: failing ? retryMs : null },
     requests: { accounts: 1, quotas: 1, summaries: 1 },
   });
+  if (!failing) expect(identityReads).toBe(1);
   const providerInvocations = () => readFile(fixture.marker, 'utf8').catch(() => '');
 
   if (failing) {
@@ -341,8 +352,29 @@ it.each(['covered-observation', 'exhausted-backoff'] as const)('bounds unchanged
   });
 
   const refresh = () => inventory.invalidate({ quotaRefreshOnly: true, quotaRefreshRecordIds: [recordId] });
-  refresh();
-  await tick();
+  let automaticRun: (() => void) | undefined;
+  const loop = startConnectedServiceQuotasLoop({ enabled: true, tickMs: retryMs,
+    coordinator: createConnectedServiceQuotaLoopCoordinator({ coordinator }),
+    subscribeWake: inventory.subscribeInvalidations, onTickError: () => {},
+    setTimeoutFn: callback => { automaticRun = callback; return callback; },
+    clearTimeoutFn: callback => { if (callback === automaticRun) automaticRun = undefined; },
+  })!;
+  const refreshed = createDeferred<void>();
+  loop.subscribeAfterTick(() => refreshed.resolve());
+  const beforeAddressedWake = fullInventoryReads;
+  try {
+    runWithServerHttpBaseUrl('https://quota-work.test', refresh);
+    await refreshed.promise;
+    expect(fullInventoryReads - beforeAddressedWake).toBe(0);
+    await vi.waitFor(() => expect(automaticRun).toBeTypeOf('function'));
+    const scheduled = createDeferred<void>();
+    loop.subscribeAfterTick(() => scheduled.resolve());
+    runWithServerHttpBaseUrl('https://quota-work.test', automaticRun!);
+    await scheduled.promise;
+    expect(fullInventoryReads - beforeAddressedWake).toBe(1);
+  } finally {
+    await loop.stop();
+  }
   await tick();
   expect(requests).toEqual({ accounts: failing ? 2 : 1, quotas: failing ? 3 : 2, summaries: 1 });
 
@@ -606,6 +638,17 @@ describe('provider account status consent', () => {
     expect(run.readAccountSettings).toHaveBeenCalledTimes(2);
     expect(run.listGroups).toHaveBeenCalledTimes(2);
     expect(await run.providerReads()).toBe(1);
+  });
+
+  it('keeps the pool membership observation on an addressed refresh without a group change', async () => {
+    const run = await harness({ settingOn: false, poolMembers: [] });
+    await run.tick();
+    expect(run.listGroups).toHaveBeenCalledTimes(1);
+    run.advance(16 * 60_000);
+    run.requestRefresh();
+    await run.tick();
+    expect(run.listGroups).toHaveBeenCalledTimes(1);
+    expect(await run.providerReads()).toBe(0);
   });
 
   it('reads nothing for an account with neither consent', async () => {

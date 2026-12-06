@@ -14,7 +14,6 @@ export function resolveConnectedServiceQuotasDaemonOptions(env: NodeJS.ProcessEn
   fetchTimeoutMs?: number;
   quotaPersistenceMaxConsecutiveFailures?: number;
   probeIntervalMs: number;
-  discoveryIntervalMs: number;
 }> {
   const timeoutMs = parsePositiveInt(env.HAPPIER_CONNECTED_SERVICES_QUOTAS_FETCH_TIMEOUT_MS);
   const quotaPersistenceMaxConsecutiveFailures = parsePositiveInt(
@@ -23,14 +22,10 @@ export function resolveConnectedServiceQuotasDaemonOptions(env: NodeJS.ProcessEn
   );
 
   const probeIntervalMs = parsePositiveInt(env.HAPPIER_CONNECTED_SERVICES_QUOTAS_TICK_MS) ?? 60_000;
-  const discoveryIntervalParsed = parsePositiveInt(env.HAPPIER_CONNECTED_SERVICES_QUOTAS_DISCOVERY_INTERVAL_MS);
-  const discoveryIntervalMs =
-    discoveryIntervalParsed ?? 15 * 60_000;
 
   return {
     ...(timeoutMs === null ? {} : { fetchTimeoutMs: timeoutMs }),
     ...(quotaPersistenceMaxConsecutiveFailures === null ? {} : { quotaPersistenceMaxConsecutiveFailures }),
     probeIntervalMs,
-    discoveryIntervalMs,
   };
 }

@@ -22,11 +22,11 @@ export function createConnectedServiceQuotaLoopCoordinator(input: Readonly<{
   isAccountRuntimeCurrent?: (signal?: AbortSignal) => Promise<boolean>;
   runAccountOperation?: AccountOperation;
 }>) {
-  return { tickOnce: async (signal?: AbortSignal) => {
+  return { tickOnce: async (signal?: AbortSignal, refreshRecordIds?: ReadonlySet<string>) => {
     signal?.throwIfAborted();
     if (input.isAccountRuntimeCurrent && !await input.isAccountRuntimeCurrent(signal)) return { nextAutomaticRunAfterMs: null };
     signal?.throwIfAborted();
-    const operation = () => input.coordinator.tickOnce(signal);
+    const operation = () => input.coordinator.tickOnce(signal, refreshRecordIds);
     return await (input.runAccountOperation ? input.runAccountOperation(operation, signal) : operation());
   } };
 }

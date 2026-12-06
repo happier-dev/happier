@@ -750,7 +750,6 @@ vi.mock('./connectedServices/quotas/createConnectedServiceQuotaFetchers', () => 
 vi.mock('./connectedServices/quotas/resolveConnectedServiceQuotasDaemonOptions', () => ({
     resolveConnectedServiceQuotasDaemonOptions: vi.fn(() => ({
         fetchTimeoutMs: 1000,
-        discoveryIntervalMs: 1000,
         failureBackoffMinMs: 1000,
         failureBackoffMaxMs: 1000,
         failureBackoffJitterPct: 0,

@@ -58,9 +58,15 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { QualifiedConnectedServiceUsageSourceV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { ProviderAccountUsageDaySummaryBatchReadV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { ConnectedServiceQuotaGetResultV1Schema, QualifiedProviderAccountUsageHistoryRequestV4Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { createCliConnectedServiceAction } from '@/session/actions/connectedServiceActionDeps';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createAccountEncryptionCurrentnessObservation } from '@happier-dev/sync-client';
+import { registerConnectedAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { resolveActiveHomeHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { configuration } from '@/configuration';
 
 const socketBoundary = vi.hoisted(() => vi.fn());
 vi.mock('socket.io-client', () => ({ io: socketBoundary }));
@@ -104,6 +110,69 @@ function registerAccountingRoutes(app: FastifyInstance,
 }
 
 describe('CLI and MCP personal usage Account transport', () => {
+  it('uses the connected Account Settings revision and reads only when it changes', async () => {
+    const app = fastify();
+    const requests: string[] = [];
+    app.addHook('onRequest', async request => { requests.push(request.method + ' ' + request.url); });
+    const origin = resolveActiveHomeHttpBaseUrl();
+    const credentials = { token: 'usage-owned-settings-token', encryption: null };
+    const currentness = createAccountEncryptionCurrentnessFixture({ settingsVersion: 7 });
+    const held = createAccountEncryptionCurrentnessObservation({ accountId: 'account',
+      accountE2eeCustody: () => 'absent',
+      readFresh: async () => { throw new Error('Currentness is already held'); },
+      unavailable: () => new Error('Currentness is unavailable'),
+    });
+    held.connected({ refresh: false });
+    held.receiveWitness(currentness);
+    const release = registerConnectedAccountEncryptionCurrentness({
+      token: credentials.token, accountId: 'account', serverBaseUrl: origin,
+    }, held, { pushOnly: true });
+    setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
+      scopeKey: resolveAccountSettingsScopeKey(credentials), settingsVersion: 7, loadedAtMs: 1, settingsSecretsReadKeys: [] });
+    app.get('/v1/account/encryption/currentness', async () => currentness);
+    app.get('/v2/account/settings', async () => ({ version: 8, content: { t: 'plain', v: {} } }));
+    registerAccountingRoutes(app, async () => response);
+    cleanup = installAxiosFastifyAdapter({ app, origin });
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      ...createAccountServerActionDeps({ token: credentials.token, credentials, serverId: configuration.activeServerId, serverHttpBaseUrl: origin,
+        resolveServerFeaturesSnapshot: () => undefined }),
+    });
+    const run = () => executor.execute(USAGE_QUERY_ACTION_ID_V1, { queries: [{
+      includeAccounting: true, includeComparison: false, includeQuota: false, includeWorkEvidence: false,
+      includeSessionEvidence: false, includeTranscriptEvidence: false, includeCoach: false,
+    }] }, { surface: 'cli', serverId: configuration.activeServerId });
+    try {
+      expect(await run()).toMatchObject({ ok: true, result: { results: [{ accounting: { totals: response.totals } }] } });
+      expect(requests.splice(0)).toEqual(['POST /v2/usage/query']);
+      held.receiveWitness({ ...currentness, settingsVersion: 8 });
+      expect(await run()).toMatchObject({ ok: true });
+      expect(requests.sort()).toEqual(['GET /v2/account/settings', 'POST /v2/usage/query']);
+    } finally { release(); held.dispose(); cleanup?.(); cleanup = undefined; await app.close(); }
+  });
+
+  it('does not acquire Account storage or Settings for a query with all sources disabled', async () => {
+    const app = fastify();
+    const requests: string[] = [];
+    app.addHook('onRequest', async request => { requests.push(request.method + ' ' + request.url); });
+    app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture());
+    app.get('/v2/account/settings', async () => ({ version: 1, content: { t: 'plain', v: {} } }));
+    const serverHttpBaseUrl = 'http://usage-without-sources.test';
+    cleanup = installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl });
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      ...createAccountServerActionDeps({ token: 'owner-token', serverId: 'home', serverHttpBaseUrl }),
+    });
+    try {
+      const result = await executor.execute(USAGE_QUERY_ACTION_ID_V1, { queries: [{
+        includeAccounting: false, includeQuota: false, includeWorkEvidence: false,
+        includeSessionEvidence: false, includeTranscriptEvidence: false, includeCoach: false,
+      }] }, { surface: 'cli', serverId: 'home' });
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      expect(requests).toEqual([]);
+    } finally { cleanup?.(); cleanup = undefined; await app.close(); }
+  });
+
   it('returns the Accounting refusal and retires held Settings before Coach can start', async () => {
     const app = fastify();
     const settingsEntered = createDeferred();
@@ -913,6 +982,10 @@ describe('CLI and MCP personal usage Account transport', () => {
       batches++;
       const body = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);
       if (!body.contributionQueries) return { v: 1, results: body.queries.map(query => ({ query, value: response })) };
+      if (body.contributionQueries.length === 0) {
+        expect(body.includeContributions).toBe(false);
+        return { v: 1, results: body.queries.map(query => ({ query, value: response })) };
+      }
       expect(body.contributionQueries).toHaveLength(1);
       expect(body.sessionQueries).toEqual([]);
       expect(request.headers.accept?.split(',').map(media => media.trim()))
@@ -940,6 +1013,11 @@ describe('CLI and MCP personal usage Account transport', () => {
       const slices = UsageQueryBatchResultSchema.parse(result).results;
       expect(slices[0]?.accounting?.contributions).toHaveLength(3);
       expect(slices[1]?.accounting?.contributions).toBeUndefined();
+      const single = await deps.usageActions!.query({ queries: [
+        normalizeUsageQuery({ ...query, period: { startMs: 100, endMs: 200 } }),
+      ] }, { surface: 'cli', serverId: 'home' });
+      expect(batches).toBe(2);
+      expect(UsageQueryBatchResultSchema.parse(single).results[0]?.accounting?.totals).toEqual(response.totals);
     } finally {
       vi.unstubAllGlobals();
       await app.close();
@@ -1542,6 +1620,8 @@ describe('CLI and MCP personal usage Account transport', () => {
     let noUsageObserved = false;
     let pagedHistory = true;
     let rangeHistoryReads = 0;
+    let quotaBatchAvailable = false;
+    const quotaHeadReads = { batch: 0, source: 0, record: 0 };
     const cursor = { id: 'history', observedAtMs: 150 };
     const historyRequest = { range: { startAtMs: 100, endAtMs: 200 }, pageSize: 100 };
     let expectedHistoryRequest = historyRequest;
@@ -1595,6 +1675,7 @@ describe('CLI and MCP personal usage Account transport', () => {
       return { success: true, version: ++version };
     });
     app.get('/v4/connect/qualified/provider-account-usage/sources/resolve', async (request, reply) => {
+      quotaHeadReads.source++;
       if (noUsageObserved) return reply.code(404).send({ error: 'provider_account_usage_source_not_found' });
       const requested = QualifiedConnectedServiceUsageSourceV4Schema.parse(JSON.parse(z.object({ source: z.string() }).parse(request.query).source));
       if (ownershipRefusal === 'resolve' && requested.ref.accountId === source.ref.accountId) {
@@ -1605,8 +1686,25 @@ describe('CLI and MCP personal usage Account transport', () => {
         : { source: requested, recordId: snapshot.recordId, providerAccountId: 'subject', fetchedAt: record.metadata.fetchedAt, staleAfterMs: 1000 };
     });
     const record = { content: { t: 'plain', v: snapshot }, metadata: { fetchedAt: 150, staleAfterMs: 1000, status: 'ok' }, sources: [source, healthySource] };
-    app.get('/v4/connect/qualified/provider-account-usage/record', async (_request, reply) =>
-      ownershipRefusal === 'record' ? reply.code(409).send({ error: 'ownership_unproven' }) : record);
+    app.get('/v4/connect/qualified/provider-account-usage/record', async (_request, reply) => {
+      quotaHeadReads.record++;
+      return ownershipRefusal === 'record' ? reply.code(409).send({ error: 'ownership_unproven' }) : record;
+    });
+    app.post(PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, async (request, reply) => {
+      if (!quotaBatchAvailable) return reply.code(404).send({ error: 'not_found' });
+      quotaHeadReads.batch++;
+      const { queries } = ProviderAccountUsageDaySummaryBatchReadV1Schema.parse(request.body);
+      expect(queries).toEqual([source, healthySource].map(source => ({ source, includeCurrent: true })));
+      const frames = queries.flatMap((query, index) => {
+        if (!('source' in query)) throw new Error('Expected an exact quota source');
+        return ownershipRefusal === 'resolve' && query.source.ref.accountId === source.ref.accountId
+          ? [{ index, kind: 'source', value: { error: 'ownership_unproven' } }]
+          : [{ index, kind: 'source', value: { source: query.source, recordId: snapshot.recordId,
+              providerAccountId: 'subject', fetchedAt: 150, staleAfterMs: 1000 } },
+            { index, kind: 'record', value: { status: 'resolved', body: record } }];
+      });
+      return reply.type('application/x-ndjson').send(frames.map(frame => JSON.stringify(frame)).join('\n') + '\n');
+    });
     app.get('/v4/connect/qualified/provider-account-usage/history', async (request, reply) => {
       if (ownershipRefusal === 'history') return reply.code(409).send({ error: 'ownership_unproven' });
       const requested = QualifiedProviderAccountUsageHistoryRequestV4Schema.parse(JSON.parse(z.object({ query: z.string() }).parse(request.query).query));
@@ -1714,6 +1812,25 @@ describe('CLI and MCP personal usage Account transport', () => {
     expect(head.quota).toMatchObject([{ current: snapshot, unusedCapacity: { historyStatus: 'not_loaded' }, targets }]);
     expect(head.quota?.[0]?.history).toBeUndefined();
     expect(head.quota?.[0]?.pageFacts).toBeUndefined();
+    quotaBatchAvailable = true;
+    includeHealthyAccount = true;
+    try {
+      const headQuery = normalizeUsageQuery({ ...query, includeQuotaHistory: false });
+      const before = { ...quotaHeadReads };
+      const batched = await read(headQuery);
+      expect(batched.quota).toMatchObject([{ source, current: snapshot }, { source: healthySource, current: snapshot }]);
+      expect(quotaHeadReads).toEqual({ ...before, batch: before.batch + 1 });
+      ownershipRefusal = 'resolve';
+      const refused = await read(headQuery);
+      expect(refused.quota).toMatchObject([{ source: healthySource, current: snapshot }]);
+      expect(refused.sources).toContainEqual(expect.objectContaining({ source: `quota:${createCanonicalJsonSigningInput(source)}`,
+        status: 'error', errorCode: 'ownership_unproven' }));
+      expect(quotaHeadReads).toEqual({ ...before, batch: before.batch + 2 });
+    } finally {
+      ownershipRefusal = null;
+      includeHealthyAccount = false;
+      quotaBatchAvailable = false;
+    }
     expect((await read()).quota).toMatchObject([{ history: { entries: [{ id: 'history' }], nextCursor: null } }]);
     expect(rangeHistoryReads).toBe(beforeHead + 1);
     // A head-only sibling neither suppresses the later full clause nor widens
@@ -2089,6 +2206,62 @@ describe('CLI and MCP personal usage Account transport', () => {
       expect(slice.accounting).toBeUndefined();
     }
     await app.close();
+  });
+
+  it('shares Account admission across exact signed quota source reads', async () => {
+    const app = fastify();
+    const signer = tweetnacl.sign.keyPair();
+    const target = { kind: 'machine' as const, machineId: 'machine' };
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-minted-invocation', binding: {
+      serverIdentityId: 'home', accountId: 'requester', principalId: 'principal', credentialId: 'credential',
+      custodianAccountId: 'requester', installationId: 'installation', grant: API_TOKEN_FULL_GRANT_V1,
+      machineId: 'machine', actionId: 'usage.query', requestId: 'request', requestEnvelopeDigest: 'A'.repeat(43), target,
+    } });
+    const accountIds = ['first', 'second'];
+    const reads = { currentness: 0, settings: 0, sources: 0 };
+    app.addHook('preHandler', async request => {
+      expect(request.headers.authorization).toBeUndefined();
+      const framed = request.method === 'POST' ? decodeExternalActionHttpBodyV1(request.body) : null;
+      const headers = framed?.headers ?? request.headers;
+      const effect = headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER];
+      const signature = headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
+      if (effect !== 'usage.query' && effect !== 'connectedServices.quota.get') throw new Error('Missing quota read effect');
+      if (request.url.startsWith('/v4/connect/')) expect(effect).toBe('connectedServices.quota.get');
+      expect(typeof signature === 'string' && verifyExternalActionMachineRequestV1({ authorizationToken: authorization.token,
+        effectActionId: effect, target, installationId: 'installation', requestId: 'request', method: 'GET',
+        path: request.url, publicKey: signer.publicKey, signature })).toBe(true);
+    });
+    app.post('/v1/account/encryption/currentness', async () => {
+      reads.currentness++;
+      return createAccountEncryptionCurrentnessFixture();
+    });
+    app.post('/v2/account/settings', async () => {
+      reads.settings++;
+      return { content: { t: 'plain', v: {} }, version: 1 };
+    });
+    app.post('/v1/account/profile', async () => ({ id: 'requester', connectedAccountsV4: accountIds.map(accountId => ({
+      ref: { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId },
+      status: 'connected', authenticationModeId: null, revisionSemantics: 'revisioned',
+      credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: true, configurationRevision: '1', scopes: [],
+    })), connectedAccountGroupsV4: [] }));
+    app.post('/v4/connect/qualified/provider-account-usage/sources/resolve', async (_request, reply) => {
+      reads.sources++;
+      return reply.code(404).send({ error: 'provider_account_usage_source_not_found' });
+    });
+    const serverHttpBaseUrl = 'http://signed-quota-usage.test';
+    cleanup = installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl });
+    const deps = createAccountServerActionDeps({ token: 'different-custodian-bearer', serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl,
+      externalActionMachineRequestPrivateKey: signer.secretKey, externalActionMachineInstallationId: 'installation' });
+    try {
+      const query = normalizeUsageQuery({ includeAccounting: false, includeComparison: false, includeQuota: true, includeQuotaHistory: false,
+        includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false, includeCoach: false });
+      const result = await deps.usageActions!.query({ queries: [query] }, { surface: 'api', externalActionTarget: target,
+        externalActionExecutionAuthorization: authorization });
+      expect(UsageQueryBatchResultSchema.safeParse(result).success, JSON.stringify(result)).toBe(true);
+      expect(reads).toEqual({ currentness: 1, settings: 1, sources: 2 });
+    } finally {
+      await app.close();
+    }
   });
 
   it('starts account settings fetch in parallel with encryption currentness during usage.query', async () => {

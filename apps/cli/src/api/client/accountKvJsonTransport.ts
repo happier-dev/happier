@@ -66,7 +66,8 @@ export async function resolveCliAccountContentStorageContext(params: Readonly<{
   requireCurrent();
   const recipientReadiness = currentness.recipientEnvelopeReadiness === undefined
     ? {} : { recipientEnvelopeReadiness: currentness.recipientEnvelopeReadiness };
-  if (currentness.mode === 'plain') return { mode: 'plain' as const, material: null, ...recipientReadiness };
+  const settingsVersion = currentness.settingsVersion;
+  if (currentness.mode === 'plain') return { mode: 'plain' as const, material: null, settingsVersion, ...recipientReadiness };
   const encryption = params.credentials.encryption;
   const crypto = (() => {
     try {
@@ -84,7 +85,7 @@ export async function resolveCliAccountContentStorageContext(params: Readonly<{
     const matches = contentRoot && await matchesRotatedContentRoot(contentRoot, currentness.rotatedContentKeyFingerprint);
     requireCurrent();
     if (!contentRoot || !matches) throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', 'Current Account content root is unavailable');
-    return { mode: 'e2ee' as const, encryption, material: { type: 'contentRoot' as const, contentRoot }, writePolicy, ...recipientReadiness };
+    return { mode: 'e2ee' as const, encryption, material: { type: 'contentRoot' as const, contentRoot }, writePolicy, settingsVersion, ...recipientReadiness };
   }
   if (material.type === 'contentRoot' || encryption.type === 'rotatedContent') {
     throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', 'Rotated Account identity is unavailable');
@@ -101,7 +102,7 @@ export async function resolveCliAccountContentStorageContext(params: Readonly<{
     throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', 'Account content-key fingerprint mismatch');
   }
   return { mode: 'e2ee' as const, encryption,
-    material: contentRoot ? { ...material, contentRoot } : material, writePolicy, ...recipientReadiness };
+    material: contentRoot ? { ...material, contentRoot } : material, writePolicy, settingsVersion, ...recipientReadiness };
 }
 
 async function matchesRotatedContentRoot(

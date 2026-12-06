@@ -15,7 +15,9 @@ import type { ManagedResourceDependencyV1 } from '@happier-dev/protocol';
 import type { QualifiedConnectedAccountLegacyPeerClass } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { QualifiedConnectedAccountConfigurationPatchV4Schema, QualifiedConnectedAccountCredentialDeleteV4Schema, QualifiedConnectedAccountCredentialHealthPatchV4Schema, QualifiedConnectedAccountCredentialErrorV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema, QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountGroupActiveAccountV4Schema, QualifiedConnectedAccountGroupListResponseV4Schema, QualifiedConnectedAccountGroupMemberMutationV4Schema, QualifiedConnectedAccountGroupResponseV4Schema, QualifiedConnectedAccountGroupRuntimeStatePatchV4Schema, QualifiedConnectedAccountQuotaResponseV4Schema, QualifiedConnectedAccountRefreshLeaseResponseV4Schema, QualifiedConnectedAccountRefreshLeaseV4Schema, QualifiedConnectedAccountSuccessV4Schema, QualifiedConnectedServiceUsageSourceResolveV4Schema, QualifiedConnectedServiceUsageSourceResolutionV4Schema, QualifiedProviderAccountUsageRecordQueryV4Schema, QualifiedProviderAccountUsageReadFailureV4Schema, QualifiedProviderAccountUsageRecordResponseV4Schema, QualifiedProviderAccountUsageWriteSuccessV4Schema, QualifiedProviderAccountUsageWriteV4Schema, sameQualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnectedAccountConfigurationTargetV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountListResponseV4Schema, QualifiedConnectedAccountServiceRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
-import { QualifiedConnectedAccountRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import { QualifiedConnectedAccountRefSchema, sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { ProviderAccountUsageDaySummaryBatchFrameV1Schema, ProviderAccountUsageDaySummaryBatchReadV1Schema, type ProviderAccountUsageDaySummaryBatchFrameV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { QualifiedConnectedAccountServiceListV4Schema, QualifiedConnectedAccountMultiServiceListResponseV4Schema, QualifiedConnectedAccountRefListV4Schema, QualifiedConnectedAccountSummaryListResponseV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import type { BuiltInLegacyConnectedAccountOperation, BuiltInLegacyConnectedServiceId, QualifiedConnectedAccountConfigurationTargetV4, QualifiedConnectedAccountGroupRef, QualifiedConnectedAccountRef, QualifiedConnectedAccountServiceRef, QualifiedConnectedServiceUsageSourceV4, ProviderAccountUsageRecordId } from '@happier-dev/protocol';
@@ -1157,6 +1159,52 @@ export async function readQualifiedProviderAccountUsageRecordV4(
     return QualifiedProviderAccountUsageRecordResponseV4Schema.parse(
         response.data,
     );
+}
+
+export type QualifiedProviderAccountUsageHeadV4 = Readonly<{
+    resolution: Awaited<ReturnType<typeof resolveQualifiedProviderAccountUsageSourceV4>>;
+    record: Awaited<ReturnType<typeof readQualifiedProviderAccountUsageRecordV4>>;
+}>;
+
+export async function readQualifiedProviderAccountUsageHeadsV4(params: Readonly<{
+    token: string;
+    refs: readonly QualifiedConnectedAccountRef[];
+    signal?: AbortSignal;
+}>): Promise<readonly PromiseSettledResult<QualifiedProviderAccountUsageHeadV4>[] | null> {
+    const body = ProviderAccountUsageDaySummaryBatchReadV1Schema.parse({ queries: params.refs.map(ref => ({
+        source: { ref, bindingKind: 'account' }, includeCurrent: true,
+    })) });
+    const response = await axios.post<string>(`${resolveServerHttpBaseUrl()}${PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH}`, body, {
+        headers: requestHeaders(params.token, 'connected-accounts:quota-qualification'),
+        timeout: resolveConnectedServicesServerApiTimeoutMs(),
+        responseType: 'text',
+        signal: params.signal,
+        validateStatus: status => status === 200 || status === 404 || status === 405,
+    });
+    if (response.status === 404 || response.status === 405) return null;
+
+    const frames = params.refs.map(() => new Map<ProviderAccountUsageDaySummaryBatchFrameV1['kind'], ProviderAccountUsageDaySummaryBatchFrameV1>());
+    for (const line of response.data.split('\n')) {
+        if (!line.trim()) continue;
+        const frame = ProviderAccountUsageDaySummaryBatchFrameV1Schema.parse(JSON.parse(line));
+        const row = frames[frame.index];
+        if (!row || row.has(frame.kind)) throw new Error('Invalid qualified provider-account usage batch delivery');
+        row.set(frame.kind, frame);
+    }
+    return await Promise.allSettled(frames.map(async (row, index) => {
+        const source = row.get('source');
+        if (row.has('read_failed') || source?.kind !== 'source') throw new Error('Qualified provider-account usage batch row did not settle');
+        const resolution = source.value;
+        if (!resolution) return { resolution: null, record: null };
+        if ('error' in resolution) throwQualifiedProviderAccountUsageReadConflict(resolution);
+        if (resolution.source.bindingKind !== 'account' || !sameQualifiedConnectedAccountRef(resolution.source.ref, params.refs[index]!)) {
+            throw new Error('Qualified provider-account usage batch source mismatch');
+        }
+        const record = row.get('record');
+        if (record?.kind !== 'record') throw new Error('Qualified provider-account usage batch record did not settle');
+        if (record.value.status === 'storage_mode_mismatch') throw new QualifiedProviderAccountUsageReadConflictError();
+        return { resolution, record: record.value.status === 'resolved' ? record.value.body : null };
+    }));
 }
 
 export async function readQualifiedProviderAccountUsageHistoryV4(params: Readonly<{ token: string; query: ReturnType<typeof QualifiedProviderAccountUsageHistoryRequestV4Schema.parse>; signal?: AbortSignal; requestPurpose?: QualifiedConnectedAccountReadRequestPurpose; authorizeRequest?: QualifiedProviderAccountUsageReadAuthorization }>) {
