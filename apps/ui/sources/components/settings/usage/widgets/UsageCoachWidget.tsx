@@ -36,7 +36,7 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
 import { getPreferredLanguage, t } from '@/text';
-import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { UsagePlanDisclosure } from './plans/UsagePlanParts';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { UsageCoachSettingsGroup } from '../UsageCoachSettingsGroup';
@@ -97,7 +97,7 @@ const COACH_LINE_MEASUREMENTS = 3;
 function formatExactCoachValue(value: number, unit: UsageCoachFinding['measurements'][number]['unit'], currency?: string): string {
   return unit === 'currency' ? `${currency ?? 'USD'} ${formatHappierDataValue(value, getPreferredLanguage())}`
     : unit === 'milliseconds' ? formatUsageDurationExact(value)
-      : unit === 'bytes' ? new Intl.NumberFormat(getPreferredLanguage(), { style: 'unit', unit: 'byte', maximumSignificantDigits: 15 }).format(value)
+      : unit === 'bytes' ? formatWithCachedNumberFormatter(value, getPreferredLanguage(), { style: 'unit', unit: 'byte', maximumSignificantDigits: 15 })
         : formatHappierDataValue(value, getPreferredLanguage());
 }
 
@@ -141,7 +141,7 @@ function formatMeasurementValue(measurement: UsageCoachFinding['measurements'][n
             : measurement.metric === 'cache_hit_ratio'
               // A ratio reads as the share it is ("0% of input from cache"), never a bare "0".
               ? `${Math.round(measurement.value * 100)}%`
-              : new Intl.NumberFormat().format(measurement.value));
+              : formatWithCachedNumberFormatter(measurement.value));
 }
 
 function measurementHidesPrecision(measurement: UsageCoachFinding['measurements'][number]) {
@@ -454,7 +454,7 @@ export function UsageCoachWidget(props: UsageBodyProps) {
             insufficient={insufficient}
             clear={clear}
             facts={[
-              ...(sessionsChecked !== undefined ? [`${t('usage.board.coach.summarySessions')} ${new Intl.NumberFormat(getPreferredLanguage()).format(sessionsChecked)}${period ? ` · ${period}` : ''}`] : []),
+              ...(sessionsChecked !== undefined ? [`${t('usage.board.coach.summarySessions')} ${formatWithCachedNumberFormatter(sessionsChecked, getPreferredLanguage())}${period ? ` · ${period}` : ''}`] : []),
               ...(!reading && insufficient.length ? [`${t('usage.board.coach.summaryNeedEvidence')} ${insufficient.length}`] : []),
             ].join(' · ')}
             testID={`${props.testID}.checks`}

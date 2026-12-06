@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   groupUsageTodayLanes,
   listUsageNightHours,
@@ -23,6 +23,17 @@ const labels = {
 };
 
 describe('How you work presentation', () => {
+  it('reuses formatters across a set of rolling-window labels', () => {
+    const numberFormat = vi.spyOn(Intl, 'NumberFormat');
+    try {
+      for (let index = 0; index < 120; index++) {
+        expect(formatUsageLookbackPeriod(7 * 24 * 60 * MIN)).toBe('7 days');
+        expect(formatUsageLookbackPeriod(15 * 60 * MIN)).toBe('15 hours');
+      }
+      expect(numberFormat).toHaveBeenCalledTimes(2);
+    } finally { numberFormat.mockRestore(); }
+  });
+
   it('draws only witnessed busy spans and waits inside today, by machine, without filling run gaps', () => {
     const groups = groupUsageTodayLanes(
       [

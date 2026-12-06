@@ -2,6 +2,7 @@ import { formatHappierDataValue, type HeatmapProps, type IntervalTimelineInterva
 import { isUsageNightHour } from '@happier-dev/protocol/usage/usageWorkIntervals';
 import { withUsageAccentAlpha } from '../usageAccent';
 import type { UsageHowYouWork } from '@happier-dev/protocol/usage/resolveUsageHowYouWork';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { getPreferredLanguage, t } from '@/text';
 import { formatUsageDuration as formatSharedUsageDuration, formatUsageDurationCompact as formatSharedUsageDurationCompact,
   formatUsageUtcOffset, type UsageDurationLabels } from '@happier-dev/protocol/usage/usageFormatting';
@@ -67,7 +68,7 @@ const DAY_MS = 24 * HOUR_MS;
  */
 export function formatUsageLookbackPeriod(ms: number): string {
   const unit = (value: number, name: 'day' | 'hour') =>
-    new Intl.NumberFormat(getPreferredLanguage(), { style: 'unit', unit: name, unitDisplay: 'long' }).format(value);
+    formatWithCachedNumberFormatter(value, getPreferredLanguage(), { style: 'unit', unit: name, unitDisplay: 'long' });
   return ms >= DAY_MS ? unit(Math.ceil(ms / DAY_MS), 'day') : unit(Math.max(1, Math.ceil(ms / HOUR_MS)), 'hour');
 }
 

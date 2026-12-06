@@ -5,6 +5,7 @@ import type {
 } from '@happier-dev/protocol/usage/usageRecap';
 import { addUsageMeasurements } from '@happier-dev/protocol/usage/usageAggregation';
 import { t } from '@/text';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
 import { formatUsageCalendarPeriod } from '@/sync/domains/usage/usageCalendarPresentation';
 import { qualifyUsageRecapTotal, readUsageRecapTotalQualifier } from '@/sync/domains/usage/recap/buildUsageRecapCardModels';
@@ -100,7 +101,7 @@ function moneyLabel(kind: MoneyKind | 'mixed'): string {
 }
 
 function formatCount(value: number): string {
-  return new Intl.NumberFormat().format(Math.round(value));
+  return formatWithCachedNumberFormatter(Math.round(value));
 }
 
 /** "Jul 1 – Sep 30, 2026" in the composed calendar (its fixed offset), never the viewer's clock. */
