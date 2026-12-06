@@ -202,9 +202,9 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
       confirmation: { title: 'Upload Docker cloud bootstrap file' }, inputSchema: CLOUD_ROLE.putFileInput, resultSchema: MachineProvisionerPutFileResultV1Schema,
       async run(input, context) { try { return await createCloudClient(context).putFile(input.resource, input.guestPath, privateBytes(input.bytesBase64), input.mode); }
         catch (error) { return { kind: 'unknown', code: cloudCode(error) }; } } },
-    'sign-in': { ...actionDefaults, title: 'Sign in to Docker', dangerLevel: 'writesLocal',
+    'sign-in': { ...actionDefaults, surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], title: 'Sign in to Docker', dangerLevel: 'writesLocal',
       hostAccess: [processAccess, DOCKER_ACCOUNT_PURPOSE],
-      confirmation: { title: 'Sign in to Docker', body: 'Docker stores this login in its native credential store on this Machine. Use sbx logout to remove the native login.', confirmLabel: 'Sign in' },
+      confirmation: { title: 'Sign in to Docker', body: 'Docker stores this login in its native credential store on this Machine. Use Sign out of Docker to remove the native login.', confirmLabel: 'Sign in' },
       inputSchema: defineProtocolObject({}, { policy: 'closed' }), resultSchema: defineProtocolLiteral(null),
       async run(_input, context) {
         // Dependency resolution precedes secret acquisition. Only stdin carries
@@ -219,6 +219,20 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
           code: 'credential_unavailable', message: 'Docker native sign-in failed.',
           details: { phase: 'native_login', termination: result.termination },
         });
+        return null;
+      },
+    },
+    'sign-out': { ...actionDefaults, surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], title: 'Sign out of Docker', dangerLevel: 'writesLocal',
+      confirmation: { title: 'Sign out of Docker?', body: 'This stops running local Docker Sandboxes and removes the native login from this Machine.', confirmLabel: 'Sign out' },
+      inputSchema: defineProtocolObject({}, { policy: 'closed' }), resultSchema: defineProtocolLiteral(null),
+      async run(_input, context) {
+        const executable = await nativeExecutable(context);
+        const result = await context.services.exec.run({ executable, args: ['logout', '--force'] }, { signal: context.signal });
+        if (result.termination.requestedBy.kind !== 'none'
+          || result.termination.observed.kind !== 'exit' || result.termination.observed.exitCode !== 0) {
+          throw new PluginError({ code: 'action_failed', message: 'Docker native sign-out failed.',
+            details: { phase: 'native_logout', termination: result.termination } });
+        }
         return null;
       },
     },

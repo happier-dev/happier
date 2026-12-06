@@ -156,6 +156,8 @@ The separate New backdrop preference offers Subtle, Soft (default), Medium, and 
 
 In unreleased 0.3 development, a machine that supports local sandbox placement can start sessions in a separate managed machine. On the host, open **Security**, choose **Isolation**, and add a sandbox for sessions. Follow the setup for an offered sandbox kind, such as **Docker Sandboxes**, and review the preset before using it. The host must be online and you need permission to manage its isolation settings.
 
+For Docker Sandboxes, use **Sign in to Docker** when setup asks you to connect. **Sign out of Docker** removes the native sign-in on that machine and stops its running local Docker Sandboxes.
+
 In New Session, review the placement and **Project files** choices before sending. With **Copy once**, the sandbox works on a separate copy. Open the host's **Sandboxes** tab to inspect a sandbox's state and see whether it is kept for reuse or tied to the work that created it.
 
 When choosing a new sandbox in the composer, **Start sandbox before Send** is off by default. Turn it on and confirm the sandbox selection to start it while you finish your prompt. Provider charges may begin before you send. If you close the composer or change targets, Happier requests cancellation while the sandbox is still starting. If it has already finished, choose **Delete** to review its removal or **Keep** to leave it in Machines.

@@ -137,6 +137,8 @@ describe('activated Lume provisioner Actions', () => {
       requirement: { kind: 'managedDependency', id: 'lume-cli' }, status: 'unavailable',
       repairAction: { action: { pluginId: LUME_PLUGIN.manifest.id, localId: 'install' }, input: {} },
     }] });
+    expect(LUME_PLUGIN.manifest.contributes.actions.find(action => action.id === 'install')?.surfaces)
+      .toEqual(expect.arrayContaining(['ui', 'agent', 'mcp', 'cli', 'plugin']));
     expect(current.requests).toEqual([]);
   });
 

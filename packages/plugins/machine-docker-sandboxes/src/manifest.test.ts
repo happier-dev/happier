@@ -105,6 +105,27 @@ describe('activated Docker Sandboxes public role boundary', () => {
     } finally { await kit.dispose(); }
   });
 
+  it('exposes native login and logout and signs out through the installed sbx executable', async () => {
+    const run = vi.fn<ExecService['run']>(async () => exited(new Uint8Array()));
+    const boundary = fixture(run);
+    const kit = await createPluginTestkit({ manifest: DOCKER_SANDBOXES_PLUGIN.manifest, module: DOCKER_SANDBOXES_PLUGIN, services: boundary.services });
+    try {
+      await expect(kit.invokeAction('sign-out', {}, { surface: 'mcp' })).resolves.toBeNull();
+      expect(run).toHaveBeenCalledWith({ executable: { kind: 'managedDependency',
+        id: { pluginId: DOCKER_SANDBOXES_PLUGIN.manifest.id, localId: 'docker-sandboxes-cli' } },
+        args: ['logout', '--force'] }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+      for (const id of ['sign-in', 'sign-out']) {
+        expect(DOCKER_SANDBOXES_PLUGIN.manifest.contributes.actions.find(action => action.id === id)?.surfaces)
+          .toEqual(expect.arrayContaining(['ui', 'agent', 'mcp', 'cli', 'plugin']));
+      }
+      run.mockResolvedValueOnce({ ...exited(new TextEncoder().encode('private output')),
+        termination: { observed: { kind: 'exit', exitCode: 1 }, requestedBy: { kind: 'none' } } });
+      const refusal = await kit.invokeAction('sign-out', {}, { surface: 'mcp' }).catch((error: unknown) => error);
+      expect(refusal).toMatchObject({ code: 'action_failed', details: { phase: 'native_logout' } });
+      expect(JSON.stringify(refusal)).not.toContain('private output');
+    } finally { await kit.dispose(); }
+  });
+
   it('qualifies every native template offered by options through the registered acquire role', async () => {
     const templates = ['docker.io/example/first:1', 'docker.io/example/second:2'];
     const run = vi.fn<ExecService['run']>(async request => exited(new TextEncoder().encode(

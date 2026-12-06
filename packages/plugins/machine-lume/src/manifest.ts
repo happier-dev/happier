@@ -173,7 +173,7 @@ export const LUME_PLUGIN = definePlugin({
         ...(input.nativeOperation === undefined ? {} : { nativeOperation: input.nativeOperation.value }),
       }); },
     },
-    install: { ...defaults, title: 'Install Lume', dangerLevel: 'writesLocal',
+    install: { ...defaults, surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], title: 'Install Lume', dangerLevel: 'writesLocal',
       confirmation: { title: 'Install Lume on this Mac?', body: 'Download the verified Lume app bundle for Apple silicon. This does not create a VM or start the Lume service.', confirmLabel: 'Install' },
       inputSchema: LUME_ROLE_SCHEMAS.checkInput, resultSchema: defineProtocolLiteral(null),
       async run(_input, context) {
