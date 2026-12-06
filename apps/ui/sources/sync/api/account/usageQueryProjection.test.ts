@@ -57,9 +57,9 @@ async function fixture() {
         coachSuppressions: UsageCoachSuppressionStateV1Schema.parse({ v: 1, suppressions: [] }),
         quota: { status: 'not_loaded' }, pools: [], priorSlices: new Map(), mcpCatalog: undefined, sourceLocations: [] };
     let oracleInput = input;
-    const run = () => {
+    const run = async () => {
         oracleInput = { ...input, accounting: new Map(input.accounting) };
-        const batch = projectUsageQueryBatch(input);
+        const batch = await projectUsageQueryBatch(input);
         input = { ...input, admittedPrevious: batch };
         return batch;
     };
@@ -89,32 +89,32 @@ function expectParity(actual: unknown, expected: unknown) {
 
 it('does zero population projection for unchanged progress and only projects the changed query', async () => {
     const f = await fixture();
-    const initial = f.run();
-    const retained = f.run();
+    const initial = await f.run();
+    const retained = await f.run();
     expect(initial.results[0]?.coach?.currentness).toBe('current');
     expect(retained.results[0]?.coach?.currentness, 'publishing the same read is not a private replacement').toBe('current');
     expect(retained).toBe(initial);
-    const first = f.run();
+    const first = await f.run();
     expect(first).toBe(retained);
     f.reset();
-    const unchanged = f.run();
+    const unchanged = await f.run();
     expect(f.workVisits, 'unchanged progress must not enter either query’s Work projection').toEqual([0, 0]);
     expect(f.visits, 'unchanged progress must not traverse either admitted accounting population').toEqual([0, 0]);
     expect(unchanged).toBe(first);
     f.update({ work: [{ query: f.queries[0]!, status: 'unsupported', errorCode: 'NOT_REPOSITORY' }, f.input().work[1]!] });
     f.reset();
-    const changed = f.run();
+    const changed = await f.run();
     expect(changed.results[0]?.sources.find(source => source.source === 'work')?.status).toBe('unsupported');
     expect(changed.results[1]).toBe(first.results[1]);
     expect(f.workVisits[1], 'a sibling Work settlement must not enter this query’s Work projection').toBe(0);
     expect(f.visits[1], 'a sibling Work settlement must not project this accounting population').toBe(0);
-    expectParity(changed, f.fresh());
+    expectParity(changed, await f.fresh());
 });
 
 it('retains Coach as stale when a new finite read replaces its private evidence', async () => {
     const f = await fixture();
-    const previous = f.run();
-    const replacement = projectUsageQueryBatch({ ...f.input(), accounting: new Map(f.input().accounting),
+    const previous = await f.run();
+    const replacement = await projectUsageQueryBatch({ ...f.input(), accounting: new Map(f.input().accounting),
         previous, admittedPrevious: undefined });
     expect(replacement.results[0]?.coach?.currentness).toBe('stale');
 });
@@ -126,7 +126,7 @@ it('clears prior refusal metadata when a replacement holds no accounting or priv
     f.update({ accounting: new Map(refused),
         howYouWork: f.queries.map(query => ({ query, errorCode: 'permission_denied' })),
         settledHowYouWorkQueries: new Set(f.queries.map(getUsageQueryKey)) });
-    const previous = f.run();
+    const previous = await f.run();
     for (const slice of previous.results) {
         expect(slice.accounting).toBeUndefined();
         expect(slice.howYouWork?.intervals).toBeNull();
@@ -134,7 +134,7 @@ it('clears prior refusal metadata when a replacement holds no accounting or priv
             .toEqual(['accounting', 'how_you_work'].map(source => ({ source, status: 'error', errorCode: 'permission_denied' })));
     }
     const accounting = new Map(refused.map(([key, snapshot]) => [key, { query: snapshot.query, status: 'pending' as const }]));
-    const replacement = projectUsageQueryBatch({ ...f.input(), accounting, previous, admittedPrevious: undefined,
+    const replacement = await projectUsageQueryBatch({ ...f.input(), accounting, previous, admittedPrevious: undefined,
         settledHowYouWorkQueries: new Set(), howYouWork: undefined,
         priorSlices: new Map(previous.results.map(slice => [slice.key, slice])) });
     for (const slice of replacement.results) {
@@ -148,34 +148,34 @@ it('clears prior refusal metadata when a replacement holds no accounting or priv
 
 it('updates replacements, comparison, staged evidence, quota, labels and consumed settings like a fresh projection', async () => {
     const f = await fixture();
-    f.run();
-    const check = (change: Partial<Parameters<typeof projectUsageQueryBatch>[0]>) => {
+    await f.run();
+    const check = async (change: Partial<Parameters<typeof projectUsageQueryBatch>[0]>) => {
         f.update(change);
-        const next = f.run();
-        expectParity(next, f.fresh());
+        const next = await f.run();
+        expectParity(next, await f.fresh());
         return next;
     };
     const key = getUsageQueryKey(f.queries[0]!);
     const snapshot = f.input().accounting.get(key)!;
     f.input().accounting.set(key, { ...snapshot, asOfMs: 2100, value: { ...snapshot.value!, totals: {
         ...snapshot.value!.totals, eventCount: 20 } } });
-    expect(check({}).results[0]?.accounting?.totals.eventCount).toBe(20);
+    expect((await check({})).results[0]?.accounting?.totals.eventCount).toBe(20);
     const comparisonKey = getUsageQueryKey(resolveUsageComparisonQuery(f.queries[0]!)!);
     const comparison = f.input().accounting.get(comparisonKey)!;
     f.input().accounting.set(comparisonKey, { ...comparison, value: { ...comparison.value!, totals: {
         ...comparison.value!.totals, eventCount: 30 } } });
-    expect(check({}).results[0]?.comparison?.accounting?.totals.eventCount).toBe(30);
+    expect((await check({})).results[0]?.comparison?.accounting?.totals.eventCount).toBe(30);
     const staged = new Map<string, readonly UsageQuerySourceState[]>([[key, [{ source: 'sessions', status: 'pending' }]]]);
-    check({ howYouWorkSourcesByQuery: staged });
+    await check({ howYouWorkSourcesByQuery: staged });
     staged.set(key, [{ source: 'sessions', status: 'available' }]);
-    check({ settledHowYouWorkQueries: new Set([key]), howYouWork: [{ query: f.queries[0]!, errorCode: 'feature_unsupported' }] });
-    expect(check({ quota: { status: 'available', value: [], asOfMs: 2200 } }).results.every(slice =>
+    await check({ settledHowYouWorkQueries: new Set([key]), howYouWork: [{ query: f.queries[0]!, errorCode: 'feature_unsupported' }] });
+    expect((await check({ quota: { status: 'available', value: [], asOfMs: 2200 } })).results.every(slice =>
         slice.sources.find(source => source.source === 'quota')?.status === 'available')).toBe(true);
-    check({ sourceLocations: [{ machineId: 'machine-a', displayLocation: 'Current machine' }] });
+    await check({ sourceLocations: [{ machineId: 'machine-a', displayLocation: 'Current machine' }] });
     storage.setState({ settings: { ...settingsDefaults, usageNightHoursV1: { startHour: 22, endHour: 6 } } });
-    check({});
+    await check({});
     storage.setState({ settings: { ...storage.getState().settings, usageModelPriceOverridesV1: { custom: { kind: 'rates', inputUsdPerMillion: 1, outputUsdPerMillion: 2 } } } });
-    check({});
+    await check({});
 });
 
 
@@ -184,12 +184,12 @@ it('keeps the mixed-batch projection path when only its quota member changes', a
     const quotaQuery = normalizeUsageQuery({ ...f.queries[1]!, includeAccounting: false, includeComparison: false,
         includeContributions: false, includeSessionEvidence: false, includeWorkEvidence: false, includeActivity: false });
     f.update({ queries: [f.queries[0]!, quotaQuery] });
-    f.run(); f.run();
-    const before = f.run();
+    await f.run(); await f.run();
+    const before = await f.run();
     f.update({ pools: [{ query: quotaQuery, value: [] }] });
-    const changed = f.run();
+    const changed = await f.run();
     expect(changed.results[0]).toBe(before.results[0]);
-    expectParity(changed, f.fresh());
+    expectParity(changed, await f.fresh());
 });
 
 it('keeps every Usage view and Coach consistent through the UI read model and Action dispatch at realistic scale', async () => {
@@ -253,7 +253,7 @@ it('keeps every Usage view and Coach consistent through the UI read model and Ac
     f.update({ queries, accounting: new Map(accounting.map(row => [getUsageQueryKey(row.query), row])), work, howYouWork,
         quota, evidenceQueries: howYouWork.map(row => row.query), settledHowYouWorkQueries: new Set(howYouWork.map(row => getUsageQueryKey(row.query))),
         calendarQueryKeys: new Set(queries.map(getUsageQueryKey)) });
-    const ui = f.run();
+    const ui = await f.run();
     // Substitute only authenticated transport, keeping Action admission,
     // aggregation, strict result validation and CLI delivery real.
     const executor = createActionExecutor({ usageActions: { query: async () => resolveUsagePageAggregation({

@@ -1,4 +1,5 @@
 import { bundledUsageModelPriceCatalog } from '../usageModelPriceCatalog.js';
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { applyUsageCoachPreferences, evaluateUsageCoach } from './evaluateUsageCoach.js';
 import { USAGE_COACH_DETECTOR_IDS, UsageCoachEvaluationSchema, type UsageCoachEvaluationInput,
@@ -20,6 +21,39 @@ const composition: UsagePromptComposition = { v: 1, evidenceId: 'prompt', sessio
     components: [component], nativePrefix: null, contextWindowTokens: null };
 
 describe('evidence-bound usage coach', () => {
+    it('sends one canonical SHA-256 input per finding to the native digest and preserves its full key and state', async () => {
+        const duplicate = { ...composition, components: [component, { ...component, sourceId: '2'.repeat(64) }] };
+        const input = { ...base, composition: [duplicate, { ...duplicate, evidenceId: 'earlier', observedAtMs: 8 }],
+            admittedRemedies: [{ detectorId: 'duplicated_instructions', evidenceIds: ['earlier', duplicate.evidenceId],
+                remedy: { kind: 'setting', anchor: 'instructions', value: true } }],
+        } satisfies UsageCoachEvaluationInput;
+        const portable = evaluateUsageCoach(input, bundledUsageModelPriceCatalog);
+        expect(portable.findings).toHaveLength(1);
+        const suppression = { suppressions: [{ kind: 'snoozed' as const, untilMs: 2_000, evidenceKey: portable.findings[0]!.evidenceKey }] };
+        const calls: Uint8Array[] = [];
+        const nativeSha256 = async (bytes: Uint8Array) => {
+            calls.push(bytes);
+            return createHash('sha256').update(bytes).digest();
+        };
+        const evaluateNative = (evidence: typeof input.composition, previousEvaluation?: typeof portable) => evaluateUsageCoach(
+            { ...input, composition: evidence, previousEvaluation }, bundledUsageModelPriceCatalog, undefined, nativeSha256);
+        const native = await evaluateNative([...input.composition].reverse());
+        expect(calls).toHaveLength(1);
+        expect(native).toEqual(portable);
+        expect(native.findings[0]?.action?.evidenceKey).toBe(portable.findings[0]?.evidenceKey);
+        expect(applyUsageCoachPreferences(native, suppression, 1_000).findings[0]?.state.snoozedUntilMs).toBe(2_000);
+
+        const progressed = await evaluateUsageCoach({ ...input, asOfMs: (input.asOfMs ?? 0) + 1,
+            previousEvaluation: native }, bundledUsageModelPriceCatalog, undefined, nativeSha256);
+        expect(progressed.asOfMs).toBe((input.asOfMs ?? 0) + 1);
+        expect(progressed.findings[0]?.evidenceKey).toBe(native.findings[0]?.evidenceKey);
+        expect(calls, 'progress with the same bound facts must reuse its admitted digest').toHaveLength(1);
+
+        const changed = await evaluateNative([{ ...duplicate, evidenceId: 'replacement' }, input.composition[1]!], progressed);
+        expect(calls).toHaveLength(2);
+        expect(changed.findings[0]?.action).toBeNull();
+        expect(applyUsageCoachPreferences(changed, suppression, 1_000).findings[0]?.state.snoozedUntilMs).toBeNull();
+    });
     it('does not inspect disabled check evidence, including model Off', () => {
         const detail = { coverage: 'partial' as const, get modelRequests(): never { throw new Error('Disabled model was evaluated'); } };
         expect(result({ detail, preferences: { v: 1, disabledChecks: [], modelSuggestion: 'off' } }, 'model_misfit').status).toBe('disabled');

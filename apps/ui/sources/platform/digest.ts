@@ -20,6 +20,10 @@ function hasWebCryptoSubtleDigest(): boolean {
     return typeof cryptoObj?.subtle?.digest === 'function';
 }
 
+export function hasPlatformDigest(): boolean {
+    return !isWebRuntime() || hasWebCryptoSubtleDigest();
+}
+
 function createWebCryptoUnavailableError(operation: string): Error {
     const origin =
         typeof window !== 'undefined' && window.location && typeof window.location.origin === 'string'

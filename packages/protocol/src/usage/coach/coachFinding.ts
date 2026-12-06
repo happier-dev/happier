@@ -245,6 +245,8 @@ export interface UsageCoachEvaluationInput {
     pricingOverrides?: UsageModelPriceOverridesV1;
     composition?: readonly UsagePromptComposition[];
     compositionCoverage?: 'complete' | 'partial' | 'unknown';
+    /** Previous evaluation admitted by the same projection, never a transport input. */
+    previousEvaluation?: UsageCoachEvaluation;
     admittedRemedies?: readonly UsageCoachAdmittedRemedy[];
     findingStates?: readonly { detectorId: UsageCoachDetectorId; evidenceKey: string;
         state: z.infer<typeof UsageCoachFindingStateSchema> }[];

@@ -1,6 +1,6 @@
 import { USAGE_COACH_APPLY_ACTION_ID } from '../usageActionIdsV1.js';
 import type { UsageCoachSuppressionStateV1 } from './coachActions.js';
-import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
+import { computeCanonicalDomainSeparatedDigest, type NativeSha256 } from '../../crypto/canonicalDigest.js';
 import { selectLatestUsageMcpBindingWindows } from './usageMcpBindingUsage.js';
 import { resolveUsageCostBasis, createUsageModelCostEstimator, type UsagePricingReuse } from '../usageCostProjection.js';
 import type { UsageModelPriceCatalog } from '../usageModelPriceSchemas.js';
@@ -139,8 +139,22 @@ export function projectRetainedCoachConfiguration(
     return undefined;
 }
 
+function findingIdentityTail({ measurements, basis, classification, cacheCauses, modelComparison }: Pick<UsageCoachFinding,
+    'measurements' | 'basis' | 'classification' | 'cacheCauses' | 'modelComparison'>): string[] {
+    // Chart samples are presentation. Cache-cause facts can change the evidence identity.
+    return [JSON.stringify(measurements), basis.method, classification,
+        JSON.stringify(cacheCauses === undefined ? {} : { cacheCauses }),
+        ...(modelComparison ? [JSON.stringify(modelComparison)] : [])];
+}
+
 export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCatalog: UsageModelPriceCatalog,
-    pricingReuse?: UsagePricingReuse): UsageCoachEvaluation {
+    pricingReuse?: UsagePricingReuse): UsageCoachEvaluation;
+export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCatalog: UsageModelPriceCatalog,
+    pricingReuse: UsagePricingReuse | undefined, hash: NativeSha256): UsageCoachEvaluation | Promise<UsageCoachEvaluation>;
+export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCatalog: UsageModelPriceCatalog,
+    pricingReuse: UsagePricingReuse | undefined, hash: NativeSha256 | undefined): UsageCoachEvaluation | Promise<UsageCoachEvaluation>;
+export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCatalog: UsageModelPriceCatalog,
+    pricingReuse?: UsagePricingReuse, hash?: NativeSha256): UsageCoachEvaluation | Promise<UsageCoachEvaluation> {
     // A failed Account read is not evidence that the user enabled every check.
     const preferences = input.preferences === null ? null : UsageCoachPreferencesV1Schema.parse(input.preferences ?? {});
     const enabled = (id: UsageCoachDetectorId) => preferences !== null && !detectorDisabled(preferences, id);
@@ -209,9 +223,7 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCat
         coverage: UsageCoachFinding['coverage'] = detail?.coverage ?? 'partial',
         modelComparison?: UsageCoachFinding['modelComparison'],
         classification: UsageCoachFinding['classification'] = 'informational',
-        details: Pick<UsageCoachFinding, 'cacheCauses' | 'evidenceSeries'> = {}): UsageCoachConceptEvaluation => {
-        // Suppression/remedy identity remains independent of presentation chronology.
-        const identityEvidence = [...evidence].sort((a, b) => a.id.localeCompare(b.id) || a.observedAtMs - b.observedAtMs);
+        details: Pick<UsageCoachFinding, 'cacheCauses' | 'evidenceSeries'> = {}): UsageCoachConceptEvaluation | Promise<UsageCoachConceptEvaluation> => {
         evidence.sort((a, b) => a.observedAtMs - b.observedAtMs || a.id.localeCompare(b.id));
         const evidenceBasis = basis(detectorId);
         if (measurements.some(row => row.unit === 'currency' && row.costKind === 'api_equivalent')) {
@@ -221,22 +233,34 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCat
                 sourceKind: 'price_catalog', asOf: priceDate.toISOString().slice(0, 10) });
             evidenceBasis.limitations.push(`API-equivalent pricing uses U10 catalog ${catalog.provenance.revision}; not an invoice or plan-quota conversion.`);
         }
-        // The requested query key already identifies its range/calendar. An open
-        // query's witnessed display end advances without changing these facts.
-        // Presentation samples reuse this finding's evidence; adding a chart does not retire its dismissal or remedy identity.
-        const { evidenceSeries: _evidenceSeries, ...evidenceDetails } = details;
-        const evidenceKey = computeCanonicalDomainSeparatedDigest('happier.usage.coach.finding.v1',
-            [detectorId, input.queryKey, summaryCode, JSON.stringify(identityEvidence), JSON.stringify(measurements),
-                evidenceBasis.method, classification, JSON.stringify(evidenceDetails),
-                ...(modelComparison ? [JSON.stringify(modelComparison)] : [])]);
-        const state = input.findingStates?.find(row => row.detectorId === detectorId && row.evidenceKey === evidenceKey)?.state
-            ?? { dismissed: false, snoozedUntilMs: null, applied: null };
-        return { detectorId, requiredEvidence: [capability], status: 'finding', finding: {
-            detectorId, evidenceKey, queryKey: input.queryKey, period: input.period, asOfMs: input.asOfMs,
-            currentness: input.currentness, coverage, severity: classification === 'cost_linked' ? 'warning' : 'info',
-            classification, basis: evidenceBasis, summaryCode, evidence, measurements, remedy: null,
-            action: null, state, ...details, ...(modelComparison ? { modelComparison } : {}),
-        } };
+        const identityTail = findingIdentityTail({ measurements, basis: evidenceBasis, classification, cacheCauses: details.cacheCauses, modelComparison });
+        const present = (evidenceKey: string, presentedEvidence = evidence): UsageCoachConceptEvaluation => {
+            const state = input.findingStates?.find(row => row.detectorId === detectorId && row.evidenceKey === evidenceKey)?.state
+                ?? { dismissed: false, snoozedUntilMs: null, applied: null };
+            return { detectorId, requiredEvidence: [capability], status: 'finding', finding: {
+                detectorId, evidenceKey, queryKey: input.queryKey, period: input.period, asOfMs: input.asOfMs,
+                currentness: input.currentness, coverage, severity: classification === 'cost_linked' ? 'warning' : 'info',
+                classification, basis: evidenceBasis, summaryCode, evidence: presentedEvidence, measurements, remedy: null,
+                action: null, state, ...details, ...(modelComparison ? { modelComparison } : {}),
+            } };
+        };
+        const previous = input.previousEvaluation?.findings.find(row => row.detectorId === detectorId
+            && row.queryKey === input.queryKey && row.summaryCode === summaryCode);
+        if (previous && previous.evidence.length === evidence.length) {
+            const previousTail = findingIdentityTail(previous);
+            if (previousTail.length === identityTail.length && identityTail.every((part, index) => part === previousTail[index])
+                && evidence.every((row, index) => {
+                    const prior = previous.evidence[index]!;
+                    return row.kind === prior.kind && row.id === prior.id && row.observedAtMs === prior.observedAtMs;
+                })) return present(previous.evidenceKey, previous.evidence);
+        }
+        // Identity order is independent of chronology. The query key binds the
+        // range and calendar. An advancing witnessed display end is presentation.
+        const identityEvidence = [...evidence].sort((a, b) => a.id.localeCompare(b.id) || a.observedAtMs - b.observedAtMs);
+        const domain = 'happier.usage.coach.finding.v1';
+        const parts = [detectorId, input.queryKey, summaryCode, JSON.stringify(identityEvidence), ...identityTail];
+        return hash ? computeCanonicalDomainSeparatedDigest(domain, parts, hash).then(present)
+            : present(computeCanonicalDomainSeparatedDigest(domain, parts));
     };
     const ref = (kind: UsageCoachFinding['evidence'][number]['kind'], row: { evidenceId: string; observedAtMs: number }) =>
         ({ kind, id: row.evidenceId, observedAtMs: row.observedAtMs });
@@ -376,7 +400,7 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCat
         return premiums.reduce<number>((sum, value) => sum + value!, 0) / cacheSpend;
     };
 
-    const evaluations = USAGE_COACH_DETECTOR_IDS.map((id): UsageCoachConceptEvaluation => {
+    const evaluations = USAGE_COACH_DETECTOR_IDS.map((id): UsageCoachConceptEvaluation | Promise<UsageCoachConceptEvaluation> => {
         const capability = USAGE_COACH_REQUIRED_EVIDENCE[id][0];
         if (preferences === null) return insufficient(id, capability);
         if (!enabled(id)) return { detectorId: id, requiredEvidence: [capability], status: 'disabled' };
@@ -723,10 +747,14 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCat
             default: return insufficient(id, capability);
         }
     });
-    const result: UsageCoachEvaluation = { v: 1, queryKey: input.queryKey, period: input.period, asOfMs: input.asOfMs,
-        currentness: input.currentness, evaluations,
-        findings: evaluations.flatMap(row => row.status === 'finding' ? [row.finding] : []),
-        unavailableChecks: [{ check: 'fast_mode', reason: 'not_available' }, { check: 'scheduled_interval_vs_ttl', reason: 'not_available' }],
+    const present = (resolved: UsageCoachConceptEvaluation[]): UsageCoachEvaluation => {
+        const result: UsageCoachEvaluation = { v: 1, queryKey: input.queryKey, period: input.period, asOfMs: input.asOfMs,
+            currentness: input.currentness, evaluations: resolved,
+            findings: resolved.flatMap(row => row.status === 'finding' ? [row.finding] : []),
+            unavailableChecks: [{ check: 'fast_mode', reason: 'not_available' }, { check: 'scheduled_interval_vs_ttl', reason: 'not_available' }],
+        };
+        return admitUsageCoachRemedies(result, input.admittedRemedies ?? []);
     };
-    return admitUsageCoachRemedies(result, input.admittedRemedies ?? []);
+    return evaluations.every((evaluation): evaluation is UsageCoachConceptEvaluation => !(evaluation instanceof Promise))
+        ? present(evaluations) : Promise.all(evaluations).then(present);
 }

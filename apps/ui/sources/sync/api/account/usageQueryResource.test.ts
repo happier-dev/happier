@@ -1166,8 +1166,8 @@ describe('usage query captured Resource adapter', () => {
     const batch = readUiUsageQueryBatch(captured, { queries: [
       activity,
       normalizeUsageQuery({ ...coach, period: { relative: '90days' } }),
-    ] }, undefined, undefined, { onProgress: project => {
-      const slice = project().results.find(result => result.key === getUsageQueryKey(activity));
+    ] }, undefined, undefined, { onProgress: async project => {
+      const slice = (await project()).results.find(result => result.key === getUsageQueryKey(activity));
       if (slice?.pending === false) activityAdmitted = slice.howYouWork?.sessionCoverage?.admitted ?? 0;
     } });
     try {
@@ -1496,8 +1496,10 @@ describe('usage query captured Resource adapter', () => {
         let batch: Awaited<ReturnType<typeof readUiUsageQueryBatch>>;
         try {
           batch = await readUiUsageQueryBatch(captured, { queries: [query] }, undefined, undefined, {
-            onProgress: project => {
-              summaryPublished ||= project().results[0]?.howYouWork?.intervals?.agentTimeMs === 600;
+            onProgress: async project => {
+              const projected = project();
+              const batch = projected instanceof Promise ? await projected : projected;
+              summaryPublished ||= batch.results[0]?.howYouWork?.intervals?.agentTimeMs === 600;
             },
           });
         } finally {
@@ -3265,7 +3267,7 @@ describe('usage query captured Resource adapter', () => {
     const detail = normalizeUsageQuery({ ...summary, includeSessionEvidence: true });
     const publications: Awaited<ReturnType<typeof readUiUsageQueryBatch>>[] = [];
     const reading = readUiUsageQueryBatch(captured, { queries: [summary, detail] }, undefined, undefined,
-      { onProgress: project => { publications.push(project()); } });
+      { onProgress: async project => { publications.push(await project()); } });
     let initial: NonNullable<Awaited<ReturnType<typeof readUiUsageQueryBatch>>['results'][number]['howYouWork']>['agentCalendar'];
     let observationReads = 0;
     try {
@@ -6428,9 +6430,10 @@ describe('usage query captured Resource adapter', () => {
           const controller = new AbortController();
           const reason = new DOMException('View left after private publication', 'AbortError');
           const reading = readUiUsageQueryBatch(captured, { queries: [query] }, controller.signal, current[index], {
-            onProgress(project) {
+            async onProgress(project) {
               projections[index] = project;
-              const batch = project();
+              const projected = project();
+              const batch = projected instanceof Promise ? await projected : projected;
               if (batch.results[0]?.pending === false) {
                 current[index] = batch;
                 if (phase === 'cancelled') controller.abort(reason);
@@ -6454,7 +6457,7 @@ describe('usage query captured Resource adapter', () => {
       }));
       expect(retained.size, 'private generations retire with their replaced query admission').toBe(expected.size);
       expect([...retained].every(slice => expected.has(slice))).toBe(true);
-      expect(projections.map(project => project().results[0]?.howYouWork?.sessionCoverage?.admitted)).toEqual([1, 1]);
+      expect(await Promise.all(projections.map(async project => (await project()).results[0]?.howYouWork?.sessionCoverage?.admitted))).toEqual([1, 1]);
     } finally { inspector.disconnect(); }
   });
 
@@ -6713,9 +6716,9 @@ describe('usage query captured Resource adapter', () => {
         // observer through V8's error stack, independently of the read owner.
         const reason = new DOMException('Cancelled finite read', 'AbortError');
         let projection: UsageQueryReprojection | undefined;
-        const onProgress = (project: UsageQueryReprojection) => {
+        const onProgress = async (project: UsageQueryReprojection) => {
           projection = project;
-          project();
+          await project();
           controller.abort(reason);
         };
         const observer = new WeakRef(onProgress);
@@ -6740,7 +6743,7 @@ describe('usage query captured Resource adapter', () => {
       await new Promise<void>((resolve, reject) => inspector.post('HeapProfiler.collectGarbage', error => error ? reject(error) : resolve()));
       expect(observers.filter(observer => observer.deref() !== undefined).length,
         'four cancelled reads retain zero retired progress observers').toBe(0);
-      expect(retained.map(project => project().results[0]?.key)).toEqual(Array(4).fill(getUsageQueryKey(query)));
+      expect(await Promise.all(retained.map(async project => (await project()).results[0]?.key))).toEqual(Array(4).fill(getUsageQueryKey(query)));
     } finally { inspector.disconnect(); }
   });
 
@@ -7133,8 +7136,8 @@ describe('usage query captured Resource adapter', () => {
       const publications: string[][][] = [];
       heldSecondSelection = createDeferred<void>();
       const batch = readUiUsageQueryBatch(captured, { queries: poolQueries }, undefined, undefined, {
-        onProgress: project => {
-          const states = project().results.map(slice => slice.pools?.map(pool => pool.selection.status) ?? []);
+        onProgress: async project => {
+          const states = (await project()).results.map(slice => slice.pools?.map(pool => pool.selection.status) ?? []);
           if (states.some(pools => pools[0] === 'available' && pools[1] === 'pending')) publications.push(states);
         },
       });
@@ -7987,8 +7990,8 @@ describe('usage query captured Resource adapter', () => {
       includeQuotaExactHistory: exact, includeAccounting: false, includeCoach: false,
       includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false });
     const settledSources = new Set<string>();
-    const reading = readUiUsageQueryBatch(captured, { queries: [query] }, undefined, undefined, { onProgress: (project) => {
-      for (const read of project().results[0]?.quota ?? []) {
+    const reading = readUiUsageQueryBatch(captured, { queries: [query] }, undefined, undefined, { onProgress: async (project) => {
+      for (const read of (await project()).results[0]?.quota ?? []) {
         if (read.pageFacts) settledSources.add(read.source.ref.accountId);
       }
     } });
@@ -8322,7 +8325,7 @@ describe('usage query captured Resource adapter', () => {
       pendingWitnessResponse = witnessResponse?.promise;
       let progress: Batch | undefined;
       const reading = readUiUsageQueryBatch(captured, { queries: [sibling, exact] }, undefined, undefined,
-        { onProgress: reproject => { progress = reproject(); } });
+        { onProgress: async reproject => { progress = await reproject(); } });
       let failed: Batch;
       try {
         await expect.poll(() => exactRanges.length).toBe(1);
@@ -8780,7 +8783,7 @@ describe('usage query captured Resource adapter', () => {
     expect(unhydratedSlice.quota?.[0]?.pageFacts).toMatchObject({ historyStatus: 'complete', resetWitness: { id: 'second' } });
     const unhydratedRevisions: typeof unhydratedSettled[] = [];
     await readUiUsageQueryBatch(captured, { queries: [unhydratedQuery] }, undefined, unhydratedSettled,
-      { onProgress: project => { unhydratedRevisions.push(project()); } });
+      { onProgress: async project => { unhydratedRevisions.push(await project()); } });
     expect(unhydratedRevisions.length).toBeGreaterThan(0);
     for (const revision of unhydratedRevisions) {
       const slice = revision.results[0]!;
@@ -8844,7 +8847,7 @@ describe('usage query captured Resource adapter', () => {
       const revisions: Awaited<ReturnType<typeof readUiUsageQueryBatch>>[] = [];
       const settledBatch = decodeUsageQueryResource(entry.getSnapshot().value!);
       await readUiUsageQueryBatch(captured, { queries: [query] }, undefined, settledBatch,
-        { onProgress: project => { revisions.push(project()); } });
+        { onProgress: async project => { revisions.push(await project()); } });
       expect(revisions.length).toBeGreaterThan(0);
       for (const revision of revisions) {
         const slice = revision.results[0]!;
@@ -8855,7 +8858,7 @@ describe('usage query captured Resource adapter', () => {
       // warm. The admitted cache reading is still settled for that new entry.
       const newlyBatchedRevisions: typeof revisions = [];
       await readUiUsageQueryBatch(captured, { queries: [query] }, undefined, undefined,
-        { onProgress: project => { newlyBatchedRevisions.push(project()); } });
+        { onProgress: async project => { newlyBatchedRevisions.push(await project()); } });
       for (const revision of newlyBatchedRevisions) {
         const slice = revision.results[0]!;
         expect.soft(projectUsagePlans(slice.quota ?? [], now, slice.pools, slice.sources).tightest?.window.remainingFraction).toBe(0.6);
@@ -8940,7 +8943,7 @@ describe('usage query captured Resource adapter', () => {
         const protectedRevisions: typeof revisions = [];
         const reads = [query, normalizeUsageQuery({ ...query, granularity: 'hour' })].map(nextQuery =>
           readUiUsageQueryBatch(captured, { queries: [nextQuery] }, undefined, settledBatch,
-            { onProgress: project => { protectedRevisions.push(project()); } }));
+            { onProgress: async project => { protectedRevisions.push(await project()); } }));
         try {
           await expect.poll(() => protectedRevisions.length).toBeGreaterThanOrEqual(2);
           await flushHookEffects({ cycles: 20 });
@@ -9664,7 +9667,7 @@ describe('usage query captured Resource adapter', () => {
     const detail = normalizeUsageQuery({ ...summary, includeTranscriptEvidence: true });
     let progress: Awaited<ReturnType<typeof readUiUsageQueryBatch>> | undefined;
     const reading = readUiUsageQueryBatch(captured, { queries: [summary, detail] }, undefined, undefined,
-      { onProgress: project => { progress = project(); } });
+      { onProgress: async project => { progress = await project(); } });
     const slice = (query: typeof summary) => progress?.results.find(row => row.key === getUsageQueryKey(query));
     try {
       await expect.poll(() => sessionRequests().some(request => request.path.endsWith('/messages'))).toBe(true);
@@ -13218,7 +13221,7 @@ describe('usage query Work composition', () => {
       vi.useFakeTimers();
       const started = Date.now();
       let settled = false;
-      const reading = readUiUsageQueryBatch(captured, { queries }, undefined, undefined, { onProgress: project => { project(); } })
+      const reading = readUiUsageQueryBatch(captured, { queries }, undefined, undefined, { onProgress: async project => { await project(); } })
         .then(result => { settled = true; return result; });
       try {
         accounting[0]!.resolve();
@@ -13724,7 +13727,7 @@ describe('usage query Work composition', () => {
     expect(observedWork).toMatchObject({ status: 'stale', errorCode: 'work_evidence_failed' });
     const workProgress: typeof observedWork[] = [];
     const retried = await readUiUsageQueryBatch(captured, { queries: [query] }, undefined, partialFailure,
-      { onProgress: project => { workProgress.push(project().results[0]!.sources.find(source => source.source === 'work')!); } });
+      { onProgress: async project => { workProgress.push((await project()).results[0]!.sources.find(source => source.source === 'work')!); } });
     expect(workProgress.length).toBeGreaterThan(0);
     expect(workProgress).toContainEqual({ source: 'work', status: 'pending', asOfMs: observedWork.asOfMs });
     expect(workProgress.every(source => source.asOfMs === observedWork.asOfMs),

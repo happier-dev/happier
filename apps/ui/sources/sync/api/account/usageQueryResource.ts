@@ -1745,7 +1745,7 @@ export async function readUiUsageQueryBatch(
         let progress: void | Promise<void> = undefined;
         try {
             if (readOptions.onAccountingSettled) {
-                await readOptions.onAccountingSettled(reproject(signal));
+                await readOptions.onAccountingSettled(await reproject(signal));
                 readOptions.onAccountingSettled = undefined;
             }
             quota = await readOpenedQuotaHistory(context, quotaDemands, accountingNowMs, signal, value => {
@@ -1895,9 +1895,12 @@ export async function readUiUsageQueryBatch(
     let projectionNowMs = accountingNowMs;
     // All effects share this read's lifetime; snapshots are published directly
     // into its entry, never cached or rerun just to advance independent sources.
-    const compose = (projectionSignal: AbortSignal | undefined): UsageQueryBatchResult => {
+    const compose = (projectionSignal: AbortSignal | undefined): UsageQueryBatchResult | Promise<UsageQueryBatchResult> => {
         requireCurrent(context, projectionSignal);
         if (quotaQueries.length) quota = projectUsageEnteredPrices(quota, context.accountLifetime.scope, quotaQueries);
+        const failures = failedActivity && new Map(failedActivity);
+        const projectedWork = work;
+        const suppressions = accountOwner.coachSuppressions;
         const batch = projectUsageQueryBatch({ context, queries, accountingNowMs: projectionNowMs, accounting, priorAccounting, calendarQueryKeys, previous, admittedPrevious,
             prepareAccounting(snapshot, prepare) {
                 const answer = accountingAnswers.get(getUsageQueryKey(snapshot.query));
@@ -1907,32 +1910,46 @@ export async function readUiUsageQueryBatch(
                 if (answer) answer.prepared = prepared;
                 return prepared;
             },
-            work, howYouWork, howYouWorkSourcesByQuery: projectCurrentDetailPhases(), settledHowYouWorkQueries, evidenceQueries, quota, pools, priorSlices, mcpCatalog,
-            coachSuppressions: accountOwner.coachSuppressions,
+            work: projectedWork, howYouWork, howYouWorkSourcesByQuery: projectCurrentDetailPhases(), settledHowYouWorkQueries: new Set(settledHowYouWorkQueries), evidenceQueries, quota, pools, priorSlices, mcpCatalog,
+            coachSuppressions: suppressions,
             sourceLocations: Object.values(readOpenedQuotaScope(context)?.state.machines ?? {}).flatMap(machine => {
                 const displayLocation = readMachineName(machine);
                 return displayLocation ? [{ machineId: machine.id, displayLocation }] : [];
             }) });
-        if (!failedActivity) return batch;
-        return { ...batch, results: batch.results.map(slice => {
-            const failure = failedActivity!.get(slice.key);
-            if (!failure) return slice;
-            const replacement = failure.retained && failure.nowMs !== undefined
-                ? { ...failure.retained, nowMs: failure.nowMs, suppressions: accountOwner.coachSuppressions,
-                    work: work.find(snapshot => getUsageQueryKey(snapshot.query) === slice.key) } : undefined;
-            return projectRetainedUsageActivity(context, slice, failure.prior, failure.errorCode, replacement);
-        }) };
+        const retainActivity = (batch: UsageQueryBatchResult) => {
+            requireCurrent(context, projectionSignal);
+            if (!failures) return batch;
+            return { ...batch, results: batch.results.map(slice => {
+                const failure = failures.get(slice.key);
+                if (!failure) return slice;
+                const replacement = failure.retained && failure.nowMs !== undefined
+                    ? { ...failure.retained, nowMs: failure.nowMs, suppressions,
+                        work: projectedWork.find(snapshot => getUsageQueryKey(snapshot.query) === slice.key) } : undefined;
+                return projectRetainedUsageActivity(context, slice, failure.prior, failure.errorCode, replacement);
+            }) };
+        };
+        return batch instanceof Promise ? batch.then(retainActivity) : retainActivity(batch);
     };
     let projectionPending = true;
+    let projecting: Promise<UsageQueryBatchResult> | undefined;
     let progress: void | Promise<void> = undefined;
     const reproject: UsageQueryReprojection = (projectionSignal, allowance) => {
+        // Progress and accounting settlement consume the same admitted projection.
+        if (projecting) return projecting.then(() => reproject(projectionSignal, allowance));
         if (allowance) { quota = allowance.quota; projectionNowMs = allowance.nowMs; }
-        const batch = compose(projectionSignal);
-        admittedPrevious = batch;
         projectionPending = false;
-        return batch;
+        const projected = compose(projectionSignal);
+        if (!(projected instanceof Promise)) {
+            admittedPrevious = projected;
+            return projected;
+        }
+        projecting = projected.then(batch => {
+            admittedPrevious = batch;
+            return batch;
+        }).finally(() => { projecting = undefined; });
+        return projecting;
     };
-    const projectCurrent = () => projectionPending || !admittedPrevious ? reproject(signal) : admittedPrevious;
+    const projectCurrent = () => projectionPending ? reproject(signal) : projecting ?? admittedPrevious ?? reproject(signal);
     let accountingIssued = accountingAdmissions.length === 0;
     const publish = (): void => {
         projectionPending = true;
@@ -2071,7 +2088,7 @@ export async function readUiUsageQueryBatch(
             if (readOptions?.onAccountingSettled) {
                 await progress;
                 requireCurrent(context, signal);
-                await readOptions.onAccountingSettled(projectCurrent(), failure);
+                await readOptions.onAccountingSettled(await projectCurrent(), failure);
                 readOptions.onAccountingSettled = undefined;
             }
             if (failure) throw failure.error;
@@ -2230,7 +2247,7 @@ export async function readUiUsageQueryBatch(
         requireCurrent(context, signal);
         // Settlement reuses this finite read's last consumed projection. The
         // retained reproject closure still evaluates future presentation wakes.
-        const result = projectCurrent();
+        const result = await projectCurrent();
         if (finishedFacts?.size) {
             const sessions = [...finishedFacts.values()];
             readOptions?.materializeFinishedFacts?.(async () => {
@@ -3543,7 +3560,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                         while (queuedProgress) {
                             const project = queuedProgress;
                             queuedProgress = null;
-                            const content = await contentFor(project(options?.signal));
+                            const content = await contentFor(await project(options?.signal));
                             publishContent(content);
                         }
                     }).finally(() => {
@@ -3569,7 +3586,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                     assertProjectionCurrent();
                     reproject = previousReproject;
                     settledRead = true;
-                    return await contentFor(reproject(options?.signal));
+                    return await contentFor(await reproject(options?.signal));
                 }
                 const retainedProjection = previousReproject && retained.sourcesCurrent && readDemand.length > 0
                     && readDemand.every(demand => demand.allowanceOnly) ? previousReproject : undefined;

@@ -1,4 +1,5 @@
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
+import { digest, hasPlatformDigest } from '@/platform/digest';
 import { projectUsagePlanInsights } from '@happier-dev/protocol/usage/usagePlanInsights';
 import { getUsageQueryKey, resolveUsageQueryPeriod, usageQueryNeedsContributionRows, usageQueryToAnalyticsRequest, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { createUsagePricingReuseResolver, resolveUsagePageAggregation, resolveUsageQuotaPageAggregation, resolveUsageQuotaSourceSnapshot, resolveUsageComparisonQuery, retainUsageQueryResultReferences, retainAccountingReferences, projectUsageAccountingSnapshotPrices,
@@ -40,7 +41,9 @@ export type OpenedQuotaRead = UsageQuotaSourceSnapshot & Readonly<{
 }>;
 
 export type UsageQueryReprojection = (signal?: AbortSignal,
-    allowance?: Readonly<{ quota: OpenedQuotaRead; nowMs: number }>) => UsageQueryBatchResult;
+    allowance?: Readonly<{ quota: OpenedQuotaRead; nowMs: number }>) => UsageQueryBatchResult | Promise<UsageQueryBatchResult>;
+
+const sha256 = (bytes: Uint8Array) => digest('SHA-256', bytes);
 
 /** Presentation derived from the same admitted answer; never serialized with its source. */
 export type PreparedUsageAccountingSnapshot = UsageAccountingSourceSnapshot & Readonly<{
@@ -184,12 +187,12 @@ export function settleUsageQueryProjection(accounting: UsageQueryProjectionInput
     }
 }
 
-export function projectUsageQueryBatch(input: UsageQueryProjectionInput): UsageQueryBatchResult {
-    const { context, queries, accountingNowMs, accounting, priorAccounting, calendarQueryKeys } = input;
-    const retainedState = readProjections.get(accounting);
+export function projectUsageQueryBatch(input: UsageQueryProjectionInput): UsageQueryBatchResult | Promise<UsageQueryBatchResult> {
+    const { context, queries, accountingNowMs, accounting: liveAccounting, priorAccounting, calendarQueryKeys } = input;
+    const retainedState = readProjections.get(liveAccounting);
     const state: ReadProjection = retainedState?.lifetime === context.accountLifetime ? retainedState
         : { lifetime: context.accountLifetime, slices: new Map() };
-    if (state !== retainedState) readProjections.set(accounting, state);
+    if (state !== retainedState) readProjections.set(liveAccounting, state);
     const settingsState = readRegisteredStorageState();
     const openedSettings = readAccountSettingsForScope({ scope: context.accountLifetime.scope,
         focusedScope: settingsState?.settingsScope, focusedSettings: settingsState?.settings ?? settingsDefaults });
@@ -206,19 +209,21 @@ export function projectUsageQueryBatch(input: UsageQueryProjectionInput): UsageQ
     const pricingReuseFor = state.pricingReuseFor ??= createUsagePricingReuseResolver();
     // Accounting reductions belong to the admitted A response, not each quota/selection publication.
     // The Account answer retains the prepared snapshot across finite reads.
-    for (const [key, snapshot] of accounting) {
+    for (const [key, snapshot] of liveAccounting) {
         // Admit references at the existing producer snapshot, not only in
         // the published slice. Source labels/progress may replace wrappers
         // without changing the already admitted contribution population.
         const prepared = input.prepareAccounting(snapshot, retained => {
             const pricedSnapshot = projectUsageAccountingSnapshotPrices(retained, accountSettings.usageModelPriceOverridesV1,
-                bundledUsageModelPriceCatalog, accounting.values(), priorAccounting.get(key)?.value,
+                bundledUsageModelPriceCatalog, liveAccounting.values(), priorAccounting.get(key)?.value,
                 () => retained.value ? pricingReuseFor(retained.value, accountSettings.usageModelPriceOverridesV1, retained.query.costBasis) : undefined);
             const priced = prepareAccountingDelivery(pricedSnapshot, accountingNowMs);
-            return calendarQueryKeys.has(key) ? projectUsageAccountingSnapshotCalendar(priced, accounting.values()) : priced;
+            return calendarQueryKeys.has(key) ? projectUsageAccountingSnapshotCalendar(priced, liveAccounting.values()) : priced;
         });
-        accounting.set(key, prepared);
+        liveAccounting.set(key, prepared);
     }
+    // Keep the admitted operands together while native hashing yields to other sources.
+    const accounting = new Map(liveAccounting);
     const locations = sameStrictJsonValue(state.locations, input.sourceLocations) ? state.locations : input.sourceLocations;
     state.locations = locations;
     const work = new Map(input.work.map(snapshot => [getUsageQueryKey(snapshot.query), snapshot]));
@@ -266,23 +271,26 @@ export function projectUsageQueryBatch(input: UsageQueryProjectionInput): UsageQ
         const inputs = inputsFor(query, key, retained.slice);
         return Object.entries(inputs).some(([name, value]) => value !== retained.inputs[name]);
     });
-    const projected = dirty.length ? projectChangedUsageQueryBatch({ ...input, queries: dirty }, accountSettings) : undefined;
-    const changed = new Map(projected?.results.map(slice => [slice.key, slice]));
-    const results = queries.map(query => {
-        const key = getUsageQueryKey(query);
-        return changed.get(key) ?? state.slices.get(key)!.slice;
-    });
-    const batch = retainUsageQueryResultReferences({ v: 1, results }, state.batch);
-    for (const [index, query] of queries.entries()) {
-        const key = getUsageQueryKey(query);
-        const slice = batch.results[index]!;
-        state.slices.set(key, { inputs: inputsFor(query, key, slice), slice });
-    }
-    state.batch = batch;
-    return batch;
+    const projected = dirty.length ? projectChangedUsageQueryBatch({ ...input, accounting, queries: dirty }, accountSettings) : undefined;
+    const retain = (projected: UsageQueryBatchResult | undefined) => {
+        const changed = new Map(projected?.results.map(slice => [slice.key, slice]));
+        const results = queries.map(query => {
+            const key = getUsageQueryKey(query);
+            return changed.get(key) ?? state.slices.get(key)!.slice;
+        });
+        const batch = retainUsageQueryResultReferences({ v: 1, results }, state.batch);
+        for (const [index, query] of queries.entries()) {
+            const key = getUsageQueryKey(query);
+            const slice = batch.results[index]!;
+            state.slices.set(key, { inputs: inputsFor(query, key, slice), slice });
+        }
+        state.batch = batch;
+        return batch;
+    };
+    return projected instanceof Promise ? projected.then(retain) : retain(projected);
 }
 
-function projectChangedUsageQueryBatch(input: UsageQueryProjectionInput, accountSettings: ProjectionSettings): UsageQueryBatchResult {
+function projectChangedUsageQueryBatch(input: UsageQueryProjectionInput, accountSettings: ProjectionSettings): UsageQueryBatchResult | Promise<UsageQueryBatchResult> {
     const { context, queries, accountingNowMs, accounting, previous, admittedPrevious,
         work, howYouWork, howYouWorkSourcesByQuery, settledHowYouWorkQueries, evidenceQueries, quota, pools, priorSlices, mcpCatalog } = input;
     if (queries.every(query => !query.includeAccounting)) {
@@ -329,26 +337,29 @@ function projectChangedUsageQueryBatch(input: UsageQueryProjectionInput, account
             return [key, { pending: !settledHowYouWorkQueries.has(key), sources: howYouWorkSourcesByQuery.get(key) }];
         })),
         sources: quota.sources,
-    }, bundledUsageModelPriceCatalog);
-    const preferredDetails = applyCoachPreferences(batch, howYouWork ?? [], context.accountLifetime.scope, mcpCatalog, input.coachSuppressions, priorSlices);
-    const preferred = { ...preferredDetails, results: preferredDetails.results.map(projectUsageQueryProfileEvidence) };
-    return { ...preferred, results: preferred.results.map(rawSlice => {
-        const slice = projectAccountingDelivery(rawSlice, accounting, priorSlices.get(rawSlice.key), accountingNowMs);
-        const priorSources = priorSlices.get(slice.key)?.sources;
-        if (!priorSources) return slice;
-        return { ...slice, sources: slice.sources.map(source => {
-            // Protocol owns the entire Work source while it retains an answer.
-            if (source.status !== 'pending' || source.source === 'accounting' || source.source === 'work'
-                || source.source === 'how_you_work' || source.source.startsWith('how_you_work:')) return source;
-            const prior = priorSources.find(candidate => candidate.source === source.source);
-            // Keep the admitted observation's date and failure metadata while
-            // reporting this source's admitted replacement as pending. Consumers
-            // can retain its facts without mistaking them for the current read.
-            if (prior?.status === 'error' || prior?.errorCode) return { ...prior, status: 'pending' as const };
-            return source.asOfMs === undefined && prior?.asOfMs !== undefined
-                ? { ...source, asOfMs: prior.asOfMs } : source;
+    }, bundledUsageModelPriceCatalog, hasPlatformDigest() ? sha256 : undefined);
+    const present = (batch: UsageQueryBatchResult) => {
+        const preferredDetails = applyCoachPreferences(batch, howYouWork ?? [], context.accountLifetime.scope, mcpCatalog, input.coachSuppressions, priorSlices);
+        const preferred = { ...preferredDetails, results: preferredDetails.results.map(projectUsageQueryProfileEvidence) };
+        return { ...preferred, results: preferred.results.map(rawSlice => {
+            const slice = projectAccountingDelivery(rawSlice, accounting, priorSlices.get(rawSlice.key), accountingNowMs);
+            const priorSources = priorSlices.get(slice.key)?.sources;
+            if (!priorSources) return slice;
+            return { ...slice, sources: slice.sources.map(source => {
+                // Protocol owns the entire Work source while it retains an answer.
+                if (source.status !== 'pending' || source.source === 'accounting' || source.source === 'work'
+                    || source.source === 'how_you_work' || source.source.startsWith('how_you_work:')) return source;
+                const prior = priorSources.find(candidate => candidate.source === source.source);
+                // Keep the admitted observation's date and failure metadata while
+                // reporting this source's admitted replacement as pending. Consumers
+                // can retain its facts without mistaking them for the current read.
+                if (prior?.status === 'error' || prior?.errorCode) return { ...prior, status: 'pending' as const };
+                return source.asOfMs === undefined && prior?.asOfMs !== undefined
+                    ? { ...source, asOfMs: prior.asOfMs } : source;
+            }) };
         }) };
-    }) };
+    };
+    return batch instanceof Promise ? batch.then(present) : present(batch);
 }
 
 /** A failed Activity replacement retains its old window, independently of Accounting. */

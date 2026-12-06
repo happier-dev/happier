@@ -251,8 +251,8 @@ it('keeps the accounting date and shows Activity reading after a failed private 
     invalidateUsageQueryResources(captured.accountLifetime);
     const progress = createDeferred<void>();
     let shown = settled;
-    const reading = readUiUsageQueryBatch(captured, input, undefined, settled, { onProgress: project => {
-        shown = project();
+    const reading = readUiUsageQueryBatch(captured, input, undefined, settled, { onProgress: async project => {
+        shown = await project();
         progress.resolve();
     } });
     try {
@@ -343,7 +343,7 @@ it('keeps admitted accounting available when a finite batch recomposes without a
     const beforePosts = posts();
     const accountingStates: string[][] = [];
     const reopened = await readUiUsageQueryBatch(captured, { queries: [query, sibling] }, undefined, inventory,
-        { onProgress: project => { accountingStates.push(project().results.flatMap(slice => slice.sources
+        { onProgress: async project => { accountingStates.push((await project()).results.flatMap(slice => slice.sources
             .filter(source => source.source === 'accounting').map(source => source.status))); } });
     expect(posts()).toBe(beforePosts);
     expect(reopened.results[0]?.accounting).toBe(full.results[0]?.accounting);
@@ -399,7 +399,7 @@ it('keeps admitted accounting available when a finite batch recomposes without a
     invalidateUsageQueryResources(captured.accountLifetime);
     const replacementStates: string[] = [];
     await readUiUsageQueryBatch(captured, { queries: [query] }, undefined, reopened,
-        { onProgress: project => { replacementStates.push(...project().results.flatMap(slice => slice.sources
+        { onProgress: async project => { replacementStates.push(...(await project()).results.flatMap(slice => slice.sources
             .filter(source => source.source === 'accounting').map(source => source.status))); } });
     expect(posts()).toBeGreaterThan(beforePosts);
     expect(replacementStates).toContain('pending');
@@ -454,7 +454,7 @@ it('reprices shared accounting once per tariff across sibling evidence queries a
         const started = performance.now();
         const result = await readUiUsageQueryBatch(captured, { queries: [query,
             normalizeUsageQuery({ ...query, includeTranscriptEvidence: !query.includeTranscriptEvidence })] }, undefined, undefined,
-            { onProgress: project => { const batch = project(); if (batch.results[0]?.accounting) progress.push(batch.results[0].accounting.totals.eventCount); } });
+            { onProgress: async project => { const batch = await project(); if (batch.results[0]?.accounting) progress.push(batch.results[0].accounting.totals.eventCount); } });
         const elapsedMs = performance.now() - started;
         expect(progress.length).toBeGreaterThan(0);
         expect(result.results[0]!.accounting!.contributions).toBeUndefined();

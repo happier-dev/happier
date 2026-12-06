@@ -1,5 +1,6 @@
 import type { UsageCoachPreferencesV1 } from '../account/settings/usageCoachPreferencesV1.js';
 import type { AccountSettings } from '../account/settings/accountSettings.js';
+import type { NativeSha256 } from '../crypto/canonicalDigest.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { getUsageQueryKey, normalizeUsageQuery, resolveUsageQueryPeriod, usageQueryToAnalyticsRequest, usageQueryNeedsContributionRows, type UsageQuery } from '../inputs/usageQuery.js';
 import { hasUsageTimelineDemand, type UsageAnalyticsQueryResponse } from './usageAnalyticsContracts.js';
@@ -94,14 +95,19 @@ export function readUsageAgentAccountingCalendar(slice: UsageQueryResultSlice): 
 }
 
 function projectAdmittedUsageInputs<T>(previous: AdmittedUsageProjection<T> | undefined,
-  inputs: Readonly<Record<string, unknown>>, project: () => T): AdmittedUsageProjection<T> {
+  inputs: Readonly<Record<string, unknown>>, project: () => T): AdmittedUsageProjection<T>;
+function projectAdmittedUsageInputs<T>(previous: AdmittedUsageProjection<T> | undefined,
+  inputs: Readonly<Record<string, unknown>>, project: () => T | Promise<T>): AdmittedUsageProjection<T> | Promise<AdmittedUsageProjection<T>>;
+function projectAdmittedUsageInputs<T>(previous: AdmittedUsageProjection<T> | undefined,
+  inputs: Readonly<Record<string, unknown>>, project: () => T | Promise<T>): AdmittedUsageProjection<T> | Promise<AdmittedUsageProjection<T>> {
   const keys = Object.keys(inputs);
   if (previous && keys.length === Object.keys(previous.inputs).length
     && keys.every(key => inputs[key] === previous.inputs[key])) return previous;
   const value = project();
   // Reconcile a changed admission once, never rebuild/compare unchanged trees
   // for another source's progress publication.
-  return { inputs, value: previous && sameStrictJsonValue(value, previous.value) ? previous.value : value };
+  const admit = (value: T) => ({ inputs, value: previous && sameStrictJsonValue(value, previous.value) ? previous.value : value });
+  return value instanceof Promise ? value.then(admit) : admit(value);
 }
 
 function carryUsageProjectionInputs(value: UsageQueryResultSlice, source: UsageQueryResultSlice): UsageQueryResultSlice {
@@ -693,7 +699,13 @@ export function resolveUsageQuotaPageAggregation(input: Pick<UsagePageAggregatio
   return retainUsageQueryResultReferences({ v: 1, results }, input.previous);
 }
 
-export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fallbackCatalog: UsageModelPriceCatalog): UsageQueryBatchResult {
+export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fallbackCatalog: UsageModelPriceCatalog): UsageQueryBatchResult;
+export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fallbackCatalog: UsageModelPriceCatalog,
+  hash: NativeSha256): UsageQueryBatchResult | Promise<UsageQueryBatchResult>;
+export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fallbackCatalog: UsageModelPriceCatalog,
+  hash: NativeSha256 | undefined): UsageQueryBatchResult | Promise<UsageQueryBatchResult>;
+export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fallbackCatalog: UsageModelPriceCatalog,
+  hash?: NativeSha256): UsageQueryBatchResult | Promise<UsageQueryBatchResult> {
   const pricingOverrides = input.pricingOverrides ?? input.accountSettings?.usageModelPriceOverridesV1;
   const coachPreferences = input.coachPreferences === undefined
     ? input.accountSettings?.usageCoachPreferencesV1 : input.coachPreferences;
@@ -890,7 +902,7 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
     // Source-only initial progress has no observed Coach evidence to retain.
     const retainedCoach = coachPreferences === null || retainedDetail?.coach?.asOfMs === null ? undefined : retainedDetail?.coach;
     const coachSessionCoverage = (detailAuthorized ? detailSnapshot?.coachSessionCoverage : undefined) ?? retainedCoach?.sessionCoverage;
-    const coachFacts = projectAdmittedUsageInputs(admitted?.coach, {
+    const coachFacts = projectAdmittedUsageInputs<UsagePageProjections['coach']['value']>(admitted?.coach, {
       accounting: snapshot?.value, evidence: coachEvidence, hasDetail: admittedDetail !== undefined,
       permissions: admittedDetail?.permissions, startMs, endMs: coachEndMs, asOfMs: coachAsOfMs,
       currentness: coachCurrentness, pricingOverrides, preferences: coachPreferences,
@@ -917,38 +929,30 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
         accounting: snapshot?.value,
         pricingOverrides,
         preferences: coachPreferences,
+        previousEvaluation: admitted?.coach.value,
       }, fallbackCatalog, snapshot?.priceProjection?.input
-        ? pricingReuseFor(snapshot.priceProjection.input, pricingOverrides, query.costBasis) : undefined);
-      const retainedEvaluations = retainedCoach?.evaluations.map(evaluation => {
-        // Retention must not revive evidence that the current evaluator's configuration refuses.
-        const configured = hasPeriod ? projectRetainedCoachConfiguration(coachPreferences, evaluation) : undefined;
-        if (configured) return evaluation.status === 'disabled' && reenabled(evaluation)
-          ? coach?.evaluations.find(row => row.detectorId === evaluation.detectorId) ?? configured : configured;
-        if (evaluation.status === 'disabled' || evaluation.detectorId === 'model_misfit'
-          && coachPreferences?.modelSuggestion === 'complete_only') return evaluation;
-        return evaluation.status === 'finding'
-          ? { ...evaluation, finding: { ...evaluation.finding, currentness: 'stale' as const, remedy: null, action: null } } : evaluation;
-      });
-      const coachProjection = retainedCoach && retainedEvaluations ? { ...retainedCoach, currentness: 'stale' as const,
-        evaluations: retainedEvaluations, findings: retainedEvaluations.flatMap(evaluation => evaluation.status === 'finding' ? [evaluation.finding] : []) } : coach;
-      const digestSuggestion = coachProjection && createUsageCoachDigestSuggestion(query, coachProjection.period);
-      return coachProjection && { ...coachProjection,
-        ...(coachSessionCoverage === undefined ? {} : { sessionCoverage: coachSessionCoverage }),
-        ...(digestSuggestion === undefined ? {} : { digestSuggestion }),
+        ? pricingReuseFor(snapshot.priceProjection.input, pricingOverrides, query.costBasis) : undefined, hash);
+      const retain = (coach: typeof retainedCoach) => {
+        const retainedEvaluations = retainedCoach?.evaluations.map(evaluation => {
+          // Retention must not revive evidence that the current evaluator's configuration refuses.
+          const configured = hasPeriod ? projectRetainedCoachConfiguration(coachPreferences, evaluation) : undefined;
+          if (configured) return evaluation.status === 'disabled' && reenabled(evaluation)
+            ? coach?.evaluations.find(row => row.detectorId === evaluation.detectorId) ?? configured : configured;
+          if (evaluation.status === 'disabled' || evaluation.detectorId === 'model_misfit'
+            && coachPreferences?.modelSuggestion === 'complete_only') return evaluation;
+          return evaluation.status === 'finding'
+            ? { ...evaluation, finding: { ...evaluation.finding, currentness: 'stale' as const, remedy: null, action: null } } : evaluation;
+        });
+        const coachProjection = retainedCoach && retainedEvaluations ? { ...retainedCoach, currentness: 'stale' as const,
+          evaluations: retainedEvaluations, findings: retainedEvaluations.flatMap(evaluation => evaluation.status === 'finding' ? [evaluation.finding] : []) } : coach;
+        const digestSuggestion = coachProjection && createUsageCoachDigestSuggestion(query, coachProjection.period);
+        return coachProjection && { ...coachProjection,
+          ...(coachSessionCoverage === undefined ? {} : { sessionCoverage: coachSessionCoverage }),
+          ...(digestSuggestion === undefined ? {} : { digestSuggestion }),
+        };
       };
+      return coach instanceof Promise ? coach.then(retain) : retain(coach);
     });
-    // For rolling queries, only published coverage or Coach evidence identifies
-    // the current window, including while prior accounting is retained.
-    const comparisonPeriod = 'relative' in query.period
-      ? readWitnessedUsageComparisonPeriod(snapshot?.value, coachFacts.value?.period)
-      : period;
-    const comparisonQuery = resolveUsageComparisonQuery(query, comparisonPeriod);
-    const previousComparison = comparisonQuery && prior?.comparison
-      && getUsageQueryKey(prior.comparison.query) === getUsageQueryKey(comparisonQuery) ? prior.comparison : undefined;
-    const comparisonSnapshot = comparisonQuery ? projectPrices(retainAccountingOnReadFailure(accounting.get(getUsageQueryKey(comparisonQuery)),
-      previousComparison?.accounting, previousComparison?.source.asOfMs)) : undefined;
-    const comparisonSource = projectUsageAccountingReadState('comparison', comparisonSnapshot,
-      previousComparison?.accounting ? previousComparison.source : undefined);
     // The accounting-only envelope is not a private observation. Copy this
     // metadata only when the retained private detail was actually projected.
     const retainedPrivateDetail = detailProjection && detailProjection.detailStatus !== 'unknown' ? retainedDetail : undefined;
@@ -1049,32 +1053,50 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
       quota: query.includeQuota !== false && quota?.value && ['available', 'partial', 'stale'].includes(quota.status) ? quota.value : undefined }));
     const costFactTotals = projectAdmittedUsageInputs(admitted?.costFactTotals, { facts: snapshot?.value?.costFacts, available: snapshot?.value !== undefined },
       () => snapshot?.value === undefined ? undefined : projectUsageCostFactTotals(snapshot.value.costFacts ?? []));
-    const comparisonCostFactTotals = projectAdmittedUsageInputs(admitted?.comparisonCostFactTotals, { facts: comparisonSnapshot?.value?.costFacts,
-      available: comparisonSnapshot?.value !== undefined },
-      () => comparisonSnapshot?.value === undefined ? undefined : projectUsageCostFactTotals(comparisonSnapshot.value.costFacts ?? []));
-    const projections: UsagePageProjections = { accountingReadAtMs: snapshot?.readAtMs, calendar, howYouWork: detailFacts, coach: coachFacts, work: workFacts, mergedOutcomes: mergedFacts,
-      planInsights, costFactTotals, comparisonCostFactTotals };
-    const slice: ProjectedUsageSlice = {
-      key, requestedQuery: query, shownQuery: query,
-      [usagePageProjections]: admitted && Object.entries(projections).every(([field, value]) => admitted[field as keyof UsagePageProjections] === value) ? admitted : projections,
-      ...(snapshot?.value === undefined ? {} : { accounting: projectSourceLocations(snapshot.value), costFactTotals: costFactTotals.value }),
-      planInsights: planInsights.value,
-      ...quotaFields,
-      ...(detailProjection === undefined ? {} : { howYouWork: detailProjection }),
-      ...(coachFacts.value === undefined ? {} : { coach: coachFacts.value }),
-      ...(comparisonQuery ? { comparison: { query: comparisonQuery, source: comparisonSource,
-        ...(comparisonSnapshot?.value === undefined ? {} : { accounting: projectSourceLocations(comparisonSnapshot.value), costFactTotals: comparisonCostFactTotals.value }) } } : {}),
-      ...(workProjection === undefined ? {} : { work: workProjection }),
-      ...(workSummary === undefined ? {} : { workSummary }),
-      ...(publicProfileEvidence === undefined ? {} : { publicProfileEvidence }),
-      ...(mergedFacts.value === undefined ? {} : { mergedOutcomes: mergedFacts.value }),
-      sources,
-      // Qualified phases describe the observations behind the base source,
-      // whose own status owns whether this query is still reading.
-      pending: sources.some(source => !isUsageDetailPhase(source) && isUsageQuerySourceOutstanding(query, source))
-        || (comparisonQuery !== null && isUsageQuerySourceOutstanding(query, comparisonSource)),
+    const projectSlice = (coachFacts: UsagePageProjections['coach']): ProjectedUsageSlice => {
+      // For rolling queries, only published coverage or Coach evidence identifies
+      // the current window, including while prior accounting is retained.
+      const comparisonPeriod = 'relative' in query.period
+        ? readWitnessedUsageComparisonPeriod(snapshot?.value, coachFacts.value?.period)
+        : period;
+      const comparisonQuery = resolveUsageComparisonQuery(query, comparisonPeriod);
+      const previousComparison = comparisonQuery && prior?.comparison
+        && getUsageQueryKey(prior.comparison.query) === getUsageQueryKey(comparisonQuery) ? prior.comparison : undefined;
+      const comparisonSnapshot = comparisonQuery ? projectPrices(retainAccountingOnReadFailure(accounting.get(getUsageQueryKey(comparisonQuery)),
+        previousComparison?.accounting, previousComparison?.source.asOfMs)) : undefined;
+      const comparisonSource = projectUsageAccountingReadState('comparison', comparisonSnapshot,
+        previousComparison?.accounting ? previousComparison.source : undefined);
+      const comparisonCostFactTotals = projectAdmittedUsageInputs(admitted?.comparisonCostFactTotals, { facts: comparisonSnapshot?.value?.costFacts,
+        available: comparisonSnapshot?.value !== undefined },
+        () => comparisonSnapshot?.value === undefined ? undefined : projectUsageCostFactTotals(comparisonSnapshot.value.costFacts ?? []));
+      const projections: UsagePageProjections = { accountingReadAtMs: snapshot?.readAtMs, calendar, howYouWork: detailFacts, coach: coachFacts, work: workFacts, mergedOutcomes: mergedFacts,
+        planInsights, costFactTotals, comparisonCostFactTotals };
+      const slice: ProjectedUsageSlice = {
+        key, requestedQuery: query, shownQuery: query,
+        [usagePageProjections]: admitted && Object.entries(projections).every(([field, value]) => admitted[field as keyof UsagePageProjections] === value) ? admitted : projections,
+        ...(snapshot?.value === undefined ? {} : { accounting: projectSourceLocations(snapshot.value), costFactTotals: costFactTotals.value }),
+        planInsights: planInsights.value,
+        ...quotaFields,
+        ...(detailProjection === undefined ? {} : { howYouWork: detailProjection }),
+        ...(coachFacts.value === undefined ? {} : { coach: coachFacts.value }),
+        ...(comparisonQuery ? { comparison: { query: comparisonQuery, source: comparisonSource,
+          ...(comparisonSnapshot?.value === undefined ? {} : { accounting: projectSourceLocations(comparisonSnapshot.value), costFactTotals: comparisonCostFactTotals.value }) } } : {}),
+        ...(workProjection === undefined ? {} : { work: workProjection }),
+        ...(workSummary === undefined ? {} : { workSummary }),
+        ...(publicProfileEvidence === undefined ? {} : { publicProfileEvidence }),
+        ...(mergedFacts.value === undefined ? {} : { mergedOutcomes: mergedFacts.value }),
+        sources,
+        // Qualified phases describe the observations behind the base source,
+        // whose own status owns whether this query is still reading.
+        pending: sources.some(source => !isUsageDetailPhase(source) && isUsageQuerySourceOutstanding(query, source))
+          || (comparisonQuery !== null && isUsageQuerySourceOutstanding(query, comparisonSource)),
+      };
+      return slice;
     };
-    return slice;
+    return coachFacts instanceof Promise ? coachFacts.then(projectSlice) : projectSlice(coachFacts);
   });
-  return retainUsageQueryResultReferences({ v: 1, results }, input.projectionPrevious ?? input.previous);
+  const retainResults = (resolved: ProjectedUsageSlice[]) =>
+    retainUsageQueryResultReferences({ v: 1, results: resolved }, input.projectionPrevious ?? input.previous);
+  return results.every((slice): slice is ProjectedUsageSlice => !(slice instanceof Promise))
+    ? retainResults(results) : Promise.all(results).then(retainResults);
 }

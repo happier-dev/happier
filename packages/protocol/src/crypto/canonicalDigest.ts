@@ -28,11 +28,13 @@ export function encodeCanonicalLengthDelimited(
     return output;
 }
 
-export function computeCanonicalDomainSeparatedDigest(
-    domain: string,
-    parts: readonly (string | Uint8Array)[],
-): string {
-    return encodeBase64(sha256(encodeCanonicalLengthDelimited([domain, ...parts])), 'base64url');
+export type NativeSha256 = (bytes: Uint8Array) => Promise<Uint8Array>;
+
+export function computeCanonicalDomainSeparatedDigest(domain: string, parts: readonly (string | Uint8Array)[]): string;
+export function computeCanonicalDomainSeparatedDigest(domain: string, parts: readonly (string | Uint8Array)[], hash: NativeSha256): Promise<string>;
+export function computeCanonicalDomainSeparatedDigest(domain: string, parts: readonly (string | Uint8Array)[], hash?: NativeSha256): string | Promise<string> {
+    const bytes = encodeCanonicalLengthDelimited([domain, ...parts]);
+    return hash ? hash(bytes).then(value => encodeBase64(value, 'base64url')) : encodeBase64(sha256(bytes), 'base64url');
 }
 
 /** Private equality commitment at a keyholding resource owner, without exposing the key. */
