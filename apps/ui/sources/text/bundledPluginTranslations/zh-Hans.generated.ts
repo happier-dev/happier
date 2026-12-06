@@ -290,6 +290,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "machineServices.healthSetup.alerts.testSent": "测试已发送",
   "machineServices.healthSetup.alerts.testUnavailable": "警报测试不可用。",
   "machineServices.healthSetup.alerts.turnOff": "关闭警报",
+  "machineServices.healthSetup.checkName": "检查名称",
+  "machineServices.healthSetup.checkName.placeholder": "可选自定义名称",
   "machineServices.healthSetup.endpointGroup": "Endpoint group",
   "machineServices.healthSetup.endpointName": "Endpoint name",
   "machineServices.healthSetup.heartbeat.address": "心跳地址",

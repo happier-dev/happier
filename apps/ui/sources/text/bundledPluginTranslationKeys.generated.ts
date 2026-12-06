@@ -288,6 +288,8 @@ export type BundledPluginTranslationKey =
     | 'machineServices.healthSetup.alerts.testSent'
     | 'machineServices.healthSetup.alerts.testUnavailable'
     | 'machineServices.healthSetup.alerts.turnOff'
+    | 'machineServices.healthSetup.checkName'
+    | 'machineServices.healthSetup.checkName.placeholder'
     | 'machineServices.healthSetup.endpointGroup'
     | 'machineServices.healthSetup.endpointName'
     | 'machineServices.healthSetup.heartbeat.address'
@@ -5206,6 +5208,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "machineServices.healthSetup.alerts.testSent",
   "machineServices.healthSetup.alerts.testUnavailable",
   "machineServices.healthSetup.alerts.turnOff",
+  "machineServices.healthSetup.checkName",
+  "machineServices.healthSetup.checkName.placeholder",
   "machineServices.healthSetup.endpointGroup",
   "machineServices.healthSetup.endpointName",
   "machineServices.healthSetup.heartbeat.address",

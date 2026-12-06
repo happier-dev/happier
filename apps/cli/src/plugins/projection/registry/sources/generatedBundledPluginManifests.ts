@@ -2479,6 +2479,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
       "emptiness",
       "accounts",
       "billing",
+      "economics",
       "policy",
       "settings",
       "mail-delivery",
@@ -2628,6 +2629,12 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
   "notify": {
     "hasRootCommand": true,
     "secondWords": null
+  },
+  "plans": {
+    "hasRootCommand": false,
+    "secondWords": [
+      "reset"
+    ]
   },
   "plugins": {
     "hasRootCommand": false,

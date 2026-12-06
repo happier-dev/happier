@@ -290,6 +290,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "machineServices.healthSetup.alerts.testSent": "Prova inviata",
   "machineServices.healthSetup.alerts.testUnavailable": "La prova dell’avviso non è disponibile.",
   "machineServices.healthSetup.alerts.turnOff": "Disattiva gli avvisi",
+  "machineServices.healthSetup.checkName": "Nome del controllo",
+  "machineServices.healthSetup.checkName.placeholder": "Nome personalizzato facoltativo",
   "machineServices.healthSetup.endpointGroup": "Endpoint group",
   "machineServices.healthSetup.endpointName": "Endpoint name",
   "machineServices.healthSetup.heartbeat.address": "Indirizzo heartbeat",

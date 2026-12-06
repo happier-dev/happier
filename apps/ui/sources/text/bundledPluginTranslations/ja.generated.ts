@@ -290,6 +290,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "machineServices.healthSetup.alerts.testSent": "テスト送信済み",
   "machineServices.healthSetup.alerts.testUnavailable": "アラートのテストは利用できません。",
   "machineServices.healthSetup.alerts.turnOff": "アラートをオフにする",
+  "machineServices.healthSetup.checkName": "チェック名",
+  "machineServices.healthSetup.checkName.placeholder": "任意のカスタム名",
   "machineServices.healthSetup.endpointGroup": "Endpoint group",
   "machineServices.healthSetup.endpointName": "Endpoint name",
   "machineServices.healthSetup.heartbeat.address": "ハートビートのアドレス",
