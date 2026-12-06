@@ -42,7 +42,9 @@ export function useMachineRemoval(
   const machineId = machine.id;
   const execution = useMountedActionExecution(serverId);
   const expectedSettingsScope = useAccountSettingsScope();
-  const providerCatalog = useProviderCatalog(expectedSettingsScope);
+  const providerCatalog = useProviderCatalog(expectedSettingsScope, {
+    enabled: Boolean(machine.revokedAt),
+  });
   const [removing, setRemoving] = React.useState(false);
   const [cleanupPending, setCleanupPending] = React.useState(false);
   const hasDurableProviderCleanup = React.useMemo(() => {
