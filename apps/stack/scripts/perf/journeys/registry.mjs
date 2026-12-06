@@ -13,6 +13,7 @@ import newSessionBorrowedModelPickerMinimum from './newSessionBorrowedModelPicke
 import connectedAccountsMinimum from './connectedAccounts.minimum.json' with { type: 'json' };
 import pluginsSettingsMinimum from './pluginsSettings.minimum.json' with { type: 'json' };
 import storeMinimum from './store.minimum.json' with { type: 'json' };
+import channelsMinimum from './channels.minimum.json' with { type: 'json' };
 import channelsSettingsMinimum from './channelsSettings.minimum.json' with { type: 'json' };
 import externalSessionsBrowseMinimum from './externalSessionsBrowse.minimum.json' with { type: 'json' };
 import externalSessionLinkMinimum from './externalSessionLink.minimum.json' with { type: 'json' };
@@ -216,6 +217,7 @@ export const journeys = Object.freeze({
   automations: { browser: route('/automations') },
   automation: { browser: { path: '/automations/', option: 'automation' } },
   channels: {
+    justification: channelsMinimum,
     browser: { definition: true, fixtureOverride: true, measureAde: true, capturesAde: true },
     steps: ['open the seeded connection', 'open its conversation', 'observe its seeded messages'],
     ade: { metric: 'channels-conversation-hydrated', ...phases('navigationStartMs', 'messagesVisibleMs') },

@@ -8,9 +8,11 @@
   ],
   "steps": [
     { "op": "open", "path": "/settings/plugins/happier.channels/connections?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"channels-connection-REPLACE_WITH_CONNECTION_ID\"]"] },
     { "op": "browser", "args": ["click", "[data-testid=\"channels-connection-REPLACE_WITH_CONNECTION_ID\"]"] },
     { "op": "browser", "args": ["wait", "[data-testid=\"channels-connection-expanded-REPLACE_WITH_CONNECTION_ID\"]"] },
     { "op": "open", "path": "/plugins/happier.channels/conversations/REPLACE_WITH_BINDING_ID?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"channels-binding-REPLACE_WITH_BINDING_ID\"] [data-testid=\"channels-page-open-session\"]"] },
     { "op": "browser", "args": ["click", "[data-testid=\"channels-binding-REPLACE_WITH_BINDING_ID\"] [data-testid=\"channels-page-open-session\"]"] },
     { "op": "browser", "args": ["wait", "--fn", "(() => { if (!location.pathname.endsWith('/session/REPLACE_WITH_SESSION_ID')) return false; const rows = [...document.querySelectorAll('[data-testid^=\"transcript-item-\"]')].filter(row => row.getClientRects().length); return rows.some(first => first.textContent.includes('REPLACE_WITH_FIRST_MESSAGE') && rows.some(second => second !== first && second.textContent.includes('REPLACE_WITH_SECOND_MESSAGE'))); })()"] }
   ]
