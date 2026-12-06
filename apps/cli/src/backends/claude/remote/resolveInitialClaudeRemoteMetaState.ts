@@ -1,4 +1,9 @@
-import { applyClaudeRemoteMetaState, DEFAULT_CLAUDE_REMOTE_META_STATE, type ClaudeRemoteMetaState } from './claudeRemoteMetaState';
+import {
+  applyClaudeRemoteMetaState,
+  DEFAULT_CLAUDE_REMOTE_META_STATE,
+  isClaudeUnifiedTerminalHostKind,
+  type ClaudeRemoteMetaState,
+} from './claudeRemoteMetaState';
 
 export function readDaemonClaudeUnifiedTerminalPin(startedBy: 'daemon' | 'terminal' | undefined, env: NodeJS.ProcessEnv): boolean | null {
   if (startedBy !== 'daemon') return null;
@@ -19,9 +24,7 @@ export function resolveInitialClaudeRemoteMetaState(params: Readonly<{
   pinnedUnifiedTerminalEnabled?: boolean | null;
 }>): typeof DEFAULT_CLAUDE_REMOTE_META_STATE {
   const initial = applyClaudeRemoteMetaState(DEFAULT_CLAUDE_REMOTE_META_STATE, params.metaDefaults ?? {});
-  const selected: ClaudeRemoteMetaState = params.requestedTerminalHost === 'tmux'
-    || params.requestedTerminalHost === 'zellij'
-    || params.requestedTerminalHost === 'herdr'
+  const selected: ClaudeRemoteMetaState = isClaudeUnifiedTerminalHostKind(params.requestedTerminalHost)
     ? { ...initial, claudeUnifiedTerminalHost: params.requestedTerminalHost }
     : initial;
   return pinClaudeUnifiedTerminalSelection(selected, params.pinnedUnifiedTerminalEnabled ?? null);

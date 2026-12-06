@@ -33,7 +33,15 @@ import { MultiTextInput, type MultiTextInputHandle } from '@/components/ui/forms
 import { DetectedClisList } from '@/components/machines/DetectedClisList';
 import { useMachineCapabilitiesCache } from '@/hooks/server/useMachineCapabilitiesCache';
 import { areServerProfileIdentifiersEquivalent, getActiveServerId } from '@/sync/domains/server/serverProfiles';
-import { buildMachineTerminalSettingsPatch, resolveTerminalHost, resolveTerminalSpawnOptions } from '@/sync/domains/settings/terminalSettings';
+import {
+    buildMachineTerminalSettingsPatch,
+    readMachineTerminalHostOverride,
+    resolveTerminalHost,
+    resolveTerminalSpawnOptions,
+    TERMINAL_HOSTS,
+    TERMINAL_HOST_DISPLAY_NAMES,
+    type TerminalHost,
+} from '@/sync/domains/settings/terminalSettings';
 import { useApplySettings } from '@/sync/store/settingsWriters';
 import {
     readMachineWindowsRemoteSessionLaunchMode,
@@ -270,9 +278,12 @@ export default function MachineDetailScreen() {
     }).mode;
 
     const tmuxOverride = machineId ? terminalTmuxByMachineId?.[machineId] : undefined;
-    const tmuxOverrideEnabled = Boolean(tmuxOverride || (machineId && settings.sessionTerminalHostByMachineId?.[machineId]));
     const selectedGlobalTerminalHost = resolveTerminalHost({ settings, machineId: null });
     const selectedMachineTerminalHost = resolveTerminalHost({ settings, machineId: machineId ?? null });
+    const selectedMachineTerminalHostLabel = selectedMachineTerminalHost === 'none'
+        ? t('settingsSession.terminalHostNone')
+        : TERMINAL_HOST_DISPLAY_NAMES[selectedMachineTerminalHost];
+    const tmuxOverrideEnabled = Boolean(machineId && readMachineTerminalHostOverride(settings, machineId) !== null);
 
     const tmuxAvailable = React.useMemo(() => {
         const snapshot =
@@ -310,7 +321,7 @@ export default function MachineDetailScreen() {
         });
     }, [machineId, setTerminalTmuxByMachineId, terminalTmuxByMachineId, tmuxOverride]);
 
-    const setTerminalHostOverride = useCallback((next: 'none' | 'tmux' | 'zellij' | 'herdr') => {
+    const setTerminalHostOverride = useCallback((next: TerminalHost) => {
         if (next === 'tmux' && tmuxAvailable === false) {
             Modal.alert(t('common.error'), t('machine.tmux.notDetectedMessage'));
             return;
@@ -1036,9 +1047,7 @@ export default function MachineDetailScreen() {
                             <Item
                                 testID="machine-terminal-effective-host"
                                 title={t('settingsSession.terminalHostTitle')}
-                                subtitle={selectedMachineTerminalHost === 'none'
-                                    ? t('settingsSession.terminalHostNone')
-                                    : selectedMachineTerminalHost === 'tmux' ? 'tmux' : selectedMachineTerminalHost === 'zellij' ? 'Zellij' : 'Herdr'}
+                                subtitle={selectedMachineTerminalHostLabel}
                                 mode="info"
                                 showChevron={false}
                             />
@@ -1049,24 +1058,21 @@ export default function MachineDetailScreen() {
                                 <DropdownMenu
                                     open={openTerminalHostOverrideMenu}
                                     onOpenChange={setOpenTerminalHostOverrideMenu}
-                                    items={[
-                                        { id: 'none', title: t('settingsSession.terminalHostNone') },
-                                        { id: 'tmux', title: 'tmux' },
-                                        { id: 'zellij', title: 'Zellij' },
-                                        { id: 'herdr', title: 'Herdr' },
-                                    ]}
+                                    items={TERMINAL_HOSTS.map((id) => ({
+                                        id,
+                                        title: id === 'none' ? t('settingsSession.terminalHostNone') : TERMINAL_HOST_DISPLAY_NAMES[id],
+                                    }))}
                                     selectedId={selectedMachineTerminalHost}
                                     onSelect={(id) => {
-                                        if (id === 'none' || id === 'tmux' || id === 'zellij' || id === 'herdr') {
-                                            setTerminalHostOverride(id);
+                                        const host = TERMINAL_HOSTS.find((candidate) => candidate === id);
+                                        if (host) {
+                                            setTerminalHostOverride(host);
                                             setOpenTerminalHostOverrideMenu(false);
                                         }
                                     }}
                                     itemTrigger={{
                                         title: t('settingsSession.terminalHostTitle'),
-                                        subtitle: selectedMachineTerminalHost === 'none'
-                                            ? t('settingsSession.terminalHostNone')
-                                            : selectedMachineTerminalHost === 'tmux' ? 'tmux' : selectedMachineTerminalHost === 'zellij' ? 'Zellij' : 'Herdr',
+                                        subtitle: selectedMachineTerminalHostLabel,
                                         icon: <Icon name="terminal" size={29} color={theme.colors.accent.indigo} />,
                                     }}
                                     rowKind="item"

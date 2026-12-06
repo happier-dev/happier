@@ -331,11 +331,12 @@ export function createSherpaStreamingSttController(deps: {
 
   const start = async (sessionId: string) => {
     cancelStartAttempt();
-    await clearHandle();
 
     const attempt: StartAttempt = { sessionId, cancelled: false, abortController: new AbortController() };
     startAttempt = attempt;
     try {
+      await clearHandle();
+      if (attempt.cancelled) return;
       await runStart(attempt);
     } finally {
       if (startAttempt === attempt) startAttempt = null;

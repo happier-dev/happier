@@ -9,11 +9,10 @@ import {
   readCanonicalAgentRuntimeDescriptorV1ForProvider,
 } from '@happier-dev/protocol';
 
-import { collectCodexSessionRolloutFiles, type CodexRolloutFile } from '../directSessions/collectCodexSessionRolloutFiles';
+import { collectCodexSessionRolloutFiles, resolveCodexHistoryBaseRollout, type CodexRolloutFile } from '../directSessions/collectCodexSessionRolloutFiles';
 import { resolveCodexHomesForDirectSessionsSource } from '../directSessions/resolveCodexHomesForDirectSessionsSource';
 import { readCodexRolloutHistoryLineage } from '../localControl/readCodexRolloutHistoryLineage';
 import { readCodexSessionMetaFromRollout } from '../localControl/rolloutDiscovery';
-import { isMatchingCodexRolloutIdentity, parseCodexRolloutFilename } from '../utils/codexSessionFiles';
 import { resolveConfiguredCodexHome } from '../utils/resolveConfiguredCodexHome';
 import type { CodexSessionBundle } from '../../../session/handoff/types';
 
@@ -40,10 +39,9 @@ async function collectHandoffFiles(codexHome: string, rollouts: readonly CodexRo
     if (lineage.kind === 'invalid-base') throw new Error(`Invalid Codex history base: ${rollout.fileRelPath}`);
     if (lineage.kind === 'inherited') {
       const { baseRolloutId, endByteOffset } = lineage;
-      const candidates = (await collectCodexSessionRolloutFiles({ codexHome, remoteSessionId: baseRolloutId })).filter((file) =>
-        isMatchingCodexRolloutIdentity(parseCodexRolloutFilename(file.filePath)?.sessionId, baseRolloutId));
-      if (candidates.length !== 1) throw new Error(`Missing or ambiguous Codex history base rollout: ${baseRolloutId}`);
-      await visit(candidates[0], endByteOffset);
+      const base = await resolveCodexHistoryBaseRollout({ codexHome, rolloutId: baseRolloutId });
+      if (!base) throw new Error(`Missing or ambiguous Codex history base rollout: ${baseRolloutId}`);
+      await visit(base, endByteOffset);
     }
     files.set(rollout.filePath, {
       relativePath: rollout.fileRelPath,

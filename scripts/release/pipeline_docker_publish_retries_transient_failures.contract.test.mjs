@@ -69,7 +69,7 @@ test('docker publish retries transient buildx failures (EOF) once', () => {
     ...process.env,
     DOCKERHUB_USERNAME: 'happierdev',
     DOCKERHUB_TOKEN: 'docker-token',
-    HAPPIER_DOCKER_SERVER_VERSION: '0.2.10-preview.1',
+    HAPPIER_DOCKER_SERVER_VERSION: '0.2.10-dev.1',
     PATH: `${binDir}:${process.env.PATH ?? ''}`,
   };
 
@@ -78,7 +78,7 @@ test('docker publish retries transient buildx failures (EOF) once', () => {
     [
       path.join(repoRoot, 'scripts', 'pipeline', 'docker', 'publish-images.mjs'),
       '--channel',
-      'preview',
+      'dev',
       '--sha',
       '0123456789abcdef0123456789abcdef01234567',
       '--push-latest',

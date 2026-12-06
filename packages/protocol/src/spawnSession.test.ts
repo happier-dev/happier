@@ -21,15 +21,22 @@ describe('spawn-session terminal hosts', () => {
     expect(isSpawnSessionErrorDetail(detail)).toBe(true);
     const unsupportedServer = { ...detail, reason: 'server_version_unsupported' };
     expect(normalizeSpawnSessionErrorDetail(unsupportedServer)).toEqual(unsupportedServer);
+    expect(normalizeSpawnSessionErrorDetail({ ...detail, host: 'herdr_core' })).toEqual({ ...detail, host: 'herdr_core' });
     expect(normalizeSpawnSessionErrorDetail({ ...detail, host: 'other' })).toBeUndefined();
     expect(normalizeSpawnSessionErrorDetail({ ...detail, reason: 'secret/path' })).toBeUndefined();
     expect(normalizeSpawnSessionErrorDetail({ ...detail, resolvedPath: '/private/tool' })).toBeUndefined();
     expect(SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED).toBe('SPAWN_FAILED');
   });
-  it('accepts Herdr and Zellij without reinterpreting them as tmux', () => {
+  it('accepts Herdr, Zellij and agent-manager without reinterpreting them as tmux', () => {
     expect(SpawnSessionTerminalSchema.parse({ mode: 'herdr', herdr: { sessionName: 'default' } }))
       .toEqual({ mode: 'herdr', herdr: { sessionName: 'default' } });
     expect(SpawnSessionTerminalSchema.parse({ mode: 'zellij' })).toEqual({ mode: 'zellij' });
+    expect(SpawnSessionTerminalSchema.parse({ mode: 'agent_manager' })).toEqual({ mode: 'agent_manager' });
+    expect(SpawnSessionTerminalSchema.parse({ mode: 'herdr_core' })).toEqual({ mode: 'herdr_core' });
+  });
+  it('reports a missing agent-manager as terminal-host unavailability', () => {
+    const detail = { kind: 'terminal_host_unavailable', host: 'agent_manager', reason: 'installation_unavailable' };
+    expect(normalizeSpawnSessionErrorDetail(detail)).toEqual(detail);
   });
 });
 

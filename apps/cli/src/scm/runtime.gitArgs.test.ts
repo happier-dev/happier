@@ -5,7 +5,10 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { runScmCommand } from './runtime';
 
-vi.mock('child_process', () => ({ spawn: vi.fn() }));
+vi.mock('child_process', async (importOriginal) => ({
+    ...await importOriginal<typeof import('child_process')>(),
+    spawn: vi.fn(),
+}));
 
 describe('runScmCommand Git reads', () => {
     it('disables optional index locks for status', async () => {

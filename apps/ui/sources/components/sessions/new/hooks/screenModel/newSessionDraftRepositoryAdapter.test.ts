@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
+import type { SessionAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraft';
+import { settingsDefaults } from '@/sync/domains/settings/settings';
+import { buildMachineTerminalSettingsPatch, resolveTerminalSpawnOptions } from '@/sync/domains/settings/terminalSettings';
 import type { SessionDraftSnapshot } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 
 import {
@@ -12,6 +15,38 @@ const DRAFT_ID = '8e0a5dd1-b1df-43dd-b51e-b7787b30362e';
 function field<T>(mutationId: string, value: T) {
     return { mutationId, value };
 }
+
+const AUTHORING_DRAFT_B: SessionAuthoringDraft = {
+    targetType: 'new_session',
+    directory: '/repo/b',
+    prompt: 'Draft B',
+    displayText: 'Draft B',
+    agentId: 'codex',
+    backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+    transcriptStorage: 'persisted',
+    profileId: null,
+    environmentVariables: { SECRET: 'must-not-sync' },
+    resumeSessionId: null,
+    permissionMode: 'default',
+    permissionModeUpdatedAt: 123,
+    modelId: null,
+    modelUpdatedAt: 456,
+    mcpSelection: null,
+    connectedServices: null,
+    terminal: null,
+    windowsRemoteSessionLaunchMode: null,
+    windowsRemoteSessionConsole: null,
+    experimentalCodexAcp: null,
+    codexBackendMode: null,
+    acpSessionModeId: null,
+    sessionConfigOptionOverrides: { v: 1, updatedAt: 1, overrides: {} },
+    existingSessionId: null,
+    sessionEncryptionMode: null,
+    sessionEncryptionKeyBase64: null,
+    sessionEncryptionVariant: null,
+    checkoutCreationDraft: null,
+    automation: null,
+};
 
 describe('newSessionDraftRepositoryAdapter', () => {
     it('hydrates the existing new-session authoring owner from one exact draft document', () => {
@@ -114,37 +149,7 @@ describe('newSessionDraftRepositoryAdapter', () => {
 
     it('projects only the synchronized authoring catalog plus composer text', () => {
         const patch = buildNewSessionDraftPatch({
-            authoringDraft: {
-                targetType: 'new_session',
-                directory: '/repo/b',
-                prompt: 'Draft B',
-                displayText: 'Draft B',
-                agentId: 'codex',
-                backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
-                transcriptStorage: 'persisted',
-                profileId: null,
-                environmentVariables: { SECRET: 'must-not-sync' },
-                resumeSessionId: null,
-                permissionMode: 'default',
-                permissionModeUpdatedAt: 123,
-                modelId: null,
-                modelUpdatedAt: 456,
-                mcpSelection: null,
-                connectedServices: null,
-                terminal: null,
-                windowsRemoteSessionLaunchMode: null,
-                windowsRemoteSessionConsole: null,
-                experimentalCodexAcp: null,
-                codexBackendMode: null,
-                acpSessionModeId: null,
-                sessionConfigOptionOverrides: { v: 1, updatedAt: 1, overrides: {} },
-                existingSessionId: null,
-                sessionEncryptionMode: null,
-                sessionEncryptionKeyBase64: null,
-                sessionEncryptionVariant: null,
-                checkoutCreationDraft: null,
-                automation: null,
-            },
+            authoringDraft: AUTHORING_DRAFT_B,
             machineId: 'machine-b',
             serverId: 'server-b',
             text: 'Draft B',
@@ -160,5 +165,22 @@ describe('newSessionDraftRepositoryAdapter', () => {
         expect(patch.authoring).not.toHaveProperty('prompt');
         expect(patch.authoring).not.toHaveProperty('environmentVariables');
         expect(patch.authoring).not.toHaveProperty('sessionConfigOptionOverrides');
+    });
+
+    it('keeps an agent-manager terminal out of the synced draft while the spawn request carries it', () => {
+        const settings = { ...settingsDefaults, ...buildMachineTerminalSettingsPatch({
+            settings: settingsDefaults, machineId: 'machine-b', host: 'agent_manager',
+        }) };
+        const terminal = resolveTerminalSpawnOptions({ settings, machineId: 'machine-b' });
+        expect(terminal).toEqual({ mode: 'agent_manager' });
+
+        const patch = buildNewSessionDraftPatch({
+            authoringDraft: { ...AUTHORING_DRAFT_B, terminal },
+            machineId: 'machine-b',
+            serverId: 'server-b',
+            text: 'Draft B',
+        });
+        expect(patch.authoring).toEqual(expect.objectContaining({ machineId: 'machine-b', directory: '/repo/b' }));
+        expect(patch.authoring).not.toHaveProperty('terminal');
     });
 });

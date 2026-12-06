@@ -28,7 +28,7 @@ test('release workflow uses compact grouped inputs', async () => {
     assert.ok(inputs[key], `expected grouped input ${key}`);
   }
   assert.equal(inputs.checks_profile, undefined, 'the public release profile owns its checks mapping');
-  assert.deepEqual(inputs.validation_profile.options, ['integrated', 'stable']);
+  assert.deepEqual(inputs.validation_profile.options, ['integrated', 'stable', 'hotfix']);
   assert.equal(inputs.validation_profile.default, 'integrated');
   assert.equal(inputs.workflow_control_sha.required, false);
   assert.equal(inputs.workflow_control_sha.default, '');

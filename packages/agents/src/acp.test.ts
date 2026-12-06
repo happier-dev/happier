@@ -149,7 +149,7 @@ describe('built-in ACP config', () => {
         default: null,
         'read-only': 'normal',
         'safe-yolo': 'accept-edits',
-        yolo: 'dangerous',
+        yolo: ['bypass', 'dangerous'],
         plan: null,
       },
       agentModeIds: [],
@@ -250,7 +250,7 @@ describe('ACP session mode resolution', () => {
   });
 
   it('treats every Devin and FX mode as an approval level reached through the permission selector', () => {
-    for (const devinMode of ['normal', 'accept-edits', 'dangerous']) expect(resolveAcpAgentModeId('devin', devinMode)).toBeNull();
+    for (const devinMode of ['normal', 'accept-edits', 'bypass', 'dangerous']) expect(resolveAcpAgentModeId('devin', devinMode)).toBeNull();
     for (const fxMode of ['ask', 'auto', 'code', 'full-access']) expect(resolveAcpAgentModeId('fx', fxMode)).toBeNull();
     expect(resolveAcpSessionMode({ agentId: 'devin', agentModeId: 'dangerous', permissionMode: 'read-only', availableModes: [{ id: 'normal' }] }))
       .toEqual({ kind: 'mode', modeId: 'normal' });

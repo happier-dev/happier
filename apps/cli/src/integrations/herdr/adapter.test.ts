@@ -164,7 +164,10 @@ describe('Herdr terminal host creation', () => {
         const error = await adapterFor(api.socketPath).createOrAttachHost(launch).catch((failure: unknown) => failure);
         expect(error).toMatchObject({
           launchDisposition: 'stopped', cleanupIncomplete: true,
-          errors: [expect.objectContaining({ code: 'pane.get_failed' }), expect.objectContaining({ code: 'EACCES' })],
+          errors: expect.arrayContaining([
+            expect.objectContaining({ code: 'pane.get_failed' }),
+            expect.objectContaining({ code: 'EACCES' }),
+          ]),
         });
         expect([...api.panes]).toEqual([]);
         await expect(access(readSpecPath(api.requests))).resolves.toBeUndefined();

@@ -8619,8 +8619,6 @@ settingsSession: {
             layoutTitle: 'Mise en page',
             layoutFooter: 'Choisis entre un transcript linéaire simple et un groupement par tours.',
             layoutPickerTitle: 'Mise en page du transcript',
-            hideSuggestedRepliesTitle: "Masquer les réponses suggérées après votre réponse",
-            hideSuggestedRepliesSubtitle: "Retire les boutons de réponse d’un agent dès que vous envoyez un message après. Désactivez pour tous les garder visibles.",
             messageTimestampsTitle: 'Afficher l’heure et la date sous les messages',
             messageTimestampsSubtitle: 'Affiche l’horodatage de chaque message utilisateur et assistant sous le message.',
             messageTimestamps: {
@@ -8633,6 +8631,8 @@ settingsSession: {
                 neverTitle: 'Jamais',
                 neverSubtitle: 'Masque les horodatages sous les messages du transcript.',
             },
+            hideSuggestedRepliesTitle: "Masquer les réponses suggérées après votre réponse",
+            hideSuggestedRepliesSubtitle: "Retire les boutons de réponse d’un agent dès que vous envoyez un message après. Désactivez pour tous les garder visibles.",
             messageActions: {
             groupTitle: 'Actions de message',
             groupFooter: 'Configure les actions de sélection et de transfert des messages dans le transcript.',
@@ -9483,6 +9483,8 @@ settingsSession: {
                 },
             },
             conversationMode: 'Mode conversation',
+            transcriptDelivery: 'À l’arrêt du micro',
+            transcriptDeliveryComposer: 'Insérer dans le champ de message',
             conversationModeSubtitle: 'Directement dans la session, ou agent vocal avec commit explicite',
             conversation: {
                 mode: {
@@ -9496,7 +9498,7 @@ settingsSession: {
                     silenceTitle: 'Délai de silence (ms)',
                     minSpeechTitle: 'Parole minimale (ms)',
                     pushToTalkTitle: 'Appuyer pour parler',
-                    pushToTalkSubtitle: 'Ce fournisseur transcrit un enregistrement terminé : touche à nouveau le micro pour envoyer. Pour le mode mains libres, choisis la reconnaissance vocale de l’appareil ou neuronale locale.',
+                    pushToTalkSubtitle: 'Ce fournisseur transcrit un enregistrement terminé : touche à nouveau le micro pour arrêter l’enregistrement. Pour le mode mains libres, choisis la reconnaissance vocale de l’appareil ou neuronale locale.',
                 },
                 customBackendIdSubtitle: 'Saisis un id de backend personnalisé.',
                 searchBackendsPlaceholder: 'Rechercher des backends',
@@ -10161,6 +10163,9 @@ settingsSession: {
             rpcTargetUnavailable: 'Le RPC machine est indisponible pour cette machine.',
             machineUnreachable: 'Machine injoignable.',
             disabled: 'Le support du terminal est désactivé par la configuration du daemon. Active-le et redémarre le daemon.',
+            disabledLocally: 'Le terminal intégré est désactivé dans cette application. Si l’option est disponible, active-le dans Réglages → Fonctionnalités.',
+            disabledOnServer: 'Le terminal intégré n’est pas disponible sur ce serveur. Demande à la personne qui le gère de vérifier s’il est pris en charge et activé.',
+            disabledUnavailable: 'Le terminal intégré n’est pas disponible ici.',
             notFound: 'Session de terminal introuvable. Essaie de redémarrer.',
             cwdDenied: 'Le daemon n’a pas la permission d’utiliser ce répertoire de travail.',
             spawnFailed: 'Échec du démarrage du processus terminal.',

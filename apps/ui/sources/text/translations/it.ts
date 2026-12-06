@@ -9428,8 +9428,6 @@ settingsSession: {
         layoutFooter:
           "Scegli tra una trascrizione lineare e il raggruppamento per turni.",
         layoutPickerTitle: "Layout trascrizione",
-        hideSuggestedRepliesTitle: "Nascondi le risposte suggerite dopo aver risposto",
-        hideSuggestedRepliesSubtitle: "Rimuove i pulsanti di risposta di un agente quando invii un messaggio successivo. Disattiva per mantenerli tutti visibili.",
         messageTimestampsTitle: "Mostra ora e data sotto i messaggi",
         messageTimestampsSubtitle:
           "Mostra sotto ogni messaggio utente e assistente la relativa marca temporale.",
@@ -9445,6 +9443,8 @@ settingsSession: {
           neverTitle: "Mai",
           neverSubtitle: "Nascondi le marche temporali sotto i messaggi della trascrizione.",
         },
+        hideSuggestedRepliesTitle: "Nascondi le risposte suggerite dopo aver risposto",
+        hideSuggestedRepliesSubtitle: "Rimuove i pulsanti di risposta di un agente quando invii un messaggio successivo. Disattiva per mantenerli tutti visibili.",
         messageActions: {
           groupTitle: 'Azioni messaggio',
           groupFooter: 'Configura la selezione dei messaggi e le azioni di inoltro nella trascrizione.',
@@ -10305,6 +10305,8 @@ settingsSession: {
         },
       },
       conversationMode: "Modalità conversazione",
+      transcriptDelivery: "Quando si ferma il microfono",
+      transcriptDeliveryComposer: "Inserisci nel campo del messaggio",
       conversationModeSubtitle:
         "Diretto alla sessione, o mediatore con commit esplicito",
       conversation: {
@@ -10320,7 +10322,7 @@ settingsSession: {
           silenceTitle: "Timeout silenzio (ms)",
           minSpeechTitle: "Parlato minimo (ms)",
           pushToTalkTitle: "Premi per parlare",
-          pushToTalkSubtitle: "Questo provider trascrive una registrazione completata: tocca di nuovo il microfono per inviare. Per il vivavoce scegli il riconoscimento vocale del dispositivo o quello neurale locale.",
+          pushToTalkSubtitle: "Questo provider trascrive una registrazione completata: tocca di nuovo il microfono per fermare la registrazione. Per il vivavoce scegli il riconoscimento vocale del dispositivo o quello neurale locale.",
         },
         customBackendIdSubtitle: "Inserisci un id backend personalizzato.",
         searchBackendsPlaceholder: "Cerca backend",
@@ -11062,6 +11064,9 @@ settingsSession: {
       rpcTargetUnavailable: "RPC della macchina non disponibile per questa macchina.",
       machineUnreachable: "La macchina non è raggiungibile.",
       disabled: "Il supporto terminale è disabilitato nella configurazione del daemon. Abilitalo e riavvia il daemon.",
+      disabledLocally: "Il terminale integrato è disattivato in questa app. Se l’opzione è disponibile, attivalo in Impostazioni → Funzionalità.",
+      disabledOnServer: "Il terminale integrato non è disponibile su questo server. Chiedi a chi lo gestisce di verificare che sia supportato e attivo.",
+      disabledUnavailable: "Il terminale integrato non è disponibile qui.",
       notFound: "Sessione terminale non trovata. Prova a riavviare.",
       cwdDenied: "Il daemon non ha il permesso di usare questa directory di lavoro.",
       spawnFailed: "Impossibile avviare il processo del terminale.",

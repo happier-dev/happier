@@ -43,7 +43,7 @@ export const SessionAuthoringCheckoutCreationDraftV1Schema = lazySchema(() => z.
 }).strict());
 
 export const SessionAuthoringTerminalV1Schema = lazySchema(() => z.object({
-  mode: z.enum(['integrated', 'plain', 'tmux', 'zellij', 'herdr', 'windows_terminal', 'windows_console']).optional(),
+  mode: z.enum(['integrated', 'plain', 'tmux', 'zellij', 'herdr', 'herdr_core', 'agent_manager', 'windows_terminal', 'windows_console']).optional(),
   tmux: z.object({
     sessionName: z.string().optional(),
     isolated: z.boolean().optional(),
@@ -52,6 +52,11 @@ export const SessionAuthoringTerminalV1Schema = lazySchema(() => z.object({
   herdr: z.object({ sessionName: z.string().optional() }).optional(),
 }).strict());
 
+/**
+ * `herdr_core` and `agent_manager` are left out on purpose: released draft readers validate this field strictly and
+ * reject the whole draft document on an unknown mode. The UI drops a field that fails this
+ * schema, and the host is re-derived from account settings when the session starts.
+ */
 export const SyncedSessionAuthoringTerminalV1Schema = lazySchema(() => z.object({
   mode: z.enum(['integrated', 'plain', 'tmux', 'zellij', 'herdr', 'windows_terminal', 'windows_console']).optional(),
   tmux: z.object({

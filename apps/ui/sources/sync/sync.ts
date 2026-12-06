@@ -4370,6 +4370,10 @@ class Sync {
             log,
         });
         if (!shouldContinue()) return;
+        if (!result.current) {
+            if (isRequiredScope) throw new Error('Required session list hydration was superseded');
+            return;
+        }
         // Warm organization hydration may overlap first paint, but it is part of the
         // completed snapshot: fresh pins/standings must not be skipped by its checkpoint.
         await organizationSnapshotRefresh;
@@ -4446,7 +4450,7 @@ class Sync {
             }),
             this.syncTuning.sessionListHydrationConcurrencyLimit,
         );
-        if (!shouldContinue()) return;
+        if (!result.current || !shouldContinue()) return;
         if (!isRequiredScope) {
             this.sessionListNextCursor = result.hasNext ? result.nextCursor : null;
             this.sessionListHasMore = result.hasNext;
@@ -4528,7 +4532,7 @@ class Sync {
             repairInvalidReadStateV1: (params) => this.repairInvalidReadStateV1(params),
             log,
         });
-        if (!shouldContinue()) return;
+        if (!result.current || !shouldContinue()) return;
         this.archivedSessionListNextCursor = result.hasNext ? result.nextCursor : null;
         this.archivedSessionListHasMore = result.hasNext;
     }
@@ -8188,12 +8192,14 @@ class Sync {
                                 });
                                 if (!shouldContinue()) return;
                                 if (reconcileList || membershipChanged) {
-                                    await this.fetchSessions({
+                                    const sessionIds = await this.fetchSessions({
                                         awaitSessionListHydration: true,
                                         requiredHydrationSessionIds,
                                         prioritizeSessionIds,
                                         hydrationTelemetrySource: 'changesCatchUp',
                                     });
+                                    if (!shouldContinue()) return;
+                                    if (!sessionIds) throw new Error('Session list catch-up was superseded');
                                     refreshedByCatchUp.sessions = true;
                                 }
                             },

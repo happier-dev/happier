@@ -1552,14 +1552,19 @@ Claude's existing spawn owner disables prompt suggestions through that environme
 the readiness parser continues to protect genuine user drafts.
 
 Terminal-host setup failures keep the released `SPAWN_FAILED` result and attach optional,
-protocol-owned `terminal_host_unavailable` detail. Missing supported Herdr/Zellij
+protocol-owned `terminal_host_unavailable` detail. Missing supported Herdr/Zellij/agent-manager
 installations and an unsupported running Herdr server are setup failures, not provider
-errors or automatic retry instructions. The creation UI explains installation/update or
+errors or automatic retry instructions. agent-manager publishes no availability capability,
+so the daemon checks for agent-manager 0.50.0 or newer before it starts any agent-manager
+presentation and refuses it on native Windows. The creation UI explains installation/update or
 host selection and retains the draft. Other startup failures keep their existing classification.
 
 The daemon resolves presentation through provider-owned launch hooks before choosing
-a terminal host. Runtimes with a real terminal surface can open in tmux, zellij, or
-Herdr; headless ACP runtimes do not acquire a synthetic TUI. Codex App Server and
+a terminal host. Runtimes with a real terminal surface can open in tmux, zellij,
+Herdr, or agent-manager; headless ACP runtimes do not acquire a synthetic TUI.
+agent-manager follows the Zellij presentation: each Happier terminal is its own
+agent-manager row, and `happier attach` opens that row's tmux session on
+agent-manager's private server, because agent-manager has no attach command. Codex App Server and
 OpenCode server open their native TUI against the existing provider session rather
 than starting another provider conversation. Hosted and ordinary runners share
 daemon registration and webhook completion. The common owner binds the reported
@@ -1733,6 +1738,61 @@ same-directory catalog update events and connection catch-up. A successful empty
 inventory withdraws its choices; a failed discovery retains the last published
 choices. This accommodates V2's initially empty plugin inventory without polling
 or weakening validation against the server's current model inventory.
+
+herdr-core (`hc`, the terminal server behind the Herdr app) is a separate runtime from the
+Herdr terminal multiplexer: its API has terminals, labels and documents, not sessions,
+workspaces and panes. It is therefore its own explicit host, `herdr_core`, owned by
+`integrations/herdrCore`, and is never selected by `auto` or as a substitute for `herdr`.
+The implementation follows herdr-core's published protocol (generation 1, from `hc schema`
+and its `schema/README.md`, observed on `0.1.22`):
+
+- `endpoint.ts` resolves the client socket by herdr-core's documented endpoint order
+  (`HC_SOCKET`, `HC_TERMINAL_SOCKET` inside a terminal, then the directory selected for
+  `HC_SESSION` using the runtime, per-user, and state directory rules). It checks for a
+  socket only in that directory. It never starts a core. A missing socket fails launch closed
+  with `installation_unavailable`. A core is admitted by the protocol generation and methods
+  `hello` advertises, not by parsing a version.
+- `client.ts` speaks JSON-RPC over that socket, one request per plain-mode connection.
+  Literal input for runtime controls has no request method (`terminal.send` always submits and
+  `terminal.keys` accepts only named keys), so it uses a framed attach stream at the terminal's
+  current size and tags the bytes as `AUTOMATIC_INPUT` when negotiated, leaving herdr-core's
+  human quiet period and draft detection untouched. The client checks the program identity
+  in the attach reply and again after Core acknowledges detach, since detach can discard a
+  queued exit notification.
+- `adapter.ts` launches through the shared `terminalHost/launchSpec.ts` handoff (also used by
+  Herdr and Agent Manager), so launch environment never
+  crosses the host API. A herdr-core terminal starts in the core's environment, so the adapter
+  refuses a `preparedLaunch` (an optional native client whose spec expects its host to supply
+  the environment) as `not_started`. The adapter keeps the handoff when a launch error
+  could have occurred after dispatch. Liveness, adoption, input and `happier attach`
+  (`terminal/attachment/herdrCoreAttach.ts`) require a live process, the session label, and
+  the managed runner's command. Herdr Core can restart a lost kept terminal as a shell
+  with the same address and labels. Happier retires the attachment and leaves that shell available.
+  Herdr Core keeps a
+  finished terminal (its last screen and exit code) until it is removed, which tmux, zellij and
+  Herdr panes do not, so the shared confirmed-dead retirement in
+  `terminal/attachment/terminalHostDisposition.ts` calls the optional adapter hook
+  `releaseEndedHost`; the herdr-core adapter removes the record only when it is finished and
+  still describes the session's managed runner. A failure there is logged and never holds
+  the retirement. Placement copies `herdr.space` from the live terminal
+  whose folder most closely contains the session directory, the documented way for an
+  `hc`-started terminal to opt into a space; the app's layout document is not read.
+- Prompt delivery is one `terminal.send` under the shared prompt-submission owner and the
+  prompt write budget. A `blocked` status (a permission or question dialog) is read before
+  the write is authorized and defers with `permission_blocked`. The core holds a send while a
+  person has an unsent draft (up to 60 s) and cancels it when the client disconnects (observed
+  on `0.1.22`), so a send that outlives the budget is not delivered late.
+
+The daemon hosts only the provider-presentation launch on this host (the Claude unified
+terminal). `isTerminalPresentationHostable` in `daemon/spawnHooks.ts` refuses runner and
+optional-client presentations with a spawn error instead of running them outside the selected
+host; a provider with no terminal presentation starts headless, as with every other host. The
+daemon also admits the running core before spawning the runner, resolving the socket from the
+runner's environment (a session or profile environment can name another core), so a missing or
+unsupported core is a spawn refusal (`terminal_host_unavailable`) and not a failure inside the
+runner. Running a provider manually inside an `hc` terminal does not adopt that terminal.
+Session metadata records `terminal.herdrCore = { sessionName, socketPath, terminalId }`, and
+`happier attach` runs `hc attach <terminalId>` against the recorded socket.
 
 Herdr-specific transport lives in `integrations/herdr`. In current development source, the socket client maps
 Windows marker endpoints to Herdr's namespaced pipe address and preserves already-qualified pipe
@@ -1936,6 +1996,14 @@ be verified requires reopening the original server; live custom sockets remain
 attachable. There is no parallel Herdr session synchronization service.
 
 ## Daemon architecture
+
+In current 0.2 development source, the daemon checks the version stamp beside the
+packaged JavaScript entrypoint selected by its launcher. The CLI build stamps the
+version from the compiler input, so editing the checkout's package metadata
+alone does not trigger a restart. If the selected build has no readable stamp,
+the daemon keeps its running version for the comparison. A replacement daemon
+reports its own loaded CLI version during startup, which the incumbent verifies
+before handing off.
 
 In current 0.2 development source, Windows process inspection in
 `apps/cli/src/daemon/doctor.ts` awaits PowerShell/CIM asynchronously for both
@@ -2619,6 +2687,22 @@ Sessions can be started by:
 - Remote requests over RPC (from mobile/web via machine connection).
 
 Daemon session spawning uses `registerCommonHandlers` to expose a controlled RPC surface (shell commands, file operations, search/diff helpers).
+
+In development source, the runner reuses the same Pending request body when the
+daemon-carried first prompt has an ambiguous HTTP acknowledgement. The same
+handoff id and content also reproduce the encrypted body on a later commit in
+that session. `HAPPIER_FIRST_INPUT_ADMISSION_BUDGET_MS` sets the total retry
+budget in the runner environment and defaults to 180,000 ms. Each attempt can
+wait up to 60 seconds for the Pending route to complete its transaction retries
+and publish the result. Online runners can report their session and register
+Stop before waiting for admission. On reconnect, Codex and Gemini expose Stop
+on the new session. Stopping first-input admission leaves the runner active and
+lets it finish reconnect startup. A prompt already stored remains under server
+custody. Runner shutdown cancels outstanding admission and skips deferred
+reconnect startup. An empty legacy success response lets startup proceed with
+write confirmation unavailable.
+The handoff is process-local and is dropped on respawn. A re-enqueue against an
+older row sealed with a random nonce can still return a conflict.
 
 In development builds, the regular daemon runner inherits the daemon's D-Bus session address and the tmux runner carries it in its essential window environment. Claude's Agent SDK and unified-terminal launches both use `buildClaudeSubprocessEnv`, which preserves that address. `resolveSpawnChildEnvironment` takes named defaults from the daemon's `HAPPIER_SESSION_FORWARD_ENV` setting and uses the existing explicit environment handoff so the same values reach hosted runners and filtered provider launches. Profile and session values take precedence. Selected values stay in the process launch environment.
 

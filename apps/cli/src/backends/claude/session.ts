@@ -20,6 +20,7 @@ import type { PushNotificationClient } from '@/api/pushNotifications';
 import { createHappierMcpBridge } from '@/agent/runtime/createHappierMcpBridge';
 import { applyRunnerMcpSessionContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
 import type { McpServerConfig } from '@/agent';
+import { projectClaudeMcpServers, type ClaudeMcpServerConfig } from '@/backends/claude/utils/projectClaudeMcpServers';
 import {
     type AccountSettings,
     SessionConnectedServiceAuthCurrentGroupTruthV1Schema,
@@ -332,7 +333,7 @@ export class Session {
     private permissionRpcRouter: ClaudePermissionRpcRouter | null = null;
     private happierMcpBridge:
         | {
-              mcpServers: Record<string, McpServerConfig>;
+              mcpServers: Record<string, ClaudeMcpServerConfig>;
               mcpConfigJson: string;
               stop: () => void;
           }
@@ -462,9 +463,12 @@ export class Session {
         this.scheduleNextKeepAlive();
 
         if (opts.precomputedMcpBridge) {
-            const mcpConfigJson = JSON.stringify({ mcpServers: opts.precomputedMcpBridge.mcpServers });
+            const mcpServers = projectClaudeMcpServers(opts.precomputedMcpBridge.mcpServers, {
+                preferDirectEndpoints: configuration.claudeMcpDirectHttpEnabled,
+            });
+            const mcpConfigJson = JSON.stringify({ mcpServers });
             const stored = {
-                mcpServers: opts.precomputedMcpBridge.mcpServers,
+                mcpServers,
                 mcpConfigJson,
                 stop: opts.precomputedMcpBridge.stop,
             };
@@ -702,7 +706,7 @@ export class Session {
         }
     };
 
-    async getOrCreateHappierMcpBridge(): Promise<{ mcpServers: Record<string, McpServerConfig>; mcpConfigJson: string }> {
+    async getOrCreateHappierMcpBridge(): Promise<{ mcpServers: Record<string, ClaudeMcpServerConfig>; mcpConfigJson: string }> {
         if (this.happierMcpBridge) {
             return { mcpServers: this.happierMcpBridge.mcpServers, mcpConfigJson: this.happierMcpBridge.mcpConfigJson };
         }
@@ -729,10 +733,14 @@ export class Session {
                 });
                 const bridge = await createHappierMcpBridge(mcpSession, {
                     accountSettings: this.accountSettings,
+                    advertiseDirectEndpoint: configuration.claudeMcpDirectHttpEnabled,
                 });
-                const mcpConfigJson = JSON.stringify({ mcpServers: bridge.mcpServers });
+                const mcpServers = projectClaudeMcpServers(bridge.mcpServers, {
+                    preferDirectEndpoints: configuration.claudeMcpDirectHttpEnabled,
+                });
+                const mcpConfigJson = JSON.stringify({ mcpServers });
                 const stored = {
-                    mcpServers: bridge.mcpServers,
+                    mcpServers,
                     mcpConfigJson,
                     stop: bridge.happierMcpServer.stop,
                 };

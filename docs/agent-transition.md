@@ -27,9 +27,11 @@ This is not session handoff, which moves a Session between machines and keeps
 the Agent, and not forking, which creates a new Session.
 
 In development source, **Session title updates: At session start** generates a
-title only while the Happier Session has no non-empty `summary.text` or legacy
-`name`. Starting a fresh Agent conversation during continuation does not restart
-that instruction. `resolveCodingPromptSessionTitleInstructionModeV1` owns this
+title only while the Happier Session has no usable `summary.text` or legacy
+`name`. The shared title check skips a stored echo of Happier's own title
+instruction, so the first genuine title can still be saved. Starting a fresh
+Agent conversation during continuation preserves every usable title.
+`resolveCodingPromptSessionTitleInstructionModeV1` owns this
 decision for base prompts, shell-bridge guidance and Pi's extension prompt;
 the runtime passes the Session's existing metadata into prompt composition.
 The session-agent MCP title writer enforces the same decision against current

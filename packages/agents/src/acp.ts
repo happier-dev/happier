@@ -78,7 +78,7 @@ export const BUILT_IN_ACP_CONFIG: Readonly<Partial<Record<AgentId, BuiltInAcpCon
       default: null,
       'read-only': 'normal',
       'safe-yolo': 'accept-edits',
-      yolo: 'dangerous',
+      yolo: ['bypass', 'dangerous'],
       // Devin has no read-only planning mode; do not send an invalid ACP mode id.
       plan: null,
     },

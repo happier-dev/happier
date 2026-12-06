@@ -87,6 +87,16 @@ function isFiniteSeq(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value) && value >= 0;
 }
 
+export function findSessionTurnByUserMessageSeq(
+  turns: readonly SessionTurnV1[] | null | undefined,
+  seq: number,
+): SessionTurnV1 | null {
+  if (!isFiniteSeq(seq)) return null;
+  return turns?.find(({ transcriptAnchors }) =>
+    transcriptAnchors?.startUserMessageSeq === seq || transcriptAnchors?.userMessageSeqs?.includes(seq),
+  ) ?? null;
+}
+
 function isCompletedRollbackStart(turn: SessionTurnV1): boolean {
   return turn.status === 'completed'
     && isFiniteSeq(turn.transcriptAnchors?.startUserMessageSeq)

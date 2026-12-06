@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { resolveTerminalHost } from './resolveTerminalHost';
 import type { TerminalHostAdapter, TerminalHostResolverPlatform } from './_types';
 
-function adapter(kind: 'tmux' | 'zellij' | 'herdr' | 'windows_console'): TerminalHostAdapter {
+function adapter(kind: TerminalHostAdapter['kind']): TerminalHostAdapter {
   return {
     kind,
     createOrAttachHost: async () => {
@@ -38,6 +38,33 @@ describe('resolveTerminalHost', () => {
       tmuxAvailable: true,
       zellijAvailable: false,
     })).toMatchObject({ status: 'disabled', reason: 'herdr_unavailable' });
+  });
+  it('uses agent-manager only when explicitly selected, available and off native Windows', () => {
+    const params = {
+      preference: 'agent_manager',
+      platform: { os: 'darwin', arch: 'arm64' },
+      adapters: { agent_manager: adapter('agent_manager'), tmux: adapter('tmux') },
+      tmuxAvailable: true,
+      zellijAvailable: false,
+    } as const;
+    expect(resolveTerminalHost(params)).toMatchObject({ status: 'resolved', adapter: { kind: 'agent_manager' } });
+    expect(resolveTerminalHost({ ...params, adapters: { tmux: adapter('tmux') } }))
+      .toMatchObject({ status: 'disabled', reason: 'agent_manager_unavailable' });
+    expect(resolveTerminalHost({ ...params, platform: { os: 'win32', arch: 'x64' } }))
+      .toMatchObject({ status: 'disabled', reason: 'agent_manager_unsupported_on_windows' });
+    expect(resolveTerminalHost({ ...params, preference: 'auto' })).toMatchObject({ adapter: { kind: 'tmux' } });
+  });
+  it('uses herdr-core only when explicitly selected, never as an automatic or Herdr substitute', () => {
+    const adapters = { herdr_core: adapter('herdr_core'), herdr: adapter('herdr'), tmux: adapter('tmux') };
+    const base = { platform: { os: 'linux', arch: 'x64' }, tmuxAvailable: true, zellijAvailable: false } as const;
+    expect(resolveTerminalHost({ ...base, preference: 'herdr_core', adapters }))
+      .toMatchObject({ status: 'resolved', adapter: { kind: 'herdr_core' } });
+    expect(resolveTerminalHost({ ...base, preference: 'auto', adapters }))
+      .toMatchObject({ status: 'resolved', adapter: { kind: 'tmux' } });
+    expect(resolveTerminalHost({ ...base, preference: 'herdr_core', adapters: { herdr: adapter('herdr'), tmux: adapter('tmux') } }))
+      .toMatchObject({ status: 'disabled', reason: 'herdr_core_unavailable' });
+    expect(resolveTerminalHost({ ...base, platform: { os: 'win32', arch: 'x64' }, preference: 'herdr_core', adapters }))
+      .toMatchObject({ status: 'disabled', reason: 'herdr_core_unsupported_on_windows' });
   });
   it('prefers tmux on POSIX auto when tmux is available', () => {
     const result = resolveTerminalHost({

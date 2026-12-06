@@ -8851,8 +8851,6 @@ settingsSession: {
       layoutTitle: "布局",
       layoutFooter: "在简单线性记录与按回合分组之间选择。",
       layoutPickerTitle: "会话记录布局",
-      hideSuggestedRepliesTitle: "回复后隐藏建议回复",
-      hideSuggestedRepliesSubtitle: "在代理消息之后发送消息时，移除其回复按钮。关闭后将保留所有按钮。",
       messageTimestampsTitle: "在消息下方显示时间和日期",
       messageTimestampsSubtitle: "在每条用户和助手消息下方显示时间戳。",
       messageTimestamps: {
@@ -8865,6 +8863,8 @@ settingsSession: {
         neverTitle: "从不",
         neverSubtitle: "隐藏会话记录消息下方的时间戳。",
       },
+      hideSuggestedRepliesTitle: "回复后隐藏建议回复",
+      hideSuggestedRepliesSubtitle: "在代理消息之后发送消息时，移除其回复按钮。关闭后将保留所有按钮。",
       messageActions: {
         groupTitle: '消息操作',
         groupFooter: '配置转录中的消息选择和转发操作。',
@@ -9669,6 +9669,8 @@ settingsSession: {
         },
       },
       conversationMode: "对话模式",
+      transcriptDelivery: "停止麦克风时",
+      transcriptDeliveryComposer: "插入消息输入框",
       conversationModeSubtitle: "直接写入会话，或使用中介并显式提交",
       conversation: {
         mode: {
@@ -9682,7 +9684,7 @@ settingsSession: {
           silenceTitle: "静默超时（毫秒）",
           minSpeechTitle: "最短语音（毫秒）",
           pushToTalkTitle: "按键说话",
-          pushToTalkSubtitle: "此提供商会转写完成的录音，再次点按麦克风即可发送。如需免提，请选择设备或本地神经语音识别。",
+          pushToTalkSubtitle: "此提供商会转写完成的录音，再次点按麦克风即可停止录音。如需免提，请选择设备或本地神经语音识别。",
         },
         customBackendIdSubtitle: "输入自定义后端 ID。",
         searchBackendsPlaceholder: "搜索后端",
@@ -10371,6 +10373,9 @@ settingsSession: {
       rpcTargetUnavailable: "此机器的 RPC 不可用。",
       machineUnreachable: "无法连接到机器。",
       disabled: "守护进程配置已禁用终端支持。请启用后重启守护进程。",
+      disabledLocally: "此应用中的内嵌终端已关闭。如果 设置 → 功能 中有此选项，请将其开启。",
+      disabledOnServer: "此服务器上的内嵌终端不可用。请让服务器管理员检查是否支持并启用了此功能。",
+      disabledUnavailable: "此处无法使用内嵌终端。",
       notFound: "未找到终端会话。请尝试重启。",
       cwdDenied: "守护进程没有权限使用此工作目录。",
       spawnFailed: "无法启动终端进程。",

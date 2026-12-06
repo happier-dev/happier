@@ -8636,8 +8636,6 @@ settingsSession: {
               layoutTitle: 'Disseny',
               layoutFooter: 'Tria entre una transcripció lineal i l’agrupació per torns.',
               layoutPickerTitle: 'Disseny de transcripció',
-              hideSuggestedRepliesTitle: "Amaga les respostes suggerides quan responguis",
-              hideSuggestedRepliesSubtitle: "Treu els botons de resposta d’un agent quan hi envies un missatge després. Desactiva-ho per mantenir-los tots visibles.",
               messageTimestampsTitle: 'Mostra hora i data sota els missatges',
               messageTimestampsSubtitle: 'Mostra la marca temporal de cada missatge d’usuari i assistent sota el missatge.',
               messageTimestamps: {
@@ -8650,6 +8648,8 @@ settingsSession: {
                   neverTitle: 'Mai',
                   neverSubtitle: 'Amaga les marques temporals sota els missatges de la transcripcio.',
               },
+              hideSuggestedRepliesTitle: "Amaga les respostes suggerides quan responguis",
+              hideSuggestedRepliesSubtitle: "Treu els botons de resposta d’un agent quan hi envies un missatge després. Desactiva-ho per mantenir-los tots visibles.",
               messageActions: {
             groupTitle: 'Accions de missatge',
             groupFooter: 'Configura la selecció de missatges i les accions de reenviament a la transcripció.',
@@ -9428,6 +9428,8 @@ settingsSession: {
                 },
             },
             conversationMode: 'Mode de conversa',
+            transcriptDelivery: 'En aturar el micròfon',
+            transcriptDeliveryComposer: 'Insereix al camp de missatge',
             conversationModeSubtitle: 'Directe a la sessió o mediador amb commit explícit',
             conversation: {
                 mode: {
@@ -9441,7 +9443,7 @@ settingsSession: {
                     silenceTitle: 'Temps de silenci (ms)',
                     minSpeechTitle: 'Parla mínima (ms)',
                     pushToTalkTitle: 'Prem per parlar',
-                    pushToTalkSubtitle: 'Aquest proveïdor transcriu una gravació acabada; toca el micròfon de nou per enviar. Tria el reconeixement de veu del dispositiu o el neuronal local per al mode mans lliures.',
+                    pushToTalkSubtitle: 'Aquest proveïdor transcriu una gravació acabada; toca el micròfon de nou per aturar la gravació. Tria el reconeixement de veu del dispositiu o el neuronal local per al mode mans lliures.',
                 },
                 customBackendIdSubtitle: 'Introdueix un ID de backend personalitzat.',
                 searchBackendsPlaceholder: 'Cerca backends',
@@ -10110,6 +10112,9 @@ settingsSession: {
             rpcTargetUnavailable: 'El RPC de la màquina no està disponible per a aquesta màquina.',
             machineUnreachable: 'No es pot arribar a la màquina.',
             disabled: 'El suport de terminal està desactivat per la configuració del dimoni. Activa’l i reinicia el dimoni.',
+            disabledLocally: 'El terminal incrustat està desactivat en aquesta aplicació. Si l’opció està disponible, activa’l a Configuració → Funcions.',
+            disabledOnServer: 'El terminal incrustat no està disponible en aquest servidor. Demana a qui el gestiona que comprovi si és compatible i està activat.',
+            disabledUnavailable: 'El terminal incrustat no està disponible aquí.',
             notFound: "No s'ha trobat la sessió del terminal. Prova de reiniciar.",
             cwdDenied: 'El dimoni no té permís per usar aquest directori de treball.',
             spawnFailed: "No s'ha pogut iniciar el procés del terminal.",

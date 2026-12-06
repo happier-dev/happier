@@ -8632,8 +8632,6 @@ settingsSession: {
             layoutTitle: 'Layout',
             layoutFooter: 'Wähl zwischen einem einfachen linearen Transkript und einer Gruppierung nach Turns.',
             layoutPickerTitle: 'Transkript-Layout',
-            hideSuggestedRepliesTitle: "Antwortvorschläge nach deiner Antwort ausblenden",
-            hideSuggestedRepliesSubtitle: "Entfernt die Antwortknöpfe eines Agenten, sobald du danach eine Nachricht sendest. Deaktivieren, um alle sichtbar zu lassen.",
             messageTimestampsTitle: 'Uhrzeit und Datum unter Nachrichten zeigen',
             messageTimestampsSubtitle: 'Den Zeitstempel jeder Nutzer- und Assistenznachricht unter der Nachricht anzeigen.',
             messageTimestamps: {
@@ -8646,6 +8644,8 @@ settingsSession: {
                 neverTitle: 'Nie',
                 neverSubtitle: 'Zeitstempel unter den Transkript-Nachrichten ausblenden.',
             },
+            hideSuggestedRepliesTitle: "Antwortvorschläge nach deiner Antwort ausblenden",
+            hideSuggestedRepliesSubtitle: "Entfernt die Antwortknöpfe eines Agenten, sobald du danach eine Nachricht sendest. Deaktivieren, um alle sichtbar zu lassen.",
             messageActions: {
             groupTitle: 'Nachrichtenaktionen',
             groupFooter: 'Die Aktionen zum Auswählen und Weiterleiten von Nachrichten im Transkript einstellen.',
@@ -9496,6 +9496,8 @@ settingsSession: {
                 },
             },
             conversationMode: 'Gesprächsmodus',
+            transcriptDelivery: 'Beim Stoppen des Mikrofons',
+            transcriptDeliveryComposer: 'Ins Eingabefeld einfügen',
             conversationModeSubtitle: 'Direkt in die Session oder Voice-Agent mit ausdrücklichem Absenden',
             conversation: {
                 mode: {
@@ -9509,7 +9511,7 @@ settingsSession: {
                     silenceTitle: 'Stille-Timeout (ms)',
                     minSpeechTitle: 'Mindestlänge der Sprache (ms)',
                     pushToTalkTitle: 'Push-to-Talk',
-                    pushToTalkSubtitle: 'Dieser Anbieter transkribiert eine fertige Aufnahme – tippe erneut auf das Mikrofon, um zu senden. Für die freihändige Nutzung wähle Geräte- oder lokale neuronale Spracherkennung.',
+                    pushToTalkSubtitle: 'Dieser Anbieter transkribiert eine fertige Aufnahme – tippe erneut auf das Mikrofon, um die Aufnahme zu beenden. Für die freihändige Nutzung wähle Geräte- oder lokale neuronale Spracherkennung.',
                 },
                 customBackendIdSubtitle: 'Gib eine eigene Backend-ID ein.',
                 searchBackendsPlaceholder: 'Backends suchen',
@@ -10174,6 +10176,9 @@ settingsSession: {
             rpcTargetUnavailable: 'Rechner-RPC ist für diesen Rechner nicht verfügbar.',
             machineUnreachable: 'Der Rechner ist nicht erreichbar.',
             disabled: 'Die Terminal-Unterstützung ist in der Daemon-Konfiguration deaktiviert. Aktiviere sie und starte den Daemon neu.',
+            disabledLocally: 'Das eingebettete Terminal ist in dieser App deaktiviert. Wenn die Option verfügbar ist, aktiviere es unter Einstellungen → Features.',
+            disabledOnServer: 'Das eingebettete Terminal ist auf diesem Server nicht verfügbar. Bitte die Person, die den Server betreibt, zu prüfen, ob es unterstützt und aktiviert ist.',
+            disabledUnavailable: 'Das eingebettete Terminal ist hier nicht verfügbar.',
             notFound: 'Terminal-Session nicht gefunden. Versuch einen Neustart.',
             cwdDenied: 'Der Daemon darf dieses Arbeitsverzeichnis nicht nutzen.',
             spawnFailed: 'Der Terminal-Prozess ließ sich nicht starten.',

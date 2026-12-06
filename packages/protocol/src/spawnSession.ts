@@ -120,7 +120,7 @@ export type ConnectedServiceUxDiagnosticSpawnErrorDetail = Readonly<{
 
 export const TerminalHostUnavailableSpawnErrorDetailSchema = lazySchema(() => z.object({
   kind: z.literal(SPAWN_SESSION_ERROR_DETAIL_KINDS.TERMINAL_HOST_UNAVAILABLE),
-  host: z.enum(['herdr', 'zellij']),
+  host: z.enum(['herdr', 'herdr_core', 'zellij', 'agent_manager']),
   reason: z.enum(['installation_unavailable', 'server_version_unsupported']),
 }).strict());
 export type TerminalHostUnavailableSpawnErrorDetail = z.infer<typeof TerminalHostUnavailableSpawnErrorDetailSchema>;

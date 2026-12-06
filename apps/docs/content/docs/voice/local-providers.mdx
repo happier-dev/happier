@@ -63,7 +63,7 @@ Development builds containing per-message read-aloud let you read a message from
 
 Press the speaker action to read the message. Press its Stop action to stop, or press another message's speaker action to switch. Playback continues when you leave the transcript; the global voice control keeps Stop available on the current screen, including while speech is preparing. The same Markdown cleanup described above applies.
 
-For long messages, OpenAI-compatible and Google Cloud TTS prepare a short first batch so playback can start sooner. Subsequent batches group sentences using the voice streaming chunk-size setting. You may hear pauses while the service prepares the next batch.
+For long messages, OpenAI-compatible and Google Cloud TTS prepare a short first batch so playback can start sooner. Subsequent batches group sentences using the voice streaming chunk-size setting. Happier requests the next batch during playback. You may still hear a pause if the service takes longer than the current audio clip.
 
 Reading cancels and discards an active Local voice recording before speech starts. Starting the microphone stops read-aloud. Turning Voice off or removing the required voice setup also stops read-aloud.
 
@@ -82,6 +82,11 @@ Use this when you want:
 - dictation-like behavior
 - simple speech input into a session
 - fewer moving parts
+
+Use **When the microphone stops** to choose what happens to the transcript:
+
+- **Send** (default): the transcript is sent to the session right away.
+- **Insert into composer**: the transcript is added to the session's input box instead, appended after any text already there, so you can review or edit it before sending. Nothing is sent and no spoken reply is expected.
 
 TTS can still stay enabled here, so Happier can read replies back to you. With **Auto-speak replies** on, Happier waits until the session finishes its turn and then speaks the turn's final reply. It does not read out thinking or interim progress messages. Waiting has no fixed time limit: it ends when the turn ends, or when you cancel the reply or hang up.
 

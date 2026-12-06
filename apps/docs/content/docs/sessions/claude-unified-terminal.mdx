@@ -74,6 +74,8 @@ The unified runtime needs a terminal host that can hold the Claude Code TUI and 
 - **zellij** — use Happier’s bundled zellij.
 - **Herdr** — use a supported local Herdr installation.
 
+Development builds add **Herdr Core (hc)**, which is chosen in a different place. See [Herdr Core](#herdr-core).
+
 ### macOS and Linux
 
 All three hosts work. **Auto** takes `tmux` when it is installed and falls back to the bundled zellij, so the runtime still works on a machine with no `tmux`. If you pick **zellij** explicitly and the bundled binary is unavailable, Happier falls back to `tmux` rather than failing the session. Herdr is explicit: selecting it requires a stable Herdr release, version `0.9.2` or newer.
@@ -88,6 +90,36 @@ With Herdr selected, an app-created unified session puts the Happier runner and 
 
 For these same-pane sessions, a private lifetime channel triggers Claude's process-tree cleanup in the surviving launcher if the Happier controller exits abruptly. This does not close your shell pane. Operating-system failures when finding or signalling processes can leave descendants running; Happier reports incomplete cleanup rather than silently treating it as successful. The launcher cannot perform cleanup if it is also killed or cannot run. Independently recoverable terminal hosts retain their existing lifecycle.
 
+When you select agent-manager in [Session settings or a machine override](/sessions/session-settings#terminal-host-for-new-sessions),
+supported app-started unified sessions open in their own agent-manager terminal row.
+That choice takes precedence over Claude's **Terminal host** setting for those sessions.
+Run `happier attach <session-id>` to open the same row.
+
+### Herdr Core
+
+<Callout type="info">
+  Herdr Core hosting is in development builds and is not in a stable or preview release yet.
+</Callout>
+
+herdr-core (`hc`) is the terminal server behind the newer Herdr app. It is a different program from the Herdr terminal multiplexer above, with its own API, so it is its own host. Choose **Herdr Core (hc)** under **Settings → Session → Runtime and terminal → Terminal host for new sessions**; the Claude Code **Terminal host** setting above does not list it, and **Auto** never selects it. A machine override can select it for one machine, or select another host for a machine that does not run herdr-core.
+
+With it selected and the unified runtime enabled, a Claude session started from the app runs Claude Code in a new `hc` terminal:
+
+- The terminal joins the Herdr space of the open terminal whose folder most closely contains the session's directory. When no open terminal matches, the terminal still runs and is listed by `hc ls`, but is not placed in a space.
+- Status in Herdr (working, idle, blocked) is whatever Claude Code itself reports to herdr-core. Happier does not add or change it.
+- `happier attach <session-id>` runs `hc attach` on that terminal. Inside a herdr-core terminal it names the session's terminal instead of opening it a second time in your tab. Prompts from the app are pasted and submitted through herdr-core. While Claude is showing a permission prompt, Happier holds the prompt and retries afterwards. herdr-core waits for a draft someone is typing in that terminal; if the draft is still there when Happier's write budget for the prompt runs out, the prompt fails and is not delivered late.
+- Happier removes the managed terminal when you stop the session or when Claude exits. If Herdr Core replaces a lost Claude process with a shell, Happier ends the old attachment and leaves the shell available.
+
+What it does not do:
+
+- Happier never starts herdr-core. If it is not running, the session is refused with a setup message. Start it with `hc server start` and try again.
+- Only the Claude unified terminal is hosted. While Herdr Core is selected, a Claude session without the unified runtime, and an agent that would open its own terminal client (such as Codex app-server), are refused with a message. Agents that run without a terminal start as usual, outside herdr-core.
+- Running `happier claude` yourself inside an `hc` terminal does not adopt that terminal as the session's host.
+- The daemon finds herdr-core through its default socket, or `HC_SOCKET` / `HC_SESSION` in the daemon's environment. A `socket` set only in herdr-core's `config.toml` is not read; export `HC_SOCKET` for the daemon instead.
+- macOS has not been validated, and native Windows is unsupported.
+
+If herdr-core restarts and its terminals are gone, Happier treats the session's terminal as ended and starts Claude again in a new one the next time the session resumes.
+
 ### Windows
 
 On native Windows, Happier hosts the unified runtime in a **Windows console host** and neither tmux nor zellij is used:
@@ -95,6 +127,8 @@ On native Windows, Happier hosts the unified runtime in a **Windows console host
 - **tmux** is refused outright — it is not supported on native Windows.
 - **zellij** is refused on native Windows because the bundled build is not validated there, and on Windows ARM64 because there is no upstream zellij binary for that architecture.
 - **Herdr** terminal attachment is not supported on native Windows.
+- **agent-manager** is refused on native Windows; the session reports a terminal-host setup message.
+- **Herdr Core (hc)** is not supported on native Windows.
 
 Both refusals name WSL2 as the way to get a `tmux`- or zellij-hosted unified session on a Windows machine. Leaving **Terminal host** on **Auto** is the path that works on Windows as it stands.
 

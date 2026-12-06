@@ -304,6 +304,47 @@ describe('runStandardAcpProvider', () => {
     }
   });
 
+  it('reports the daemon session and exposes Stop before admitting its first input', async () => {
+    const harness = createHarness();
+    const home = await createTempDir('happier-provider-first-input-');
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR', HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]);
+    env.patch({
+      HAPPIER_HOME_DIR: home,
+      [HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]: JSON.stringify({ text: 'Start this turn', localId: 'spawn-first:standard-acp' }),
+    });
+    reloadConfiguration();
+    const daemonReport = vi.spyOn(daemonControlClient, 'notifyDaemonSessionStarted').mockResolvedValue({});
+    harness.opts.startedBy = 'daemon';
+    harness.deps.createSessionMetadataFn = undefined;
+    harness.deps.initializeBackendRunSessionFn = undefined;
+    harness.session.updateAgentState = vi.fn(async () => undefined);
+    harness.session.enqueueSessionUserMessage = vi.fn(async () => {
+      expect(daemonReport).toHaveBeenCalled();
+      expect(harness.metrics.killHandler).toBeTypeOf('function');
+    });
+    harness.deps.initializeBackendApiContextFn = async () => ({
+      machineId: 'machine-1',
+      api: {
+        getOrCreateSession: async ({ metadata }: { metadata: Metadata }) => createMockSession({ id: 'session-1', metadata }),
+        sessionSyncClient: () => harness.session,
+        push: () => ({ sendToAllDevices: () => undefined }),
+      },
+    });
+
+    try {
+      await runStandardAcpProvider(harness.opts, harness.config, harness.deps);
+      expect(harness.session.enqueueSessionUserMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        localId: 'spawn-first:standard-acp',
+      }));
+      expect(process.env[HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]).toBeUndefined();
+    } finally {
+      daemonReport.mockRestore();
+      env.restore();
+      reloadConfiguration();
+      await removeTempDir(home);
+    }
+  });
+
   it('preserves an ordinary manifest resume identity when no matching local return exists', async () => {
     const harness = createHarness();
     harness.opts.resume = 'qwen-native-1';

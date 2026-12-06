@@ -5,6 +5,7 @@ import type { HappierRuntimeServerContext } from '@/utils/env/resolveHappierRunt
 import { DBUS_SESSION_BUS_ADDRESS_ENV_KEY } from '@/utils/env/linuxUserSessionEnv';
 import { POSIX_USER_CACHE_ENV_KEYS } from '@/utils/env/userCacheEnvironment';
 import { resolveSystemdUserSessionLaunchSpec } from '../linux/resolveSystemdUserSessionLaunchSpec';
+import type { SelectableTerminalHost } from '@/terminal/runtime/terminalConfig';
 
 type TmuxSpawnAgentId = CatalogAgentId | 'acp-catalog';
 
@@ -54,7 +55,7 @@ type HostedRunnerSpawnParams = {
 };
 
 export async function buildHostedRunnerSpawnConfig(params: HostedRunnerSpawnParams & Readonly<{
-  host: 'tmux' | 'zellij' | 'herdr';
+  host: SelectableTerminalHost;
 }>): Promise<{
   commandTokens: string[];
   tmuxEnv: Record<string, string>;

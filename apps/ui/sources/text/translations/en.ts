@@ -8663,8 +8663,6 @@ settingsSession: {
             layoutTitle: 'Layout',
             layoutFooter: 'Choose between a simple linear transcript and turn grouping.',
             layoutPickerTitle: 'Transcript layout',
-            hideSuggestedRepliesTitle: "Hide suggested replies after you reply",
-            hideSuggestedRepliesSubtitle: "Remove an agent's reply buttons once you send a message after it. Turn off to keep every set visible.",
             messageTimestampsTitle: 'Show time and date below messages',
             messageTimestampsSubtitle: 'Display each user and assistant message timestamp under the message.',
             messageTimestamps: {
@@ -8677,6 +8675,8 @@ settingsSession: {
                 neverTitle: 'Never',
                 neverSubtitle: 'Hide timestamps under transcript messages.',
             },
+            hideSuggestedRepliesTitle: "Hide suggested replies after you reply",
+            hideSuggestedRepliesSubtitle: "Remove an agent's reply buttons once you send a message after it. Turn off to keep every set visible.",
             messageActions: {
             groupTitle: 'Message actions',
             groupFooter: 'Configure the message selection and forwarding actions in the transcript.',
@@ -9527,6 +9527,8 @@ settingsSession: {
                 },
             },
             conversationMode: 'Conversation mode',
+            transcriptDelivery: 'When the microphone stops',
+            transcriptDeliveryComposer: 'Insert into composer',
             conversationModeSubtitle: 'Direct-to-session, or voice agent with explicit commit',
             conversation: {
                 mode: {
@@ -9540,7 +9542,7 @@ settingsSession: {
                     silenceTitle: 'Silence timeout (ms)',
                     minSpeechTitle: 'Minimum speech (ms)',
                     pushToTalkTitle: 'Push-to-talk',
-                    pushToTalkSubtitle: 'This provider transcribes a finished recording, so tap the mic again to send. Choose Device or Local neural speech recognition for hands-free.',
+                    pushToTalkSubtitle: 'This provider transcribes a finished recording, so tap the mic again to stop recording. Choose Device or Local neural speech recognition for hands-free.',
                 },
                 customBackendIdSubtitle: 'Enter a custom backend id.',
                 searchBackendsPlaceholder: 'Search backends',
@@ -10205,6 +10207,9 @@ settingsSession: {
             rpcTargetUnavailable: 'Machine RPC is unavailable for this machine.',
             machineUnreachable: 'Machine is unreachable.',
             disabled: 'Terminal support is disabled by the daemon configuration. Enable it and restart the daemon.',
+            disabledLocally: 'The embedded terminal is turned off in this app. If the option is available, turn it on in Settings → Features.',
+            disabledOnServer: 'The embedded terminal is unavailable on this server. Ask whoever runs the server to check whether it is supported and enabled.',
+            disabledUnavailable: 'The embedded terminal is not available here.',
             notFound: 'Terminal session not found. Try restarting.',
             cwdDenied: 'The daemon does not have permission to use this working directory.',
             spawnFailed: 'Failed to spawn the terminal process.',

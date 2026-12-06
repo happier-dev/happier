@@ -1,5 +1,19 @@
 # Changelog
 
+## Release 2026-12-02.2 - 2026-12-02
+
+<!-- happier-release-note-projections:v1
+{
+  "expo": { "message": "The preview channel no longer receives updates. Switch to Stable (recommended) or Dev to keep getting updates." }
+}
+-->
+
+The preview channel no longer receives updates. Switch to Stable (recommended) or Dev to keep getting updates.
+
+- CLI (managed preview install): `hprev self update --channel=stable` or `hprev self update --dev`.
+- CLI (npm install): `happier self update --channel=stable` or `happier self update --dev`.
+- Self-hosted server runner: `happier-server --channel stable` or `happier-server --channel dev`. Restart with the chosen channel and keep your existing server arguments. Remove preview `--tag` and `--ui-tag` overrides.
+
 ## Release 2026-12-01.1 - 2026-12-01
 
 <!-- happier-release-note-projections:v1

@@ -71,6 +71,71 @@ index 16137fa..0eb4004 100644
          jfieldID permissiveAutolinksField = env->GetFieldID(flagsClass, "permissiveAutolinks", "Z");
          if (permissiveAutolinksField) {
            md4cFlags.permissiveAutolinks = env->GetBooleanField(flags, permissiveAutolinksField) == JNI_TRUE;
+diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/accessibility/AccessibleMarkdownTextView.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/accessibility/AccessibleMarkdownTextView.kt
+index bf9ffc0..782cbbb 100644
+--- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/accessibility/AccessibleMarkdownTextView.kt
++++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/accessibility/AccessibleMarkdownTextView.kt
+@@ -5,6 +5,7 @@
+ import android.util.AttributeSet
+ import android.view.KeyEvent
+ import android.view.MotionEvent
++import android.widget.ScrollView
+ import androidx.appcompat.widget.AppCompatTextView
+ 
+ /** AppCompatTextView with built-in TalkBack support via MarkdownAccessibilityHelper. */
+@@ -16,6 +17,52 @@
+     defStyleAttr: Int = 0,
+   ) : AppCompatTextView(context, attrs, defStyleAttr) {
+     val accessibilityHelper = MarkdownAccessibilityHelper(this)
++    private var isTouchGestureActive = false
++    private var isGainingTouchFocus = false
++
++    override fun onTouchEvent(event: MotionEvent): Boolean {
++      if (event.actionMasked == MotionEvent.ACTION_DOWN) isTouchGestureActive = true
++      try {
++        return super.onTouchEvent(event)
++      } finally {
++        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
++          isTouchGestureActive = false
++        }
++      }
++    }
++
++    // Selectable text takes focus on tap, and ReactScrollView.requestChildFocus then scrolls the
++    // focused child's drawing rect on screen, moving the transcript under the finger. The touched
++    // point is already visible, so focus taken by a touch reports a rect inside the nearest scroll
++    // ancestor's visible window. It is placed through the same transform-blind offsets the scroll
++    // view applies, so rotated (inverted list) cells cannot mirror it off screen. getLocalVisibleRect
++    // can't be used: React Native disables clipChildren, so it returns the whole view. Keyboard and
++    // accessibility focus still reveal the view.
++    override fun requestFocus(
++      direction: Int,
++      previouslyFocusedRect: Rect?,
++    ): Boolean {
++      if (!isTouchGestureActive) return super.requestFocus(direction, previouslyFocusedRect)
++      isGainingTouchFocus = true
++      try {
++        return super.requestFocus(direction, previouslyFocusedRect)
++      } finally {
++        isGainingTouchFocus = false
++      }
++    }
++
++    override fun getDrawingRect(outRect: Rect) {
++      super.getDrawingRect(outRect)
++      if (!isGainingTouchFocus) return
++      var ancestor = parent
++      while (ancestor != null && ancestor !is ScrollView) ancestor = ancestor.parent
++      val scrollView = ancestor as? ScrollView ?: return
++      val offset = Rect()
++      scrollView.offsetDescendantRectToMyCoords(this, offset)
++      val visibleY = scrollView.scrollY + scrollView.height / 2 - offset.top
++      outRect.top = visibleY
++      outRect.bottom = visibleY
++    }
+ 
+     override fun dispatchHoverEvent(event: MotionEvent): Boolean =
+       accessibilityHelper.dispatchHoverEvent(event) || super.dispatchHoverEvent(event)
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/MeasurementStore.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/MeasurementStore.kt
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/MeasurementStore.kt
 +++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/MeasurementStore.kt
@@ -295,7 +360,7 @@ index 9feea24..7c5d540 100644
  
    companion object {
 diff --git a/node_modules/react-native-enriched-markdown/cpp/md4c/md4c.c b/node_modules/react-native-enriched-markdown/cpp/md4c/md4c.c
-index 76a66d2..197ec38 100644
+index 76a66d2..fde9fc9 100644
 --- a/node_modules/react-native-enriched-markdown/cpp/md4c/md4c.c
 +++ b/node_modules/react-native-enriched-markdown/cpp/md4c/md4c.c
 @@ -201,7 +201,7 @@ struct MD_CTX_tag {
@@ -414,7 +479,41 @@ index 76a66d2..197ec38 100644
  static void
  md_analyze_pipe(MD_CTX* ctx, int mark_index)
  {
-@@ -4128,6 +4207,7 @@ md_analyze_marks(MD_CTX* ctx, const MD_LINE* lines, MD_SIZE n_lines,
+@@ -3998,10 +4077,11 @@ md_analyze_permissive_autolink(MD_CTX* ctx, int mark_index)
+         return;
+ 
+     for(i = 0; i < SIZEOF_ARRAY(URL_MAP); i++) {
++        int is_host = (URL_MAP[i].start_char == _T('\0'));
+         int n_components = 0;
+         int n_open_brackets = 0;
+ 
+-        if(URL_MAP[i].start_char != _T('\0')) {
++        if(!is_host) {
+             if(end >= line_end  ||  CH(end) != URL_MAP[i].start_char)
+                 continue;
+             if(URL_MAP[i].min_components > 0  &&  (end+1 >= line_end  ||  !ISALNUM(end+1)))
+@@ -4042,11 +4122,19 @@ md_analyze_permissive_autolink(MD_CTX* ctx, int mark_index)
+                 CH(end) == URL_MAP[i].optional_end_char)
+             end++;
+ 
+-        if(n_components < URL_MAP[i].min_components  ||  n_open_brackets != 0)
++        /* An explicit scheme also permits a single-component development host. */
++        if(n_components < (is_host && opener->ch == ':' ? 1 : URL_MAP[i].min_components)  ||  n_open_brackets != 0)
+             return;
+ 
+         if(opener->ch == '@')   /* E-mail autolinks wants only the host. */
+             break;
++
++        /* An optional numeric port belongs between the host and the path. */
++        if(is_host  &&  end+1 < line_end  &&  CH(end) == _T(':')  &&  ISDIGIT(end+1)) {
++            end += 2;
++            while(end < line_end  &&  ISDIGIT(end))
++                end++;
++        }
+     }
+ 
+     /* Verify there's line boundary, whitespace, allowed punctuation or
+@@ -4128,6 +4216,7 @@ md_analyze_marks(MD_CTX* ctx, const MD_LINE* lines, MD_SIZE n_lines,
              case '*':   md_analyze_emph(ctx, i); break;
              case '~':   md_analyze_tilde(ctx, i); break;
              case '$':   md_analyze_dollar(ctx, i); break;
@@ -422,7 +521,7 @@ index 76a66d2..197ec38 100644
              case '.':   /* Pass through. */
              case ':':   /* Pass through. */
              case '@':   md_analyze_permissive_autolink(ctx, i); break;
-@@ -4208,6 +4288,10 @@ md_analyze_link_contents(MD_CTX* ctx, const MD_LINE* lines, MD_SIZE n_lines,
+@@ -4208,6 +4297,10 @@ md_analyze_link_contents(MD_CTX* ctx, const MD_LINE* lines, MD_SIZE n_lines,
          md_analyze_marks(ctx, lines, n_lines, mark_beg, mark_end, _T("@:."), MD_ANALYZE_NOSKIP_EMPH);
      }
  
@@ -433,7 +532,7 @@ index 76a66d2..197ec38 100644
      for(i = 0; i < (int) SIZEOF_ARRAY(ctx->opener_stacks); i++)
          ctx->opener_stacks[i].top = -1;
  }
-@@ -4297,11 +4381,24 @@ md_process_inlines(MD_CTX* ctx, const MD_LINE* lines, MD_SIZE n_lines)
+@@ -4297,11 +4390,24 @@ md_process_inlines(MD_CTX* ctx, const MD_LINE* lines, MD_SIZE n_lines)
          /* If reached the mark, process it and move to next one. */
          if(off >= mark->beg) {
              switch(mark->ch) {
@@ -461,7 +560,7 @@ index 76a66d2..197ec38 100644
                      break;
  
                  case ' ':       /* Non-trivial space. */
-@@ -4511,8 +4608,8 @@ md_process_inlines(MD_CTX* ctx, const MD_LINE* lines, MD_SIZE n_lines)
+@@ -4511,8 +4617,8 @@ md_process_inlines(MD_CTX* ctx, const MD_LINE* lines, MD_SIZE n_lines)
  
              if(text_type == MD_TEXT_CODE || text_type == MD_TEXT_LATEXMATH) {
                  MD_ASSERT(prev_mark != NULL);

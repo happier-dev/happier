@@ -9,6 +9,7 @@ import type { AccountSettings } from '@happier-dev/protocol';
 import { resolveCanonicalCodexBackendMode } from '@/rpc/handlers/codexBackendMode';
 import type { SpawnSessionOptions } from '@/rpc/handlers/registerSessionHandlers';
 import { validateProviderCliSpawn } from '@/runtime/managedTools/validateProviderCliSpawn';
+import type { SelectableTerminalHost } from '@/terminal/runtime/terminalConfig';
 
 export function buildTrackedSpawnOptions(params: Readonly<{
   options: SpawnSessionOptions;
@@ -61,7 +62,7 @@ export type DaemonTerminalPresentation = Readonly<{
 }>;
 
 export function resolveDefaultDaemonTerminalPresentation(params: Readonly<{
-  host: 'tmux' | 'zellij' | 'herdr';
+  host: SelectableTerminalHost;
   agentId: AgentId;
   configuredAcpBackend: boolean;
 }>): DaemonTerminalPresentation {
@@ -74,11 +75,24 @@ export function resolveDefaultDaemonTerminalPresentation(params: Readonly<{
   };
 }
 
+/**
+ * herdr-core hosts the provider's own terminal program. It has no runner-in-terminal or
+ * optional-native-client launch, so those presentations are refused instead of silently
+ * running the session outside the selected host. Headless sessions (`none`) have no terminal
+ * in any host, so they start as usual: an account-wide herdr-core choice does not block them.
+ */
+export function isTerminalPresentationHostable(
+  host: SelectableTerminalHost,
+  presentation: DaemonTerminalPresentation,
+): boolean {
+  return host !== 'herdr_core' || presentation.kind === 'provider' || presentation.kind === 'none';
+}
+
 export type DaemonSpawnHooks = Readonly<{
   validateSpawn?: (params: DaemonSpawnRuntimeSelection) => Promise<DaemonSpawnValidationResult>;
   buildExtraEnvForChild?: (params: DaemonSpawnRuntimeSelection) => Record<string, string>;
   resolveTerminalPresentation?: (params: Readonly<{
-    host: 'tmux' | 'zellij' | 'herdr';
+    host: SelectableTerminalHost;
     accountSettings: AccountSettings | null;
     runtimeSelection: DaemonSpawnRuntimeSelection;
     processEnv: NodeJS.ProcessEnv;
@@ -104,7 +118,7 @@ export async function validateDaemonSpawn(params: Readonly<{
 
 export function resolveDaemonTerminalPresentation(params: Readonly<{
   hooks: DaemonSpawnHooks | null | undefined;
-  host: 'tmux' | 'zellij' | 'herdr';
+  host: SelectableTerminalHost;
   agentId: AgentId;
   configuredAcpBackend: boolean;
   accountSettings: AccountSettings | null;

@@ -1,6 +1,12 @@
 {
   "entries": [
     {
+      "id": "2026-12-02.2",
+      "title": "Release 2026-12-02.2",
+      "date": "2026-12-02",
+      "markdown": "The preview channel no longer receives updates. Switch to Stable (recommended) or Dev to keep getting updates.\n\n- CLI (managed preview install): `hprev self update --channel=stable` or `hprev self update --dev`.\n- CLI (npm install): `happier self update --channel=stable` or `happier self update --dev`.\n- Self-hosted server runner: `happier-server --channel stable` or `happier-server --channel dev`. Restart with the chosen channel and keep your existing server arguments. Remove preview `--tag` and `--ui-tag` overrides."
+    },
+    {
       "id": "2026-12-01.1",
       "title": "Release 2026-12-01.1",
       "date": "2026-12-01",
@@ -121,5 +127,5 @@
       "markdown": "Welcome to Happier - your secure, encrypted mobile companion for Claude Code. This inaugural release establishes the foundation for private, powerful AI interactions on the go.\n\n- Implemented end-to-end encrypted session management ensuring complete privacy\n- Integrated intelligent voice assistant with natural conversation capabilities\n- Added experimental file manager with syntax highlighting and tree navigation\n- Built seamless real-time synchronization across all your devices\n- Established native support for iOS, Android, and responsive web interfaces"
     }
   ],
-  "latestReleaseId": "2026-12-01.1"
+  "latestReleaseId": "2026-12-02.2"
 }

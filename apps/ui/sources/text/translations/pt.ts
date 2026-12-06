@@ -9208,8 +9208,6 @@ settingsSession: {
         layoutFooter:
           "Escolha entre uma transcrição linear e o agrupamento por turnos.",
         layoutPickerTitle: "Layout da transcrição",
-        hideSuggestedRepliesTitle: "Ocultar respostas sugeridas após responder",
-        hideSuggestedRepliesSubtitle: "Remove os botões de resposta de um agente quando você envia uma mensagem depois. Desative para manter todos visíveis.",
         messageTimestampsTitle: "Mostrar hora e data abaixo das mensagens",
         messageTimestampsSubtitle:
           "Exibe o carimbo de data e hora de cada mensagem do usuário e do assistente abaixo da mensagem.",
@@ -9225,6 +9223,8 @@ settingsSession: {
           neverTitle: "Nunca",
           neverSubtitle: "Ocultar carimbos de data e hora abaixo das mensagens da transcrição.",
         },
+        hideSuggestedRepliesTitle: "Ocultar respostas sugeridas após responder",
+        hideSuggestedRepliesSubtitle: "Remove os botões de resposta de um agente quando você envia uma mensagem depois. Desative para manter todos visíveis.",
         messageActions: {
           groupTitle: 'Ações de mensagem',
           groupFooter: 'Configure a seleção de mensagens e as ações de encaminhamento na transcrição.',
@@ -10085,6 +10085,8 @@ settingsSession: {
         },
       },
       conversationMode: "Modo de conversa",
+      transcriptDelivery: "Ao parar o microfone",
+      transcriptDeliveryComposer: "Inserir no campo de mensagem",
       conversationModeSubtitle:
         "Direto para a sessão ou mediador com commit explícito",
       conversation: {
@@ -10100,7 +10102,7 @@ settingsSession: {
           silenceTitle: "Tempo de silêncio (ms)",
           minSpeechTitle: "Fala mínima (ms)",
           pushToTalkTitle: "Pressione para falar",
-          pushToTalkSubtitle: "Este provedor transcreve uma gravação concluída; toque no microfone novamente para enviar. Para mãos livres, escolha o reconhecimento de voz do dispositivo ou o neural local.",
+          pushToTalkSubtitle: "Este provedor transcreve uma gravação concluída; toque no microfone novamente para parar a gravação. Para mãos livres, escolha o reconhecimento de voz do dispositivo ou o neural local.",
         },
         customBackendIdSubtitle: "Digite um id de backend personalizado.",
         searchBackendsPlaceholder: "Buscar backends",
@@ -10843,6 +10845,9 @@ settingsSession: {
       rpcTargetUnavailable: "O RPC da máquina não está disponível para esta máquina.",
       machineUnreachable: "A máquina não está acessível.",
       disabled: "O suporte a terminal está desativado na configuração do daemon. Ative-o e reinicie o daemon.",
+      disabledLocally: "O terminal integrado está desativado neste aplicativo. Se a opção estiver disponível, ative-o em Configurações → Recursos.",
+      disabledOnServer: "O terminal integrado não está disponível neste servidor. Peça a quem administra o servidor para verificar se ele é compatível e está ativado.",
+      disabledUnavailable: "O terminal integrado não está disponível aqui.",
       notFound: "Sessão de terminal não encontrada. Tente reiniciar.",
       cwdDenied: "O daemon não tem permissão para usar este diretório de trabalho.",
       spawnFailed: "Falha ao iniciar o processo do terminal.",

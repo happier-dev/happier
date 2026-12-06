@@ -1768,6 +1768,7 @@ export {
   buildSessionTurnsProjectionV1,
   countCompletedSessionTurnsFromStartSeq,
   findCompletedSessionTurnByStartUserSeq,
+  findSessionTurnByUserMessageSeq,
   listCompletedSessionTurns,
   resolveLatestCompletedSessionTurn,
   PrimaryTurnStatusV1Schema,
@@ -2027,6 +2028,7 @@ export {
   type SessionTerminalMetadata,
   type TerminalControlServiceabilityPolicy,
   createSessionTerminalMetadataSchema,
+  normalizeHerdrCoreTerminalIdentity,
   normalizeSessionMetadataForRead,
   projectSessionMetadataForWire,
   resolveTerminalControlServiceabilityPolicy,
@@ -3327,6 +3329,7 @@ export {
   HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_V1,
   HAPPIER_BASE_SYSTEM_PROMPT_V1,
   buildHappierBaseSystemPromptV1,
+  isHappierSessionTitleInstructionEchoV1,
 } from './prompts/systemPromptBaseV1.js';
 export {
   CodingPromptBehaviorModeV1Schema,

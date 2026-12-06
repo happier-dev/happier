@@ -1115,8 +1115,6 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         '[claude]',
         'user_message_handler_ready',
     );
-    await pendingFirstInputCommitter.commit(session);
-
     let activeLoopAbortController: AbortController | null = null;
     let activeLoopPromise: Promise<number> | null = null;
     let terminationRequested = false;
@@ -1242,6 +1240,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 machineId,
                 directory: workingDirectory,
                 sessionMetadata: mcpSession.getMetadataSnapshot?.() ?? null,
+                advertiseBuiltInDirectEndpoint: configuration.claudeMcpDirectHttpEnabled,
                 ...(adoptEndpointRecovery ? { requestedBuiltInMcpPort: adoptEndpointRecovery.state.mcpPort } : {}),
             });
         } catch (error) {
@@ -1368,6 +1367,11 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 } else if (localPermissionBridgeEnabled) {
                     rebuildLocalPermissionBridge();
                 }
+                const signal = activeLoopAbortController?.signal;
+                await pendingFirstInputCommitter.commit(session, signal).catch((error) => {
+                    if (!signal?.aborted && !session.hasRuntimeTerminationStarted?.()) throw error;
+                    logger.warnFile('[claude] first input commit stopped by runner shutdown', serializeAxiosErrorForLog(error));
+                });
             },
             claudeArgs: options.claudeArgs,
             hookSettingsPath,
@@ -2063,9 +2067,7 @@ async function runClaudeLocalFastStart(credentials: Credentials, options: StartO
                     terminalHostOwner: unifiedTerminalRuntimeActive ? 'runtime' : 'startup',
                     runtimeActivityLifecycle: runtimeActivity.lifecycle,
                     deferPendingFirstInputCommitUntilRuntimeReady: true,
-                    onSessionSwap: (newSession) => {
-                        void wireServerSession(newSession);
-                    },
+                    onSessionSwap: wireServerSession,
                 });
                 stopCreateSpan();
                 runtimeActivityDisposal.current = initialized.disposeRuntimeActivity ?? null;
@@ -2083,11 +2085,15 @@ async function runClaudeLocalFastStart(credentials: Credentials, options: StartO
                     if (initialized.reconnectionHandle) {
                         signal.addEventListener('abort', () => initialized.reconnectionHandle?.cancel(), { once: true });
                     }
-                    return;
+                } else {
+                    await wireServerSession(initialized.session);
                 }
 
-                await wireServerSession(initialized.session);
-                await initialized.commitPendingFirstInputAfterRuntimeReady?.();
+                const admissionSignal = AbortSignal.any([signal, loopAbortController.signal]);
+                await initialized.commitPendingFirstInputAfterRuntimeReady?.(admissionSignal).catch((error) => {
+                    if (!admissionSignal.aborted) throw error;
+                    logger.warnFile('[claude] first input commit stopped by runner shutdown', serializeAxiosErrorForLog(error));
+                });
             },
             spawnLoop: async ({ artifacts, signal }) => {
                 if (signal.aborted) return 0;
@@ -2115,6 +2121,7 @@ async function runClaudeLocalFastStart(credentials: Credentials, options: StartO
                         machineId: typeof localSettings.machineId === 'string' && localSettings.machineId.trim() ? localSettings.machineId.trim() : 'unknown',
                         directory: workingDirectory,
                         sessionMetadata: mcpSession.getMetadataSnapshot?.() ?? null,
+                        advertiseBuiltInDirectEndpoint: configuration.claudeMcpDirectHttpEnabled,
                     });
                     const resolvedMcpPort = parsePortFromUrl(resolvedMcp.happierMcpServer.url);
                     const defaultSystemPromptText = await resolveEffectiveCodingPromptText({
@@ -2387,6 +2394,8 @@ async function runClaudeLocalFastStart(credentials: Credentials, options: StartO
         isRequested: () => terminationRequested,
         whenTerminated: terminationHandlers.whenTerminated,
     }, async () => {
+        // First-input replay may still be waiting for storage after the provider has exited.
+        loopAbortController.abort('claude-provider-loop-settled');
         try {
             await coordinator.backgroundPromise;
         } catch {

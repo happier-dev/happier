@@ -14,6 +14,29 @@ describe('terminalSessionDetails', () => {
         })).toBe('happier attach s-zellij');
     });
 
+    it('offers attach for a herdr-core terminal only with the complete identity the CLI attaches by', () => {
+        const herdrCore = { sessionName: 'happier-claude-1', socketPath: '/run/user/1000/herdr-core/default.sock', terminalId: 't7' };
+        expect(getAttachCommandForSession({ sessionId: 's-hc', terminal: { mode: 'herdr_core', herdrCore } }))
+            .toBe('happier attach s-hc');
+        expect(getAttachCommandForSession({ sessionId: 's-hc', terminal: { mode: 'herdr_core' } })).toBeNull();
+        expect(getAttachCommandForSession({ sessionId: 's-hc', terminal: { mode: 'herdr_core', herdrCore: { ...herdrCore, sessionName: '' } } }))
+            .toBeNull();
+        expect(getAttachCommandForSession({ sessionId: 's-hc', terminal: { mode: 'herdr_core', herdrCore: { ...herdrCore, socketPath: '  ' } } }))
+            .toBeNull();
+    });
+
+    it('offers attach for an agent-manager row only with its complete identity', () => {
+        const agentManager = { sessionName: 'am_term_1', socketPath: '/tmp/agent-manager.sock', terminalId: 'term_1', paneId: '@3' };
+        expect(getAttachCommandForSession({
+            sessionId: 's-am',
+            terminal: { mode: 'agent_manager', agentManager },
+        })).toBe('happier attach s-am');
+        expect(getAttachCommandForSession({
+            sessionId: 's-am',
+            terminal: { mode: 'agent_manager', agentManager: { ...agentManager, socketPath: '' } },
+        })).toBeNull();
+    });
+
     it('returns an attach command when tmux target exists', () => {
         expect(getAttachCommandForSession({
             sessionId: 's1',

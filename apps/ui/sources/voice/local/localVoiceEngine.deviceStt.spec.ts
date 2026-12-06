@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { createDeferred } from '@/dev/testkit';
 
 import {
     emitSpeechRecEvent,
@@ -192,29 +193,35 @@ describe('local voice engine device STT (experimental)', () => {
         }
     });
 
-    it('hands-free mode auto-sends final device STT turns and restarts listening', async () => {
+    it.each([
+        { delivery: 'send', hangUp: false },
+        { delivery: 'composer', hangUp: false },
+        { delivery: 'send', hangUp: true },
+        { delivery: 'composer', hangUp: true },
+    ] as const)('hands-free device listening with $delivery delivery and hang-up=$hangUp', async ({ delivery, hangUp }) => {
         const storage = await getStorage();
         storage.__setState({
             settings: {
                 ...storage.getState().settings,
                 voice: {
                     ...storage.getState().settings.voice,
-                    providerId: 'local_direct',
+                    providerId: 'local_conversation',
                     adapters: {
                         ...storage.getState().settings.voice.adapters,
-                        local_direct: {
-                            ...storage.getState().settings.voice.adapters.local_direct,
+                        local_conversation: {
+                            ...storage.getState().settings.voice.adapters.local_conversation,
+                            transcriptDelivery: delivery,
                             stt: {
-                                ...storage.getState().settings.voice.adapters.local_direct.stt,
-                                useDeviceStt: true,
+                                ...storage.getState().settings.voice.adapters.local_conversation.stt,
+                                provider: 'device',
                                 baseUrl: null,
                             },
                             tts: {
-                                ...storage.getState().settings.voice.adapters.local_direct.tts,
+                                ...storage.getState().settings.voice.adapters.local_conversation.tts,
                                 autoSpeakReplies: false,
                             },
                             handsFree: {
-                                ...storage.getState().settings.voice.adapters.local_direct.handsFree,
+                                ...storage.getState().settings.voice.adapters.local_conversation.handsFree,
                                 enabled: true,
                                 endpointing: { silenceMs: 0, minSpeechMs: 0 },
                             },
@@ -224,24 +231,53 @@ describe('local voice engine device STT (experimental)', () => {
             },
         });
 
-        const { toggleLocalVoiceTurn, getLocalVoiceState } = await import('./localVoiceEngine');
+        const { toggleLocalVoiceTurn, getLocalVoiceState, stopLocalVoiceSession } = await import('./localVoiceEngine');
         await toggleLocalVoiceTurn('s1');
         expect(getLocalVoiceState().status).toBe('recording');
         expect(speechRecStart).toHaveBeenCalledTimes(1);
+        const permission = createDeferred<{ granted: boolean }>();
+        if (hangUp) speechRecRequestPermissionsAsync.mockImplementationOnce(() => permission.promise);
 
         emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: 'hands free message', confidence: 0.9, segments: [] }] });
         await waitForCallCount(speechRecStop, 1);
         expect(speechRecStop).toHaveBeenCalledTimes(1);
         emitSpeechRecEvent('end', {});
 
-        await waitForCallCount(submitMessage, 1);
-        await waitForCallCount(speechRecStart, 2);
-        expect(submitMessage).toHaveBeenCalledWith('s1', 'hands free message', undefined, undefined, {
-            callerSurface: 'voice_turn',
-            forceImmediate: true,
-        });
+        if (hangUp) {
+            await vi.waitFor(() => expect(speechRecRequestPermissionsAsync).toHaveBeenCalledTimes(2));
+            const stopping = stopLocalVoiceSession();
+            permission.resolve({ granted: true });
+            await stopping;
+            expect(speechRecStart).toHaveBeenCalledTimes(1);
+            expect(getLocalVoiceState()).toMatchObject({ status: 'idle', sessionId: null });
+        } else {
+            await waitForCallCount(speechRecStart, 2);
+        }
+        if (delivery === 'composer') {
+            const { subscribeToVoiceComposerDraft } = await import('./voiceComposerDraft');
+            let draft = 'existing';
+            const unsubscribe = subscribeToVoiceComposerDraft('s1', (update) => { draft = update(draft); });
+            unsubscribe();
+            expect(draft).toBe('existing hands free message');
+            expect(submitMessage).not.toHaveBeenCalled();
+        } else {
+            expect(submitMessage).toHaveBeenCalledWith('s1', 'hands free message', undefined, undefined, {
+                callerSurface: 'voice_turn',
+                forceImmediate: true,
+            });
+        }
+        if (hangUp) return;
         expect(speechRecStart).toHaveBeenCalledTimes(2);
         expect(getLocalVoiceState().status).toBe('recording');
+        const { createLocalConversationVoiceAdapter } = await import('../adapters/localConversation/localConversationAdapter');
+        const adapter = createLocalConversationVoiceAdapter();
+        expect(adapter.getSnapshot()).toMatchObject({ status: 'connected', mode: 'listening', sessionId: 's1' });
+        if (delivery === 'composer') {
+            speechRecStop.mockImplementationOnce(() => emitSpeechRecEvent('end'));
+            await toggleLocalVoiceTurn('s1');
+            expect(speechRecStart).toHaveBeenCalledTimes(2);
+            expect(adapter.getSnapshot()).toMatchObject({ status: 'disconnected', mode: 'idle', sessionId: null });
+        }
     });
 
     it('manual toggle while hands-free recording stops recognition and disables loop', async () => {
@@ -288,6 +324,48 @@ describe('local voice engine device STT (experimental)', () => {
         expect(getLocalVoiceState().status).toBe('idle');
         expect(speechRecStart).toHaveBeenCalledTimes(1);
         expect(speechRecAbort).not.toHaveBeenCalled();
+    });
+
+    it('hangs up during device transcription without stopping the recognizer twice', async () => {
+        const storage = await getStorage();
+        const { settings } = storage.getState();
+        const { voice } = settings;
+        const { local_conversation } = voice.adapters;
+        storage.__setState({
+            settings: {
+                ...settings,
+                voice: {
+                    ...voice,
+                    adapters: {
+                        ...voice.adapters,
+                        local_conversation: {
+                            ...local_conversation,
+                            transcriptDelivery: 'composer',
+                            stt: { ...local_conversation.stt, provider: 'device' },
+                        },
+                    },
+                },
+            },
+        });
+        const { toggleLocalVoiceTurn, stopLocalVoiceSession, getLocalVoiceState } = await import('./localVoiceEngine');
+        const { subscribeToVoiceComposerDraft } = await import('./voiceComposerDraft');
+        let draft = 'existing';
+        const unsubscribe = subscribeToVoiceComposerDraft('s1', (update) => { draft = update(draft); });
+        try {
+            await toggleLocalVoiceTurn('s1');
+            emitSpeechRecEvent('result', { results: [{ transcript: 'discarded' }] });
+            const transcribing = toggleLocalVoiceTurn('s1');
+            const hangingUp = stopLocalVoiceSession();
+            emitSpeechRecEvent('end');
+
+            await Promise.all([transcribing, hangingUp]);
+            expect(speechRecStop).toHaveBeenCalledTimes(1);
+            expect(getLocalVoiceState()).toMatchObject({ status: 'idle', sessionId: null });
+            expect(draft).toBe('existing');
+            expect(submitMessage).not.toHaveBeenCalled();
+        } finally {
+            unsubscribe();
+        }
     });
 
     it('waits for configured silence window before auto-stopping a hands-free turn', async () => {

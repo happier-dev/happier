@@ -32,6 +32,7 @@ const mockState = vi.hoisted(() => ({
     projectForSession: {} as Record<string, { key?: { machineId?: string; path?: string } } | null>,
     sessionsState: [] as Array<unknown>,
     settingsState: {} as Record<string, unknown>,
+    applySettingsMock: vi.fn(),
 }));
 
 installMachineDetailsCommonModuleMocks({
@@ -56,6 +57,7 @@ installMachineDetailsCommonModuleMocks({
     },
 });
 
+vi.mock('@/sync/store/settingsWriters', () => ({ useApplySettings: () => mockState.applySettingsMock }));
 vi.mock('@/components/ui/lists/Item', () => ({
     Item: (props: any) => {
         mockState.itemSpy(props);
@@ -190,29 +192,56 @@ describe('MachineDetailScreen path browser', () => {
         };
         mockState.projectForSession = {};
         mockState.settingsState = {};
+        mockState.applySettingsMock.mockClear();
     });
 
-    it('shows the preserved additive host choice when an older UI removed the legacy tmux override', async () => {
-        const { settingsDefaults } = await import('@/sync/domains/settings/settings');
-        mockState.settingsState = {
-            ...settingsDefaults,
-            sessionTerminalHostByMachineId: { 'machine-1': 'herdr' },
-            sessionTmuxByMachineId: {},
-        };
+    it('offers agent-manager as a machine terminal host and shows it once chosen', async () => {
+        const { settingsDefaults, applySettings } = await import('@/sync/domains/settings/settings');
+        const { resolveTerminalHost } = await import('@/sync/domains/settings/terminalSettings');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const initial = { ...settingsDefaults, sessionTerminalHostByMachineId: { 'machine-1': 'herdr' as const } };
+        mockState.settingsState = initial;
+        const screen = await renderScreen(React.createElement(PreparedMachineDetailScreen));
+        const hostMenu = screen.findAllByType(DropdownMenu).find((menu) => menu.props.selectedId === 'herdr');
+        if (!hostMenu) throw new Error('Expected the machine terminal-host picker');
+        expect(hostMenu.props.items).toContainEqual(expect.objectContaining({ id: 'agent_manager', title: 'agent-manager' }));
+
+        await act(async () => {
+            hostMenu.props.onSelect('agent_manager');
+        });
+        const patch = mockState.applySettingsMock.mock.calls.at(-1)?.[0];
+        const chosen = applySettings(initial, patch);
+        expect(resolveTerminalHost({ settings: chosen, machineId: 'machine-1' })).toBe('agent_manager');
+
+        mockState.settingsState = chosen;
+        const rerendered = await renderScreen(React.createElement(PreparedMachineDetailScreen));
+        const chosenMenu = rerendered.findAllByType(DropdownMenu).find((menu) => menu.props.selectedId === 'agent_manager');
+        expect(chosenMenu?.props.itemTrigger.subtitle).toBe('agent-manager');
+    });
+
+    it.each([
+        { stored: { sessionTerminalHostByMachineId: { 'machine-1': 'herdr' } }, host: 'herdr' },
+        { stored: { sessionExtendedTerminalHostByMachineId: { 'machine-1': 'agent_manager' } }, host: 'agent_manager' },
+    ])('shows the explicit $host choice when an older UI removed the legacy tmux override', async ({ stored, host }) => {
+        const { settingsParse } = await import('@/sync/domains/settings/settings');
+        mockState.settingsState = settingsParse(stored);
         const { default: MachineDetailScreen } = await import('@/app/(app)/machine/[id]');
         const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
         const screen = await renderScreen(React.createElement(MachineDetailScreen));
-        expect(screen.findAllByType(DropdownMenu).some((menu) => menu.props.selectedId === 'herdr')).toBe(true);
+        expect(screen.findAllByType(DropdownMenu).some((menu) => menu.props.selectedId === host)).toBe(true);
     });
 
-    it('shows the effective account terminal host when no machine override exists', async () => {
-        const { settingsDefaults } = await import('@/sync/domains/settings/settings');
-        mockState.settingsState = { ...settingsDefaults, sessionTerminalHost: 'herdr' };
+    it.each([
+        { stored: { sessionTerminalHost: 'herdr' }, label: 'Herdr' },
+        { stored: { sessionTerminalHost: 'legacy', sessionExtendedTerminalHost: 'agent_manager' }, label: 'agent-manager' },
+    ])('shows the inherited $label host when no machine override exists', async ({ stored, label }) => {
+        const { settingsParse } = await import('@/sync/domains/settings/settings');
+        mockState.settingsState = settingsParse(stored);
         const screen = await renderScreen(React.createElement(PreparedMachineDetailScreen));
         const row = screen.findByTestId('machine-terminal-effective-host');
         expect(row).not.toBeNull();
         if (!row) throw new Error('Expected the inherited terminal-host summary');
-        expect(row.props.subtitle).toBe('Herdr');
+        expect(row.props.subtitle).toBe(label);
         expect(row.props.mode).toBe('info');
     });
 

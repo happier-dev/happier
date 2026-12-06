@@ -20,9 +20,9 @@ test('pipeline CLI release dry-run reports hosted deploy inputs without predicti
         resolve(repoRoot, 'scripts', 'pipeline', 'run.mjs'),
         'release',
         '--confirm',
-        'release dev to preview',
+        'release dev to main',
         '--deploy-environment',
-        'preview',
+        'production',
         '--deploy-targets',
         'server',
         '--force-deploy',
@@ -60,8 +60,8 @@ test('pipeline CLI release dry-run reports hosted deploy inputs without predicti
       },
     );
 
-    assert.match(out, /\[pipeline\] release: environment=preview confirm=release dev to preview/);
-    assert.match(out, /release profile=integrated/);
+    assert.match(out, /\[pipeline\] release: environment=production confirm=release dev to main/);
+    assert.match(out, /release profile=stable/);
     assert.doesNotMatch(out, /hosted checks profile|checks_profile/, 'the hosted workflow resolves checks from the public profile');
     assert.match(out, /\[pipeline\] dry-run: hosted dispatch inputs/);
     assert.match(out, /- deploy_targets: server/);
@@ -80,8 +80,8 @@ test('release planning rejects unknown suites from flags and approved packet inp
   const stub = createReleaseCliDryRunEnv();
   const root = mkdtempSync(resolve(tmpdir(), 'release-suite-admission-'));
   const pipelineCli = resolve(repoRoot, 'scripts', 'pipeline', 'run.mjs');
-  const args = [pipelineCli, 'release', '--confirm', 'release dev to preview',
-    '--repository', 'happier-dev/happier', '--deploy-environment', 'preview',
+  const args = [pipelineCli, 'release', '--confirm', 'release dev to main',
+    '--repository', 'happier-dev/happier', '--deploy-environment', 'production',
     '--release-notes-id', 'test-release', '--operation-id', 'rel_suite_validation',
     '--attempt-id', 'attempt_1', '--ci-run-id', '123', '--dry-run', '--json'];
   const run = (extra) => spawnSync(process.execPath, [...args, ...extra], {
@@ -172,9 +172,9 @@ test('pipeline CLI rejects the manual deep profile before release work begins', 
       resolve(repoRoot, 'scripts', 'pipeline', 'run.mjs'),
       'release',
       '--confirm',
-      'release dev to preview',
+      'release dev to main',
       '--deploy-environment',
-      'preview',
+      'production',
       '--deploy-targets',
       'server',
       '--repository',
@@ -205,9 +205,9 @@ test('pipeline CLI does not expose a release-time version bump option', () => {
         resolve(repoRoot, 'scripts', 'pipeline', 'run.mjs'),
         'release',
         '--confirm',
-        'release dev to preview',
+        'release dev to main',
         '--deploy-environment',
-        'preview',
+        'production',
         '--deploy-targets',
         'server',
         '--repository',

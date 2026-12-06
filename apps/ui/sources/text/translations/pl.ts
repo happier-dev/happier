@@ -9094,8 +9094,6 @@ settingsSession: {
         layoutFooter:
           "Wybierz między prostym transkryptem liniowym a grupowaniem na tury.",
         layoutPickerTitle: "Układ transkryptu",
-        hideSuggestedRepliesTitle: "Ukryj sugerowane odpowiedzi po odpowiedzi",
-        hideSuggestedRepliesSubtitle: "Usuwa przyciski odpowiedzi agenta, gdy wyślesz po nich wiadomość. Wyłącz, aby wszystkie pozostały widoczne.",
         messageTimestampsTitle: "Pokazuj godzinę i datę pod wiadomościami",
         messageTimestampsSubtitle:
           "Wyświetlaj znacznik czasu każdej wiadomości użytkownika i asystenta pod wiadomością.",
@@ -9111,6 +9109,8 @@ settingsSession: {
           neverTitle: "Nigdy",
           neverSubtitle: "Ukrywaj znaczniki czasu pod wiadomościami transkryptu.",
         },
+        hideSuggestedRepliesTitle: "Ukryj sugerowane odpowiedzi po odpowiedzi",
+        hideSuggestedRepliesSubtitle: "Usuwa przyciski odpowiedzi agenta, gdy wyślesz po nich wiadomość. Wyłącz, aby wszystkie pozostały widoczne.",
         messageActions: {
           groupTitle: 'Akcje wiadomości',
           groupFooter: 'Skonfiguruj zaznaczanie wiadomości i akcje przekazywania w transkrypcie.',
@@ -9977,6 +9977,8 @@ settingsSession: {
         },
       },
       conversationMode: "Tryb rozmowy",
+      transcriptDelivery: "Po zatrzymaniu mikrofonu",
+      transcriptDeliveryComposer: "Wstaw do pola wiadomości",
       conversationModeSubtitle:
         "Bezpośrednio do sesji lub agent głosowy z jawnym commitem",
       conversation: {
@@ -9992,7 +9994,7 @@ settingsSession: {
           silenceTitle: "Limit ciszy (ms)",
           minSpeechTitle: "Minimalna mowa (ms)",
           pushToTalkTitle: "Naciśnij, aby mówić",
-          pushToTalkSubtitle: "Ten dostawca transkrybuje gotowe nagranie — dotknij mikrofonu ponownie, aby wysłać. Aby używać trybu bez rąk, wybierz rozpoznawanie mowy urządzenia lub lokalne neuronowe.",
+          pushToTalkSubtitle: "Ten dostawca transkrybuje gotowe nagranie — dotknij mikrofonu ponownie, aby zakończyć nagrywanie. Aby używać trybu bez rąk, wybierz rozpoznawanie mowy urządzenia lub lokalne neuronowe.",
         },
         customBackendIdSubtitle: "Wpisz niestandardowy identyfikator backendu.",
         searchBackendsPlaceholder: "Szukaj backendów",
@@ -10735,6 +10737,9 @@ settingsSession: {
       rpcTargetUnavailable: "RPC maszyny jest niedostępne dla tej maszyny.",
       machineUnreachable: "Nie można połączyć się z maszyną.",
       disabled: "Obsługa terminala jest wyłączona w konfiguracji demona. Włącz ją i uruchom ponownie demona.",
+      disabledLocally: "Wbudowany terminal jest wyłączony w tej aplikacji. Jeśli opcja jest dostępna, włącz go w Ustawienia → Funkcje.",
+      disabledOnServer: "Wbudowany terminal jest niedostępny na tym serwerze. Poproś administratora serwera o sprawdzenie, czy jest obsługiwany i włączony.",
+      disabledUnavailable: "Wbudowany terminal nie jest tutaj dostępny.",
       notFound: "Nie znaleziono sesji terminala. Spróbuj uruchomić ponownie.",
       cwdDenied: "Demon nie ma uprawnień do użycia tego katalogu roboczego.",
       spawnFailed: "Nie udało się uruchomić procesu terminala.",

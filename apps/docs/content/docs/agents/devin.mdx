@@ -46,7 +46,9 @@ permission picker and shows no mode picker for Devin sessions:
 - **Default** sends no override and preserves your Devin configuration.
 - **Read only** uses `normal`.
 - **Auto** (the canonical `safe-yolo` intent) uses `accept-edits`.
-- **YOLO** uses `dangerous`.
+- **YOLO** selects `bypass` if Devin offers it for the session, or `dangerous`
+  if Devin offers that instead. If neither mode is available, Happier reports
+  that it could not apply YOLO.
 
 Devin has no planning mode, so Happier's Plan setting leaves Devin's own mode in
 place. A session saved with a Devin mode picked in an earlier version's mode
