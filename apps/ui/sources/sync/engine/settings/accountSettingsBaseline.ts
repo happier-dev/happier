@@ -45,7 +45,7 @@ export type AccountSettingsBaselineContent = Readonly<{
     remoteAlertPolicyStatus?: PushTokensRemoteAlertProjectionV2['accountRemoteAlerts']['status'];
 }>;
 
-async function fetchSettingsV2Content(params: Readonly<{
+export async function fetchSettingsV2Content(params: Readonly<{
     request: AccountSettingsBaselineRequest;
     credentials: AuthCredentials;
 }>): Promise<Pick<AccountSettingsBaselineContent, 'content' | 'version' | 'remoteAlertPolicyWriteSupported' | 'remoteAlertPolicyStatus'>> {

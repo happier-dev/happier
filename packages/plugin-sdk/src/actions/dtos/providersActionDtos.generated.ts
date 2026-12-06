@@ -101,8 +101,8 @@ export type ProvidersActionInputById = {
     };
     readonly "providers.connections.enabled.set": {
         scope: 'account' | 'connection' | 'machine';
-        action: 'setEnabled';
         enabled: boolean;
+        action: 'setEnabled';
         connectionId: string;
         machineId?: string | undefined;
     };

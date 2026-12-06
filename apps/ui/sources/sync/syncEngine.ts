@@ -1,3 +1,4 @@
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import type { AccountEnvelopeRepairCandidatesV1 } from '@happier-dev/protocol/account/profile';
 import { loadAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
 import { loadAccountProfile } from '@/sync/domains/state/accountProfilePersistence';
@@ -11722,6 +11723,35 @@ class Sync {
         return result;
     }
 
+    private readonly accountReseals = new Map<string, Promise<void>>();
+
+    private wakeSelectedAccountReseal(profile: ReturnType<typeof storage.getState>['profile']): void {
+        if (!pqcWriterActivationEnabled) return;
+        const scope = this.pendingSettingsScope;
+        const credentials = this.credentials;
+        const target = this.getAppliedTransportTarget();
+        if (!scope || !credentials || !('secret' in credentials) || credentials.custody === 'historical'
+            || !target || this.embedSessionScope || isEmbedWindowContext()
+            || scope.accountId !== profile.id || !profile.connectedAccountsV4) return;
+        const observation = readAccountEncryptionObservationBinding(this.createAppliedTransportRequest(target), credentials);
+        const identity = observation?.peek();
+        if (!observation || !identity || identity.accountScopedWriteV2At == null) return;
+
+        const key = JSON.stringify([scope.serverId, scope.accountId]);
+        if (this.accountReseals.has(key)) return;
+        const refs = profile.connectedAccountsV4.map(account => account.ref);
+        const isCurrent = this.createAppliedTransportScopeGuard(target);
+        const job = whenLaunchUsable().then(async () => {
+            if (!isCurrent() || this.credentials !== credentials) return;
+            const witness = await observation.readWitness();
+            if (witness.accountScopedResealComplete || witness.accountScopedWriteV2At == null) return;
+            const { runSelectedAccountReseal } = await import('./engine/settings/runSelectedAccountReseal');
+            if (isCurrent() && this.credentials === credentials) await runSelectedAccountReseal(scope, refs);
+        }).finally(() => this.accountReseals.delete(key));
+        this.accountReseals.set(key, job);
+        fireAndForget(job, { tag: 'Sync.selectedAccountReseal' });
+    }
+
     private fetchProfile = async () => {
         const credentials = this.credentials;
         const target = this.getAppliedTransportTarget();
@@ -11746,6 +11776,7 @@ class Sync {
                     && profile.repairCandidates && profile.id === getActiveServerAccountScope()?.accountId) {
                     repairProfile.candidates = profile.repairCandidates;
                 }
+                this.wakeSelectedAccountReseal(profile);
                 if (profileScope) {
                     storage.getState().applyProfileForScope(profileScope, profile);
                     return;
@@ -15236,6 +15267,7 @@ class Sync {
                   await this.switchServer(credentials, appliedTransportTarget);
                   return;
               }
+              this.wakeSelectedAccountReseal(storage.getState().profile);
           }
           await this.applySocketUpdateForScope(update, {
               serverId: sourceServerId,

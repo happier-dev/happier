@@ -98,6 +98,7 @@ model Account {
     encryptionMode  String      @default("e2ee")
     encryptionModeUpdatedAt DateTime @default(now())
     accountScopedWriteV2At DateTime?
+    accountScopedResealComplete Boolean @default(false)
     /// Server-readable Automation operational policy; never stored in private Account settings.
     automationMaxActiveRunsPerMachine Int @default(4)
     automationRunRetention String @default("thirtyDays")

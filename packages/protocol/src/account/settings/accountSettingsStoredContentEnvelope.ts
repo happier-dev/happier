@@ -91,7 +91,12 @@ export function prepareAccountSettingsReseal(params: Readonly<{
   randomBytes: (length: number) => Uint8Array;
 }> & AccountScopedWritePolicy):
     | Readonly<{ status: 'inactive' | 'current' | 'unreadable' }>
-    | Readonly<{ status: 'replace'; expectedVersion: number; content: { t: 'encrypted'; c: string } }> {
+    | Readonly<{
+        status: 'replace';
+        expectedVersion: number;
+        content: { t: 'encrypted'; c: string };
+        document: Readonly<Record<string, unknown>>;
+      }> {
   if (!usesAccountScopedV2Writes(params)) return { status: 'inactive' };
   const { version, content } = params.snapshot;
   if (!content || content.t === 'plain') return { status: 'current' };
@@ -108,6 +113,7 @@ export function prepareAccountSettingsReseal(params: Readonly<{
   return {
     status: 'replace',
     expectedVersion: version,
+    document: inner.value,
     content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ ...params, kind: 'account_settings', payload: inner.value }) },
   };
 }

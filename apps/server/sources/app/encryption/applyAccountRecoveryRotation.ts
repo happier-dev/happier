@@ -125,6 +125,7 @@ export async function applyAccountRecoveryRotationInTx(
     await tx.account.update({ where: { id: accountId }, data: {
         pqSigningPublicKey: decodeBase64(facts.mlDsa65Pk, 'base64url'),
         xWingContentPublicKey: decodeBase64(facts.xWingDraft11Pk, 'base64url'),
+        accountScopedResealComplete: false,
         pqRecoveryRotationProofV1: { binding: facts, possessionSignature },
         pqRecoveryHistoryCapsule: incomingHistoryBytes,
     } });

@@ -21,6 +21,7 @@ type AccountEncryptionCurrentnessRow = Readonly<{
     seq: number;
     settingsVersion: number;
     accountScopedWriteV2At?: Date | null;
+    accountScopedResealComplete?: boolean;
     pqSigningPublicKey?: Uint8Array | null;
     xWingContentPublicKey?: Uint8Array | null;
     pqRecoveryRotationProofV1?: unknown;
@@ -30,7 +31,7 @@ export const accountEncryptionCurrentnessSelect = {
     publicKey: true, encryptionMode: true,
     contentPublicKey: true, contentPublicKeySig: true,
     encryptionModeUpdatedAt: true, seq: true, settingsVersion: true,
-    accountScopedWriteV2At: true, pqSigningPublicKey: true,
+    accountScopedWriteV2At: true, accountScopedResealComplete: true, pqSigningPublicKey: true,
     xWingContentPublicKey: true, pqRecoveryRotationProofV1: true,
 } as const;
 
@@ -49,6 +50,8 @@ export function projectAccountEncryptionCurrentnessFromRow(
             ? { pqEnrollmentAvailable: true as const } : {}),
         ...(account.accountScopedWriteV2At && currentness.currentness.encryptionMode === 'e2ee'
             ? { accountScopedWriteV2At: account.accountScopedWriteV2At.getTime() } : {}),
+        ...(account.accountScopedWriteV2At && account.accountScopedResealComplete && currentness.currentness.encryptionMode === 'e2ee'
+            ? { accountScopedResealComplete: true as const } : {}),
         ...(account.pqRecoveryRotationProofV1 != null
             && currentness.currentness.encryptionMode === 'e2ee'
             && account.xWingContentPublicKey?.byteLength === XWING_DRAFT11_PUBLIC_KEY_BYTES

@@ -59,7 +59,6 @@ import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/s
 import { readAccountSettingsOpeningMaterial, readAccountSettingsWriteMaterial } from './accountSettingsWriteMaterial';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { applyAccountSettingMutationV1, type AccountSettingMutationV1 } from '@happier-dev/protocol/account/settings/accountSettingMutationV1';
-import { AccountSettingsV2UpdateResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { AccountScopedWritePolicyChangedResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { sealAccountScopedBlobCiphertext, usesAccountScopedV2Writes } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { resealAccountSettingsSecrets } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
@@ -89,6 +88,7 @@ import {
 import { areAccountSettingsRawObjectsEqual } from './writeback/accountSettingsRawEquality';
 import { confirmAccountSettingsHead, readRetainedAccountSettingsRawSnapshot, retainAccountSettingsRawSnapshot } from './accountSettingsRawSnapshot';
 import { createRemoteAlertPolicyWriteback } from './writeback/remoteAlertPolicyWriteback';
+import { postAccountSettingsV2 } from './writeback/postAccountSettingsV2';
 import { assertUiAccountEncryptionModeAllowed } from '@/sync/domains/settings/clientEncryptionRequirement';
 import { getProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 import { composeProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -444,32 +444,15 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
     const expectedProfileTransferRevision = params.oneShotServerSettingsMutation?.expectedProfileTransferRevision;
     async function updateSettingsV2(params: { content: unknown; expectedVersion: number; before: Readonly<Record<string, unknown>> | null; raw: Readonly<Record<string, unknown>> }): Promise<unknown> {
         const remotePolicy = await remoteAlertPolicyWriteback.prepare(params.before, params.raw, initialBaseline.remoteAlertPolicyWriteSupported);
-        const response = await request('/v2/account/settings', {
-            method: 'POST',
-            body: JSON.stringify({
+        return postAccountSettingsV2({
+            request, credentials,
+            update: {
                 content: params.content,
                 expectedVersion: params.expectedVersion,
                 ...(expectedProfileTransferRevision === undefined ? {} : { expectedProfileTransferRevision }),
                 ...remotePolicy,
-            }),
-            headers: {
-                'Authorization': `Bearer ${credentials.token}`,
-                'Content-Type': 'application/json',
             },
         });
-
-        const data: unknown = await response.json().catch(() => null);
-        if (response.status === 409) {
-            const policyChanged = AccountScopedWritePolicyChangedResponseSchema.safeParse(data);
-            if (policyChanged.success) return policyChanged.data;
-        }
-        const parsed = AccountSettingsV2UpdateResponseSchema.safeParse(data);
-        if (response.ok && parsed.success) return { ...parsed.data, remoteAlertPolicyStatus: readRemoteAlertPolicyStatusHeader(response.headers) };
-        if (response.status === 404) {
-            throw Object.assign(new Error('settings_v2_not_supported'), { code: 'settings_v2_not_supported' });
-        }
-        if (parsed.success) return parsed.data;
-        throw new Error(`Failed to update settings (v2): ${response.status}`);
     }
 
     async function updateSettingsV1(params: { settings: string | null; expectedVersion: number }): Promise<any> {

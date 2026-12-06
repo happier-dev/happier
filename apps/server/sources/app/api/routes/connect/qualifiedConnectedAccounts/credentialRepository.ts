@@ -17,6 +17,8 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { readAccountScopedWritePolicyRejectionInTx, type AccountScopedWritePolicyChanged } from '../../../../encryption/accountScopedWritePolicy';
+import type { AccountScopedResealCompletionRequest } from '@happier-dev/protocol/account/encryptionMode';
+import type { ReadyAccountEncryptionTransitionFence } from '@/app/encryption/accountEncryptionTransition';
 import { acquireAccountCredentialSourceTeamAdmissionInTx, type AccountCredentialSourceChange } from '@/app/teams/teamChanges';
 import { db } from "@/storage/db";
 import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
@@ -2503,6 +2505,43 @@ function decodeQualifiedConnectedServiceCredentialRowContent(params: Readonly<{
     } catch {
         return null;
     }
+}
+
+/** Validate the current selected inventory through the same metadata and envelope readers as a credential GET. */
+export async function verifySelectedCredentialResealRevisionsInTx(
+    tx: Tx,
+    accountId: string,
+    fence: ReadyAccountEncryptionTransitionFence,
+    credentials: AccountScopedResealCompletionRequest['credentials'],
+): Promise<boolean> {
+    fence.assertOwner(tx, accountId);
+    const revisions = new Map(credentials.map(({ ref, revision }) => [qualifiedConnectedAccountMigrationKey(ref), revision]));
+    if (revisions.size !== credentials.length) return false;
+
+    const rows = await tx.serviceAccountToken.findMany({
+        where: { accountId },
+        select: {
+            id: true, token: true, metadata: true, vendor: true, profileId: true,
+            servicePluginId: true, serviceLocalId: true, qualifiedServiceDigest: true,
+            connectedAccountId: true, qualifiedIdentityDigest: true,
+        },
+    });
+    for (const row of rows) {
+        const ref = parseStoredQualifiedConnectedAccountRef(row);
+        const metadata = resolveQualifiedConnectedAccountStoredMetadata({ rowId: row.id, metadata: row.metadata });
+        const content = decodeQualifiedConnectedServiceCredentialRowContent({
+            accountId, ref, row, isV4: metadata.format === 'v4',
+        });
+        if (!content) return false;
+        if (content.t === 'plain') continue;
+        if (metadata.credentialRevision === null
+            || metadata.credentialRevision !== revisions.get(qualifiedConnectedAccountMigrationKey(ref))) return false;
+        const rejection = await readAccountScopedWritePolicyRejectionInTx(tx, accountId, fence, {
+            kind: 'connected_service_credential', ciphertext: content.c,
+        });
+        if (rejection) return false;
+    }
+    return true;
 }
 
 async function readQualifiedConnectedServiceCredentialInTx(

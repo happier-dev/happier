@@ -1,6 +1,6 @@
 import { createConnectedAccountCredentialSettlement, parseConnectedAccountConfigurationRecordContent } from '@happier-dev/cli-common/connectedAccounts';
 import { QualifiedConnectedAccountCredentialMutationSuccessV4Schema,
-    QualifiedConnectedAccountConfigurationPatchV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+    QualifiedConnectedAccountConfigurationPatchV4Schema, QualifiedConnectedAccountCredentialMutationV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
@@ -44,8 +44,13 @@ export function createUiConnectedAccountCredentialPersistence(account: LazyActio
         if (Object.keys(parsed.secretRefs).length) throw new Error('connected_account_configuration_invalid');
         return parsed;
     };
+    const mutateCredential = async (mutation: ReturnType<typeof QualifiedConnectedAccountCredentialMutationV4Schema.parse>) => {
+        const response = await request('/v4/connect/qualified/credential', 'POST', mutation);
+        if (!response.ok) await throwConnectedServiceApiError(response);
+        return QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(await response.json());
+    };
     return {
-        content, readCredential, readConfiguration,
+        content, readCredential, readConfiguration, mutateCredential,
         async readSelectedSecrets(selections: Readonly<Record<string, SharedSavedSecretReferenceSelectionV1>>, selectedSignal?: AbortSignal) {
             const { readSavedSecretReferencesInContext } = await import('@/sync/api/account/apiSavedSecretCatalog');
             const read = await readSavedSecretReferencesInContext(account, Object.values(selections).map(selection => selection.ref), selectedSignal);
@@ -85,11 +90,7 @@ export function createUiConnectedAccountCredentialPersistence(account: LazyActio
                 }
                 return 'applied';
             },
-            mutateCredential: async mutation => {
-                const response = await request('/v4/connect/qualified/credential', 'POST', mutation);
-                if (!response.ok) await throwConnectedServiceApiError(response);
-                return QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(await response.json());
-            },
+            mutateCredential,
             mutateCredentialHealth: async patch => {
                 const response = await request('/v4/connect/qualified/credential/health', 'PATCH', patch);
                 if (!response.ok) await throwConnectedServiceApiError(response);

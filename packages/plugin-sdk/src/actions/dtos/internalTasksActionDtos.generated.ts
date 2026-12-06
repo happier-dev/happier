@@ -47,8 +47,8 @@ export type InternalTasksActionInputById = {
     readonly "tasks.internal.create": {
         fields: {
             title: string;
-            owner?: string | undefined;
             state?: 'backlog' | 'canceled' | 'completed' | 'ready_for_review' | 'started' | 'unstarted' | undefined;
+            owner?: string | undefined;
             links?: ActionDtoShape_336af619c05f47b1;
             labels?: string[] | undefined;
             notes?: string | undefined;

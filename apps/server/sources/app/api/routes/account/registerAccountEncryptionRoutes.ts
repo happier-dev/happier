@@ -1,4 +1,9 @@
 import {
+    AccountScopedResealCompletionRequestSchema,
+    AccountScopedResealCompletionResponseSchema,
+} from '@happier-dev/protocol/account/encryptionMode';
+import { completeAccountScopedResealInTx } from '@/app/encryption/completeAccountScopedReseal';
+import {
     ACCOUNT_RECOVERY_HISTORY_PATH_V1,
     ACCOUNT_RECOVERY_ROTATION_PATH_V1,
     AccountRecoveryHistoryReadRequestV1Schema,
@@ -194,6 +199,27 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                 default:
                     return reply.send(result);
             }
+        },
+    );
+
+    app.post(
+        "/v1/account/encryption/reseal/complete",
+        {
+            preHandler: [app.authenticate, requirePresentUser],
+            schema: {
+                body: AccountScopedResealCompletionRequestSchema,
+                response: {
+                    200: AccountScopedResealCompletionResponseSchema,
+                    403: PresentUserRequiredResponseSchema,
+                    409: z.strictObject({ error: z.literal("account_scoped_reseal_conflict") }),
+                },
+            },
+        },
+        async (request, reply) => {
+            const completed = await inTx(tx => completeAccountScopedResealInTx(tx, request.userId, request.body));
+            return completed
+                ? reply.send({ accountScopedResealComplete: true })
+                : reply.code(409).send({ error: "account_scoped_reseal_conflict" });
         },
     );
 

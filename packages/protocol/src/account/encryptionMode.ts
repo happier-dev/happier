@@ -1,5 +1,10 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+
+import { AccountPqEnrollmentKeyFieldsV1Schema } from '../crypto/accountPqEnrollment.js';
+import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
+import { ConnectedServiceCredentialRevisionV1Schema } from '../connect/connectedServiceSchemas.js';
 
 import { AccountEncryptionModeSchema } from '../features/payload/capabilities/encryptionCapabilities.js';
 
@@ -40,6 +45,7 @@ export const AccountEncryptionCurrentnessResponseSchema = lazyZodSchema(() => z.
   // Omitted by predecessor Homes. Null is the inactive Account write policy.
   pqEnrollmentAvailable: z.optional(z.literal(true)),
   accountScopedWriteV2At: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)))),
+  accountScopedResealComplete: z.optional(z.literal(true)),
   signingKeyFingerprint: z.nullable(z.string().check(z.minLength(1), z.maxLength(256))),
   contentKeyFingerprint: z.nullable(z.string().check(z.minLength(1), z.maxLength(256))),
   // The stable predecessor fingerprint above still identifies released content.
@@ -55,6 +61,21 @@ export const AccountEncryptionCurrentnessResponseSchema = lazyZodSchema(() => z.
 export type AccountEncryptionCurrentnessResponse = z.infer<
   typeof AccountEncryptionCurrentnessResponseSchema
 >;
+
+export const AccountScopedResealCompletionRequestSchema = lazyZodSchema(() => z.strictObject({
+  expectedSettingsVersion: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),
+  accountXWingPk: AccountPqEnrollmentKeyFieldsV1Schema.shape.xWingDraft11Pk,
+  credentials: z.array(z.strictObject({
+    ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
+    revision: ConnectedServiceCredentialRevisionV1Schema,
+  })),
+}));
+
+export type AccountScopedResealCompletionRequest = z.infer<typeof AccountScopedResealCompletionRequestSchema>;
+
+export const AccountScopedResealCompletionResponseSchema = lazyZodSchema(() => z.strictObject({
+  accountScopedResealComplete: z.literal(true),
+}));
 
 export const AccountScopedWritePolicyChangedResponseSchema = lazyZodSchema(() => z.strictObject({
   error: z.literal('account_scoped_write_policy_changed'),

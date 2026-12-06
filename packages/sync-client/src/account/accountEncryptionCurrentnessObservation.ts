@@ -6,10 +6,10 @@ import {
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 
 /** Socket identity is not an exact Account-sequence or Settings cursor witness. */
-export type AccountEncryptionIdentity = Readonly<Omit<AccountEncryptionCurrentnessResponse, 'version' | 'settingsVersion'>>;
+export type AccountEncryptionIdentity = Readonly<Omit<AccountEncryptionCurrentnessResponse, 'version' | 'settingsVersion' | 'accountScopedResealComplete'>>;
 
 export function projectAccountEncryptionIdentity(currentness: AccountEncryptionCurrentnessResponse): AccountEncryptionIdentity {
-    const { version: _version, settingsVersion: _settingsVersion, ...identity } = currentness;
+    const { version: _version, settingsVersion: _settingsVersion, accountScopedResealComplete: _completed, ...identity } = currentness;
     return Object.freeze(identity);
 }
 

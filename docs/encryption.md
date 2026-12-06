@@ -3200,8 +3200,16 @@ the content fence through their mutation. On a policy conflict the ordinary
 Settings writer refreshes its current baseline and reapplies pending edits through
 the same bounded version check. An explicitly version-pinned mutation that
 does not allow rebasing returns a conflict. The selected Settings and connected-service
-re-seal uses the existing revisioned mutation owners after activation. Ordinary
-KV opens preserve the observed revision and perform no write.
+re-seal uses the existing revisioned mutation owners after activation. A
+recovery holder resumes the finite job through the scoped Account wake after
+launch. It authenticates current Settings, nested secrets and sealed connected
+credentials, preserving their current revisions and metadata through each CAS.
+The Home accepts completion only under the Account transition fence when the
+X-Wing recipient, Settings revision and complete inventory of live encrypted
+credential revisions still match and the stored ciphertext uses the current
+domain framing. It publishes one completion fact on the Account witness. An
+unreadable selected value remains outstanding. Ordinary KV opens preserve the
+observed revision and perform no write.
 
 The ordinary Settings writer reads the Account policy when it admits its write
 material. With switched policy it uses the held C2 for the outer Settings record
