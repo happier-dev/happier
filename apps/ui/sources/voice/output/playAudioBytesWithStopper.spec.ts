@@ -247,6 +247,96 @@ describe('playAudioBytesWithStopper (web)', () => {
     }
   });
 
+  it('starts zero output meter intervals when unsubscribed and tears down the interval when the last subscriber detaches', async () => {
+    vi.useFakeTimers();
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+    const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval');
+    let unsubscribeA = () => {};
+    let unsubscribeB = () => {};
+    const playbackStopper: { current: (() => void) | null } = { current: null };
+    try {
+      const samples = new Float32Array(600);
+      samples.fill(0.8, 0, 300);
+      const getChannelData = vi.fn(() => samples);
+      let currentTime = 0;
+      class GatedTimerAudioContext {
+        destination = {};
+        get currentTime() { return currentTime; }
+        async resume() {}
+        async decodeAudioData() {
+          return {
+            duration: 0.6,
+            length: samples.length,
+            numberOfChannels: 1,
+            sampleRate: 1_000,
+            getChannelData,
+          } as unknown as AudioBuffer;
+        }
+        createBufferSource() {
+          return {
+            buffer: null,
+            connect: vi.fn(),
+            disconnect: vi.fn(),
+            start: vi.fn(),
+            stop: vi.fn(),
+            onended: null,
+          } as unknown as AudioBufferSourceNode;
+        }
+      }
+      (globalThis as unknown as { AudioContext?: unknown }).AudioContext = GatedTimerAudioContext;
+
+      const playback = playAudioBytesWithStopper({
+        bytes: new ArrayBuffer(4),
+        format: 'wav',
+        registerPlaybackStopper: (stopper) => {
+          playbackStopper.current = stopper;
+          return () => {};
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(500);
+
+      expect(setIntervalSpy).not.toHaveBeenCalled();
+      expect(getChannelData).not.toHaveBeenCalled();
+      expect(voiceRuntimeLevelStore.getSnapshot()).toMatchObject({ outputLevel: 0, outputSourceActive: true });
+
+      unsubscribeA = voiceRuntimeLevelStore.subscribe('output', () => {});
+      unsubscribeB = voiceRuntimeLevelStore.subscribe('output', () => {});
+      expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(100);
+      expect(getChannelData).toHaveBeenCalledTimes(1);
+      expect(voiceRuntimeLevelStore.getSnapshot().outputLevel).toBeGreaterThan(0);
+
+      // Detaching one of two subscribers keeps the active meter running.
+      unsubscribeA();
+      unsubscribeA = () => {};
+      expect(clearIntervalSpy).not.toHaveBeenCalled();
+      currentTime = 0.1;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(getChannelData).toHaveBeenCalledTimes(2);
+
+      // Detaching the last subscriber immediately tears down the interval.
+      unsubscribeB();
+      unsubscribeB = () => {};
+      expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(500);
+      expect(getChannelData).toHaveBeenCalledTimes(2);
+      expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+
+      if (!playbackStopper.current) throw new Error('Expected playback stopper');
+      playbackStopper.current();
+      await playback;
+      expect(voiceRuntimeLevelStore.getSnapshot()).toMatchObject({ outputLevel: 0, outputSourceActive: false });
+    } finally {
+      playbackStopper.current?.();
+      unsubscribeA();
+      unsubscribeB();
+      vi.useRealTimers();
+    }
+  });
+
   it('uses WebAudio when available', async () => {
     const createObjectURL = vi.fn(() => 'blob:mock');
     const revokeObjectURL = vi.fn();

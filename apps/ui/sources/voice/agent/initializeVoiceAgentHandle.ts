@@ -65,7 +65,8 @@ import { sessionAddressKey, normalizeSessionAddress, type SessionAddress } from 
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { resolveSelectedVoiceWelcomeText } from '@/voice/agent/voiceWelcomeText';
 import { readSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { resolveVoiceSessionModelSelection } from '@/voice/agent/resolveVoiceSessionModelSelection';
@@ -161,18 +162,44 @@ function resolveVoiceSessionConnectedServices(
         : ConnectedServiceBindingsV2Schema.parse(connectedServices);
 }
 
-export async function initializeVoiceAgentHandle({
-    sessionId,
-    signal,
-    admittedSessionAgentTarget,
-    admittedAgentSource,
-    getDaemonVoiceAgentClient,
-    getCleanupSignal,
-    setDeferredTargetSessionContext,
-    onPreparedInstructionsFor,
-}: InitializeVoiceAgentHandleParams): Promise<VoiceAgentHandle> {
+export async function initializeVoiceAgentHandle(params: InitializeVoiceAgentHandleParams): Promise<VoiceAgentHandle> {
     const accountLifetime = captureActiveServerAccountScopeLifetime();
     if (!accountLifetime) throw new Error('voice_agent_account_scope_unavailable');
+    let sharedActionAccountPromise: Promise<LazyActionAccountContext> | undefined;
+    const getSharedActionAccount = () => {
+        if (!sharedActionAccountPromise) {
+            sharedActionAccountPromise = import('@/sync/ops/actions/actionAccountContext')
+                .then(({ captureLazyActionAccountContext }) =>
+                    captureLazyActionAccountContext(accountLifetime.scope.serverId, params.signal),
+                )
+                .catch(error => {
+                    sharedActionAccountPromise = undefined;
+                    throw error;
+                });
+        }
+        return sharedActionAccountPromise;
+    };
+    try {
+        return await initializeVoiceAgentHandleWithAccount(params, accountLifetime, getSharedActionAccount);
+    } finally {
+        if (sharedActionAccountPromise) void sharedActionAccountPromise.then(account => account.dispose(), () => {});
+    }
+}
+
+async function initializeVoiceAgentHandleWithAccount(
+    {
+        sessionId,
+        signal,
+        admittedSessionAgentTarget,
+        admittedAgentSource,
+        getDaemonVoiceAgentClient,
+        getCleanupSignal,
+        setDeferredTargetSessionContext,
+        onPreparedInstructionsFor,
+    }: InitializeVoiceAgentHandleParams,
+    accountLifetime: ServerAccountScopeLifetime,
+    getSharedActionAccount: () => Promise<LazyActionAccountContext>,
+): Promise<VoiceAgentHandle> {
     const assertAccountCurrent = () => {
         signal?.throwIfAborted();
         if (!accountLifetime.isCurrent()) throw new Error('voice_agent_account_scope_retired');
@@ -313,7 +340,8 @@ export async function initializeVoiceAgentHandle({
     );
     assertAccountCurrent();
     const [epochRead, targetReady, carrierReady, runtimeSupported] = await Promise.allSettled([
-        readPersistentVoiceTranscriptEpoch({ accountLifetime, signal }),
+        getSharedActionAccount().then(accountContext =>
+            readPersistentVoiceTranscriptEpoch({ accountLifetime, signal, accountContext })),
         (async () => {
             if (daemonTargetSessionId) {
                 const target = boundTargetSessionAddress?.sessionId === daemonTargetSessionId
@@ -655,15 +683,10 @@ export async function initializeVoiceAgentHandle({
         };
         let welcomeText: string | undefined;
         if (admittedVoice.welcome.enabled && admittedVoice.welcome.templateId !== null) {
-            const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
             assertWelcomeInputsCurrent();
-            const account = await captureLazyActionAccountContext(accountLifetime.scope.serverId);
-            try {
-                assertWelcomeInputsCurrent();
-                welcomeText = await resolveSelectedVoiceWelcomeText({ ...options, accountContext: account });
-            } finally {
-                account.dispose();
-            }
+            const account = await getSharedActionAccount();
+            assertWelcomeInputsCurrent();
+            welcomeText = await resolveSelectedVoiceWelcomeText({ ...options, accountContext: account, signal });
         } else {
             welcomeText = await resolveSelectedVoiceWelcomeText(options);
         }

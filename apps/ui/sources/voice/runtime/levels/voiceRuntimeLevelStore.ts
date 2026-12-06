@@ -35,6 +35,7 @@ export type VoiceRuntimeLevelStore = Readonly<{
   getSourceActivitySnapshot(): VoiceRuntimeLevelSourceActivity;
   hasSubscribers(channel: VoiceRuntimeLevelChannel): boolean;
   subscribe(channel: VoiceRuntimeLevelChannel, listener: (snapshot: VoiceRuntimeLevelChannelSnapshot) => void): () => void;
+  subscribeHasSubscribers(channel: VoiceRuntimeLevelChannel, listener: (hasSubscribers: boolean) => void): () => void;
   subscribeSourceActivity(listener: (snapshot: VoiceRuntimeLevelSourceActivity) => void): () => void;
 }>;
 
@@ -71,6 +72,13 @@ export function createVoiceRuntimeLevelStore(
   const listeners: Record<VoiceRuntimeLevelChannel, Set<(snapshot: VoiceRuntimeLevelChannelSnapshot) => void>> = {
     input: new Set(),
     output: new Set(),
+  };
+  const subscriberPresenceListeners: Record<VoiceRuntimeLevelChannel, Set<(hasSubscribers: boolean) => void>> = {
+    input: new Set(),
+    output: new Set(),
+  };
+  const notifySubscriberPresence = (channel: VoiceRuntimeLevelChannel, hasSubscribers: boolean): void => {
+    for (const listener of subscriberPresenceListeners[channel]) listener(hasSubscribers);
   };
   const sourceActivityListeners = new Set<(snapshot: VoiceRuntimeLevelSourceActivity) => void>();
   const activeToken: Record<VoiceRuntimeLevelChannel, symbol | null> = {
@@ -165,8 +173,23 @@ export function createVoiceRuntimeLevelStore(
     getSourceActivitySnapshot: () => sourceActivitySnapshot,
     hasSubscribers: (channel) => listeners[channel].size > 0,
     subscribe: (channel, listener) => {
+      const hadSubscribers = listeners[channel].size > 0;
       listeners[channel].add(listener);
-      return () => listeners[channel].delete(listener);
+      if (!hadSubscribers && listeners[channel].size > 0) {
+        notifySubscriberPresence(channel, true);
+      }
+      return () => {
+        const removed = listeners[channel].delete(listener);
+        if (removed && listeners[channel].size === 0) {
+          notifySubscriberPresence(channel, false);
+        }
+      };
+    },
+    subscribeHasSubscribers: (channel, listener) => {
+      subscriberPresenceListeners[channel].add(listener);
+      return () => {
+        subscriberPresenceListeners[channel].delete(listener);
+      };
     },
     subscribeSourceActivity: (listener) => {
       sourceActivityListeners.add(listener);

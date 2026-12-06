@@ -31,6 +31,7 @@ import { buildSystemSessionMetadataV1 } from '@happier-dev/protocol/sessions/con
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { createDeferred } from '@/dev/testkit';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
+import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { encodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64StoredJsonContent';
 import { VOICE_TRANSCRIPT_MEMORY_KEY } from '@/voice/persistence/voiceTranscriptMemory';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
@@ -54,6 +55,8 @@ let beforeTranscriptMemoryResponse: (() => Promise<void>) | undefined;
 let corruptCarrierEnvelope = false;
 let corruptAfterRunList = false;
 let corruptedCarrierReads = 0;
+let encryptionCurrentnessReads = 0;
+let artifactBoundary = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
 let refusedStartCode: string | null = null;
 let readyStartReceipt: ExecutionRunStartResponse['voiceReady'];
 const transcriptMemory = createAccountKvHttpFixture();
@@ -224,6 +227,8 @@ describe('initializeVoiceAgentHandle', () => {
         corruptCarrierEnvelope = false;
         corruptAfterRunList = false;
         corruptedCarrierReads = 0;
+        encryptionCurrentnessReads = 0;
+        artifactBoundary = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
         beforeMessageResponse = undefined;
         beforeTranscriptMemoryResponse = undefined;
         state = structuredClone(initialState);
@@ -275,7 +280,14 @@ describe('initializeVoiceAgentHandle', () => {
                     await beforeMessageResponse?.();
                     return respond({ messages: [], hasMore: false });
                 }
-                if (path === '/v1/account/encryption/currentness') return respond(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === '/v1/account/encryption/currentness') {
+                    encryptionCurrentnessReads += 1;
+                    return respond(createPlainAccountEncryptionCurrentnessFixture());
+                }
+                if (path.startsWith('/v1/artifacts')) {
+                    const artifactResponse = await artifactBoundary.handle(path, init);
+                    if (artifactResponse) return artifactResponse;
+                }
                 const sessionResponse = sessionHttp.handle(url, init);
                 if (sessionResponse && corruptCarrierEnvelope && path === '/v2/sessions/s1') {
                     const body = await sessionResponse.json();
@@ -902,6 +914,83 @@ describe('initializeVoiceAgentHandle', () => {
             expect(handle.voicePolicy?.welcome?.text).toContain(targetName);
             expect(admittedPolicy()?.welcome?.text).toContain(targetName);
         } finally {
+            storage.setState({ settings: previousSettings });
+            state = storage.getState();
+        }
+    });
+
+    it('shares one action account context across transcript epoch and selected welcome Doc reads during initialization', async () => {
+        omitIncidentalProfile();
+        const welcomeText = 'Custom welcome from prompt doc.';
+        artifactBoundary.replaceStoredRow(createPlainArtifactHttpFixture({
+            id: 'welcome-doc-shared',
+            ownerAccountId: 'account-a',
+            access: 'owner',
+            isDecrypted: true,
+            header: { v: 1, kind: 'prompt_doc.v2', title: 'Welcome' } as any,
+            rawHeader: { v: 1, kind: 'prompt_doc.v2', title: 'Welcome' },
+            body: JSON.stringify({ v: 1, markdown: welcomeText, createdAtMs: 1, updatedAtMs: 1 }),
+            headerVersion: 1,
+            bodyVersion: 1,
+            seq: 1,
+            createdAt: 1,
+            updatedAt: 1,
+        }, 'account-a'));
+        const previousSettings = state.settings;
+        state.settings = {
+            ...previousSettings,
+            voice: {
+                ...previousSettings.voice,
+                assistantLanguage: 'en',
+                welcome: { enabled: true, mode: 'immediate', templateId: 'welcome-doc-shared' },
+            },
+        };
+        storage.setState({ settings: state.settings });
+        const actionAccountContext = await import('@/sync/ops/actions/actionAccountContext');
+        const originalCapture = actionAccountContext.captureLazyActionAccountContext;
+        const capturedContexts: Array<{ requestPaths: string[]; fetchedArtifactIds: string[] }> = [];
+        let disposeCount = 0;
+        const captureSpy = vi.spyOn(actionAccountContext, 'captureLazyActionAccountContext').mockImplementation(async (...args) => {
+            const account = await originalCapture(...args);
+            const originalRequest = account.request;
+            const originalReadArtifactContent = account.readArtifactContent;
+            const originalDispose = account.dispose;
+            const record = { requestPaths: [] as string[], fetchedArtifactIds: [] as string[] };
+            capturedContexts.push(record);
+            return {
+                ...account,
+                request: ((path: string, init?: RequestInit, ...rest: unknown[]) => {
+                    record.requestPaths.push(path);
+                    return (originalRequest as (...callArgs: unknown[]) => unknown)(path, init, ...rest);
+                }) as typeof account.request,
+                readArtifactContent: ((artifactId: string, ...rest: unknown[]) => {
+                    record.fetchedArtifactIds.push(artifactId);
+                    return (originalReadArtifactContent as (...callArgs: unknown[]) => unknown)(artifactId, ...rest);
+                }) as typeof account.readArtifactContent,
+                dispose: () => {
+                    disposeCount += 1;
+                    originalDispose();
+                },
+            };
+        });
+        encryptionCurrentnessReads = 0;
+        try {
+            const { initializeVoiceAgentHandle } = await import('./initializeVoiceAgentHandle');
+            const handle = await initializeVoiceAgentHandle({
+                sessionId: 's1',
+                getDaemonVoiceAgentClient: scope => new DaemonVoiceAgentClient(scope),
+                setDeferredTargetSessionContext: vi.fn(),
+            });
+            expect(handle.voicePolicy?.welcome?.text).toBe(welcomeText);
+            expect(admittedPolicy()?.welcome?.text).toBe(welcomeText);
+            const kvContexts = capturedContexts.filter(ctx => ctx.requestPaths.includes('/v1/kv/bulk'));
+            const artifactContexts = capturedContexts.filter(ctx => ctx.fetchedArtifactIds.includes('welcome-doc-shared'));
+            expect(kvContexts).toHaveLength(1);
+            expect(artifactContexts).toHaveLength(1);
+            expect(kvContexts[0]).toBe(artifactContexts[0]);
+            expect(disposeCount).toBe(captureSpy.mock.calls.length);
+        } finally {
+            captureSpy.mockRestore();
             storage.setState({ settings: previousSettings });
             state = storage.getState();
         }

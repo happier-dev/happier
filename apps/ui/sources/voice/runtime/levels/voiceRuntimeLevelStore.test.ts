@@ -135,4 +135,35 @@ describe('createVoiceRuntimeLevelStore', () => {
     output.close();
     expect(store.getSnapshot()).toMatchObject({ outputLevel: 0, outputSourceActive: false });
   });
+
+  it('notifies subscriber presence only on 0-to-1 and 1-to-0 transitions per channel', () => {
+    const store = createVoiceRuntimeLevelStore();
+    const outputPresence = vi.fn();
+    const inputPresence = vi.fn();
+    const stopOutputPresence = store.subscribeHasSubscribers('output', outputPresence);
+    const stopInputPresence = store.subscribeHasSubscribers('input', inputPresence);
+
+    const offA = store.subscribe('output', () => {});
+    const offB = store.subscribe('output', () => {});
+    expect(outputPresence).toHaveBeenCalledTimes(1);
+    expect(outputPresence).toHaveBeenLastCalledWith(true);
+    expect(inputPresence).not.toHaveBeenCalled();
+
+    offA();
+    expect(outputPresence).toHaveBeenCalledTimes(1);
+
+    offB();
+    expect(outputPresence).toHaveBeenCalledTimes(2);
+    expect(outputPresence).toHaveBeenLastCalledWith(false);
+
+    // Repeating an already-detached unsubscribe does not re-notify.
+    offB();
+    expect(outputPresence).toHaveBeenCalledTimes(2);
+
+    stopOutputPresence();
+    stopInputPresence();
+    const offC = store.subscribe('output', () => {});
+    offC();
+    expect(outputPresence).toHaveBeenCalledTimes(2);
+  });
 });
