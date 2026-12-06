@@ -6,6 +6,9 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests,
   setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { createAccountEncryptionCurrentnessObservation } from '@happier-dev/sync-client';
+import { registerConnectedAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCliMcpServerStore, createCliMcpServerStoreForOperation } from './mcpServerStore';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetActiveAccountSettingsSnapshotForTests(); });
@@ -45,6 +48,53 @@ function makeCatalog(revision: number, title?: string): McpServerCatalogV1 {
 }
 
 describe('CLI mcpServerStore cost contracts (CM2-S6)', () => {
+  it('uses connected currentness for the legacy source read and checks fresh authority before initializing the catalog', async () => {
+    const serverBaseUrl = 'https://mcp-catalog-source.test';
+    const accountId = 'mcp-cost-account';
+    await runWithServerHttpBaseUrl(serverBaseUrl, async () => {
+      const credentials = seedAccount();
+      const currentness = { mode: 'plain', version: 1, settingsVersion: 7,
+        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } as const;
+      const held = createAccountEncryptionCurrentnessObservation({ accountId,
+        accountE2eeCustody: () => 'absent',
+        readFresh: async () => { throw new Error('The peer supplies this observation'); },
+        unavailable: () => new Error('No currentness observation'),
+      });
+      held.connected({ refresh: false });
+      held.receiveWitness(currentness);
+      const release = registerConnectedAccountEncryptionCurrentness({ accountId, token: credentials.token, serverBaseUrl }, held, { pushOnly: true });
+      const requests: string[] = [];
+      try {
+        vi.spyOn(axios, 'get').mockImplementation(async input => {
+          const path = new URL(String(input)).pathname;
+          requests.push(`GET ${path}`);
+          if (path === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
+          if (path === MCP_SERVER_CATALOG_ROWS_ROUTE_V1) return { status: 200, data: { status: 'absent' } };
+          if (path === '/v2/account/settings') return { status: 200,
+            data: { version: 7, content: { t: 'plain', v: { mcpServersStrictMode: true } } } };
+          throw new Error(`Unexpected GET: ${path}`);
+        });
+        vi.spyOn(axios, 'post').mockImplementation(async (input, body: unknown) => {
+          const path = new URL(String(input)).pathname;
+          requests.push(`POST ${path}`);
+          expect(path).toBe(MCP_SERVER_CATALOG_ROWS_ROUTE_V1);
+          expect(body).toMatchObject({ expectedRevision: 'absent', sourceSettingsVersion: 7,
+            content: { t: 'plain', v: { v: 1, servers: [], bindings: [] } } });
+          return { status: 200, data: { status: 'updated', revision: 1, cursor: 9 } };
+        });
+        await expect(createCliMcpServerStore({ credentials }).readCatalogForOperation())
+          .resolves.toMatchObject({ status: 'ready', authority: 'active', revision: 1 });
+        expect(requests).toEqual([
+          `GET ${MCP_SERVER_CATALOG_ROWS_ROUTE_V1}`, 'GET /v2/account/settings',
+          'GET /v1/account/encryption/currentness', `POST ${MCP_SERVER_CATALOG_ROWS_ROUTE_V1}`,
+        ]);
+      } finally {
+        release();
+        held.dispose();
+      }
+    });
+  });
+
   it('skips redundant 3rd readStorageContext in readCatalogForOperation when onReadyBeforeCleanup already verified mode', async () => {
     const credentials = seedAccount();
     let currentnessGets = 0;

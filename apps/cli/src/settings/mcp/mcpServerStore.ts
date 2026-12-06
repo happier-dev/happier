@@ -140,7 +140,7 @@ function createCapturedStore(input: Readonly<{
       settings: accountSettingsParse(raw), settingsVersion: version, loadedAtMs: Date.now() });
   };
   const readSourceSnapshot = async () => {
-    const context = await readStorageContext();
+    const context = await readStorageContext('identity');
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
       resolveAccountEncryptionMode: async () => context.mode,
       fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
