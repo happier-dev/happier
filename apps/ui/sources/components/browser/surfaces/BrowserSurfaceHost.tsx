@@ -492,22 +492,27 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
             { platform: event.platform, ...(event.currentUrl ? { currentUrl: event.currentUrl } : {}) });
     }, [applyDaemonEvents, focusedView?.viewId, props.onOpenTarget]);
     const logicalViewId = focusedView?.viewId ?? props.browserSessionId;
+    // The Browser view owns profile requests through Privacy's confirmation, even when the panel closes.
+    const { execute: executeMountedAction, executeValue: executeProfileAction, ready: profileActionsReady } =
+        useMountedActionExecution(browserActionAccountLifetime?.scope);
     // B-RC7 (dark-model wiring, §3.8): construct the already-built live-engine diagnostics runtime
     // for the active view. It is view-bound (it needs `focusedView`), so the host is its natural
     // owner. The diagnostics runtime exposes an injected collector or the daemon's
     // on-demand snapshot source, including an authoritative view with empty history.
-    const mountedDiagnosticsActions = useMountedActionExecution(browserActionAccountLifetime?.scope, { retainInvocation: true });
+    const executeDiagnosticsAction = React.useCallback((actionId: Parameters<typeof executeMountedAction>[0],
+        input: unknown, operation?: Parameters<typeof executeMountedAction>[2]) =>
+        executeMountedAction(actionId, input, { ...operation, retainInvocation: true }), [executeMountedAction]);
     // Interactive diagnostics selections use the existing selected-element context owner. Frozen
     // annotation hover/picks settle their finite waiter and never enter this callback.
     const handleElementPickerAnnotationBridge = React.useCallback((result: BrowserDiagnosticsElementPickerResultV1) => {
         if (result.status !== 'selected') return;
-        void mountedDiagnosticsActions.execute('browser.context.captureSelectedElement', {
+        void executeDiagnosticsAction('browser.context.captureSelectedElement', {
             browserSessionId: props.browserSessionId,
             viewId: result.viewId,
             navigationGeneration: result.navigationGeneration,
             pickerResult: result,
         }, { defaultSessionId: props.pluginBrowserActionContext?.sessionId });
-    }, [mountedDiagnosticsActions.execute, props.browserSessionId, props.pluginBrowserActionContext?.sessionId]);
+    }, [executeDiagnosticsAction, props.browserSessionId, props.pluginBrowserActionContext?.sessionId]);
 
     const browserActionTarget = React.useMemo<ActionExecutorContext['externalActionTarget']>(() => {
         return browserMachineId ? { kind: 'machine', machineId: browserMachineId } : undefined;
@@ -520,7 +525,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         daemonSnapshotServerId: focusedView?.target.kind === 'localServicePreview'
             ? props.localServicePreviewServerId ?? presenceServerId : presenceServerId,
         onElementPickerResult: handleElementPickerAnnotationBridge,
-        actionExecute: mountedDiagnosticsActions.execute,
+        actionExecute: executeDiagnosticsAction,
         actionContext: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
             defaultSessionId: props.pluginBrowserActionContext?.sessionId ?? undefined,
             externalActionTarget: browserActionTarget,
@@ -563,20 +568,24 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
     const browserProfile = resolveLocalBrowserProfile(profileMetadata && profileMetadata.profileId === activeProfileId
         ? profileMetadata : mergedProductModels?.browserProfile?.profile ?? null);
     const hasManagedView = isDaemonAuthoritativeBrowserView(focusedView);
-    const profileManagement = React.useMemo(() => browserOperationScope && browserMachineId ? { source: {
-        scope: browserOperationScope, machineId: browserMachineId,
-        ...(focusedView && (hasManagedView || presenceSessionId) ? { selection: {
-            actionId: hasManagedView ? 'browser.profile.select' as const : 'browser.view.open' as const,
-            command: { kind: 'openView' as const,
-                browserSessionId: hasManagedView ? focusedView.browserSessionId : presenceSessionId!, viewId: focusedView.viewId,
-                platform: focusedView.platform,
-                target: !hasManagedView && focusedView.target.kind === 'externalUrl' && focusedView.currentUrl
-                    ? resolveExternalUrlTargetFromInput(focusedView.currentUrl) ?? focusedView.target : focusedView.target,
-                ...(!hasManagedView ? { engineOverride: 'managed' as const } : {}),
-                ...(focusedView.currentUrl ? { currentUrl: focusedView.currentUrl } : {}), focus: true },
-            onSelected: (profile: BrowserProfileV1, events: readonly BrowserEventV1[]) => applyDaemonEvents(events, profile),
-        } } : {}),
-    } } : undefined, [applyDaemonEvents, browserMachineId, browserOperationScope, focusedView, hasManagedView, presenceSessionId]);
+    const profileManagement = React.useMemo(() => browserOperationScope && browserMachineId ? {
+        actions: { executeValue: executeProfileAction, ready: profileActionsReady },
+        source: {
+            scope: browserOperationScope, machineId: browserMachineId,
+            ...(focusedView && (hasManagedView || presenceSessionId) ? { selection: {
+                actionId: hasManagedView ? 'browser.profile.select' as const : 'browser.view.open' as const,
+                command: { kind: 'openView' as const,
+                    browserSessionId: hasManagedView ? focusedView.browserSessionId : presenceSessionId!, viewId: focusedView.viewId,
+                    platform: focusedView.platform,
+                    target: !hasManagedView && focusedView.target.kind === 'externalUrl' && focusedView.currentUrl
+                        ? resolveExternalUrlTargetFromInput(focusedView.currentUrl) ?? focusedView.target : focusedView.target,
+                    ...(!hasManagedView ? { engineOverride: 'managed' as const } : {}),
+                    ...(focusedView.currentUrl ? { currentUrl: focusedView.currentUrl } : {}), focus: true },
+                onSelected: (profile: BrowserProfileV1, events: readonly BrowserEventV1[]) => applyDaemonEvents(events, profile),
+            } } : {}),
+        },
+    } : undefined, [applyDaemonEvents, browserMachineId, browserOperationScope,
+        executeProfileAction, focusedView, hasManagedView, presenceSessionId, profileActionsReady]);
     const productModels = {
             ...(mergedProductModels ?? {}),
             browserProfile: {
@@ -617,7 +626,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         : null;
     const queryAnnotationElementAtPoint = React.useCallback(async (point: ImagePointV1, navigationGeneration?: number) => {
         if (!focusedView) return null;
-        const response = await mountedDiagnosticsActions.execute('browser.diagnostics.elementPicker.start', {
+        const response = await executeDiagnosticsAction('browser.diagnostics.elementPicker.start', {
             v: 1, pickerRequestId: randomUUID(), browserSessionId: focusedView.browserSessionId,
             viewId: focusedView.viewId, navigationGeneration: navigationGeneration ?? focusedView.navigationGeneration,
             tier: focusedView.adapterKind === 'chromiumSidecar' ? 'cdp' : 'injectedPage',
@@ -626,7 +635,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         if (!response.ok) return null;
         const result = BrowserDiagnosticsElementPickerResultV1Schema.safeParse(response.result);
         return result.success ? result.data : null;
-    }, [focusedView, mountedDiagnosticsActions.execute, props.pluginBrowserActionContext?.sessionId, browserActionTarget]);
+    }, [focusedView, executeDiagnosticsAction, props.pluginBrowserActionContext?.sessionId, browserActionTarget]);
     const browserContextForShell = React.useMemo(() => {
         if (!policy.contextEnabled || !productModels?.browserContext) {
             return null;

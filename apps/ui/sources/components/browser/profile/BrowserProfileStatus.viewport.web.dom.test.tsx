@@ -25,6 +25,7 @@ installHomeGovernanceBoundaries(homes);
 vi.doUnmock('@/sync/runtime/connectivity/serverReachabilityRuntimeFetch');
 const network = await installSessionOpsNetworkBoundary();
 await loadSyncSingletonForTests();
+const { useMountedActionExecution } = await import('@/components/approvals/useMountedActionExecution');
 const { BrowserProfileStatus } = await import('./BrowserProfileStatus');
 const { Modal } = await import('@/modal');
 const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
@@ -77,14 +78,18 @@ it.each([390, 1440])('gives persisted profiles a visible scroll viewport and usa
     const disposeLoader = await installRealActionExecutorModuleLoader();
     vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
     const onSelected = vi.fn();
-    try {
-        await act(async () => harness.root.render(<div id="virtualized-list-host">
+    function BrowserView() {
+        const actions = useMountedActionExecution(scope);
+        return <div id="virtualized-list-host">
             <BrowserProfileStatus testID="profiles" model={{ profile: null,
-                management: { source: { scope, machineId: 'machine', selection: {
+                management: { actions, source: { scope, machineId: 'machine', selection: {
                     command: { kind: 'openView', browserSessionId: 'session', viewId: 'view', platform: 'web', focus: true,
                         target: { kind: 'externalUrl', targetId: 'page', url: 'https://example.test' } }, onSelected,
                 } } } }} />
-        </div>));
+        </div>;
+    }
+    try {
+        await act(async () => harness.root.render(<BrowserView />));
         await waitForHomeGovernance(() => expect(homes.requestsFor('/v1/actions/browser.profile.list')).toHaveLength(1));
         await harness.flush();
         const scroller = [...harness.container.querySelectorAll<HTMLElement>('[style]')]

@@ -29,6 +29,7 @@ installHomeGovernanceBoundaries(homes);
 vi.doUnmock('@/sync/runtime/connectivity/serverReachabilityRuntimeFetch');
 const network = await installSessionOpsNetworkBoundary();
 await loadSyncSingletonForTests();
+const { useMountedActionExecution } = await import('@/components/approvals/useMountedActionExecution');
 const { BrowserPrivacyPopover } = await import('./BrowserPrivacyPopover');
 const { PopoverScope } = await import('@/components/ui/popover/PopoverScope');
 const { View, StyleSheet } = await import('react-native');
@@ -103,15 +104,19 @@ it('keeps New profile reachable and scrolls to a lower saved profile in the shor
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
-    try {
-        await act(async () => root.render(<div style={{ position: 'fixed', inset: 0, overflow: 'hidden', zIndex: 1 }}>
+    function BrowserView() {
+        const actions = useMountedActionExecution(scope);
+        return <div style={{ position: 'fixed', inset: 0, overflow: 'hidden', zIndex: 1 }}>
             <RetainedPrivacyBrowser testID="privacy" model={{ profile: null,
-                management: { source: { scope, machineId: 'machine', selection: {
+                management: { actions, source: { scope, machineId: 'machine', selection: {
                     command: { kind: 'openView', browserSessionId: 'session', viewId: 'view', platform: 'web', focus: true,
                         target: { kind: 'externalUrl', targetId: 'page', url: 'https://example.test' } },
                     onSelected() {},
                 } } } }} />
-        </div>));
+        </div>;
+    }
+    try {
+        await act(async () => root.render(<BrowserView />));
         await act(async () => document.querySelector<HTMLElement>('[data-testid="privacy"]')!.click());
         await waitForHomeGovernance(() => expect(homes.requestsFor('/v1/actions/browser.profile.list')).toHaveLength(1));
         const layout = await measureWebLayout(document.body, { viewport, settle: replay => act(replay) });

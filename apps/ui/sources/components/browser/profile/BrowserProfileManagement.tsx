@@ -6,7 +6,7 @@ import type { BrowserCommandV1 } from '@happier-dev/protocol/browser/control/v1'
 import type { BrowserEventV1 } from '@happier-dev/protocol/browser/events/v1';
 import type { BrowserProfileV1 } from '@happier-dev/protocol/browser/profile/v1';
 
-import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import type { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemAddRow } from '@/components/ui/lists/ItemAddRow';
@@ -25,6 +25,7 @@ import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { HappyError } from '@/utils/errors/errors';
 
 export type BrowserProfileManagementModel = Readonly<{
+    actions: Pick<ReturnType<typeof useMountedActionExecution>, 'executeValue' | 'ready'>;
     source: Readonly<{
         scope: ServerAccountScope;
         machineId: string;
@@ -71,7 +72,7 @@ export function BrowserProfileManagement(props: Readonly<{
     currentProfileId?: string | null;
 }>) {
     const { source } = props.model;
-    const { executeValue, ready } = useMountedActionExecution(source.scope);
+    const { executeValue, ready } = props.model.actions;
     const operation = React.useMemo(() => ({ externalActionTarget: { kind: 'machine' as const, machineId: source.machineId },
         retainEffectResult: true as const }), [source.machineId]);
     const [profiles, setProfiles] = React.useState<readonly BrowserProfileV1[]>([]);
