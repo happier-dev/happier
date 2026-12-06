@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createDeferred } from '@/dev/testkit';
 import { DiscussionAttentionQueryV1Schema, DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionListResponseV1Schema, DiscussionPostRequestV1Schema, type DiscussionCreateRequestV1, type DiscussionCreateResponseV1, type DiscussionPostRequestV1 } from '@happier-dev/protocol/discussions/api';
 import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { CanvasEditProposeInputV1Schema, prepareCanvasDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
@@ -809,6 +810,7 @@ describe('Discussion UI Action adapter', () => {
         let recipientFingerprint: string | null = testCase.storedFingerprint === 'current' ? fingerprint
             : testCase.storedFingerprint === 'stale' ? computeContentPublicKeyFingerprint(x25519.getPublicKey(new Uint8Array(32).fill(23))) : null;
         let censusReads = 0;
+        const releaseCensus = createDeferred<void>();
         const commits: DiscussionRecipientKeyEnvelopeCommitInputV1[] = [];
         const encryption = await Encryption.create(new Uint8Array(32).fill(7));
         const execute = createDiscussionActionAdapter({ scope, encryption, accountMode: 'e2ee', availability: 'available',
@@ -821,6 +823,7 @@ describe('Discussion UI Action adapter', () => {
                 }
                 if (path.endsWith('/data-key/recipients')) {
                     censusReads++;
+                    await releaseCensus.promise;
                     const ownerEnvelope = transport.readStored()!.discussion.dataEncryptionKey;
                     return json({ discussionId: 'discussion-a', ownerAccountId: scope.accountId, access: 'owner', encryptionMode: 'e2ee',
                         dataEncryptionKey: ownerEnvelope, callerDataEncryptionKey: ownerEnvelope, recipients: [{ recipientAccountId: 'account-b',
@@ -841,10 +844,19 @@ describe('Discussion UI Action adapter', () => {
 
         expect(await execute({ actionId: 'discussion.list', input: {}, context })).toMatchObject({ discussions: [{ title: input.title }] });
         expect(censusReads).toBe(0);
-        expect(await execute({ actionId: 'discussion.get', input: { discussionId: 'discussion-a' }, context }))
-            .toMatchObject({ discussion: { title: input.title } });
+        const opened = vi.fn();
+        const opening = execute({ actionId: 'discussion.get', input: { discussionId: 'discussion-a' }, context }).then(opened);
+        try {
+            await vi.waitFor(() => expect(opened).toHaveBeenCalledWith(expect.objectContaining({
+                discussion: expect.objectContaining({ title: input.title }),
+            })));
+            expect(commits).toHaveLength(0);
+        } finally {
+            releaseCensus.resolve();
+            await opening;
+        }
+        await vi.waitFor(() => expect(commits).toHaveLength(testCase.expectedCommits));
         expect(censusReads).toBe(testCase.expectedCensusReads);
-        expect(commits).toHaveLength(testCase.expectedCommits);
         if (testCase.expectedCommits === 1) {
             expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(recipientEnvelope!), recipientSecretKeyOrSeed: contentSecret }))
                 .toEqual(await encryption.decryptEncryptionKey(transport.readStored()!.discussion.dataEncryptionKey!, scope));

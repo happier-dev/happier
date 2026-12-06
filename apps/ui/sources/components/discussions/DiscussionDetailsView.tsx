@@ -2,7 +2,7 @@ import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRec
 import { DiscussionPhonePageStrip } from '@/components/navigation/mobile/chrome/bars/DiscussionCockpitTabBar';
 import * as React from 'react';
 import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureTitle } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { projectDiscussionMessageReferences } from './discussionTimelineProjection';
+import { discussionMessageReferencesRun, projectDiscussionMessageReferences } from './discussionTimelineProjection';
 import { projectDiscussionMessageLabels, EMPTY_DISCUSSION_MESSAGE_LABELS, type DiscussionMessageLabelProjection } from './discussionTimelineProjection';
 import { prepareDiscussionContentForPassage, readDiscussionContentPassage } from './discussionComposerDocument';
 import type { DiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
@@ -161,7 +161,7 @@ import { DiscussionMessageAttachments, type DiscussionAttachmentReader } from '@
 import { DiscussionDeliveryNotice } from './DiscussionDeliveryNotice';
 import { AgentContentView } from '@/components/sessions/transcript/AgentContentView';
 import { ComposerKeyboardScrollInset } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardScrollInset';
-import { useDiscussionRightSidebarHosted, usePublishDiscussionRightSidebarPanels, type DiscussionRightSidebarPanels } from './discussionRightSidebarPanels';
+import { DiscussionPhoneDetailsPresentedContext, useDiscussionRightSidebarHosted, usePublishDiscussionRightSidebarPanels, type DiscussionRightSidebarPanels } from './discussionRightSidebarPanels';
 import { DiscussionDetailsPanel } from './DiscussionDetailsPanel';
 import type { DiscussionStorageSource } from '@/components/storage/discussion/DiscussionStorage';
 import type { DiscussionStorageMessage } from '@/components/storage/discussion/discussionStorageMessages';
@@ -635,14 +635,18 @@ type ProposalDocObservation = Readonly<{ client: ArtifactActionsClient; read: Ad
  * renders for its own subscriptions, never because publishing its source re-rendered the parent (that loop
  * re-published a fresh source on every render of a Session-anchored Discussion).
  */
-const DiscussionSourceObserver = React.memo(function DiscussionSourceObserver(props: Readonly<{ scope: ServerAccountScope; accountLifetime: ServerAccountScopeLifetime; address: SessionAddress; onChange: (source: DiscussionSource | null) => void }>) {
+const DiscussionSourceObserver = React.memo(function DiscussionSourceObserver(props: Readonly<{ scope: ServerAccountScope; accountLifetime: ServerAccountScopeLifetime; address: SessionAddress;
+    executionRunRosterEnabled: boolean; onChange: (source: DiscussionSource | null) => void }>) {
     // A cold anchor is not a denied source. The shared scoped owner acquires and retains
     // current metadata without reading messages or borrowing another Home/Account's Session.
     const shellSession = useSessionViewShellSession(props.address.sessionId, props.address.serverId);
     const { session, contentPending } = useSessionAwareness(props.address.sessionId, props.address.serverId, shellSession ?? undefined,
         { accountLifetime: props.accountLifetime });
-    const { canLaunchExecutionRuns } = useSessionExecutionRunLaunchability(props.address.sessionId, session, props.address.serverId);
-    const { subagents, readExecutionRunEntry } = useSessionAgentActivityRoster({ sessionId: props.address.sessionId, serverId: props.address.serverId });
+    // Historical Runs cannot make a backend launchable. The roster below owns Discussion demand.
+    const { canLaunchExecutionRuns } = useSessionExecutionRunLaunchability(props.address.sessionId, session, props.address.serverId,
+        { observeRunHistory: false });
+    const { subagents, readExecutionRunEntry } = useSessionAgentActivityRoster({ sessionId: props.address.sessionId, serverId: props.address.serverId,
+        executionRunRosterEnabled: props.executionRunRosterEnabled });
     const activity = React.useMemo(() => ({ subagents, readExecutionRunEntry }), [readExecutionRunEntry, subagents]);
     const agentConversation = useOpenSessionAgentConversation({ address: props.address });
     const canSendToSession = session != null && !isSessionWriteKnownDenied(session);
@@ -669,6 +673,19 @@ export function DiscussionDetailsContentView(props: DiscussionSurfaceProps & Rea
     const attachmentReader = React.useMemo<DiscussionAttachmentReader | null>(() => discussionId ? ({ repository, client: discussionClient,
         discussionId }) : null, [discussionClient, discussionId, repository]);
     const thread = discussionId ? snapshot.threads[discussionId] : undefined;
+    const pane = useAppPaneScope(useDestinationPaneScopeId(props.hostSessionAddress
+        ? createSessionPaneScopeId(props.hostSessionAddress.sessionId, props.hostSessionAddress.serverId)
+        : 'discussion'));
+    const phoneDetailsPresented = React.useContext(DiscussionPhoneDetailsPresentedContext);
+    const railHosted = useDiscussionRightSidebarHosted();
+    const detailsOpen = railHosted && (pane.scopeState?.details.isOpen === true
+        || (pane.scopeState?.right.isOpen === true && pane.scopeState.right.activeTabId === 'discussionDetails'));
+    const summary = thread?.summary ?? (props.initialSummary?.id === discussionId ? props.initialSummary : undefined);
+    const hasMessageRunReference = React.useMemo(() =>
+        thread?.messages.some(discussionMessageReferencesRun) === true, [thread?.messages]);
+    const runDataDemanded = detailsOpen || phoneDetailsPresented || summary?.roundOutcomeV1 != null
+        || discussionMessageReferencesRun(summary?.latestMessage) || discussionMessageReferencesRun(summary?.firstMessage)
+        || hasMessageRunReference;
     const anchor = thread?.status === 'revoked' ? null : thread?.summary?.anchor;
     const anchorSessionId = anchor?.kind === 'session' ? anchor.sessionId : null;
     const sourceAddress = React.useMemo(() => anchorSessionId
@@ -679,8 +696,10 @@ export function DiscussionDetailsContentView(props: DiscussionSurfaceProps & Rea
         && observedSource.scope.accountId === props.scope.accountId && observedSource.address.serverId === sourceAddress.serverId
         && observedSource.address.sessionId === sourceAddress.sessionId ? observedSource : null;
     return <>
-        {props.active && sourceAddress ? <DiscussionSourceObserver scope={props.scope} accountLifetime={props.accountLifetime} address={sourceAddress} onChange={setObservedSource} /> : null}
-        <DiscussionContent {...props} repository={repository} snapshot={snapshot} source={source} attachmentReader={attachmentReader} />
+        {props.active && sourceAddress ? <DiscussionSourceObserver scope={props.scope} accountLifetime={props.accountLifetime} address={sourceAddress}
+            executionRunRosterEnabled={runDataDemanded} onChange={setObservedSource} /> : null}
+        <DiscussionContent {...props} repository={repository} snapshot={snapshot} source={source} attachmentReader={attachmentReader}
+            pane={pane} railHosted={railHosted} runDataDemanded={runDataDemanded} phoneDetailsPresented={phoneDetailsPresented} />
     </>;
 }
 
@@ -689,6 +708,10 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     snapshot: ReturnType<DiscussionRepository['getSnapshot']>;
     source: DiscussionSource | null;
     attachmentReader: DiscussionAttachmentReader | null;
+    pane: ReturnType<typeof useAppPaneScope>;
+    railHosted: boolean;
+    runDataDemanded: boolean;
+    phoneDetailsPresented: boolean;
 }>) {
     const discussionId = props.target.kind === 'discussion' ? props.target.discussionId : null;
     const messageId = props.target.kind === 'discussion' ? props.target.messageId : undefined;
@@ -704,9 +727,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const layoutPresented = useLayoutPresentationActive();
     const visibility = useSessionSurfaceVisibilitySnapshot();
     const surfaceVisible = React.useMemo(() => !props.hostSessionAddress || isSessionSurfaceVisible(props.hostSessionAddress.sessionId, props.hostSessionAddress.serverId), [props.hostSessionAddress, visibility]);
-    const pane = useAppPaneScope(useDestinationPaneScopeId(props.hostSessionAddress
-        ? createSessionPaneScopeId(props.hostSessionAddress.sessionId, props.hostSessionAddress.serverId)
-        : 'discussion'));
+    const { pane, railHosted } = props;
     const presenceTarget = React.useMemo(() => discussionId ? ({ serverId: props.target.address.serverId, discussionId }) : null, [props.target.address.serverId, discussionId]);
     // Data stays active for a covering phone panel. Seen/presentation work also
     // requires the layout owner to say the retained thread is actually shown.
@@ -1018,12 +1039,9 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         canPost: discussion?.capabilities.postMessages === true, recipientSelection,
         ...(props.onMessagePosted === undefined ? {} : { onObservedSuccess: props.onMessagePosted }) });
     const discussionAddress = React.useMemo(() => discussionId ? ({ serverId: props.target.address.serverId, discussionId }) : null, [props.target.address.serverId, discussionId]);
-    const hasWorkflowAttribution = React.useMemo(
-        () => messages.some(message => resolveDiscussionWorkflowAttribution(message) !== null),
-        [messages],
-    );
     const managedRuns = useDiscussionManagedWorkflowRuns({ discussion: discussionAddress, accountLifetime: props.accountLifetime,
-        enabled: !drafting && props.active && !accessRevoked && (!embeddedItemThread || hasWorkflowAttribution) });
+        enabled: !drafting && props.active && !accessRevoked,
+        demanded: props.runDataDemanded, companionPresented: props.phoneDetailsPresented });
     // A Run's operations here (Run again, Another round, Retry) act in this Discussion: an archived one offers none.
     const runsActionable = discussion?.archivedAt === null;
     const canEditRun = (runId: string) => runsActionable && managedRuns.callerAccessByRunId?.[runId]?.canEdit === true;
@@ -1369,7 +1387,6 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     // Beside the column the page has its own rail (Participants, Agents, Details), as a Session does, and a
     // cockpit phone shows the same tabs as surfaces of its bar; the header then keeps only Invite. A phone
     // without that bar keeps them in its navigation band.
-    const railHosted = useDiscussionRightSidebarHosted();
     // The header's own `⋯` carries what its pane lends (a phone group's other pages, close) after the page's rows.
     const lentMenuRows = useLentHeaderMenuRows() ?? [];
     const discussionTitle = discussion?.title ?? t('session.collaboration.discussion.encryptedTitle');

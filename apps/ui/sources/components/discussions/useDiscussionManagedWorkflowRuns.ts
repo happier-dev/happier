@@ -12,11 +12,18 @@ export function useDiscussionManagedWorkflowRuns(params: Readonly<{
     discussion: DiscussionAddressV1 | null;
     accountLifetime: ServerAccountScopeLifetime;
     enabled?: boolean;
+    demanded?: boolean;
+    companionPresented?: boolean;
 }>) {
     const { accountLifetime, discussion } = params;
+    const windowId = discussion ? workflowRunListWindowStoreKey(discussionWorkflowRunListFilterId(discussion.discussionId), accountLifetime.scope) : null;
+    // A Run acknowledged by Start is already linked even before it posts its first reply.
+    const hasKnownRuns = getStorage()(state => windowId !== null && (state.workflowRunListWindows[windowId]?.runIds.length ?? 0) > 0);
     const state = useContextManagedWorkflowRuns({ resource: discussion ? { kind: 'discussion', id: discussion.discussionId } : null,
         serverId: discussion?.serverId ?? accountLifetime.scope.serverId, accountLifetime,
-        enabled: discussion !== null && params.enabled !== false && areServerProfileIdentifiersEquivalent(accountLifetime.scope.serverId, discussion.serverId) });
+        enabled: discussion !== null && params.enabled !== false && (params.demanded !== false || hasKnownRuns)
+            && areServerProfileIdentifiersEquivalent(accountLifetime.scope.serverId, discussion.serverId),
+        companionPresented: params.companionPresented });
     const onStarted = useDiscussionWorkflowRunStarted(params);
     return { ...state, onStarted };
 }

@@ -10,7 +10,11 @@ import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/ser
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 
-export function useSessionExecutionRunsSupported(sessionId: string, sessionServerId?: string | null): boolean {
+export function useSessionExecutionRunsSupported(
+    sessionId: string,
+    sessionServerId?: string | null,
+    options?: Readonly<{ observeRunHistory?: boolean }>,
+): boolean {
     const storedSessionServerId = useSessionServerId(sessionId);
     const explicitServerId = typeof sessionServerId === 'string' && sessionServerId.trim().length > 0
         ? sessionServerId.trim()
@@ -43,11 +47,12 @@ export function useSessionExecutionRunsSupported(sessionId: string, sessionServe
         [resolvedSessionServerId],
     );
     const historyServerId = React.useSyncExternalStore(subscribeServer, readServer, readServer);
+    const observeRunHistory = options?.observeRunHistory !== false;
     const historyAddress = React.useMemo(() => (
-        executionRunsEnabled === true && !hasLiveExecutionRunSupport && !transcriptHasExecutionRunSignals
+        observeRunHistory && executionRunsEnabled === true && !hasLiveExecutionRunSupport && !transcriptHasExecutionRunSignals
             ? normalizeSessionAddress(historyServerId, sessionId)
             : null
-    ), [executionRunsEnabled, hasLiveExecutionRunSupport, historyServerId, sessionId, transcriptHasExecutionRunSignals]);
+    ), [executionRunsEnabled, hasLiveExecutionRunSupport, historyServerId, observeRunHistory, sessionId, transcriptHasExecutionRunSignals]);
     const subscribeHistory = React.useCallback((listener: () => void) => (
         historyAddress ? subscribeSessionRunningExecutionRunRoster(historyAddress, listener) : () => {}
     ), [historyAddress]);

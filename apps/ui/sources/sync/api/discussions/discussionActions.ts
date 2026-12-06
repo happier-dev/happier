@@ -55,6 +55,7 @@ import { encodeBase64 } from '@/encryption/base64';
 import type { PreparedAttachmentSource } from '@/sync/domains/attachments/prepareAttachmentPayloads';
 import { prepareDiscussionAttachmentUpload, requestDiscussionAttachmentUpload, readDiscussionAttachmentStoredContent } from './discussionAttachmentTransport';
 import { requestDiscussionHttp } from './discussionHttp';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { readDemoServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { runtimeFetch } from '@/utils/system/runtimeFetch';
@@ -437,15 +438,14 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 const value = DiscussionDetailsResponseV1Schema.parse(payload);
                 const key = actionId === 'discussion.get' ? await resourceKey(options, value.discussion) : undefined;
                 const discussion = await openSummary(options, value.discussion, serverId, context, 'interactive', key);
+                const opened = DiscussionDetailsResultV1Schema.parse({ ...envelope, discussion,
+                    ...('ownedSessions' in value ? { ownedSessions: value.ownedSessions } : {}) });
                 if (actionId === 'discussion.get' && key?.mode === 'e2ee'
                     && value.discussion.recipientKeyPreparationRequired === true) {
-                    // Home projects demand from the current audience, bindings and envelopes.
-                    // A failed maintenance attempt must not hide readable content; a later
-                    // demanded open retries through the same fenced owner.
-                    try { await prepareDiscussionRecipients(options, value.discussion, signal, key); } catch { /* retry on a later open */ }
+                    // Home projects repair demand. A later demanded open retries a failed repair.
+                    fireAndForget(Promise.resolve().then(() => prepareDiscussionRecipients(options, value.discussion, signal, key)));
                 }
-                return DiscussionDetailsResultV1Schema.parse({ ...envelope, discussion,
-                    ...('ownedSessions' in value ? { ownedSessions: value.ownedSessions } : {}) });
+                return opened;
             }
             if (messageRead) {
                 const value = DiscussionMessagesResponseV1Schema.parse(payload);

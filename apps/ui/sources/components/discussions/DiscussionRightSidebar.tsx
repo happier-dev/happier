@@ -35,12 +35,13 @@ import { DiscussionNavigationContext, DISCUSSION_DESKTOP_NAVIGATION_ADDRESS, dis
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { SidePaneBodyProvider } from '@/components/ui/lists/listPresentation';
-import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { PluginSurfaceFocusEligibilityProvider, useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
 import type { DiscussionMobileSurface } from '@/components/workspaceCockpit/discussion/discussionCockpitState';
 import { resolveDiscussionMobileSurfaces } from '@/components/workspaceCockpit/discussion/discussionMobileSurfaces';
 import {
     createDiscussionRightSidebarPanelsStore,
+    DiscussionPhoneDetailsPresentedContext,
     DiscussionRightSidebarPanelsContext,
     type DiscussionRightSidebarPanelsStore,
     type DiscussionRightSidebarTabId,
@@ -222,10 +223,13 @@ function DiscussionPhoneSurfacePresentation(props: Readonly<{
     const entry = props.surface === 'chat'
         ? null
         : resolveDiscussionMobileSurfaces(props.items).find((candidate) => candidate.surface === props.surface) ?? null;
+    const presented = useLayoutPresentationActive();
     return <>
         <View style={[{ flex: 1, minHeight: 0 }, entry ? { display: 'none' } : null]}>
             <PluginSurfaceFocusEligibilityProvider active={entry === null}>
-                {props.main}
+                <DiscussionPhoneDetailsPresentedContext.Provider value={presented && entry?.tabId === 'discussionDetails'}>
+                    {props.main}
+                </DiscussionPhoneDetailsPresentedContext.Provider>
             </PluginSurfaceFocusEligibilityProvider>
         </View>
         {entry ? <DiscussionPhonePanelSurface store={props.store} entry={entry} onBackToThread={props.onBackToThread} /> : null}

@@ -479,6 +479,16 @@ export function resolveDiscussionWorkflowAttribution(
   };
 }
 
+export function discussionMessageReferencesRun(
+  message: (Pick<DiscussionOpenedMessageV1, 'producerV1'> & Partial<Pick<DiscussionOpenedMessageV1, 'content'>>) | null | undefined,
+): boolean {
+  if (!message) return false;
+  const { producerV1, content } = message;
+  return resolveDiscussionWorkflowAttribution(message) !== null
+    || (producerV1?.kind === 'agent' && producerV1.runId !== undefined)
+    || (content != null && 'kind' in content && content.kind === 'workflow_result');
+}
+
 /**
  * How a message reads in the thread (C3 DISC-19). A reply that stopped but kept a partial answer is
  * still an answer worth reading, so it renders as a message marked stopped. Passed, failed and

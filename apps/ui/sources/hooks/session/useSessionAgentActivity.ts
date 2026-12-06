@@ -138,6 +138,8 @@ export type SessionAgentActivityParams = Readonly<{
      * that has one passes it so both derivations see the same object.
      */
     session?: Session | null;
+    /** A companion can show source metadata without demanding the Session's Run roster. */
+    executionRunRosterEnabled?: boolean;
     /**
      * Forwarded to `useSessionSubagents`, which uses it only to decide whether execution runs are
      * CONTROLLABLE. A host that already has one passes it rather than letting a second runtime
@@ -187,6 +189,7 @@ export function useSessionAgentActivity(params: SessionAgentActivityParams): Ses
         serverId: serverScopeId || params.serverId,
         session,
         messages: session ? messages : EMPTY_MESSAGES,
+        executionRunRosterEnabled: params.executionRunRosterEnabled,
         ...(params.externalSessionRuntime ? { externalSessionRuntime: params.externalSessionRuntime } : {}),
     });
 
@@ -220,6 +223,7 @@ export function useSessionAgentActivityRoster(
         serverId: serverScopeId || params.serverId,
         session,
         messages: session ? messages : EMPTY_MESSAGES,
+        executionRunRosterEnabled: params.executionRunRosterEnabled,
         ...(params.externalSessionRuntime ? { externalSessionRuntime: params.externalSessionRuntime } : {}),
     });
     const enrichment = useSessionAgentActivityTranscriptEnrichment({

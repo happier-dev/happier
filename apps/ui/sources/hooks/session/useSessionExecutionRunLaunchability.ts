@@ -49,6 +49,7 @@ export function useSessionExecutionRunLaunchability(
     sessionId: string,
     session: Session | null | undefined,
     explicitServerId?: string | null,
+    options?: Readonly<{ observeRunHistory?: boolean }>,
 ): UseSessionExecutionRunLaunchabilityResult {
     const normalizedExplicitServerId = typeof explicitServerId === 'string' && explicitServerId.trim().length > 0
         ? explicitServerId.trim()
@@ -72,7 +73,7 @@ export function useSessionExecutionRunLaunchability(
         'execution.runs',
         sessionTargetServerId ? { scopeKind: 'spawn', serverId: sessionTargetServerId } : undefined,
     );
-    const executionRunsSupported = useSessionExecutionRunsSupported(sessionId, sessionTargetServerId);
+    const executionRunsSupported = useSessionExecutionRunsSupported(sessionId, sessionTargetServerId, options);
     const executionRunsBackends = useExecutionRunsBackendsForSession(sessionId, sessionTargetServerId);
     const { machineReachable } = useSessionMachineReachability(sessionId, sessionTargetServerId);
     const machineTarget = useSessionMachineTarget(sessionId, sessionTargetServerId);

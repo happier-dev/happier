@@ -110,6 +110,7 @@ export function useContextManagedWorkflowRuns(params: Readonly<{
     resource: Readonly<{ kind: 'session' | 'discussion'; id: string }> | null;
     serverId: string | null;
     enabled?: boolean;
+    companionPresented?: boolean;
     relation?: 'origin' | 'destination';
     accountLifetime?: ServerAccountScopeLifetime;
 }>): SessionManagedWorkflowRunsState {
@@ -125,7 +126,7 @@ export function useContextManagedWorkflowRuns(params: Readonly<{
         () => sessionPresenceSignal ? sessionPresenceSignal.get().presented : true,
         () => sessionPresenceSignal ? sessionPresenceSignal.get().presented : true,
     );
-    const presented = layoutPresented && sessionPresented;
+    const presented = (layoutPresented || params.companionPresented === true) && sessionPresented;
     const enabled = (params.enabled ?? true) && presented && workflows.available;
     const retainWhileResolving = (params.enabled ?? true) && presented && workflows.resolving;
     const activeScope = useActiveServerAccountScope(params.serverId);
@@ -146,6 +147,7 @@ export function useContextManagedWorkflowRuns(params: Readonly<{
     const retainedRows = useWorkflowRunRows(retainWhileResolving ? window.runIds : EMPTY_RUN_IDS, accountScope);
     const rows = retainWhileResolving ? retainedRows : window.rows;
     const retry = React.useCallback(() => {
+        if (!enabled && !retainWhileResolving) return;
         if (retainWhileResolving && lifetime?.isCurrent()) {
             fireAndForget(retryServerFeaturesSnapshot({ serverId: lifetime.scope.serverId }), {
                 tag: 'useContextManagedWorkflowRuns.retryCapabilities',
@@ -153,7 +155,7 @@ export function useContextManagedWorkflowRuns(params: Readonly<{
             return;
         }
         window.retry();
-    }, [lifetime, retainWhileResolving, window.retry]);
+    }, [enabled, lifetime, retainWhileResolving, window.retry]);
     const runs = React.useMemo(
         () => rows.length === 0 ? EMPTY_RUNS : rows.flatMap(row => row.summary ? [row.summary] : []),
         [rows],

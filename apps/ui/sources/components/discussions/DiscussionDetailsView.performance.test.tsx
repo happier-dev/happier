@@ -15,6 +15,7 @@ import { createRenderCommitCounter } from '@/dev/testkit/performance/counts';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { answerDiscussionThreadForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -325,6 +326,95 @@ it('retains a busy post cause through the real Action and retries the same messa
     await vi.waitFor(() => expect(Object.values(repository.getSnapshot().mutations).every(mutation => mutation.status === 'observed_success')).toBe(true));
     expect(bodies.at(-1)).toEqual(bodies[0]);
     await screen.unmount();
+});
+
+it.each(['linked message', 'summary round', 'open details', 'open phone details'] as const)('loads Discussion Runs only on demand (%s)', async demand => {
+    const sessionId = 'run-source-session';
+    const attachedRunRead = vi.fn();
+    const { socketRpcCodec } = await import('@happier-dev/sync-client');
+    const { serverId, client, fixture } = await prepareDiscussionHome(socket => {
+        configureConnectedServerSocketBoundary(socket);
+        socket.emitWithAck = vi.fn(async (event: string, payload: unknown) => {
+            if (event === SOCKET_RPC_EVENTS.CALL && payload && typeof payload === 'object'
+                && 'method' in payload && payload.method === `${sessionId}:execution.run.list` && 'params' in payload) {
+                attachedRunRead();
+                const request = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, payload.params, payload.method);
+                return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' }, { runs: [] }, request.callId) };
+            }
+            return { ok: false, errorCode: 'target_unavailable', error: 'Session host is unavailable' };
+        });
+    });
+    const created = await client.create({ creationLocalId: 'run-demand', messageLocalId: 'run-demand-root', title: 'Run demand',
+        content: { v: 1, parts: [{ t: 'text', text: 'A human question' }] } });
+    expect(created.kind).toBe('succeeded');
+    const root = fixture.messages[0]!;
+    fixture.stored()!.discussion.anchor = { kind: 'session', sessionId };
+    const { storage } = await import('@/sync/domains/state/storage');
+    const session = createSessionFixture({ id: sessionId, serverId, active: false, metadata: {
+        machineId: 'run-source-machine', path: '/repo', host: 'run-source', homeDir: '/home/alice',
+    } });
+    await act(async () => { storage.getState().applySessions([session]); });
+    const { createPlainV2SessionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    homes.answer(serverId, `GET /v2/sessions/${sessionId}`, { body: { session: createPlainV2SessionRecordFixture({
+        id: sessionId, active: false, metadata: session.metadata,
+    }) } });
+    if (demand === 'linked message') {
+        fixture.messages.push({ ...root, id: 'run-reply', localId: 'run-reply', seq: 2,
+            producerV1: DiscussionProducerV1Schema.parse({ v: 1, kind: 'workflow', runId: 'run-1',
+                invocationRecordId: 'invocation-1', invocationAttempt: '0',
+                execution: { kind: 'action', actionId: 'review.verdict' }, outcome: 'answer' }) });
+    }
+    if (demand === 'summary round') {
+        fixture.stored()!.discussion.roundOutcomeV1 = { runId: 'run-1', pattern: 'fresh_opinions',
+            answerCount: 0, synthesized: false, settled: false };
+    }
+    const workflowRows = await createWorkflowRunListStorageFixture({
+        definition: createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'answer',
+            document: { text: 'Answer', references: [], attachments: [] }, result: { kind: 'text' } }] }),
+        runs: [createWorkflowRunSummaryFixture({ id: 'run-1', ownerAccountId: 'alice',
+            origin: { kind: 'direct', discussion: { discussion: { serverId, discussionId: 'committed-thread' },
+                messageId: root.id, throughSeq: 1 } } })],
+    });
+    const workflowPath = '/v3/automations/runs/workflow-storage';
+    const executionPath = '/v1/actions/execution.run.list';
+    homes.answer(serverId, `POST ${workflowPath}`, { select: input => {
+        if (input && typeof input === 'object' && 'operation' in input && input.operation === 'invocations.list') {
+            return { body: { invocations: [], parentRevision: 1, keyCensus: workflowRows.keyCensusByRunId['run-1'],
+                progressEnvelopesByInvocationId: {} } };
+        }
+        return { body: workflowRows };
+    } });
+    const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+    const paneRef: { current?: ReturnType<typeof useAppPaneScope> } = {};
+    function PaneControls() { paneRef.current = useAppPaneScope('discussion'); return null; }
+    const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
+    let openPhoneDetails: () => void;
+    function MountedDiscussion() {
+        const [surface, setSurface] = React.useState<'chat' | 'details'>('chat');
+        openPhoneDetails = () => setSurface('details');
+        return <DiscussionPaneHost discussionId="committed-thread" scope={{ serverId, accountId: 'alice' }}
+            phoneSurface={demand === 'open phone details' ? surface : null} main={<DiscussionDetailsView
+                target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active standaloneSurface />} />;
+    }
+    const screen = await renderScreen(<AppPaneProvider><PaneControls /><MountedDiscussion /></AppPaneProvider>);
+    try {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('A human question'));
+        await flushHookEffects();
+        if (demand === 'open details' || demand === 'open phone details') {
+            expect([homes.requestsFor(workflowPath).length, homes.requestsFor(executionPath).length]).toEqual([0, 0]);
+            expect(attachedRunRead).not.toHaveBeenCalled();
+            await act(async () => {
+                if (demand === 'open phone details') openPhoneDetails();
+                else paneRef.current!.openRight({ tabId: 'discussionDetails' });
+            });
+        }
+        await vi.waitFor(() => expect(homes.requestsFor(workflowPath)
+            .filter(request => (request.input as { operation?: string } | undefined)?.operation === 'list')).toHaveLength(1));
+        await vi.waitFor(() => expect(attachedRunRead).toHaveBeenCalledTimes(1));
+        expect(homes.requestsFor(executionPath)).toHaveLength(0);
+        const visibleSurface = demand === 'open phone details' ? 'discussion-phone-surface-details' : 'discussion-workflow-run:run-1';
+        await vi.waitFor(() => expect(screen.findByTestId(visibleSurface)).not.toBeNull());
+    } finally { await screen.unmount(); }
 });
 
 it('loads one-round Debate facts for Agent returns on a cold Discussion and folds around the digest', async () => {
