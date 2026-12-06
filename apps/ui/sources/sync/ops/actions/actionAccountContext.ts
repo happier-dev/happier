@@ -32,7 +32,7 @@ import { fetchAccountEncryptionMode, fetchBorrowedAccountEncryptionCurrentness }
 import { areServerProfileIdentifiersEquivalent, buildHomeConnectionDescriptorForProfile, getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { areAccountSettingsScopesEqual, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { storage } from '@/sync/domains/state/storageStore';
-import { loadAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
+import { readHeldAccountSettings } from '@/sync/domains/settings/actionsSettings';
 import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSettingsBaseline';
 import { createAccountSettingsMutation, type RawSettingsMutationOptions } from './accountSettingsMutation';
 export type { RawSettingsMutationOptions } from './accountSettingsMutation';
@@ -1011,10 +1011,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             mutateRawSettings: createAccountSettingsMutation({ scope, credentials, endpointUrl: profile.serverUrl,
                 request, signal, scopeSignal: controller.signal, assertCurrent, resolveAccountEncryption }),
             readSettings: async (): Promise<Settings> => {
-                const state = storage.getState();
-                if (areAccountSettingsScopesEqual(state.settingsScope, scope)) return state.settings;
-                const persisted = loadAccountSettings(scope);
-                if (persisted.version !== null) return settingsParse(persisted.settings);
+                const held = readHeldAccountSettings(scope);
+                if (held) return held;
                 const { accountMode, encryption } = await resolveAccountEncryption();
                 const baseline = await readAccountSettingsBaseline({ request, credentials, encryption, accountMode });
                 assertCurrent();

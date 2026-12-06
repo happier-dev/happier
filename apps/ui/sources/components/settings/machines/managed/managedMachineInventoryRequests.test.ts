@@ -1,11 +1,10 @@
-import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { ManagedListInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
-import { createDeferred, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
@@ -17,13 +16,8 @@ import { resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { applyUsageSocketUpdate } from '@/sync/engine/socket/usageUpdates';
 import { useManagedMachineInventory } from './useManagedMachineInventory';
 
-installApprovalCommonModuleMocks({
-    modal: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
-        renderCustomModals: true,
-        settleTransientConfirmations: false,
-    }).module,
-});
-const { ModalProvider } = await import('@/modal');
+installApprovalCommonModuleMocks();
+const { Modal } = await import('@/modal');
 afterEach(async () => {
     await standardCleanup(); retireActiveServerAccountScopeLifetime(); resetRuntimeFetch();
     invalidateAccountEncryptionModeCache(); vi.restoreAllMocks();
@@ -76,7 +70,7 @@ it('settles only the addressed failed detail after one shared exact-row recovery
 
 it('keeps a detail review pending when a shared exact-row read succeeds', async () => {
     const homeId = 'srv_managed_detail_approval';
-    const row = ManagedMachineV1Schema.parse({ id: 'managed-1', homeId, custodianAccountId: 'owner',
+    let row = ManagedMachineV1Schema.parse({ id: 'managed-1', homeId, custodianAccountId: 'owner',
         launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
         controller: { machineId: 'controller', installationId: 'installation' }, allocation: 'may-exist', creationState: 'active',
         desired: 'start', desiredWhen: 'now', intentRevision: 1,
@@ -94,28 +88,30 @@ it('keeps a detail review pending when a shared exact-row read succeeds', async 
     const serverId = homes.homes.a!.id;
     const ids = [serverId];
     const execute = createDefaultActionExecutor().execute;
-    const review = await renderScreen(React.createElement(ModalProvider));
+    const decisions = [createDeferred<boolean>(), createDeferred<boolean>()];
+    const confirmation = vi.spyOn(Modal, 'confirm');
+    for (const decision of decisions) confirmation.mockImplementationOnce(() => decision.promise);
     const hook = await renderHook(() => ({ list: useManagedMachineInventory(ids, undefined, execute),
         detail: useManagedMachineInventory(ids, row.id, execute) }), { flushOptions: { cycles: 30 } });
     try {
         await vi.waitFor(() => expect(hook.getCurrent().list.entries[serverId]?.status).toBe('ready'));
-        await vi.waitFor(() => expect(review.findAllHostsByTestId('actions.confirmation-review.decision-approve')).toHaveLength(1));
-        expect(hook.getCurrent().detail.entries[serverId]).toMatchObject({ status: 'loading' });
+        await vi.waitFor(() => expect(confirmation).toHaveBeenCalledTimes(1));
+        expect(hook.getCurrent().detail.entries[serverId]).toMatchObject({ status: 'loading', machines: [] });
         expect(hook.getCurrent().detail.entries[serverId]?.approval).toBeUndefined();
-        expect(homes.requests.filter(request => request.path === '/v1/machines/managed/actions/get')).toEqual([]);
         const pendingDetail = hook.getCurrent().detail.entries[serverId];
+        row = { ...row, intentRevision: 2 };
         await act(async () => publishHomeAccountChange(serverId, [row.id], {
             changeKinds: ['account'], managedMachineChangedIds: [row.id], managedMachineInventoryAffect: true,
         }));
-        await vi.waitFor(() => expect(review.findAllHostsByTestId('actions.confirmation-review.decision-approve')).toHaveLength(2));
-        await review.pressByTestIdAsync('actions.confirmation-review.decision-approve');
-        await vi.waitFor(() => expect(hook.getCurrent().list.entries[serverId]?.status).toBe('ready'));
+        await vi.waitFor(() => expect(confirmation).toHaveBeenCalledTimes(2));
+        await act(async () => decisions[1]!.resolve(true));
+        await vi.waitFor(() => expect(hook.getCurrent().list.machinesByServerId[serverId]?.[0]?.intentRevision).toBe(2));
+        // The approved shared Get does not answer the detail's own open Ask.
         expect(hook.getCurrent().detail.entries[serverId]).toBe(pendingDetail);
-        expect(homes.requests.filter(request => request.path === '/v1/machines/managed/actions/get')).toHaveLength(1);
-        await vi.waitFor(() => expect(review.findAllHostsByTestId('actions.confirmation-review.decision-approve')).toHaveLength(1));
-        await review.pressByTestIdAsync('actions.confirmation-review.decision-approve');
-        await vi.waitFor(() => expect(hook.getCurrent().detail.entries[serverId]?.status).toBe('ready'));
-    } finally { await hook.unmount(); await review.unmount(); await homes.dispose(); }
+        await act(async () => decisions[0]!.resolve(true));
+        await vi.waitFor(() => expect(hook.getCurrent().detail.entries[serverId]).toMatchObject({
+            status: 'ready', machines: [{ id: row.id, intentRevision: 2 }] }));
+    } finally { await hook.unmount(); await homes.dispose(); }
 });
 
 it('shares one active/archive inventory and ignores unrelated socket and consumed-page arrivals without losing real changes', async () => {

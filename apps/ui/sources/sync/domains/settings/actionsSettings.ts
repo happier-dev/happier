@@ -7,7 +7,9 @@ import { isExecutionRunsFeatureAction } from '@/sync/domains/actions/isExecution
 import { resolveLocalFeaturePolicyEnabled } from '@/sync/domains/features/featureLocalPolicy';
 import { normalizeScmRemoteConfirmPolicy, shouldConfirmRemoteOperation } from '@/scm/settings/remoteConfirmationPolicy';
 import { storage } from '@/sync/domains/state/storage';
-import { settingsDefaults, type Settings } from './settings';
+import { loadAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
+import { areAccountSettingsScopesEqual, type AccountSettingsScope } from './scope/accountSettingsScope';
+import { settingsDefaults, settingsParse, type Settings } from './settings';
 
 export type ActionSettingsAccountSnapshot = Readonly<Partial<Settings>>;
 const defaultActionPolicy = normalizeActionsSettingsV1(undefined);
@@ -103,6 +105,23 @@ export function isActionApprovalRequiredInState(
 ): boolean {
     return isActionApprovalRequiredByAccountSettings(
         actionId, state.settings, ctx, { contributedApprovalDefault });
+}
+
+/**
+ * The Account settings this device already holds for one exact Account: the focused store, else its synchronized
+ * persisted copy. The UI Action host reads these first; `null` means only a server read can answer.
+ */
+export function readHeldAccountSettings(scope: AccountSettingsScope): Settings | null {
+    const state = storage.getState();
+    if (areAccountSettingsScopesEqual(state.settingsScope, scope)) return state.settings;
+    const persisted = loadAccountSettings(scope);
+    return persisted.version === null ? null : settingsParse(persisted.settings);
+}
+
+/** The person's Ask-first policy for one Action in one exact Account; Asks while this device holds no settings for it. */
+export function isActionApprovalRequiredForAccount(actionId: ActionSettingsActionId, ctx: ApprovalContext, scope: AccountSettingsScope): boolean {
+    const settings = readHeldAccountSettings(scope);
+    return settings === null || isActionApprovalRequiredByAccountSettings(actionId, settings, ctx);
 }
 
 /** A scoped control reads the same captured Home settings as the UI Action host. */

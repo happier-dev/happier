@@ -19,6 +19,7 @@ import { isManagedMachineResourceAbsent } from './managedMachineResource';
 import { registerCurrentManagedMachineInventoryReader } from './managedMachineInventorySnapshotReader';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { isActionApprovalRequiredForAccount } from '@/sync/domains/settings/actionsSettings';
 
 const execute = createFrontDoorActionExecute();
 const EMPTY_ROWS: readonly ManagedMachineV1[] = [];
@@ -167,7 +168,8 @@ function createInventoryReader(serverId: string, accountId: string, homeId: stri
     const pendingRowIds = new Set<string>();
     let refreshing = false;
     let activeList: { change: number; read: Promise<void> } | undefined;
-    let awaitingApproval = false;
+    // Reads whose Action has not yet issued transport: an open Ask, in place or in the inbox, or admission itself.
+    let unadmittedReads = 0;
     let disposed = false;
     const isCurrent = () => !disposed && getServerProfileById(serverId)?.serverIdentityId === homeId
         && [...consumers.values()].some(binding => binding.isCurrent());
@@ -206,7 +208,6 @@ function createInventoryReader(serverId: string, accountId: string, homeId: stri
         controller?.abort();
         const cancellation = new AbortController();
         controller = cancellation;
-        awaitingApproval = false;
         // Revalidation keeps the settled answer, including failures, until it
         // changes. Initial loading and pending approval have their own transitions.
         const pending = (async () => {
@@ -220,6 +221,9 @@ function createInventoryReader(serverId: string, accountId: string, homeId: stri
                     const read = async (input: ManagedMachineActionInputV1<'machines.managed.list'> & { managedId?: string },
                         batchMember?: ReturnType<typeof createManagedMachineGetBatch>[number]) => {
                         let advanceApproval: (() => void) | undefined;
+                        let issued = false;
+                        const admit = () => { if (!issued) { issued = true; unadmittedReads--; } };
+                        unadmittedReads++;
                         try {
                             return await awaitActionApprovalResult<ManagedMachineV1[], ReadResult>({
                                 signal: cancellation.signal,
@@ -228,7 +232,7 @@ function createInventoryReader(serverId: string, accountId: string, homeId: stri
                                     let execution: Awaited<ReturnType<typeof executeAction>>;
                                     try {
                                         execution = await executeAction(actionId, input, {
-                                            surface: 'ui', serverId, expectedAccountId: accountId, signal: cancellation.signal,
+                                            surface: 'ui', serverId, expectedAccountId: accountId, signal: cancellation.signal, onTransportIssued: admit,
                                             managedMachineGetBatchMember: batchMember?.execute,
                                         });
                                     } finally {
@@ -238,7 +242,6 @@ function createInventoryReader(serverId: string, accountId: string, homeId: stri
                                     if (!isCurrent() || cancellation.signal.aborted) return { kind: 'failed', code: 'aborted' };
                                     if (outcome.kind === 'failed') return { kind: 'failed', code: homeDomainFailureCode(outcome.failure) };
                                     if (outcome.kind === 'approval_pending') {
-                                        awaitingApproval = true;
                                         const previousApproval = approvalTail;
                                         approvalTail = new Promise<void>(resolve => { advanceApproval = resolve; });
                                         await previousApproval;
@@ -260,6 +263,7 @@ function createInventoryReader(serverId: string, accountId: string, homeId: stri
                                 aborted: () => ({ kind: 'failed', code: 'aborted' }),
                             });
                         } finally {
+                            admit();
                             advanceApproval?.();
                         }
                     };
@@ -285,7 +289,6 @@ function createInventoryReader(serverId: string, accountId: string, homeId: stri
                                 machines.push(...result.machines);
                             }
                         }
-                        awaitingApproval = false;
                         observedChange = readChange;
                         receiveRows(new Map(machines.map(machine => [machine.id, machine])), absent, true, true);
                         onRead?.(machines, absent, true);
@@ -297,7 +300,6 @@ function createInventoryReader(serverId: string, accountId: string, homeId: stri
                     };
                     const result = await read(managedId ? { homeId, managedId } : listInput);
                     if (cancellation.signal.aborted || !isCurrent()) return;
-                    awaitingApproval = false;
                     if (result.kind === 'failed') {
                         const code = result.code;
                         const denied = code === 'permission_denied' || code === 'not_authenticated' || code === 'action_account_scope_changed';
@@ -322,7 +324,6 @@ function createInventoryReader(serverId: string, accountId: string, homeId: stri
                     publish({ ...previous, status: 'error', errorCode: 'managed_request_failed' });
                 } finally {
                     if (controller === cancellation) {
-                        awaitingApproval = false;
                         refreshing = false;
                         activeList = undefined;
                         if (pendingRowIds.size) void refresh([...pendingRowIds]);
@@ -333,7 +334,7 @@ function createInventoryReader(serverId: string, accountId: string, homeId: stri
         return pending;
     };
     const receiveRows = (rows: ReadonlyMap<string, ManagedMachineV1>, absent: ReadonlyMap<string, string> = new Map(), admitMembership = false, settled = false) => {
-        if (awaitingApproval || (!settled && (entry.status === 'denied' || entry.status === 'missing' || entry.status === 'unsupported'))) return;
+        if (unadmittedReads > 0 || (!settled && (entry.status === 'denied' || entry.status === 'missing' || entry.status === 'unsupported'))) return;
         const { approval: _approval, ...withoutApproval } = entry;
         const previous = settled ? withoutApproval : entry;
         const code = managedId ? absent.get(managedId) : undefined;
@@ -351,7 +352,7 @@ function createInventoryReader(serverId: string, accountId: string, homeId: stri
     let currentProjection: ManagedMachineInventoryEntry | undefined;
     return {
         serverId,
-        isAwaitingApproval: () => awaitingApproval,
+        isAwaitingApproval: () => unadmittedReads > 0,
         get: () => entry,
         select(includeArchived: boolean): ManagedMachineInventoryEntry {
             if (includeArchived || !entry.includeArchived) return entry;
@@ -436,7 +437,8 @@ function getInventoryReader(serverId: string, accountId: string, homeId: string,
                     if (enrolledMachineId) {
                         machine = live ? live.getEnrolledMachine(enrolledMachineId) : findLast(full.entry.machines, candidate =>
                             candidate.enrolledMachineId === enrolledMachineId && candidate.archivedAt === undefined);
-                    } else if (managedId) {
+                    } else if (managedId && !isActionApprovalRequiredForAccount('machines.managed.get', { surface: 'ui' }, { serverId, accountId })) {
+                        // A fleet row answers an exact Get only when that Get would not Ask first.
                         machine = full.entry.machines.find(candidate => candidate.id === managedId);
                     }
                     if (machine) machines = [machine];

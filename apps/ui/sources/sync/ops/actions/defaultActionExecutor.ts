@@ -4400,6 +4400,8 @@ function deferActionPort<T>(create: () => T): () => T {
       if (input.homeId !== accountContext.serverIdentityId) return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
       try {
         const client = createManagedMachineActionClient({ request: accountContext.request });
+        // Admission, including any in-place Ask, is complete once the read is issued.
+        args.context.onTransportIssued?.();
         const result = args.actionId === MANAGED_GET_ACTION_ID_V1 && opts?.managedMachineGetBatchMember
           ? await opts.managedMachineGetBatchMember(client)
           : await client.execute(args.actionId, input, { signal: args.signal });
