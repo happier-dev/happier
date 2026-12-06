@@ -505,9 +505,8 @@
                                   "type": "array",
                                   "items": {
                                     "type": "string",
-                                    "pattern": "^[^\\s<>@]+@[^\\s<>@]+$(?![\\s\\S])"
-                                  },
-                                  "minItems": 1
+                                    "pattern": "^[^\\s<>@*]+@[^\\s<>@*]+$(?![\\s\\S])"
+                                  }
                                 }
                               },
                               "required": [
@@ -527,8 +526,7 @@
                                   "items": {
                                     "type": "string",
                                     "pattern": "^[0-9a-fA-F-]{36}$(?![\\s\\S])"
-                                  },
-                                  "minItems": 1
+                                  }
                                 }
                               },
                               "required": [
@@ -588,8 +586,7 @@
                               "items": {
                                 "type": "string",
                                 "pattern": "^[UW][A-Z0-9]+$(?![\\s\\S])"
-                              },
-                              "minItems": 1
+                              }
                             }
                           },
                           "required": [
@@ -676,8 +673,7 @@
                               "items": {
                                 "type": "string",
                                 "pattern": "^[1-9][0-9]{0,19}$"
-                              },
-                              "minItems": 1
+                              }
                             }
                           },
                           "required": [
