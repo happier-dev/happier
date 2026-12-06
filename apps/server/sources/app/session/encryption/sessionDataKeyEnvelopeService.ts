@@ -3,7 +3,7 @@ import { classifySessionDataKeyEnvelopeItemV1, decodeSessionDataKeyEnvelopeCurso
 import { isLegacyEncryptedDataKeyEnvelopeV1, parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 
 import { writePredecessorSessionDataKeyEnvelopePageInTx } from "./sessionDataKeyEnvelopePersistence";
-import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
+import { classicalRecipientEnvelopeWriteFilter, deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import {
     projectRecipientContentKey,
     RECIPIENT_READINESS_SELECT,
@@ -354,7 +354,7 @@ export async function applySessionDataKeyEnvelopes(input: Readonly<{
         }
 
         const accounts = await tx.account.findMany({
-            where: { id: { in: recipientIds } },
+            where: { id: { in: recipientIds }, ...classicalRecipientEnvelopeWriteFilter() },
             select: RECIPIENT_READINESS_SELECT,
         });
         if (accounts.length !== recipientIds.length) return { ok: false, error: "recipient_changed" };

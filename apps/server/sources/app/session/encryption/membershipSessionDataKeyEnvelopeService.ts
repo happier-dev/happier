@@ -8,7 +8,7 @@ import {
     type TeamErrorCodeV1,
 } from "@happier-dev/protocol/teams";
 
-import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
+import { deriveAccountRecipientEnvelopeReadinessFromRow, readClassicalRecipientForEnvelopeWriteInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { buildMembershipHistorySessionAccessWhereInTx } from "@/app/session/access/sessionAccessWhere";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
@@ -595,12 +595,9 @@ export async function applyMembershipSessionDataKeyEnvelopes(input: Readonly<{
             return { ok: false, error: "recipient_changed" };
         }
 
-        const recipient = await tx.account.findUnique({
-            where: { id: subject.recipientAccountId },
-            select: RECIPIENT_READINESS_SELECT,
-        });
+        const recipient = await readClassicalRecipientForEnvelopeWriteInTx(tx, subject.recipientAccountId);
         if (!recipient) return { ok: false, error: "recipient_changed" };
-        if (deriveAccountRecipientEnvelopeReadinessFromRow(recipient).status !== "available") {
+        if (recipient.status !== "available") {
             return { ok: false, error: "recipient_key_unavailable" };
         }
 

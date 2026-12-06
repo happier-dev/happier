@@ -28,6 +28,7 @@ import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import { readSessionDataKeyEnvelopeInTx, writeSessionDataKeyEnvelopeInTx } from "./sessionDataKeyEnvelopePersistence";
+import { applySessionDataKeyEnvelopes } from "./sessionDataKeyEnvelopeService";
 
 vi.mock("@happier-dev/protocol/crypto/pqcWriterActivation", () => ({ pqcWriterActivationEnabled: true }));
 
@@ -39,7 +40,8 @@ describe("protected Session share", () => {
     afterAll(async () => { await harness?.close(); });
 
     it("commits an admitted Account OTHER tuple with access and requires the current binding on regrant", async () => {
-        const owner = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
+        const ownerClassicalKeys = tweetnacl.box.keyPair();
+        const owner = await db.account.create({ data: { ...createSignedAccountContentBinding(ownerClassicalKeys.publicKey), encryptionMode: "e2ee" } });
         const signer = tweetnacl.sign.keyPair();
         const legacyContentKeys = tweetnacl.box.keyPair();
         const legacyContentPublicKey = legacyContentKeys.publicKey;
@@ -161,6 +163,21 @@ describe("protected Session share", () => {
             expect(await read()).toMatchObject({ capabilities: { readTranscript: true } });
 
             expect((await post("remove", { subject: grant.subject })).statusCode).toBe(200);
+            const predecessorSession = await db.session.create({ data: {
+                accountId: owner.id, tag: "predecessor-session-repair", metadata: "{}",
+                encryptionMode: "e2ee", currentStorageState: "hosted",
+            } });
+            const predecessorOwnerEnvelope = sealEncryptedDataKeyEnvelopeV1({
+                dataKey, recipientPublicKey: ownerClassicalKeys.publicKey, randomBytes,
+            });
+            expect(await inTx(tx => writeSessionDataKeyEnvelopeInTx(tx, {
+                sessionId: predecessorSession.id, recipientAccountId: owner.id, encryptedDataKey: predecessorOwnerEnvelope,
+                markRecipientChanged: false,
+            }))).toEqual({ ok: true });
+            const predecessorGrant = await post("set", { ...grant, sessionId: predecessorSession.id, accountEnvelopeInput: {
+                v: 1, encryptedDataKey: encodeBase64(v0),
+            } });
+            expect(predecessorGrant.statusCode, predecessorGrant.body).toBe(200);
             const rotatedMlDsaSeed = tweetnacl.randomBytes(32);
             const rotatedRecipient = await createXWingDraft11Recipient(tweetnacl.randomBytes(32));
             const rotatedMlDsaKey = await deriveAccountMlDsa65PublicKey(rotatedMlDsaSeed);
@@ -214,6 +231,14 @@ describe("protected Session share", () => {
                 },
             }));
             expect(admission).toEqual({ ok: false, error: "discussion_invalid_recipient_envelope" });
+            const newPredecessorEnvelope = encodeRecipientKey(legacyContentPublicKey);
+            await expect(applySessionDataKeyEnvelopes({
+                actorAccountId: owner.id, sessionId: predecessorSession.id, authentication: createPresentUserSessionAccessAuthentication(),
+                entries: [{ recipientAccountId: recipient.id, encryptedDataKey: newPredecessorEnvelope }],
+            })).resolves.toEqual({ ok: false, error: "recipient_changed" });
+            expect(await inTx(tx => readSessionDataKeyEnvelopeInTx(tx, {
+                sessionId: predecessorSession.id, recipientAccountId: recipient.id,
+            }))).toEqual(v0);
 
             const retained = await db.session.create({ data: {
                 accountId: owner.id, tag: "legacy-session-other-share", metadata: "{}",

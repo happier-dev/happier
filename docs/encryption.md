@@ -8518,6 +8518,9 @@ effective access from the Session access owner, recipient readiness from the Acc
 encryption owner, and envelope structure from the Protocol codec. It is not feature
 gated, because it is the envelope owner for every access kind including plain direct
 sharing and owner repair.
+When the protected writer is active, both Session and membership-history repair
+reject predecessor envelopes for a rotated recipient. Historical opens continue
+through the stored-envelope reader.
 
 The canonical record is the `(Session, recipient Account)` tuple, and three owners keep
 it coherent. `sessionDataKeyEnvelopePersistence.ts` stores and projects the opaque bytes.
