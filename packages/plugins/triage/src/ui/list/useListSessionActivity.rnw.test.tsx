@@ -629,4 +629,101 @@ describe('the list relationship join', () => {
         await act(async () => { await Promise.resolve(); });
         expect(requestedEntryIds).toEqual([['pr-1', 'pr-2'], ['err-3'], ['err-3'], ['pr-1', 'pr-2']]);
     });
+
+    it('does not re-dispatch session link reads when narrowing entryRefs in the same pass even after incomplete/failed entry results (Cut 89b)', async () => {
+        const pr1 = testkitEntryRef({ entryId: 'pr-1' });
+        const pr2 = testkitEntryRef({ entryId: 'pr-2' });
+        const pr3 = testkitEntryRef({ entryId: 'pr-3' });
+        const requestedEntryIds: string[][] = [];
+        let throwBatch = false;
+        let current: ReturnType<typeof useTriageListSessionActivityV1> | undefined;
+        let updateState!: (next: Readonly<{ entries: readonly TriageEntryRefV1[]; acquisition: number }>) => void;
+
+        const surface = defineUiSurface(() => {
+            const [state, setState] = React.useState<Readonly<{ entries: readonly TriageEntryRefV1[]; acquisition: number }>>({
+                entries: [pr1, pr2, pr3],
+                acquisition: 1,
+            });
+            updateState = setState;
+            current = useTriageListSessionActivityV1({
+                entryRefs: state.entries,
+                acquisition: state.acquisition,
+                active: true,
+            });
+            return <Text value={`status:${current.linksStatus}|pr1:${(current.linkedSessions.get(triageEntryRowKey(pr1)) ?? []).join(',')}`} />;
+        });
+
+        let fixture!: PluginUiTestkit;
+        await act(async () => {
+            fixture = await createPluginUiTestkit({
+                identity: { instanceId: 'narrowing-no-refetch', mountNonce: 'narrowing-no-refetch-1' },
+                authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+                surface,
+                surfaceContext: createSurfaceContextFixture(),
+                adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+                handlers: {
+                    executeAction: async (request) => {
+                        const input = request.input as { entries: readonly { entryRef: TriageEntryRefV1 }[] };
+                        requestedEntryIds.push(input.entries.map((entry) => entry.entryRef.entryId));
+                        if (throwBatch) throw new PluginError({ code: 'unavailable', retryable: true });
+                        return {
+                            kind: 'entries',
+                            entries: input.entries.map(({ entryRef }) => ({
+                                entryRef,
+                                result: entryRef.entryId === 'pr-2'
+                                    ? {
+                                        kind: 'failed',
+                                        links: [],
+                                        lanes: [{ ...completeCoverage(entryRef)[0]!, health: { kind: 'unavailable' } }],
+                                    }
+                                    : {
+                                        kind: 'complete',
+                                        links: entryRef.entryId === 'pr-1'
+                                            ? [{ entryRef, sessionId: 'sess-pr-1', linkedAtMs: 1, displayPath: 'PR #1' }]
+                                            : [],
+                                        lanes: completeCoverage(entryRef),
+                                    },
+                            })),
+                        };
+                    },
+                },
+            });
+        });
+        mounted.push(fixture);
+
+        await act(async () => { await Promise.resolve(); });
+        expect(requestedEntryIds).toEqual([['pr-1', 'pr-2', 'pr-3']]);
+        expect(current?.linksStatus).toBe('unavailable');
+        expect(current?.linkedSessions.get(triageEntryRowKey(pr1))).toEqual(['sess-pr-1']);
+
+        // Narrowing search to [pr1, pr2] within the same acquisition pass must fire 0 extra action calls.
+        await act(async () => { updateState({ entries: [pr1, pr2], acquisition: 1 }); });
+        await act(async () => { await Promise.resolve(); });
+        expect(requestedEntryIds).toEqual([['pr-1', 'pr-2', 'pr-3']]);
+        expect(current?.linksStatus).toBe('unavailable');
+        expect(current?.linkedSessions.get(triageEntryRowKey(pr1))).toEqual(['sess-pr-1']);
+
+        // Narrowing further to only the failed entry [pr2] must still fire 0 extra action calls.
+        await act(async () => { updateState({ entries: [pr2], acquisition: 1 }); });
+        await act(async () => { await Promise.resolve(); });
+        expect(requestedEntryIds).toEqual([['pr-1', 'pr-2', 'pr-3']]);
+        expect(current?.linksStatus).toBe('unavailable');
+
+        // Narrowing to only the complete entry [pr1] must fire 0 extra action calls and settle ready.
+        await act(async () => { updateState({ entries: [pr1], acquisition: 1 }); });
+        await act(async () => { await Promise.resolve(); });
+        expect(requestedEntryIds).toEqual([['pr-1', 'pr-2', 'pr-3']]);
+        expect(current?.linksStatus).toBe('ready');
+        expect(current?.linkedSessions.get(triageEntryRowKey(pr1))).toEqual(['sess-pr-1']);
+
+        // Explicit acquisition pass advance DOES re-read once; if that batch throws, narrowing must still fire 0 extra calls.
+        throwBatch = true;
+        await act(async () => { updateState({ entries: [pr1, pr2], acquisition: 2 }); });
+        await act(async () => { await Promise.resolve(); });
+        expect(requestedEntryIds).toEqual([['pr-1', 'pr-2', 'pr-3'], ['pr-1', 'pr-2']]);
+
+        await act(async () => { updateState({ entries: [pr1], acquisition: 2 }); });
+        await act(async () => { await Promise.resolve(); });
+        expect(requestedEntryIds).toEqual([['pr-1', 'pr-2', 'pr-3'], ['pr-1', 'pr-2']]);
+    });
 });

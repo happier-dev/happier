@@ -367,6 +367,23 @@ describe('PRs & Issues route owner', () => {
     expect(options?.backLocation).toBeUndefined();
   });
 
+  it('omits backLocation when requested for a Composer-origin View details handoff', async () => {
+    const replace = vi.fn<PluginUiHostApi['replacePageLocation']>(async (subPath) => ({ subPath }));
+    const withSelection = lens({ selection: entryRef() });
+
+    await expect(writeTriageRouteLensV1(
+      hostApiWith({ methods: ['replacePageLocation'], replace }),
+      withSelection,
+      { omitBackLocation: true },
+    )).resolves.toEqual({
+      kind: 'settled',
+      subPath: buildTriageRouteSubPathV1(withSelection),
+    });
+
+    const [, options] = replace.mock.calls[0]!;
+    expect(options?.backLocation).toBeUndefined();
+  });
+
   it('renders the location the host settled on, not the one it asked for', async () => {
     await expect(writeTriageRouteLensV1(
       hostApiWith({

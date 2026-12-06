@@ -125,7 +125,11 @@ export function useTriageSettledLocation(input: Readonly<{
    */
   windowSettled: boolean;
   /** The shell's one preflighted lens-edit path; see `applyLensEdit`. */
-  applyLensEdit: (action: TriageSurfaceActionV1, refusal: 'selection' | 'lens') => void;
+  applyLensEdit: (
+    action: TriageSurfaceActionV1,
+    refusal: 'selection' | 'lens',
+    options?: Readonly<{ omitBackLocation?: boolean }>,
+  ) => void;
   observeRoute: (
     subPath: string | undefined, pendingOpen: boolean, visible: TriageSurfaceStateV1,
   ) => string | undefined;
@@ -197,7 +201,7 @@ export function useTriageSettledLocation(input: Readonly<{
         sectionId: hit.sectionId,
         entryRef: hit.row.entryRef,
         sourceInstanceId,
-      }, 'selection');
+      }, 'selection', pendingLaunch?.originComposer !== undefined ? { omitBackLocation: true } : undefined);
       return;
     }
 
@@ -225,7 +229,7 @@ export function useTriageSettledLocation(input: Readonly<{
       sectionId: null,
       entryRef: pendingLaunch.entryRef,
       sourceInstanceId: pendingLaunch.sourceInstance.sourceInstanceId,
-    }, 'selection');
+    }, 'selection', pendingLaunch.originComposer !== undefined ? { omitBackLocation: true } : undefined);
   }, [
     applyLensEdit,
     launch,

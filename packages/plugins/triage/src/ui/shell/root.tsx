@@ -879,6 +879,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     intent: TriageSettledRouteV1,
     lens: TriageRouteLensV1,
     applyOnSettle: TriageSurfaceActionV1 | null,
+    routeOptions?: Readonly<{ omitBackLocation?: boolean }>,
   ): Promise<TriageSettledRouteV1 | null> => {
     route.intent = intent;
     if (intent.subPath === route.settled.subPath && !routeQueue.headingElsewhere(intent.subPath)) {
@@ -917,7 +918,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           if (applyOnSettle === null) dispatch({ kind: 'settledRouteApplied', state: previous.state });
         }
         resolve(null);
-      });
+      }, routeOptions);
     });
   }, [route, routeQueue, routeWriteFailure]);
 
@@ -925,6 +926,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     action: TriageSurfaceActionV1,
     refusal: 'selection' | 'lens',
     optimistic: boolean,
+    routeOptions?: Readonly<{ omitBackLocation?: boolean }>,
   ): Promise<TriageSettledRouteV1 | null> | null => {
     const next = reduceSurface(surface, action);
     const nextLens = readTriageRouteLensV1(next);
@@ -948,15 +950,21 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       route.settled = { subPath: route.settled.subPath, state: surface };
     }
     if (optimistic && !unchanged) {
-      window.setLens(readTriageWindowLensV1(next, undefined, releasedClaimVersions));
+      if (action.kind !== 'searchChanged') {
+        window.setLens(readTriageWindowLensV1(next, undefined, releasedClaimVersions));
+      }
       dispatch(action);
     }
     return submitRoute({ subPath: preflight.subPath, state: unchanged ? surface : next },
-      lens, optimistic || unchanged ? null : action);
+      lens, optimistic || unchanged ? null : action, routeOptions);
   }, [reduceSurface, releasedClaimVersions, route, routeRefused, submitRoute, surface, window.setLens]);
 
-  const applyLensEdit = React.useCallback((action: TriageSurfaceActionV1, refusal: 'selection' | 'lens') => {
-    void requestLensEdit(action, refusal, true);
+  const applyLensEdit = React.useCallback((
+    action: TriageSurfaceActionV1,
+    refusal: 'selection' | 'lens',
+    routeOptions?: Readonly<{ omitBackLocation?: boolean }>,
+  ) => {
+    void requestLensEdit(action, refusal, true, routeOptions);
   }, [requestLensEdit]);
 
   const settleLensEditBeforeDurable = React.useCallback(async (
@@ -1141,9 +1149,18 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const changeSmartPolicy = React.useCallback((smartPolicy: CorpusSmartPolicyV1) => {
     applyLensEdit({ kind: 'smartPolicyChanged', smartPolicy }, 'lens');
   }, [applyLensEdit]);
+  const surfaceSearchQueryRef = React.useRef(surface.search.query);
+  surfaceSearchQueryRef.current = surface.search.query;
+  const [searchDraft, setSearchDraft] = React.useState<Readonly<{ value: string; base: string }> | null>(null);
+  const searchInputValue = searchDraft !== null && searchDraft.base === surface.search.query
+    ? searchDraft.value
+    : surface.search.query;
   /** The settled query follows the same preflighted path as every routed lens edit. */
   const changeSearch = React.useCallback((query: string) => {
-    applyLensEdit({ kind: 'searchChanged', query }, 'lens');
+    setSearchDraft({ value: query, base: surfaceSearchQueryRef.current });
+    React.startTransition(() => {
+      applyLensEdit({ kind: 'searchChanged', query }, 'lens');
+    });
   }, [applyLensEdit]);
   /**
    * IME draft text is visible in the shared field but reaches neither the
@@ -3239,7 +3256,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
                   label: taskAudience === undefined
                     ? text('plugins.triage.surface.search', 'Search PRs & Issues')
                     : text('plugins.triage.tasks.search', 'Search tasks'),
-                  value: surface.search.query,
+                  value: searchInputValue,
                   onValueChange: changeSearch,
                   onComposingValueChange: changeComposingSearch,
                   conditions: filter,

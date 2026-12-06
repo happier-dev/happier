@@ -4547,6 +4547,39 @@ describe('opening a row into the source detail', () => {
         await expect(shell.getByText(LONG_REF_ROW_TITLE)).resolves.toBeDefined();
         await expect(shell.queryByText('Replace the duplicated normalizer')).resolves.toBeUndefined();
         expect(lastPageLocation?.subPath).toBe(buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: entryB }));
+        if (composerOrigin) {
+            expect(lastPageLocation?.backLocation).toBeUndefined();
+        } else {
+            expect(lastPageLocation?.backLocation).toBe(buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: null }));
+        }
+    });
+
+    it('omits backLocation on Composer-origin View details launch so first Back returns to the originating Composer', async () => {
+        const entryB = {
+            source: SOURCE,
+            kindId: 'pull-request',
+            collisionScope: 'example/repository',
+            entryId: '17',
+        } as const;
+        const shell = await mountShell({
+            subPath: '',
+            launchInput: buildTriageEntryDetailLaunchInput({
+                entryRef: entryB,
+                sourceInstance: { source: SOURCE, sourceInstanceId: INSTANCE },
+                originComposer: { kind: 'session', sessionId: 'session-origin-1' },
+            }) as unknown as JsonValue,
+        });
+        await act(async () => { await Promise.resolve(); });
+        await act(async () => { await Promise.resolve(); });
+
+        await expect(shell.getByText('Replace the duplicated normalizer')).resolves.toBeDefined();
+        const settled = lastPageLocation;
+        if (settled === null) throw new Error('the Composer-origin launch wrote no page location');
+        expect(settled.subPath).toBe(buildTriageRouteSubPathV1({
+            ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
+            selection: entryB,
+        }));
+        expect(settled.backLocation).toBeUndefined();
     });
 
     it('never substitutes the window connection for a launched connection whose full observation is absent', async () => {

@@ -430,7 +430,7 @@ export type TriageRouteWriteResultV1 =
 export async function writeTriageRouteLensV1(
   hostApi: PluginUiHostApi,
   lens: TriageRouteLensV1,
-  options?: Readonly<{ signal?: AbortSignal }>,
+  options?: Readonly<{ signal?: AbortSignal; omitBackLocation?: boolean }>,
 ): Promise<TriageRouteWriteResultV1> {
   if (!hostApi.version().methods.includes('replacePageLocation')) {
     return { kind: 'refused', reason: 'unavailable' };
@@ -440,7 +440,7 @@ export async function writeTriageRouteLensV1(
   const preflight = preflightTriageRouteLensV1(lens);
   if (preflight.kind === 'refused') return { kind: 'refused', reason: 'tooLong' };
   const subPath = preflight.subPath;
-  const backLocation = lens.selection === null
+  const backLocation = lens.selection === null || options?.omitBackLocation === true
     ? undefined
     : buildTriageRouteSubPathV1({ ...lens, selection: null });
   try {
@@ -461,6 +461,7 @@ export type TriageRouteWriteQueueV1 = Readonly<{
   write: (
     lens: TriageRouteLensV1,
     onSettled?: (settlement: TriageRouteQueueSettlementV1) => void,
+    options?: Readonly<{ omitBackLocation?: boolean }>,
   ) => void;
   /** Retire pending intent on external navigation; true for an older self-publication. */
   adoptHostLocation: (subPath: string) => boolean;
@@ -486,6 +487,7 @@ export type TriageRouteQueueSettlementV1 = Readonly<{
 type PendingTriageRouteWriteV1 = Readonly<{
   lens: TriageRouteLensV1;
   onSettled?: (settlement: TriageRouteQueueSettlementV1) => void;
+  omitBackLocation?: boolean;
 }>;
 
 /**
@@ -540,7 +542,10 @@ export function createTriageRouteWriteQueueV1(
         active = { controller, subPath: issuedSubPath };
         const expectsPublication = issuedSubPath !== hostAt && issued.at(-1) !== issuedSubPath;
         if (expectsPublication) issued.push(issuedSubPath);
-        const result = await writeTriageRouteLensV1(hostApi, intent.lens, { signal: controller.signal });
+        const result = await writeTriageRouteLensV1(hostApi, intent.lens, {
+          signal: controller.signal,
+          ...(intent.omitBackLocation === true ? { omitBackLocation: true } : {}),
+        });
         const retired = controller.signal.aborted;
         if (!retired) {
           if (result.kind === 'settled') hostAt = result.subPath;
@@ -560,12 +565,16 @@ export function createTriageRouteWriteQueueV1(
   };
 
   return Object.freeze({
-    write(lens, onSettled) {
+    write(lens, onSettled, options) {
       if (disposed) {
         onSettled?.({ requested: lens, result: null, superseded: true });
         return;
       }
-      supersedePending({ lens, ...(onSettled === undefined ? {} : { onSettled }) });
+      supersedePending({
+        lens,
+        ...(onSettled === undefined ? {} : { onSettled }),
+        ...(options?.omitBackLocation === true ? { omitBackLocation: true } : {}),
+      });
       void drain();
     },
     adoptHostLocation(subPath) {

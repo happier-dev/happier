@@ -92,8 +92,7 @@ export function TriageListPreviewBadges({ items, serverId, children }: React.Pro
 }>>) {
   const previousRef = React.useRef<Readonly<{
     serverId: string;
-    signature: string;
-    signaturesByRepo: ReadonlyMap<string, string>;
+    idsByRepo: ReadonlyMap<string, ReadonlySet<string>>;
     queries: ReadonlyMap<string, Query>;
   }> | null>(null);
   const queries = React.useMemo(() => {
@@ -109,30 +108,43 @@ export function TriageListPreviewBadges({ items, serverId, children }: React.Pro
       if (group) group.ids.add(preview.key);
       else repositories.set(key, { repository: preview.repository, ids: new Set([preview.key]) });
     }
-    const entries = [...repositories]
-      .map(([key, { repository, ids }]) => {
-        const sortedIds = [...ids].sort();
-        return [key, repository, sortedIds, sortedIds.join('\u001f')] as const;
-      })
-      .sort((left, right) => left[0].localeCompare(right[0]));
-    const signature = entries.map(([key, , , idsSignature]) => `${key}\u001e${idsSignature}`).join('\u001d');
     const previous = previousRef.current;
-    if (previous !== null && previous.serverId === serverId && previous.signature === signature) {
-      return previous.queries;
+    const isCovered = (key: string, ids: ReadonlySet<string>): boolean => {
+      if (previous === null || previous.serverId !== serverId) return false;
+      const prevIds = previous.idsByRepo.get(key);
+      if (prevIds === undefined) return false;
+      for (const id of ids) {
+        if (!prevIds.has(id)) return false;
+      }
+      return true;
+    };
+    if (previous !== null && previous.serverId === serverId) {
+      let allCovered = true;
+      for (const [key, { ids }] of repositories) {
+        if (!isCovered(key, ids)) {
+          allCovered = false;
+          break;
+        }
+      }
+      if (allCovered) return previous.queries;
     }
-    const signaturesByRepo = new Map<string, string>();
+    const entries = [...repositories].sort((left, right) => left[0].localeCompare(right[0]));
+    const idsByRepo = new Map<string, ReadonlySet<string>>();
     const next = new Map<string, Query>();
-    for (const [key, repository, sortedIds, idsSignature] of entries) {
-      signaturesByRepo.set(key, idsSignature);
-      const retained = previous !== null && previous.serverId === serverId && previous.signaturesByRepo.get(key) === idsSignature
-        ? previous.queries.get(key)
-        : undefined;
-      next.set(key, retained ?? {
-        hostRead: 'deployments.environments.list',
-        input: buildDeploymentPreviewEnvironmentQueryV1(serverId, repository, sortedIds),
-      });
+    for (const [key, { repository, ids }] of entries) {
+      if (isCovered(key, ids)) {
+        idsByRepo.set(key, previous!.idsByRepo.get(key)!);
+        next.set(key, previous!.queries.get(key)!);
+      } else {
+        const sortedIds = [...ids].sort();
+        idsByRepo.set(key, ids);
+        next.set(key, {
+          hostRead: 'deployments.environments.list',
+          input: buildDeploymentPreviewEnvironmentQueryV1(serverId, repository, sortedIds),
+        });
+      }
     }
-    previousRef.current = { serverId, signature, signaturesByRepo, queries: next };
+    previousRef.current = { serverId, idsByRepo, queries: next };
     return next;
   }, [items, serverId]);
   return (

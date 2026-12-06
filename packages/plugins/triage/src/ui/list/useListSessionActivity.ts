@@ -24,7 +24,7 @@ type SharedEntryReadResult = Readonly<{ complete: boolean; links: readonly strin
 type SharedSessionLinksState = {
   completed: Readonly<{ readKey: string; links: LinksByEntry }> | null;
   inFlight: Readonly<{ readKey: string; promise: Promise<LinksByEntry> }> | null;
-  entryCompleted: Map<string, Readonly<{ acquisitionKey: string; links: readonly string[] }>>;
+  entryCompleted: Map<string, Readonly<{ acquisitionKey: string; complete: boolean; links: readonly string[] }>>;
   entryInFlight: Map<string, Readonly<{ acquisitionKey: string; promise: Promise<SharedEntryReadResult> }>>;
   controllers: Set<AbortController>;
 };
@@ -237,6 +237,7 @@ export function useTriageListSessionActivityV1(input: Readonly<{
       // Null means the batch itself could not be read. A parsed batch instead
       // identifies the exact entries whose relationship coverage is incomplete.
       let failedEntries: ReadonlySet<string> | null = null;
+      let performedRead = false;
       try {
         if (demand === 0 && shared?.inFlight?.readKey === readKey) {
           const joined = await shared.inFlight.promise;
@@ -267,6 +268,7 @@ export function useTriageListSessionActivityV1(input: Readonly<{
             JSON.stringify([triageEntryRowKey(entryRef), sourceInstanceId ?? null]);
           const incomplete = new Set<string>();
           for (const entry of projected) {
+            performedRead = true;
             const relation = normalizeTriageSourceSessionLinksCoverageV1(entry.result);
             const key = triageEntryRowKey(entry.entryRef);
             if (!entries.has(key)) throw new Error('triage:sessionLinks:unexpectedEntry');
@@ -287,11 +289,13 @@ export function useTriageListSessionActivityV1(input: Readonly<{
             if (canReusePerEntry) {
               const cached = entryState.entryCompleted.get(scopeKey);
               if (cached !== undefined && cached.acquisitionKey === entryAcqKey) {
-                links.set(key, [...cached.links]);
+                if (cached.complete || cached.links.length > 0) links.set(key, [...cached.links]);
+                if (!cached.complete) incomplete.add(key);
                 continue;
               }
               const existing = entryState.entryInFlight.get(scopeKey);
               if (existing !== undefined && existing.acquisitionKey === entryAcqKey) {
+                performedRead = true;
                 joinedPromises.push([key, existing.promise]);
                 continue;
               }
@@ -302,6 +306,7 @@ export function useTriageListSessionActivityV1(input: Readonly<{
 
           let missingPromise: Promise<ReadonlyMap<string, SharedEntryReadResult>> | null = null;
           if (missing.length > 0) {
+            performedRead = true;
             const batchController = new AbortController();
             entryState.controllers.add(batchController);
             const signal = canReusePerEntry ? batchController.signal : cancellation.signal;
@@ -325,15 +330,30 @@ export function useTriageListSessionActivityV1(input: Readonly<{
                   byKey.set(key, { complete, links: deduped });
                   const scopeKey = entryScopeKey(entry.entryRef, sourceByKey.get(key));
                   const entryAcqKey = missingAcquisitionByScopeKey.get(scopeKey);
-                  if (complete && entryAcqKey !== undefined) {
+                  if (entryAcqKey !== undefined) {
                     const currentInFlight = entryState.entryInFlight.get(scopeKey);
                     if (currentInFlight === undefined || currentInFlight.acquisitionKey === entryAcqKey) {
-                      entryState.entryCompleted.set(scopeKey, { acquisitionKey: entryAcqKey, links: deduped });
+                      entryState.entryCompleted.set(scopeKey, { acquisitionKey: entryAcqKey, complete, links: deduped });
                     }
                   }
                 }
                 if (result.entries.length !== missing.length) throw new Error('triage:sessionLinks:incomplete');
                 return byKey;
+              } catch (error) {
+                if (!signal.aborted) {
+                  for (const selection of missing) {
+                    const scopeKey = entryScopeKey(selection.entryRef, selection.sourceInstanceId);
+                    const entryAcqKey = missingAcquisitionByScopeKey.get(scopeKey);
+                    if (entryAcqKey === undefined) continue;
+                    const existingCompleted = entryState.entryCompleted.get(scopeKey);
+                    if (existingCompleted !== undefined && existingCompleted.acquisitionKey === entryAcqKey) continue;
+                    const currentInFlight = entryState.entryInFlight.get(scopeKey);
+                    if (currentInFlight === undefined || currentInFlight.acquisitionKey === entryAcqKey) {
+                      entryState.entryCompleted.set(scopeKey, { acquisitionKey: entryAcqKey, complete: false, links: [] });
+                    }
+                  }
+                }
+                throw error;
               } finally {
                 entryState.controllers.delete(batchController);
               }
@@ -389,11 +409,13 @@ export function useTriageListSessionActivityV1(input: Readonly<{
         setRead(previous => projectLinkRead(previous, owner, resolved, 'ready'));
       } catch (error) {
         if (cancellation.signal.aborted) return;
-        host.diagnostic({
-          code: 'triage_session_links_read_unavailable', severity: 'warning',
-          message: error instanceof Error ? error.message : 'Session links could not be read',
-          ...(isPluginError(error) ? { details: { code: error.code, retryable: error.retryable } } : {}),
-        });
+        if (performedRead) {
+          host.diagnostic({
+            code: 'triage_session_links_read_unavailable', severity: 'warning',
+            message: error instanceof Error ? error.message : 'Session links could not be read',
+            ...(isPluginError(error) ? { details: { code: error.code, retryable: error.retryable } } : {}),
+          });
+        }
         setRead((previous) => {
           // Failed enumeration makes no absence claim. Keep prior links and
           // the pages that did answer, with incompleteness visible to the reader.
