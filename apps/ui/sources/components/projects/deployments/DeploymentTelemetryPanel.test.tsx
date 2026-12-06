@@ -1393,7 +1393,8 @@ describe('Environment Telemetry capability views', () => {
       await act(async () => transport.invalidate());
       await settle();
       expect(reads(TELEMETRY_EVENTS_TREND_ACTION_ID_V1)).toBe(6);
-      expect(reads(TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)).toBe(6);
+      // Two page reads (device + service each) plus the four receiving breakdown cards (d3942b40a9b).
+      expect(reads(TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)).toBe(8);
       expect(screen.findByTestId('project-deployments.telemetry.product.trend')).toBeTruthy();
       expect(reads(TELEMETRY_EVENTS_LIVE_ACTION_ID_V1)).toBe(0);
       await screen.pressByTestIdAsync('project-deployments.telemetry.product.live');
@@ -1420,7 +1421,7 @@ describe('Environment Telemetry capability views', () => {
       await settle();
       expect(direct.findByTestId('project-deployments.telemetry.product.trend')).toBeTruthy();
       expect(reads(TELEMETRY_EVENTS_TREND_ACTION_ID_V1)).toBe(3);
-      expect(reads(TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)).toBe(5);
+      expect(reads(TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)).toBe(6);
       expect(reads(TELEMETRY_EVENTS_LIVE_ACTION_ID_V1)).toBe(0);
     } finally { await direct.unmount(); }
   });
@@ -1627,13 +1628,18 @@ describe('Environment Telemetry capability views', () => {
         expect.objectContaining({ collectorMachineId: 'collector', input: expect.objectContaining({ source, since: expect.any(Number), until: expect.any(Number) }) }),
         expect.objectContaining({ collectorMachineId: 'collector', input: expect.objectContaining({ source, appLlmCalls: {} }) }),
       ]);
-      // Priced with the viewer's Usage prices and drawn by Usage's own bodies: the provider's figure stays its own fact.
-      expect(textIn('project-deployments.telemetry.llm.costFacts')).toContain('$0.0042');
+      // Priced with the viewer's Usage prices and drawn by Usage's own bodies: one lead figure at rest, with the
+      // provider-reported fact disclosed under its basis chip (82E, 7dfd67b9b8f).
+      const { ChartDatum } = await import('@happier-dev/plugin-ui/presentation');
+      const basisDisclosure = String(screen.tree.root.findAllByType(ChartDatum)
+        .find(node => node.props.testID === 'project-deployments.telemetry.llm.costFacts.total.basis.detail')
+        ?.props.datum.subtitle ?? '');
       // Worth at API prices: $0.0018 of gpt-5-mini and $0.001 of embeddings, said once as the card's lead (D2).
       expect(textIn('project-deployments.telemetry.llm.costFacts').match(/\$0\.0028/g)).toHaveLength(1);
       expect(textIn('project-deployments.telemetry.llm.costFacts')).not.toContain('Value at current API prices');
-      // An app's calls have no agents: the provider reported that cost.
-      expect(textIn('project-deployments.telemetry.llm.costFacts')).toContain('Provider-reported cost');
+      // An app's calls have no agents: the provider reported that cost, kept as its own disclosed fact.
+      expect(basisDisclosure).toContain('Provider-reported cost');
+      expect(basisDisclosure).toContain('USD 0.0042');
       expect(screen.findByTestId('project-deployments.telemetry.llm.daily.drawn')).not.toBeNull();
       // A day's window draws hours, so the chart is named by its bucket (N1).
       expect(textIn('project-deployments.telemetry.llm.daily.frame')).toContain('Hourly usage');

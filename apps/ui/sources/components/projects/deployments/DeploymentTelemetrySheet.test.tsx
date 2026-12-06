@@ -468,7 +468,9 @@ describe('Environment telemetry sheet', () => {
       }],
     } } });
     try {
-      expect(reopened.getTextContent()).toContain('https://t.acme.dev/v1/analytics/events?key=pub_live_123');
+      const { CodeBlockView } = await import('@/components/ui/code/blocks/CodeBlockView');
+      expect(reopened.findByType(CodeBlockView).props.code)
+        .toBe('<script defer src="https://t.acme.dev/v1/analytics/script.js" data-key="pub_live_123"></script>');
     } finally { await reopened.unmount(); }
   });
 
