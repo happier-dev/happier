@@ -21,6 +21,8 @@ zeroize = { version = "1.9", features = ["zeroize_derive"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 iroh = { version = "=1.1.0", default-features = false, features = ["metrics", "fast-apple-datapath", "portmapper", "tls-aws-lc-rs"] }
 rustls = { version = "0.23", default-features = false, features = ["prefer-post-quantum"] }
+# Read Iroh’s negotiated peer group without selecting a second crypto provider.
+noq = { version = "1.2", default-features = false, features = ["rustls"] }
 # Test-fixture only (`test-relay-fixture`): the same pinned relay release the
 # deployment runs, used to serve one local plain-HTTP relay.
 iroh-relay = { version = "=1.1.0", features = ["server"], optional = true }
@@ -49,7 +51,3 @@ windows-sys = { version = "0.61.2", features = [
   "Win32_Storage_FileSystem",
   "Win32_System_Threading",
 ] }
-
-[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-# Downcast Iroh's peer handshake data without selecting a crypto provider.
-noq = { version = "1.2", default-features = false, features = ["rustls"] }

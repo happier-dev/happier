@@ -924,6 +924,7 @@ async fn dispatch_handshake(
             // Handshake failure: nothing was admitted.
             return;
         };
+        log_negotiated_key_exchange(&connection);
         slot.counters
             .connections_active
             .fetch_add(1, Ordering::Relaxed);
@@ -947,6 +948,19 @@ async fn dispatch_handshake(
         }
     })
     .await;
+}
+
+/// Reports the authenticated native peer's TLS group on the existing diagnostic stream.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn log_negotiated_key_exchange(connection: &iroh::endpoint::Connection) {
+    let group = connection
+        .handshake_data()
+        .and_then(|data| data.downcast::<noq::crypto::rustls::HandshakeData>().ok())
+        .and_then(|data| data.negotiated_key_exchange_group);
+    match group {
+        Some(group) => eprintln!("[happier-iroh] TLS negotiated key-exchange group: {group:?}"),
+        None => eprintln!("[happier-iroh] TLS negotiated key-exchange group: unknown"),
+    }
 }
 
 /// Awaits an admitted connection's first bidirectional application stream

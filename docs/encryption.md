@@ -12,7 +12,8 @@ For transport and event shapes, see `protocol.md`. For HTTP endpoints, see `api.
 Two native Iroh peers use `X25519MLKEM768` (X25519 plus ML-KEM-768) for
 TLS 1.3 key exchange across either a direct path or a relay. EndpointId
 authentication uses Ed25519. The peer handshake and the relay’s own TLS
-connection have separate key exchange policies.
+connection have separate key exchange policies. The native transport reports the
+negotiated group once per authenticated connection in its Iroh diagnostics.
 
 Browser-over-Iroh uses classical key exchange, including for Iroh-only
 Homes. The protected browser transport is HTTPS on an ingress that
