@@ -61,8 +61,12 @@ export function useTriageSessionLinkCandidates(
         }
     }, [links.loadMore, view]);
 
+    const entries = useMemo(
+        () => projectTriageListWindow(TRIAGE_LIST_DEFAULT_LENS_V1, host, scope),
+        [host, scope, window.snapshot],
+    );
+
     return useMemo(() => {
-        const entries = projectTriageListWindow(TRIAGE_LIST_DEFAULT_LENS_V1, host, scope);
         const hasReadableCoverage = sourceHealth.some(hasReadableTriageSessionLinkCoverageV1);
         const partial = sourceHealth.some(lane => lane.health.kind !== 'complete' || lane.kindIds === undefined);
         const readingLinks = view.kind === 'loading'
@@ -90,5 +94,5 @@ export function useTriageSessionLinkCandidates(
             sourceHealth,
             refresh: links.refresh,
         });
-    }, [host, query, scope, targetedContributions, view, sourceHealth, links.sourceHealth, links.refresh, window.snapshot]);
+    }, [entries, query, targetedContributions, view, sourceHealth, links.sourceHealth, links.refresh, window.snapshot]);
 }

@@ -16,7 +16,7 @@ import {
     type TriageEntrySearchTextV1,
 } from '../projection/entrySearch.js';
 import type { TriageListSourceFailureV1 } from '../ui/shell/windowState.js';
-import { findTriageAttachedEntry, type TriageAttachedEntryV1 } from './attachedEntries.js';
+import type { TriageAttachedEntryV1 } from './attachedEntries.js';
 import { deriveTriageComposerEntryAttachmentKey } from './attachmentValue.js';
 import { buildTriageEntryAttachmentPresentation } from './mutationPlan.js';
 
@@ -258,17 +258,24 @@ export function buildTriagePickerView(input: Readonly<{
     // way, and locale-dependent folding made them disagree per device.
     const terms = parseTriageSearchQuery(input.query);
 
+    const attachedByKey = new Map<string, TriageAttachedEntryV1>();
+    for (const entry of attached) {
+        const key = entry.key;
+        if (!attachedByKey.has(key)) attachedByKey.set(key, entry);
+    }
+
     const rows = facts.rows
         // Filtered, never re-ranked: the declared corpus order is the product's
         // one ordering decision.
         .filter((row) => triageEntryMatchesSearch(row.search, terms))
         .map((row): TriagePickerRowV1 => {
-            const attachedRecord = findTriageAttachedEntry(attached, row.entryRef);
+            const id = deriveTriageComposerEntryAttachmentKey(row.entryRef);
+            const attachedRecord = attachedByKey.get(id) ?? null;
             const sourceInstance: TriageSourceInstanceRefV1 | null = row.instance.kind === 'selected'
                 ? { source: row.entryRef.source, sourceInstanceId: row.instance.sourceInstanceId }
                 : null;
             return {
-                id: deriveTriageComposerEntryAttachmentKey(row.entryRef),
+                id,
                 entryRef: row.entryRef,
                 title: row.title,
                 scopeLabel: row.scopeLabel,

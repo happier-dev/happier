@@ -139,13 +139,41 @@ export function toTriageListWireRows(window: TriageListWindowV1): WireRows {
  * own lanes. Returning only the rendered answer would give the wire a second,
  * lossy source-selection rule.
  */
+/**
+ * Group every connection's complete folded observations from one wire window in a
+ * single O(N) pass, rehydrated with the canonical ref each row carries.
+ */
+export function groupLaneObservationsFromWire(
+    result: TriageListEntriesResultV1,
+): ReadonlyMap<string, readonly CorpusQualifiedObservationV1[]> {
+    const bySource = new Map<string, CorpusQualifiedObservationV1[]>();
+    const append = (observation: WireObservation, entryRef: WireRow['entryRef']): void => {
+        let bucket = bySource.get(observation.sourceInstanceId);
+        if (bucket === undefined) {
+            bucket = [];
+            bySource.set(observation.sourceInstanceId, bucket);
+        }
+        bucket.push({ ...observation, entryRef });
+    };
+    for (const row of result.window.rows) {
+        append(row.observation, row.entryRef);
+        for (const observation of row.otherObservations) {
+            append(observation, row.entryRef);
+        }
+    }
+    return bySource;
+}
+
 export function laneObservationsFromWire(
     result: TriageListEntriesResultV1,
     sourceInstanceId: string,
 ): readonly CorpusQualifiedObservationV1[] {
     const observations: CorpusQualifiedObservationV1[] = [];
     for (const row of result.window.rows) {
-        for (const observation of [row.observation, ...row.otherObservations]) {
+        if (row.observation.sourceInstanceId === sourceInstanceId) {
+            observations.push({ ...row.observation, entryRef: row.entryRef });
+        }
+        for (const observation of row.otherObservations) {
             if (observation.sourceInstanceId !== sourceInstanceId) continue;
             observations.push({ ...observation, entryRef: row.entryRef });
         }

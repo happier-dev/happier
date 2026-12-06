@@ -2,7 +2,7 @@ import { ActionFailureDetails } from '../ActionFailureDetails.js';
 import { readTriageListSortFieldsV1, selectTriageListSourcesV1 } from '../../projection/listSort.js';
 import * as React from 'react';
 import { createTriageListPublicationV1 } from '../list/publication.js';
-import { assignTriageTaskStatusGroup } from '../list/taskGroupMembership.js';
+import { assignTriageTaskStatusGroups } from '../list/taskGroupMembership.js';
 import { useTriageTaskGroupDisclosure } from './taskGroupDisclosure.js';
 import { readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
 import { planTriageListPreviewDemand, TriageListPreviewBadges } from '../list/previewBadges.js';
@@ -802,20 +802,20 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     const shared = sharedGroupReasons.get(group);
     return shared === undefined ? description : `${shared} · ${description}`;
   }, [sharedGroupReasons]);
-  const taskStatusGroup = React.useCallback((group: Parameters<typeof assignTriageTaskStatusGroup>[0]) =>
-    assignTriageTaskStatusGroup(group, items, {
-      verb: text('plugins.triage.tasks.changeStatus', 'Change task status'),
-      unavailableReason: text('plugins.triage.tasks.statusDropUnavailable', 'This status needs a choice or is unavailable. Use the task’s status menu.'),
-    }), [items, text]);
   const groupAxis = React.useMemo(() => ({
     axis: taskAudience !== undefined ? [
       { key: 'pinned', title: text('plugins.triage.surface.section.pinned', 'Pinned') },
-      taskStatusGroup({ key: 'started', title: text('plugins.triage.tasks.started', 'In progress') }),
-      taskStatusGroup({ key: 'unstarted', title: text('plugins.triage.tasks.unstarted', 'To do') }),
-      taskStatusGroup({ key: 'backlog', title: text('plugins.triage.tasks.backlog', 'Backlog') }),
-      taskStatusGroup({ key: 'completed', title: text('plugins.triage.tasks.completed', 'Done'),
-        description: text('plugins.triage.tasks.thisWeek', 'This week') }),
-      taskStatusGroup({ key: 'canceled', title: text('plugins.triage.tasks.canceled', 'Canceled') }),
+      ...assignTriageTaskStatusGroups([
+        { key: 'started', title: text('plugins.triage.tasks.started', 'In progress') },
+        { key: 'unstarted', title: text('plugins.triage.tasks.unstarted', 'To do') },
+        { key: 'backlog', title: text('plugins.triage.tasks.backlog', 'Backlog') },
+        { key: 'completed', title: text('plugins.triage.tasks.completed', 'Done'),
+          description: text('plugins.triage.tasks.thisWeek', 'This week') },
+        { key: 'canceled', title: text('plugins.triage.tasks.canceled', 'Canceled') },
+      ], items, {
+        verb: text('plugins.triage.tasks.changeStatus', 'Change task status'),
+        unavailableReason: text('plugins.triage.tasks.statusDropUnavailable', 'This status needs a choice or is unavailable. Use the task’s status menu.'),
+      }),
       { key: 'everythingElse', title: text('plugins.triage.tasks.unclassified', 'Other states') },
     ] : [
       { key: 'pinned', title: text('plugins.triage.surface.section.pinned', 'Pinned') },
@@ -841,7 +841,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       },
     ] satisfies readonly (HappierCollectionGroup & Readonly<{ key: TriageListGroupIdV1 }>)[],
     groupOf: readTriageListItemGroup,
-  }), [groupDescription, taskAudience, taskStatusGroup, text]);
+  }), [groupDescription, items, taskAudience, text]);
 
   /**
    * Every listed entry by its key and the group it is filed under (the reducer's section identity), in the

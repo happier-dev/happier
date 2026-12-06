@@ -6,7 +6,7 @@ import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { foldConnectionAnswers } from '../corpus/fold/connectionAnswer.js';
 import type { CorpusQualifiedObservationV1 } from '../corpus/fold/qualify.js';
 import { sameTriageSourceIdentity } from '../corpus/identity/components.js';
-import { laneObservationsFromWire } from './listWindowWire.js';
+import { groupLaneObservationsFromWire } from './listWindowWire.js';
 import {
     createTriageRefreshCoordinator,
     triageRefreshPacingBlock,
@@ -1121,18 +1121,23 @@ export function createTriageListWindowStore(deps: Readonly<{
                     ? [...new Set([...(orderedEntryKeys ?? []), ...emittedKeys])]
                     : emittedKeys;
             }
+            const observationsBySource = groupLaneObservationsFromWire(result);
+            const lanesBySource = new Map(
+                result.window.lanes.map((candidate) => [candidate.sourceInstanceId, candidate]),
+            );
+            const resumedSourceIds = resume === undefined
+                ? undefined
+                : new Set(resume.map((entry) => entry.sourceInstanceId));
             for (const sourceInstanceId of sourceInstanceIds) {
                 sourcePasses.set(sourceInstanceId, nextPass);
                 continuations.delete(sourceInstanceId);
                 const next = nextContinuations.get(sourceInstanceId);
                 if (next !== undefined) continuations.set(sourceInstanceId, next);
 
-                const lane = result.window.lanes.find(
-                    (candidate) => candidate.sourceInstanceId === sourceInstanceId,
-                );
-                const laneObservations = laneObservationsFromWire(result, sourceInstanceId);
+                const lane = lanesBySource.get(sourceInstanceId);
+                const laneObservations = observationsBySource.get(sourceInstanceId) ?? [];
                 const walkObservations = retainObservations(
-                    resume?.some((entry) => entry.sourceInstanceId === sourceInstanceId)
+                    resumedSourceIds?.has(sourceInstanceId)
                         ? lanes.get(sourceInstanceId)?.walkObservations ?? []
                         : [],
                     laneObservations,

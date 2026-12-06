@@ -50,15 +50,14 @@ export function applyTriageSettledSubPathV1(input: Readonly<{
       && sameTriageEntryRefV1(input.previous.selection.entryRef, located)) {
       selection = input.previous.selection;
     } else {
-      for (const hit of input.rowsByKey.values()) {
-        if (!sameTriageEntryRefV1(hit.row.entryRef, located)
-          || hit.row.sourceInstanceId === null) continue;
+      const hit = input.rowsByKey.get(triageEntryRowKey(located));
+      if (hit !== undefined && sameTriageEntryRefV1(hit.row.entryRef, located)
+        && hit.row.sourceInstanceId !== null) {
         selection = {
           sectionId: hit.sectionId,
           entryRef: hit.row.entryRef,
           sourceInstanceId: hit.row.sourceInstanceId,
         };
-        break;
       }
     }
   }
@@ -164,6 +163,8 @@ export function useTriageSettledLocation(input: Readonly<{
     // launch-input parser already checked that it can observe this entry's source.
     const launchInstanceId = pendingLaunch?.sourceInstance.sourceInstanceId ?? null;
 
+    const locatedKey = triageEntryRowKey(located);
+
     if (selection !== null && sameTriageEntryRefV1(selection.entryRef, located)) {
       // The reducer is showing the named entry, so a pending launch has done
       // its whole job and is retired HERE rather than where it is dispatched:
@@ -180,29 +181,30 @@ export function useTriageSettledLocation(input: Readonly<{
         // existence. Re-enter the same admitted exact-open path below, keeping
         // the selected connection; a null section already owns that read.
         if (!windowSettled || selection.sectionId === null
-          || rowsByKey.has(triageEntryRowKey(located))) return;
+          || rowsByKey.has(locatedKey)) return;
       }
     }
-    for (const hit of rowsByKey.values()) {
-      if (!sameTriageEntryRefV1(hit.row.entryRef, located)) continue;
+    const hit = rowsByKey.get(locatedKey);
+    if (hit !== undefined && sameTriageEntryRefV1(hit.row.entryRef, located)) {
       // A pin-only row records intent, so it supplies no window admission verdict.
       // For a location, let the settled exact-open path qualify it like a press.
-      if (!hit.row.materialized && pendingLaunch === null) break;
-      // A row the window could not qualify carries no connection, and opening
-      // one anyway would read somebody else's. That is a rule about a LOCATION,
-      // which names no connection at all: the entry stays unadopted until a
-      // pass qualifies it. A launch is not in that position — it carries its
-      // own qualified connection — so it selects on its own authority here for
-      // the same reason it does below.
-      const sourceInstanceId = launchInstanceId ?? hit.row.sourceInstanceId;
-      if (sourceInstanceId === null) return;
-      applyLensEdit({
-        kind: 'rowActivated',
-        sectionId: hit.sectionId,
-        entryRef: hit.row.entryRef,
-        sourceInstanceId,
-      }, 'selection', pendingLaunch?.originComposer !== undefined ? { omitBackLocation: true } : undefined);
-      return;
+      if (hit.row.materialized || pendingLaunch !== null) {
+        // A row the window could not qualify carries no connection, and opening
+        // one anyway would read somebody else's. That is a rule about a LOCATION,
+        // which names no connection at all: the entry stays unadopted until a
+        // pass qualifies it. A launch is not in that position — it carries its
+        // own qualified connection — so it selects on its own authority here for
+        // the same reason it does below.
+        const sourceInstanceId = launchInstanceId ?? hit.row.sourceInstanceId;
+        if (sourceInstanceId === null) return;
+        applyLensEdit({
+          kind: 'rowActivated',
+          sectionId: hit.sectionId,
+          entryRef: hit.row.entryRef,
+          sourceInstanceId,
+        }, 'selection', pendingLaunch?.originComposer !== undefined ? { omitBackLocation: true } : undefined);
+        return;
+      }
     }
 
     // A settled route names one exact entry. Qualify it through the same
