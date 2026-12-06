@@ -249,6 +249,7 @@ export const THEME_COLOR_TOKEN_CLASSIFICATIONS = [
     ...desktopPetOverlayTokenClassifications,
     ...shadowLevelTokenClassifications,
     { path: ['supporter', 'accent'], status: 'internal', reason: 'Plans & Supporter identity colour for supporter marks; not part of the V1 public theme profile surface.' },
+    { path: ['contributor', 'accent'], status: 'internal', reason: 'Contributor identity colour for contributor marks; not part of the V1 public theme profile surface.' },
     { path: ['supporter', 'tint'], status: 'internal', reason: 'Plans & Supporter gold chip wash; not part of the V1 public theme profile surface.' },
     { path: ['supporter', 'onTint'], status: 'internal', reason: 'Plans & Supporter gold chip ink on supporter.tint; not part of the V1 public theme profile surface.' },
 
