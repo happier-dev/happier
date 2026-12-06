@@ -7,7 +7,7 @@ vi.mock('socket.io-client', async (importOriginal) =>
 import 'fake-indexeddb/auto';
 import { computeContentPublicKeyFingerprint} from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { McpServersSettingsV1Schema} from '@happier-dev/protocol/mcp/servers/settingsV1';
-import { SavedSecretResourceMaterialV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { SavedSecretResourceMaterialV1Schema, SavedSecretResourceOwedEnvelopeCensusResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { renderScreen } from '@/dev/testkit';
@@ -30,6 +30,7 @@ import { getSavedSecretCatalogSnapshot } from '@/sync/store/settings/savedSecret
 import Screen from './secrets';
 
 installDisconnectedServerSocketBoundary();
+const routeParams = vi.hoisted(() => ({ secret: undefined as string | undefined }));
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock();
@@ -49,7 +50,7 @@ vi.mock('expo-crypto', async (importOriginal) => ({
 }));
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    return createExpoRouterMock({ router: { push: vi.fn() } }).module;
+    return createExpoRouterMock({ params: () => routeParams, router: { push: vi.fn() } }).module;
 });
 vi.mock('@react-navigation/native', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
@@ -68,12 +69,18 @@ const ownerCorrupt = {
     materialStatus: 'resource_corrupt', relationship: 'owner',
     repair: { kind: 'delete_resource', resourceId: 'opaque-corrupt-row', expectedRevision: -3 },
 } as const;
+const ownerSecretRef = 'happier:shared-secret:v1:resource-a';
+const resourcesPath = '/v1/account/saved-secrets/resources';
+const owedEnvelopesPath = `${resourcesPath}/envelope-census/owed`;
 
 describe('SecretsSettingsScreen shared feature decision', () => {
     let account: Awaited<ReturnType<typeof createSecretSettingsTestHarness>> | undefined;
     const screens: Array<Awaited<ReturnType<typeof renderScreen>>> = [];
     const initialStorage = storage.getState();
-    beforeEach(() => { vi.clearAllMocks(); });
+    beforeEach(() => {
+        vi.clearAllMocks();
+        routeParams.secret = undefined;
+    });
     afterEach(async () => {
         for (const screen of screens.splice(0).reverse()) await screen.unmount();
         resetSavedSecretCatalogEngineForTests();
@@ -106,11 +113,12 @@ describe('SecretsSettingsScreen shared feature decision', () => {
     }
 
     it('opens the grant picker for a private resource and writes nothing until it is saved', async () => {
+        routeParams.secret = ownerSecretRef;
         const { screen, page, account } = await render({}, 'plain');
         const secret = page().sharedEntries[0];
         const resourcesBeforeOpening = [...account.resources];
         const settingsWritesBeforeOpening = [...account.settingsWrites];
-        await act(async () => { page().onManageAccessShared?.(secret); });
+        await screen.pressByTestIdAsync(`saved-secret:${secret.ref}:manageAccess`);
         const editor = screen.tree.findByType(AccessComponent).props;
         expect(storage.getState().settingsScope).toEqual(account.scope);
         expect(storage.getState().settingsVersion).not.toBeNull();
@@ -119,7 +127,7 @@ describe('SecretsSettingsScreen shared feature decision', () => {
         expect(page().accessEditor?.key).toBe(secret.ref);
         expect(account.settingsWrites).toEqual(settingsWritesBeforeOpening);
         expect(account.resources).toEqual(resourcesBeforeOpening);
-        await act(async () => { editor.onClose(); });
+        await screen.pressByTestIdAsync('saved-secret-access-cancel');
         expect(page().accessEditor).toBeNull();
         expect(screen.tree.findAllByType(AccessComponent)).toHaveLength(0);
         expect(account.settingsWrites).toEqual(settingsWritesBeforeOpening);
@@ -154,19 +162,24 @@ describe('SecretsSettingsScreen shared feature decision', () => {
         expect(page().onDeleteShared).toBeTypeOf('function');
     });
 
-    it('keeps current material and catalog recovery reachable while retained source admission is blocked', async () => {
+    it('keeps the catalog and retry available without opening material or changing a retained source', async () => {
         const rawSettings = { secrets: [{ id: 'future-material',
             name: 'Retained source', kind: 'token', encryptedValue: { _isSecretValue: true, encryptedValue: { t: 'future-secret-envelope', c: 'opaque' } },
             createdAt: 1, updatedAt: 1 }] };
         const { screen, page, account } = await render({ rawSettings, settings: settingsParse(rawSettings) }, 'plain');
         await vi.waitFor(() => expect(getSavedSecretCatalogSnapshot(account.scope)).toMatchObject({
-            status: 'ready', legacyImport: { status: 'pending', reason: 'source-uncharacterized' },
+            status: 'ready', legacyImport: null,
         }));
-        await vi.waitFor(() => expect(page().onRetrySharedCatalog).toBeTypeOf('function'));
+        const catalogReads = () => account.request.mock.calls.filter(([url]) => new URL(String(url)).pathname === resourcesPath).length;
+        const readsBeforeRetry = catalogReads();
+        expect(page().onRetrySharedCatalog).toBeTypeOf('function');
+        await act(async () => { page().onRetrySharedCatalog?.(); });
+        await vi.waitFor(() => expect(catalogReads()).toBeGreaterThan(readsBeforeRetry));
         expect(account.settingsWrites).toEqual([]);
         expect(account.promotions).toEqual([]);
-        expect(page().resolveSharedReference('happier:shared-secret:v1:resource-a')).toMatchObject({ status: 'ready' });
-        expect(account.persistedRawSettings).toMatchObject({ secrets: [{ id: 'future-material' }] });
+        expect(page().sharedEntries).toEqual([expect.objectContaining({ ref: ownerSecretRef, materialStatus: 'ready' })]);
+        expect(account.request.mock.calls.some(([url]) => new URL(String(url)).pathname === `${resourcesPath}/materials`)).toBe(false);
+        expect(account.persistedRawSettings).toMatchObject(rawSettings);
         await act(async () => { page().onAdd(); });
         expect(screen.tree.findByType(CreateComponent).props.sharedAvailable).toBe(true);
     });
@@ -176,11 +189,11 @@ describe('SecretsSettingsScreen shared feature decision', () => {
         vi.mocked(Modal.confirm).mockResolvedValue(true);
         await act(async () => { await page().onRotateShared?.(page().sharedEntries[0], '  token\n'); });
         await vi.waitFor(() => expect(account.updates).toHaveLength(1));
-        expect(account.updates[0].storedContent).toEqual({ t: 'plain', v: { v: 1, name: 'Shared token', kind: 'token', value: '  token\n' } });
+        expect(account.updates[0].storedContent).toEqual({ t: 'plain', v: { v: 1, name: 'Shared token', kind: 'token', value: '  token\n' }, storage: { kind: 'value' } });
         await vi.waitFor(() => expect(page().sharedEntries[0].revision).toBe(4));
         await act(async () => { await page().onRotateShared?.(page().sharedEntries[0], '   '); });
         await vi.waitFor(() => expect(account.updates).toHaveLength(2));
-        expect(account.updates[1].storedContent).toEqual({ t: 'plain', v: { v: 1, name: 'Shared token', kind: 'token', value: '   ' } });
+        expect(account.updates[1].storedContent).toEqual({ t: 'plain', v: { v: 1, name: 'Shared token', kind: 'token', value: '   ' }, storage: { kind: 'value' } });
         expect(account.resources[0]).toEqual(expect.objectContaining({ storedContent: account.updates[1].storedContent }));
     });
 
@@ -195,16 +208,24 @@ describe('SecretsSettingsScreen shared feature decision', () => {
         await act(async () => { page().onMakeSharedHomeManaged?.(page().sharedEntries[0]); });
         await vi.waitFor(() => expect(account.updates).toHaveLength(1));
         expect(account.updates[0]).toEqual(expect.objectContaining({ resourceId: 'resource-a', expectedRevision: 3, toMode: 'plain',
-            storedContent: { t: 'plain', v: { v: 1, name: 'Shared token', kind: 'token', value: 'shared-value' } } }));
+            storedContent: { t: 'plain', v: { v: 1, name: 'Shared token', kind: 'token', value: 'shared-value' }, storage: { kind: 'value' } } }));
         await vi.waitFor(() => expect(page().sharedEntries[0].encryptionMode).toBe('plain'));
         await act(async () => { page().onEncryptShared?.(page().sharedEntries[0]); });
         await vi.waitFor(() => expect(account.updates).toHaveLength(2));
-        expect(account.updates[1]).toEqual(expect.objectContaining({ expectedRevision: 4, toMode: 'e2ee', storedContent: { t: 'encrypted', c: expect.any(String) } }));
+        expect(account.updates[1]).toEqual(expect.objectContaining({ expectedRevision: 4, toMode: 'e2ee', storedContent: { t: 'encrypted', c: expect.any(String), storage: { kind: 'value' } } }));
         expect(JSON.stringify(account.updates[1])).not.toContain('shared-value');
-        await vi.waitFor(() => expect(page().resolveSharedReference('happier:shared-secret:v1:resource-a')).toEqual(expect.objectContaining({
-            status: 'ready', revision: 5,
-            secret: expect.objectContaining({ encryptedValue: { _isSecretValue: true, value: 'shared-value' } }),
-        })));
+        await vi.waitFor(() => expect(page().sharedEntries[0]).toMatchObject({
+            ref: ownerSecretRef, encryptionMode: 'e2ee', materialStatus: 'ready', revision: 5,
+        }));
+        const resource = account.resources[0];
+        if (!resource || !('resourceId' in resource) || !resource.recipientEnvelope || !account.encryption) {
+            throw new Error('Expected the converted resource and its owner envelope');
+        }
+        const resourceDataKey = await account.encryption.decryptEncryptionKey(resource.recipientEnvelope.encryptedDataKey, account.scope);
+        if (!resourceDataKey) throw new Error('Expected to open the owner envelope');
+        const { openSavedSecretResourceStoredContentV1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceContentV1');
+        expect(openSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId, mode: 'e2ee',
+            storedContent: resource.storedContent, resourceDataKey })).toMatchObject({ value: 'shared-value' });
         expect(vi.mocked(Modal.confirm).mock.calls.filter(([title]) => title === t('secrets.catalog.convertToPlainTitle'))).toHaveLength(2);
     });
 
@@ -247,8 +268,8 @@ describe('SecretsSettingsScreen shared feature decision', () => {
         }));
     });
 
-    async function renderCorrupt(settings?: ReturnType<typeof settingsParse>) {
-        account = await createSecretSettingsTestHarness({ settings: settings ?? settingsParse({}) });
+    async function renderCorrupt(options: Parameters<typeof createSecretSettingsTestHarness>[0] = {}) {
+        account = await createSecretSettingsTestHarness({ settings: settingsParse({}), ...options });
         account.resources.push(SavedSecretResourceMaterialV1Schema.parse({ entry: ownerCorrupt }),
             SavedSecretResourceMaterialV1Schema.parse({ entry: { materialStatus: 'resource_corrupt', relationship: 'recipient', repair: null } }));
         const screen = await renderScreen(<InjectedAuthProvider credentials={account.credentials}><Screen /></InjectedAuthProvider>);
@@ -265,6 +286,7 @@ describe('SecretsSettingsScreen shared feature decision', () => {
             expectedSettingsVersion: storage.getState().settingsVersion,
             referenceCensus: { accountMode: 'plain', profileTransferRevision: 'absent',
                 profiles: { referenceGuardRevision: 3, rows: [] },
+                opaquePresetReferences: { presets: [], snapshots: [] },
                 catalogs: { mcp: 'absent', acp: 'absent', providerConnections: 'absent', connectedConfigurations: 'absent', connectedPurposes: 'absent', registrySources: 'absent' },
                 remoteHosts: { revision: 'absent', resourceRefs: [] }, notificationChannels: { revision: 'absent', resourceRefs: [] } },
         }]));
@@ -275,27 +297,45 @@ describe('SecretsSettingsScreen shared feature decision', () => {
         expect(account.resources[0].entry.relationship).toBe('recipient');
     });
 
-    it('names the bindings when the owner reference census refuses a corrupt-row deletion', async () => {
+    it('identifies the MCP binding when the Home refuses a corrupt-row deletion', async () => {
+        const { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceActionsV1');
+        const deleteSecretPath = SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.delete'];
         const mcp = McpServersSettingsV1Schema.parse({ v: 1, strictMode: false,
             servers: [{ id: 'srv', name: 'server', transport: 'stdio', stdio: { command: 'node', args: [] },
                 env: { TOKEN: { t: 'savedSecret', secretId: 'happier:shared-secret:v1:opaque-corrupt-row' } }, createdAt: 1, updatedAt: 1 }], bindings: [] });
-        const { page, account } = await renderCorrupt();
+        const { page, account } = await renderCorrupt({
+            handleRequest: async (path) => path === deleteSecretPath
+                ? Response.json({ error: 'resource_in_use' }, { status: 400 }) : null,
+        });
         account.catalogRows.set(MCP_SERVER_CATALOG_ROWS_ROUTE_V1, { status: 'present', revision: 1,
             content: { t: 'plain', v: McpServerCatalogV1Schema.parse({ v: 1, servers: mcp.servers, bindings: mcp.bindings }) } });
         vi.mocked(Modal.confirm).mockResolvedValue(true);
         await act(async () => { page().onDeleteCorruptShared?.(ownerCorrupt); });
-        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('servers[0].env.TOKEN')));
+        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith(
+            t('secrets.catalog.inUseTitle'), expect.stringContaining(t('secretsSettings.usedByKindMcp')),
+        ));
+        expect(account.request.mock.calls.filter(([url]) => new URL(String(url)).pathname === deleteSecretPath)).toHaveLength(1);
         expect(account.deletes).toEqual([]);
         expect(account.resources).toHaveLength(2);
     });
 
     it('prepares the envelopes this custodian owes when the surface is opened', async () => {
-        account = await createSecretSettingsTestHarness({ mode: 'e2ee' });
-        const { resourceDataKey } = await account.addOwnerResource('e2ee');
         const recipient = await createEncryptionFromAuthCredentials({ token: 'recipient-token', secret: encodeBase64(new Uint8Array(32).fill(9), 'base64url') });
-        account.recipients.push({ account: { kind: 'account', accountId: 'account-b', name: 'Bob', firstName: 'Bob', lastName: null, username: null, avatarUrl: null },
-            readiness: { status: 'available', contentPublicKey: encodeBase64(recipient.contentDataKey, 'base64'),
-                contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipient.contentDataKey) }, envelopeStatus: 'missing' });
+        const owedCensus = SavedSecretResourceOwedEnvelopeCensusResponseV1Schema.parse({ resources: [{
+            resourceId: 'resource-a', revision: 3, recipients: [{
+                account: { kind: 'account', accountId: 'account-b', name: 'Bob', firstName: 'Bob', lastName: null, username: null, avatarUrl: null },
+                readiness: { status: 'available', contentPublicKey: encodeBase64(recipient.contentDataKey, 'base64'),
+                    contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipient.contentDataKey) }, envelopeStatus: 'missing',
+            }],
+        }] });
+        account = await createSecretSettingsTestHarness({ mode: 'e2ee',
+            handleRequest: async (path) => {
+                if (path !== owedEnvelopesPath) return null;
+                // The Home stops reporting this recipient after accepting the repair.
+                return Response.json(account?.repairs.length ? { resources: [] } : owedCensus);
+            },
+        });
+        const { resourceDataKey } = await account.addOwnerResource('e2ee');
         const screen = await renderScreen(<InjectedAuthProvider credentials={account.credentials}><Screen /></InjectedAuthProvider>);
         screens.push(screen);
         await vi.waitFor(() => expect(account?.repairs).toHaveLength(1));
@@ -313,6 +353,6 @@ describe('SecretsSettingsScreen shared feature decision', () => {
         expect(account.encryption).toBeNull();
         expect('secret' in account.credentials).toBe(false);
         expect(account.repairs).toEqual([]);
-        expect(account.request.mock.calls.some(([url]) => new URL(String(url)).pathname.endsWith('/envelope-census'))).toBe(false);
+        expect(account.request.mock.calls.some(([url]) => new URL(String(url)).pathname === owedEnvelopesPath)).toBe(false);
     });
 });

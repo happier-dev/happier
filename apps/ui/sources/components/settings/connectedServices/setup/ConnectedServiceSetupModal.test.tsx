@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ConnectedServicesCapabilitiesSchema } from '@happier-dev/protocol/features/payload/capabilities/connectedServicesCapabilities';
 import { standardCleanup } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 
@@ -113,7 +114,9 @@ async function withCountedLoginSheet(
         serverIdentityId: 'srv_connect_count', request: async url => {
             const path = new URL(String(url)).pathname;
             if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({
-                capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } },
+                capabilities: { connectedServices: ConnectedServicesCapabilitiesSchema.parse({
+                    qualifiedAccounts: { protocolVersion: 4 },
+                }) },
             }));
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
