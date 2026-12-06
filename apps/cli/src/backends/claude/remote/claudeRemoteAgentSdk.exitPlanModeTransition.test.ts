@@ -1,9 +1,36 @@
+import type { CanUseTool, Options, Query, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { describe, expect, it, vi } from 'vitest';
 
 import { claudeRemoteAgentSdk } from './claudeRemoteAgentSdk';
 import { makeMode } from './claudeRemoteAgentSdk.testkit';
 import { PermissionHandler } from '../utils/permissionHandler';
 import { createPermissionHandlerSessionStubWithMetadata } from '../utils/permissionHandler.testkit';
+
+type RemoteSdkParams = Parameters<typeof claudeRemoteAgentSdk>[0];
+
+function createQueryWithPermissionCallback(
+  run: (canUseTool: CanUseTool) => Promise<void>,
+  setPermissionMode: Query['setPermissionMode'],
+): NonNullable<RemoteSdkParams['createQuery']> {
+  return ({ options }) => {
+    const { canUseTool } = (options ?? {}) as Pick<Options, 'canUseTool'>;
+    if (!canUseTool) throw new Error('SDK permission callback is missing');
+
+    const query: Pick<Query, typeof Symbol.asyncIterator | 'close' | 'setPermissionMode' | 'setModel' | 'setMaxThinkingTokens' | 'supportedCommands' | 'supportedModels'> = {
+      async *[Symbol.asyncIterator]() {
+        await run(canUseTool);
+        yield { type: 'result', subtype: 'success' } as SDKMessage;
+      },
+      close() {},
+      setPermissionMode,
+      async setModel() {},
+      async setMaxThinkingTokens() {},
+      supportedCommands: async () => [],
+      supportedModels: async () => [],
+    };
+    return query as Query;
+  };
+}
 
 async function expectResolvesWithin<T>(promise: Promise<T>, ms = 250): Promise<T> {
   return await new Promise<T>((resolve, reject) => {
@@ -23,48 +50,23 @@ async function expectResolvesWithin<T>(promise: Promise<T>, ms = 250): Promise<T
 
 describe('claudeRemoteAgentSdk (ExitPlanMode transition)', () => {
   it('switches permission mode and clears agentModeId after ExitPlanMode approval within the same assistant turn', async () => {
-    let capturedOptions: any = null;
-    let response: any = null;
+    const setPermissionMode = vi.fn(async () => {});
 
-    const createQuery = vi.fn((_params: any) => {
-      capturedOptions = _params.options;
-      response = {
-        async *[Symbol.asyncIterator]() {
-          const controller = new AbortController();
-          const permissionHook = capturedOptions.hooks.PermissionRequest[0].hooks[0];
-          await permissionHook({
-            hook_event_name: 'PermissionRequest',
-            tool_name: 'ExitPlanMode',
-            tool_input: { plan: 'p1' },
-            agent_id: 'agent_1',
-          }, 'toolu_exit_1', { signal: controller.signal });
-          await permissionHook({
-            hook_event_name: 'PermissionRequest',
-            tool_name: 'Bash',
-            tool_input: { command: 'pwd' },
-            agent_id: 'agent_1',
-          }, 'toolu_bash_1', { signal: controller.signal });
-          yield { type: 'result' } as any;
-        },
-        close: vi.fn(),
-        setPermissionMode: vi.fn(),
-        setModel: vi.fn(),
-        setMaxThinkingTokens: vi.fn(),
-        supportedCommands: vi.fn(async () => []),
-        supportedModels: vi.fn(async () => []),
-      };
-      return response;
-    });
+    const createQuery = createQueryWithPermissionCallback(async (canUseTool) => {
+      const { signal } = new AbortController();
+      await canUseTool('ExitPlanMode', { plan: 'p1' }, { toolUseID: 'toolu_exit_1', signal });
+      await canUseTool('Bash', { command: 'pwd' }, { toolUseID: 'toolu_bash_1', signal });
+    }, setPermissionMode);
 
     const seenModes: Array<{ toolName: string; agentModeId: string | null; permissionMode: string | null }> = [];
-    const canCallTool = vi.fn(async (toolName: string, input: unknown, mode: any) => {
+    const canCallTool: RemoteSdkParams['canCallTool'] = async (toolName, _input, mode) => {
       seenModes.push({
         toolName,
-        agentModeId: typeof mode?.agentModeId === 'string' ? mode.agentModeId : null,
-        permissionMode: typeof mode?.permissionMode === 'string' ? mode.permissionMode : null,
+        agentModeId: mode.agentModeId ?? null,
+        permissionMode: mode.permissionMode,
       });
-      return { behavior: 'allow', updatedInput: (input as any) ?? {} };
-    });
+      return { behavior: 'allow', updatedInput: {} };
+    };
 
     let didSendFirst = false;
     const nextMessage = vi.fn(async () => {
@@ -76,7 +78,7 @@ describe('claudeRemoteAgentSdk (ExitPlanMode transition)', () => {
           claudeRemoteAgentSdkEnabled: true,
           permissionMode: 'yolo',
           agentModeId: 'plan',
-        } as any),
+        }),
       };
     });
 
@@ -93,75 +95,40 @@ describe('claudeRemoteAgentSdk (ExitPlanMode transition)', () => {
       onSessionFound: () => {},
       onMessage: () => {},
       createQuery,
-    } as any);
+    });
 
-    const bashCall = seenModes.find((entry) => entry.toolName === 'Bash');
-    expect(bashCall?.agentModeId).toBeNull();
-    expect(response?.setPermissionMode).toHaveBeenCalledWith('bypassPermissions');
+    expect(seenModes).toEqual([
+      { toolName: 'ExitPlanMode', agentModeId: 'plan', permissionMode: 'yolo' },
+      { toolName: 'Bash', agentModeId: null, permissionMode: 'yolo' },
+    ]);
+    expect(setPermissionMode).toHaveBeenCalledWith('bypassPermissions');
   });
 
-  it('resolves duplicate ExitPlanMode permission hook waiters with one approval', async () => {
+  it('resolves duplicate ExitPlanMode native permission callbacks with one approval', async () => {
     const { session, client } = createPermissionHandlerSessionStubWithMetadata({
       sessionId: 's1',
       metadata: { acpSessionModeOverrideV1: { v: 1, updatedAt: 1, modeId: 'plan' } },
     });
     const permissionHandler = new PermissionHandler(session);
 
-    let capturedOptions: any = null;
-    let response: any = null;
+    const setPermissionMode = vi.fn(async () => {});
 
-    const createQuery = vi.fn((_params: any) => {
-      capturedOptions = _params.options;
-      response = {
-        async *[Symbol.asyncIterator]() {
-          const toolUseId = 'toolu_exit_duplicate_1';
-          const directController = new AbortController();
-          const hookController = new AbortController();
-          const permissionHook = capturedOptions.hooks.PermissionRequest[0].hooks[0];
-          const hookInput = {
-            hook_event_name: 'PermissionRequest',
-            tool_name: 'ExitPlanMode',
-            tool_input: { plan: 'p1' },
-            agent_id: 'agent_1',
-          };
-          const directPromise = permissionHook(hookInput, toolUseId, { signal: directController.signal });
-          const duplicatePromise = permissionHook(hookInput, toolUseId, { signal: hookController.signal });
+    const createQuery = createQueryWithPermissionCallback(async (canUseTool) => {
+      const toolUseID = 'toolu_exit_duplicate_1';
+      const input = { plan: 'p1' };
+      const directPromise = canUseTool('ExitPlanMode', input, { toolUseID, signal: new AbortController().signal });
+      const duplicatePromise = canUseTool('ExitPlanMode', input, { toolUseID, signal: new AbortController().signal });
 
-          expect(Object.keys(client.agentState.requests)).toEqual([toolUseId]);
+      expect(Object.keys(client.agentState.requests)).toEqual([toolUseID]);
 
-          const permissionRpc = client.rpcHandlerManager.getHandler('permission');
-          expect(permissionRpc).toBeDefined();
-          await permissionRpc?.({ id: toolUseId, approved: true } as any);
+      const permissionRpc = client.rpcHandlerManager.getHandler('permission');
+      if (!permissionRpc) throw new Error('Permission RPC is missing');
+      await permissionRpc({ id: toolUseID, approved: true });
 
-          const bothPermissionWaiters = Promise.all([directPromise, duplicatePromise]);
-
-          const [directResult, duplicateResult] = await expectResolvesWithin(bothPermissionWaiters);
-          expect(directResult).toMatchObject({
-            hookSpecificOutput: {
-              hookEventName: 'PermissionRequest',
-              decision: { behavior: 'allow' },
-            },
-          });
-          expect(duplicateResult).toMatchObject({
-            hookSpecificOutput: {
-              hookEventName: 'PermissionRequest',
-              decision: { behavior: 'allow' },
-            },
-          });
-          expect(directResult.hookSpecificOutput?.decision).not.toHaveProperty('updatedInput');
-          expect(duplicateResult.hookSpecificOutput?.decision).not.toHaveProperty('updatedInput');
-
-          yield { type: 'result' } as any;
-        },
-        close: vi.fn(),
-        setPermissionMode: vi.fn(),
-        setModel: vi.fn(),
-        setMaxThinkingTokens: vi.fn(),
-        supportedCommands: vi.fn(async () => []),
-        supportedModels: vi.fn(async () => []),
-      };
-      return response;
-    });
+      const [directResult, duplicateResult] = await expectResolvesWithin(Promise.all([directPromise, duplicatePromise]));
+      expect(directResult).toMatchObject({ behavior: 'allow', updatedInput: input });
+      expect(duplicateResult).toEqual(directResult);
+    }, setPermissionMode);
 
     let didSendFirst = false;
     const nextMessage = vi.fn(async () => {
@@ -174,7 +141,7 @@ describe('claudeRemoteAgentSdk (ExitPlanMode transition)', () => {
           permissionMode: 'yolo',
           agentModeId: 'plan',
           localId: 'm1',
-        } as any),
+        }),
       };
     });
 
@@ -184,7 +151,7 @@ describe('claudeRemoteAgentSdk (ExitPlanMode transition)', () => {
       path: '/tmp',
       claudeArgs: [],
       claudeExecutablePath: '/tmp/claude',
-      canCallTool: (toolName: string, input: unknown, mode: any, options: any) =>
+      canCallTool: (toolName, input, mode, options) =>
         permissionHandler.handleToolCall(toolName, input, mode, options),
       isAborted: () => false,
       nextMessage,
@@ -192,11 +159,11 @@ describe('claudeRemoteAgentSdk (ExitPlanMode transition)', () => {
       onSessionFound: () => {},
       onMessage: () => {},
       createQuery,
-    } as any);
+    });
 
     expect(client.agentState.requests.toolu_exit_duplicate_1).toBeUndefined();
     expect(client.agentState.completedRequests.toolu_exit_duplicate_1).toEqual(expect.objectContaining({ status: 'approved' }));
-    expect(response?.setPermissionMode).toHaveBeenCalledWith('bypassPermissions');
-    expect((client.metadata as any).acpSessionModeOverrideV1?.modeId).toBeNull();
+    expect(setPermissionMode).toHaveBeenCalledWith('bypassPermissions');
+    expect(client.metadata.acpSessionModeOverrideV1).toMatchObject({ modeId: null });
   });
 });
