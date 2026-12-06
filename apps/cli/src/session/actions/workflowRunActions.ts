@@ -13,7 +13,7 @@ export function createWorkflowRunActionOwner(deps: Omit<WorkflowAccountRunAction
     nativeAccount?: WorkflowApprovedOperationNativeAccountV1;
     serverIdentityId?: string;
     hostExecutionTarget?: Readonly<{ machineId: string; installationId: string }>;
-  }>) {
+  }>): ReturnType<typeof createWorkflowAccountRunActionOwner> {
   const { nativeAccount, serverIdentityId, hostExecutionTarget, ...ownerDeps } = deps;
   return createWorkflowAccountRunActionOwner({
     ...ownerDeps,
