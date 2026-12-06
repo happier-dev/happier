@@ -15,6 +15,7 @@ import { createProviderManagedRuntimeDeclarationEqualityKeyV1, resolveProviderMa
 import { serializeModelVisibilityRefV1 } from '@happier-dev/protocol/providers/model-selection';
 import { readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 import type { ProviderErrorV1, ProviderCatalogRuntimeStateRecordV1, ProviderMergedCatalogRowV1, ProviderObservationAuthorizationFingerprintV1, ProviderProbeObservationIdentityV1, ProviderRuntimeStateFileV1, ProviderSettingsV1 } from '@happier-dev/protocol';
+import type { ProviderSecurityFingerprintValuesV1 } from '@happier-dev/protocol/providers/fingerprints';
 import type { DaemonProviderDraftProbeRequestV1, DaemonProviderModelProjectionRequestV1, DaemonProviderModelProjectionResponseV1, DaemonProviderUsageRefreshRequestV1, DaemonProviderUsageRefreshResponseV1 } from '@happier-dev/protocol/rpc/providers';
 
 import { configuration } from '@/configuration';
@@ -28,6 +29,7 @@ import { readProviderModelNameCatalog, resolveProviderContributionRegistryView }
 import {
   resolveProviderConnectionForMachine,
   resolveProviderConnectionForMachineFromSettingsRead,
+  resolveProviderConnectionSecurityFingerprintMatch,
   type ProviderContributionRegistryView,
   type ProviderEndpointDnsEvidence,
   type ResolvedProviderConnectionRecord,
@@ -136,6 +138,10 @@ type RuntimeProviderIdentity = Readonly<{
   machineId: string;
 }>;
 
+type RuntimeProviderPresentationIdentity = RuntimeProviderIdentity & Readonly<{
+  expectedConnectionSecurityFingerprint?: string;
+}>;
+
 /** Exact facts carried by a single live Provider operation. */
 export type RuntimeProviderOperationScope = ProviderProbeOperationScope & Readonly<{
   /** Exact executable-registry generation admitted for this operation. */
@@ -178,6 +184,7 @@ export type RuntimeProviderCatalogContext =
       catalogRuntimeRecord: ProviderCatalogRuntimeStateRecordV1 | null;
       catalogRuntimeKey: ProviderCatalogRuntimeStateRecordV1['key'] | null;
       modelNameCatalog?: ReturnType<typeof readProviderModelNameCatalog>;
+      sourceFingerprints?: ProviderSecurityFingerprintValuesV1;
     }>;
 
 /** Reproject observations without reopening the same immutable presentation
@@ -229,7 +236,7 @@ export type RuntimeProviderServices = Readonly<{
     scope?: RuntimeProviderOperationScope,
   ): Promise<RuntimeProviderCatalogContext>;
   resolvePresentationCatalogContext(
-    identity: RuntimeProviderIdentity,
+    identity: RuntimeProviderPresentationIdentity,
     runtimeStateOverride?: ProviderRuntimeStateFileV1,
     scope?: RuntimeProviderOperationScope,
     settingsBasis?: RuntimeProviderPresentationResolutionBasis,
@@ -1150,23 +1157,27 @@ export function createRuntimeProviderServices(input: Readonly<{
     return projectResolvedCatalogContext(identity, resolved.value, runtimeState);
   };
 
-  const resolvePresentationCatalogContext = async (
-    identity: Readonly<{ connectionId: string; machineId: string }>,
-    runtimeStateOverride?: Awaited<ReturnType<ProviderRuntimeStateStore['read']>>,
-    scope?: RuntimeProviderOperationScope,
-    settingsBasis?: RuntimeProviderPresentationResolutionBasis,
+  const resolvePresentationCatalogContext: RuntimeProviderServices['resolvePresentationCatalogContext'] = async (
+    { expectedConnectionSecurityFingerprint, ...identity }, runtimeStateOverride, scope, settingsBasis,
   ) => {
     if (!isProviderFeatureEnabled()) return providerFeatureDisabled(identity);
-    const connectionContext = await resolveConnectionContext(
-      identity,
-      withOperationLifetime(scope),
-      settingsBasis,
-    );
-    if (!connectionContext.ok) {
-      return { status: 'error' as const, error: connectionContext.error };
-    }
-    return projectPresentationCatalogContext(identity, connectionContext.value,
-      runtimeStateOverride ?? await runtimeStore.read(), settingsBasis?.modelNameCatalog);
+    const operationScope = withOperationLifetime(scope);
+    const connectionContext = await resolveConnectionContext(identity, operationScope, settingsBasis);
+    if (!connectionContext.ok) return { status: 'error', error: connectionContext.error };
+    const context = connectionContext.value;
+    const source = expectedConnectionSecurityFingerprint === undefined ? undefined
+      : resolveProviderConnectionSecurityFingerprintMatch(context.connection, expectedConnectionSecurityFingerprint);
+    if (source && !source.matches) return { status: 'error', error: createProviderErrorV1('provider_connection_changed', identity) };
+    // A requester invocation starts with Account settings and connection metadata.
+    // Use the ordinary probe admission to capture the selected Saved Secret facts
+    // for the cache fingerprint. The presentation path never executes the probe.
+    const resolveLocalCatalog = operationScope.savedSecretOperationContext
+      ? () => resolveSavedFromAdmittedContext(identity, context, 'catalog', operationScope)
+      : undefined;
+    const projection = await projectPresentationCatalogContext(identity, context,
+      runtimeStateOverride ?? await runtimeStore.read(), settingsBasis?.modelNameCatalog, resolveLocalCatalog);
+    return projection.status === 'success' && source
+      ? { ...projection, sourceFingerprints: source.fingerprints } : projection;
   };
 
   async function projectPresentationCatalogContext(

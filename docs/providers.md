@@ -2629,6 +2629,8 @@ existing paths. This is a 0.3 development contract, not a claim of loaded
 cross-Account picker verification.
 Session launch on a shared Machine uses the already admitted requester's Account
 context for current-only reads of personal Provider models on that Machine.
+Local model projection uses the same Saved Secret admission as a catalog probe
+to qualify cached observations for the requester's connection.
 The Account model projection owner supplies the source observation, and launch
 uses the local Agent adapter and requester consent to authorize the binding.
 Source reads targeting a different Machine use the exact-Machine transport.

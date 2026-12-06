@@ -21,7 +21,7 @@ import type { DaemonProviderBindingStatusRequestV1, DaemonProviderBindingStatusR
 import type { TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams';
 import { DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjectionResponseV1Schema, DaemonProviderTeamCredentialResourceTestCandidateResponseV1Schema, DaemonProviderTeamCredentialBrokerEligibilityResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import type { ProviderContributionRegistryView, ProviderEndpointDnsEvidence } from '@/providers/registry';
-import { resolveProviderConnectionForMachine, resolveProviderConnectionSecurityFingerprintMatch } from '@/providers/registry';
+import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { getProviderContribution } from '@/providers/registry/lookup';
 import { readProviderModelNameCatalog, resolveProviderContributionRegistryView } from '@/providers/registry/contributions';
 import { createProviderProbeHttpClient } from '@/providers/probe/client';
@@ -915,9 +915,10 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             }
           }
           const context = await awaitWithinProviderOperation(sharedRuntime.resolvePresentationCatalogContext(
-            identity, initialRuntimeStateForConnection(connection.id), operationScope, presentationSettingsBasis,
+            { ...identity, expectedConnectionSecurityFingerprint: request.providerConnection?.expectedConnectionSecurityFingerprint },
+            initialRuntimeStateForConnection(connection.id), operationScope, presentationSettingsBasis,
           ), operationLifetime);
-          if (context.status === 'error') resolutionFailures.set(connection.id, context.error);
+          if (context.status === 'error' && context.error.code !== 'provider_connection_changed') resolutionFailures.set(connection.id, context.error);
           return { connection, context };
         } catch (error) {
           if (!(error instanceof ProviderOperationAbandonedError) || error.reason === 'cancelled') throw error;
@@ -978,8 +979,6 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         }>> = [];
         for (const { connection, connectionRuntimeState, context } of resolvedContexts) {
           if (context.status === 'error') continue;
-          if (request.providerConnection && !resolveProviderConnectionSecurityFingerprintMatch(context.connection,
-            request.providerConnection.expectedConnectionSecurityFingerprint).matches) continue;
           resolvedConnectionById.set(connection.id, context.connection);
           const authorizedForDemand = context.connection.authorization.authorized && hasPickerDemand(connection.id,
             context.connection.source.kind === 'custom' ? 'custom' : context.connection.source.definition.kind);
@@ -1726,8 +1725,11 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             // may still contain only another operation's selected references.
             const presented = await sharedRuntime.resolvePresentationCatalogContext({ connectionId, machineId: request.machineId }, undefined, scope);
             if (presented.status === 'error' && presented.error.savedSecretReason !== undefined) {
+              if (scope.savedSecretOperationContext) return { status: 'incompatible', error: presented.error };
               const admitted = await sharedRuntime.resolveCatalogContext({ connectionId, machineId: request.machineId }, undefined, scope);
               if (admitted.status === 'error') return { status: 'incompatible', error: admitted.error };
+            }
+            if (scope.savedSecretOperationContext || presented.status === 'error' && presented.error.savedSecretReason !== undefined) {
               const current = await readAdmittedSnapshot(accountContext, signal, false);
               if (!current) return { status: 'connection_missing',
                 error: createProviderErrorV1('provider_connection_not_found', errorContext) };
