@@ -4275,6 +4275,8 @@
 | `./ui` | `ARTIFACT_HTML_SANDBOX_V1` | value | any |
 | `./ui` | `AdmittedPluginListFilterFieldV1` | type | any |
 | `./ui` | `ArtifactHtmlBundleV1` | type | any |
+| `./ui` | `ArtifactReadOnlyViewerInputV1` | type | any |
+| `./ui` | `ArtifactReadOnlyViewerV1` | type | any |
 | `./ui` | `COMPOSER_CONTROL_STATE_CONTENT_TYPE_V1` | value | any |
 | `./ui` | `CURRENT_UI_CONTEXT_BOUNDED_INCOMPLETENESS_V1` | value | any |
 | `./ui` | `CompilableEntityFilterFieldV1` | type | any |

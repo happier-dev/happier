@@ -217,6 +217,8 @@ export type PluginInvocationServiceBinding = Readonly<{
      * present. Manifest declarations do not set these constraints.
      */
     sessionScopes?: readonly PluginSessionAccessScope[];
+    /** Declared whole-checkout operations selected for this contribution. */
+    worktreeCheckoutAccess?: Readonly<{ read: boolean; write: boolean }>;
     connectedAccountScopes?: readonly PluginConnectedAccountBindingScope[];
     /**
      * Host-private operation lease identity for one target-Action invocation.

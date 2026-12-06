@@ -167,12 +167,19 @@ export function createPluginInvocationHostPolicyResolver(params?: Readonly<{
                 ...(request.scope.machineIds === undefined ? {} : { machineIds: Object.freeze([...request.scope.machineIds]) }),
                 ...(request.scope.projectIds === undefined ? {} : { projectIds: Object.freeze([...request.scope.projectIds]) }),
             })] : []);
+        const worktreeAccess = context.hostAccessRequests.flatMap(({ request, required }) =>
+            required && request.capability === 'filesystem'
+                && request.scope.locations.some(location => location.root === 'workspace' && location.pathPrefix === undefined)
+                ? request.scope.access : []);
         return Object.freeze({
             hostAccess: Object.freeze([]),
             serviceBinding: Object.freeze({
                 ...binding,
                 ...(connectedAccountScopes.length === 0 ? {} : { connectedAccountScopes }),
                 sessionScopes: Object.freeze(sessionScopes),
+                ...(worktreeAccess.length > 0 ? { worktreeCheckoutAccess: Object.freeze({
+                    read: worktreeAccess.includes('read'), write: worktreeAccess.includes('write'),
+                }) } : {}),
             }),
         });
     };

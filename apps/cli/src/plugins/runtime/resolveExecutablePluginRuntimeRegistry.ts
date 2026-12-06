@@ -8,6 +8,7 @@ import { readProjectDotenvEnvironment } from '@/workspaces/projectSetup/projectD
 import { resolveProjectSetupAcceptedWorkspace } from '@/workspaces/projectSetup/projectSetupAcceptedWorkspace';
 import { validatePath } from '@/rpc/handlers/pathSecurity';
 import { projectRuntimeAccountRowsInput } from '@/workspaces/projectAccountRows';
+import { bindWorktreeCheckoutAdmission, type OpenWorktreeCheckout } from './invocation/services/worktreeCheckout';
 import { createDatabaseEnginesService } from './lifecycle/contributions/databaseEngines';
 import { readCliHasAfterActionAutomationsV1 } from '@/api/actionAutomations';
 import { prepareServiceLaunchEnvironments } from './lifecycle/contributions/targetServiceLaunchEnvironments';
@@ -48,7 +49,8 @@ import type { SharedManagedProviderGatewayBinding } from './invocation/services/
 import type { ManagedServicesInvocationOwner } from './invocation/services/managedServicesAdapter';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import {
     createPluginRuntimeOccurrenceId,
@@ -595,6 +597,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         deploymentAccountExecution?: Parameters<typeof createDeploymentTargetRoleAdmissionHost>[1]['accountExecution'];
         /** Existing daemon-local transfer carrier for host-authored media bytes. */
         resolveComposerMediaStageTransferRpcHandler?: () => RpcHandlerInvoker | null;
+        openWorktreeCheckout?: OpenWorktreeCheckout;
         /** Fresh server/machine identity; never a retained feature snapshot. */
         resolveCurrentMachineExecutionOriginContext?: (
             signal?: AbortSignal,
@@ -4913,11 +4916,52 @@ export async function resolveExecutablePluginRuntimeRegistry(
         });
     }
     const databaseEngines = createDatabaseEnginesService({ targets: authoritativeContributes.activationTargets, registry: activatedRegistry });
-    function bindWorktreeEnvironment(seed: PluginInvocationServicesSeed): PluginInvocationServicesSeed['worktreeEnvironment'] {
+    function bindWorktreeEnvironment(seed: PluginInvocationServicesSeed,
+        binding: PluginInvocationServiceBinding): PluginInvocationServicesSeed['worktreeEnvironment'] {
         const machineId = params?.resolveCurrentMachineId?.();
         if (!machineId) return undefined;
         const authorization = seed.approvalContext?.externalActionExecutionAuthorization
             ?? seed.externalActionContext?.externalActionExecutionAuthorization;
+        const admitCheckout = params?.openWorktreeCheckout && bindWorktreeCheckoutAdmission({ machineId, seed, binding,
+            openFilesystem: params.openWorktreeCheckout,
+            async readAccount() {
+                const context: RpcActionExecutorContext | undefined = seed.approvalContext;
+                if (!context) return undefined;
+                const requesterAccountId = context.machineAdmission?.actorAccountId ?? authorization?.binding.accountId ?? context.runtimeAccountId;
+                if (authorization && requesterAccountId !== authorization.binding.accountId) return undefined;
+                const carried = readRequesterAccountActionTransportContext(authorization);
+                const bootstrap = context.requesterSessionBootstrap;
+                const held = carried ?? (authorization ? undefined : bootstrap ?? seed.requesterAccount);
+                if (held) {
+                    const accountId = readAccountIdFromToken(held.credentials.token);
+                    if (!accountId || requesterAccountId && requesterAccountId !== accountId) return undefined;
+                    const serverId = authorization?.requesterAccountProjection?.serverId ?? bootstrap?.attribution.serverId
+                        ?? context.serverId ?? sessionCredentialsServerId;
+                    const homeServerId = authorization?.binding.serverIdentityId ?? bootstrap?.homeServerIdentityId
+                        ?? sessionCredentialsHomeServerIdentityId ?? await resolveServerProfileHomeIdentityId(serverId);
+                    if (!homeServerId) return undefined;
+                    const sessionCustody = { accountId, serverId, serverHttpBaseUrl: held.serverHttpBaseUrl,
+                        isCurrent: () => held.isCurrent(seed.signal) };
+                    return { account: projectRuntimeAccountRowsInput({ credentials: held.credentials, sessionCustody }),
+                        serverId, homeServerId, serverHttpBaseUrl: held.serverHttpBaseUrl };
+                }
+                if (authorization) {
+                    const projection = authorization.requesterAccountProjection;
+                    const http = authorization.requesterHttpProjection;
+                    if (!projection || !http) return undefined;
+                    return { account: projectRuntimeAccountRowsInput({ accountAuthorization: authorization }),
+                        serverId: projection.serverId, homeServerId: authorization.binding.serverIdentityId,
+                        serverHttpBaseUrl: http.serverHttpBaseUrl };
+                }
+                if (configuration.activeServerId !== sessionCredentialsServerId) return undefined;
+                if (!sessionCredentials || !requesterAccountId || readAccountIdFromToken(sessionCredentials.token) !== requesterAccountId
+                    || !await canUseLocalRuntimeAccount(context, requesterAccountId, sessionCredentialsServerId)) return undefined;
+                const homeServerId = sessionCredentialsHomeServerIdentityId ?? await resolveServerProfileHomeIdentityId(sessionCredentialsServerId);
+                if (!homeServerId) return undefined;
+                return { account: projectRuntimeAccountRowsInput({ credentials: sessionCredentials }), serverId: sessionCredentialsServerId, homeServerId,
+                    serverHttpBaseUrl: notificationServerHttpBaseUrl };
+            },
+        });
         type DotenvScope = Parameters<NonNullable<PluginInvocationServicesSeed['worktreeEnvironment']>['listDotenv']>[0];
         const readAcceptedWorkspace = async ({ workspace, projectKey }: DotenvScope) => {
             seed.signal.throwIfAborted();
@@ -4965,6 +5009,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             }
         };
         return {
+            ...(admitCheckout ? { admitCheckout } : {}),
             async readDotenv(input) {
                 const selected = await readDeclaredDotenv(input, input.variable);
                 if (selected?.sources.some(source => source.name === input.variable && source.file === input.path)) {
@@ -5021,9 +5066,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
         },
         readCurrentOccurrenceId: readCurrentPluginOccurrenceId,
         readCurrentSourceCustody: readCurrentPluginSourceCustody,
-        createServices: (seed, ...args) => {
-            const worktreeEnvironment = bindWorktreeEnvironment(seed);
-            return invocationServiceOwners.createServices({ ...seed, databaseEngines, worktreeEnvironment }, ...args);
+        createServices: (seed, binding) => {
+            const worktreeEnvironment = bindWorktreeEnvironment(seed, binding);
+            return invocationServiceOwners.createServices({ ...seed, databaseEngines, worktreeEnvironment }, binding);
         },
         resolveInvocationHostPolicy: invocationServiceOwners.resolveInvocationHostPolicy,
         beginDiagnosticScope: invocationServiceOwners.beginDiagnosticScope,

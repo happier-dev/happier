@@ -389,6 +389,17 @@ export type WorktreeEnvironmentServiceV1 = Readonly<{
     /** A private local filesystem path for the admitted existing file in this exact checkout. */
     resolveExistingFile?(input: Pick<DatabaseWorktreeTargetV1, 'workspace' | 'projectKey'> &
         Readonly<{ path: string }>): Promise<string | undefined>;
+    /** Admit the exact requester-owned checkout on this daemon for this invocation. */
+    admitCheckout?(input: Readonly<{ workspaceId: string; machineId: string; access: 'read' | 'write' }>): Promise<Readonly<{
+        /** Batch of checkout-relative files; missing files retain their input position. */
+        readFiles(paths: readonly string[]): Promise<readonly (Uint8Array | undefined)[]>;
+        /** Metadata for the immediate entries of one checkout-relative directory. Use `.` for the root. */
+        listDirectory(path: string): Promise<readonly Readonly<{ name: string; kind: 'file' | 'directory' }>[] | undefined>;
+        /** Only available for write admission. Related hashes are checked at the same publication boundary. */
+        replaceFile?(input: Readonly<{ path: string; bytes: Uint8Array; expectedHash: string | null;
+            expectedOperandHashes?: Readonly<Record<string, string | null>> }>): Promise<
+            Readonly<{ success: true; hash: string }> | Readonly<{ success: false; errorCode: string; error: string }>>;
+    }> | undefined>;
 }>;
 
 /** Settles a committed proposal through the present person's keyholding Artifact host. */
