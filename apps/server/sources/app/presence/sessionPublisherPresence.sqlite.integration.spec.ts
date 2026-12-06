@@ -35,6 +35,7 @@ import { resolveCurrentSessionPublisherFromServer } from "@/app/api/socket/exter
 import { blockPendingDelivery, enqueuePendingMessage, materializeNextPendingMessage, resolveAcceptedPendingDelivery } from "@/app/session/pending/pendingMessageService";
 import { logger } from '@/utils/logging/log';
 import { withWebLatencyTrace } from '@/utils/webLatencyTrace';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { hasExactCurrentPublisherAuthorityInTx } from '@/app/session/pending/hasExactCurrentPublisherAuthorityInTx';
 import { preparePresenceTimeouts } from './timeout';
 
@@ -49,6 +50,7 @@ describe("session publisher presence on SQLite", () => {
             initAuth: false,
             initEncrypt: false,
             initFiles: false,
+            env: { HAPPIER_SQL_TELEMETRY: '1' },
         });
     });
     beforeEach(() => harness.resetEnv());
@@ -1095,6 +1097,38 @@ describe("session publisher presence on SQLite", () => {
             runtimeActivityState: "active",
             runtimeActivityActiveCount: 1,
         });
+    });
+
+    it("batches timeout eligibility, liveness writes and audiences while retaining per-Session publications", async () => {
+        const measure = async (count: number) => {
+            const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const observedFence = new Date('2026-07-15T10:00:00.000Z');
+            const updatedAt = new Date('2026-07-14T10:00:00.000Z');
+            const sessions = await db.session.createManyAndReturn({ data: Array.from({ length: count }, () => ({
+                accountId: owner.id, tag: randomUUID(), active: true, lastActiveAt: observedFence, updatedAt,
+                encryptionMode: 'plain', metadata: '{}',
+            })), select: { id: true } });
+            const candidates = sessions.map(session => ({ sessionId: session.id, observedFence }));
+            const staleCandidate = { sessionId: sessions[0].id, observedFence: new Date(0) };
+            const { result, summary } = await captureSqlTelemetry(() =>
+                expireSessionPublisherCandidates({ candidates: [staleCandidate, ...candidates, candidates[0]] }));
+            expect(result).toEqual([
+                { status: 'stale', sessionId: sessions[0].id },
+                ...sessions.map(session => expect.objectContaining({ status: 'expired', sessionId: session.id,
+                    recipientCursors: [{ accountId: owner.id, cursor: expect.any(Number) }] })),
+                { status: 'stale', sessionId: sessions[0].id },
+            ]);
+            expect(await db.session.count({ where: { accountId: owner.id, active: false, updatedAt, lastActiveAt: observedFence } })).toBe(count);
+            return summary!;
+        };
+        const single = await measure(1);
+        const batch = await measure(10);
+        console.info('publisher expiry SQL', [single, batch]);
+        expect(single.sqlCount).toBeGreaterThan(0);
+        // The real projection publisher still emits each Session's change in
+        // order. Candidate reads, writes and audience reads add no per-row SQL.
+        expect(batch.ormCount - single.ormCount).toBeLessThanOrEqual(5 * (10 - 1));
+        expect(batch.sqlCount).toBeLessThanOrEqual(60);
     });
 
     it("expires an exact fence with full cursors and no badge change while leaving Activity byte-identical", async () => {

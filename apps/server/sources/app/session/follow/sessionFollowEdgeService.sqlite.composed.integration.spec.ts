@@ -10,6 +10,7 @@ import type { FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessi
 import { db } from '@/storage/db';
 import { encodeSessionMessageContentForStorage, toPrismaSessionMessageStoredContent } from '@/storage/sessionMessageContent';
 import { inTx, type Tx } from '@/storage/inTx';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prisma';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { transitionSessionArchiveStateInTx } from '@/app/session/archive/transitionSessionArchiveStateInTx';
@@ -46,6 +47,7 @@ import {
     observeSessionFollowSourceRoutes,
     observePendingSessionFollowForDestinationInTx as observeSessionFollowForDestinationInTx,
     projectSessionFollowSourceForRunnerInTx,
+    reseedRestoredSessionFollowEdgesInTx,
     removeUnsafeSessionFollowEdgesForAccessChangeInTx,
     removeSessionFollowSource as removeSessionFollowSourceAuthenticated,
     setSessionFollowSource as setSessionFollowSourceAuthenticated,
@@ -169,7 +171,8 @@ describe('SessionFollowEdge service', () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: 'happier-session-follow-edge-',
             initEncrypt: true,
-            env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED: 'true' },
+            env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED: 'true',
+                HAPPIER_SQL_TELEMETRY: '1' },
         });
     }, 180_000);
 
@@ -248,7 +251,23 @@ describe('SessionFollowEdge service', () => {
             event: { kind: 'failed_or_stopped' as const } };
         const admission = { accountId: owner.id, destinationSessionId: destination.id, authentication,
             delivery, relations: [{ relation: 'follower' as const }] };
-        expect(await inTx(tx => admitSessionFollowRelationsForInputInTx(tx, admission))).toHaveLength(1);
+        const manager = await db.sessionFollowEdge.create({ data: {
+            sourceSessionId: source.id, destinationSessionId: destination.id,
+            sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'session', sessionId: source.id }),
+            relation: 'manager', managerSourceSessionId: source.id, policyJson: '{"preset":"everything"}',
+        } });
+        const managerWitness = { relation: 'manager' as const, attachedAt: manager.attachedAt.getTime() };
+        const measureAdmission = (relations: typeof admission.relations[number][] | [typeof managerWitness, typeof admission.relations[number]]) =>
+            captureSqlTelemetry(() => inTx(tx => admitSessionFollowRelationsForInputInTx(tx, { ...admission, relations })));
+        const single = await measureAdmission(admission.relations);
+        const batch = await measureAdmission([managerWitness, admission.relations[0]]);
+        expect(single.result).toHaveLength(1);
+        expect(batch.result?.map(relation => relation.relation)).toEqual(['manager', 'follower']);
+        expect(await inTx(tx => admitSessionFollowRelationsForInputInTx(tx, { ...admission,
+            relations: [{ ...managerWitness, attachedAt: 0 }, admission.relations[0]] }))).toBeNull();
+        console.info('Session follow admission SQL', [single.summary, batch.summary]);
+        expect(single.summary?.sqlCount).toBeGreaterThan(0);
+        expect.soft(batch.summary?.sqlCount).toBe(single.summary?.sqlCount);
         expect(await inTx(tx => admitSessionFollowRelationsForInputInTx(tx, { ...admission,
             delivery: { ...delivery, event: { kind: 'finished' } } }))).toBeNull();
         await inTx(tx => settleSessionFollowInputReasonsInTx(tx, { progresses: [], relations: [edge], delivery,
@@ -2236,6 +2255,35 @@ describe('SessionFollowEdge service', () => {
         expect(result).toEqual(managerState === 'current' ? { ok: true, delivered: follower.observed }
             : { ok: false, rejection: 'provider_acceptance_unverified' });
         expect(await readEdge(destination.id, source.id)).toMatchObject({ deliveredTranscriptSeq: managerState === 'current' ? 1 : 0 });
+    });
+
+    it('reseeds distinct incoming frontiers with a bounded SQL statement count', async () => {
+        const measure = async (count: number) => {
+            const owner = await createAccount();
+            const destination = await createSession(owner.id);
+            const sources = [];
+            for (let seq = 1; seq <= count; seq++) {
+                const source = await createSession(owner.id, { ...SEEDED_SOURCE, seq, latestTurnId: `turn-${seq}` });
+                sources.push(source);
+                await db.sessionFollowEdge.create({ data: { sourceSessionId: source.id, destinationSessionId: destination.id,
+                    sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'session', sessionId: source.id }),
+                    relation: 'follower', policyJson: '{"preset":"everything"}' } });
+            }
+            const { result, summary } = await captureSqlTelemetry(() => inTx(tx =>
+                reseedRestoredSessionFollowEdgesInTx(tx, { sessionId: destination.id, archived: false })));
+            expect(result).toBe(count);
+            for (const source of sources) {
+                expect(await readEdge(destination.id, source.id)).toMatchObject({
+                    deliveredTranscriptSeq: source.seq, deliveredTurnId: source.latestTurnId, deliveredTurnStatus: 'completed',
+                });
+            }
+            return summary!;
+        };
+        const single = await measure(1);
+        const batch = await measure(10);
+        console.info('Follow reseed SQL', [single, batch]);
+        expect(single.sqlCount).toBeGreaterThan(0);
+        expect(batch.sqlCount).toBe(single.sqlCount);
     });
 
     it('performs no acknowledgment while either endpoint is archived and reseeds only when both are restored', async () => {

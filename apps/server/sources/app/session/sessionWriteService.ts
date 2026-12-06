@@ -2063,15 +2063,9 @@ export async function updateSessionMetadata(params: {
             if (operationAccess.status !== "allowed" || operationAccess.access.level !== "owner") {
                 return { ok: false, error: "forbidden" };
             }
-            const access = await loadSessionMutationContextInTx(tx, {
-                actorUserId,
-                sessionId,
-                kind: "owner",
-                admittedAccess: operationAccess.access,
-            });
-            if (!access.ok) {
-                return { ok: false, error: access.error };
-            }
+            // This writer uses the admitted owner and the tuple CAS's current
+            // fields. Only a committed change needs the current publication audience.
+            await acquireSessionAccountCursorLocksInTx(tx, [sessionId], [], { reuseHeldAudience: true });
             if (
                 params.publisherAuthority
                 && !await fenceExactCurrentPublisherAuthorityInTx(
@@ -2082,7 +2076,9 @@ export async function updateSessionMetadata(params: {
                     { admittedWork: true },
                 )
             ) {
-                return { ok: false, error: "publisher-superseded" };
+                // A delete can win between admission and the Session lock.
+                const session = await tx.session.findUnique({ where: { id: sessionId }, select: { id: true } });
+                return { ok: false, error: session ? "publisher-superseded" : "session-not-found" };
             }
 
             const written = await writeLegacySessionTupleInTx(tx, {
@@ -2110,9 +2106,9 @@ export async function updateSessionMetadata(params: {
                 privateReadCursor = read;
             }
             const recipientCursors = written.didWrite ? await markSessionProjectionRecipientsChanged({
-                tx, sessionId, recipientAccountIds: access.recipientAccountIds,
+                tx, sessionId,
                 hint: { metadataVersion: written.metadata.version }, followSourceChanged: false, usageAccountingChanged: false,
-                ...(params.publishCurrentView ? { currentViewPublication: { kind: 'legacy_v0', sessionOwnerId: access.sessionOwnerId } } as const : {}),
+                ...(params.publishCurrentView ? { currentViewPublication: { kind: 'legacy_v0', sessionOwnerId: actorUserId } } as const : {}),
             }) : [];
             return transactionResult(() => ({
                 ok: true as const, version: written.metadata.version, metadata: written.metadata.value,

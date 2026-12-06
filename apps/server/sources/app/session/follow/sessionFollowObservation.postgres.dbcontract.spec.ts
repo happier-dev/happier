@@ -8,7 +8,8 @@ import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/
 import { getDbProviderFromEnv, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { observePendingSessionFollowForDestinationInTx, observePendingSessionFollowForInactiveDestinationInTx } from './sessionFollowEdgeService';
+import { observePendingSessionFollowForDestinationInTx, observePendingSessionFollowForInactiveDestinationInTx,
+    reseedRestoredSessionFollowEdgesInTx } from './sessionFollowEdgeService';
 import { sourceKeyForSessionFollowSourceV1 } from './sessionFollowSourceIdentity';
 import { readPendingFollowReceiversInTx } from './pendingFollowReceivers';
 import { createDbMaintenanceClient, onDbClientQuery, type PrismaClientType } from '@/storage/prisma';
@@ -28,6 +29,37 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('F
         await client.$connect();
     });
     afterAll(async () => { await client.$disconnect(); await shutdownDbClient(); });
+
+    it('reseeds incoming frontiers with distinct counters and nullable delivered turn states', async () => {
+        const account = await client.account.create({ data: { encryptionMode: 'plain' } });
+        const create = (fields: Pick<Prisma.SessionUncheckedCreateInput, 'seq' | 'latestTurnId' | 'latestTurnStatus' | 'archivedAt'>) =>
+            client.session.create({ data: { accountId: account.id, tag: randomUUID(), metadata: '{}',
+                encryptionMode: 'plain', currentStorageState: 'hosted', ...fields } });
+        try {
+            const destination = await create({});
+            const completed = await create({ seq: 3, latestTurnId: 'done', latestTurnStatus: 'completed' });
+            const idle = await create({ seq: 4 });
+            const archived = await create({ seq: 5, archivedAt: new Date() });
+            await client.sessionFollowEdge.createMany({ data: [completed, idle, archived].map(source => ({
+                sourceSessionId: source.id, destinationSessionId: destination.id,
+                sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'session', sessionId: source.id }),
+                policyJson: '{"preset":"important"}',
+            })) });
+            expect(await client.$transaction(tx => reseedRestoredSessionFollowEdgesInTx(tx,
+                { sessionId: destination.id, archived: false }))).toBe(2);
+            const edges = await client.sessionFollowEdge.findMany({ where: { destinationSessionId: destination.id } });
+            expect(edges).toEqual(expect.arrayContaining([
+                expect.objectContaining({ sourceSessionId: completed.id, deliveredTranscriptSeq: 3,
+                    deliveredTurnId: 'done', deliveredTurnStatus: 'completed' }),
+                expect.objectContaining({ sourceSessionId: idle.id, deliveredTranscriptSeq: 4,
+                    deliveredTurnId: null, deliveredTurnStatus: null }),
+                expect.objectContaining({ sourceSessionId: archived.id, deliveredTranscriptSeq: 0 }),
+            ]));
+        } finally {
+            await client.session.deleteMany({ where: { accountId: account.id } });
+            await client.account.delete({ where: { id: account.id } });
+        }
+    });
 
     it('discovers only pending receivers with set reads as the inactive inventory grows', async () => {
         const accountId = `follow-receivers-${randomUUID()}`;

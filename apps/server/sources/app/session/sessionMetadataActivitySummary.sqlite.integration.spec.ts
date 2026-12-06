@@ -11,6 +11,7 @@ import { db } from "@/storage/db";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerSessionPatchRoute } from "@/app/api/routes/session/registerSessionPatchRoute";
 import { inTx } from "@/storage/inTx";
+import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { prepareSessionMetadataTuplePatchV1, updateSessionMetadataTupleWithRetry } from "@happier-dev/cli-common/sessionMetadata";
 import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, buildAccountStoredContentCompatibilityHttpHeadersV1 } from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
 import { SessionMetadataTuplePatchSuccessV1Schema } from "@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1";
@@ -35,6 +36,7 @@ describe("Session metadata tuple pending summary (SQLite)", () => {
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-metadata-pending-summary-", initAuth: false, initEncrypt: false, initFiles: false,
+            env: { HAPPIER_SQL_TELEMETRY: '1' },
         });
     }, 120_000);
     afterAll(async () => { if (harness) await harness.close(); });
@@ -132,6 +134,16 @@ describe("Session metadata tuple pending summary (SQLite)", () => {
             expect(ownerAssertion.mock.calls.length).toBe(0);
             expect(await db.session.findUniqueOrThrow({ where: { id: current.session.id } })).toEqual(committed);
         } finally { admission.mockRestore(); ownerAssertion.mockRestore(); }
+    });
+
+    it('serves a legacy metadata version mismatch without re-reading the admission projection', async () => {
+        const { account, session } = await seed(0);
+        const { result, summary } = await captureSqlTelemetry(() => updateSessionMetadata({
+            actorUserId: account.id, sessionId: session.id, authentication, expectedVersion: 1, metadataCiphertext: '{"path":"/repo"}',
+        }));
+        expect(result).toEqual({ ok: false, error: 'version-mismatch', current: { version: 0, metadata: '{}' } });
+        console.info('legacy metadata mismatch SQL', summary);
+        expect(summary?.sqlCount).toBeLessThanOrEqual(8);
     });
 
     it('admits direct transaction-local legacy patches once and refuses an outsider without a prior admission', async () => {

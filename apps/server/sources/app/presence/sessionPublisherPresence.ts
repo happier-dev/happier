@@ -45,7 +45,12 @@ import { scheduleSessionActivityRemoteAlerts } from '@/app/activity/remoteAlerts
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
 import type { InTxOptions, ResolvedTransactionResult, Tx } from "@/storage/inTx";
 import { AsyncLock } from "@/utils/runtime/lock";
-import { publishSessionProviderBrokerConsumersChangedInTx, readSessionProviderBrokerCustodianAccountIdsInTx } from '@/app/providers/brokerConsumerChanges';
+import {
+    publishSessionProviderBrokerConsumersChangedInTx, readSessionProviderBrokerCustodianAccountIdsInTx,
+    readSessionProviderBrokerCustodianAccountsBySessionInTx,
+} from '@/app/providers/brokerConsumerChanges';
+import { resolveCurrentSessionRecipientAccountIdsBySessionInTx } from '@/app/session/access/sessionRecipients';
+import { storageSql } from '@/storage/storageSql';
 import { recordWebLatencyPhase, timeWebLatencyPhase } from '@/utils/webLatencyTrace';
 import { schedulePresenceDeadline } from './timeout';
 import { publishPresenceDeadline } from './presenceRedisQueue';
@@ -311,45 +316,59 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
 }>): Promise<readonly ExpireSessionPublisherResult[]> {
     if (params.candidates.length === 0) return [];
     return await inTx(async (tx) => {
-        await acquireSessionAccountCursorLocksInTx(tx, params.candidates.map(candidate => candidate.sessionId), [], {
-            readAdditionalAccountIdsInTx: currentTx => readSessionProviderBrokerCustodianAccountIdsInTx(currentTx,
-                params.candidates.map(candidate => candidate.sessionId)),
+        const sessionIds = [...new Set(params.candidates.map(candidate => candidate.sessionId))];
+        await acquireSessionAccountCursorLocksInTx(tx, sessionIds, [], {
+            readAdditionalAccountIdsInTx: currentTx => readSessionProviderBrokerCustodianAccountIdsInTx(currentTx, sessionIds),
+        });
+        const select = withSessionContentSelect({
+            id: true, ...sessionActivityBadgeSelect, lastActiveAt: true, latestTurnId: true,
+            account: { select: { status: true } },
+        });
+        const readCandidates = (ids: readonly string[]) => tx.session.findMany({
+            where: { id: { in: [...ids] }, active: true, archivedAt: null },
+            select,
+        }).then(decodeSessionStoredContent);
+        type CandidateSession = Awaited<ReturnType<typeof readCandidates>>[number];
+        const sessions = new Map<string, CandidateSession>();
+        for (const ids of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+            for (const session of await readCandidates(ids)) sessions.set(session.id, session);
+        }
+        const selected = new Map<number, CandidateSession>();
+        params.candidates.forEach((candidate, index) => {
+            const session = sessions.get(candidate.sessionId);
+            if (session?.lastActiveAt.getTime() === candidate.observedFence.getTime()) {
+                selected.set(index, session);
+                sessions.delete(candidate.sessionId);
+            }
+        });
+        const expiredSessions = [...selected.values()];
+        const expiredIds = expiredSessions.map(session => session.id);
+        // The Account cursor admission above holds these Session rows, or the
+        // SQLite writer. Update only liveness without bumping Prisma's updatedAt.
+        const { sql, identifier } = storageSql();
+        for (const ids of portableQueryChunks({ values: expiredIds, bindingsPerValue: 1, fixedBindings: 0 })) {
+            await tx.$executeRaw(sql.sql`UPDATE ${identifier('Session')} SET ${identifier('active')} = FALSE
+                WHERE ${identifier('id')} IN (${sql.join(ids)})`);
+        }
+        const brokerCustodians = await readSessionProviderBrokerCustodianAccountsBySessionInTx(tx, expiredIds);
+        const recipientsBySession = await resolveCurrentSessionRecipientAccountIdsBySessionInTx(tx, {
+            sessionIds: expiredIds, sessions: expiredSessions,
         });
         const results: PresenceInTxResult<ExpireSessionPublisherResult>[] = [];
-        for (const candidate of params.candidates) {
-            const session = await tx.session.findUnique({
-                where: { id: candidate.sessionId },
-                select: withSessionContentSelect({ ...sessionActivityBadgeSelect, lastActiveAt: true, latestTurnId: true, updatedAt: true }),
-            }).then(decodeSessionStoredContent);
-            if (
-                !session
-                || session.active !== true
-                || session.archivedAt !== null
-                || session.lastActiveAt.getTime() !== candidate.observedFence.getTime()
-            ) {
+        for (const [index, candidate] of params.candidates.entries()) {
+            const session = selected.get(index);
+            if (!session) {
                 results.push({ status: "stale", sessionId: candidate.sessionId });
                 continue;
             }
 
-            const updated = await tx.session.updateMany({
-                where: {
-                    id: candidate.sessionId,
-                    active: true,
-                    archivedAt: null,
-                    lastActiveAt: candidate.observedFence,
-                },
-                data: { active: false, updatedAt: session.updatedAt },
-            });
-            if (updated.count !== 1) {
-                results.push({ status: "stale", sessionId: candidate.sessionId });
-                continue;
-            }
-
-            await publishSessionProviderBrokerConsumersChangedInTx(tx, candidate.sessionId);
+            await publishSessionProviderBrokerConsumersChangedInTx(tx, candidate.sessionId, brokerCustodians.get(candidate.sessionId) ?? []);
             const recipientCursors = await markSessionProjectionRecipientsChanged({
-                tx, sessionId: candidate.sessionId, followReceiverAvailabilityChanged: true, usageAccountingChanged: false, memoryInputsChanged: false,
+                tx, sessionId: candidate.sessionId, publication: session,
+                recipientAccountIds: recipientsBySession.get(candidate.sessionId) ?? [],
+                followReceiverAvailabilityChanged: true, usageAccountingChanged: false, memoryInputsChanged: false,
             });
-            // This successful existing CAS is custody of the original stalled
+            // The locked exact-fence transition is custody of the original stalled
             // transition. Never append a synthetic Message or advance a Follow cursor.
             if (session.latestTurnId && isProjectedSessionStalledV1({ ...session, active: false })
                 && await isServerFeatureEnabledForHome('sessions.following', { tx })) {

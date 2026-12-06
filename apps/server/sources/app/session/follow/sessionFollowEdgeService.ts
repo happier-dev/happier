@@ -39,7 +39,9 @@ import {
     resolveSessionFollowRuntimePrincipalAuthenticationInTx,
     type SessionFollowRuntimePrincipalV1,
 } from "@/app/session/access/sessionContextInjection";
-import { AccountStatus } from "@/storage/prisma";
+import { AccountStatus, getDbProviderFromEnv } from "@/storage/prisma";
+import { resolveDbSqlDialect } from '@/config/databaseProvider';
+import { storageSql } from '@/storage/storageSql';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { decodeStoredSessionMessage, decodeStoredSessionMessages } from '@/storage/sessionMessageContent';
 import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -1783,11 +1785,14 @@ export async function admitSessionFollowRelationsForInputInTx(tx: Tx, input: Rea
         receiver: { kind: 'session', sessionId: pair.destinationSessionId } });
     if (!input.settleSuppressedOriginal && await readMuted({ senderSessionId: source.id,
         source: { kind: 'session', sessionId: source.id } }) !== false) return null;
+    if (input.relations.length === 0) return [];
+    const edges = await tx.sessionFollowEdge.findMany({ where: {
+        ...pair, relation: { in: [...new Set(input.relations.map(witness => witness.relation))] },
+    } });
+    const edgesByRelation = new Map(edges.map(edge => [edge.relation, edge]));
     const relations: SessionFollowInputRelation[] = [];
     for (const relation of input.relations) {
-        const edge = await tx.sessionFollowEdge.findUnique({ where: { destinationSessionId_sourceSessionId_relation: {
-            ...pair, relation: relation.relation,
-        } } });
+        const edge = edgesByRelation.get(relation.relation);
         if (!edge || relation.relation === 'manager' && edge.attachedAt.getTime() !== relation.attachedAt) return null;
         if (!input.admittedOriginal && relation.relation === 'manager' && 'sourceTurn' in input.delivery.original
             && input.delivery.original.sourceTurn.status === 'completed') {
@@ -2178,26 +2183,45 @@ export async function reseedRestoredSessionFollowEdgesInTx(tx: Tx, input: Readon
         select: { sourceSessionId: true, destinationSessionId: true },
     });
 
-    let reseeded = 0;
-    for (const edge of edges) {
-        if (edge.sourceSessionId === null) continue;
-        const source = await loadSession(tx, edge.sourceSessionId);
-        const destination = await loadSession(tx, edge.destinationSessionId);
-        if (!source || !destination) continue;
-        if (source.archivedAt !== null || destination.archivedAt !== null) continue;
-        await tx.sessionFollowEdge.update({
-            where: {
-                destinationSessionId_sourceSessionId_relation: {
-                    destinationSessionId: edge.destinationSessionId,
-                    sourceSessionId: edge.sourceSessionId,
-                    relation: 'follower',
-                },
-            },
-            data: writeSessionFollowFrontierColumns(readCurrentSourceSessionFollowFrontier(source)),
-        });
-        reseeded += 1;
+    if (edges.length === 0) return 0;
+    const sessionIds = [...new Set(edges.flatMap(edge => edge.sourceSessionId === null
+        ? [edge.destinationSessionId] : [edge.sourceSessionId, edge.destinationSessionId]))];
+    const frontiers = new Map<string, ReturnType<typeof writeSessionFollowFrontierColumns>>();
+    for (const ids of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const sessions = await tx.session.findMany({ where: { id: { in: [...ids] }, archivedAt: null },
+            select: withSessionContentSelect({ id: true, ...SESSION_FOLLOW_SOURCE_FRONTIER_SELECT }) }).then(decodeSessionStoredContent);
+        for (const session of sessions) {
+            frontiers.set(session.id, writeSessionFollowFrontierColumns(readCurrentSourceSessionFollowFrontier(session)));
+        }
     }
-    return reseeded;
+    const updates = edges.flatMap(({ sourceSessionId, destinationSessionId }) => {
+        const frontier = sourceSessionId === null ? undefined : frontiers.get(sourceSessionId);
+        return sourceSessionId !== null && frontier && frontiers.has(destinationSessionId)
+            ? [{ sourceSessionId, destinationSessionId, frontier }] : [];
+    });
+    const { sql, identifier } = storageSql();
+    const postgres = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'postgres';
+    const source = identifier('sourceSessionId');
+    const destination = identifier('destinationSessionId');
+    // Both endpoints are scoped to this restore. CASE preserves the canonical
+    // per-source projection while writing different frontiers in one statement.
+    for (const batch of portableQueryChunks({ values: updates, bindingsPerValue: 12 })) {
+        const bySource = new Map(batch.map(update => [update.sourceSessionId, update.frontier]));
+        const columnValue = (column: keyof typeof batch[number]['frontier'], pgType: 'integer' | '"SessionFollowDeliveredTurnStatus"' | 'text') => {
+            const value = sql.sql`CASE ${source}
+                ${sql.join([...bySource].map(([id, frontier]) => sql.sql`WHEN ${id} THEN ${frontier[column]}`), ' ')} END`;
+            return postgres ? sql.sql`CAST(${value} AS ${sql.raw(pgType)})` : value;
+        };
+        await tx.$executeRaw(sql.sql`UPDATE ${identifier('SessionFollowEdge')} SET
+            ${identifier('deliveredTranscriptSeq')} = ${columnValue('deliveredTranscriptSeq', 'integer')},
+            ${identifier('deliveredReadyEventSeq')} = ${columnValue('deliveredReadyEventSeq', 'integer')},
+            ${identifier('deliveredAgentStateVersion')} = ${columnValue('deliveredAgentStateVersion', 'integer')},
+            ${identifier('deliveredTurnId')} = ${columnValue('deliveredTurnId', 'text')},
+            ${identifier('deliveredTurnStatus')} = ${columnValue('deliveredTurnStatus', '"SessionFollowDeliveredTurnStatus"')}
+            WHERE ${identifier('relation')} = 'follower' AND (${sql.join(batch.map(update =>
+                sql.sql`(${source} = ${update.sourceSessionId} AND ${destination} = ${update.destinationSessionId})`), ' OR ')})`);
+    }
+    return updates.length;
 }
 
 /**
