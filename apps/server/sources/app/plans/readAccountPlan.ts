@@ -13,6 +13,7 @@ import { resolvePublishedHomeDisplayName } from "@/app/teams/invitations/joinScr
 import { resolveLimitTable, UNLIMITED_ACCOUNT_LIMITS } from "./accountLimits";
 import { defaultSupporterOffer } from "./plansConfig";
 import { readAccountQuotaSnapshotInTx } from './planQuotaSnapshot';
+import { readScheduledPlanLowering } from './planEditor';
 
 export type PlanDisplayBits = Readonly<{ plans: boolean; supporter: boolean }>;
 
@@ -96,6 +97,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
             ...(managedServers !== undefined && { managedServers }),
             ...(serverMonitors !== undefined && { serverMonitors }) },
         ...(quota && { quota }),
+        ...(params.bits.plans && { upcomingChange: readScheduledPlanLowering(params.env, now, resolved.plan?.id ?? null) ?? undefined }),
         supporter: {
             active: supporterActive,
             since: supporterActive ? record.grantedAt?.getTime() ?? null : null,

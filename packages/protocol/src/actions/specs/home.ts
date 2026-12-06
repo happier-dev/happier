@@ -80,6 +80,8 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { homeAccountApprovalReferenceForField, homeDomainActionRow, homeDomainApprovalField as approvalField } from './homeDomainRow.js';
 import { HomePublicProfileModerationInputV1Schema, HomePublicProfileModerationResultV1Schema } from '../../home/governance/publicProfiles.js';
 import { HomeEconomicsPeriodInputV1Schema, HomeEconomicsPeriodV1Schema } from '../../home/economics.js';
+import { HomePlansEditorReadInputV1Schema, HomePlansEditorReadV1Schema, HomePlansEditorPreviewInputV1Schema,
+  HomePlansEditorPreviewV1Schema, HomePlansEditorApplyInputV1Schema } from '../../home/governance/plansEditor.js';
 import { SERVER_CONFIG_REGISTRY_BASE } from '../../serverConfig/registry.js';
 import { redactObservationInputPaths } from './observationRedaction.js';
 import { readDefaultsPlacementApprovalReference } from './governanceDefaultsApproval.js';
@@ -267,6 +269,27 @@ function createHomeGovernanceActionSpecs() {
       { path: 'toDay', title: 'To day', widget: 'text', required: true },
       { path: 'accountId', title: 'Account ID', widget: 'text' },
     ] },
+  }),
+  homeDomainActionRow({
+    id: 'home.plans.editor.read', approval: { result: 'required' },
+    title: 'Read Home Plans editor', description: 'Read catalog defaults and live Home plan limits.',
+    safety: 'safe', sideEffectClass: 'read',
+    cliPath: ['home', 'plans', 'editor', 'read'], path: '/v1/home/plans/editor/read',
+    inputSchema: HomePlansEditorReadInputV1Schema, outputSchema: HomePlansEditorReadV1Schema,
+  }),
+  homeDomainActionRow({
+    id: 'home.plans.editor.preview', approval: { result: 'required' },
+    title: 'Preview Home Plans changes', description: 'Count affected Accounts and Always-On capacity before Apply.',
+    safety: 'safe', sideEffectClass: 'read',
+    cliPath: ['home', 'plans', 'editor', 'preview'], path: '/v1/home/plans/editor/preview',
+    inputSchema: HomePlansEditorPreviewInputV1Schema, outputSchema: HomePlansEditorPreviewV1Schema,
+  }),
+  homeDomainActionRow({
+    id: 'home.plans.editor.apply', approval: { result: 'required' },
+    title: 'Apply Home Plans changes', description: 'Set live or scheduled Home plan limits with revision safety.',
+    safety: 'danger', sideEffectClass: 'write',
+    cliPath: ['home', 'plans', 'editor', 'apply'], path: '/v1/home/plans/editor/apply',
+    inputSchema: HomePlansEditorApplyInputV1Schema, outputSchema: HomePlansEditorReadV1Schema,
   }),
   homeDomainActionRow({
     id: 'home.billing.queue.list', approval: {result: 'required'},

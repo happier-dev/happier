@@ -25,6 +25,9 @@ import { registerHomeRetentionRoutes } from './homeRetentionRoutes';
 import { homeDomainActionPathForMethod } from '../actions/homeDomainActionRoute';
 import { resolveRateLimitEnvKeysForId } from '../../utils/apiRateLimitDefaults';
 import { applyStartupHomeEnvToProcess, loadStartupHomeEnv } from '@/app/home/settings/startupHomeEnv';
+import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
+import { readPlansConfig } from '@/app/plans/plansConfig';
+import { registerHomePlanEditorRoutes } from '@/app/plans/registerHomePlanEditorRoutes';
 
 const { trackApp, closeTrackedApps } = createAppCloseTracker();
 
@@ -52,6 +55,7 @@ function createTestApp() {
             }),
         }),
     });
+    registerHomePlanEditorRoutes(typed);
     return trackApp(typed);
 }
 
@@ -94,6 +98,59 @@ afterEach(async () => {
 });
 
 describe("Home settings routes", () => {
+    it('lets only an owner preview and apply a live Cloud limit while retaining catalog prices', async () => {
+        vi.stubEnv('HAPPIER_PLANS__CONFIG', 'cloud');
+        try {
+            const app = createTestApp();
+            const owner = await createAccount('owner');
+            const member = await createAccount('member');
+            const pro = HAPPIER_CLOUD_PLANS_CONFIG_V1.plans.find(plan => plan.id === 'pro');
+            if (!pro) throw new Error('missing Pro catalog plan');
+            const path = 'plans.pro.limits.includedManagedServers';
+            const next = (pro.limits.includedManagedServers ?? 0) + 1;
+            const read = await post(app, '/v1/home/plans/editor/read', owner.token, {});
+            expect(read.statusCode).toBe(200);
+            expect(read.json().fields).toContainEqual({ path, protocolDefault: pro.limits.includedManagedServers,
+                effectiveValue: pro.limits.includedManagedServers, isOverridden: false });
+            const bypass = await post(app, '/v1/home/settings/set', owner.token,
+                { expectedRevision: 0, values: { HAPPIER_PLANS__OVERRIDES: '{"v":1,"active":{}}' } });
+            expect(bypass.statusCode).toBe(400);
+            const denied = await post(app, '/v1/home/plans/editor/apply', member.token,
+                { expectedRevision: 0, changes: [{ path, value: next }] });
+            expect(denied.statusCode).toBe(403);
+            const preview = await post(app, '/v1/home/plans/editor/preview', owner.token,
+                { changes: [{ path, value: next }] });
+            expect(preview.statusCode).toBe(200);
+            expect(preview.json().impact.status).toBe('ok');
+            const applied = await post(app, '/v1/home/plans/editor/apply', owner.token,
+                { expectedRevision: 0, changes: [{ path, value: next }] });
+            expect(applied.statusCode).toBe(200);
+            const effective = readPlansConfig(await readHomeConfigEnv());
+            expect(effective.ok && effective.config?.plans.find(plan => plan.id === 'pro')?.limits.includedManagedServers).toBe(next);
+            expect(effective.ok && effective.config?.plans.find(plan => plan.id === 'pro')?.prices).toEqual(pro.prices);
+            const reset = await post(app, '/v1/home/plans/editor/preview', owner.token,
+                { changes: [{ path, reset: true }] });
+            expect(reset.statusCode).toBe(200);
+            expect(reset.json().impact.plans).toEqual(expect.arrayContaining([
+                expect.objectContaining({ planId: 'pro', changedLimits: expect.arrayContaining(['includedManagedServers']) }),
+            ]));
+            const resetApplied = await post(app, '/v1/home/plans/editor/apply', owner.token,
+                { expectedRevision: applied.json().revision, changes: [{ path, reset: true }] });
+            expect(resetApplied.statusCode).toBe(200);
+            expect(resetApplied.json().fields).toContainEqual({ path, protocolDefault: pro.limits.includedManagedServers,
+                effectiveValue: pro.limits.includedManagedServers, isOverridden: false });
+            const effectiveAt = new Date(Date.now() + 86_400_000).toISOString();
+            const scheduled = await post(app, '/v1/home/plans/editor/apply', owner.token,
+                { expectedRevision: resetApplied.json().revision, changes: [{ path, value: 0 }], effectiveAt });
+            expect(scheduled.statusCode).toBe(200);
+            expect(scheduled.json().scheduled?.effectiveAt).toBe(effectiveAt);
+            expect(scheduled.json().fields).toContainEqual({ path, protocolDefault: pro.limits.includedManagedServers,
+                effectiveValue: pro.limits.includedManagedServers, isOverridden: false });
+            vi.stubEnv('HAPPIER_PLANS__CONFIG', '');
+            const hidden = await post(app, '/v1/home/plans/editor/read', owner.token, {});
+            expect(hidden.statusCode).toBe(404);
+        } finally { vi.unstubAllEnvs(); }
+    });
     it('keeps public subpath links default-off and owner-controlled, with live values, revision safety and deployment locks', async () => {
         const key = 'HAPPIER_PUBLIC_SHARES_ALLOW_SUBPATH';
         vi.stubEnv(key, '');

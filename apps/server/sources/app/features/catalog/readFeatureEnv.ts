@@ -1131,6 +1131,7 @@ export function readPlansFeatureEnv(env: NodeJS.ProcessEnv) {
     plansEnabled: readServerConfig(env, FEATURE_CONFIG.plansEnabled),
     supporterEnabled: readServerConfig(env, FEATURE_CONFIG.supporterEnabled),
     plansConfigRaw: readServerConfig(env, FEATURE_CONFIG.plansConfig) ?? null,
+    plansOverridesRaw: readServerConfig(env, FEATURE_CONFIG.plansOverrides) ?? null,
     sessionPinsMax: readServerConfig(env, FEATURE_CONFIG.sessionPinsMax) ?? null,
     teamsMaxMembers: readServerConfig(env, FEATURE_CONFIG.teamsMaxMembers) ?? null,
   };

@@ -84,6 +84,22 @@ describe("Account plan state on a real database", () => {
         });
     });
 
+    it('reports a scheduled lowering only to an Account on the affected current plan', async () => {
+        const effectiveAt = new Date(Date.now() + DAY_MS).toISOString();
+        process.env.HAPPIER_PLANS__OVERRIDES = JSON.stringify({ v: 1, active: {}, scheduled: {
+            effectiveAt, values: { plans: { plus: { pinnedSessions: 100 } } },
+        } });
+        const affected = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`,
+            plan: 'plus', planSource: 'manual' } });
+        const unaffected = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`,
+            plan: 'lite', planSource: 'manual' } });
+        const affectedPlan = AccountPlanResponseV1Schema.parse((await getPlan(affected.id)).json());
+        const unaffectedPlan = AccountPlanResponseV1Schema.parse((await getPlan(unaffected.id)).json());
+        expect(affectedPlan.upcomingChange).toEqual({ effectiveAt,
+            changes: [{ path: 'plans.plus.limits.pinnedSessions', from: 500, to: 100 }] });
+        expect(unaffectedPlan.upcomingChange).toBeUndefined();
+    });
+
     it("projects live plan counts and available sandbox credits only on quota reads", async () => {
         const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
         await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: '{}' } });

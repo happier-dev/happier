@@ -13,6 +13,7 @@ export const FEATURE_ENV_KEYS = Object.freeze({
   plansEnabled: 'HAPPIER_FEATURE_PLANS__ENABLED',
   supporterEnabled: 'HAPPIER_FEATURE_SUPPORTER__ENABLED',
   plansConfig: 'HAPPIER_PLANS__CONFIG',
+  plansOverrides: 'HAPPIER_PLANS__OVERRIDES',
   sessionPinsMax: 'HAPPIER_SESSION_PINS__MAX',
   teamsMaxMembers: 'HAPPIER_TEAMS__MAX_MEMBERS',
   artifactAccountLimitBytes: 'HAPPIER_ARTIFACT_ACCOUNT_LIMIT_BYTES',

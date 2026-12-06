@@ -63,6 +63,8 @@ export const FEATURE_READER_DEFAULTS = {
     supporterEnabled: { type: 'boolean', default: true, sensitivity: 'plain', apply: 'live', editable: 'home' },
     plansConfig: { type: 'string', sensitivity: 'plain', apply: 'live', editable: 'home',
         description: 'Versioned JSON defining paid plans, grace, Team limits and supporter offers.' },
+    plansOverrides: { type: 'string', sensitivity: 'plain', apply: 'live', editable: 'home',
+        description: 'Sparse owner-edited plan limits and grace over the deployment catalog.' },
     sessionPinsMax: { type: 'int', bounds: { min: 0 }, sensitivity: 'plain', apply: 'live', editable: 'home',
         description: 'Maximum personal Session pins on the base tier.' },
     teamsMaxMembers: { type: 'int', bounds: { min: 1 }, sensitivity: 'plain', apply: 'live', editable: 'home',

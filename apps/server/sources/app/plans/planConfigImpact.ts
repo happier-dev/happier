@@ -38,7 +38,8 @@ export async function previewPlanConfigImpactInTx(tx: Tx, input: Readonly<{
     if (!parsed.success || !isDeepStrictEqual(immutablePlanFacts(parsed.data), immutablePlanFacts(table.config))) {
         return { status: 'invalid' };
     }
-    const candidateTable = resolveLimitTable({ ...input.env, HAPPIER_PLANS__CONFIG: JSON.stringify(parsed.data) });
+    const candidateTable = resolveLimitTable({ ...input.env, HAPPIER_PLANS__CONFIG: JSON.stringify(parsed.data),
+        HAPPIER_PLANS__OVERRIDES: undefined });
     if (!candidateTable.ok) return { status: 'invalid' };
     const graceChanged = table.graceDays !== candidateTable.graceDays;
     const plans: PlanImpact[] = [];

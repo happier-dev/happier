@@ -368,6 +368,13 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
   }),
   /** Present only for an explicit quota request, never on launch reads. */
   quota: z.optional(AccountPlanQuotaV1Schema),
+  /** A future reduction on this Account's current plan, for an inline Plans notice. */
+  upcomingChange: z.optional(z.object({
+    effectiveAt: z.iso.datetime(),
+    changes: z.array(z.object({
+      path: z.string(), from: z.nullable(z.int()), to: z.nullable(z.int()),
+    })),
+  })),
   /**
    * Read from the Account's `SupporterRecord`. False and null once revoked by a refund.
    * Never carries the supporter code: this response reaches agents.

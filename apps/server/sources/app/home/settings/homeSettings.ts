@@ -326,6 +326,7 @@ function isGovernanceRoutedEntry(entry: ServerConfigEntry): boolean {
  * applies until the next start.
  */
 export const REACHABILITY_ROUTED_SETTING_KEYS: ReadonlySet<string> = new Set(["HAPPIER_HOME_IROH_MODE"]);
+export const PLANS_ROUTED_SETTING_KEYS: ReadonlySet<string> = new Set(["HAPPIER_PLANS__OVERRIDES"]);
 
 export type HomeSettingsSetResult =
     | Readonly<{ status: "applied"; projection: HomeSettingsProjectionV1 }>
@@ -417,7 +418,7 @@ export async function setHomeSettingsInTx(
     if (!validation.ok) return { status: "invalid", key: validation.key, reason: validation.reason };
     for (const key of [...Object.keys(validation.values), ...Object.keys(validation.secrets)]) {
         if (isGovernanceRoutedEntry(registry[key]!)) return { status: "invalid", key, reason: "not_home_editable" };
-        if (REACHABILITY_ROUTED_SETTING_KEYS.has(key) && !input.routedKeys?.has(key)) {
+        if ((REACHABILITY_ROUTED_SETTING_KEYS.has(key) || PLANS_ROUTED_SETTING_KEYS.has(key)) && !input.routedKeys?.has(key)) {
             return { status: "invalid", key, reason: "not_home_editable" };
         }
     }
