@@ -951,7 +951,7 @@ export function useCreateNewSession(params: Readonly<{
                 && areServerAccountScopesEqual(latestParamsRef.current.targetAccountScope ?? latestParamsRef.current.draftScope, scope)
                 && (account === null || account.accountLifetime.isCurrent());
             const progress = (value: ManagedMachineCreationProgress) => {
-                if (isCurrent()) setManagedProgress({ signature, value });
+                if (isCurrent()) setManagedProgress({ signature: deletesManagedMachine ? readLaunchIntent(latestParamsRef.current) : signature, value });
             };
             if (!isDeferredManagedMachineAuthorPresetDraft(managedDraft) && managedDraft.archiveEffect !== 'keep'
                 && resolveMachineRetentionNativeIntentV1(managedDraft.archiveEffect, managedDraft.receipt.retentionCapabilities.supportedIntents) === null) {

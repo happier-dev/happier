@@ -1445,6 +1445,68 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             expect(spawnRequests).toEqual([]);
         } finally { await hook.unmount(); }
     });
+    it('shows a refused replacement Delete after prompt edits and keeps the failed draft', async () => {
+        const selection = await createManagedDraft();
+        const deleteReached = createDeferred<void>();
+        const deleteResult = createDeferred<void>();
+        managedMachine = { id: 'replace-paid', homeId: runtime.serverIdentityId, custodianAccountId: 'account-a',
+            launch: selection.receipt.launch, controller: selection.receipt.controller, enrolledMachineId: 'm1', allocation: 'bound',
+            resource: { contributionRef: selection.receipt.launch.provider, schemaVersion: 1, value: { nativeId: 'retained-native' } },
+            creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 4,
+            preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' }, machineSetup: { setup: { scripts: [{ body: 'echo setup' }] },
+                state: 'failed', errorCode: 'setup_failed' },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
+        managedDeleteSettings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.managed.delete': ['ui'] } });
+        managedActionHttp = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-pane.test',
+            serverIdentityId: runtime.serverIdentityId, accountId: 'account-a', machineId: 'controller',
+            installationId: 'installation', actionId: 'machines.managed.delete', tokenEpoch: 0,
+            execute: async (input, context) => {
+                managedDeleteRequests.push({ actionId: 'machines.managed.delete', target: context.target, input });
+                deleteReached.resolve();
+                await deleteResult.promise;
+                return { kind: 'refused', code: 'controller_unavailable',
+                    machineReferences: { homeId: runtime.serverIdentityId, machineId: 'm1', coverage: 'complete', references: [], unavailable: [] } };
+            },
+        });
+        const inputs = await readCurrentProjection();
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const scope = { serverId: runtime.serverId, accountId: 'account-a' };
+        storage.getState().applySettingsForScope(scope, { ...storage.getState().settings, actionsSettingsV1: managedDeleteSettings }, 1);
+        const { Modal } = await import('@/modal');
+        const retired = vi.fn();
+        const hook = await mount(inputs, false, {
+            managedMachineSelection: selection,
+            managedMachineAcquisition: { requestId: 'replaced-send', selection: selection.selection, managedId: 'replace-paid' },
+            launchUserAttemptId: 'replaced-send', onLaunchUserAttemptIdChange: () => {},
+            onManagedMachineAcquisitionChange: () => {}, onManagedMachineEnrolled: async () => {}, onManagedMachineDeleteRequested: retired,
+        }, params => ({ ...params,
+            launchIntentSignature: params.promptStore.getPrompt(),
+            readLaunchIntentSignature: () => params.promptStore.getPrompt(),
+        }));
+        try {
+            await act(async () => { await hook.getCurrent().handleCreateSession({ inputTextOverride: 'Held prompt' }); });
+            await vi.waitFor(() => expect(hook.getCurrent().managedMachineCreationProgress)
+                .toMatchObject({ kind: 'failed', code: 'setup_failed' }));
+            hook.params.promptStore.setPrompt('Edited before replacement');
+            vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+            const replaced = vi.fn();
+            let releasing: Promise<void> | undefined;
+            await act(async () => { releasing = hook.getCurrent().releaseFailedCreationThen(replaced); });
+            await deleteReached.promise;
+            await act(async () => {
+                hook.params.promptStore.setPrompt('Preserve edits made during Delete too');
+                await hook.rerender({ ...hook.params });
+            });
+            await act(async () => { deleteResult.resolve(); await releasing; });
+            expect(replaced).not.toHaveBeenCalled();
+            expect(retired).not.toHaveBeenCalled();
+            expect(hook.params.promptStore.getPrompt()).toBe('Preserve edits made during Delete too');
+            expect(hook.params.managedMachineAcquisition?.managedId).toBe('replace-paid');
+            expect(hook.getCurrent().managedMachineCreationProgress)
+                .toMatchObject({ kind: 'failed', code: 'controller_unavailable' });
+            expect(spawnRequests).toEqual([]);
+        } finally { deleteResult.resolve(); await hook.unmount(); }
+    });
     it.each(['settled', 'in-flight', 'same-turn'] as const)('activates retained ordinary purpose defaults only after the selected Machine supplies an admitted Agent descriptor (%s generic read)', async (phase) => {
         retainedPurposeDefaults = { connectedServicesDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {
             codex: { v: 1, bindingsByServiceId: { 'openai-codex': { source: 'connected', selection: 'profile', profileId: 'work' } } },
