@@ -1603,6 +1603,18 @@ export async function sendSessionMessage(
   // causal turn. Display-only answer attribution never selects receiver policy.
   const senderSessionId = protectedAdmission ? readSessionInputSenderSessionIdV1(protectedAdmission.request) : undefined;
   const discussionAddressing = protectedAdmission?.request.discussionAddressing;
+  const informationDelivery = params.informationDelivery !== undefined;
+  // Exact Execution Runs retain their own lifecycle and turn availability.
+  const receiverControlled = executionRunRecipient === undefined
+    && (informationDelivery || senderSessionId !== undefined || discussionAddressing !== undefined);
+  if (receiverControlled && params.requestedAction?.kind === 'steer_now') {
+    // Receiver-controlled delivery may wait for a new turn. An exact steer cannot.
+    return { ok: false, code: 'admission_rejected', admissionResult: {
+      status: 'rejected', code: 'session_input_invalid', effectAttempted: false,
+      failureCause: { phase: 'session.message.send', errorClass: 'UnknownThrownValue', errorCode: 'unsupported_action',
+        nativeErrorCode: 'steering_unavailable', httpStatus: null },
+    } };
+  }
   const followOriginal = protectedAdmission?.request.v === 1
     && (discussionAddressing !== undefined || protectedAdmission.request.followDeliveryV1 !== undefined);
   let receiverPolicyAvailable = true;
@@ -1680,12 +1692,6 @@ export async function sendSessionMessage(
       : inputRecord.meta, recipient),
   } as const;
 
-  const informationDelivery = params.informationDelivery !== undefined;
-  // Exact Execution Runs retain their own lifecycle and turn availability;
-  // their input does not enter Session check-in accounting. Parent Session
-  // turns are counted separately, so its receiver projection is not a Run gate.
-  const receiverControlled = executionRunRecipient === undefined
-    && (informationDelivery || senderSessionId !== undefined || discussionAddressing !== undefined);
   const explicitSessionSend = executionRunRecipient === undefined && params.explicitMessageSend === true;
   const stop = receiverControlled || explicitSessionSend ? readSessionExplicitStopV1FromMetadata(decryptedMetadata) : null;
   const explicitSendHasHold = explicitSessionSend && stop !== null && !('status' in stop);

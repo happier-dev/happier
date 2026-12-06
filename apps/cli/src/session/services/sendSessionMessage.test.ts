@@ -41,6 +41,64 @@ function serveTranscriptPages(
 }
 
 describe('sendSessionMessage', () => {
+    it.each([
+        { name: 'refuses a causal same-Session steer before it creates queued input', causal: true, kind: 'steer_now', outcome: 'refused' },
+        { name: 'keeps a person-authored mid-turn steer as steer_now', causal: false, kind: 'steer_now', outcome: 'home' },
+        { name: 'keeps a causal Pending Send queued for later delivery', causal: true, kind: 'enqueue', outcome: 'machine' },
+    ] as const)('$name', async ({ causal, kind, outcome }) => {
+        vi.doUnmock('@/api/session/pendingQueueV2Transport');
+        const { createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } = await import('@/testkit/backends/sessionFixtures');
+        const { runWithServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
+        const { SessionInputEnqueueResultV1Schema } = await import('@happier-dev/protocol/sessions/messages/sessionInputAdmission');
+        const { sendSessionMessage } = await import('./sendSessionMessage');
+        const sessionId = 'c111111111111111111111111';
+        const serverUrl = 'https://causal-steer.test';
+        const session = createSessionRecordFixture({ id: sessionId, active: true, latestTurnStatus: 'in_progress', encryptionMode: 'plain', metadataLayoutVersion: 1,
+            metadata: JSON.stringify({ v: 1 }), share: null,
+            ownerMetadata: { t: 'plain', v: { v: 1, workspace: { path: '/repo', machineId: 'machine-session' } } } });
+        vi.spyOn(axios, 'get').mockImplementation(async url => {
+            if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+            if (String(url) === `${serverUrl}/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
+            throw new Error('Unexpected Home read');
+        });
+        const localId = 'exact-steer-input';
+        const pendingUrl = `${serverUrl}/v2/sessions/${sessionId}/pending`;
+        const writeToHome = vi.spyOn(axios, 'post').mockImplementation(async url => {
+            if (String(url) !== pendingUrl) throw new Error('Unexpected Home write');
+            return { status: 200, data: { didWrite: true, message: { localId } } };
+        });
+        const admitOnMachine = vi.fn(async () => ({ status: 'accepted' as const, localId }));
+        const result = await runWithServerHttpBaseUrl(serverUrl, () => sendSessionMessage({
+            credentials: { token: 'token', encryption: null }, idOrPrefix: sessionId,
+            message: 'Input for this Session', localId, wait: false, timeoutMs: 10_000,
+            requestedAction: { v: 1, kind }, executionAuthority: causal ? 'account_automation' : 'present_user',
+            ...(causal ? { inputAdmission: {
+                request: { v: 1, producer: 'sessionAction',
+                    sourceSession: { sourceSessionId: sessionId, sourceTurnId: 'source-turn', via: 'action' }, permission: {} },
+                provenance: { v: 1, kind: 'happierSession', sourceSessionId: sessionId, via: 'action' },
+            } } : {}),
+            machineAdmissionTransport: admitOnMachine,
+        }));
+
+        if (outcome === 'refused') {
+            expect(result.ok).toBe(false);
+            expect(SessionInputEnqueueResultV1Schema.parse(result.admissionResult)).toMatchObject({
+                status: 'rejected', code: 'session_input_invalid', effectAttempted: false,
+                failureCause: { nativeErrorCode: 'steering_unavailable' },
+            });
+            expect(admitOnMachine).not.toHaveBeenCalled();
+            expect(writeToHome).not.toHaveBeenCalled();
+            return;
+        }
+        expect(result).toMatchObject({ ok: true, localId });
+        const pendingInput = expect.objectContaining({ localId, requestedAction: { v: 1, kind } });
+        if (outcome === 'home') {
+            expect(writeToHome).toHaveBeenCalledExactlyOnceWith(pendingUrl, pendingInput, expect.anything());
+        } else {
+            expect(admitOnMachine).toHaveBeenCalledExactlyOnceWith(pendingInput, expect.anything());
+        }
+    });
+
     it('admits causal Session input without an optional caller through its source Machine', async () => {
         const { createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } = await import('@/testkit/backends/sessionFixtures');
         const { runWithServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
