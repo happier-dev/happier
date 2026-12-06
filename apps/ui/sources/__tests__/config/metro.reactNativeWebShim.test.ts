@@ -158,6 +158,19 @@ describe('metro.config.js (web)', () => {
                 const privateThemingRoot = join(pierreRoot, 'node_modules/@pierre/theming');
                 const theming = JSON.parse(readFileSync(join(themingRoot, 'package.json'), 'utf8'));
                 const expected = resolve(themingRoot, theming.exports['./themes'].import);
+                const protocolDir = join(repoRoot, 'packages/protocol');
+                const protocolRequire = createRequire(join(protocolDir, 'package.json'));
+                const hybridPath = protocolRequire.resolve('@noble/post-quantum/hybrid.js');
+                const hybridRequire = createRequire(hybridPath);
+                const curvesRequest = '@noble/curves/utils.js';
+                const privateCurves = hybridRequire.resolve(curvesRequest);
+                const protocolCurvesRoot = getInstalledPackageDir('@noble/curves', protocolDir);
+                const protocolCurves = JSON.parse(readFileSync(join(protocolCurvesRoot, 'package.json'), 'utf8'));
+                const protocolCurvesRequest = '@noble/curves/ed25519';
+                const protocolCurvesEntry = resolve(protocolCurvesRoot, protocolCurves.exports['./ed25519'].import);
+                const hashesRequest = '@noble/hashes/utils.js';
+                const privateHashes = createRequire(privateCurves).resolve(hashesRequest);
+                expect(privateCurves).not.toBe(protocolRequire.resolve(curvesRequest));
                 for (const dev of [true, false]) {
                     const modeConfig = loadMetroConfig(uiDir, {
                         CI: dev ? null : '1',
@@ -170,14 +183,14 @@ describe('metro.config.js (web)', () => {
                     );
                     // Model the real crawl boundary on the filesystem adapter;
                     // a direct filesystem fallback must not hide excluded files.
-                    const pierreContext: ResolutionContext = {
+                    const installedPackageContext: ResolutionContext = {
                         ...context, ...modeConfig.resolver,
                         assetExts: context.assetExts, dev, isESMImport: true,
                         resolveRequest: resolveMetro,
                         nodeModulesPaths: modeConfig.resolver.nodeModulesPaths ?? [],
-                        originModulePath: join(pierreRoot, 'dist/highlighter/shared_highlighter.js'),
                         fileSystemLookup: (file) => isBlocked(file) ? { exists: false } : context.fileSystemLookup(file),
                     };
+                    const pierreContext = { ...installedPackageContext, originModulePath: join(pierreRoot, 'dist/highlighter/shared_highlighter.js') };
                     expect(modeConfig.resolver.resolveRequest(pierreContext, '@pierre/theming/themes', 'web')).toEqual({
                         type: 'sourceFile', filePath: expected,
                     });
@@ -190,6 +203,17 @@ describe('metro.config.js (web)', () => {
                     expect(isBlocked(join(privateThemingRoot, 'node_modules/react/index.js'))).toBe(true);
                     expect(isBlocked(String.raw`C:\repo\apps\ui\node_modules\@pierre\diffs\node_modules\@pierre\theming\dist\themes.js`)).toBe(false);
                     expect(isBlocked(String.raw`C:\repo\apps\ui\node_modules\@pierre\diffs\node_modules\@pierre\theming-other\dist\themes.js`)).toBe(true);
+
+                    // The bundle must reach the private dependency and its transitive hash
+                    // implementation. The ordinary Protocol caller still uses its own curves.
+                    for (const [originModulePath, specifier, filePath] of [
+                        [hybridPath, curvesRequest, privateCurves],
+                        [privateCurves, hashesRequest, privateHashes],
+                        [join(protocolDir, 'src/crypto/boxBundle.ts'), protocolCurvesRequest, protocolCurvesEntry],
+                    ]) {
+                        expect(modeConfig.resolver.resolveRequest({ ...installedPackageContext, originModulePath }, specifier, platform))
+                            .toEqual({ type: 'sourceFile', filePath });
+                    }
                 }
             }
         } finally {

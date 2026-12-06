@@ -493,10 +493,12 @@ const workspaceNodeModulesBlockList = new RegExp([
 // React Native, and narrowed Metro runs must still crawl the resolved source files.
 // Pierre also declares an ESM-only private theming package. Retain that exact
 // subtree (and its scope directory) so Metro can apply its public exports.
+// Noble's post-quantum package likewise needs its private Noble dependencies;
+// the app's older Noble packages cannot initialize the hybrid KEM.
 // A dependency generation's own tree (`.happier/deps/node_modules/<generation>/node_modules`,
 // the real path behind every linked node_modules) is a top-level tree, not a nested copy.
 const nestedDependencyNodeModulesBlockList =
-  /(?<![\\/]\.happier[\\/]deps)[\\/]node_modules[\\/](?!react-native[\\/]node_modules[\\/]@react-native[\\/]|@pierre[\\/]diffs[\\/]node_modules[\\/]@pierre(?:[\\/]theming(?:[\\/]|$)|$))(?:@[^\\/]+[\\/])?[^\\/]+[\\/]node_modules[\\/]/;
+  /(?<![\\/]\.happier[\\/]deps)[\\/]node_modules[\\/](?!react-native[\\/]node_modules[\\/]@react-native[\\/]|@pierre[\\/]diffs[\\/]node_modules[\\/]@pierre(?:[\\/]theming(?:[\\/]|$)|$)|@noble[\\/]post-quantum[\\/]node_modules[\\/]@noble(?:[\\/]|$))(?:@[^\\/]+[\\/])?[^\\/]+[\\/]node_modules[\\/]/;
 const existingBlockList = config.resolver.blockList;
 const inheritedBlockList = Array.isArray(existingBlockList) ? existingBlockList : existingBlockList ? [existingBlockList] : [];
 config.resolver.blockList = [
@@ -1002,6 +1004,12 @@ const resolveAppRequest = (context, moduleName, platform) => {
       ...context,
       nodeModulesPaths: [path.join(pierrePackageRoot, "node_modules"), ...(context.nodeModulesPaths ?? [])],
     };
+  }
+  // Keep the installed version of Noble's private dependency graph in narrowed
+  // builds, while React and other peers still resolve through the app roots.
+  if (context?.disableHierarchicalLookup && moduleName.startsWith("@noble/")
+    && /[\\/]node_modules[\\/]@noble[\\/]/u.test(context.originModulePath ?? "")) {
+    context = { ...context, disableHierarchicalLookup: false };
   }
   // Expo CLI normally projects this platform fact before delegating to Metro,
   // but other legitimate consumers of the canonical config (release/proof
