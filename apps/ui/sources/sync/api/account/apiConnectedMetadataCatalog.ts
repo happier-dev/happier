@@ -1,3 +1,4 @@
+import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
 import { connectedMetadataSourceNeedsCleanupV1, loadConnectedMetadataCatalogV1, type ConnectedMetadataCatalogV1 } from '@happier-dev/protocol/connect/connectedMetadataCatalogV1';
 import {
     CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1,
@@ -217,15 +218,28 @@ async function readConnectedMetadataCatalog(context: ConnectedMetadataAccountCon
         const readInitializationAuthority = () => initializationAuthority ??= readCatalogStorage(context, 'fresh-authority', signal);
         let disclosed: ConnectedMetadataCatalogV1 | undefined;
         const onReady = publication?.onReady;
+        const publish = onReady ? async (catalog: ConnectedMetadataCatalogV1) => {
+            await assertModeCurrentForDisclosure(context, mode, signal);
+            onReady(catalog, context.accountLifetime.isCurrent);
+            disclosed = catalog;
+        } : undefined;
         const result = await loadConnectedMetadataCatalogV1({ mode, material, signal,
         readPresentationRow: () => apiReadConnectedPresentationRow(captured, signal),
         readAcknowledgementsRow: () => apiReadConnectedAcknowledgementsRow(captured, signal),
         hasPendingCleanup: publication?.hasPendingCleanup,
-        ...(onReady ? { onReadyBeforeCleanup: async catalog => {
-            await assertModeCurrentForDisclosure(context, mode, signal);
-            onReady(catalog, context.accountLifetime.isCurrent);
-            disclosed = catalog;
-        } } : {}),
+        ...(publish ? {
+            onReadyBeforeCleanup: publish,
+            beforeMaintenance: async projection => {
+                if (isLaunchUsable()) return true;
+                const hasPendingCleanup = publication?.hasPendingCleanup?.();
+                if (projection) await publish(projection);
+                if (hasPendingCleanup) return false;
+                await whenLaunchUsable();
+                throwIfAborted(signal);
+                context.assertCurrent();
+                return true;
+            },
+        } : {}),
         ...(maintenance ? { transfer: {
             needsSourceCleanup: () => connectedMetadataSourceNeedsCleanupV1({
                 rawSettings: readRetainedAccountSettingsRaw({ serverId: context.serverId, accountId: context.accountId }),

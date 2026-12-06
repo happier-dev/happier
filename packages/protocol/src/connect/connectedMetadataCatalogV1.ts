@@ -36,6 +36,8 @@ export type ConnectedMetadataLoadInputV1 = Readonly<{
     readAcknowledgementsRow(): Promise<z.infer<typeof ConnectedAcknowledgementsRowReadResponseV1Schema>>;
     transfer?: ConnectedMetadataSourceTransferV1;
     onReadyBeforeCleanup?: (catalog: ConnectedMetadataCatalogV1) => Promise<void>;
+    /** Allow an observing host to publish retained rows and wait before activation or cleanup. */
+    beforeMaintenance?: (retainedProjection?: ConnectedMetadataCatalogV1) => Promise<boolean>;
     hasPendingCleanup?: () => boolean;
 }>;
 type PresentationRead = z.infer<typeof ConnectedPresentationRowReadResponseV1Schema>;
@@ -100,6 +102,8 @@ export async function loadConnectedMetadataCatalogV1(input: ConnectedMetadataLoa
     if (published) {
         await input.onReadyBeforeCleanup?.(catalog);
         if (input.hasPendingCleanup?.() || transfer.needsSourceCleanup?.() === false) return catalog;
+        if (input.beforeMaintenance && !await input.beforeMaintenance()) return catalog;
+        if (input.signal?.aborted) return unavailable('cancelled');
     }
     let source: Awaited<ReturnType<ConnectedMetadataSourceTransferV1['readSourceSnapshot']>>;
     try { source = await transfer.readSourceSnapshot(); }
@@ -123,6 +127,23 @@ export async function loadConnectedMetadataCatalogV1(input: ConnectedMetadataLoa
     if (inventoryUnavailable) {
         if (Object.hasOwn(source.raw, CONNECTED_PRESENTATION_SOURCE_ROOTS_V1[0])) presentationDiagnostics.push({ root: CONNECTED_PRESENTATION_SOURCE_ROOTS_V1[0], reason: 'inventory-unavailable' });
         if (Object.hasOwn(source.raw, CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1[0])) acknowledgementDiagnostics.push({ root: CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1[0], reason: 'inventory-unavailable' });
+    }
+    const withRetainedRows = (projection: ConnectedMetadataCatalogV1, presentationFailure?: string,
+        acknowledgementFailure?: string): ConnectedMetadataCatalogV1 => ({
+        ...projection,
+        ...(rows.presentation.status === 'absent' && projection.presentation.status !== 'ready' ? { presentation: {
+            status: 'partial' as const, entries: retained.presentation.entries, revision: 'absent' as const,
+            diagnostics: presentationDiagnostics.length ? presentationDiagnostics : [{ root: CONNECTED_PRESENTATION_SOURCE_ROOTS_V1[0], reason: presentationFailure ?? 'authority-not-confirmed' }],
+        } } : {}),
+        ...(rows.acknowledgements.status === 'absent' && projection.acknowledgements.status !== 'ready' ? { acknowledgements: {
+            status: 'partial' as const, entries: retained.acknowledgements.entries, revision: 'absent' as const,
+            diagnostics: acknowledgementDiagnostics.length ? acknowledgementDiagnostics : [{ root: CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1[0], reason: acknowledgementFailure ?? 'authority-not-confirmed' }],
+        } } : {}),
+    });
+    if (!published && input.beforeMaintenance) {
+        const projection = withRetainedRows(catalog);
+        if (!await input.beforeMaintenance(projection)) return projection;
+        if (input.signal?.aborted) return unavailable('cancelled');
     }
     let presentationFailure: string | undefined;
     let acknowledgementFailure: string | undefined;
@@ -149,11 +170,8 @@ export async function loadConnectedMetadataCatalogV1(input: ConnectedMetadataLoa
             : Promise.resolve(null),
     ]);
     if (input.signal?.aborted) return unavailable('cancelled');
-    let presentationUpdated = false;
-    let acknowledgementUpdated = false;
     if (presentationOutcome) {
         if (presentationOutcome.status === 'initialized') {
-            presentationUpdated = true;
             catalog = { ...catalog, presentation: presentationOutcome.value };
         } else {
             if (presentationOutcome.threw) presentationFailure = 'unreachable';
@@ -166,7 +184,6 @@ export async function loadConnectedMetadataCatalogV1(input: ConnectedMetadataLoa
     }
     if (acknowledgementOutcome) {
         if (acknowledgementOutcome.status === 'initialized') {
-            acknowledgementUpdated = true;
             catalog = { ...catalog, acknowledgements: acknowledgementOutcome.value };
         } else {
             if (acknowledgementOutcome.threw) acknowledgementFailure = 'unreachable';
@@ -177,10 +194,7 @@ export async function loadConnectedMetadataCatalogV1(input: ConnectedMetadataLoa
             catalog = { ...catalog, acknowledgements: acknowledgementSnapshot(input, acknowledgementOutcome.value) };
         }
     }
-    if (missingPresentation && !presentationUpdated && rows.presentation?.status === 'absent') catalog = { ...catalog, presentation: { status: 'partial', entries: retained.presentation.entries, revision: 'absent',
-        diagnostics: presentationDiagnostics.length ? presentationDiagnostics : [{ root: CONNECTED_PRESENTATION_SOURCE_ROOTS_V1[0], reason: presentationFailure ?? 'authority-not-confirmed' }] } };
-    if (missingAcknowledgements && !acknowledgementUpdated && rows.acknowledgements?.status === 'absent') catalog = { ...catalog, acknowledgements: { status: 'partial', entries: retained.acknowledgements.entries, revision: 'absent',
-        diagnostics: acknowledgementDiagnostics.length ? acknowledgementDiagnostics : [{ root: CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1[0], reason: acknowledgementFailure ?? 'authority-not-confirmed' }] } };
+    catalog = withRetainedRows(catalog, presentationFailure, acknowledgementFailure);
     if (!published) await input.onReadyBeforeCleanup?.(catalog);
     if (input.hasPendingCleanup?.()) return catalog;
     const raw = { ...source.raw };

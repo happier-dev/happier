@@ -11,6 +11,40 @@ function input(): ConnectedMetadataLoadInputV1 {
 }
 
 describe('connected metadata catalog destination authority', () => {
+    it('keeps retained labels readable while deferring destination activation', async () => {
+        let activate!: () => void;
+        const usable = new Promise<void>(resolve => { activate = resolve; });
+        let published!: (catalog: Awaited<ReturnType<typeof loadConnectedMetadataCatalogV1>>) => void;
+        const projection = new Promise<Awaited<ReturnType<typeof loadConnectedMetadataCatalogV1>>>(resolve => { published = resolve; });
+        const writes: unknown[] = [];
+        const load = loadConnectedMetadataCatalogV1({ ...input(),
+            readPresentationRow: async () => ({ status: 'absent' }),
+            beforeMaintenance: async catalog => {
+                if (catalog) published(catalog);
+                await usable;
+                return true;
+            },
+            transfer: {
+                readSourceSnapshot: async () => ({ raw: { connectedServicesProfileLabelByKey: { 'openai-codex/default': 'Retained label' } }, version: 12 }),
+                readInventory: async () => ({ entities: [subject], agents: [] }),
+                initializePresentation: async packet => { writes.push(packet); return { status: 'updated', revision: 1, cursor: 1 }; },
+                initializeAcknowledgements: async () => { throw new Error('Deleted authority must not be reseeded'); },
+                replaceSource: async () => ({ status: 'applied', settingsVersion: 13 }),
+                normalizeHistory: async () => ({ status: 'complete' }),
+            },
+        });
+        try {
+            const first = await Promise.race([projection, load]);
+            expect(writes).toHaveLength(0);
+            expect(first).toMatchObject({
+                presentation: { status: 'partial', revision: 'absent', entries: [{ subject, label: 'Retained label' }] },
+                acknowledgements: { status: 'ready', revision: 8, entries: [] },
+            });
+        } finally { activate(); }
+        expect(await load).toMatchObject({ presentation: { status: 'ready', revision: 1 }, cleanup: { status: 'complete' } });
+        expect(writes).toMatchObject([{ expectedRevision: 'absent', sourceSettingsVersion: 12 }]);
+    });
+
     it('skips the finished source pass for published rows only when the admitted raw Settings proves no retained root', async () => {
         const counts = { sourceReads: 0, historyPasses: 0, initialized: 0 };
         let raw: Record<string, unknown> = { connectedServicesProfileLabelByKey: { 'openai-codex/default': 'Retained 0.2 label' } };
