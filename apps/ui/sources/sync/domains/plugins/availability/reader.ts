@@ -3055,7 +3055,10 @@ export function createPluginAccountAvailabilityReaderStore(input: (Readonly<{
         const full: string[] = [];
         const targeted: Promise<void>[] = [];
         for (const bundle of hostBundledUi) {
-            if (bundle.pluginId !== pluginId && !bundle.targetedPluginIds?.includes(pluginId)) continue;
+            const suppliesTarget = bundle.targetedPluginIds?.includes(pluginId) === true;
+            const ownsTarget = bundle.pluginId === pluginId
+                && (!targetedOnly || bundle.declaredExecution?.contributionPoints !== false);
+            if (!ownsTarget && !suppliesTarget) continue;
             const current = state && readAccountExecutionSelection(state, state.scope, bundle.pluginId);
             if (current?.kind !== 'unavailable' || current.code !== 'plugin_ui_declaration_pending') continue;
             const loader = targetedOnly ? bundle.loadTargetedDeclarations?.[pluginId] : undefined;

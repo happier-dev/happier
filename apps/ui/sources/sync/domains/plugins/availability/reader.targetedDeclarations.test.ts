@@ -7,6 +7,31 @@ import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plu
 import { createPluginAccountAvailabilityReaderStore } from './reader';
 import type { PluginHostBundledUiTargetedDeclaration } from './bundledPluginUiArtifactInventory';
 
+it('keeps the mounted target declaration unloaded when its packaged inventory has no target points', async () => {
+    const pluginId = 'com.acme.no-points';
+    const manifest = PluginPortableReleaseManifestV1Schema.parse({
+        schemaVersion: 2, version: '1.0.0', id: pluginId, displayName: 'No points', runtime: { apiVersion: 1 },
+        contributes: {},
+    });
+    const identity = { pluginId, pluginVersion: '1.0.0', packageName: '@acme/no-points',
+        displayName: 'No points', entriesById: {} };
+    const loadDeclaration = vi.fn(async () => ({ ...identity, normalizedManifest: manifest }));
+    const scope = { serverId: 'srv-test', accountId: 'account-test' };
+    const store = createPluginAccountAvailabilityReaderStore({ hostBundledUi: [{
+        ...identity, presentationManifest: manifest, loadDeclaration, targetedPluginIds: [],
+        declaredExecution: { daemonActions: false, contributionPoints: false },
+    }] });
+    store.replace({ scope, snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+    const reader = store.bind(scope);
+
+    await reader.ensureAccountTargetDeclarations(pluginId, { targetedOnly: true });
+
+    expect(reader.readCurrentAccountTargetedDeclarations(pluginId)).toEqual([]);
+    expect(loadDeclaration).not.toHaveBeenCalled();
+    expect(await reader.ensureCurrentAccountExecution(pluginId)).toMatchObject({ kind: 'available', manifest });
+    expect(loadDeclaration).toHaveBeenCalledTimes(1);
+});
+
 it('resolves target points, renderers and operations without acquiring execution declarations', async () => {
     const targetId = 'com.acme.channels';
     const supplierId = 'com.acme.supplier';
