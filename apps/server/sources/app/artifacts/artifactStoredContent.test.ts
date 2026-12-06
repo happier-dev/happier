@@ -3,6 +3,7 @@ import {
     encodePlainArtifactStoredContent,
 } from "@happier-dev/protocol";
 import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
+import { createXWingDraft11Recipient, loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -24,13 +25,20 @@ beforeAll(async () => {
 });
 afterAll(() => vi.unstubAllEnvs());
 
-it("admits protected Artifact writes only with an exact owner envelope", () => {
+it("admits protected Artifact writes only with an exact owner envelope", async () => {
     const dataKey = tweetnacl.randomBytes(32);
     const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({
         dataKey, recipientPublicKey: tweetnacl.box.keyPair().publicKey, randomBytes: tweetnacl.randomBytes,
     });
     const content = { mode: "e2ee" as const, header: Uint8Array.of(128), body: Uint8Array.of(129) };
     expect(artifactStoredContentMatchesAccountMode({ ...content, dataEncryptionKey: ownerEnvelope })).toBe(true);
+    const selfEnvelope = sealEncryptedDataKeyEnvelopeV1({ suite: "self", purpose: "artifact", dataKey,
+        contentRoot: tweetnacl.randomBytes(32), randomBytes: tweetnacl.randomBytes });
+    const recipient = await createXWingDraft11Recipient(tweetnacl.randomBytes(32));
+    const otherEnvelope = sealEncryptedDataKeyEnvelopeV1({ suite: "other", purpose: "artifact", dataKey,
+        recipientPublicKey: recipient.publicKey, kem: await loadXWingDraft11(), randomBytes: tweetnacl.randomBytes });
+    expect(artifactStoredContentMatchesAccountMode({ ...content, dataEncryptionKey: selfEnvelope })).toBe(true);
+    expect(artifactStoredContentMatchesAccountMode({ ...content, dataEncryptionKey: otherEnvelope })).toBe(false);
     expect(artifactStoredContentMatchesAccountMode({
         ...content, dataEncryptionKey: ownerEnvelope.subarray(0, -1),
     })).toBe(false);
