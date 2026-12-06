@@ -45,9 +45,7 @@ import {
   resolveSessionCapabilitiesForDirectory,
 } from '../servers/resolveSessionCapabilitiesForDirectory';
 import { RemoteMcpAuthenticationRequiredError } from '../bridges/remoteMcpAuthenticationFailure';
-import {
-  deriveSettingsSecretsReadKeysForCredentials,
-} from '@/settings/secrets/settingsSecretsKey';
+import { readAccountSettingsSecretReadCustody } from '@/settings/secrets/settingsSecretsKey';
 import { listSelectedMcpSharedSecretReferences, materializeMcpServerConfigRecord } from '../servers/materializeMcpServerConfigRecord';
 import { mergeWithBuiltInHappierMcpServer } from '../servers/mergeWithBuiltInHappierMcpServer';
 import {
@@ -786,7 +784,6 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
       mcpServers: advertisedBuiltInMcpServers };
   }
 
-  const settingsSecretsReadKeys = deriveSettingsSecretsReadKeysForCredentials(accountCredentials);
   const invocationSnapshot = operationContext ? operationContext.readSnapshot() : accountSnapshot;
   if (!catalogIsCurrent()) {
     await ownedBridge.stop();
@@ -801,7 +798,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
       references: listSelectedMcpSharedSecretReferences(resolvedSelection.selectedServersByName), operationContext, signal: sourceSignal, secretSources: pluginRegistry?.secretSources })
     : createSavedSecretMaterializerV1({
     accountSettings,
-    settingsSecretsReadKeys,
+    ...readAccountSettingsSecretReadCustody(accountCredentials),
     resources: savedSecretResources,
     resourceCatalogState: savedSecretCatalogState,
   });

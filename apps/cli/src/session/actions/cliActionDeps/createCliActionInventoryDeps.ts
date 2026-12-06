@@ -45,7 +45,7 @@ import type { projectSpawnMcpServersPreviewInventory } from '@happier-dev/sessio
 import type { createCliSettingsCatalogServices } from '../settingsCatalogServices';
 import { encodeScmDiffSummaryModelOverride, readScmDiffSummaryRunnerCatalogId, readScmDiffSummaryRunnerChoice, ScmDiffSummaryModelCatalogObservationV1Schema } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
 import {
-  type SessionStoredContentCryptoContext,
+  type SessionMetadataCryptoContext,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 
 import { createMachineInventoryProbe } from './probeMachineInventory';
@@ -367,7 +367,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
     exactMachine?: true;
     timeoutMs?: number | null;
   }>) => Promise<unknown>;
-}> & SessionStoredContentCryptoContext) {
+}> & SessionMetadataCryptoContext) {
   const metadataReaders = new Map<string, () => Promise<Record<string, unknown> | null>>();
   if (params.readCurrentSessionMetadata) metadataReaders.set(params.sessionId, params.readCurrentSessionMetadata);
 

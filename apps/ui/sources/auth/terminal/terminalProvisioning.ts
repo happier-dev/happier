@@ -1,9 +1,18 @@
 import {
+    sealTerminalProvisioningV3Response,
     sealTerminalProvisioningV3TokenOnlyPayload,
     sealTerminalProvisioningV3Payload,
+    type TerminalProvisioningV2Response,
 } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
 
 import { getRandomBytes } from '@/platform/cryptoRandom';
+
+export function buildTerminalProvisioningV3Response(
+    params: Omit<Parameters<typeof sealTerminalProvisioningV3Response>[0], 'randomBytes'>,
+    material: TerminalProvisioningV2Response,
+): Uint8Array {
+    return sealTerminalProvisioningV3Response({ ...params, randomBytes: getRandomBytes }, material);
+}
 
 export function buildTerminalResponseV3(params: Readonly<{
     contentPrivateKey: Uint8Array;

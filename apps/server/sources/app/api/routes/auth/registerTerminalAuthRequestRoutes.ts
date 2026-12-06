@@ -373,10 +373,11 @@ export function registerTerminalAuthRequestRoutes(
             });
             if (claim.count === 0) return { status: "consumed" } as const;
 
-            // Minting failure rolls back the claim. Only a consumed, hardened
-            // data-key claim can establish pairing provenance for the sign-in.
+            // Minting failure rolls back the claim. Pairing provenance requires
+            // a consumed, hardened claim carrying the Account's active content custody.
+            const provisioningKind = inspectProvisioningResponseKind(response);
             const terminalPairingClaimConsumedV1 = authRequest.deploymentAppEnrollment === null
-                && inspectProvisioningResponseKind(response) === "dataKey";
+                && (provisioningKind === "dataKey" || provisioningKind === "rotatedContent");
             const token = await auth.createTokenInTx(tx, responseAccountId, {
                 session: authRequest.id,
                 ...(authRequest.deploymentAppEnrollment !== null
@@ -410,7 +411,7 @@ export function registerTerminalAuthRequestRoutes(
             body: z.strictObject({
                 response: z.string(),
                 publicKey: z.string(),
-                responseKind: z.optional(z.enum(["tokenOnly", "dataKey"])),
+                responseKind: z.optional(z.enum(["tokenOnly", "dataKey", "rotatedContent"])),
                 authorizeUnattendedTeamAccess: z.optional(z.boolean()),
             }),
             response: {
@@ -480,14 +481,16 @@ export function registerTerminalAuthRequestRoutes(
                     encryptionMode: true,
                     contentPublicKey: true,
                     contentPublicKeySig: true,
+                    pqRecoveryRotationProofV1: true,
                     tokenEpoch: true,
                 },
             });
             if (!account) return { status: "material_unavailable" } as const;
-            const policy = evaluateProvisioningResponsePolicy({
-                account,
+            const policy = await evaluateProvisioningResponsePolicy({
+                tx, accountId: request.userId, account,
                 responseBase64: request.body.response,
                 responseKind,
+                allowRotatedTerminal: authRequest.claimSecretHash !== null && authRequest.deploymentAppEnrollment === null,
             });
             if (policy.status === "rejected") {
                 return { status: "policy_rejected", reason: policy.reason } as const;

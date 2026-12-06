@@ -108,17 +108,28 @@ export function isMachineDataEncryptionKeyTransferableV1(params: Readonly<{
 
 /** The C40 resource-key producer, shared by its CLI and UI lifecycle adapters. */
 export function createMachineDataEncryptionKeyV1(params: Readonly<{
-  material: AccountScopedCryptoMaterial;
-  dataKeyPublicKey?: Uint8Array;
   randomBytes: (length: number) => Uint8Array;
-}>): Readonly<{ encryptionKey: Uint8Array; encryptionVariant: 'dataKey'; dataEncryptionKey: Uint8Array }> {
+}> & (
+  | Readonly<{ material: AccountScopedCryptoMaterial; dataKeyPublicKey?: Uint8Array }>
+  | Readonly<{ contentRoot: Uint8Array }>
+)): Readonly<{ encryptionKey: Uint8Array; encryptionVariant: 'dataKey'; dataEncryptionKey: Uint8Array }> {
+  const encryptionKey = params.randomBytes(ENCRYPTED_DATA_KEY_V1_BYTES);
+  if ('contentRoot' in params) {
+    const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({
+      suite: 'self', purpose: 'machine', contentRoot: params.contentRoot, dataKey: encryptionKey, randomBytes: params.randomBytes,
+    });
+    return { encryptionKey, encryptionVariant: 'dataKey', dataEncryptionKey };
+  }
   const snapshot = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
     material: params.material, ...(params.dataKeyPublicKey ? { dataKeyPublicKey: params.dataKeyPublicKey } : {}) });
   const accountSecret = resolveAccountContentSecretKey(snapshot.material);
-  const encryptionKey = params.randomBytes(ENCRYPTED_DATA_KEY_V1_BYTES);
-  const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ dataKey: encryptionKey,
-    recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(accountSecret).publicKey, randomBytes: params.randomBytes });
-  return { encryptionKey, encryptionVariant: 'dataKey', dataEncryptionKey };
+  try {
+    const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ dataKey: encryptionKey,
+      recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(accountSecret).publicKey, randomBytes: params.randomBytes });
+    return { encryptionKey, encryptionVariant: 'dataKey', dataEncryptionKey };
+  } finally {
+    accountSecret.fill(0);
+  }
 }
 
 export function encodePlainMachineStoredContent(value: unknown): string {

@@ -4,17 +4,13 @@ import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { resolveTerminalProvisioningVariantV2 } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
+import {
+  matchesRotatedTerminalProvisioningCurrentness,
+  resolveTerminalProvisioningVariantV2,
+  type TerminalProvisioningV2Response,
+} from '@happier-dev/protocol/crypto/terminalProvisioningV2';
 
-import type { StoredCredentials } from '@/persistence';
-
-/**
- * The material kind actually sealed, always matching the canonical
- * `TerminalProvisioningV2Response` discriminant.
- */
-export type TerminalProvisioningMaterial =
-  | Readonly<{ kind: 'tokenOnly' }>
-  | Readonly<{ kind: 'dataKey'; contentPrivateKey: Uint8Array; contentRoot: Uint8Array }>;
+import { readAccountE2eeCustody, type StoredCredentials } from '@/persistence';
 
 function publicKeyMatchesMachineKey(publicKey: Uint8Array, machineKey: Uint8Array): boolean {
   const derived = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
@@ -27,18 +23,37 @@ function publicKeyMatchesMachineKey(publicKey: Uint8Array, machineKey: Uint8Arra
 }
 
 /** Persisted authenticated Account mode controls issuance; retained keys are only custody. */
-export function resolveTerminalProvisioningMaterial(
+export async function resolveTerminalProvisioningMaterial(
   credentials: StoredCredentials,
-  currentness: Pick<AccountEncryptionCurrentnessResponse, 'mode' | 'contentKeyFingerprint'> | null,
-): TerminalProvisioningMaterial {
+  currentness: (Pick<AccountEncryptionCurrentnessResponse, 'mode' | 'contentKeyFingerprint'>
+    & Partial<Pick<AccountEncryptionCurrentnessResponse, 'signingKeyFingerprint' | 'rotatedContentKeyFingerprint'>>) | null,
+): Promise<TerminalProvisioningV2Response> {
   const encryptionMode = currentness?.mode;
-  if (encryptionMode !== 'plain' && encryptionMode !== 'e2ee') {
+  if (!currentness || (encryptionMode !== 'plain' && encryptionMode !== 'e2ee')) {
     throw new Error('Authenticated Account encryption mode is unavailable');
   }
-  const variant = resolveTerminalProvisioningVariantV2({ encryptionMode });
-  if (variant === 'tokenOnly') return { kind: 'tokenOnly' };
+  const variant = resolveTerminalProvisioningVariantV2({
+    encryptionMode, rotatedBinding: currentness.rotatedContentKeyFingerprint !== undefined,
+  });
+  if (variant === 'tokenOnly') return { type: 'tokenOnly' };
 
   const encryption = credentials.encryption;
+  if (variant === 'rotatedContent') {
+    if (readAccountE2eeCustody(credentials) !== 'active') throw new PairingContentRelinkRequiredError();
+    const derivedRoot = encryption?.type === 'legacy' && encryption.recoveryLocator
+      ? deriveAccountContentRootV2(encryption.secret)
+      : null;
+    const material = encryption?.type === 'rotatedContent' ? encryption
+      : derivedRoot && encryption?.type === 'legacy' && encryption.recoveryLocator
+        ? { type: 'rotatedContent' as const, contentRoot: derivedRoot, recoveryLocator: encryption.recoveryLocator }
+        : null;
+    if (material && await matchesRotatedTerminalProvisioningCurrentness(material, currentness)) return material;
+    derivedRoot?.fill(0);
+    throw new PairingContentRelinkRequiredError();
+  }
+  if (encryption?.type === 'rotatedContent' || encryption?.type === 'legacy' && encryption.recoveryLocator) {
+    throw new PairingContentRelinkRequiredError();
+  }
   if (!encryption) {
     throw new Error('Account encryption material is unavailable on this device');
   }
@@ -63,5 +78,5 @@ export function resolveTerminalProvisioningMaterial(
   }
   const contentRoot = encryption.type === 'legacy' ? deriveAccountContentRootV2(encryption.secret) : encryption.contentRoot;
   if (!contentRoot || contentRoot.length !== 32) throw new PairingContentRelinkRequiredError();
-  return { kind: 'dataKey', contentPrivateKey, contentRoot };
+  return { type: 'dataKey', key: contentPrivateKey, contentRoot };
 }

@@ -1,14 +1,17 @@
 import tweetnacl from 'tweetnacl';
 
+import type { AccountEncryptionCurrentnessResponse } from '../account/encryptionMode.js';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '../account/encryptionKeyFingerprintV1.js';
 import {
   inspectPairingProvisioningPayload,
   claimPairingProvisioningResponse,
   sealPairingProvisioningResponse,
   type PairingProvisioningResponse,
   type PairingProvisioningClaim,
+  type RotatedTerminalProvisioningMaterial,
 } from './pairingProvisioning.js';
 
-export type TerminalProvisioningV2Response = PairingProvisioningResponse;
+export type TerminalProvisioningV2Response = PairingProvisioningResponse | RotatedTerminalProvisioningMaterial;
 export type TerminalProvisioningVariantV2 = TerminalProvisioningV2Response['type'];
 
 export { inspectPairingProvisioningPayload as inspectTerminalProvisioningV3Payload };
@@ -39,9 +42,31 @@ export function isTerminalProvisioningV3Payload(payload: Uint8Array): boolean {
 /** Canonical account-mode policy for terminal and Home QR provisioning. */
 export function resolveTerminalProvisioningVariantV2(input: Readonly<{
   encryptionMode: 'plain' | 'e2ee';
+  rotatedBinding?: boolean;
 }>): TerminalProvisioningVariantV2 {
   if (input.encryptionMode === 'plain') return 'tokenOnly';
-  return 'dataKey';
+  return input.rotatedBinding ? 'rotatedContent' : 'dataKey';
+}
+
+/** Match local C2 custody and the public locator to the authenticated Home projection. */
+export async function matchesRotatedTerminalProvisioningCurrentness(
+  material: RotatedTerminalProvisioningMaterial,
+  currentness: Partial<Pick<AccountEncryptionCurrentnessResponse, 'signingKeyFingerprint' | 'rotatedContentKeyFingerprint'>>,
+): Promise<boolean> {
+  const { recoveryLocator, contentRoot } = material;
+  if (recoveryLocator.length !== 32 || contentRoot.length !== 32 || !currentness.rotatedContentKeyFingerprint
+    || currentness.signingKeyFingerprint !== computeAccountEncryptionMigrateKeyFingerprintV1(recoveryLocator)) return false;
+  const { deriveAccountXWingDraft11PublicKey } = await import('./xWingDraft11.js');
+  return currentness.rotatedContentKeyFingerprint === computeAccountEncryptionMigrateKeyFingerprintV1(
+    await deriveAccountXWingDraft11PublicKey(contentRoot),
+  );
+}
+
+export function sealTerminalProvisioningV3Response(
+  params: TerminalProvisioningV3Context & Readonly<{ randomBytes: (length: number) => Uint8Array }>,
+  material: TerminalProvisioningV2Response,
+): Uint8Array {
+  return sealPairingProvisioningResponse(terminalProvisioningContext(params), material, params.randomBytes);
 }
 
 export function sealTerminalProvisioningV3Payload(params: TerminalProvisioningV3Context & Readonly<{
@@ -49,17 +74,13 @@ export function sealTerminalProvisioningV3Payload(params: TerminalProvisioningV3
   contentRoot: Uint8Array;
   randomBytes: (length: number) => Uint8Array;
 }>): Uint8Array {
-  return sealPairingProvisioningResponse(
-    terminalProvisioningContext(params),
-    { type: 'dataKey', key: params.contentPrivateKey, contentRoot: params.contentRoot },
-    params.randomBytes,
-  );
+  return sealTerminalProvisioningV3Response(params, { type: 'dataKey', key: params.contentPrivateKey, contentRoot: params.contentRoot });
 }
 
 export function sealTerminalProvisioningV3TokenOnlyPayload(params: TerminalProvisioningV3Context & Readonly<{
   randomBytes: (length: number) => Uint8Array;
 }>): Uint8Array {
-  return sealPairingProvisioningResponse(terminalProvisioningContext(params), { type: 'tokenOnly' }, params.randomBytes);
+  return sealTerminalProvisioningV3Response(params, { type: 'tokenOnly' });
 }
 
 type OpenTerminalProvisioningV3Params = TerminalProvisioningV3Context & Readonly<{
@@ -68,7 +89,7 @@ type OpenTerminalProvisioningV3Params = TerminalProvisioningV3Context & Readonly
   nowMs: number;
 }>;
 
-export function claimTerminalProvisioningV3Response(params: OpenTerminalProvisioningV3Params): PairingProvisioningClaim {
+export function claimTerminalProvisioningV3Response(params: OpenTerminalProvisioningV3Params): PairingProvisioningClaim<TerminalProvisioningV2Response> {
   // Check that the local pending keypair matches the request being claimed.
   if (params.recipientSecretKey.length !== tweetnacl.box.secretKeyLength) return { ok: false, reason: 'wrong_pairing_transcript' };
   const { publicKey } = tweetnacl.box.keyPair.fromSecretKey(params.recipientSecretKey);

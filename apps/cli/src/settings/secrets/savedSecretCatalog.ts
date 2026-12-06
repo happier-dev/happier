@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { PluginSecretSourceAcquisitionV1 } from '@happier-dev/plugin-sdk';
 
-import { decryptSecretValueWithKeysV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
+import { readAccountSettingsSecretValue, type AccountSettingsSecretReadCustody } from './settingsSecretsKey';
 import { SecretStringV1Schema } from '@happier-dev/protocol/crypto/settingsSecretStringSchemasV1';
 import type { SavedSecretImportSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import type { SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
@@ -212,7 +212,6 @@ function readPersonalSecrets(settingsLike: unknown): ReadonlyMap<string, Persona
  */
 export function createSavedSecretMaterializerV1(input: Readonly<{
   accountSettings: unknown;
-  settingsSecretsReadKeys: readonly Uint8Array[];
   resources: readonly SavedSecretCatalogResourceInputV1[] | undefined;
   resourceCatalogState: SavedSecretCatalogState | undefined;
   /** Captured invocation publication; async grant checks happen at its effect owner. */
@@ -222,7 +221,7 @@ export function createSavedSecretMaterializerV1(input: Readonly<{
   externalAcquisitions?: SavedSecretExternalAcquisitionsV1;
   /** Enable only for a materializer confined to one credential acquisition. */
   reuseOpenedContents?: boolean;
-}>): SavedSecretMaterializerV1 {
+}> & AccountSettingsSecretReadCustody): SavedSecretMaterializerV1 {
   const personal = readPersonalSecrets(input.accountSettings);
   const resources = new Map(input.resources?.map((resource) => [resource.resourceId, resource]) ?? []);
   const resourceCatalogState = input.resourceCatalogState;
@@ -312,7 +311,7 @@ export function createSavedSecretMaterializerV1(input: Readonly<{
   const openContent = (ref: string, inspected: Extract<SavedSecretInspectionV1, { status: 'ready' }>): SavedSecretContentResolutionV1 => {
     if (inspected.source === 'personal') {
       const material = personal.get(ref)!;
-      const value = decryptSecretValueWithKeysV1(material.secret, input.settingsSecretsReadKeys);
+      const value = readAccountSettingsSecretValue(material.secret, input);
       if (value === null) return { status: 'temporarily_unavailable' };
       return {
         status: 'ready',
@@ -444,6 +443,7 @@ export function createSavedSecretMaterializerFromSnapshotV1(
   return createSavedSecretMaterializerV1({
     accountSettings: snapshot.settings,
     settingsSecretsReadKeys: snapshot.settingsSecretsReadKeys,
+    settingsCurrentSecretReader: snapshot.settingsCurrentSecretReader,
     resources: snapshot.savedSecretResources ?? [],
     resourceCatalogState: snapshot.savedSecretCatalogState,
     isCurrent,

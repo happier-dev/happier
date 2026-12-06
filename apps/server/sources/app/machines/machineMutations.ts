@@ -3,10 +3,13 @@ import { revokeAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { decodeMachineStoredContent, encodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { removeAutomationMachineAssignmentsTx } from "@/app/automations/automationMachineAssignmentRemoval";
 import { type MachineKind, isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
-import { decodeEncryptedDataKeyEnvelopeV1Base64, isLegacyEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
+import { decodeEncryptedDataKeyEnvelopeV1Base64, isLegacyEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
+import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { isPlainMachineDataKeyMarker, machineStoredContentMatchesAccountMode } from "@happier-dev/protocol/machines/machineStoredContent";
 import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
-import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
+import { deriveAccountEncryptionCurrentnessFromRow, readCurrentAccountPqBindingInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { acquireAccountChangePublicationLocksInTx, beforeAccountChangePublication, markAccountChanged } from "@/app/changes/markAccountChanged";
 import {
     buildNewMachineUpdate,
@@ -32,7 +35,7 @@ import {
     type MachineRegistrationReplacementResult,
 } from "./applyVerifiedMachineRegistrationReplacement";
 import { MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from "@happier-dev/protocol/machines/identity/installationIdentity";
-import { matchesMachineInstallationIdentity, type VerifiedMachineInstallationIdentity } from "./installationProof";
+import { computeContentPublicKeyFingerprint, matchesMachineInstallationIdentity, type VerifiedMachineInstallationIdentity } from "./installationProof";
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { admitRegisteredPersistentMachineInTx } from "@/app/plans/accountPlanEntitlement";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
@@ -269,7 +272,7 @@ export async function createMachineWithInstallationIdentityInTx(
     if (isPersistentMachine(params)) {
         const account = await tx.account.findUnique({
             where: { id: params.accountId },
-            select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
+            select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true, pqRecoveryRotationProofV1: true },
         });
         const currentness = account ? deriveAccountEncryptionCurrentnessFromRow(account) : null;
         if (currentness?.status !== "ready" || !machineStoredContentMatchesAccountMode({
@@ -280,11 +283,20 @@ export async function createMachineWithInstallationIdentityInTx(
         })) {
             throw new MachineStorageModeMismatchError();
         }
-        if (currentness.currentness.encryptionMode === "e2ee" && typeof params.dataEncryptionKey === "string") {
-            // Registration is create-only. Protected suites require current Account binding
-            // and installation custody admission before they can seed a Machine row.
-            const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(params.dataEncryptionKey);
-            if (!envelope || !isLegacyEncryptedDataKeyEnvelopeV1(envelope)) {
+        if (currentness.currentness.encryptionMode === "e2ee") {
+            const envelope = typeof params.dataEncryptionKey === "string"
+                ? decodeEncryptedDataKeyEnvelopeV1Base64(params.dataEncryptionKey) : null;
+            if (account?.pqRecoveryRotationProofV1 !== null) {
+                if (!pqcWriterActivationEnabled || !requiredSignInId || !params.installationIdentity?.contentPublicKeyFingerprint
+                    || !envelope || readEncryptedDataKeyEnvelopeV1Tag(envelope) !== ENCRYPTED_DATA_KEY_SELF_TAG) {
+                    throw new MachineStorageModeMismatchError();
+                }
+                const current = await readCurrentAccountPqBindingInTx(tx, params.accountId);
+                if (current?.binding.v !== 2 || params.installationIdentity.contentPublicKeyFingerprint !==
+                    computeContentPublicKeyFingerprint(decodeBase64(current.binding.xWingDraft11Pk, 'base64url'))) {
+                    throw new MachineStorageModeMismatchError();
+                }
+            } else if (typeof params.dataEncryptionKey === "string" && (!envelope || !isLegacyEncryptedDataKeyEnvelopeV1(envelope))) {
                 throw new MachineStorageModeMismatchError();
             }
         }

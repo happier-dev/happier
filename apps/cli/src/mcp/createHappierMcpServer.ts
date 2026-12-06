@@ -63,7 +63,7 @@ import {
 import type { AccountExecutionRuntimeRegistryLease as PluginRuntimeRegistryLease } from '@/plugins/runtime/accountExecutionRuntime';
 import { executeContributedAction } from '@/plugins/runtime/invocation/actions/executeContributedAction';
 import {
-  resolveSessionEncryptionContextFromCredentials,
+  resolveSessionMetadataCryptoFromCredentials,
   type SessionTransportEncryptionMaterial,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolvePermissionIntentFromMetadataSnapshot } from '@/agent/runtime/permissions/modeFromMetadata';
@@ -370,12 +370,7 @@ function createHappierMcpToolRuntime(
     readSessionMemoryEnabled: () => readSessionMemoryEnabledV1(client.getMetadataSnapshot?.()),
     readServerFeaturesSnapshot: () => client.getServerFeaturesSnapshot?.(),
   });
-  const ctx = sessionCredentials
-    ? resolveSessionEncryptionContextFromCredentials(sessionCredentials)
-    : null;
-  const cryptoContext = ctx
-    ? { mode: 'e2ee' as const, ctx }
-    : { mode: 'plain' as const, ctx: null };
+  const cryptoContext = resolveSessionMetadataCryptoFromCredentials(sessionCredentials);
   // The Board is Session-placed. It needs this Session's
   // transport credentials and its stored-content material, not Account
   // authority: a Session-scoped runtime (a Runner) holds no Account

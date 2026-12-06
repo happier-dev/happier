@@ -5,9 +5,6 @@ import { KeyChallengeV2IssueResponseSchema, canonicalizeKeyChallengeV2AudienceOr
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
-import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, AccountRecoveryHistoryReadResponseV1Schema, computeAccountRecoveryHistoryDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
-import { openAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
-import { verifyAccountPqCurrentBinding } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 
@@ -15,6 +12,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { captureLoopbackOauthRedirect } from '@/cloud/loopbackOauthPkce';
 import { describeBrowserHandoffFallback, openBrowser } from '@/ui/openBrowser';
 import { createExternalAuthProof } from '@/auth/externalAuthProof';
+import { readCliAccountRecoveryContentHistory } from '@/auth/readCliAccountRecoveryContentHistory';
 import type { CliAccountServiceRestrictedCredential, CliAccountServiceSelection } from './cliAccountServiceSession';
 
 type RequestedMethod = Readonly<{
@@ -159,19 +157,14 @@ async function recoverDirectoryContentKey(input: Readonly<{
   const ordinary = await post('/v1/auth', { ...signed, credentialKind: 'terminal' });
   if (typeof ordinary !== 'object' || ordinary === null || !('token' in ordinary) || typeof ordinary.token !== 'string'
     || readAccountIdFromToken(ordinary.token) !== accountId) return null;
-  const locator = encodeBase64(key.locator, 'base64url');
-  const { historyCapsule, ...proof } = AccountRecoveryHistoryReadResponseV1Schema.parse(await post(
-    ACCOUNT_RECOVERY_HISTORY_PATH_V1, { homeId, accountId, locator }, ordinary.token,
-  ));
-  if (!await verifyAccountPqCurrentBinding(proof, { homeId, accountId, ed25519Pk: locator })) return null;
-  const capsule = decodeBase64(historyCapsule, 'base64url');
-  if (computeAccountRecoveryHistoryDigestV1(capsule) !== proof.binding.historyDigest) return null;
   const currentRoot = deriveAccountContentRootV2(key.bytes);
+  const ordinaryToken = ordinary.token;
   try {
-    const history = openAccountRecoveryHistoryV1({ scope: { homeId, accountId, locator: key.locator }, contentRoot: currentRoot, capsule });
-    if (!history) return null;
-    for (const root of history.predecessorContentRoots) root.fill(0);
-    return history.legacyContentKey;
+    const history = await readCliAccountRecoveryContentHistory({
+      homeId, accountId, locator: key.locator, contentRoot: currentRoot,
+      read: (path, body) => post(path, body, ordinaryToken),
+    });
+    return history?.legacyContentKey ?? null;
   } finally {
     currentRoot.fill(0);
   }

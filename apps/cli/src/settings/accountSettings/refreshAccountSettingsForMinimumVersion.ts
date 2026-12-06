@@ -1,12 +1,12 @@
 import type { AgentId } from '@happier-dev/agents';
-import { isDeepStrictEqual } from 'node:util';
 import type { BackendTargetRefV1, BackendTargetRefV2 } from '@happier-dev/protocol';
 
 import type { StoredCredentials } from '@/persistence';
-import { deriveSettingsSecretsReadKeysForCredentials } from '@/settings/secrets/settingsSecretsKey';
+import { readAccountSettingsReadCustodyIdentity } from '@/settings/secrets/settingsSecretsKey';
 import {
   getActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshotLifetimeToken,
+  sameAccountSettingsReadCustody,
 } from './activeAccountSettingsSnapshot';
 import type { ActiveAccountSettingsSnapshot } from './activeAccountSettingsSnapshot';
 import { AccountSettingsStaleError } from './accountSettingsRefreshError';
@@ -44,7 +44,7 @@ type InFlightRefresh = Readonly<{
   minimum: number | null;
   forceRefresh: boolean;
   honorAccountSettingsModeEnv: boolean;
-  settingsSecretsReadKeys: readonly Uint8Array[];
+  custody: ReturnType<typeof readAccountSettingsReadCustodyIdentity>;
   promise: Promise<AccountSettingsContext>;
 }>;
 
@@ -75,7 +75,7 @@ export async function refreshAccountSettingsForMinimumVersion(params: RefreshPar
   const forceRefresh = params.forceRefresh === true;
   const honorAccountSettingsModeEnv = params.honorAccountSettingsModeEnv !== false;
   const scopeKey = deps.resolveScopeKey(params.credentials);
-  const settingsSecretsReadKeys = deriveSettingsSecretsReadKeysForCredentials(params.credentials);
+  const custody = readAccountSettingsReadCustodyIdentity(params.credentials);
 
   const active = deps.getActiveSnapshot();
   if (
@@ -83,7 +83,7 @@ export async function refreshAccountSettingsForMinimumVersion(params: RefreshPar
     && active
     && active.source !== 'none'
     && active.scopeKey === scopeKey
-    && isDeepStrictEqual(active.settingsSecretsReadKeys, settingsSecretsReadKeys)
+    && sameAccountSettingsReadCustody(active, custody)
     && isAccountSettingsVersionAtLeast(active.settingsVersion, minSettingsVersion)
   ) {
     return contextFromActiveSnapshot(active);
@@ -94,7 +94,7 @@ export async function refreshAccountSettingsForMinimumVersion(params: RefreshPar
   if (
     !params.shouldCommit
     && inFlight
-    && isDeepStrictEqual(inFlight.settingsSecretsReadKeys, settingsSecretsReadKeys)
+    && sameAccountSettingsReadCustody(inFlight.custody, custody)
     // A forced refresh must not be satisfied by an older opportunistic one,
     // while an opportunistic caller may safely join the stronger forced work.
     && (!forceRefresh || inFlight.forceRefresh)
@@ -125,7 +125,7 @@ export async function refreshAccountSettingsForMinimumVersion(params: RefreshPar
       minimum: minSettingsVersion,
       forceRefresh,
       honorAccountSettingsModeEnv,
-      settingsSecretsReadKeys,
+      custody,
       promise,
     });
   }

@@ -356,18 +356,22 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
 
       signal?.throwIfAborted();
       let machineId: string;
+      let encryptionType: 'dataKey' | 'tokenOnly';
       if (state.managedEnrollment) {
         // The normal server registration atomically validates the retained
         // admission and links this machine. Never persist its Account bearer
         // when the managed row was canceled, replaced or otherwise retired.
         await removeProtectedLocalStateFile(statePath, PENDING_AUTH_STATE_PROTECTION);
-        ({ machineId } = await registerAndPersistManagedTerminalEnrollmentCredential({ token, opened,
+        ({ machineId, encryptionType } = await registerAndPersistManagedTerminalEnrollmentCredential({ token, opened,
           runtimeOrigin: acquired.runtime.runtimeOrigin, managedEnrollment: state.managedEnrollment,
           machineDisplayName: state.machineDisplayName, initialMachineMetadata: state.initialMachineMetadata, deploymentAppBinding: state.deploymentAppBinding,
           homeRetry,
           assertCurrent: () => signal?.throwIfAborted() }));
       } else {
-        const persisted = await persistTerminalEnrollmentCredential({ token, opened });
+        const persisted = await persistTerminalEnrollmentCredential({
+          token, opened, runtimeOrigin: acquired.runtime.runtimeOrigin, signal,
+        });
+        encryptionType = persisted.encryptionType;
         machineId = await completeClaimedCredentialHandoff({
           credentials: persisted.credentials, statePath, runtimeOrigin: acquired.runtime.runtimeOrigin, homeRetry,
         });
@@ -378,12 +382,12 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
         signal?.throwIfAborted();
         await writeJsonStdout({ kind: 'remote_home_enrollment_result', protocolVersion: 1,
           success: true, homeServerIdentityId: state.serverIdentityId, machineId,
-          encryptionType: opened.type, pairingAuthentication: 'v3', remoteProfileId: state.remoteProfileId });
+          encryptionType, pairingAuthentication: 'v3', remoteProfileId: state.remoteProfileId });
         return;
       }
       await writeJsonStdout({
         success: true,
-        encryptionType: opened.type,
+        encryptionType,
         pairingAuthentication: 'v3' as const,
         machineId,
       });

@@ -32,7 +32,7 @@ import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessi
 import { decryptAccountSettingsCiphertext } from '@/settings/accountSettingsClient';
 import { assertBackendEnabledByAccountSettings } from '@/settings/backendEnabled';
 import { applyAccountSettingsToProcessEnv } from '@/settings/applyAccountSettingsToProcessEnv';
-import { deriveSettingsSecretsReadKeysForCredentials } from '@/settings/secrets/settingsSecretsKey';
+import { readAccountSettingsSecretReadCustody, type AccountSettingsSecretReadCustody } from '@/settings/secrets/settingsSecretsKey';
 import type {
   SavedSecretCatalogResourceInputV1,
   SavedSecretCatalogState,
@@ -54,6 +54,8 @@ import {
   getActiveAccountSettingsSnapshotLifetimeToken,
   isFirstActiveAccountSettingsSnapshotPublication,
   resetActiveAccountSettingsSnapshotForTests,
+  sameAccountSettingsReadCustody,
+  type AccountSettingsReadCustody,
   type ActiveAccountSettingsSnapshot,
 } from './activeAccountSettingsSnapshot';
 import { resolveAccountSettingsHttpBaseUrl } from './resolveAccountSettingsHttpBaseUrl';
@@ -70,6 +72,7 @@ import { createAccountSettingsScopeKey } from './accountSettingsScopeKey';
 import { ACCOUNT_SETTINGS_REQUEST_TIMEOUT_MS } from './accountSettingsRequestTimeout';
 import {
   isAccountSettingsEncryptionMaterialUnavailableError,
+  readCurrentAccountSettingsContentFingerprint,
   requireAccountSettingsEncryptionCredentials,
 } from './accountSettingsEncryptionMaterial';
 
@@ -82,7 +85,6 @@ export type AccountSettingsContext = Readonly<{
   rawSettings?: Readonly<Record<string, unknown>>;
   settingsVersion: number;
   loadedAtMs: number;
-  settingsSecretsReadKeys: readonly Uint8Array[];
   savedSecretResources?: readonly SavedSecretCatalogResourceInputV1[];
   savedSecretCatalogState?: SavedSecretCatalogState;
   profileCatalog?: ProfileCatalogSnapshotV1;
@@ -99,7 +101,7 @@ export type AccountSettingsContext = Readonly<{
   connectedAcknowledgementsCatalog?: ConnectedAcknowledgementsCatalogSnapshotV1;
   scopeKey?: string;
   whenRefreshed: Promise<AccountSettingsContext> | null;
-}>;
+}> & AccountSettingsReadCustody & AccountSettingsSecretReadCustody;
 
 type ApplyAccountSettingsV2UpdateDeps = Readonly<{
   resolveCachePath: (credentials: StoredCredentials) => string;
@@ -211,11 +213,11 @@ async function requestAccountSettingsV2(
 function settingsKeyMaterialChangedDuringRead(
   activeAtStart: ActiveAccountSettingsSnapshot | null,
   active: ActiveAccountSettingsSnapshot | null,
-  settingsSecretsReadKeys: readonly Uint8Array[],
+  custody: AccountSettingsReadCustody,
 ): boolean {
   return active !== null && active !== activeAtStart
-    && (!activeAtStart || !isDeepStrictEqual(activeAtStart.settingsSecretsReadKeys, active.settingsSecretsReadKeys))
-    && !isDeepStrictEqual(active.settingsSecretsReadKeys, settingsSecretsReadKeys);
+    && (!activeAtStart || !sameAccountSettingsReadCustody(activeAtStart, active))
+    && !sameAccountSettingsReadCustody(active, custody);
 }
 
 function resolveLiveApplyDisposition(params: Readonly<{
@@ -225,8 +227,7 @@ function resolveLiveApplyDisposition(params: Readonly<{
   activeLifetimeTokenAtStart: number;
   scopeKey: string;
   settingsVersion: number;
-  settingsSecretsReadKeys: readonly Uint8Array[];
-}>): AccountSettingsContext | null {
+}> & AccountSettingsReadCustody): AccountSettingsContext | null {
   const {
     active,
     activeAtStart,
@@ -243,9 +244,9 @@ function resolveLiveApplyDisposition(params: Readonly<{
   }
   if (!active) return null;
   const incompatibleIncumbent = active.scopeKey === scopeKey && active.settingsVersion >= settingsVersion
-    && !isDeepStrictEqual(active.settingsSecretsReadKeys, params.settingsSecretsReadKeys);
+    && !sameAccountSettingsReadCustody(active, params);
   if ((active.scopeKey && active.scopeKey !== scopeKey)
-    || settingsKeyMaterialChangedDuringRead(activeAtStart, active, params.settingsSecretsReadKeys)
+    || settingsKeyMaterialChangedDuringRead(activeAtStart, active, params)
     || incompatibleIncumbent) {
     throw createAccountSettingsScopeChangedError(
       'live_scope_before_commit',
@@ -286,7 +287,10 @@ export async function applyAccountSettingsV2Update(params: Readonly<{
   const scopeKey = createAccountSettingsScopeKey({ cachePath, token: params.credentials.token });
   const activeAtStart = getActiveAccountSettingsSnapshot();
   const activeLifetimeTokenAtStart = getActiveAccountSettingsSnapshotLifetimeToken();
-  const settingsSecretsReadKeys = deriveSettingsSecretsReadKeysForCredentials(params.credentials);
+  const custody = {
+    ...readAccountSettingsSecretReadCustody(params.credentials),
+    settingsCurrentContentFingerprint: readCurrentAccountSettingsContentFingerprint(params.credentials),
+  };
   const reusableAtStart = params.publication === 'invocation' ? null : resolveLiveApplyDisposition({
     active: activeAtStart,
     activeAtStart,
@@ -294,7 +298,7 @@ export async function applyAccountSettingsV2Update(params: Readonly<{
     activeLifetimeTokenAtStart,
     scopeKey,
     settingsVersion: params.update.version,
-    settingsSecretsReadKeys,
+    ...custody,
   });
   if (reusableAtStart) return reusableAtStart;
 
@@ -336,7 +340,7 @@ export async function applyAccountSettingsV2Update(params: Readonly<{
   if (params.publication === 'invocation') {
     return { source: 'network', settings, rawSettings: readRawAccountSettingsObject(rawSettings),
       settingsVersion: params.update.version, loadedAtMs: nowMs, scopeKey,
-      settingsSecretsReadKeys, whenRefreshed: null };
+      ...custody, whenRefreshed: null };
   }
   const reusableBeforeCommit = resolveLiveApplyDisposition({
     active: getActiveAccountSettingsSnapshot(),
@@ -345,7 +349,7 @@ export async function applyAccountSettingsV2Update(params: Readonly<{
     activeLifetimeTokenAtStart,
     scopeKey,
     settingsVersion: params.update.version,
-    settingsSecretsReadKeys,
+    ...custody,
   });
   if (reusableBeforeCommit) return reusableBeforeCommit;
 
@@ -355,17 +359,20 @@ export async function applyAccountSettingsV2Update(params: Readonly<{
     rawSettings: readRawAccountSettingsObject(rawSettings),
     settingsVersion: params.update.version,
     loadedAtMs: nowMs,
-    settingsSecretsReadKeys,
+    ...custody,
     scopeKey,
   });
   const committedContext = contextFromActiveSnapshot(committed.snapshot);
+  if (!sameAccountSettingsReadCustody(committed.snapshot, custody)) {
+    throw createAccountSettingsScopeChangedError('live_scope_before_commit', 'The current Account Settings require different encryption material.');
+  }
   if (!committed.didCommit) return committedContext;
 
   const committedLifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
   const publication = { snapshot: committed.snapshot, lifetimeToken: committedLifetimeToken };
   if (!activeSnapshotPublicationIsCurrent(publication)) {
     const active = getActiveAccountSettingsSnapshot();
-    if (active?.scopeKey === scopeKey) return contextFromActiveSnapshot(active);
+    if (active?.scopeKey === scopeKey && sameAccountSettingsReadCustody(active, custody)) return contextFromActiveSnapshot(active);
     throw createAccountSettingsScopeChangedError(
       'live_side_effects_before',
       'The active account changed before the live settings update side effects could be applied.',
@@ -383,7 +390,7 @@ export async function applyAccountSettingsV2Update(params: Readonly<{
     );
     return context;
   }
-  if (active?.scopeKey === scopeKey) return contextFromActiveSnapshot(active);
+  if (active?.scopeKey === scopeKey && sameAccountSettingsReadCustody(active, custody)) return contextFromActiveSnapshot(active);
   throw createAccountSettingsScopeChangedError(
     'live_side_effects_after',
     'The active account changed while the live settings update side effects were applied.',
@@ -488,7 +495,7 @@ function sameSettingsPublication(left: ActiveAccountSettingsSnapshot, right: Act
   // preference observation. They must not discard its existing freshness.
   return left.scopeKey === right.scopeKey && left.source === right.source
     && left.settingsVersion === right.settingsVersion && left.settings === right.settings
-    && left.rawSettings === right.rawSettings && left.settingsSecretsReadKeys === right.settingsSecretsReadKeys;
+    && left.rawSettings === right.rawSettings && sameAccountSettingsReadCustody(left, right);
 }
 
 function activeSnapshotPublicationIsCurrent(params: Readonly<{
@@ -589,7 +596,10 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
   const refresh = params.refresh ?? 'auto';
   const mode = params.mode ?? 'blocking';
   const minSettingsVersion = normalizeAccountSettingsVersionHint(params.minSettingsVersion);
-  const settingsSecretsReadKeys = deriveSettingsSecretsReadKeysForCredentials(params.credentials);
+  const custody = {
+    ...readAccountSettingsSecretReadCustody(params.credentials),
+    settingsCurrentContentFingerprint: readCurrentAccountSettingsContentFingerprint(params.credentials),
+  };
 
   // File-only phase facts deliberately exclude Account content, paths and errors.
   const bootstrapId = randomUUID();
@@ -673,7 +683,7 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
   const initialIncumbent = readIncumbent();
   const incumbentUsesDifferentKeys = initialIncumbent.snapshot?.scopeKey === scopeKey
     && initialIncumbent.snapshot !== getActiveAccountSettingsSnapshot()
-    && !isDeepStrictEqual(initialIncumbent.snapshot.settingsSecretsReadKeys, settingsSecretsReadKeys);
+    && !sameAccountSettingsReadCustody(initialIncumbent.snapshot, custody);
   type PublishedAccountSettingsContext = Readonly<{
     context: AccountSettingsContext;
     didCommit: boolean;
@@ -683,7 +693,7 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
   const currentPublicationForScope = (): PublishedAccountSettingsContext | null => {
     const active = getActiveAccountSettingsSnapshot();
     if (!active || active.scopeKey !== scopeKey
-      || !isDeepStrictEqual(active.settingsSecretsReadKeys, settingsSecretsReadKeys)) return null;
+      || !sameAccountSettingsReadCustody(active, custody)) return null;
     return {
       context: contextFromActiveSnapshot(active),
       didCommit: false,
@@ -747,7 +757,7 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
       activeAtStart: activeAtBootstrapStart, active: activeBeforeCommit,
       activeLifetimeTokenAtStart: activeLifetimeTokenAtBootstrapStart, activeLifetimeToken: lifetimeBeforeCommit,
       activeLifetimeEpochAtStart: epochAtBootstrapStart, activeLifetimeEpoch: epochBeforeCommit,
-      scopeKey, settingsSecretsReadKeys,
+      scopeKey, ...custody,
     });
     if (lifetimeBeforeCommit !== activeLifetimeTokenAtBootstrapStart && !firstSameScopePublication) {
       const currentPublication = currentPublicationForScope();
@@ -768,7 +778,7 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
       activeBeforeCommit !== activeAtBootstrapStart
       && ((activeBeforeCommit?.scopeKey !== scopeKey
           && (!activeBeforeCommit?.scopeKey || activeBeforeCommit.scopeKey !== activeAtBootstrapStart?.scopeKey))
-        || settingsKeyMaterialChangedDuringRead(activeAtBootstrapStart, activeBeforeCommit, settingsSecretsReadKeys))
+        || settingsKeyMaterialChangedDuringRead(activeAtBootstrapStart, activeBeforeCommit, custody))
     ) {
       throw createAccountSettingsScopeChangedError(
         'bootstrap_scope_before_commit',
@@ -781,10 +791,10 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
       ...(candidate.rawSettings ? { rawSettings: candidate.rawSettings } : {}),
       settingsVersion: candidate.settingsVersion,
       loadedAtMs: candidate.loadedAtMs,
-      settingsSecretsReadKeys: candidate.settingsSecretsReadKeys,
+      ...custody,
       scopeKey,
     }, openedEncryptedNetworkContent);
-    if (!isDeepStrictEqual(committed.snapshot.settingsSecretsReadKeys, settingsSecretsReadKeys)) {
+    if (!sameAccountSettingsReadCustody(committed.snapshot, custody)) {
       throw createAccountSettingsScopeChangedError(
         'bootstrap_scope_before_commit',
         'The current Account Settings require different encryption material.',
@@ -813,7 +823,7 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
       rawSettings: {},
       settingsVersion: 0,
       loadedAtMs: nowMs,
-      settingsSecretsReadKeys,
+      ...custody,
       whenRefreshed: null,
     };
     return publishContext(ctx).context;
@@ -831,7 +841,7 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
     refresh === 'auto'
     && canReuseHomeProjection
     && existing
-    && isDeepStrictEqual(existing.settingsSecretsReadKeys, settingsSecretsReadKeys)
+    && sameAccountSettingsReadCustody(existing, custody)
     && shouldTreatCacheAsFresh({ version: 2, cachedAt: inMemoryIsCurrent ? inMemory.validatedAtMs : existing.loadedAtMs,
       settingsContent: null, settingsVersion: existing.settingsVersion }, nowMs, ttlMs)
     && shouldTreatVersionAsFresh(existing.settingsVersion, minSettingsVersion)
@@ -875,7 +885,7 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
       // a different Account/Home scope must go through the canonical parser.
       const { snapshot: active } = readIncumbent();
       return active?.scopeKey === scopeKey && active.rawSettings !== undefined
-        && isDeepStrictEqual(active.settingsSecretsReadKeys, settingsSecretsReadKeys)
+        && sameAccountSettingsReadCustody(active, custody)
         && isDeepStrictEqual(active.rawSettings, raw)
         ? active.settings
         : parseBootstrapAccountSettings(raw);
@@ -925,7 +935,7 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
       rawSettings: parsed.rawSettings,
       settingsVersion,
       loadedAtMs: nowMs,
-      settingsSecretsReadKeys,
+      ...custody,
       whenRefreshed: null,
     };
     const publication = publishContext(ctx);
@@ -960,7 +970,8 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
     }
     const readKey = createHash('sha256').update(JSON.stringify([
       scopeKey, resolveAccountSettingsHttpBaseUrl(), params.credentials.token,
-      settingsSecretsReadKeys.map(key => Buffer.from(key).toString('base64')),
+      custody.settingsCurrentContentFingerprint ?? null,
+      custody.settingsSecretsReadKeys.map(key => Buffer.from(key).toString('base64')),
       expectedAccountEncryptionMode ?? null,
     ])).digest('hex');
     let flight = requesterSettingsReads.get(readKey);
@@ -1000,7 +1011,7 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
       rawSettings: parsed.rawSettings,
       settingsVersion,
       loadedAtMs: nowMs,
-      settingsSecretsReadKeys,
+      ...custody,
       whenRefreshed: null,
     };
     if (!shouldTreatVersionAsFresh(candidate.settingsVersion, minSettingsVersion)) {
@@ -1048,7 +1059,7 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
       return publication.context;
     }
     const activeAfterWrite = getActiveAccountSettingsSnapshot();
-    if (activeAfterWrite?.scopeKey === scopeKey) {
+    if (activeAfterWrite?.scopeKey === scopeKey && sameAccountSettingsReadCustody(activeAfterWrite, custody)) {
       const context = contextFromActiveSnapshot(activeAfterWrite);
       if (activeAfterWrite === publication.snapshot && activeAfterWrite.settingsVersion === settingsVersion
         && activeSnapshotPublicationIsCurrent(publication) && params.shouldCommit?.() !== false) {

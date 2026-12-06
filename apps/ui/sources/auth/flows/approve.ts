@@ -1,4 +1,5 @@
 import { TerminalApprovalSuccessSchema } from '@happier-dev/protocol/auth/terminalApproval';
+import type { TerminalProvisioningV2Response } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import type { HomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 
@@ -33,7 +34,7 @@ type AuthApprovePayload = Readonly<{
     /** Opaque sealed response prepared by the pairing requester (carries no credential). */
     responseBase64: string;
     /** Canonical provisioning discriminant; must match the sealed v3 payload bytes. */
-    responseKind: 'tokenOnly' | 'dataKey';
+    responseKind: TerminalProvisioningV2Response['type'];
     signal?: AbortSignal;
 }>;
 

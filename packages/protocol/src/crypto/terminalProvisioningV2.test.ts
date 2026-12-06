@@ -13,6 +13,7 @@ import {
 } from './terminalProvisioningV2.js';
 import { openBoxBundle } from './boxBundle.js';
 import { decodeBase64 } from './base64.js';
+import * as terminalProvisioning from './terminalProvisioningV2.js';
 
 function deterministicRandomBytesFactory(): (length: number) => Uint8Array {
   let counter = 1;
@@ -36,6 +37,40 @@ describe('terminalProvisioningV3', () => {
     createdAtMs: 1_000,
     expiresAtMs: 61_000,
   } as const;
+
+  it('authenticates current root and public locator as distinct terminal custody', () => {
+    expect(terminalProvisioning.resolveTerminalProvisioningVariantV2({
+      encryptionMode: 'e2ee',
+      rotatedBinding: true,
+    })).toBe('rotatedContent');
+    const material = {
+      type: 'rotatedContent',
+      contentRoot: new Uint8Array(32).fill(91),
+      recoveryLocator: new Uint8Array(32).fill(92),
+    } as const;
+    const payload = terminalProvisioning.sealTerminalProvisioningV3Response({
+      ...context,
+      randomBytes: deterministicRandomBytesFactory(),
+    }, material);
+    expect(inspectTerminalProvisioningV3Payload(payload)).toEqual({ type: 'rotatedContent' });
+    const open = {
+      ...context,
+      payload,
+      recipientSecretKey: terminalSecretKey,
+      nowMs: 2_000,
+    };
+    expect(openTerminalProvisioningV3Response(open)).toEqual(material);
+    expect(openTerminalProvisioningV3Payload(open)).toBeNull();
+    const predecessorHeader = sealTerminalProvisioningV3Payload({
+      ...context,
+      contentPrivateKey: new Uint8Array(32).fill(7),
+      contentRoot: new Uint8Array(32).fill(91),
+      randomBytes: deterministicRandomBytesFactory(),
+    }).subarray(0, 4);
+    const relabelledPayload = payload.slice();
+    relabelledPayload.set(predecessorHeader);
+    expect(openTerminalProvisioningV3Response({ ...open, payload: relabelledPayload })).toBeNull();
+  });
 
   it('keeps content material confidential when only the receiver box key is exposed', () => {
     const contentPrivateKey = new Uint8Array(32).fill(7);

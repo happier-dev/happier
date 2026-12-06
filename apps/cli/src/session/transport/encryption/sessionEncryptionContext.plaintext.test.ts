@@ -12,6 +12,7 @@ import {
   encryptSessionPayload,
   encryptStoredSessionPayload,
   resolveSessionStoredContentEncryptionMode,
+  resolveSessionEncryptionContextFromCredentials,
   tryDecryptSessionOwnerMetadata,
   tryDecryptSessionOwnerMetadataView,
   tryDecryptSessionMetadata,
@@ -89,6 +90,17 @@ describe.each(['legacy', 'dataKey'] as const)('session input encryption and equa
 });
 
 describe('decryptStoredSessionPayload (plaintext)', () => {
+  it('cannot construct a predecessor owner key from a rotated profile without an admitted Session envelope', () => {
+    const recoveryLocator = new Uint8Array(32).fill(5);
+    for (const encryption of [
+      { type: 'rotatedContent' as const, recoveryLocator, contentRoot: new Uint8Array(32).fill(7) },
+      { type: 'legacy' as const, recoveryLocator, secret: new Uint8Array(32).fill(9) },
+    ]) {
+      expect(resolveSessionEncryptionContextFromCredentials({ token: 'current', encryption })).toBeNull();
+      expect(resolveSessionEncryptionContextFromCredentials({ token: 'current', encryption }, { encryptionMode: 'e2ee' })).toBeNull();
+    }
+  });
+
   it('resolves stored content mode from session.encryptionMode', () => {
     expect(resolveSessionStoredContentEncryptionMode(undefined)).toBe('e2ee');
     expect(resolveSessionStoredContentEncryptionMode({})).toBe('e2ee');

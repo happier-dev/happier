@@ -39,7 +39,7 @@ import { projectPluginSessionAccessIdentity } from '@happier-dev/protocol/sessio
 import type { PluginUiReadStoredImageResultV1 } from '@happier-dev/protocol/plugins/ui';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
-import { tryDecryptSessionPresentationMetadataView, resolveSessionEncryptionContextFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
+import { tryDecryptSessionPresentationMetadataView, resolveSessionMetadataCryptoFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
 import { sessionMediaToStructuredImageInput, verifySessionStructuredImageInput } from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -3494,8 +3494,6 @@ export async function resolveExecutablePluginRuntimeRegistry(
         const accountCredentials = requester?.credentials ?? localAccountCredentials;
         const accountOperation = requester ?? (localAccountCredentials ? savedSecretOperationContext : undefined);
         const accountServerId = request.approvalContext?.serverId ?? sessionCredentialsServerId;
-        const accountSessionCrypto = !params?.accountExecution && accountTarget && accountCredentials
-            ? resolveSessionEncryptionContextFromCredentials(accountCredentials) : null;
         const accountAttempt = !params?.accountExecution && accountTarget && accountCredentials
             && !request.captureExecutionOrigin && !request.expectedExecutionOrigin && !request.expectedExecutionRouting
             ? await (await import('@/session/actions/executeAccountPluginAction')).executeAccountPluginAction({
@@ -3515,8 +3513,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     token: accountCredentials.token,
                     credentials: accountCredentials,
                     sessionId: request.sessionId ?? '',
-                    ...(accountSessionCrypto ? { mode: 'e2ee' as const, ctx: accountSessionCrypto }
-                        : { mode: 'plain' as const, ctx: null }),
+                    ...resolveSessionMetadataCryptoFromCredentials(accountCredentials),
                     serverId: accountServerId,
                     serverHttpBaseUrl: requester?.serverHttpBaseUrl ?? notificationServerHttpBaseUrl,
                     ...(accountOperation ? { savedSecretOperationContext: accountOperation } : {}),

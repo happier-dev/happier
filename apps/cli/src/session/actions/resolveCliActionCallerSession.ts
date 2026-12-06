@@ -50,7 +50,7 @@ export function createCliBoundSessionMetadataReader(params: SessionMetadataReade
       if (mode === 'e2ee' && params.mode !== 'e2ee') return null;
       currentSessionMetadata = mode === 'plain'
         ? readSessionLegacyMetadata({ mode, ctx: null, rawSession })
-        : params.mode === 'e2ee' ? readSessionLegacyMetadata({ mode, ctx: params.ctx, rawSession }) : null;
+        : params.mode === 'e2ee' && params.ctx ? readSessionLegacyMetadata({ mode, ctx: params.ctx, rawSession }) : null;
       return currentSessionMetadata;
     } catch {
       currentSessionMetadata = null;

@@ -109,6 +109,7 @@ import {
   AccountEncryptionMaterialUnavailableError,
   requireAccountEncryptionCredentials,
   resolveMachineEncryptionContext,
+  resolveMachineRegistrationContentPublicKey,
   resolveSessionEncryptionContext,
 } from './client/encryptionKey';
 import { serializeAxiosErrorForLog } from './client/serializeAxiosErrorForLog';
@@ -1746,9 +1747,7 @@ export class ApiClient {
       machineId,
       token: this.credential.token,
       rePairInstallation,
-      contentPublicKey: storageMode === 'e2ee' && this.credential.encryption?.type === 'dataKey'
-        ? this.credential.encryption.publicKey
-        : undefined,
+      contentPublicKey: storageMode === 'e2ee' ? await resolveMachineRegistrationContentPublicKey(this.credential) : undefined,
     });
     return {
       installationId: identity.installationId,

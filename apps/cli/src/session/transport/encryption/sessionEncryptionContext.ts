@@ -7,7 +7,7 @@ import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/session
 import { resolveUnavailableSessionEnvelopeCause } from '@happier-dev/protocol/sessions/awareness/availability';
 import { serializeSessionInputRequestEqualityIntentV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { PendingRequestedActionV1, AccountRecipientEnvelopeReadiness, SessionContentAvailabilityInputV1, SessionOwnerMetadataV1 } from '@happier-dev/protocol';
-import type { Credentials, StoredCredentials } from '../../../persistence';
+import type { StoredCredentials } from '../../../persistence';
 import type { SessionMessageContent } from '../../../api/types';
 import {
   decodeBase64,
@@ -192,17 +192,19 @@ export function resolveCredentialSessionContentCrypto(
 }
 
 export function resolveSessionEncryptionContextFromCredentials(
-  credentials: Credentials,
-): SessionEncryptionContext;
-export function resolveSessionEncryptionContextFromCredentials(
-  credentials: StoredCredentials,
-  rawSession?: SessionEncryptionContextSource,
-): SessionEncryptionContext | null;
-export function resolveSessionEncryptionContextFromCredentials(
   credentials: StoredCredentials,
   rawSession?: SessionEncryptionContextSource,
 ): SessionEncryptionContext | null {
   return resolveSessionEncryptionContext(credentials, rawSession).ctx;
+}
+
+export type SessionMetadataCryptoContext = SessionStoredContentCryptoContext | Readonly<{ mode: 'e2ee'; ctx: null }>;
+
+/** A host may have Account E2EE custody without a key for any unbound Session. */
+export function resolveSessionMetadataCryptoFromCredentials(credentials: StoredCredentials | null): SessionMetadataCryptoContext {
+  return credentials?.encryption
+    ? { mode: 'e2ee', ctx: resolveSessionEncryptionContextFromCredentials(credentials) }
+    : { mode: 'plain', ctx: null };
 }
 
 function resolveSessionEncryptionContext(
@@ -230,7 +232,10 @@ function resolveSessionEncryptionContext(
     return { ctx: null, failure: 'missing_envelope' };
   }
 
-  if (!credentials.encryption) return { ctx: null, failure: 'unknown' };
+  if (!credentials.encryption || credentials.encryption.type === 'rotatedContent'
+    || credentials.encryption.type === 'legacy' && credentials.encryption.recoveryLocator) {
+    return { ctx: null, failure: 'unknown' };
+  }
 
   // Retain the cli-v0.2.11 owner-only absent-envelope readers. These Account
   // keys are historical content material, never transferable Session DEKs.

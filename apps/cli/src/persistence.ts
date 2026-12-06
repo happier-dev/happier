@@ -648,9 +648,13 @@ const credentialsSchema = lazyZodSchema(() => z.object({
     machineKey: z.string().check(z.base64()),
     contentRoot: z.optional(z.string().check(z.refine((value) => readCanonicalPaddedBase64DecodedLength(value) === 32))),
   })),
+  rotatedContent: z.optional(z.strictObject({
+    contentRoot: z.string().check(z.refine((value) => readCanonicalPaddedBase64DecodedLength(value) === 32)),
+    recoveryLocator: z.string().check(z.refine((value) => readCanonicalPaddedBase64DecodedLength(value) === 32)),
+  })),
   /** This computer's own reclassification of its keys; absent means active. */
   custody: z.optional(z.literal('historical')),
-}))
+}).check(z.refine((value) => !value.rotatedContent || (!value.secret && !value.encryption && !value.recoveryLocator))))
 
 export type AccountEncryptionCredentials =
   | {
@@ -658,6 +662,9 @@ export type AccountEncryptionCredentials =
   }
   | {
     type: 'dataKey', publicKey: Uint8Array, machineKey: Uint8Array, contentRoot?: Uint8Array
+  }
+  | {
+    type: 'rotatedContent', contentRoot: Uint8Array, recoveryLocator: Uint8Array
   };
 
 /**
@@ -760,7 +767,10 @@ function decodeValidatedStoredCredentials(credentials: z.infer<typeof credential
       ? { type: 'dataKey', publicKey: decodeBase64(credentials.encryption.publicKey), machineKey: decodeBase64(credentials.encryption.machineKey),
           ...(credentials.encryption.contentRoot ? { contentRoot: decodeBase64(credentials.encryption.contentRoot) } : {}),
         }
-      : null;
+      : credentials.rotatedContent
+        ? { type: 'rotatedContent', contentRoot: decodeBase64(credentials.rotatedContent.contentRoot),
+            recoveryLocator: decodeBase64(credentials.rotatedContent.recoveryLocator) }
+        : null;
   return encryption
     ? { token: credentials.token, encryption, ...(credentials.custody ? { accountE2eeCustody: credentials.custody } : {}),
         credentialProvenance: 'stored_session' }
@@ -813,6 +823,12 @@ export async function writeAccountE2eeCustodyForServerId(
 
 export function encodeStoredCredentials(credentials: StoredCredentials): z.infer<typeof credentialsSchema> & Pick<StoredCredentials, 'token'> {
   const custody = credentials.encryption && credentials.accountE2eeCustody === 'historical' ? { custody: 'historical' as const } : {};
+  if (credentials.encryption?.type === 'rotatedContent') {
+    return { token: credentials.token, rotatedContent: {
+      contentRoot: encodeBase64(credentials.encryption.contentRoot),
+      recoveryLocator: encodeBase64(credentials.encryption.recoveryLocator),
+    }, ...custody };
+  }
   return credentials.encryption?.type === 'legacy'
     ? { token: credentials.token, secret: encodeBase64(credentials.encryption.secret),
         ...(credentials.encryption.recoveryLocator ? { recoveryLocator: encodeBase64(credentials.encryption.recoveryLocator) } : {}), ...custody }
@@ -880,6 +896,10 @@ export function sameStoredCredentials(
       && (left.encryption.contentRoot && right.encryption.contentRoot
         ? sameCredentialBytes(left.encryption.contentRoot, right.encryption.contentRoot)
         : left.encryption.contentRoot === right.encryption.contentRoot);
+  }
+  if (left.encryption.type === 'rotatedContent' && right.encryption.type === 'rotatedContent') {
+    return sameCredentialBytes(left.encryption.contentRoot, right.encryption.contentRoot)
+      && sameCredentialBytes(left.encryption.recoveryLocator, right.encryption.recoveryLocator);
   }
   return false;
 }
@@ -1096,6 +1116,20 @@ export async function writeCredentialsDataKey(credentials: {
   }, configuration.privateKeyFile);
 }
 
+export async function writeRotatedTerminalCredentials(
+  token: string,
+  encryption: Extract<AccountEncryptionCredentials, { type: 'rotatedContent' }>,
+): Promise<void> {
+  if (encryption.contentRoot.length !== 32 || encryption.recoveryLocator.length !== 32) {
+    throw new Error('Invalid rotated Account credential');
+  }
+  await ensureHappyHomeDirExists();
+  await withProfileCredentialMutation(configuration.activeServerId, async (path) => {
+    await writeProfileCredentialFile(path, { token, encryption }, { fsync: true });
+    await removeMigratedCloudCredentials(configuration.activeServerId, path);
+  }, configuration.privateKeyFile);
+}
+
 export class HistoricalEncryptionIdentityUnavailableError extends Error {
   readonly code = 'HISTORICAL_ENCRYPTION_IDENTITY_UNAVAILABLE' as const;
   constructor() {
@@ -1132,7 +1166,7 @@ export async function prepareCredentialsTokenOnlyForServerId(
   const encryption = retained.encryption;
   if (encryption.type === 'legacy') {
     if (encryption.secret.length !== 32) return { token, encryption: null };
-  } else {
+  } else if (encryption.type === 'dataKey') {
     if (encryption.machineKey.length !== 32 || encryption.publicKey.length !== 32) return { token, encryption: null };
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(encryption.machineKey).publicKey;
     if (!sameCredentialBytes(publicKey, encryption.publicKey)) return { token, encryption: null };

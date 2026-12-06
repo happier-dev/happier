@@ -48,6 +48,8 @@ import {
 } from "@/app/machines/machineSerialization";
 import type { FastifyRequest } from "fastify";
 import { isPlainMachineDataKeyMarker, machineStoredContentMatchesAccountMode, machineUpdateMatchesStoredMode } from '@happier-dev/protocol/machines/machineStoredContent';
+import { decodeEncryptedDataKeyEnvelopeV1Base64, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import {
     deriveAccountEncryptionCurrentnessFromRow,
 } from "@/app/encryption/accountContentKeyAdmission";
@@ -446,7 +448,11 @@ export function machinesRoutes(app: Fastify) {
         // Guardrail: for E2EE accounts, reject machine writes that include a DEK envelope but whose
         // claimed content public key does not match the account. Without this, a token/key mismatch
         // can create machine rows that permanently fail DEK decryption for the actual account key.
-        if (machineStorageMode === "e2ee" && typeof dataEncryptionKey === "string") {
+        const proposedEnvelope = machineStorageMode === "e2ee" && typeof dataEncryptionKey === "string"
+            ? decodeEncryptedDataKeyEnvelopeV1Base64(dataEncryptionKey) : null;
+        const proposedSelfEnvelope = proposedEnvelope && readEncryptedDataKeyEnvelopeV1Tag(proposedEnvelope) === ENCRYPTED_DATA_KEY_SELF_TAG;
+        // The create transaction checks SELF against the Account's signed current recipient.
+        if (machineStorageMode === "e2ee" && typeof dataEncryptionKey === "string" && !proposedSelfEnvelope) {
             const requireContentPublicKeyForDek = parseBooleanEnv(
                 requestHomeEnv.HAPPIER_MACHINES_REQUIRE_CONTENT_PUBLIC_KEY_FOR_DEK,
                 false,

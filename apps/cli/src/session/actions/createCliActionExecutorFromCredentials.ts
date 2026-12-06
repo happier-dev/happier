@@ -47,7 +47,7 @@ import {
   type SessionSelectorListPage,
 } from '@/session/query/resolveSessionId';
 import {
-  resolveSessionEncryptionContextFromCredentials,
+  resolveSessionMetadataCryptoFromCredentials,
   tryDecryptSessionOwnerMetadataView,
   type SessionTransportEncryptionMaterial,
 } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -1158,10 +1158,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
     const onApprovalRequested = requesterManagedExec ? requesterManagedExec.onApprovalRequested : params.onApprovalRequested;
     const resolveServerFeaturesSnapshot = params.resolveServerFeaturesSnapshot
       ?? (async () => await resolveServerFeaturesSnapshotForCredentials(credentials));
-    const ctx = resolveSessionEncryptionContextFromCredentials(credentials);
-    const cryptoContext = ctx
-      ? { mode: 'e2ee' as const, ctx }
-      : { mode: 'plain' as const, ctx: null };
+    const cryptoContext = resolveSessionMetadataCryptoFromCredentials(credentials);
     const snapshot = getActiveAccountSettingsSnapshot();
     const snapshotLifetime = getActiveAccountSettingsSnapshotLifetimeToken();
     // Ordinary invocation bootstrap already admitted this exact Account. Its
@@ -2787,10 +2784,9 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           const { createCliBoundSessionMetadataReader } = await import('./resolveCliActionCallerSession');
           // A reader belongs to one invocation: its preparation-local cache must
           // never turn a daemon's long-lived catalog into a stale Session policy.
-          const ctx = resolveSessionEncryptionContextFromCredentials(credentials);
           const readMetadata = createCliBoundSessionMetadataReader({
             credentials, token: credentials.token, sessionId: catalogSessionId,
-            ...(ctx ? { mode: 'e2ee' as const, ctx } : { mode: 'plain' as const, ctx: null }),
+            ...resolveSessionMetadataCryptoFromCredentials(credentials),
             resolveTransportForSession: async (sessionId) => resolveSessionTransportContext({
               reason: 'session-action',
               credentials, idOrPrefix: sessionId,

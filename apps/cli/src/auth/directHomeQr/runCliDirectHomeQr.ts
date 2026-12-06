@@ -244,8 +244,10 @@ async function readCliHomeQrMaterial(
     throw new DirectHomeQrCompletionError(retryable ? 'retryable' : 'invalid');
   }
   try {
-    const material = resolveTerminalProvisioningMaterial(runtime.credentials, currentness);
-    return material.kind === 'tokenOnly' ? { type: 'tokenOnly' } : { type: 'dataKey', key: material.contentPrivateKey, contentRoot: material.contentRoot };
+    if (currentness.mode === 'e2ee' && currentness.rotatedContentKeyFingerprint) throw new PairingContentRelinkRequiredError();
+    const material = await resolveTerminalProvisioningMaterial(runtime.credentials, currentness);
+    if (material.type === 'rotatedContent') throw new PairingContentRelinkRequiredError();
+    return material;
   } catch (error) {
     if (error instanceof PairingContentRelinkRequiredError) throw error;
     throw new TerminalProvisioningMaterialInvalidError();

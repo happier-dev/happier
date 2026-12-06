@@ -24,8 +24,7 @@ import type { ExternalActionHomeBinding } from '@/api/externalActionExecutionAut
 import type { ComposerAttachmentSendPreparationRegistryV1 } from '@/session/composer/prepareComposerAttachmentDraftsForSendV1';
 import type { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
-import type { SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionStoredContentCodec';
-import type { SessionTransportEncryptionMaterial } from '@/session/transport/encryption/sessionEncryptionContext';
+import type { SessionMetadataCryptoContext, SessionTransportEncryptionMaterial } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { DaemonPluginChangeService } from '@/plugins/daemon/changeService';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
@@ -412,7 +411,7 @@ export type CliActionDepsParams = Readonly<{
     reservation?: import('@/daemon/workflows/recovery').WorkflowDiscussionModelReservationReplay;
     signal?: AbortSignal;
   }>) => boolean | Promise<boolean>;
-}> & SessionStoredContentCryptoContext & ExternalActionHomeBinding & CliActionExactHomeTarget;
+}> & SessionMetadataCryptoContext & ExternalActionHomeBinding & CliActionExactHomeTarget;
 
 
 export type ExecutionRunActionTransportOptions = NonNullable<

@@ -1,3 +1,9 @@
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { encryptSecretStringForAccount } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { decryptAccountSettingsCiphertext } from '@/settings/accountSettingsClient';
+import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -72,6 +78,72 @@ function mutableConfigurationForTest(): {
 }
 
 describe('updateAccountSettingsV2WithRetry', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('updates current-only Account Settings under exact root custody without reading recovery history', async () => {
+    const contentRoot = new Uint8Array(32).fill(81);
+    const recoveryLocator = new Uint8Array(32).fill(66);
+    const credentials: Credentials = { token: 'rotated-terminal', encryption: { type: 'rotatedContent', contentRoot, recoveryLocator } };
+    const rotatedContentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(
+      await deriveAccountXWingDraft11PublicKey(contentRoot),
+    );
+    const material = { type: 'contentRoot', contentRoot } as const;
+    const randomBytes = (length: number) => new Uint8Array(length).fill(95);
+    const accountScopedWriteV2At = 101;
+    const preservedSecret = encryptSecretStringForAccount('kept sealed', { material, randomBytes, accountScopedWriteV2At });
+    const raw = { analyticsOptOut: false, other: { token: { _isSecretValue: true, encryptedValue: preservedSecret } } };
+    const content = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+      kind: 'account_settings', material, payload: raw, randomBytes, accountScopedWriteV2At,
+    }) };
+    await expect(decryptAccountSettingsCiphertext({ credentials, ciphertext: content.c })).resolves.toEqual(raw);
+    let stale = false;
+    const requests: string[] = [];
+    vi.spyOn(axios, 'get').mockImplementation(async (input, config) => {
+      const url = new URL(String(input));
+      expect(url.origin).toBe('https://rotated-settings.test');
+      expect(config?.headers?.Authorization).toBe('Bearer rotated-terminal');
+      requests.push(url.pathname);
+      if (url.pathname === '/v2/account/settings') return { status: 200, data: { version: 7, content } };
+      if (url.pathname === '/v1/account/encryption/currentness') {
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture({
+          mode: 'e2ee', accountScopedWriteV2At,
+          signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recoveryLocator),
+          rotatedContentKeyFingerprint: stale
+            ? computeAccountEncryptionMigrateKeyFingerprintV1(new Uint8Array(32).fill(18))
+            : rotatedContentKeyFingerprint,
+        }) };
+      }
+      throw new Error(`Unexpected GET ${url.pathname}`);
+    });
+    const submit = vi.spyOn(axios, 'post').mockImplementation(async (input, body) => {
+      expect(String(input)).toBe('https://rotated-settings.test/v2/account/settings');
+      const request = AccountSettingsV2UpdateRequestSchema.parse(body);
+      expect(request.expectedVersion).toBe(7);
+      expect(request.content).toMatchObject({ t: 'encrypted', c: expect.stringMatching(/^pqc2:/) });
+      if (request.content?.t !== 'encrypted') throw new Error('Expected encrypted Settings write');
+      expect(openAccountScopedBlobCiphertext({ kind: 'account_settings', material, ciphertext: request.content.c })?.value)
+        .toEqual({ ...raw, analyticsOptOut: true });
+      return { status: 200, data: { success: true, version: 8 } };
+    });
+    const bootstrap = await runWithServerHttpBaseUrl('https://rotated-settings.test', () => bootstrapAccountSettingsContext({
+      credentials, mode: 'blocking', refresh: 'force', publication: 'invocation',
+      expectedAccountEncryptionMode: 'e2ee', minSettingsVersion: 7,
+      deps: { readCache: async () => null, writeCache: async () => {} },
+    }));
+    expect(bootstrap).toMatchObject({ settingsVersion: 7, settingsSecretsReadKeys: [], settings: { analyticsOptOut: false } });
+    expect(requests.splice(0)).toEqual(['/v2/account/settings']);
+    const update = () => runWithServerHttpBaseUrl('https://rotated-settings.test', () => updateAccountSettingsV2WithRetry({
+      credentials, deps: { writeCache: async () => {} },
+      mutation: { operations: [{ key: 'analyticsOptOut', op: 'set', value: true }] },
+    }));
+    expect(await update()).toMatchObject({ status: 'applied', version: 8 });
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(requests).toEqual(['/v2/account/settings', '/v1/account/encryption/currentness']);
+    stale = true;
+    expect(await update()).not.toMatchObject({ status: 'applied' });
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['plain', 'e2ee'] as const)('preserves fresh scoped approval rows when rebasing a writer that omits them (%s)', async (mode) => {
     const credentials = createLegacyCredentialsStub();
     const rows = [{ actionId: 'session.stop', scope: { kind: 'machine', machineId: 'A' },

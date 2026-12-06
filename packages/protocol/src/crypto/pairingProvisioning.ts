@@ -7,15 +7,24 @@ import { encodeCanonicalLengthDelimited } from './canonicalDigest.js';
 
 export const PAIRING_PROVISIONING_DATA_KEY_TAG = 0;
 export const PAIRING_PROVISIONING_TOKEN_ONLY_TAG = 1;
+const PAIRING_PROVISIONING_ROTATED_CONTENT_TAG = 2;
 
 export type PairingProvisioningResponse =
   | Readonly<{ type: 'dataKey'; key: Uint8Array; contentRoot: Uint8Array }>
   | Readonly<{ type: 'tokenOnly' }>;
 
+export type RotatedTerminalProvisioningMaterial = Readonly<{
+  type: 'rotatedContent';
+  contentRoot: Uint8Array;
+  recoveryLocator: Uint8Array;
+}>;
+
+type TerminalProvisioningResponse = PairingProvisioningResponse | RotatedTerminalProvisioningMaterial;
+
 export type PairingProvisioningFailure = 'unknown_pairing_envelope' | 'wrong_pairing_transcript' | 'expired';
 
-export type PairingProvisioningClaim =
-  | Readonly<{ ok: true; material: PairingProvisioningResponse }>
+export type PairingProvisioningClaim<Material = PairingProvisioningResponse> =
+  | Readonly<{ ok: true; material: Material }>
   | Readonly<{ ok: false; reason: PairingProvisioningFailure }>;
 
 export const PAIRING_CONTENT_RELINK_REQUIRED = 're_link_required';
@@ -39,6 +48,7 @@ type PairingProvisioningContext = Readonly<{
 }>;
 
 const MAGIC = new Uint8Array([0x48, 0x50, 0x56, 0x34]); // HPV4
+const ROTATED_TERMINAL_MAGIC = new Uint8Array([0x48, 0x50, 0x52, 0x34]); // HPR4
 const KEY_BYTES = 32;
 const TOKEN_ONLY_PLAINTEXT_BYTES = 1;
 const CONTENT_ROOT_OFFSET = TOKEN_ONLY_PLAINTEXT_BYTES + KEY_BYTES;
@@ -72,7 +82,10 @@ function derivePairingProvisioningKey(context: PairingProvisioningContext): Uint
 /** Relay-side structural inspection. Authentication requires the private pairing secret. */
 export function inspectPairingProvisioningPayload(
   payload: Uint8Array,
-): Readonly<{ type: PairingProvisioningResponse['type'] }> | null {
+): Readonly<{ type: TerminalProvisioningResponse['type'] }> | null {
+  if (ROTATED_TERMINAL_MAGIC.every((byte, index) => payload[index] === byte)) {
+    return payload.length === ENVELOPE_OVERHEAD + DATA_KEY_PLAINTEXT_BYTES ? { type: 'rotatedContent' } : null;
+  }
   if (!MAGIC.every((byte, index) => payload[index] === byte)) return null;
   if (payload.length === ENVELOPE_OVERHEAD + TOKEN_ONLY_PLAINTEXT_BYTES) return { type: 'tokenOnly' };
   if (payload.length === ENVELOPE_OVERHEAD + DATA_KEY_PLAINTEXT_BYTES) return { type: 'dataKey' };
@@ -81,10 +94,11 @@ export function inspectPairingProvisioningPayload(
 
 export function sealPairingProvisioningResponse(
   context: PairingProvisioningContext,
-  material: PairingProvisioningResponse,
+  material: TerminalProvisioningResponse,
   randomBytes: (length: number) => Uint8Array,
 ): Uint8Array {
   let plaintext: Uint8Array;
+  let magic = MAGIC;
   if (material.type === 'dataKey') {
     if (material.key.length !== KEY_BYTES) {
       throw new Error(`Invalid content private key length: ${material.key.length}`);
@@ -96,29 +110,58 @@ export function sealPairingProvisioningResponse(
     plaintext[0] = PAIRING_PROVISIONING_DATA_KEY_TAG;
     plaintext.set(material.key, TOKEN_ONLY_PLAINTEXT_BYTES);
     plaintext.set(material.contentRoot, CONTENT_ROOT_OFFSET);
+  } else if (material.type === 'rotatedContent') {
+    if (context.suite !== 'terminal-v3' || material.contentRoot.length !== KEY_BYTES || material.recoveryLocator.length !== KEY_BYTES) {
+      throw new Error('Invalid rotated terminal provisioning material');
+    }
+    magic = ROTATED_TERMINAL_MAGIC;
+    plaintext = new Uint8Array(DATA_KEY_PLAINTEXT_BYTES);
+    plaintext[0] = PAIRING_PROVISIONING_ROTATED_CONTENT_TAG;
+    plaintext.set(material.recoveryLocator, TOKEN_ONLY_PLAINTEXT_BYTES);
+    plaintext.set(material.contentRoot, CONTENT_ROOT_OFFSET);
   } else {
     plaintext = new Uint8Array([PAIRING_PROVISIONING_TOKEN_ONLY_TAG]);
   }
 
-  const nonce = randomBytes(tweetnacl.secretbox.nonceLength);
-  const key = derivePairingProvisioningKey(context);
-  const ciphertext = tweetnacl.secretbox(plaintext, nonce, key);
-  const payload = new Uint8Array(CIPHERTEXT_OFFSET + ciphertext.length);
-  payload.set(MAGIC);
-  payload.set(nonce, MAGIC.length);
-  payload.set(ciphertext, CIPHERTEXT_OFFSET);
-  return payload;
+  try {
+    const nonce = randomBytes(tweetnacl.secretbox.nonceLength);
+    const key = derivePairingProvisioningKey(context);
+    try {
+      const ciphertext = tweetnacl.secretbox(plaintext, nonce, key);
+      const payload = new Uint8Array(CIPHERTEXT_OFFSET + ciphertext.length);
+      payload.set(magic);
+      payload.set(nonce, magic.length);
+      payload.set(ciphertext, CIPHERTEXT_OFFSET);
+      return payload;
+    } finally {
+      key.fill(0);
+    }
+  } finally {
+    plaintext.fill(0);
+  }
 }
 
+export function claimPairingProvisioningResponse(
+  context: PairingProvisioningContext & Readonly<{ suite: 'terminal-v3' }>,
+  payload: Uint8Array,
+  nowMs: number,
+): PairingProvisioningClaim<TerminalProvisioningResponse>;
+export function claimPairingProvisioningResponse(
+  context: PairingProvisioningContext & Readonly<{ suite: 'home-qr-v2' }>,
+  payload: Uint8Array,
+  nowMs: number,
+): PairingProvisioningClaim;
 export function claimPairingProvisioningResponse(
   context: PairingProvisioningContext,
   payload: Uint8Array,
   nowMs: number,
-): PairingProvisioningClaim {
+): PairingProvisioningClaim<TerminalProvisioningResponse> {
   if (!Number.isSafeInteger(nowMs) || nowMs < context.issuedAtMs) return { ok: false, reason: 'wrong_pairing_transcript' };
   if (nowMs > context.expiresAtMs) return { ok: false, reason: 'expired' };
   const variant = inspectPairingProvisioningPayload(payload);
-  if (!variant) return { ok: false, reason: 'unknown_pairing_envelope' };
+  if (!variant || variant.type === 'rotatedContent' && context.suite !== 'terminal-v3') {
+    return { ok: false, reason: 'unknown_pairing_envelope' };
+  }
 
   let key: Uint8Array;
   try {
@@ -126,20 +169,36 @@ export function claimPairingProvisioningResponse(
   } catch {
     return { ok: false, reason: 'wrong_pairing_transcript' };
   }
-  const plaintext = tweetnacl.secretbox.open(
-    payload.subarray(CIPHERTEXT_OFFSET),
-    payload.subarray(MAGIC.length, CIPHERTEXT_OFFSET),
-    key,
-  );
-  if (variant.type === 'dataKey' && plaintext?.[0] === PAIRING_PROVISIONING_DATA_KEY_TAG) {
-    return { ok: true, material: {
-      type: 'dataKey',
-      key: plaintext.slice(TOKEN_ONLY_PLAINTEXT_BYTES, CONTENT_ROOT_OFFSET),
-      contentRoot: plaintext.slice(CONTENT_ROOT_OFFSET),
-    } };
+  try {
+    const plaintext = tweetnacl.secretbox.open(
+      payload.subarray(CIPHERTEXT_OFFSET),
+      payload.subarray(MAGIC.length, CIPHERTEXT_OFFSET),
+      key,
+    );
+    if (!plaintext) return { ok: false, reason: 'wrong_pairing_transcript' };
+    try {
+      if (variant.type === 'dataKey' && plaintext[0] === PAIRING_PROVISIONING_DATA_KEY_TAG) {
+        return { ok: true, material: {
+          type: 'dataKey',
+          key: plaintext.slice(TOKEN_ONLY_PLAINTEXT_BYTES, CONTENT_ROOT_OFFSET),
+          contentRoot: plaintext.slice(CONTENT_ROOT_OFFSET),
+        } };
+      }
+      if (variant.type === 'rotatedContent' && plaintext[0] === PAIRING_PROVISIONING_ROTATED_CONTENT_TAG) {
+        return { ok: true, material: {
+          type: 'rotatedContent',
+          recoveryLocator: plaintext.slice(TOKEN_ONLY_PLAINTEXT_BYTES, CONTENT_ROOT_OFFSET),
+          contentRoot: plaintext.slice(CONTENT_ROOT_OFFSET),
+        } };
+      }
+      if (variant.type === 'tokenOnly' && plaintext[0] === PAIRING_PROVISIONING_TOKEN_ONLY_TAG) {
+        return { ok: true, material: { type: 'tokenOnly' } };
+      }
+      return { ok: false, reason: 'wrong_pairing_transcript' };
+    } finally {
+      plaintext.fill(0);
+    }
+  } finally {
+    key.fill(0);
   }
-  if (variant.type === 'tokenOnly' && plaintext?.[0] === PAIRING_PROVISIONING_TOKEN_ONLY_TAG) {
-    return { ok: true, material: { type: 'tokenOnly' } };
-  }
-  return { ok: false, reason: 'wrong_pairing_transcript' };
 }

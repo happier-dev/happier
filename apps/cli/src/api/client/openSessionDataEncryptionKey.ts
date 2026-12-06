@@ -17,8 +17,6 @@ export function openSessionDataEncryptionKey(params: {
     return null;
   }
 
-  const credentialKey = encryption.type === 'legacy' ? encryption.secret : encryption.machineKey;
-  if (credentialKey.length !== 32) return null;
   try {
     const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(encryptedBase64);
     return envelope ? openOwnResourceDataKeyEnvelope({ credentials: params.credential, envelope, purpose: 'session' }) : null;

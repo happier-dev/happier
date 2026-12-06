@@ -121,7 +121,8 @@ export async function resolvePublishedMachineEncryptionContext(
     admitCliMachineRowPlainMode({ access: params.access, credentials: params.credentials, viewerAccountId });
     return { encryptionMode: 'plain' };
   }
-  if (resolution.status === 'legacy' && encryption) {
+  if (resolution.status === 'legacy' && encryption && encryption.type !== 'rotatedContent'
+    && (encryption.type === 'dataKey' || !encryption.recoveryLocator)) {
     return encryption.type === 'legacy'
       ? { encryptionMode: 'e2ee', encryptionKey: encryption.secret, encryptionVariant: 'legacy' }
       : { encryptionMode: 'e2ee', encryptionKey: encryption.machineKey, encryptionVariant: 'dataKey' };

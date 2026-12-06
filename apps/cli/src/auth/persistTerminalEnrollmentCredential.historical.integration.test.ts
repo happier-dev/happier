@@ -17,6 +17,88 @@ const token = (n: string) => {
 afterEach(() => { env.restore(); vi.restoreAllMocks(); vi.resetModules(); });
 
 describe('managed enrollment historical custody', () => {
+  it('durably restores a paired rotated Account with current C2 and the locator only', async () => {
+    await withTempDir('rotated-terminal-custody-', async home => {
+      env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_SERVER_URL: 'https://managed-home.test', HAPPIER_API_TOKEN: undefined });
+      vi.resetModules();
+      const { default: nacl } = await import('tweetnacl');
+      const { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+      const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+      const { computeAccountEncryptionMigrateKeyFingerprintV1 } = await import('@happier-dev/protocol/account/encryptionKeyFingerprintV1');
+      const { sealTerminalProvisioningV3Response } = await import('@happier-dev/protocol/crypto/terminalProvisioningV2');
+      const { resolveTerminalProvisioningMaterial } = await import('./terminalProvisioningMaterial');
+      const { openTerminalProvisioningResponse } = await import('./terminalProvisioningResponse');
+      const { persistTerminalEnrollmentCredential } = await import('./persistTerminalEnrollmentCredential');
+      const { configuration } = await import('@/configuration');
+      const { readStoredCredentialsForServerId } = await import('@/persistence');
+      const secret = new Uint8Array(32).fill(17);
+      const recoveryLocator = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(18)).publicKey;
+      const contentRoot = deriveAccountContentRootV2(secret);
+      const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+      const sender = { token: token('rotated'), encryption: { type: 'legacy' as const, secret, recoveryLocator } };
+      const currentness = {
+        mode: 'e2ee' as const, contentKeyFingerprint: 'legacy-fingerprint',
+        signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recoveryLocator),
+        rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey),
+      };
+      const material = await resolveTerminalProvisioningMaterial(sender, currentness);
+      expect(material).toEqual({ type: 'rotatedContent', contentRoot, recoveryLocator });
+      await expect(async () => await resolveTerminalProvisioningMaterial(sender, {
+        ...currentness, rotatedContentKeyFingerprint: 'stale-recipient',
+      })).rejects.toMatchObject({ code: 're_link_required' });
+
+      const terminal = nacl.box.keyPair();
+      const pairing = { secret: nacl.randomBytes(32), createdAtMs: 1, expiresAtMs: 10 };
+      const payload = sealTerminalProvisioningV3Response({
+        terminalEphemeralPublicKey: terminal.publicKey, pairingSecret: pairing.secret,
+        createdAtMs: pairing.createdAtMs, expiresAtMs: pairing.expiresAtMs, randomBytes: nacl.randomBytes,
+      }, material);
+      const opened = openTerminalProvisioningResponse({
+        payload, terminalSecretKey: terminal.secretKey, terminalPublicKey: terminal.publicKey,
+        pairing, nowMs: 2,
+      });
+      expect(opened).toEqual({ type: 'rotatedContent', contentRoot, recoveryLocator, authenticated: true });
+      if (opened.type !== 'rotatedContent') throw new Error('Authenticated rotated material was not returned');
+      const { default: axios } = await import('axios');
+      vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+        if (url !== 'https://managed-home.test/v1/account/encryption/currentness') throw new Error('Unexpected Home read');
+        return { status: 200, data: { ...currentness, version: 1, updatedAt: 1 } };
+      });
+      const proofContext = { runtimeOrigin: 'https://managed-home.test' };
+      await expect(persistTerminalEnrollmentCredential({ token: token('wrong-root'),
+        opened: { ...opened, contentRoot: new Uint8Array(32).fill(42) }, ...proofContext }))
+        .rejects.toMatchObject({ code: 're_link_required' });
+      expect(await readStoredCredentialsForServerId(configuration.activeServerId)).toBeNull();
+      await persistTerminalEnrollmentCredential({ token: token('paired'), opened, ...proofContext });
+      const restored = await readStoredCredentialsForServerId(configuration.activeServerId);
+      expect(restored?.encryption).toEqual({ type: 'rotatedContent', contentRoot, recoveryLocator });
+      if (!restored) throw new Error('Paired custody was not restored');
+      const { resolveMachineEncryptionContext } = await import('@/api/client/encryptionKey');
+      const { openResourceDataKeyEnvelope } = await import('@/api/encryption/resourceDataKey');
+      const machine = await resolveMachineEncryptionContext(restored);
+      const envelope = Buffer.from(machine.dataEncryptionKey!).toString('base64');
+      await expect(openResourceDataKeyEnvelope({ credentials: restored, dataEncryptionKey: envelope, purpose: 'machine' }))
+        .resolves.toEqual(machine.encryptionKey);
+      await expect(openResourceDataKeyEnvelope({ credentials: restored, dataEncryptionKey: envelope, purpose: 'session' }))
+        .resolves.toBeNull();
+      const { createResourceDataKey } = await import('@/api/encryption/resourceDataKey');
+      const { openSessionDataEncryptionKey } = await import('@/api/client/openSessionDataEncryptionKey');
+      const session = await createResourceDataKey({ credentials: restored, mode: 'e2ee', selfPurpose: 'session' });
+      if (session.mode !== 'e2ee') throw new Error('Current Session key was not created');
+      expect(openSessionDataEncryptionKey({ credential: restored, encryptedDataEncryptionKeyBase64: session.dataEncryptionKey }))
+        .toEqual(session.dataKey);
+      await expect(createResourceDataKey({ credentials: restored, mode: 'e2ee' }))
+        .rejects.toMatchObject({ code: 'resource_encryption_material_unavailable' });
+      const stored = JSON.parse(await readFile(configuration.privateKeyFile, 'utf8'));
+      expect(stored).toEqual({
+        token: token('paired'),
+        rotatedContent: {
+          contentRoot: Buffer.from(contentRoot).toString('base64'),
+          recoveryLocator: Buffer.from(recoveryLocator).toString('base64'),
+        },
+      });
+    });
+  });
   it.each([false, true])('activates the registered guest roles at first boot (Home retained an explicit enable: %s)', async explicit => {
     await withTempDir('managed-enrollment-roles-', async home => {
       env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_SERVER_URL: 'https://managed-home.test', HAPPIER_API_TOKEN: undefined });

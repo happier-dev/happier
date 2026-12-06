@@ -13,7 +13,6 @@ import { SavedSecretCatalogReferenceCensusV1Schema, type SharedSavedSecretCreate
   type SavedSecretCatalogReferenceCensusV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { deriveSavedSecretImportResourceIdV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { decryptSecretValueWithKeysV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import type { AccountSettingsHistorySavedSecretRecoveryV1 } from '@happier-dev/protocol/account/settings/accountSettingsHistoryClientV1';
 import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
@@ -29,7 +28,7 @@ import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperatio
 import { acquireSavedSecretMaterializerForOperation, readSavedSecretCatalogForOperation } from "@/settings/secrets/savedSecretCatalogRead";
 import { prepareSavedSecretResourceCreateForOperation } from "@/settings/secrets/hydrateSavedSecretCatalog";
 import { createSavedSecretMaterializerFromSnapshotV1, readSavedSecretRevisionsFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
-import { deriveSettingsSecretsReadKeysForCredentials } from '@/settings/secrets/settingsSecretsKey';
+import { readAccountSettingsSecretReadCustody, readAccountSettingsSecretValue } from '@/settings/secrets/settingsSecretsKey';
 
 type SaveInput = RemoteHostActionInputByIdV1['remote_hosts.save'];
 type Address = RemoteHostActionInputByIdV1['remote_hosts.delete'];
@@ -146,14 +145,14 @@ function createCapturedStore(input: Readonly<{
     if (!admitted) throw new Error('remote_host_account_unavailable');
     const accountId = readAccountIdFromToken(input.credentials.token);
     if (!accountId) throw new Error('remote_host_account_unavailable');
-    const keys = admitted.mode === 'plain' ? [] : deriveSettingsSecretsReadKeysForCredentials(input.credentials);
+    const custody = admitted.mode === 'plain' ? { settingsSecretsReadKeys: [] } : readAccountSettingsSecretReadCustody(input.credentials);
     try {
       const resources: SharedSavedSecretCreateInputV1[] = [];
       const record = { v: 1 as const, hosts: hosts.map(host => {
         const { passwordEnc, identityPrivateKeyEnc, ...ssh } = host.ssh;
         const credential = (slot: 'password' | 'identityPrivateKey', material: typeof passwordEnc) => {
           if (material == null) return null;
-          const value = decryptSecretValueWithKeysV1(material, keys);
+          const value = readAccountSettingsSecretValue(material, custody);
           if (value === null) throw new Error('remote_host_secret_unavailable');
           const resourceId = deriveSavedSecretImportResourceIdV1({ accountId, source: { kind: 'remote-host-ssh-credential', hostId: host.id, slot } });
           resources.push(prepareSavedSecretResourceCreateForOperation({ credentials: input.credentials, accountId,
@@ -166,7 +165,7 @@ function createCapturedStore(input: Readonly<{
         } });
       }) };
       return { record, resources, referencedSavedSecretRevisions: resources.map(resource => ({ resourceId: resource.resourceId, revision: 1 })), dispose() {} };
-    } finally { keys.forEach(key => key.fill(0)); }
+    } finally { custody.settingsSecretsReadKeys.forEach(key => key.fill(0)); }
   };
   const verifySource = async (source: Source, hosts: readonly RemoteHostRecordV1[]): Promise<boolean> => {
     if (!Object.prototype.hasOwnProperty.call(source.raw, 'remoteHostsV1')) return true;
@@ -175,7 +174,6 @@ function createCapturedStore(input: Readonly<{
     const refs = refsFor(hosts);
     const { context, snapshot } = await readReferences(refs);
     const materializer = createSavedSecretMaterializerFromSnapshotV1(snapshot, { operationContext: context });
-    const keys = snapshot.settingsSecretsReadKeys;
     for (const legacy of retained.hosts) {
       const current = hosts.find(host => host.id === legacy.id);
       if (!current) return false;
@@ -185,7 +183,7 @@ function createCapturedStore(input: Readonly<{
         const ref = current.ssh[slot === 'password' ? 'passwordSecretRef' : 'identityPrivateKeySecretRef'];
         if (!ref) return false;
         const destination = materializer.resolve(ref);
-        const sourceValue = decryptSecretValueWithKeysV1(old, keys);
+        const sourceValue = readAccountSettingsSecretValue(old, snapshot);
         if (destination.status !== 'ready' || sourceValue === null || destination.value !== sourceValue) return false;
       }
     }

@@ -14,7 +14,6 @@ import { isDeepStrictEqual } from 'node:util';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
-import { decryptSecretValueWithKeysV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { sealSavedSecretResourceStoredContentV1, SavedSecretResourceContentV1Schema, type SavedSecretResourceSourceV1, type SavedSecretResourceContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { deriveSavedSecretImportResourceIdV1, promoteProfileEnvironmentVariableSavedSecretReferenceV1, promotePersonalSavedSecretReference,
   promoteLegacyInferenceSavedSecretReferenceV1,
@@ -69,7 +68,7 @@ import { createCliProviderConnectionsStore, createCliProviderConnectionsStoreFor
 import { createCliConnectedAccountCatalogStore } from '@/settings/connectedAccounts/connectedAccountCatalogStore';
 import { createCliPromptLibraryStore } from '@/settings/prompts/promptLibraryStore';
 import { openPromptLibraryContentV1, sealPromptLibraryContentV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
-import { deriveSettingsSecretsReadKeysForCredentials } from './settingsSecretsKey';
+import { readAccountSettingsSecretReadCustody, readAccountSettingsSecretValue } from './settingsSecretsKey';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
@@ -387,7 +386,7 @@ async function promotePreparedSavedSecretsWithCatalog(input: Readonly<{
     });
     if (new Set(records.map(record => record.id)).size !== records.length) return { status: 'invalid' };
     const staged = { ...snapshot, settings: AccountSettingsSchema.parse({ secrets: records }), rawSettings: { secrets: records },
-      settingsSecretsReadKeys: deriveSettingsSecretsReadKeysForCredentials(input.credentials) };
+      ...readAccountSettingsSecretReadCustody(input.credentials) };
     const materializer = createSavedSecretMaterializerFromSnapshotV1(staged);
     let catalogs = input.catalogs;
     const resources = records.map(record => {
@@ -759,8 +758,8 @@ async function importLegacySavedSecrets(input: SavedSecretCatalogRefreshInputV1,
       const resource = parsed.kind === 'shared_resource'
         ? resources.savedSecretResources?.find(resource => resource.resourceId === parsed.resourceId) : undefined;
       const material = createSavedSecretMaterializerFromSnapshotV1(resources, { operationContext: context }).resolve(ref);
-      const originalValue = decryptSecretValueWithKeysV1(receipt.credential.encryptedValue,
-        source.mode === 'plain' ? [] : deriveSettingsSecretsReadKeysForCredentials(credentials));
+      const originalValue = readAccountSettingsSecretValue(receipt.credential.encryptedValue,
+        source.mode === 'plain' ? { settingsSecretsReadKeys: [] } : readAccountSettingsSecretReadCustody(credentials));
       if (!resource || resource.relationship !== 'owner' || resource.ownerAccountId !== accountId
         || resource.capabilities?.use !== true || material.status !== 'ready' || material.source !== 'shared_resource'
         || originalValue === null || material.value !== originalValue) return false;
@@ -839,7 +838,7 @@ async function importLegacySavedSecrets(input: SavedSecretCatalogRefreshInputV1,
       if (!legacy && !inference && !inline) continue;
       const sourceSnapshot: ActiveAccountSettingsSnapshot = { ...resources, settings: AccountSettingsSchema.parse(source.raw),
         rawSettings: source.raw, settingsVersion: source.version,
-        settingsSecretsReadKeys: deriveSettingsSecretsReadKeysForCredentials(credentials) };
+        ...readAccountSettingsSecretReadCustody(credentials) };
       if (!await isCurrent()) return { status: 'pending', reason: 'source-unavailable' };
       const material = legacy ? (await acquireSavedSecretMaterializerForOperation({ snapshot: sourceSnapshot, references: [],
         operationContext: context, signal: input.signal })).resolve(legacy.id) : null;
@@ -857,8 +856,8 @@ async function importLegacySavedSecrets(input: SavedSecretCatalogRefreshInputV1,
         continue;
       }
       const value = material?.status === 'ready' ? material.value : inference?.value
-        ?? (inline ? decryptSecretValueWithKeysV1(inline.credential.encryptedValue,
-          source.mode === 'plain' ? [] : deriveSettingsSecretsReadKeysForCredentials(credentials)) : null);
+        ?? (inline ? readAccountSettingsSecretValue(inline.credential.encryptedValue,
+          source.mode === 'plain' ? { settingsSecretsReadKeys: [] } : readAccountSettingsSecretReadCustody(credentials)) : null);
       if (value === null || value === undefined) { pending = { status: 'pending', reason: 'source-uncharacterized' }; continue; }
       const promoted: SavedSecretReferenceRewriteResultV1 = inline?.kind === 'voice'
         ? promoteLegacyVoiceSavedSecretReferenceV1(source.raw, { credential: inline.credential, sharedSecretRef: ref }, referenceCatalogs)
@@ -901,7 +900,7 @@ async function importLegacySavedSecrets(input: SavedSecretCatalogRefreshInputV1,
       if (!observedSnapshot) { pending = { status: 'pending', reason: 'outcome-unknown' }; break; }
       const nextSnapshot: ActiveAccountSettingsSnapshot = { ...observedSnapshot, source: 'network',
         settings: AccountSettingsSchema.parse(readback.raw), rawSettings: readback.raw, settingsVersion: readback.version,
-        settingsSecretsReadKeys: deriveSettingsSecretsReadKeysForCredentials(credentials) };
+        ...readAccountSettingsSecretReadCustody(credentials) };
       if (context) {
         if (!await context.replaceAccountSettings(nextSnapshot)) { pending = { status: 'pending', reason: 'outcome-unknown' }; break; }
       } else commitActiveAccountSettingsSnapshot(nextSnapshot);

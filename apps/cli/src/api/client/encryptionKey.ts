@@ -1,6 +1,7 @@
 import type { Credentials, StoredCredentials } from '@/persistence';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { createMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 
 import { decodeBase64, getRandomBytes } from '../encryption';
 
@@ -46,10 +47,36 @@ export async function resolveSessionEncryptionContext(
 export function resolveMachineEncryptionContext(credential: StoredCredentials): EncryptionContext {
   const keyedCredential = requireAccountEncryptionCredentials(credential);
   try {
+    if (keyedCredential.encryption.type === 'rotatedContent') {
+      return createMachineDataEncryptionKeyV1({ contentRoot: keyedCredential.encryption.contentRoot, randomBytes: getRandomBytes });
+    }
+    if (keyedCredential.encryption.type === 'legacy' && keyedCredential.encryption.recoveryLocator) {
+      const contentRoot = deriveAccountContentRootV2(keyedCredential.encryption.secret);
+      try {
+        return createMachineDataEncryptionKeyV1({ contentRoot, randomBytes: getRandomBytes });
+      } finally {
+        contentRoot.fill(0);
+      }
+    }
     return createMachineDataEncryptionKeyV1({
       material: keyedCredential.encryption,
       ...(keyedCredential.encryption.type === 'dataKey' ? { dataKeyPublicKey: keyedCredential.encryption.publicKey } : {}),
       randomBytes: getRandomBytes,
     });
   } catch { throw new AccountEncryptionMaterialUnavailableError(); }
+}
+
+/** Match the registration proof's recipient identity to the envelope writer's custody. */
+export async function resolveMachineRegistrationContentPublicKey(credential: StoredCredentials): Promise<Uint8Array | undefined> {
+  const encryption = credential.encryption;
+  if (encryption?.type === 'dataKey') return encryption.publicKey;
+  if (encryption?.type !== 'rotatedContent' && !(encryption?.type === 'legacy' && encryption.recoveryLocator)) return undefined;
+  const { deriveAccountXWingDraft11PublicKey } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+  if (encryption.type === 'rotatedContent') return await deriveAccountXWingDraft11PublicKey(encryption.contentRoot);
+  const contentRoot = deriveAccountContentRootV2(encryption.secret);
+  try {
+    return await deriveAccountXWingDraft11PublicKey(contentRoot);
+  } finally {
+    contentRoot.fill(0);
+  }
 }

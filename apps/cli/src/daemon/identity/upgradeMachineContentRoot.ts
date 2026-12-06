@@ -100,22 +100,24 @@ export async function upgradeOwnMachineContentRoot(scope: UpgradeScope & Readonl
 }>): Promise<void> {
     const { credentials, installation, signal } = scope;
     if (!hasStoredSessionCredentialProvenance(credentials) || readAccountE2eeCustody(credentials) !== 'active') return;
-    if (credentials.encryption?.type !== 'dataKey' && credentials.encryption?.type !== 'legacy') return;
+    if (!credentials.encryption) return;
     const accountId = readAccountIdFromToken(credentials.token);
     if (!accountId) return;
     const signInId = readAccountSignInIdFromToken(credentials.token);
+    if (credentials.encryption.type === 'rotatedContent' && !signInId) return;
     const transport = createTransport(scope, installation.machineId);
     const state = await transport.read(installation);
     if (!state || state.slot?.phase === 'ready') return;
     const { enrollment, legacyContentPublicKey, legacyContentPublicKeySignature } = state;
     const secret = credentials.encryption.type === 'legacy' ? credentials.encryption.secret : null;
     const legacySecret = credentials.encryption.type === 'dataKey' ? credentials.encryption.machineKey : null;
-    const recoveryLocator = credentials.encryption.type === 'legacy' ? credentials.encryption.recoveryLocator : undefined;
+    const recoveryLocator = credentials.encryption.type === 'dataKey' ? undefined : credentials.encryption.recoveryLocator;
     const pinnedLocator = recoveryLocator ? encodeBase64(recoveryLocator, 'base64url') : secret
         ? deriveLocalRecoveryLocator(secret)
         : enrollment.binding.ed25519Pk;
     const expectedAccount = { homeId: scope.homeId, accountId, ed25519Pk: pinnedLocator };
     if (!await verifyAccountPqCurrentBinding(enrollment, expectedAccount)) return;
+    if (credentials.encryption.type === 'rotatedContent' && enrollment.binding.v !== 2) return;
     const installationPublicKey = decodeBase64(installation.identity.publicKey, 'base64url');
     if (!signInId && (enrollment.binding.v !== 1 || !legacySecret || !enrollment.binding.predecessorInstallations.includes(
         computeAccountPqEnrollmentPredecessorInstallationId(installation.machineId, installationPublicKey),

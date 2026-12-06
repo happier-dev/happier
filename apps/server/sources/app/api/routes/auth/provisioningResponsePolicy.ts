@@ -1,7 +1,9 @@
 import { inspectTerminalProvisioningV3Payload, resolveTerminalProvisioningVariantV2, type TerminalProvisioningV2Response } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import * as privacyKit from "privacy-kit";
 
-import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
+import { deriveAccountEncryptionCurrentnessFromRow, readCurrentAccountPqBindingInTx } from "@/app/encryption/accountContentKeyAdmission";
+import type { Tx } from '@/storage/inTx';
 
 const PROVISIONING_RESPONSE_MAX_BASE64_CHARACTERS = 512;
 
@@ -39,16 +41,20 @@ export function inspectProvisioningResponseKind(responseBase64: string): Provisi
  * response with the private pairing secret. The server supplies the authoritative persisted Account
  * mode/currentness decision and never derives or inspects private Account key material.
  */
-export function evaluateProvisioningResponsePolicy(input: Readonly<{
+export async function evaluateProvisioningResponsePolicy(input: Readonly<{
+    tx: Tx;
+    accountId: string;
     account: Readonly<{
         publicKey: string | null;
         encryptionMode: string | null;
         contentPublicKey: Uint8Array | null;
         contentPublicKeySig: Uint8Array | null;
+        pqRecoveryRotationProofV1: unknown;
     }>;
     responseBase64: string;
     responseKind: ProvisioningResponseKind;
-}>): ProvisioningResponsePolicyResult {
+    allowRotatedTerminal?: boolean;
+}>): Promise<ProvisioningResponsePolicyResult> {
     const kind = inspectProvisioningResponseKind(input.responseBase64);
     if (!kind) {
         return { status: "rejected", reason: "invalid_provisioning_response" };
@@ -61,11 +67,15 @@ export function evaluateProvisioningResponsePolicy(input: Readonly<{
     if (currentness.status !== "ready") {
         return { status: "rejected", reason: "provisioning_material_unavailable" };
     }
-    const expected = resolveTerminalProvisioningVariantV2({
-        encryptionMode: currentness.currentness.encryptionMode,
-    });
+    const encryptionMode = currentness.currentness.encryptionMode;
+    const rotatedBinding = encryptionMode === 'e2ee' && input.account.pqRecoveryRotationProofV1 !== null;
+    const expected = resolveTerminalProvisioningVariantV2({ encryptionMode, rotatedBinding });
     if (expected !== kind) {
         return { status: "rejected", reason: "provisioning_kind_mismatch" };
+    }
+    if (expected === 'rotatedContent' && (!pqcWriterActivationEnabled || !input.allowRotatedTerminal
+        || (await readCurrentAccountPqBindingInTx(input.tx, input.accountId))?.binding.v !== 2)) {
+        return { status: "rejected", reason: "provisioning_material_unavailable" };
     }
     return { status: "accepted", kind };
 }

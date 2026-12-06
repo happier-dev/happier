@@ -4227,8 +4227,14 @@ A fresh top-level full-content token issued with explicit content-access consent
 after the Account has switched can open direct SDK SELF records. Its local
 compound credential pins the Home, Account and both recipient public keys.
 Scope, expiry and revocation still apply. The SDK keeps the reissued wrapping
-secret and the Account content root in the direct content path. Delegated Actions
-continue to accept the predecessor content-access projection.
+secret and the Account content root in the direct content path. For a tagged
+recovery credential after rotation, explicit CLI reissue reads the signed
+recovery-history capsule for that Home, Account and original locator. It uses
+the original Account content key and the current content root only after
+checking both public recipient pins. Current-root-only terminal custody
+continues to permit exact historical opens. Full credential reissue requires
+tagged recovery custody after rotation. Delegated Actions continue to accept
+the predecessor content-access projection.
 
 A full PAT credential supplies its own wrapped Account encryption access in the
 existing protected V2 request only when the operation consumes requester Account
@@ -9051,7 +9057,7 @@ because the secret travels camera-to-app. Web pairing cannot make the same guara
 hostile self-hosted relay: that relay also serves the JavaScript which receives the secret, so the
 web flow necessarily trusts its web origin.
 
-The terminal-v3 provisioning union has one semantic owner and exactly two current material results:
+The terminal-v3 provisioning union has one semantic owner and admits these material results:
 
 - `tokenOnly` carries no Account E2EE material. The claim endpoint independently returns the new
   terminal bearer under claim-secret authorization, and the terminal persists a token-only
@@ -9060,6 +9066,15 @@ The terminal-v3 provisioning union has one semantic owner and exactly two curren
   against its own public key before sealing; a legacy recovery-secret credential derives the same
   content private key through the protocol derivation owner rather than a second formula. The
   terminal persists the data-key fields without collapsing them into a legacy secret.
+- After recovery rotation, `rotatedContent` carries only the new 32-byte Account content root and
+  the original 32-byte recovery locator. The Home checks the current Account binding when it
+  accepts and when it releases this pairing response. The terminal persists the current root and
+  locator after comparing them to authenticated Home currentness. The signed Machine
+  acknowledgement verifies the exact current installation. Predecessor keys remain in the
+  explicit recovery-history operation. Ordinary CLI Settings use current Account custody for
+  both the outer Settings envelope and nested Saved Secrets. Warm reuse requires the exact
+  custody and Account revision; refreshed bearers for the same custody can continue to share it.
+  Older Settings remain subject to the selected recovery/re-seal operation.
 
 The approver's persisted credential shape is the material authority: a keyed credential — data-key or
 legacy recovery secret — yields `dataKey`, and a token-only credential yields `tokenOnly`. A requester

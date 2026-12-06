@@ -1,6 +1,7 @@
 import { decodeBase64, encodeBase64 } from './base64.js';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES, XWING_DRAFT11_SEED_BYTES } from './encryptedDataKeyEnvelopeFormatV1.js';
 import { isValidBoxBundlePublicKey } from './boxPublicKeyValidation.js';
+import { deriveAccountXWingSeedV1 } from './keyDerivation.js';
 import type { XWingDraft11Kem, XWingDraft11Recipient } from './xWingBoxV1.js';
 
 async function loadKem() {
@@ -27,5 +28,19 @@ export function readXWingDraft11PublicKeyBase64(value: string): Uint8Array | nul
     return isValidBoxBundlePublicKey(bytes.subarray(bytes.length - 32)) ? bytes : null;
   } catch {
     return null;
+  }
+}
+
+export async function deriveAccountXWingDraft11PublicKey(contentRoot: Uint8Array): Promise<Uint8Array> {
+  const seed = deriveAccountXWingSeedV1(contentRoot);
+  try {
+    const recipient = await createXWingDraft11Recipient(seed);
+    try {
+      return recipient.publicKey;
+    } finally {
+      recipient.secretKey.fill(0);
+    }
+  } finally {
+    seed.fill(0);
   }
 }

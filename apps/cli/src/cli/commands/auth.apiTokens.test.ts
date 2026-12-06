@@ -10,6 +10,8 @@ import { openApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/api
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1, createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 
 import { reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -340,19 +342,56 @@ describe('trusted auth api-tokens commands', () => {
     } finally { output.restore(); restore(); await app.close(); }
   });
 
-  it.each(['legacy', 'dataKey', 'reissue', 'reissueWrongHome', 'plain', 'censusModeMismatch', 'stale', 'wrongPair', 'conflict', 'evidenceLimit', 'evidenceUnavailable', 'mismatch', 'malformed', 'noEffect503', 'lostAfterCommit', 'cancelled'] as const)('enforces content-key issuance and recovery with %s credentials', async (kind) => {
+  it.each(['legacy', 'dataKey', 'reissue', 'reissueWrongHome', 'reissueAfterRotation', 'reissueStaleRotation', 'rootOnlyAfterRotation', 'plain', 'censusModeMismatch', 'stale', 'wrongPair', 'conflict', 'evidenceLimit', 'evidenceUnavailable', 'mismatch', 'malformed', 'noEffect503', 'lostAfterCommit', 'cancelled'] as const)('enforces content-key issuance and recovery with %s credentials', async (kind) => {
     const app = fastify();
     const secret = new Uint8Array(32).fill(7);
     const machineKey = deriveAccountMachineKeyFromRecoverySecret(secret);
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
-    const reissuing = kind === 'reissue' || kind === 'reissueWrongHome';
+    const rotated = kind === 'reissueAfterRotation' || kind === 'reissueStaleRotation' || kind === 'rootOnlyAfterRotation';
+    const reissuing = kind === 'reissue' || kind === 'reissueWrongHome' || rotated;
     const incumbent = tweetnacl.sign.keyPair.fromSeed(secret);
     const contentRoot = deriveAccountContentRootV2(secret);
     const serverIdentityId = 'srv_cli_token_home';
+    const currentSecret = new Uint8Array(32).fill(13);
+    const currentRoot = deriveAccountContentRootV2(currentSecret);
+    let rotatedContentKeyFingerprint: string | undefined;
+    let historyReads = 0;
+    if (rotated) {
+      const { publicKey: recipient } = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(currentRoot));
+      const locator = encodeBase64(incumbent.publicKey, 'base64url');
+      const scope = { homeId: serverIdentityId, accountId: 'account-one' };
+      const history = sealAccountRecoveryHistoryV1({
+        scope: { ...scope, locator: incumbent.publicKey },
+        recoverySecret: currentSecret, legacyContentKey: machineKey, legacySecretboxKey: secret,
+        predecessorContentRoots: [contentRoot], randomBytes: tweetnacl.randomBytes,
+      });
+      const seed = deriveAccountSigningSeedV2(currentSecret);
+      const binding = {
+        v: 2 as const, ...scope, ed25519Pk: locator,
+        mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url'),
+        xWingDraft11Pk: encodeBase64(recipient, 'base64url'),
+        previousBindingDigest: computeAccountRecoveryHistoryDigestV1(contentRoot),
+        historyDigest: computeAccountRecoveryHistoryDigestV1(history),
+        expectedPasswordRevision: null, passwordEnvelopeDigest: null,
+      };
+      const possessionSignature = encodeBase64(await signAccountMlDsa65(
+        createAccountRecoveryRotationPossessionSigningInputV1(binding), seed,
+      ), 'base64url');
+      rotatedContentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(
+        kind === 'reissueStaleRotation' ? new Uint8Array(recipient.length).fill(17) : recipient,
+      );
+      app.post(ACCOUNT_RECOVERY_HISTORY_PATH_V1, async request => {
+        historyReads++;
+        expect(request.headers.authorization).toBe('Bearer interactive');
+        expect(request.body).toEqual({ ...scope, locator });
+        return { binding, possessionSignature, historyCapsule: encodeBase64(history, 'base64url') };
+      });
+    }
     let enrollmentReads = 0;
-    app.patch('/v1/account/encryption', async request => {
+    app.patch('/v1/account/encryption', async (request, reply) => {
       enrollmentReads++;
       expect(request.body).toEqual({ operation: 'prepare_pq_enrollment' });
+      if (rotated) return reply.code(409).send({ error: 'account_pq_enrollment_conflict' });
       const accountSigningSeed = deriveAccountSigningSeedV2(secret);
       const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
       const binding: AccountPqEnrollmentBindingV1 = {
@@ -381,6 +420,7 @@ describe('trusted auth api-tokens commands', () => {
       version: 1,
       updatedAt: 1,
       ...(reissuing ? { accountScopedWriteV2At: 12 } : {}),
+      ...(rotatedContentKeyFingerprint ? { rotatedContentKeyFingerprint } : {}),
       signingKeyFingerprint: kind === 'plain' ? null : reissuing
         ? computeAccountEncryptionMigrateKeyFingerprintV1(incumbent.publicKey) : 'signing',
       contentKeyFingerprint: kind === 'plain'
@@ -480,7 +520,13 @@ describe('trusted auth api-tokens commands', () => {
     }
     const output = captureConsoleText();
     try {
-      if (kind === 'legacy') await persistence.writeCredentialsLegacy({ token: 'interactive', secret });
+      if (kind === 'rootOnlyAfterRotation') {
+        await persistence.writeRotatedTerminalCredentials('interactive', {
+          type: 'rotatedContent', contentRoot: currentRoot, recoveryLocator: incumbent.publicKey,
+        });
+        expect((await persistence.readStoredCredentials())?.encryption?.type).toBe('rotatedContent');
+      } else if (rotated) await persistence.writeCredentialsLegacy({ token: 'interactive', secret: currentSecret, recoveryLocator: incumbent.publicKey });
+      else if (kind === 'legacy') await persistence.writeCredentialsLegacy({ token: 'interactive', secret });
       else await persistence.writeCredentialsDataKey({
         token: 'interactive', machineKey, publicKey: kind === 'wrongPair' ? new Uint8Array(32).fill(9) : publicKey,
         ...(reissuing ? { contentRoot } : {}),
@@ -529,24 +575,39 @@ describe('trusted auth api-tokens commands', () => {
         expect(output.text()).not.toMatch(/hapc_v1|hap_v1|DO_NOT_DISCLOSE/);
         return;
       }
+      if (kind === 'rootOnlyAfterRotation') {
+        expect(result).toMatchObject({ ok: false, error: { code: 'api_token_encryption_not_ready' } });
+        expect(enrollmentReads).toBe(0);
+        expect(historyReads).toBe(0);
+        expect(createCount).toBe(0);
+        return;
+      }
+      if (kind === 'reissueStaleRotation') {
+        expect(result).toMatchObject({ ok: false, error: { code: 'api_token_encryption_stale' } });
+        expect(enrollmentReads).toBe(0);
+        expect(historyReads).toBe(1);
+        expect(createCount).toBe(0);
+        return;
+      }
       if (kind === 'reissueWrongHome') {
         expect(result).toMatchObject({ ok: false, error: { code: 'api_token_encryption_stale' } });
         expect(enrollmentReads).toBe(1);
         expect(createCount).toBe(0);
         return;
       }
-      expect(result.ok).toBe(true);
+      expect(result).toMatchObject({ ok: true, data: { apiToken: { label: 'build' } } });
       const credential = parseAccountApiTokenCredentialV1(result.data.token);
       expect(credential).not.toBeNull();
       if (!credential || !captured) throw new Error('Expected the credential and its exact issued wrapper');
       const context = { ...credential, tokenId: captured.tokenId };
       const wrappingSecret = decodeBase64(credential.wrappingSecret, 'base64url');
-      if (kind === 'reissue') {
-        expect(enrollmentReads).toBe(1);
+      if (reissuing) {
+        expect(enrollmentReads).toBe(rotated ? 0 : 1);
+        expect(historyReads).toBe(rotated ? 1 : 0);
         const accountXWingPublicKey = credential.accountXWingPublicKey;
         if (!accountXWingPublicKey) throw new Error('Expected the reissued Account X-Wing pin');
         expect(await openApiTokenEncryptionAccessV2({ context: { ...context, accountXWingPublicKey },
-          wrappingSecret, encryptionAccess: captured.encryptionAccess })).toEqual({ contentPrivateKey: machineKey, contentRoot });
+          wrappingSecret, encryptionAccess: captured.encryptionAccess })).toEqual({ contentPrivateKey: machineKey, contentRoot: rotated ? currentRoot : contentRoot });
       } else {
         expect(enrollmentReads).toBe(0);
         expect(openApiTokenEncryptionAccessV1({ context, wrappingSecret, encryptionAccess: captured.encryptionAccess })).toEqual(machineKey);

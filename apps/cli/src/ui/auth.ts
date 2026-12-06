@@ -763,7 +763,6 @@ async function waitForAuthentication(
                         return { credentials: await persist() };
                     }
 
-                    const publicKey = tweetnacl.box.keyPair.fromSecretKey(opened.key).publicKey;
                     const retainedCredential = params.retainedCredentialForMaterialRecovery;
                     const persistedToken = retainedCredential
                         ? (() => {
@@ -778,6 +777,15 @@ async function waitForAuthentication(
                         print('\n\nThe approving device belongs to a different Account. Existing Home credentials were kept.');
                         return null;
                     }
+                    if (opened.type === 'rotatedContent') {
+                        const { prepareTerminalEnrollmentCredential } = await import('@/auth/persistTerminalEnrollmentCredential');
+                        // Current rotation custody requires this exact consumed pairing sign-in for the Machine ACK.
+                        const { credentials, persist } = await prepareTerminalEnrollmentCredential({
+                            token, opened, runtimeOrigin: params.runtime.runtimeOrigin, signal: params.signal,
+                        });
+                        return params.deferCredentialPersistence ? { credentials, persist } : { credentials: await persist() };
+                    }
+                    const publicKey = tweetnacl.box.keyPair.fromSecretKey(opened.key).publicKey;
                     const credentials: StoredCredentials = { token: persistedToken,
                         encryption: { type: 'dataKey', publicKey, machineKey: opened.key, contentRoot: opened.contentRoot } };
                     const persist = async () => {

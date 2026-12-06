@@ -333,6 +333,20 @@ export function encryptSecretStringForAccount(
   return { t: 'enc-v2', c: sealSecretString(value, key, params.randomBytes) };
 }
 
+function openCurrentAccountSettingsSecret(input: SecretStringV1, readKey: () => Uint8Array): string | null {
+  const parsed = EncryptedStringV2Schema.safeParse(input.encryptedValue);
+  return parsed.success ? openSecretString(parsed.data.c, readKey()) : null;
+}
+
+/** Retain only the current nested Settings read authority. */
+export function createCurrentAccountSettingsSecretReader(
+  material: AccountScopedContentCryptoMaterial,
+): (input: SecretStringV1) => string | null {
+  const key = resolveAccountScopedCipherKeyV2(material, 'settings_secret_string');
+  const readKey = () => key;
+  return input => openCurrentAccountSettingsSecret(input, readKey);
+}
+
 /** A sealed slot stays sealed on any framing or authentication failure. */
 export function decryptSecretValueForAccount(
   input: SecretStringV1,
@@ -340,9 +354,7 @@ export function decryptSecretValueForAccount(
 ): string | null {
   if (input.encryptedValue === undefined) return input.value ?? null;
   if (input.encryptedValue.t === 'enc-v2') {
-    const parsed = EncryptedStringV2Schema.safeParse(input.encryptedValue);
-    if (!parsed.success) return null;
-    return openSecretString(parsed.data.c, resolveAccountScopedCipherKeyV2(material, 'settings_secret_string'));
+    return openCurrentAccountSettingsSecret(input, () => resolveAccountScopedCipherKeyV2(material, 'settings_secret_string'));
   }
   const parsed = EncryptedStringV1Schema.safeParse(input.encryptedValue);
   if (!parsed.success || material.type === 'contentRoot') return null;

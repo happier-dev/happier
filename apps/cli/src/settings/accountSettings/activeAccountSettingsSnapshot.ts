@@ -11,6 +11,7 @@ import type { NotificationChannelCatalogSnapshotV1 } from '@happier-dev/protocol
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import type { McpServerCatalogSnapshotV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
 import { isDeepStrictEqual } from 'node:util';
+import type { AccountSettingsSecretReadCustody } from '@/settings/secrets/settingsSecretsKey';
 import { readHostedSessionScope, type HostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { normalizeActionsSettingsV1, readScopedActionApprovalPreference, type ActionApprovalScopeV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { createHash } from 'node:crypto';
@@ -34,7 +35,8 @@ export type ActiveAccountSettingsSnapshot = Readonly<{
   rawSettings?: Readonly<Record<string, unknown>>;
   settingsVersion: number;
   loadedAtMs: number;
-  settingsSecretsReadKeys: readonly Uint8Array[];
+  /** A process-local identity for current Settings material, never key bytes. */
+  settingsCurrentContentFingerprint?: string;
   savedSecretResources?: readonly SavedSecretCatalogResourceInputV1[];
   savedSecretCatalogState?: SavedSecretCatalogState;
   /** Value-free operation diagnostics; not persisted Account preferences or material readiness. */
@@ -52,7 +54,14 @@ export type ActiveAccountSettingsSnapshot = Readonly<{
   connectedPresentationCatalog?: ConnectedPresentationCatalogSnapshotV1;
   connectedAcknowledgementsCatalog?: ConnectedAcknowledgementsCatalogSnapshotV1;
   scopeKey?: string;
-}>;
+}> & AccountSettingsSecretReadCustody;
+
+export type AccountSettingsReadCustody = Pick<ActiveAccountSettingsSnapshot, 'settingsSecretsReadKeys' | 'settingsCurrentContentFingerprint'>;
+
+export function sameAccountSettingsReadCustody(left: AccountSettingsReadCustody, right: AccountSettingsReadCustody): boolean {
+  return left.settingsCurrentContentFingerprint === right.settingsCurrentContentFingerprint
+    && isDeepStrictEqual(left.settingsSecretsReadKeys, right.settingsSecretsReadKeys);
+}
 
 export type ActiveAccountSettingsSnapshotListener = (
   previous: ActiveAccountSettingsSnapshot | null,
@@ -178,15 +187,14 @@ export function isFirstActiveAccountSettingsSnapshotPublication(params: Readonly
   activeLifetimeEpochAtStart?: number;
   activeLifetimeEpoch?: number;
   scopeKey: string;
-  settingsSecretsReadKeys: readonly Uint8Array[];
-}>): boolean {
+}> & AccountSettingsReadCustody): boolean {
   const firstTransition = params.activeLifetimeEpochAtStart !== undefined && params.activeLifetimeEpoch !== undefined
     ? params.activeLifetimeEpoch === params.activeLifetimeEpochAtStart + 1
     : params.activeLifetimeToken === params.activeLifetimeTokenAtStart + 1;
   return params.activeAtStart === null
     && firstTransition
     && params.active?.scopeKey === params.scopeKey
-    && isDeepStrictEqual(params.active.settingsSecretsReadKeys, params.settingsSecretsReadKeys);
+    && sameAccountSettingsReadCustody(params.active, params);
 }
 
 /**
@@ -366,7 +374,7 @@ export function preserveAccountCatalogsInSnapshot(
     };
   }
   if (previous && belongsToSameAccount(previous, accepted)
-    && !isDeepStrictEqual(previous.settingsSecretsReadKeys, accepted.settingsSecretsReadKeys)) {
+    && !sameAccountSettingsReadCustody(previous, accepted)) {
     accepted = {
       ...accepted,
       ...(previous.mcpServerCatalog !== undefined ? { mcpServerCatalog: { status: 'loading' as const } } : {}),
@@ -380,7 +388,7 @@ export function preserveAccountCatalogsInSnapshot(
     };
   }
   if (previous && belongsToSameAccount(previous, accepted) && previous.acpCatalog !== undefined
-    && (!isDeepStrictEqual(previous.settingsSecretsReadKeys, accepted.settingsSecretsReadKeys)
+    && (!sameAccountSettingsReadCustody(previous, accepted)
       || accepted.acpCatalog?.status === 'ready' && accepted.acpCatalog.revision === 'absent'
         && accepted.acpCatalog.sourceSettingsVersion !== accepted.settingsVersion)) {
     accepted = { ...accepted, acpCatalog: { status: 'loading' } };
@@ -396,7 +404,7 @@ export function commitActiveAccountSettingsSnapshot(
   const slot = slotForCommit(next);
   const previous = slot.active;
   const keyMaterialChanged = previous !== null
-    && !isDeepStrictEqual(previous.settingsSecretsReadKeys, next.settingsSecretsReadKeys);
+    && !sameAccountSettingsReadCustody(previous, next);
   if (
     previous?.scopeKey
     && next.scopeKey === previous.scopeKey
@@ -416,6 +424,7 @@ export function commitActiveAccountSettingsSnapshot(
   // credentials additionally carry a legacy fallback; changing that fallback
   // availability does not retire the Account admitted with the same canonical key.
   const lifetimeChanged = !previous || !belongsToSameAccount(previous, accepted)
+    || previous.settingsCurrentContentFingerprint !== accepted.settingsCurrentContentFingerprint
     || !isDeepStrictEqual(previous.settingsSecretsReadKeys[0], accepted.settingsSecretsReadKeys[0]);
   if (lifetimeChanged) {
     slot.lifetimeToken = ++lifetimeTokenSequence;
@@ -1064,6 +1073,7 @@ export function resolveActiveAccountConfiguredExternalSessionSourceRevision(
   // Key withdrawal must still fence retained source reads. Private source
   // settings and key material must not appear in revision diagnostics.
   const facts = createHash('sha256').update(JSON.stringify(sourceSettings));
+  if (snapshot?.settingsCurrentContentFingerprint) facts.update(snapshot.settingsCurrentContentFingerprint);
   for (const key of snapshot?.settingsSecretsReadKeys ?? []) facts.update(`${key.length}:`).update(key);
   const services = configuredExternalSessionSourceServiceIds(sources);
   return [
@@ -1202,6 +1212,7 @@ export function accountSettingsKeysChanged(
 ): boolean {
   return previous?.scopeKey !== next?.scopeKey
       || previous?.source !== next?.source
+      || previous?.settingsCurrentContentFingerprint !== next?.settingsCurrentContentFingerprint
       || previous?.settingsSecretsReadKeys !== next?.settingsSecretsReadKeys
       || (selected.settings ?? []).some(key => !Object.is(previous?.settings[key], next?.settings[key]))
       || (selected.rawSettings ?? []).some(key => !Object.is(previous?.rawSettings?.[key], next?.rawSettings?.[key]))

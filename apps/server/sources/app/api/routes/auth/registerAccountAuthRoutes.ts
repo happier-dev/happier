@@ -413,11 +413,12 @@ export function registerAccountAuthRoutes(app: Fastify): void {
                     encryptionMode: true,
                     contentPublicKey: true,
                     contentPublicKeySig: true,
+                    pqRecoveryRotationProofV1: true,
                 },
             });
             if (!account) return { status: "material_unavailable" } as const;
-            const policy = evaluateProvisioningResponsePolicy({
-                account,
+            const policy = await evaluateProvisioningResponsePolicy({
+                tx, accountId: request.userId, account,
                 responseBase64: request.body.response,
                 responseKind,
             });

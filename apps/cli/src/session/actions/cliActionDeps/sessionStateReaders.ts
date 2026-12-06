@@ -1,5 +1,6 @@
 import {
   decryptStoredSessionPayload,
+  type SessionMetadataCryptoContext,
   type SessionStoredContentCryptoContext,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import { normalizeSessionMetadataForRead } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
@@ -33,12 +34,13 @@ function readStoredSessionRecord(
 export function readSessionLegacyMetadata(
   params: Readonly<{
     rawSession?: Readonly<{ metadata?: unknown; metadataLayoutVersion?: unknown }> | null;
-  }> & SessionStoredContentCryptoContext,
+  }> & SessionMetadataCryptoContext,
 ): Record<string, unknown> | null {
+  if (params.mode === 'e2ee' && !params.ctx) return null;
   if (readSessionMetadataLayoutVersion(params.rawSession?.metadataLayoutVersion) !== 0) return null;
   try {
     return normalizeSessionMetadataForRead(readStoredSessionRecord({
-      ...params,
+      ...(params.mode === 'plain' ? { mode: 'plain', ctx: null } : { mode: 'e2ee', ctx: params.ctx }),
       rawValue: params.rawSession?.metadata,
     }));
   } catch {

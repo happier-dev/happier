@@ -1,5 +1,5 @@
 import type { PairingProvisioningFailure } from '@happier-dev/protocol/crypto/pairingProvisioning';
-import { claimTerminalProvisioningV3Response } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
+import { claimTerminalProvisioningV3Response, type TerminalProvisioningV2Response } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
 
 export type TerminalPairingAuthentication = Readonly<{
   secret: Uint8Array;
@@ -9,17 +9,7 @@ export type TerminalPairingAuthentication = Readonly<{
   requestExpiresAtMs?: number | null;
 }>;
 
-export type OpenTerminalProvisioningResponseResult =
-  | Readonly<{
-      type: 'dataKey';
-      key: Uint8Array;
-      contentRoot: Uint8Array;
-      authenticated: true;
-    }>
-  | Readonly<{
-      type: 'tokenOnly';
-      authenticated: true;
-    }>;
+export type OpenTerminalProvisioningResponseResult = TerminalProvisioningV2Response & Readonly<{ authenticated: true }>;
 
 const TERMINAL_PAIRING_AUTHENTICATION_TTL_MS = 60 * 60 * 1_000;
 

@@ -1,5 +1,6 @@
 import type { Credentials } from '@/persistence';
 import { logger } from '@/ui/logger';
+import { withAccountSettingsEncryptionMaterial } from './accountSettings/accountSettingsEncryptionMaterial';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
@@ -17,15 +18,10 @@ export async function decryptAccountSettingsCiphertext(params: Readonly<{
   source?: 'trusted_stored_field';
 }>): Promise<Record<string, unknown> | null> {
   const { credentials, ciphertext } = params;
-  const opened = openAccountScopedBlobCiphertext({
-    kind: 'account_settings',
-    material:
-      credentials.encryption.type === 'legacy'
-        ? { type: 'legacy', secret: credentials.encryption.secret }
-        : { type: 'dataKey', machineKey: credentials.encryption.machineKey },
-    ciphertext,
+  const opened = withAccountSettingsEncryptionMaterial(credentials, material => openAccountScopedBlobCiphertext({
+    kind: 'account_settings', material, ciphertext,
     ...(params.source ? { source: params.source } : {}),
-  });
+  }));
   if (opened?.value && typeof opened.value === 'object' && !Array.isArray(opened.value)) {
     if (isAccountSettingsDebugEnabled()) {
       logger.debug('[accountSettings] decrypt: protocol open success', {

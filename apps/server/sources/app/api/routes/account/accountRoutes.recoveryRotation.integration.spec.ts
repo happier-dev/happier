@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
@@ -27,6 +27,8 @@ import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXW
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { createMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
 import {
     buildMachineContentRootUpgradePathV1,
     computeMachineContentRootRequestIdV1,
@@ -35,15 +37,18 @@ import {
     type MachineContentRootUpgradeDirectAckV1,
     type MachineContentRootUpgradeRequestV1,
 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
+import * as terminalProvisioning from '@happier-dev/protocol/crypto/terminalProvisioningV2';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { auth } from '@/app/auth/auth';
 import { hashPasswordMaterial } from '@/app/auth/password/passwordMaterialVerifier';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { withAuthenticatedTestApp } from '../../testkit/sqliteFastify';
+import { registerTerminalAuthRequestRoutes } from '../auth/registerTerminalAuthRequestRoutes';
+import { resolveTerminalAuthRequestPolicyFromEnv } from '../auth/terminalAuthRequestPolicy';
 import { registerNativeEmailPasswordRoutes } from '../auth/registerNativeEmailPasswordRoutes';
 import { registerKeyChallengeAuthRoute } from '../auth/registerKeyChallengeAuthRoute';
-import { registerMachineContentRootUpgradeRoutes } from '../machines/registerMachineContentRootUpgradeRoutes';
+import { machinesRoutes } from '../machines/machinesRoutes';
 import { registerAccountEncryptionRoutes } from './registerAccountEncryptionRoutes';
 
 const rotationPath = '/v1/account/encryption/recovery/rotation';
@@ -133,7 +138,11 @@ describe('Account recovery key rotation', () => {
         await withAuthenticatedTestApp(app => {
             registerAccountEncryptionRoutes(app);
             registerKeyChallengeAuthRoute(app);
-            registerMachineContentRootUpgradeRoutes(app);
+            machinesRoutes(app);
+            registerTerminalAuthRequestRoutes(app, {
+                terminalAuthPolicy: resolveTerminalAuthRequestPolicyFromEnv(process.env),
+                isTerminalAuthExpired: () => false,
+            });
             registerNativeEmailPasswordRoutes(app, { isEmailDeliveryReady: () => true });
         }, async app => {
             const enrolled = await app.inject({ method: 'PATCH', url: '/v1/account/encryption',
@@ -309,6 +318,52 @@ describe('Account recovery key rotation', () => {
                 headers: headers(cli.credential.token), payload: { homeId, accountId, locator: accountSigningPublicKey } });
             expect(directoryRead.statusCode, directoryRead.body).toBe(403);
 
+            const pairedTerminal = tweetnacl.box.keyPair();
+            const claimSecret = randomBytes(32);
+            const pairedPublicKey = encodeBase64(pairedTerminal.publicKey);
+            const pairingStart = await app.inject({ method: 'POST', url: '/v1/auth/request', payload: {
+                publicKey: pairedPublicKey, supportsV2: true,
+                claimSecretHash: createHash('sha256').update(claimSecret).digest('base64url'),
+            } });
+            expect(pairingStart.statusCode, pairingStart.body).toBe(200);
+            const pairing = { terminalEphemeralPublicKey: pairedTerminal.publicKey, pairingSecret: new Uint8Array(randomBytes(32)),
+                createdAtMs: 1, expiresAtMs: 100, randomBytes };
+            const oldProfile = terminalProvisioning.sealTerminalProvisioningV3Payload({
+                ...pairing, contentPrivateKey: legacySecret, contentRoot: second.newRoot,
+            });
+            const approve = async (response: Uint8Array, responseKind: 'rotatedContent' | 'dataKey') => await app.inject({
+                method: 'POST', url: '/v1/auth/response', headers: headers(currentToken),
+                payload: { publicKey: pairedPublicKey, response: encodeBase64(response), responseKind },
+            });
+            const staleProfile = await approve(oldProfile, 'dataKey');
+            expect(staleProfile.statusCode, staleProfile.body).toBe(409);
+            const currentProfile = terminalProvisioning.sealTerminalProvisioningV3Response(pairing, {
+                type: 'rotatedContent', contentRoot: second.newRoot, recoveryLocator: locator,
+            });
+            const approvedProfile = await approve(currentProfile, 'rotatedContent');
+            expect(approvedProfile.statusCode, approvedProfile.body).toBe(200);
+            const pairedClaim = await app.inject({ method: 'POST', url: '/v1/auth/request/claim', payload: {
+                publicKey: pairedPublicKey, claimSecret: toWire(claimSecret),
+            } });
+            expect(pairedClaim.statusCode, pairedClaim.body).toBe(200);
+            const pairedWire = pairedClaim.json<{ token: string; response: string }>();
+            const openedPairing = terminalProvisioning.claimTerminalProvisioningV3Response({
+                ...pairing, recipientSecretKey: pairedTerminal.secretKey,
+                payload: decodeBase64(pairedWire.response), nowMs: 2,
+            });
+            expect(openedPairing).toEqual({ ok: true, material: {
+                type: 'rotatedContent', contentRoot: second.newRoot, recoveryLocator: locator,
+            } });
+            expect((await auth.verifyTokenForRoute(pairedWire.token))?.extras)
+                .toMatchObject({ terminalPairingClaimConsumedV1: true });
+            const pairedHistory = await app.inject({ method: 'POST', url: ACCOUNT_RECOVERY_HISTORY_PATH_V1,
+                headers: headers(pairedWire.token), payload: { homeId, accountId, locator: accountSigningPublicKey } });
+            expect(pairedHistory.statusCode, pairedHistory.body).toBe(200);
+            const pairedCapsule = decodeBase64(pairedHistory.json<{ historyCapsule: string }>().historyCapsule, 'base64url');
+            expect(openAccountRecoveryHistoryV1({ scope, contentRoot: second.newRoot, capsule: pairedCapsule }))
+                .toEqual({ legacyContentKey: legacySecret, predecessorContentRoots: [contentRoot, first.newRoot] });
+            expect(openAccountRecoveryHistoryLegacySecretV1({ scope, recoverySecret: second.newRoot, capsule: pairedCapsule })).toBeNull();
+
             const terminalLogin = await signIn(await issue(), parsed.bytes, 'terminal');
             expect(terminalLogin.statusCode, terminalLogin.body).toBe(200);
             const terminalToken = terminalLogin.json().token;
@@ -340,6 +395,48 @@ describe('Account recovery key rotation', () => {
             const currentAcknowledgement = await acknowledge(parsed.bytes);
             expect(currentAcknowledgement.statusCode, currentAcknowledgement.body).toBe(200);
             expect(currentAcknowledgement.json()).toEqual({ phase: 'ready' });
+            const pairedSignInId = readAccountSignInIdFromToken(pairedWire.token);
+            if (!pairedSignInId) throw new Error('Expected claimed terminal sign-in provenance');
+            const pairedMachineId = `paired-rotated-machine-${accountId}`;
+            const pairedInstallationId = `paired-rotated-installation-${accountId}`;
+            const pairedInstallation = tweetnacl.sign.keyPair();
+            const pairedInstallationRecipient = await createXWingDraft11Recipient(randomBytes(32));
+            const installationXWingPublicKey = toWire(pairedInstallationRecipient.publicKey);
+            pairedInstallationRecipient.secretKey.fill(0);
+            const installationEd25519Pk = toWire(pairedInstallation.publicKey);
+            const machineKey = createMachineDataEncryptionKeyV1({ contentRoot: second.newRoot, randomBytes });
+            const registerPairedMachine = async (xwingPk: string) => {
+                const contentPublicKeyFingerprint = computeContentPublicKeyFingerprint(decodeBase64(xwingPk, 'base64url'));
+                const installationProof = signMachineInstallationProof({
+                    payload: { version: 1, accountId, machineId: pairedMachineId, installationId: pairedInstallationId,
+                        installationXWingPublicKey, contentPublicKeyFingerprint },
+                    privateKey: toWire(pairedInstallation.secretKey),
+                });
+                return await app.inject({ method: 'POST', url: '/v1/machines', headers: headers(pairedWire.token), payload: {
+                    id: pairedMachineId, metadata: 'encrypted-metadata', dataEncryptionKey: encodeBase64(machineKey.dataEncryptionKey),
+                    installationId: pairedInstallationId, installationPublicKey: installationEd25519Pk,
+                    installationXWingPublicKey, installationProof, contentPublicKeyFingerprint,
+                } });
+            };
+            const staleRegistration = await registerPairedMachine(first.xWingDraft11Pk);
+            expect(staleRegistration.statusCode, staleRegistration.body).toBe(400);
+            const pairedRegistration = await registerPairedMachine(second.xWingDraft11Pk);
+            expect(pairedRegistration.statusCode, pairedRegistration.body).toBe(200);
+            const pairedRequest = { ...request, machineId: pairedMachineId, installationId: pairedInstallationId,
+                installationEd25519Pk, signInId: pairedSignInId, xwingPk: installationXWingPublicKey };
+            const pairedAck = { ...ack, requestId: computeMachineContentRootRequestIdV1(pairedRequest), source: 'paired' as const };
+            const pairedAcknowledgement = await app.inject({
+                method: 'POST', url: buildMachineContentRootUpgradePathV1(pairedMachineId),
+                headers: headers(pairedWire.token), payload: {
+                    op: 'acknowledge', request: { op: 'request', request: pairedRequest,
+                        installationSignature: signMachineContentRootRequestV1(pairedRequest, pairedInstallation.secretKey) },
+                    ack: pairedAck, installationSignature: toWire(tweetnacl.sign.detached(
+                        createMachineContentRootDirectAcknowledgementInputV1(pairedAck), pairedInstallation.secretKey)),
+                },
+            });
+            expect(pairedAcknowledgement.statusCode, pairedAcknowledgement.body).toBe(200);
+            expect(pairedAcknowledgement.json()).toEqual({ phase: 'ready' });
+
 
             const unlocked = await app.inject({ method: 'POST', url: '/v1/auth/email/unlock', payload: {
                 v: 1, email: fixture.email, authKey: toWire(fixture.passwordAuthKey),

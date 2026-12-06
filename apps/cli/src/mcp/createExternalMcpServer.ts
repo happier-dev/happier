@@ -27,7 +27,7 @@ import { DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, isDeploymentReadActionIdV1,
 import { isDeploymentEnvironmentPlacementActionV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createCliActionExecutorFromCredentials, readSourceWorkspaceWrite, resolveAccountWorkspaceMachine } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { dispatchOriginalAccountAction, prepareOriginalAccountPresetAcquire, readExternalActionRequesterInvocation, resolveOriginalAccountActionPlacement } from '@/api/externalActionExecutionAuthorization';
-import { resolveSessionEncryptionContextFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
+import { resolveSessionMetadataCryptoFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { resolveCliActionCallerWorkflowTarget } from '@/session/actions/resolveCliActionCallerSession';
 import { createDaemonPluginActionExecutor } from '@/session/actions/createDaemonPluginActionExecutor';
@@ -136,10 +136,7 @@ export function createExternalMcpServer(params: Readonly<{
         resolveServerFeaturesSnapshot,
       })
     : (() => {
-        const ctx = resolveSessionEncryptionContextFromCredentials(params.credentials);
-        const cryptoContext = ctx
-          ? { mode: 'e2ee' as const, ctx }
-          : { mode: 'plain' as const, ctx: null };
+        const cryptoContext = resolveSessionMetadataCryptoFromCredentials(params.credentials);
         // The command captured these credentials; each Action's signal owns cancellation.
         const isCredentialCurrent = async () => true;
         const { projectWorkerAction: projectWorkerAccountAction, ...accountServerActionPorts } = createAccountServerActionDeps({

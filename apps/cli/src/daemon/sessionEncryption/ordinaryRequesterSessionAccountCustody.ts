@@ -14,10 +14,11 @@ import type { HostRequesterExecutionIdentityInput } from '../agentIsolation/agen
 import type { RequesterAccountActionCustody } from './requesterAccountActionProjection';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { getActiveAccountSettingsSnapshot, sameAccountSettingsReadCustody } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { matchesRotatedAccountSettingsCurrentness, readRotatedSettingsEncryption } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { assertAccountEncryptionModeAllowedByEffectiveClientRequirement } from '@/settings/accountSettings/resolveEffectiveClientEncryptionRequirement';
-import { deriveSettingsSecretsReadKeysForCredentials } from '@/settings/secrets/settingsSecretsKey';
+import { readAccountSettingsReadCustodyIdentity } from '@/settings/secrets/settingsSecretsKey';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import {
   readRequesterSessionExecutionCustodyForHost,
@@ -87,7 +88,7 @@ async function readPublishedSettingsForOrdinaryCustody(
   if (normalizeServerHttpBaseUrl(serverHttpBaseUrl) !== normalizeServerHttpBaseUrl(configuration.apiServerUrl)) return null;
   const snapshot = getActiveAccountSettingsSnapshot();
   if (snapshot?.source !== 'network' || snapshot.scopeKey !== resolveAccountSettingsScopeKey(credentials)
-    || !isDeepStrictEqual(snapshot.settingsSecretsReadKeys, deriveSettingsSecretsReadKeysForCredentials(credentials))) return null;
+    || !sameAccountSettingsReadCustody(snapshot, readAccountSettingsReadCustodyIdentity(credentials))) return null;
 
   // The held encryption identity can outlive the Settings version it observed.
   const currentness = await fetchAccountEncryptionCurrentness({
@@ -100,17 +101,25 @@ async function readPublishedSettingsForOrdinaryCustody(
   if (currentness?.settingsVersion === undefined || snapshot.settingsVersion < currentness.settingsVersion) return null;
   if (currentness.mode === 'e2ee') {
     if (!credentials.encryption || readAccountE2eeCustody(credentials) !== 'active') return null;
-    const secretKey = resolveAccountContentSecretKey(credentials.encryption);
-    const fingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(tweetnacl.box.keyPair.fromSecretKey(secretKey).publicKey);
-    if (fingerprint !== currentness.contentKeyFingerprint) return null;
+    const rotated = readRotatedSettingsEncryption(credentials);
+    if (rotated) {
+      if (!await matchesRotatedAccountSettingsCurrentness(rotated, currentness)) return null;
+    } else {
+      if (credentials.encryption.type === 'rotatedContent') return null;
+      const secretKey = resolveAccountContentSecretKey(credentials.encryption);
+      const fingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(tweetnacl.box.keyPair.fromSecretKey(secretKey).publicKey);
+      if (fingerprint !== currentness.contentKeyFingerprint) return null;
+    }
   }
   signal?.throwIfAborted();
   if (getActiveAccountSettingsSnapshot() !== snapshot) return null;
   assertAccountEncryptionModeAllowedByEffectiveClientRequirement(currentness.mode, snapshot.settings);
   // Match a fresh invocation's Settings base. Catalog reads keep their own
   // custody and freshness rules.
-  const { source, settings, rawSettings, settingsVersion, loadedAtMs, settingsSecretsReadKeys, scopeKey } = snapshot;
-  return { source, settings, rawSettings, settingsVersion, loadedAtMs, settingsSecretsReadKeys, scopeKey };
+  const { source, settings, rawSettings, settingsVersion, loadedAtMs, scopeKey,
+    settingsSecretsReadKeys, settingsCurrentContentFingerprint, settingsCurrentSecretReader } = snapshot;
+  return { source, settings, rawSettings, settingsVersion, loadedAtMs, scopeKey,
+    settingsSecretsReadKeys, settingsCurrentContentFingerprint, settingsCurrentSecretReader };
 }
 
 /** Borrow the exact ordinary Session Account, never the focused daemon Account.

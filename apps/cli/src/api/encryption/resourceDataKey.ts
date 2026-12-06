@@ -30,12 +30,8 @@ function requireEncryption(credentials: ContentEncryption): Pick<Credentials, 'e
   return { encryption: credentials.encryption };
 }
 
-async function recipientSecret(credentials: Pick<Credentials, 'encryption'>): Promise<Uint8Array> {
-  return resolveAccountContentSecretKey(credentials.encryption);
-}
-
 function withResourceContentRoot<T>(encryption: Credentials['encryption'], use: (root: Uint8Array) => T): T {
-  if (encryption.type === 'dataKey') {
+  if (encryption.type !== 'legacy') {
     if (!encryption.contentRoot) throw new PairingContentRelinkRequiredError();
     return use(encryption.contentRoot);
   }
@@ -55,18 +51,28 @@ export async function createResourceDataKey(params: Readonly<{
   selfPurpose?: ResourceSelfPurpose;
 }>): Promise<ResourceDataKey> {
   if (params.mode === 'plain') return { mode: 'plain', dataKey: null, dataEncryptionKey: null };
-  const credentials = requireEncryption(params.credentials);
+  const { encryption } = requireEncryption(params.credentials);
   const { selfPurpose, expectedContentPublicKeyFingerprint } = params;
-  const publicKey = credentials.encryption.type === 'dataKey'
-    ? credentials.encryption.publicKey
-    : tweetnacl.box.keyPair.fromSecretKey(await recipientSecret(credentials)).publicKey;
+  const lacksLegacyKey = encryption.type === 'rotatedContent' || encryption.type === 'legacy' && encryption.recoveryLocator !== undefined;
+  if (lacksLegacyKey && (!selfPurpose || expectedContentPublicKeyFingerprint !== undefined)) {
+    throw new ResourceDataKeyUnavailableError();
+  }
+  const dataKey = getRandomBytes(32);
+  if (selfPurpose && expectedContentPublicKeyFingerprint === undefined) {
+    const envelope = withResourceContentRoot(encryption, contentRoot => sealEncryptedDataKeyEnvelopeV1({
+      suite: 'self', purpose: selfPurpose, dataKey, contentRoot, randomBytes: getRandomBytes,
+    }));
+    return { mode: 'e2ee', dataKey, dataEncryptionKey: encodeBase64(envelope, 'base64') };
+  }
+  if (encryption.type === 'rotatedContent') throw new ResourceDataKeyUnavailableError();
+  const publicKey = encryption.type === 'dataKey' ? encryption.publicKey
+    : tweetnacl.box.keyPair.fromSecretKey(resolveAccountContentSecretKey(encryption)).publicKey;
   if (expectedContentPublicKeyFingerprint !== undefined
     && computeContentPublicKeyFingerprint(publicKey) !== expectedContentPublicKeyFingerprint) {
     throw new ResourceDataKeyUnavailableError();
   }
-  const dataKey = getRandomBytes(32);
   const envelope = selfPurpose
-    ? withResourceContentRoot(credentials.encryption, contentRoot => sealEncryptedDataKeyEnvelopeV1({
+    ? withResourceContentRoot(encryption, contentRoot => sealEncryptedDataKeyEnvelopeV1({
       suite: 'self', purpose: selfPurpose, dataKey, contentRoot, randomBytes: getRandomBytes,
     }))
     : sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: publicKey, randomBytes: getRandomBytes });
@@ -89,6 +95,7 @@ export function openOwnResourceDataKeyEnvelope(params: Readonly<{
   const { envelope, purpose } = params;
   const tag = readEncryptedDataKeyEnvelopeV1Tag(envelope);
   if (tag === ENCRYPTED_DATA_KEY_LEGACY_TAG) {
+    if (encryption.type === 'rotatedContent' || encryption.type === 'legacy' && encryption.recoveryLocator) return null;
     const recipientSecretKeyOrSeed = resolveAccountContentSecretKey(encryption);
     try {
       return openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed });

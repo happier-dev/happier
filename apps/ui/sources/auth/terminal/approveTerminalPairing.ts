@@ -5,8 +5,8 @@ import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccount
 import { isRuntimeFeatureEnabled } from '@/sync/domains/features/featureDecisionInputs';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { encodeBase64 } from '@/encryption/base64';
-import { resolveProvisioningMaterial } from './resolveProvisioningMaterial';
-import { buildTerminalResponseV3, buildTerminalTokenOnlyResponseV3 } from './terminalProvisioning';
+import { resolveTerminalProvisioningMaterial } from './resolveProvisioningMaterial';
+import { buildTerminalProvisioningV3Response } from './terminalProvisioning';
 
 /** Pairing disclosure and issuance read the persisted mode from the exact target Home. */
 export async function resolveTerminalPairingCurrentness(params: Readonly<{
@@ -38,9 +38,7 @@ export async function approveTerminalPairing(params: Readonly<{
 }>): Promise<AuthApproveResult | 'plain_pairing_disabled'> {
     params.signal?.throwIfAborted();
     const currentness = await resolveTerminalPairingCurrentness(params);
-    const material = await resolveProvisioningMaterial(params.targetCredentials, currentness);
-    params.signal?.throwIfAborted();
-    let sealedResponse: Uint8Array;
+    const material = await resolveTerminalProvisioningMaterial(params.targetCredentials, currentness);
     if (material.type === 'tokenOnly') {
         if (!params.supportsTokenOnly) {
             throw new Error('Token-only terminal pairing requires an authenticated compatible reader');
@@ -60,21 +58,18 @@ export async function approveTerminalPairing(params: Readonly<{
         if (!plaintextStorageEnabled || !keylessAccountsEnabled) {
             return 'plain_pairing_disabled';
         }
-        sealedResponse = buildTerminalTokenOnlyResponseV3({
+    }
+    let sealedResponse: Uint8Array;
+    try {
+        params.signal?.throwIfAborted();
+        sealedResponse = buildTerminalProvisioningV3Response({
             terminalEphemeralPublicKey: params.requesterPublicKey,
             pairingSecret: params.pairingContext.secret,
             createdAtMs: params.pairingContext.createdAtMs,
             expiresAtMs: params.pairingContext.expiresAtMs,
-        });
-    } else {
-        sealedResponse = buildTerminalResponseV3({
-            contentPrivateKey: material.key,
-            contentRoot: material.contentRoot,
-            terminalEphemeralPublicKey: params.requesterPublicKey,
-            pairingSecret: params.pairingContext.secret,
-            createdAtMs: params.pairingContext.createdAtMs,
-            expiresAtMs: params.pairingContext.expiresAtMs,
-        });
+        }, material);
+    } finally {
+        if (material.type === 'rotatedContent') material.contentRoot.fill(0);
     }
 
     params.signal?.throwIfAborted();
