@@ -606,7 +606,8 @@ describe('useComposerScopePluginPresentation', () => {
         const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
         const { FocusReturnProvider } = await import('@/keyboard/focusReturn');
         const focus = vi.fn();
-        const opener = { focus, isConnected: true, getAttribute: (name: string) => name === 'data-testid' ? 'plugin-composer-control:acme.compose/refresh' : null };
+        let pickerOpen = true;
+        const opener = { closest: () => pickerOpen ? {} : null, focus, isConnected: true, getAttribute: (name: string) => name === 'data-testid' ? 'plugin-composer-control:acme.compose/refresh' : null };
         const pickerRow = { focus: vi.fn(), isConnected: true, getAttribute: (name: string) => name === 'data-testid' ? 'picker-details' : null };
         let candidates = [opener, pickerRow];
         vi.stubGlobal('document', { activeElement: pickerRow, body: {}, documentElement: {}, querySelectorAll: () => candidates });
@@ -650,6 +651,7 @@ describe('useComposerScopePluginPresentation', () => {
             await act(async () => setFocused(true));
             expect(focus).not.toHaveBeenCalled();
             expect(await host.composerMount.binding.openSurface(request)).toEqual({ ok: true });
+            pickerOpen = false;
             candidates = [opener];
             await act(async () => setFocused(false));
             await act(async () => setFocused(true));

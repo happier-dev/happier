@@ -127,11 +127,9 @@ export function useNavigationFocusReturn(options: Readonly<{ ready?: boolean }> 
     }, [navigationIntentRef, ready, restoreFocus, sourceId]));
 
     const capture = React.useCallback((stableTestId?: string): NavigationFocusReturnCapture => {
-        // An enclosing control outlives the transient picker that is active now.
-        const explicitTarget = stableTestId && (typeof document === 'undefined'
-            ? nativeTargetsByTestIdRef.current.has(stableTestId)
-            : resolveVisibleFocusReturnTarget(stableTestId) !== null);
-        const testId = explicitTarget ? stableTestId : readActiveFocusReturnTestId();
+        // The explicit opener can be inert behind its own picker right now.
+        // Its stable identity survives dismissal; eligibility belongs to restoration.
+        const testId = stableTestId || readActiveFocusReturnTestId();
         if (!testId) {
             return Object.freeze({
                 navigate: (navigate: () => void) => navigate(),
