@@ -115,6 +115,10 @@ directly with the recovery secret (envelope-less Sessions from recovery-secret
 CLIs, pre-0.2 fallback-key Settings secrets) does not open on another person's
 Machine, as for any paired device.
 
+The app projects the bearer and predecessor content key pair when a linked
+credential also holds the Account content root. The root stays with the Account
+credential. This requester profile still supports predecessor Session custody.
+
 The host refuses requester bootstrap and custody credentials that carry a
 recovery secret. Custody files from earlier 0.3 development builds can still
 contain that secret on disk. The host rejects those records when it opens them.

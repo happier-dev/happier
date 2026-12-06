@@ -35,6 +35,18 @@ describe('requester Session spawn credential disposition', () => {
             v: 1, disposition: 'ordinary_requester', credentials: { token: 'bob-token', encryption },
         });
     });
+
+    it('sends only predecessor content material from a rooted requester credential', () => {
+        const encryption = { publicKey: encodeBase64(new Uint8Array(32).fill(8), 'base64'),
+            machineKey: encodeBase64(new Uint8Array(32).fill(7), 'base64') };
+        const contentRoot = encodeBase64(new Uint8Array(32).fill(6), 'base64');
+        const scoped = buildRequesterSessionCreationContext('e2ee', {
+            token: 'bob-token', encryption: { ...encryption, contentRoot },
+        });
+        expect(Object.hasOwn(scoped.credentials.encryption!, 'contentRoot')).toBe(false);
+        expect(scoped.credentials).toEqual({ token: 'bob-token', encryption });
+    });
+
     it('uses ready published custody for an owned Machine without reopening the grant list', async () => {
         await expect(readRequesterSessionSpawnDisposition({
             accountId: 'alice', machineId: 'machine',

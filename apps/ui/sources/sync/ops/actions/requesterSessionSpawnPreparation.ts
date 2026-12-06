@@ -50,10 +50,11 @@ export function resolveRequesterSessionSpawnDisposition(params: Readonly<{
  * secret: the recovery secret signs in as the Account and survives sign-out.
  */
 export function serializeRequesterAccountCredentials(accountMode: 'plain' | 'e2ee', credentials: AuthCredentials) {
+    const material = accountMode === 'e2ee' && 'encryption' in credentials ? credentials.encryption : undefined;
     return SessionRequesterBootstrapCredentialsV1Schema.parse({
         token: credentials.token,
         ...(accountMode === 'e2ee' && 'secret' in credentials ? { encryption: deriveRecoveryContentKey(credentials.secret) } : {}),
-        ...(accountMode === 'e2ee' && 'encryption' in credentials ? { encryption: credentials.encryption } : {}),
+        ...(material ? { encryption: { publicKey: material.publicKey, machineKey: material.machineKey } } : {}),
     });
 }
 
