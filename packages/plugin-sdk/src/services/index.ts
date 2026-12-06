@@ -413,6 +413,12 @@ export type ReportAutomationReplyDeliveredService = (
     input: Readonly<{ runId: string; handoffId: string }>,
 ) => Promise<void>;
 
+/** Home-owned placement for the invocation's admitted requester Account. */
+export type GrowthPlacementService = Readonly<{
+    read(siteId: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<
+        Readonly<{ revision: number; placement: Readonly<{ kind: 'cloud' | 'machine' | 'moving' }> }> | null>;
+}>;
+
 export interface PluginServices {
     availability(serviceId: PluginServiceId): PluginOperationAvailability;
     /** Present only for a controller invocation with its captured connector sink. @realm cli */
@@ -446,8 +452,7 @@ export interface PluginServices {
     readonly reportAutomationReplyDelivered?: ReportAutomationReplyDeliveredService;
     readonly connectedAccounts: ConnectedAccountsService;
     /** Home-owned placement for the invocation's admitted requester Account. */
-    readonly growthPlacement?: Readonly<{ read(siteId: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<
-        Readonly<{ revision: number; placement: Readonly<{ kind: 'cloud' | 'machine' | 'moving' }> }> | null> }>;
+    readonly growthPlacement?: GrowthPlacementService;
     readonly actions: ActionsService;
     readonly targetedContributions: TargetedContributionsService;
     readonly interactions: InteractionsService;

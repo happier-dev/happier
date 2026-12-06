@@ -1696,6 +1696,23 @@
       "availabilityDisposition": "available"
     },
     {
+      "serviceId": "decideCanvasEditProposal",
+      "property": "decideCanvasEditProposal",
+      "publicType": "DecideCanvasEditProposalService",
+      "authorEntrypoints": [
+        "."
+      ],
+      "realms": [
+        "any"
+      ],
+      "accountInvocation": {
+        "members": "all"
+      },
+      "producer": "src/services/index.ts",
+      "lifecycle": "invocation-scoped",
+      "availabilityDisposition": "available"
+    },
+    {
       "serviceId": "deploymentDatabases",
       "property": "deploymentDatabases",
       "publicType": "DeploymentDatabasesServiceV1",
@@ -1790,6 +1807,20 @@
         "daemon"
       ],
       "producer": "src/fs.ts",
+      "lifecycle": "invocation-scoped",
+      "availabilityDisposition": "available"
+    },
+    {
+      "serviceId": "growthPlacement",
+      "property": "growthPlacement",
+      "publicType": "GrowthPlacementService",
+      "authorEntrypoints": [
+        "."
+      ],
+      "realms": [
+        "any"
+      ],
+      "producer": "src/services/index.ts",
       "lifecycle": "invocation-scoped",
       "availabilityDisposition": "available"
     },
@@ -1939,6 +1970,20 @@
         "daemon"
       ],
       "producer": "src/providers/projections.ts",
+      "lifecycle": "invocation-scoped",
+      "availabilityDisposition": "available"
+    },
+    {
+      "serviceId": "reportAutomationReplyDelivered",
+      "property": "reportAutomationReplyDelivered",
+      "publicType": "ReportAutomationReplyDeliveredService",
+      "authorEntrypoints": [
+        "."
+      ],
+      "realms": [
+        "any"
+      ],
+      "producer": "src/services/index.ts",
       "lifecycle": "invocation-scoped",
       "availabilityDisposition": "available"
     },
@@ -2188,6 +2233,14 @@
       "sourceModule": "src/actions/index.ts",
       "realm": "any",
       "producer": "src/actions/index.ts",
+      "lifecycle": "published",
+      "availabilityDisposition": "available"
+    },
+    {
+      "specifier": "./actions/input-hints",
+      "sourceModule": "src/actions/input-hints/index.ts",
+      "realm": "any",
+      "producer": "src/actions/input-hints/index.ts",
       "lifecycle": "published",
       "availabilityDisposition": "available"
     },
@@ -2580,6 +2633,22 @@
       "sourceModule": "src/ui/client/index.ts",
       "realm": "browser",
       "producer": "src/ui/client/index.ts",
+      "lifecycle": "published",
+      "availabilityDisposition": "available"
+    },
+    {
+      "specifier": "./ui/icon-tokens",
+      "sourceModule": "src/ui/icon-tokens/index.ts",
+      "realm": "any",
+      "producer": "src/ui/icon-tokens/index.ts",
+      "lifecycle": "published",
+      "availabilityDisposition": "available"
+    },
+    {
+      "specifier": "./ui/theme-surfaces",
+      "sourceModule": "src/ui/theme-surfaces/index.ts",
+      "realm": "any",
+      "producer": "src/ui/theme-surfaces/index.ts",
       "lifecycle": "published",
       "availabilityDisposition": "available"
     },

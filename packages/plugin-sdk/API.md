@@ -134,6 +134,7 @@
 | `.` | `EntityDropOutcomeV1` | type | any |
 | `.` | `EntityDropPreviewV1` | type | any |
 | `.` | `EntityDropReasonV1` | type | any |
+| `.` | `GrowthPlacementService` | type | any |
 | `.` | `HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1` | value | any |
 | `.` | `HEALTH_CHECK_EVENT_REFS_V1` | value | any |
 | `.` | `HEALTH_CHECK_KINDS_V1` | value | any |
@@ -326,6 +327,7 @@
 | `.` | `PublicUsageFactsV1` | type | any |
 | `.` | `RAILPACK_RECIPE_REF_V1` | value | any |
 | `.` | `ReadonlyAuthorDeclaration` | type | any |
+| `.` | `ReportAutomationReplyDeliveredService` | type | any |
 | `.` | `SFTP_BACKUP_DESTINATION_REF_V1` | value | any |
 | `.` | `SSH_HARDENING_RECIPE_REF_V1` | value | any |
 | `.` | `SavedHealthCheckSelectorV1` | type | any |
