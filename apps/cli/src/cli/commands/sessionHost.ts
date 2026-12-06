@@ -55,7 +55,7 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
           }
         }
         const sessionStart = launch.account && credentials
-          ? { credentials, machineId: launch.account.machineId,
+          ? { credentials, machineId: launch.account.machineId, daemonAdmitted: true as const,
               ...(launch.account.settingsVersion === undefined ? {} : { accountSettingsVersionFloor: launch.account.settingsVersion }) }
           : undefined;
         const release = launch.account && credentials ? accountCurrentness.attach(launch.account, credentials) : undefined;

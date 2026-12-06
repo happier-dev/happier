@@ -52,6 +52,7 @@ export type CommandContext = Readonly<{
   sessionStart?: Readonly<{
     credentials: import('@/persistence').StoredCredentials;
     machineId: string;
+    daemonAdmitted?: true;
     accountSettingsContext?: import('@/settings/accountSettings/bootstrapAccountSettingsContext').AccountSettingsContext;
     selectedProfile?: import('@/settings/profiles/readProfilesFromAccountSettings').CliAiLaunchProfile;
     /** The Account Settings version the daemon admitted this launch with: Settings older than it are refreshed. */

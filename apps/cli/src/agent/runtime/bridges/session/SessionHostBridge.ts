@@ -61,6 +61,8 @@ import { readSessionAttachFromEnv, readSessionAttachFromFile } from '@/agent/run
 type SessionHostRunOptions = Readonly<{
   /** Private fact supplied by the direct CLI command composition, not params. */
   localWorkflow?: boolean;
+  /** Machine admitted by the daemon through the peer-checked Session Host handoff. */
+  admittedMachineId?: string;
   beforeRuntimePlanCommit?: () => void | Promise<void>;
   agentRuntimeRunnerBootstrapFilePath?: string;
   agentRuntimeDaemonServiceAuthorityFilePath?: string;
@@ -332,6 +334,8 @@ export class SessionHostBridge implements SessionHostBridgeContract {
     };
     const planWithHostEvents = {
       ...planWithSessionState,
+      opts: hostOptions?.admittedMachineId === undefined ? planWithSessionState.opts
+        : { ...planWithSessionState.opts, admittedMachineId: hostOptions.admittedMachineId },
       config: {
         ...planWithSessionState.config,
         localWorkflow: hostOptions?.localWorkflow === true,

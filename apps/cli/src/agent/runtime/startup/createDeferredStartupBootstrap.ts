@@ -52,6 +52,7 @@ export type DeferredStartupBackendApiContextInitializer = (
         machineMetadata: MachineMetadata;
         missingMachineIdMessage?: string;
         skipMachineRegistration?: boolean;
+        admittedMachineId?: string;
     }>,
 ) => Promise<Readonly<{
     api: DeferredStartupBackendApi;
@@ -112,6 +113,7 @@ export async function createDeferredStartupBootstrap(params: Readonly<{
     credentials: StoredCredentials;
     startedBy: 'terminal' | 'daemon';
     initialMachineId: string;
+    admittedMachineId?: string;
     machineMetadata: MachineMetadata;
     missingMachineIdMessage?: string;
     sessionTag: string;
@@ -213,6 +215,7 @@ export async function createDeferredStartupBootstrap(params: Readonly<{
                     machineMetadata: params.machineMetadata,
                     missingMachineIdMessage: params.missingMachineIdMessage,
                     skipMachineRegistration: params.startedBy === 'daemon',
+                    admittedMachineId: params.admittedMachineId,
                 }),
                 backgroundController.signal,
             );

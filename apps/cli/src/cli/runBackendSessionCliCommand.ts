@@ -1100,12 +1100,17 @@ Provider CLI Options:
       const { getSessionHostBridge } = await import('@/agent/runtime/bridges/session/SessionHostBridge');
       const sessionHostBridge = getSessionHostBridge();
       recordStartupPhase('launch_options');
+      const admittedStartup = params.context.sessionStart;
+      const hostOptions = {
+        localWorkflow: !bootstrap && startedBy !== 'daemon' && !normalizedExistingSessionId,
+        ...(admittedStartup?.daemonAdmitted ? { admittedMachineId: admittedStartup.machineId } : {}),
+      };
       if (foregroundAdmissionClaim) {
         await sessionHostBridge.runSessionCommand(
           backendId,
           sessionRuntimeParams,
           {
-            localWorkflow: !bootstrap && startedBy !== 'daemon' && !normalizedExistingSessionId,
+            ...hostOptions,
             agentRuntimeRunnerBootstrapFilePath:
               foregroundAdmissionClaim.bootstrapFilePath,
             get agentRuntimeDaemonServiceAuthorityFilePath() {
@@ -1117,7 +1122,7 @@ Provider CLI Options:
         await sessionHostBridge.runSessionCommand(
           backendId,
           sessionRuntimeParams,
-          { localWorkflow: !bootstrap && startedBy !== 'daemon' && !normalizedExistingSessionId },
+          hostOptions,
         );
       }
     } catch (error) {

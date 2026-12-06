@@ -8860,7 +8860,10 @@ the Session environment and working directory; the request stays open for the
 Session's life and returns its exit code when it ends. The host
 ([`sessionHost.ts`](../apps/cli/src/agent/runtime/lifecycle/sessionHost.ts)) runs
 the ordinary CLI dispatch for each Session in its own hosted scope and holds one
-Account carrier for all of them. A Session's command failure or termination ends
+Account carrier for all of them. For launches admitted against the daemon's
+stored sign-in, bootstrap uses the admitted Machine ID and the host's epoch-checked
+credentials. It can initialize the Session without consulting local Machine
+registration or daemon state. A Session's command failure or termination ends
 only that Session (`endSessionCommand` and the termination owner report the end
 through the scope instead of exiting the process); the host holds its own
 termination registration, so signals still reach every Session and the process

@@ -22,6 +22,7 @@ async function shouldSkipMachineRegistration(explicitSkip: boolean | undefined):
 export async function initializeBackendApiContext(opts: {
   credentials: StoredCredentials;
   machineMetadata: MachineMetadata;
+  admittedMachineId?: string;
   missingMachineIdMessage?: string;
   skipMachineRegistration?: boolean;
   suppressMachineRegistrationRecoveryLogs?: boolean;
@@ -30,8 +31,8 @@ export async function initializeBackendApiContext(opts: {
   machineId: string;
 }> {
   const api = await ApiClient.create(opts.credentials);
-  const machineId = await readRequiredStartupMachineId(opts.missingMachineIdMessage);
-  if (await shouldSkipMachineRegistration(opts.skipMachineRegistration)) {
+  const machineId = opts.admittedMachineId ?? await readRequiredStartupMachineId(opts.missingMachineIdMessage);
+  if (opts.admittedMachineId !== undefined || await shouldSkipMachineRegistration(opts.skipMachineRegistration)) {
     api.setLocalMachineId(machineId);
     return { api, machineId };
   }

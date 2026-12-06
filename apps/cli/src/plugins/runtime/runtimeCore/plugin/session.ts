@@ -972,13 +972,14 @@ function createNativeAgentDeferredStartupConfig(params: Readonly<{
                             : never
                         : never;
             }>) => {
-                const initialMachineId = await readRequiredStartupMachineId();
+                const initialMachineId = opts.admittedMachineId ?? await readRequiredStartupMachineId();
                 return await createPreparedDeferredStartupBootstrap({
                     credentials: opts.credentials,
                     flavor: params.backend.id,
                     workingDirectory: normalizeOptionalString(opts.directory) ?? process.cwd(),
                     startedBy: opts.startedBy === 'daemon' ? 'daemon' : 'terminal',
                     initialMachineId,
+                    admittedMachineId: opts.admittedMachineId,
                     machineMetadata: initialMachineMetadata,
                     uiLogPrefix,
                     timingLogPrefix,

@@ -789,6 +789,8 @@ type TerminalDisplayController = Readonly<{
 
 export type HostSessionRuntimeRunOptions = {
   credentials: import('@/persistence').StoredCredentials;
+  /** Machine admitted by the daemon for this Session Host launch. */
+  admittedMachineId?: string;
   /** Caller content is composed by the session PromptPlan owner, never delivered separately. */
   agentSessionStartupInstructionsV1?: import('@happier-dev/protocol').AgentSessionStartupInstructionsV1;
   /** Opaque host-derived tag for an admitted create-or-rejoin request. */
@@ -1648,6 +1650,7 @@ async function runHostedSessionRuntime(
     const initializedApiContext = await initializeBackendApiContextFn({
       credentials: runtimeOpts.credentials,
       machineMetadata: config.machineMetadata,
+      admittedMachineId: runtimeOpts.admittedMachineId,
     });
     recordStartupPhase('api_context');
     const initializationApi = initializedApiContext.api;

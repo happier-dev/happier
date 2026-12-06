@@ -126,4 +126,18 @@ describe('initializeBackendApiContext', () => {
       processKillSpy.mockRestore();
     }
   });
+
+  it('uses the admitted machine without reading daemon state or a local machine registration', async () => {
+    const api = { setLocalMachineId: vi.fn() };
+    createApiClient.mockResolvedValue(api);
+    // There is intentionally no registration file in this test's fresh Home.
+    const { initializeBackendApiContext } = await import('./initializeBackendApiContext');
+    const params = { credentials, machineMetadata, admittedMachineId: 'admitted-machine' };
+
+    await expect(initializeBackendApiContext(params)).resolves.toEqual({ api, machineId: 'admitted-machine' });
+    expect(createApiClient).toHaveBeenCalledOnce();
+    expect(readDaemonStateMock).not.toHaveBeenCalled();
+    expect(ensureMachineRegisteredMock).not.toHaveBeenCalled();
+    expect(api.setLocalMachineId).toHaveBeenCalledWith('admitted-machine');
+  });
 });

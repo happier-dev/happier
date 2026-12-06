@@ -38,6 +38,7 @@ export async function createPreparedDeferredStartupBootstrap(params: Readonly<{
   workingDirectory: string;
   startedBy: 'terminal' | 'daemon';
   initialMachineId: string;
+  admittedMachineId?: string;
   hostProcessStartTimeMs?: number;
   machineMetadata: MachineMetadata;
   uiLogPrefix: string;
@@ -101,6 +102,7 @@ export async function createPreparedDeferredStartupBootstrap(params: Readonly<{
     credentials: params.credentials,
     startedBy: params.startedBy,
     initialMachineId: params.initialMachineId,
+    admittedMachineId: params.admittedMachineId,
     machineMetadata: params.machineMetadata,
     missingMachineIdMessage: params.missingMachineIdMessage ?? DEFAULT_MISSING_MACHINE_ID_MESSAGE,
     sessionTag: params.sessionTag ?? randomUUID(),
