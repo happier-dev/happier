@@ -1,3 +1,4 @@
+import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
 import {
     PROFILE_ROWS_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileReferenceGuardReadResponseV1Schema, ProfileRowsListResponseV1Schema,
     ProfileRowMutationResponseV1Schema, ProfileRowMutationV1Schema, sealProfileRecordContentV1, ProfileSecretPromotionRequiredError,
@@ -191,7 +192,30 @@ async function readCapturedProfileCatalogProjection(context: ProfileAccountConte
     context.assertCurrent();
     let transfer: LegacyProfileTransferResultV1 | undefined;
     let cleanup: ProfileTransferSourceCleanupResultV1 | undefined;
+    const project = async (): Promise<ProfileCatalogProjection> => {
+        const { encryption } = await context.resolveAccountEncryption();
+        const current = await resolveAccountStorageContextForDisclosure(context.credentials, { encryption, request: context.request });
+        context.assertCurrent();
+        if (current.mode !== mode) return { catalog: { status: 'unavailable', reason: 'account-mode-mismatch' }, artifactsById: new Map(), source: null };
+        if (catalog.status !== 'ready' && catalog.status !== 'partial') return { catalog, artifactsById: new Map(), source: null };
+        const openedLegacy = source === 'legacy' && baseline ? readLegacyProfileRecordsV1(baseline.source.raw, { artifactsById }) : null;
+        const legacy = openedLegacy ? readAiLaunchProfileRecords(openedLegacy.records, { artifactsById, includeShared: true }) : null;
+        return { catalog: { ...catalog, source }, artifactsById, source,
+            ...(legacy && openedLegacy ? { legacyProfiles: legacy.entries.flatMap(entry => entry.kind === 'opaque' ? [] : [entry.profile]),
+                legacyDiagnostics: [...openedLegacy.diagnostics, ...legacy.diagnostics] } : {}),
+            ...(transfer ? { transfer } : {}), ...(cleanup ? { cleanup } : {}) };
+    };
+    let publishedLegacyBeforeActivation = false;
     if (source === 'legacy' && baseline && catalog.status === 'ready') {
+        if (publication?.onReady && !isLaunchUsable()) {
+            const hasPendingActivation = publication.hasPendingCleanup?.();
+            const projection = await project();
+            publication.onReady(projection, context.accountLifetime.isCurrent);
+            if (hasPendingActivation || projection.source !== 'legacy') return projection;
+            publishedLegacyBeforeActivation = true;
+            await whenLaunchUsable();
+            context.assertCurrent();
+        }
         transfer = await transferLegacyProfilesV1({ source: baseline.source, catalog, artifactsById,
             // UI has no admitted Machine Provider descriptor lease. The canonical transfer
             // owner refuses historical environment classification, not display/repair.
@@ -233,23 +257,10 @@ async function readCapturedProfileCatalogProjection(context: ProfileAccountConte
             source = resolveProfileCatalogAuthorityV1({ rawSettings: undefined, control: catalog.control.record });
         }
     }
-    const project = async (): Promise<ProfileCatalogProjection> => {
-        const { encryption } = await context.resolveAccountEncryption();
-        const current = await resolveAccountStorageContextForDisclosure(context.credentials, { encryption, request: context.request });
-        context.assertCurrent();
-        if (current.mode !== mode) return { catalog: { status: 'unavailable', reason: 'account-mode-mismatch' }, artifactsById: new Map(), source: null };
-        if (catalog.status !== 'ready' && catalog.status !== 'partial') return { catalog, artifactsById: new Map(), source: null };
-        const openedLegacy = source === 'legacy' && baseline ? readLegacyProfileRecordsV1(baseline.source.raw, { artifactsById }) : null;
-        const legacy = openedLegacy ? readAiLaunchProfileRecords(openedLegacy.records, { artifactsById, includeShared: true }) : null;
-        return { catalog: { ...catalog, source }, artifactsById, source,
-            ...(legacy && openedLegacy ? { legacyProfiles: legacy.entries.flatMap(entry => entry.kind === 'opaque' ? [] : [entry.profile]),
-                legacyDiagnostics: [...openedLegacy.diagnostics, ...legacy.diagnostics] } : {}),
-            ...(transfer ? { transfer } : {}), ...(cleanup ? { cleanup } : {}) };
-    };
     // Resume pending source/history cleanup on later demand too. Destination edits
     // do not undo historical activation; the shared owner never rewrites those rows.
     if ((catalog.status === 'ready' || catalog.status === 'partial') && catalog.control?.record.phase === 'active') {
-        if (publication?.onReady) publication.onReady(await project(), context.accountLifetime.isCurrent);
+        if (publication?.onReady && !publishedLegacyBeforeActivation) publication.onReady(await project(), context.accountLifetime.isCurrent);
         if (!publication?.deferCleanup && !publication?.hasPendingCleanup?.()) cleanup = await cleanupTransferredProfileSourcesV1({ control: catalog.control, assertCurrent: context.assertCurrent, signal,
             reloadCatalog: () => readCapturedProfileCatalog(context, mode, material, signal),
             readSource: async () => (await readProfileTransferSourceInContext(context)).source,

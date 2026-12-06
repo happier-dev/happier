@@ -818,7 +818,9 @@ describe('Profile catalog captured Account transport', () => {
         await expect(readProfileCatalogProjection(scope)).resolves.toMatchObject({ source: null,
             catalog: { status: 'unavailable', reason: 'reference-conflict' } });
     });
-    it('activates a genuine eligible predecessor through the captured transfer carrier without runtime attachment migration', async () => {
+    it.each(['explicit read', 'initial destination'] as const)(
+        'activates a genuine eligible predecessor through the captured transfer carrier (%s)',
+        async (consumer) => {
         sourceRaw = { futureSibling: { keep: true }, profiles: [{ id: 'legacy', name: 'Legacy', environmentVariables: [],
             defaultEnabled: false, createdAt: 1, updatedAt: 2 }] };
         let transfer: ProfileTransferRowReadResponseV1 = { status: 'absent' };
@@ -857,7 +859,26 @@ describe('Profile catalog captured Account transport', () => {
             if (path === '/v1/account/entity-rows/profiles') return Response.json({ ...page, rows, transferControl: transfer });
             return Response.json({ error: 'not_found' }, { status: 404 });
         });
-        const projection = await readProfileCatalogProjection(scope, undefined, { migrateSkills: false });
+        let projection: Awaited<ReturnType<typeof readProfileCatalogProjection>>;
+        if (consumer === 'initial destination') {
+            vi.stubGlobal('document', { documentElement: { classList: { contains: () => true, remove: () => {} } } });
+            const { finishLaunchCurtain } = await import('@/boot/launchCurtain');
+            const foreground = createDeferred<Awaited<ReturnType<typeof readProfileCatalogProjection>>>();
+            const read = readProfileCatalogProjection(scope, undefined, {
+                migrateSkills: false, onReady: ready => foreground.resolve(ready),
+            });
+            try {
+                const ready = await Promise.race([foreground.promise, read]);
+                expect(posted).toEqual([]);
+                expect(ready).toMatchObject({ source: 'legacy', legacyProfiles: [{ id: 'legacy' }] });
+            } finally {
+                finishLaunchCurtain();
+                vi.unstubAllGlobals();
+                projection = await read;
+            }
+        } else {
+            projection = await readProfileCatalogProjection(scope, undefined, { migrateSkills: false });
+        }
         expect(projection).toMatchObject({ source: 'destination', catalog: { status: 'ready', source: 'destination',
             authority: 'active', records: [{ record: { id: 'legacy', enabled: false } }] } });
         expect(posted).toEqual(['prepare', 'activate']);
