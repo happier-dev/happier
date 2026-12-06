@@ -1,9 +1,10 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
-import { chmod, link, lstat, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { chmod, cp, link, lstat, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
+import { removeOwnedDirectorySync } from '../utils/fs/fs.mjs';
 import { shareSourceImmutablePayload } from './source_immutable_payload.mjs';
 import { withSourceBundlePublication } from './build_source_runtime.mjs';
 
@@ -51,4 +52,47 @@ test('shares sealed payloads across every completed bundle, including multiply l
   await shareSourceImmutablePayload({bundleRoot,outputDir:privateOutput.root,
     record:{component:'daemon',runtimeDir:join(privateOutput.root,'apps/cli')},onRefused:()=>{}});
   assert.notEqual((await lstat(privateOutput.file)).ino,(await lstat(unfinished.file)).ino);
+});
+
+test('publishes the same daemon runtime again with a sealed author package and shared writable output', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const fixture = await createTempFixture(t, { beforeCleanup: removeOwnedDirectorySync });
+  const stackBaseDir = fixture.path('producer');
+  const authorPackage = join('authoring', 'node_modules', '@happier-dev', 'brand');
+  const license = join(authorPackage, 'dist', '.happier-source', 'node_modules', '@types', 'archiver', 'LICENSE');
+  const prepare = async name => {
+    const outputDir = fixture.path('source-bundles', name);
+    const runtimeDir = join(outputDir, 'apps', 'cli');
+    await mkdir(runtimeDir, { recursive: true });
+    await writeFile(join(runtimeDir, 'entry.mjs'), 'export {};');
+    return { stackBaseDir, outputDir, record: { runtimeDir, cliDir: runtimeDir, identity: 'same-runtime' } };
+  };
+  const first = await prepare('runtime-first');
+  const firstLicense = join(first.record.runtimeDir, license);
+  await mkdir(dirname(firstLicense), { recursive: true });
+  await writeFile(firstLicense, 'license');
+  await withSourceBundlePublication(first, async () => {});
+  const firstEntry = await lstat(join(first.record.runtimeDir, 'entry.mjs'));
+
+  const replacement = await prepare('runtime-replacement');
+  const retainedPackage = join(first.record.runtimeDir, authorPackage);
+  const copiedPackage = join(replacement.record.runtimeDir, authorPackage);
+  await mkdir(dirname(copiedPackage), { recursive: true });
+  // The author producer reuses unchanged packages with this mode-preserving copy.
+  await cp(retainedPackage, copiedPackage, { recursive: true, verbatimSymlinks: true });
+  const copiedLicense = join(replacement.record.runtimeDir, license);
+  const copiedParent = await lstat(dirname(copiedLicense));
+  const copiedInode = (await lstat(copiedLicense)).ino;
+  assert.equal(copiedParent.mode & 0o222, 0);
+  assert.notEqual(copiedInode, (await lstat(firstLicense)).ino);
+
+  await withSourceBundlePublication({ ...replacement, retainedRuntime: first.record }, async () => {});
+
+  assert.equal((await lstat(copiedLicense)).ino, copiedInode);
+  assert.equal((await lstat(dirname(copiedLicense))).mode, copiedParent.mode);
+  assert.equal(await readFile(copiedLicense, 'utf8'), 'license');
+  const replacementEntry = await lstat(join(replacement.record.runtimeDir, 'entry.mjs'));
+  assert.equal(replacementEntry.ino, firstEntry.ino);
+  assert.equal(replacementEntry.mode & 0o222, 0);
 });

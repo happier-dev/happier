@@ -11636,8 +11636,9 @@ first, then the remaining bundles, including when there is no selected predecess
 It recognizes daemon and server products from their canonical runtime directories,
 including completion records without an explicit component field.
 Executable bits and ownership must match; read-only permission differences do not
-prevent sharing. Each new bundle acquires its own hardlink before publication,
-without changing a published inode. Windows retains private copies because its
+prevent sharing. Each new bundle acquires its own hardlinks in writable staging
+directories before publication. Copied subtrees that are already sealed keep
+their own files and permissions. Windows retains private copies because its
 read-only-file removal semantics differ. Stack selections point to the shared
 bundle; obsolete per-stack runtime trees remain the runtime reaper's responsibility.
 Revision installations retain the two newest completed identities and any older

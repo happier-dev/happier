@@ -31,6 +31,9 @@ async function sharePayloadFiles(source, output, options) {
   const next = await statIfPresent(output);
   if (!next || next.isSymbolicLink()) return;
   if (previous.isDirectory() && next.isDirectory()) {
+    // Reused payloads can arrive already sealed. Only rewrite entries in the
+    // writable part of the new bundle, before the final publication seal.
+    if ((next.mode & 0o222) === 0) return;
     for (const name of await readdir(output)) {
       await sharePayloadFiles(join(source, name), join(output, name), options);
     }
