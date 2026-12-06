@@ -9,12 +9,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { basename, isAbsolute, relative, resolve } from 'node:path';
 import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
-import { readLinuxHostAvailableMemoryKiB, readOwnJobScopeMemoryMax, readProcessJobScopeCpuUsageUsec, readProcessJobScopeOomCount, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
+import { isInAdmissionJobsSlice, readLinuxHostAvailableMemoryKiB, readOwnJobScopeMemoryMax, readProcessJobScopeCpuUsageUsec, readProcessJobScopeOomCount, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
 import { brokerAddress } from './admission_socket.mjs';
 import { ADMISSION_CPU_WORKER_FLAGS, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, SOURCE_WEB_EXPORT_ADMISSION_CLASS, isTypeScriptCompilationClass, resolveAdmissionCpuCost, resolveAdmissionDiskClass, resolveNodeOldSpaceMiB } from '../dev_targets/command_resources.mjs';
 
 const execFileAsync = promisify(execFile);
 const brokerPath = fileURLToPath(new URL('./admission_broker.mjs', import.meta.url));
+const launcherPath = fileURLToPath(new URL('../../../bin/hstack-exec', import.meta.url));
 const brokerDisconnected = error => ['ECONNRESET', 'EPIPE', 'ECONNREFUSED', 'ENOENT'].includes(error.code);
 
 function connect(root) {
@@ -695,7 +696,13 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
     const launch = (env, signal, onProgress) => {
       payloadStarted = true;
       payloadStartedAt = Date.now();
-      return runPayload({ command, args: applyWorkerLimitToArgs(command, args, env), env, signal, onProgress });
+      const boundedArgs = applyWorkerLimitToArgs(command, args, env);
+      // The launcher would only exec this known binary in the inherited jobs slice.
+      if (command === launcherPath && boundedArgs[0] === '--heavyweight-admitted-exec'
+        && boundedArgs[1] === '--' && boundedArgs[2] === process.execPath && isInAdmissionJobsSlice(process.pid)) {
+        return runPayload({ command: process.execPath, args: boundedArgs.slice(3), env, signal, onProgress });
+      }
+      return runPayload({ command, args: boundedArgs, env, signal, onProgress });
     };
     const nativeCustody = validationPreparation
       ? await import('../dev_targets/native_custody_preparation.mjs')

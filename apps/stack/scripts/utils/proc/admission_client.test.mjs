@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import fs from 'node:fs';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { createServer, Socket } from 'node:net';
 import { syncBuiltinESMExports } from 'node:module';
@@ -131,6 +132,41 @@ test('admitted callbacks preserve their result and failure, and refusal never ru
     await assert.rejects(admissionClient.runAdmittedTask({ ...options, noWait: true },
       async () => assert.fail('a refused callback ran')), { code: 'HSTACK_MEMORY_BUSY' });
     assert.equal((await requestAdmissionSample(fixture.native.admissionRoot)).activeCount, 0);
+  });
+
+test('a Node payload in the jobs slice skips the launcher reentry while retaining process custody',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    const broker = createAdmissionBroker({ root: fixture.native.admissionRoot,
+      oldLockPath: join(fixture.root, 'old-admission.lock'),
+      sampleResources: async () => ({ availableMemoryKiB: 8 * 1024 * 1024, totalMemoryKiB: 16 * 1024 * 1024 }) });
+    await broker.start();
+    t.after(() => broker.close());
+    const launcher = fileURLToPath(new URL('../../../bin/hstack-exec', import.meta.url));
+    const currentCgroup = `/proc/${process.pid}/cgroup`;
+    const uid = process.getuid();
+    let cgroup = `0::/user.slice/user-${uid}.slice/user@${uid}.service/happier.slice/happier-jobs.slice/happier-jobs-${process.pid}-fixture.scope\n`;
+    const readFileSync = fs.readFileSync;
+    const fork = childProcess.fork;
+    const commands = [];
+    t.mock.method(fs, 'readFileSync', (path, ...args) => path === currentCgroup ? cgroup : readFileSync(path, ...args));
+    t.mock.method(childProcess, 'fork', (path, args, options) => {
+      if (path.endsWith('/proc.mjs')) commands.push(JSON.parse(args[1]).command);
+      return fork(path, args, options);
+    });
+    syncBuiltinESMExports();
+    try {
+      const options = { root: fixture.native.admissionRoot, className: 'validation', floorKiB: 1,
+        machine: 'fixture', env: buildNativeAdmissionFixtureEnv(), repoDir: fixture.root,
+        command: launcher, args: ['--heavyweight-admitted-exec', '--', process.execPath, '-e', 'process.exit(7)'] };
+      assert.equal(await runAdmissionCommand(options), 7);
+      cgroup = '0::/outside-jobs.slice\n';
+      assert.equal(await runAdmissionCommand(options), 7);
+      assert.deepEqual(commands, [process.execPath, launcher]);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
   });
 
 test('a queued admission client spawns no processes and schedules no recurring work',

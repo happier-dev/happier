@@ -9,7 +9,7 @@ import { killPortListeners, observeTcpPortAvailability } from './utils/net/ports
 import { fetchHappierHealth, getServerComponentName, isHappierServerRunning, resolveServerReadyTimeoutMs, waitForServerReady } from './utils/server/server.mjs';
 import { resolveServerShutdownGraceMs } from './utils/server/shutdown_grace.mjs';
 import { prepareStackRelay } from './utils/server/infra/iroh/runtime.mjs';
-import { ensureDepsInstalled, requireDir } from './utils/proc/pm.mjs';
+import { createCommandDependencyAdmission, requireDir } from './utils/proc/pm.mjs';
 import { dirname, join } from 'node:path';
 import { statSync } from 'node:fs';
 import { mkdir, mkdtemp } from 'node:fs/promises';
@@ -627,11 +627,12 @@ async function main() {
   }
 
   // Ensure server deps exist before any Prisma/docker work.
+  const admitDependencies = createCommandDependencyAdmission();
   if (!runtimeBackedStart && startupDecision.startServer) {
-    await ensureDepsInstalled(serverDir, serverComponentName);
+    await admitDependencies(serverDir, serverComponentName);
   }
   if (startupDecision.startExpo) {
-    await ensureDepsInstalled(uiDir, 'happier-ui');
+    await admitDependencies(uiDir, 'happier-ui');
   }
 
   // Public URL automation:

@@ -285,6 +285,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     await writeFile(join(proc, 'admission_memory.mjs'), [
       `import { existsSync, readFileSync } from 'node:fs';`,
       `import { readLinuxHostAvailableMemoryKiB as readHost } from ${JSON.stringify(admissionMemory)};`,
+      `export { isInAdmissionJobsSlice } from ${JSON.stringify(admissionMemory)};`,
       `export function readLinuxHostAvailableMemoryKiB() {`,
       `  const fixturePath = ${JSON.stringify(memoryOverridePath)};`,
       `  if (!existsSync(fixturePath)) return readHost();`,

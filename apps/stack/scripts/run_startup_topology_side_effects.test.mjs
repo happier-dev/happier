@@ -321,3 +321,69 @@ esac
   await assert.rejects(() => readFile(join(fakeRepo, 'pnpm-lock.yaml'), 'utf8'), /ENOENT/);
   await stopProcess(dev);
 });
+
+test('run admits the shared installation once when starting both server and Expo', { timeout: 30_000 }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-run-shared-deps-' });
+  const fakeRepo = fixture.path('repo');
+  const lockfile = join(fakeRepo, 'pnpm-lock.yaml');
+  const inputTrace = fixture.path('dependency-inputs');
+  const providerTrace = fixture.path('provider-checks');
+  await mkdir(join(fakeRepo, 'node_modules'), { recursive: true });
+  for (const [component, manifest] of Object.entries({
+    cli: { name: '@happier-dev/cli' },
+    server: { name: '@happier-dev/server', scripts: { 'generate:providers': 'fixture' } },
+    ui: { name: 'fixture-ui' },
+  })) {
+    await mkdir(join(fakeRepo, 'apps', component), { recursive: true });
+    await writeFile(join(fakeRepo, 'apps', component, 'package.json'), JSON.stringify(manifest));
+  }
+  await writeFile(join(fakeRepo, 'package.json'), '{"private":true,"packageManager":"pnpm@12.14.0"}');
+  await writeFile(join(fakeRepo, 'pnpm-workspace.yaml'), 'packages:\n  - "apps/*"\n');
+  await writeFile(lockfile, 'lockfileVersion: 9.0\n');
+  const { inspectDependencyInputs, publishDependencyRefreshMarker } = await import('./utils/proc/dependency_refresh.mjs');
+  const { installIdentity } = await inspectDependencyInputs({ installDir: fakeRepo });
+  await publishDependencyRefreshMarker({ installDir: fakeRepo, identity: installIdentity });
+
+  // Trace the actual read boundary. Count lockfile bytes read by the runner,
+  // regardless of how its dependency admission is implemented.
+  const preload = fixture.path('count-lockfile-reads.mjs');
+  await writeFile(preload, `
+    import { appendFileSync, promises as fs } from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const readFile = fs.readFile;
+    fs.readFile = (file, ...args) => {
+      if (file === ${JSON.stringify(lockfile)}) appendFileSync(${JSON.stringify(inputTrace)}, 'read\\n');
+      return readFile(file, ...args);
+    };
+    syncBuiltinESMExports();
+  `);
+  const pm = writeFakeBin({ root: fixture.root, name: 'pnpm', content: `#!/bin/sh
+case "$*" in
+  --version) printf '12.14.0\\n' ;;
+  *generate:providers*--check) printf 'check\\n' >> "$PROVIDER_TRACE" ;;
+  *) printf 'intentional startup fixture refusal\\n' >&2; exit 42 ;;
+esac
+` });
+  const env = {
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root, repoDir: fakeRepo }),
+    PATH: `${pm.binDir}:${process.env.PATH}`, PROVIDER_TRACE: providerTrace,
+    HAPPIER_STACK_STACK: 'shared-deps', HAPPIER_STACK_SERVER_COMPONENT: 'happier-server',
+    HAPPIER_STACK_MANAGED_INFRA: '0', HAPPIER_STACK_PRISMA_MIGRATE: '0', HAPPIER_DB_PROVIDER: 'postgres',
+    DATABASE_URL: 'postgresql://fixture@127.0.0.1:1/fixture', HAPPIER_STACK_EXPO_SOURCE_STACK: '',
+  };
+  const countStart = async flags => {
+    await Promise.all([inputTrace, providerTrace].map(path => writeFile(path, '')));
+    const result = await runNode(['--import', preload, runScript, '--source', '--no-daemon', '--no-ui', '--no-dev-targets', '--no-browser', ...flags], { cwd: repoRoot, env });
+    assert.equal(result.code, 1, `${result.stdout}\n${result.stderr}`);
+    assert.match(result.stderr, /intentional startup fixture refusal|server exited|server failed/);
+    const reads = (await readFile(inputTrace, 'utf8')).match(/read/g)?.length ?? 0;
+    const providerChecks = (await readFile(providerTrace, 'utf8')).match(/check/g)?.length ?? 0;
+    assert.equal(providerChecks, 1, result.stderr);
+    return reads;
+  };
+  const serverOnly = await countStart([]);
+  assert.ok(serverOnly > 0);
+  const serverAndExpo = await countStart(['--mobile']);
+  t.diagnostic(`lockfile reads: server-only=${serverOnly}, server+Expo=${serverAndExpo}`);
+  assert.equal(serverAndExpo, serverOnly);
+});
