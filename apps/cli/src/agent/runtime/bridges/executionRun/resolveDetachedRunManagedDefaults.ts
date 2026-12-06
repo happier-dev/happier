@@ -40,7 +40,15 @@ export async function resolveDetachedRunManagedDefaults(params: ExecutionRunMana
   const agentId = resolveExecutionRunRuntimeBackendId(selectionTarget);
   const accountSettingsContext = bootstrap?.accountSettingsContext ?? requester?.accountSettingsContext;
   const operationContext = bootstrap?.savedSecretOperationContext ?? requester?.savedSecretOperationContext;
-  const loader = createCliManagedSessionDefaultsContextLoader({ credentials, serverId, serverHttpBaseUrl,
+  const requesterHome = bootstrap?.homeServerIdentityId && bootstrap.readHomeSessionDefaults
+    ? { homeId: bootstrap.homeServerIdentityId, read: bootstrap.readHomeSessionDefaults,
+        isCurrent: () => bootstrap.isCurrent(params.signal) }
+    : requester?.credentials.token === credentials.token && requester.serverHttpBaseUrl === serverHttpBaseUrl
+      && requester.readHomeSessionDefaults
+      ? { homeId: requester.authorization.binding.serverIdentityId, read: requester.readHomeSessionDefaults,
+          isCurrent: requester.isCurrent }
+      : undefined;
+  const loader = createCliManagedSessionDefaultsContextLoader({ credentials, serverId, serverHttpBaseUrl, requesterHome,
     ...(params.signal ? { signal: params.signal } : {}) });
   const home = createAccountServerActionDeps({ credentials, token: credentials.token, serverId, serverHttpBaseUrl });
   const accountId = readAccountIdFromToken(credentials.token);

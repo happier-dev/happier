@@ -20,6 +20,7 @@ import type { RunFollowOriginalV1 } from '@happier-dev/protocol/sessions/follow/
 import { readDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, readAccountIdentitiesChangeV1 } from '@happier-dev/protocol/changes';
+import type { HomeSessionDefaultsProjectionV1 } from '@happier-dev/protocol/home/governance/projection';
 import { fetchPendingSessionFollowReceivers } from '@/session/transport/http/sessionFollowInactiveObservationsHttp';
 
 export type RunFollowAvailability = Extract<RunFollowOriginalV1['source'], { kind: 'execution_run' }>
@@ -50,7 +51,14 @@ export type RequesterSessionInventoryObservation =
     | Readonly<{ kind: 'connected' | 'disconnected' | 'currentness' | 'unavailable' }>
     | Readonly<{ kind: 'activity'; id: string; active: boolean; activeAt: number }>;
 type WitnessReadOptions = Readonly<{ requireLiveObservation?: true; refresh?: true; waitForReconnect?: true }>;
+export type ReadHomeSessionDefaults = (
+    homeId: string, readSigned: (signal: AbortSignal) => Promise<HomeSessionDefaultsProjectionV1>, signal?: AbortSignal,
+) => Promise<HomeSessionDefaultsProjectionV1>;
+const isHomeSessionDefaultsChange = (entityId: string) =>
+    entityId === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 || entityId === 'self';
+
 type Observation = Readonly<{
+    readHomeSessionDefaults: ReadHomeSessionDefaults;
     subscribeWitness(listener: (witness: AccountEncryptionCurrentnessResponse | null) => void, onRetired?: () => void): () => void;
     read(signal?: AbortSignal, options?: Readonly<{ requireLiveObservation?: true }>): Promise<AccountEncryptionIdentity>;
     readWitness(signal?: AbortSignal, options?: WitnessReadOptions): Promise<AccountEncryptionCurrentnessResponse>;
@@ -81,7 +89,8 @@ type FollowPageEffects = {
     recoveringReceivers: boolean; sessionIds: Set<string> | null; environmentIds: Set<string>;
     resetEnvironmentAccess: boolean; environmentAccessRetired: boolean; resetInventory: boolean; inventoryUnavailable: boolean;
 };
-type SharedObservation = Observation & {
+type SharedObservation = Omit<Observation, 'readHomeSessionDefaults'> & {
+    readHomeSessionDefaults(token: string, ...args: Parameters<ReadHomeSessionDefaults>): ReturnType<ReadHomeSessionDefaults>;
     scope: Readonly<{ accountId: string; serverBaseUrl: string }>;
     references: Map<string, { count: number }>;
     peek(): AccountEncryptionIdentity | null;
@@ -345,6 +354,9 @@ export function acquireRequesterAccountEncryptionCurrentness(scope: Scope): Obse
     let released = false;
     const subscriptions = new Set<() => void>();
     return {
+        readHomeSessionDefaults: (homeId, readSigned, signal) =>
+            owned.readHomeSessionDefaults(scope.token, homeId, readSigned,
+                signal ? AbortSignal.any([signal, retirement.signal]) : retirement.signal),
         read: (signal, options) => released ? Promise.reject(new AccountEncryptionCurrentnessUnavailableError())
             : owned.read(signal ? AbortSignal.any([signal, retirement.signal]) : retirement.signal, options),
         readWitness: (signal, options) => released ? Promise.reject(new AccountEncryptionCurrentnessUnavailableError())
@@ -474,6 +486,10 @@ function createObservation(scope: Scope): SharedObservation {
     let followSyncRequested = false;
     let followRequestedCursor: number | undefined;
     let followSyncPending: Promise<void> | null = null;
+    let homeDefaults: Readonly<{ homeId: string; value: HomeSessionDefaultsProjectionV1 }> | undefined;
+    let homeDefaultsRevision = 0;
+    let homeDefaultsWake: number | undefined;
+    const invalidateHomeDefaults = () => { homeDefaults = undefined; homeDefaultsRevision++; };
     const publishFollow = (continuityReset?: true) => {
         for (const listener of followListeners) listener({ full: true, ...(continuityReset ? { continuityReset } : {}) });
     };
@@ -532,7 +548,14 @@ function createObservation(scope: Scope): SharedObservation {
         settingsEvent = event.kind === 'reconnected' ? null : event;
         for (const listener of settingsListeners) listener(event);
     };
-    const invalidate = () => { lifetime.abort(); lifetime = new AbortController(); followCursorAcknowledged = false; currentness.invalidate(); };
+    const invalidate = () => {
+        lifetime.abort();
+        lifetime = new AbortController();
+        followCursorAcknowledged = false;
+        homeDefaultsWake = undefined;
+        invalidateHomeDefaults();
+        currentness.invalidate();
+    };
     /** One classification of a consumed Account feed page for every follow reader. */
     const classifyFollowPage = (changes: readonly ChangeEntry[], page: FollowPageEffects) => {
         const approvalProfiles = readApprovalProfileCatalogInvalidation(changes);
@@ -540,6 +563,8 @@ function createObservation(scope: Scope): SharedObservation {
         if (changes.some(change => change.kind === 'account'
             && readSessionFollowChangeHintV1(change.hint) !== null)) publishFollow();
         for (const change of changes) {
+            if (change.kind === 'account' && isHomeSessionDefaultsChange(change.entityId)
+                && (homeDefaultsWake === undefined || change.cursor > homeDefaultsWake)) invalidateHomeDefaults();
             if (change.kind === 'machine') publishRunAvailability({ kind: 'machine', machineId: change.entityId });
             if (environmentAccessListeners.size > 0) {
                 const deployment = readDeploymentAccountChangeV1(change);
@@ -643,6 +668,7 @@ function createObservation(scope: Scope): SharedObservation {
                         followCursorAcknowledged = true;
                         more = isChangesPageFull(result.response, DEFAULT_ACCOUNT_CHANGES_PAGE_LIMIT);
                     } else {
+                        invalidateHomeDefaults();
                         // A gap/failed classification cannot preserve a trusted cached rule set.
                         publishFollow(true);
                         publishSource(null);
@@ -711,6 +737,14 @@ function createObservation(scope: Scope): SharedObservation {
                 if (body && typeof body === 'object' && 't' in body) {
                     if (body.t === 'account-change') {
                         const parsed = UpdateContainerSchema.safeParse(raw);
+                        const wake = parsed.success && parsed.data.body.t === 'account-change' ? parsed.data.body : undefined;
+                        if (!wake || (!wake.changeKinds?.length || wake.changeKinds.includes('account'))
+                            && (!wake.entityIds?.length || wake.entityIds.some(isHomeSessionDefaultsChange))) {
+                            invalidateHomeDefaults();
+                            if (parsed.success && parsed.data.seq > followCursor) {
+                                homeDefaultsWake = Math.max(homeDefaultsWake ?? 0, parsed.data.seq);
+                            }
+                        }
                         // A wake routed only to kinds no follow reader classifies (for example first-boot
                         // plugin availability claims) carries nothing here; the cursor stays where it is,
                         // and the next relevant wake reads from it. Unrouted wakes stay coarse.
@@ -729,6 +763,7 @@ function createObservation(scope: Scope): SharedObservation {
                     lifetime.abort();
                     lifetime = new AbortController();
                     followCursorAcknowledged = false;
+                    invalidateHomeDefaults();
                     publishEnvironmentAccess({ kind: 'retired' });
                     publishInventory({ kind: 'currentness' });
                     if (inventoryListeners.size) syncFollowChanges();
@@ -947,6 +982,33 @@ function createObservation(scope: Scope): SharedObservation {
             const readerSignal = await prepareRead(signal, options);
             return unsupported ? projectAccountEncryptionIdentity(await readFallback(readerSignal))
                 : await currentness.read(readerSignal);
+        },
+        async readHomeSessionDefaults(token, homeId, readSigned, signal) {
+            const callerSignal = signal ?? retirement.signal;
+            callerSignal.throwIfAborted();
+            // The signed reader still admits membership on cold or standalone paths.
+            // Only reuse a projection on an already demanded, caught-up exact bearer feed.
+            if (token !== activeToken || !references.has(token) || !connected || !hasFollowDemand()) {
+                return await waitForObservation(readSigned(callerSignal), callerSignal);
+            }
+            const captured = lifetime;
+            const observationSignal = AbortSignal.any([callerSignal, captured.signal]);
+            const ready = () => followCursorAcknowledged && !followSyncPending
+                && (homeDefaultsWake === undefined || homeDefaultsWake <= followCursor);
+            if (ready() && homeDefaults?.homeId === homeId) return homeDefaults.value;
+            const revision = homeDefaultsRevision;
+            let value: HomeSessionDefaultsProjectionV1;
+            try {
+                value = await waitForObservation(readSigned(observationSignal), observationSignal);
+            } catch (error) {
+                if (captured.signal.aborted && !callerSignal.aborted) {
+                    throw new AccountEncryptionCurrentnessUnavailableError();
+                }
+                throw error;
+            }
+            if (revision !== homeDefaultsRevision) throw new AccountEncryptionCurrentnessUnavailableError();
+            if (ready()) homeDefaults = { homeId, value };
+            return value;
         },
         async readWitness(signal, options) {
             const readerSignal = await prepareRead(signal, options);

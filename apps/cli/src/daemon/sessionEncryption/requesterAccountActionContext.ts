@@ -44,6 +44,7 @@ export type RequesterAccountActionContext = Readonly<{
   isCustodyCurrent?: () => Promise<boolean>;
   refreshAccountSettings(signal?: AbortSignal): Promise<boolean>;
   /** Existing requester Account/Home feed; invalidation only, never an access grant. */
+  readHomeSessionDefaults?: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness>['readHomeSessionDefaults'];
   subscribeEnvironmentAccess(listener: (event: RequesterEnvironmentAccessObservation) => void): () => void;
   /** Retained relationship custody needs an installed lifetime owner independent of finite ingress. */
   retainCustody?: (signal?: AbortSignal) => RetainedRequesterAccountCustody;
@@ -244,6 +245,7 @@ export function createAdmittedRequesterAccountActionContext(params: Readonly<{
     ...(input.invocation ? { invocation: input.invocation } : {}),
     authorization: carrier, resolveEncryption,
     refreshAccountSettings,
+    readHomeSessionDefaults: observation.readHomeSessionDefaults,
     subscribeEnvironmentAccess: observation.subscribeEnvironmentAccess,
     serverHttpBaseUrl: input.serverHttpBaseUrl,
     // input.isCurrent spent Home admission above. Finite work keeps installed

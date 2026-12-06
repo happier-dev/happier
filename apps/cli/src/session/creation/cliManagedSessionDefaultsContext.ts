@@ -4,13 +4,14 @@ import type { ManagedSessionDefaultsContextLoaderV1 } from '@happier-dev/protoco
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
+import type { ReadHomeSessionDefaults } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
-import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { hasStoredSessionCredentialProvenance, type StoredCredentials } from '@/persistence';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { resolveExternalActionServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
-import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { createRequesterAccountContextRetiredError, readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { createCliProjectSourceActionDeps } from '@/session/actions/projectSourceActionDeps';
 import { readProjectSessionDefaults } from '@/workspaces/projectAccountRows';
@@ -50,6 +51,8 @@ export function canReadPrivateSessionDefaults(credentials: StoredCredentials, co
 export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
   credentials: StoredCredentials; serverId: string; serverHttpBaseUrl: string; signal?: AbortSignal;
   context?: ActionExecutorContext;
+  /** A detached Run can already hold the creating Account via admitted machine bootstrap. */
+  requesterHome?: Readonly<{ homeId: string; read: ReadHomeSessionDefaults; isCurrent(): Promise<boolean> }>;
 }> & Pick<Parameters<typeof createAccountServerActionDeps>[0],
   'serverIdentityId' | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey'>
 ): ManagedSessionDefaultsContextLoaderV1 {
@@ -68,6 +71,12 @@ export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
   });
   const privateAccountAvailable = canReadPrivateSessionDefaults(input.credentials, context);
   const binding = context.externalActionExecutionAuthorization?.binding;
+  const requesterAccount = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
+  const requesterHome = input.requesterHome ?? (binding && requesterAccount?.readHomeSessionDefaults
+    && binding.serverIdentityId === input.serverIdentityId
+    && normalizeServerHttpBaseUrl(input.serverHttpBaseUrl) === normalizeServerHttpBaseUrl(requesterAccount.serverHttpBaseUrl)
+    ? { homeId: binding.serverIdentityId, read: requesterAccount.readHomeSessionDefaults, isCurrent: requesterAccount.isCurrent }
+    : undefined);
   const requester = privateAccountAvailable ? null : readRequesterAccountActionTransportContext(context.externalActionExecutionAuthorization);
   // A native Session already holds its creator's Account transport for an exact Project read.
   const personalRows = requester ? { credentials: requester.credentials, sessionCustody: {
@@ -78,7 +87,7 @@ export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
   } } : privateAccountAvailable ? { credentials: input.credentials } : undefined;
   const teamAvailable = privateAccountAvailable
     || (binding !== undefined && isExternalActionProjectSessionDefaultsReadAdmittedV1(binding, 'teams.get'));
-  const homeAvailable = privateAccountAvailable
+  const homeAvailable = input.requesterHome !== undefined || privateAccountAvailable
     || (binding !== undefined && isExternalActionProjectSessionDefaultsReadAdmittedV1(binding, 'home.governance.get'));
   return {
     ...(personalRows ? {
@@ -100,9 +109,17 @@ export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
       },
     } : {}),
     ...(homeAvailable ? {
-      readHome: async () => HomeSessionDefaultsProjectionV1Schema.parse(governanceValue(await home.homeDomainAction!({
-        actionId: 'home.governance.get', input: { projection: 'session_defaults' }, context,
-        ...(input.signal ? { signal: input.signal } : {}) }))),
+      readHome: async () => {
+        const readSigned = async (signal?: AbortSignal) => HomeSessionDefaultsProjectionV1Schema.parse(
+          governanceValue(await home.homeDomainAction!({
+            actionId: 'home.governance.get', input: { projection: 'session_defaults' }, context,
+            ...(signal ? { signal } : {}) })));
+        if (!requesterHome) return await readSigned(input.signal);
+        if (!await requesterHome.isCurrent()) throw createRequesterAccountContextRetiredError();
+        const value = await requesterHome.read(requesterHome.homeId, readSigned, input.signal);
+        if (!await requesterHome.isCurrent()) throw createRequesterAccountContextRetiredError();
+        return value;
+      },
     } : {}),
   };
 }

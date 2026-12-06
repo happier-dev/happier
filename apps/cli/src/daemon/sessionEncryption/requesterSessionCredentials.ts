@@ -401,6 +401,7 @@ export type AdmittedRequesterSessionBootstrap = Readonly<{
   refreshAccountSettings(minSettingsVersion?: number, signal?: AbortSignal): Promise<boolean>;
   subscribeAccountSettings: SavedSecretOperationContextV1['subscribeAccountSettings'];
   subscribeSessionFollowRules: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness>['subscribeSessionFollowRules'];
+  readHomeSessionDefaults?: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness>['readHomeSessionDefaults'];
   subscribeConnectedAccounts: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness>['subscribeConnectedAccounts'];
   subscribeEncryptionCurrentness?: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness>['subscribeWitness'];
   hasCurrentConnectedAccountChangesObserver: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness>['hasCurrentConnectedAccountChangesObserver'];
@@ -659,7 +660,8 @@ async function prepareRequesterSessionBootstrapForAccount(
       ensureAccountSettingsCurrent: async signal => await settingsPublication.ensureCurrent(signal)
         && await approvalProfilePublication.ensureCurrent(signal), subscribeAccountSettings: settingsPublication.subscribe,
       subscribeSessionFollowRules: accountObservation.subscribeSessionFollowRules,
-      subscribeConnectedAccounts: accountObservation.subscribeConnectedAccounts,
+      readHomeSessionDefaults: accountObservation.readHomeSessionDefaults,
+        subscribeConnectedAccounts: accountObservation.subscribeConnectedAccounts,
       subscribeEncryptionCurrentness: accountObservation.subscribeWitness,
       hasCurrentConnectedAccountChangesObserver: accountObservation.hasCurrentConnectedAccountChangesObserver,
       subscribeSessionFollowSources: accountObservation.subscribeSessionFollowSources,

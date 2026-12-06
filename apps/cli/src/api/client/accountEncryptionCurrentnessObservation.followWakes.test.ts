@@ -261,3 +261,70 @@ describe('requester Account follow observation wakes', () => {
     }
   });
 });
+
+it('reuses member defaults only on the exact live requester feed and retires the projection on policy or membership changes', async () => {
+  const channels = new Map<string, ApiSessionSocketStub>();
+  sockets.connect.mockImplementation(({ token, serverUrl }: { token: string; serverUrl: string }) => {
+    const socket = createApiSessionSocketStub({ connected: true });
+    channels.set(`${serverUrl}/${token}`, socket);
+    return { socket, transport: createSocketTransportAdapter(socket) };
+  });
+  const changes: ChangeEntry[] = [];
+  vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+    if (url.includes('/v2/changes')) {
+      const after = Number(new URL(url).searchParams.get('after') ?? 0);
+      return { status: 200, data: { changes: changes.filter(change => change.cursor > after), nextCursor: changes.length } };
+    }
+    throw new Error(`Unexpected Home GET: ${url}`);
+  });
+  const scope = { accountId: 'member', token: 'requester-bearer', serverBaseUrl: 'http://home.test' };
+  const attached = acquireRequesterAccountEncryptionCurrentness(scope);
+  const differentBearer = acquireRequesterAccountEncryptionCurrentness({ ...scope, token: 'other-bearer' });
+  const otherHome = acquireRequesterAccountEncryptionCurrentness({ ...scope, serverBaseUrl: 'http://second-home.test' });
+  const stop = attached.subscribeConnectedAccounts(() => {});
+  let defaults = { homeDefaults: { approvalProfileId: 'first-policy' } };
+  const signedFallback = vi.fn(async () => defaults);
+  try {
+    await vi.waitFor(() => expect(channels.get('http://home.test/requester-bearer')).toBeDefined());
+    const channel = channels.get('http://home.test/requester-bearer')!;
+    channel.trigger('connect');
+    await vi.waitFor(() => expect(attached.hasCurrentConnectedAccountChangesObserver()).toBe(true));
+    await expect(attached.readHomeSessionDefaults('home-1', signedFallback)).resolves.toEqual(defaults);
+    await expect(attached.readHomeSessionDefaults('home-1', signedFallback)).resolves.toEqual(defaults);
+    expect(signedFallback).toHaveBeenCalledTimes(1);
+
+    const otherRead = vi.fn(async () => ({ homeDefaults: null }));
+    await expect(differentBearer.readHomeSessionDefaults('home-1', otherRead)).resolves.toEqual({ homeDefaults: null });
+    await expect(otherHome.readHomeSessionDefaults('home-2', otherRead)).resolves.toEqual({ homeDefaults: null });
+    expect(otherRead).toHaveBeenCalledTimes(2);
+
+    const wake = (entityId: string) => {
+      const cursor = changes.length + 1;
+      changes.push({ cursor, kind: 'account', entityId, changedAt: cursor });
+      channel.trigger('update', { id: `wake-${cursor}`, seq: cursor, createdAt: 1,
+        body: { t: 'account-change', changeKinds: ['account'], entityIds: [entityId] } });
+    };
+    defaults = { homeDefaults: { approvalProfileId: 'updated-policy' } };
+    wake('home-governance');
+    await vi.waitFor(() => expect(attached.hasCurrentConnectedAccountChangesObserver()).toBe(true));
+    await expect(attached.readHomeSessionDefaults('home-1', signedFallback)).resolves.toEqual(defaults);
+    expect(signedFallback).toHaveBeenCalledTimes(2);
+    wake('self');
+    const revoked = vi.fn(async () => { throw new Error('member_revoked'); });
+    await expect(attached.readHomeSessionDefaults('home-1', revoked)).rejects.toThrow('member_revoked');
+
+    const pending = Promise.withResolvers<typeof defaults>();
+    const delayedRead = vi.fn(() => pending.promise);
+    const delayed = attached.readHomeSessionDefaults('home-1', delayedRead);
+    const retired = expect(delayed).rejects.toBeInstanceOf(AccountEncryptionCurrentnessUnavailableError);
+    await vi.waitFor(() => expect(delayedRead).toHaveBeenCalledTimes(1));
+    channel.trigger('disconnect', 'transport close');
+    pending.resolve(defaults);
+    await retired;
+  } finally {
+    stop();
+    await differentBearer.dispose();
+    await otherHome.dispose();
+    await attached.dispose();
+  }
+});
