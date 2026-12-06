@@ -12108,7 +12108,6 @@ const machineDetailPageTranslations = { ca: translated({
                 load: ({ load }) => `càrrega ${load}`,
                 inProcesses: ({ count }) => `en ${count} ${count === 1 ? 'procés' : 'processos'}`,
                 leftBehind: ({ count }) => `${count} ${count === 1 ? 'abandonat' : 'abandonats'}`,
-                ofMemoryInUse: "de la memòria en ús",
                 stopFrees: ({ amount }) => `Aturar-lo allibera uns ${amount}`,
                 freed: ({ amount }) => `${amount} alliberats`,
                 stopped: ({ name }) => `${name} aturat`,

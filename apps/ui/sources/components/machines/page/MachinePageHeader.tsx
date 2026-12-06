@@ -22,7 +22,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeader, type PageHeaderMetaFact } from '@/components/ui/layout/PageHeader';
 import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
-import { PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
+import { PageHeaderMarkIcon, PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { areServerProfileIdentifiersEquivalent, type ProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
 import { resolveMachineSpawnReadiness } from '@/sync/domains/machines/identity/resolveMachineSpawnReadiness';
@@ -427,11 +427,11 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
                     lastSeenAt={lastSeenAt} offlineNowMs={offlineNowMs}
                     fallback={fallbackDescription} />
             ) : fallbackDescription}
-            leading={(
-                <PageHeaderMarkSlot testID={props.managedIdentity ? 'machine-detail-managed-mark' : undefined}>
-                    {props.managedIdentity?.mark ?? <Icon name={resolveMachineKindGlyph({ isThisComputer: machine?.id === thisComputerMachineId, platform: machine?.metadata?.platform })} size={22} color={theme.colors.text.secondary} />}
-                </PageHeaderMarkSlot>
-            )}
+            // A managed Machine brings its own artwork; every other Machine takes the header owner's glyph, at the owner's size.
+            leading={props.managedIdentity?.mark
+                ? <PageHeaderMarkSlot testID="machine-detail-managed-mark">{props.managedIdentity.mark}</PageHeaderMarkSlot>
+                : <PageHeaderMarkIcon testID={props.managedIdentity ? 'machine-detail-managed-mark' : undefined}
+                    name={resolveMachineKindGlyph({ isThisComputer: machine?.id === thisComputerMachineId, platform: machine?.metadata?.platform })} />}
             meta={meta}
             reserveNarrowMetaLines={2}
             details={shellUnavailableReason && shellFailure ? (

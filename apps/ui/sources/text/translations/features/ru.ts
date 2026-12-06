@@ -12144,7 +12144,6 @@ const machineDetailPageTranslations = { ru: translated({
                 load: ({ load }) => `нагрузка ${load}`,
                 inProcesses: ({ count }) => `процессов: ${count}`,
                 leftBehind: ({ count }) => `оставлено: ${count}`,
-                ofMemoryInUse: "от занятой памяти",
                 stopFrees: ({ amount }) => `Остановка освободит около ${amount}`,
                 freed: ({ amount }) => `Освобождено ${amount}`,
                 stopped: ({ name }) => `Остановлено: ${name}`,

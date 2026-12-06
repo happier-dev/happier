@@ -2,6 +2,9 @@ import * as React from 'react';
 import type { MachineMonitoringPolicyV1 } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 
 import { ReadOnlyValue } from '@/components/machines/guard/guardRows';
+import { formatMachineDuration } from '@/components/machines/durationWords';
+import { askPolicyCustomValue } from '@/components/machines/policy/askPolicyCustomValue';
+import { formatPolicyDurationInput, parsePolicyDuration } from '@/components/machines/policy/policyDuration';
 import { PolicyValueSelect } from '@/components/machines/policy/PolicyValueSelect';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SettingCard, SettingCardRow } from '@/components/ui/lists/SettingCard';
@@ -56,6 +59,24 @@ export const MachineMonitoringCard = React.memo(function MachineMonitoringCard(
     [set],
   );
   const shown = saved ? { ...saved, ...pending } : null;
+  const shownIntervalMs = shown?.intervalMs ?? null;
+  // "Custom…" takes any interval of a second or more (R43); the presets stay the quick choices.
+  const customInterval = React.useCallback(() => {
+    if (shownIntervalMs === null) return;
+    fireAndForget(
+      (async () => {
+        const intervalMs = await askPolicyCustomValue({
+          title: t('machineVitals.monitoring.interval'),
+          body: t('machineGuard.tools.customIdle.body'),
+          invalid: t('machineGuard.tools.customIdle.invalid'),
+          defaultValue: formatPolicyDurationInput(shownIntervalMs),
+          parse: (raw) => parsePolicyDuration(raw, { unit: 'ms', minimum: 1_000 }),
+        });
+        if (intervalMs !== null) save({ intervalMs });
+      })(),
+      { tag: 'MachineMonitoringCard.customInterval' },
+    );
+  }, [save, shownIntervalMs]);
   const modes: ReadonlyArray<Readonly<{ id: MonitoringMode; label: string }>> = [
     { id: 'off', label: t('machineVitals.monitoring.modes.off') },
     { id: 'while_viewing', label: t('machineVitals.monitoring.modes.whileViewing') },
@@ -64,6 +85,11 @@ export const MachineMonitoringCard = React.memo(function MachineMonitoringCard(
   const seconds = (ms: number) =>
     t('machineVitals.monitoring.seconds', { count: Math.round(ms / 100) / 10 });
   const intervals = INTERVAL_PRESETS_MS.map((ms) => ({ id: String(ms), title: seconds(ms) }));
+  // A custom interval reads in the largest unit that says it exactly ("90 s", "5 min", "1250 ms").
+  const intervalLabel = (ms: number) =>
+    ms > 60_000 && ms % 60_000 === 0 ? formatMachineDuration(ms)
+      : ms % 100 === 0 ? seconds(ms)
+        : t('machineGuard.tools.milliseconds', { milliseconds: ms });
   const editable = policy.editable;
   return (
     <SettingCard
@@ -101,12 +127,13 @@ export const MachineMonitoringCard = React.memo(function MachineMonitoringCard(
                   testID="machine-monitoring-interval-select"
                   fieldSpan="content"
                   label={t('machineVitals.monitoring.interval')}
-                  value={seconds(shown.intervalMs)}
+                  value={intervalLabel(shown.intervalMs)}
                   choices={intervals}
                   selectedId={intervals.some((choice) => choice.id === String(shown.intervalMs)) ? String(shown.intervalMs) : null}
                   onSelect={(id) => save({ intervalMs: Number(id) })}
+                  onCustom={customInterval}
                 />
-              ) : <ReadOnlyValue text={seconds(shown.intervalMs)} />}
+              ) : <ReadOnlyValue text={intervalLabel(shown.intervalMs)} />}
             />
           )}
         </>

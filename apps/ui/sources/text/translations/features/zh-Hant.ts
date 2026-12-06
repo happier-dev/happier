@@ -12002,7 +12002,6 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 load: ({ load }) => `負載 ${load}`,
                 inProcesses: ({ count }) => `共 ${count} 個程序`,
                 leftBehind: ({ count }) => `${count} 個遺留`,
-                ofMemoryInUse: "佔已用記憶體",
                 stopFrees: ({ amount }) => `停止後約釋放 ${amount}`,
                 freed: ({ amount }) => `已釋放 ${amount}`,
                 stopped: ({ name }) => `已停止 ${name}`,

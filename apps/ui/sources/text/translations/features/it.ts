@@ -12115,7 +12115,6 @@ const machineDetailPageTranslations = { it: translated({
                 load: ({ load }) => `carico ${load}`,
                 inProcesses: ({ count }) => `in ${count} ${count === 1 ? 'processo' : 'processi'}`,
                 leftBehind: ({ count }) => `${count} ${count === 1 ? 'rimasto' : 'rimasti'} indietro`,
-                ofMemoryInUse: "della memoria in uso",
                 stopFrees: ({ amount }) => `Fermarlo libera circa ${amount}`,
                 freed: ({ amount }) => `${amount} liberati`,
                 stopped: ({ name }) => `${name} fermato`,

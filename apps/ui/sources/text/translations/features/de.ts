@@ -12119,7 +12119,6 @@ const machineDetailPageTranslations = { de: translated({
                 load: ({ load }) => `Last ${load}`,
                 inProcesses: ({ count }) => `in ${count} ${count === 1 ? 'Prozess' : 'Prozessen'}`,
                 leftBehind: ({ count }) => `${count} zurückgeblieben`,
-                ofMemoryInUse: "des belegten Speichers",
                 stopFrees: ({ amount }) => `Beenden gibt etwa ${amount} frei`,
                 freed: ({ amount }) => `${amount} freigegeben`,
                 stopped: ({ name }) => `${name} beendet`,

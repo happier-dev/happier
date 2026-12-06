@@ -12062,7 +12062,6 @@ const machineDetailPageTranslations = { ja: translated({
                 load: ({ load }) => `負荷 ${load}`,
                 inProcesses: ({ count }) => `${count} 個のプロセス`,
                 leftBehind: ({ count }) => `${count} 個が残っています`,
-                ofMemoryInUse: "使用中メモリのうち",
                 stopFrees: ({ amount }) => `停止すると約 ${amount} 空きます`,
                 freed: ({ amount }) => `${amount} を解放`,
                 stopped: ({ name }) => `${name} を停止しました`,

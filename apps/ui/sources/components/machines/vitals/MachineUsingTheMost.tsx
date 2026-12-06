@@ -151,7 +151,7 @@ export const MachineUsingTheMost = React.memo(function MachineUsingTheMost(
         <SectionActionButton
           testID="machine-using-the-most-open"
           title={t('machineVitals.usingTheMost.processes')}
-          icon="caret-right"
+          destination
           onPress={onOpenProcesses}
         />
       }

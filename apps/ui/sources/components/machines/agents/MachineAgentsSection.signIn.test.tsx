@@ -165,13 +165,17 @@ it('reads the open sign-in on the agent’s row: waiting in the terminal, with n
     );
     await screen.pressByTestIdAsync('machine-agents.form.codex.openTerminal');
 
-    // The terminal is open: the row says so and brings the terminal back, never a second Sign in.
+    // The terminal is open: the row says so and its open form brings the terminal back. The row's head repeats
+    // neither that nor a second Sign in.
     await waitForHomeGovernance(() =>
       expect(
-        screen.findByTestId('machine-agents.codex.action.showTerminal'),
+        screen.findByTestId('machine-agents.form.codex.showTerminal'),
         screen.getTextContent(),
       ).not.toBeNull(),
     );
+    expect(
+      screen.findByTestId('machine-agents.codex.action.showTerminal'),
+    ).toBeNull();
     expect(
       screen.findByTestId('machine-agents.codex.action.signIn'),
     ).toBeNull();

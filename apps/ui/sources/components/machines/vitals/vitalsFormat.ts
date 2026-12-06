@@ -1,4 +1,4 @@
-import { formatHappierDataBytesParts, resolveHappierSeriesAreaWash } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_TYPE_SCALE, formatHappierDataBytesParts, resolveHappierSeriesAreaWash } from '@happier-dev/plugin-ui/presentation';
 
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
@@ -53,6 +53,23 @@ export const vitalsPercentScale = Object.freeze({
     Object.freeze({ value: 100, label: '100%' }),
   ]),
 });
+
+/** The least room at a chart's right for its scale labels: what a percent scale ("100%") takes. */
+const VITALS_SCALE_GUTTER_MIN_PX = 40;
+// A scale label is drawn in the data caption (the micro role), ending on the chart's right edge: about this much of
+// its size per glyph, then the gap that keeps the plot and its gridlines off the label.
+const SCALE_LABEL_GLYPH_EM = 0.62;
+const SCALE_LABEL_GAP_PX = 6;
+
+/**
+ * Room at a chart's right for its own scale labels. The plot and its gridlines stop where it starts, so a scale with
+ * longer labels than a percent ("120 GiB") takes more of it and its line never runs under the digits.
+ */
+export function resolveVitalsScaleGutterPx(ticks: readonly Readonly<{ label: string }>[]): number {
+  const longest = ticks.reduce((most, tick) => Math.max(most, tick.label.length), 0);
+  return Math.max(VITALS_SCALE_GUTTER_MIN_PX,
+    Math.ceil(longest * HAPPIER_TYPE_SCALE.micro.fontSize * SCALE_LABEL_GLYPH_EM) + SCALE_LABEL_GAP_PX);
+}
 
 const RANGE_START_KEYS = {
   '1h': 'machineVitals.range.hourAgo',

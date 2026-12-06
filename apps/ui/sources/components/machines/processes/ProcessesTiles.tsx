@@ -26,7 +26,6 @@ import {
 } from '@/components/machines/vitals/vitalsFormat';
 import {
   VitalsSheet,
-  VitalsSubLine,
   VitalsTile,
   VitalsTileRoomContext,
   VitalsValue,
@@ -320,9 +319,6 @@ export const ProcessesTiles = React.memo(function ProcessesTiles(
         capacity={used}
         tone="calm"
       />
-      {props.compact ? null : (
-        <VitalsSubLine>{t('machineProcesses.tiles.ofMemoryInUse')}</VitalsSubLine>
-      )}
     </VitalsTile>
   );
   // Phone (lab `rp` Hp): memory and Happier's part as two meter rows; CPU sits on each row instead.

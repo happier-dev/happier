@@ -62,6 +62,24 @@ describe('machine agent inventory recovery', () => {
         expect(screen.findByTestId('chosen-definition')?.props.children).toBe('second');
     });
 
+    // Lab M2: an open row's head carries no action; its form has Show terminal and Cancel.
+    it('leaves the open sign-in terminal to the form while the row is open, and offers it on the closed row', async () => {
+        const codex = projectMachineAgent({ agentId: 'codex', title: 'Codex', checking: false, stale: false, connectedServices: [], job: null,
+            facts: MachineAgentInventoryItemSchema.parse({ agentId: 'codex', title: 'Codex',
+                installed: true, version: '1.0', latestVersion: '1.0', update: { supported: false, command: null },
+                signIn: { status: 'signedOut', required: true, loginSupport: 'login_terminal' }, platform: { supported: true },
+                install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [] }) });
+        const key = buildMachineAgentInventoryKey(codex);
+        const waiting = { phase: 'waiting' as const, terminalKey: 'terminal', authUrl: null, startedAtMs: 1, failure: null };
+        for (const [open, offered] of [[false, true], [true, false]] as const) {
+            const screen = await renderSettingsView(<MachineAgentsSectionView testID="machine-agents"
+                agents={[codex]} status="ready" lastCheckedAt={1} machineName="Workstation"
+                renderMark={() => null} sessionFor={() => waiting} renderForm={() => <Text>Setup</Text>}
+                expandedAgentIds={new Set(open ? [key] : [])} onExpandedChange={() => {}} onAction={() => {}} onCheckAgain={() => {}} />);
+            expect(screen.findByTestId(`machine-agents.${key}.action.showTerminal`) !== null).toBe(offered);
+        }
+    });
+
     it('says once that the machine is offline: its agent rows keep only what they last reported', async () => {
         const { t } = await import('@/text');
         const offline = ['signedIn', 'signedOut'].map((status, index) => projectMachineAgent({

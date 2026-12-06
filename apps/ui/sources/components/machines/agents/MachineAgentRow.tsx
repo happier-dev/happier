@@ -13,6 +13,7 @@ import { Typography } from '@/constants/Typography';
 import { formatMachineAgentAction } from './machineAgentCopy';
 import {
     canPerformMachineAgentAction,
+    isMachineAgentRowActionInOpenForm,
     resolveMachineAgentRowAction,
     resolveMachineAgentStatus,
     type MachineAgentRowAction,
@@ -45,7 +46,9 @@ export const MachineAgentRow = React.memo(function MachineAgentRow(props: Machin
     const { agent, session, onAction } = props;
     const status = resolveMachineAgentStatus(agent, session);
     const resolvedAction = resolveMachineAgentRowAction(agent, session);
+    const open = props.expanded === true && props.form != null && props.onExpandedChange !== undefined;
     const action = resolvedAction && (canPerformMachineAgentAction(agent, resolvedAction.kind, props.canManage !== false))
+        && !(open && isMachineAgentRowActionInOpenForm(resolvedAction))
         ? resolvedAction
         : null;
     const dim = agent.state === 'notInstalled' || agent.state === 'unsupported';

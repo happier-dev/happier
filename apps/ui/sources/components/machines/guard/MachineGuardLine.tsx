@@ -38,7 +38,7 @@ export const MachineGuardLine = React.memo(function MachineGuardLine(props: Read
                     {line && detail ? ' ' : null}
                     {detail}
                 </Text>
-                <SectionActionButton testID="machine-processes-guard-open" title={t('machineGuard.tab')} icon="caret-right" onPress={props.onOpenGuard} />
+                <SectionActionButton testID="machine-processes-guard-open" title={t('machineGuard.tab')} destination onPress={props.onOpenGuard} />
             </View>
         </ItemGroup>
     );

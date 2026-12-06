@@ -12002,7 +12002,6 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 load: ({ load }) => `负载 ${load}`,
                 inProcesses: ({ count }) => `共 ${count} 个进程`,
                 leftBehind: ({ count }) => `${count} 个遗留`,
-                ofMemoryInUse: "占已用内存",
                 stopFrees: ({ amount }) => `停止后约释放 ${amount}`,
                 freed: ({ amount }) => `已释放 ${amount}`,
                 stopped: ({ name }) => `已停止 ${name}`,

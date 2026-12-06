@@ -179,7 +179,7 @@ export const en: MachineAgentsTranslation = {
 
     installLeadManaged: ({ agent, machine }) => `Happier installs ${agent} on ${machine} for Happier only. Your own terminal setup isn’t changed.`,
     installLeadVendor: ({ agent, machine }) => `Happier runs ${agent}’s own installer on ${machine}.`,
-    installAlsoDownloads: ({ what }) => `It also downloads ${what} that sessions run.`,
+    installAlsoDownloads: ({ what }) => `It also downloads the ${what} that sessions run.`,
     installThenSignIn: 'Then you sign in.',
     installAgent: ({ agent }) => `Install ${agent}`,
     stepDownload: ({ what }) => `Download ${what}`,

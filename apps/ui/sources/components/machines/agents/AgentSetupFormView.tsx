@@ -89,7 +89,8 @@ export function resolveAgentSignInChoices(agent: MachineAgent, handlers: AgentSe
 function resolveDefaultSignInChoice(choices: readonly AgentSignInChoice[]): AgentSignInChoice | undefined {
     return choices.find((choice) => choice.kind === 'service' && !choice.option.disabled
             && choice.option.id !== createConnectServiceOptionId(choice.serviceId))
-        ?? choices.find((choice) => choice.kind === 'native');
+        ?? choices.find((choice) => choice.kind === 'native')
+        ?? choices.find((choice) => choice.kind === 'service' && !choice.option.disabled);
 }
 
 function choiceKey(choice: AgentSignInChoice): string {

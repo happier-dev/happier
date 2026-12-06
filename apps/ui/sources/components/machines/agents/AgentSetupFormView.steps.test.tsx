@@ -55,6 +55,8 @@ function pi(
   input: Readonly<{
     installed?: boolean;
     signIn?: 'unknown' | 'signedOut';
+    loginSupport?: 'login_terminal' | 'unsupported';
+    signInRequired?: boolean;
     job?: Job | null;
     checking?: boolean;
     guideUrl?: string;
@@ -73,7 +75,8 @@ function pi(
     update: { supported: false, command: null },
     signIn: {
       status: input.signIn ?? 'unknown',
-      loginSupport: 'login_terminal',
+      loginSupport: input.loginSupport ?? 'login_terminal',
+      ...(input.signInRequired ? { required: true } : {}),
     },
     platform: { supported: true },
     install: {
@@ -184,6 +187,22 @@ describe('agent setup steps', () => {
         expect(screen.findByTestId(`setup.${primary}`), screen.getTextContent()).not.toBeNull();
       } finally { await screen.unmount(); }
     }
+  });
+
+  // Lab ST "service not connected yet": the one way in is selected and the primary connects it.
+  it('starts sign-in on Connect when the only way in is a service with no account yet', async () => {
+    const onConnectService = vi.fn();
+    const gemini = { serviceId: 'gemini', title: 'Gemini account', connected: false, healthy: false, profileLabel: null, profiles: [] };
+    const screen = await renderScreen(<AgentSetupFormView testID="setup"
+      agent={pi({ installed: true, signIn: 'signedOut', loginSupport: 'unsupported', signInRequired: true, connectedServices: [gemini] })}
+      machineName="devbox" layout="full" handlers={{ ...HANDLERS, onConnectService }} />);
+    try {
+      const primary = screen.findByTestId('setup.connectService');
+      expect(primary, screen.getTextContent()).not.toBeNull();
+      expect(primary?.props.disabled).not.toBe(true);
+      await screen.pressByTestIdAsync('setup.connectService');
+      expect(onConnectService.mock.calls[0]?.[0]).toBe('gemini');
+    } finally { await screen.unmount(); }
   });
 
   it('keeps unknown sign-in distinct from a failed installation check in the expanded setup', async () => {

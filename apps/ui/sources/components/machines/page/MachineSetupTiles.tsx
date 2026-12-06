@@ -174,7 +174,7 @@ export const MachineSetupTiles = React.memo(function MachineSetupTiles(
         <SectionActionButton
           testID="machine-setup-tiles-settings"
           title={t('machineDetailPage.tabs.settings')}
-          icon="caret-right"
+          destination
           onPress={props.onOpenSettings}
         />
       }

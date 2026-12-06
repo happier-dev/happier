@@ -145,6 +145,14 @@ export function resolveMachineAgentRowAction(
     }
 }
 
+/**
+ * The row action its open setup form already offers (lab M2: an open row's head carries no action). Closed, the row
+ * keeps it, so a sign-in terminal left open is one press away.
+ */
+export function isMachineAgentRowActionInOpenForm(action: MachineAgentRowAction): boolean {
+    return action.kind === 'showTerminal';
+}
+
 function runningStep(agent: MachineAgent) {
     const steps = agent.job?.steps ?? [];
     return steps.find((step) => step.state === 'running') ?? steps.find((step) => step.state === 'pending') ?? null;

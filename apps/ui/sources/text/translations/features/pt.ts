@@ -12102,7 +12102,6 @@ const machineDetailPageTranslations = { pt: translated({
                 load: ({ load }) => `carga ${load}`,
                 inProcesses: ({ count }) => `em ${count} ${count === 1 ? 'processo' : 'processos'}`,
                 leftBehind: ({ count }) => `${count} ${count === 1 ? 'deixado' : 'deixados'} para trás`,
-                ofMemoryInUse: "da memória em uso",
                 stopFrees: ({ amount }) => `Parar libera cerca de ${amount}`,
                 freed: ({ amount }) => `${amount} liberados`,
                 stopped: ({ name }) => `${name} parado`,

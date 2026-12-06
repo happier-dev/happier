@@ -21,11 +21,9 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 
 import type { MachineVitalsTimeline } from './machineVitalsPresentation';
-import { formatVitalsPointTime } from './vitalsFormat';
+import { formatVitalsPointTime, resolveVitalsScaleGutterPx } from './vitalsFormat';
 import { useVitalsTileRoom } from './VitalsSheet';
 
-/** Room at a chart's right for its scale labels ("100%", "60 GB"), shared by every vitals chart. */
-export const VITALS_SCALE_GUTTER_PX = 40;
 const STALE_INK_OPACITY = 0.55;
 const STALE_FADE_MS = 200;
 
@@ -97,7 +95,7 @@ export const VitalsHistoryChart = React.memo(function VitalsHistoryChart(
   const points = props.timeline.points;
   const previous =
     points.length > 1 ? points[points.length - 2]!.t : props.timeline.end;
-  const scaleGutter = spark ? 0 : VITALS_SCALE_GUTTER_PX;
+  const scaleGutter = spark ? 0 : resolveVitalsScaleGutterPx(props.scaleTicks);
   const plotWidth = Math.max(0, width - scaleGutter);
   const stepPx =
     (plotWidth * Math.max(0, props.timeline.end - previous)) /

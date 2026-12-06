@@ -905,7 +905,7 @@ export const english = {
         details: {
             swapping: ({ duration }: { duration: string }) => `Swapping for ${duration}.`,
             pressure: ({ duration }: { duration: string }) => `Under pressure for ${duration}.`,
-            disk: ({ duration }: { duration: string }) => `Since ${duration} ago.`,
+            disk: ({ duration }: { duration: string }) => `Short on space for ${duration}.`,
             limit: ({ used, max, limit }: { used: number; max: number; limit: string }) => `${used} of ${max} ${limit} in use.`,
             guardOutOfSteps: 'Memory is still short and nothing safe is left to stop.',
         },
@@ -2293,7 +2293,6 @@ export const english = {
             load: ({ load }: { load: string }) => `load ${load}`,
             inProcesses: ({ count }: { count: number }) => `in ${count} ${count === 1 ? 'process' : 'processes'}`,
             leftBehind: ({ count }: { count: number }) => `${count} left behind`,
-            ofMemoryInUse: 'of the memory in use',
             stopFrees: ({ amount }: { amount: string }) => `Stopping it frees about ${amount}`,
             freed: ({ amount }: { amount: string }) => `${amount} freed`,
             stopped: ({ name }: { name: string }) => `${name} stopped`,

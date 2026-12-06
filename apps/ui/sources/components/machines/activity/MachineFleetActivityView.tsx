@@ -371,7 +371,7 @@ export function MachineFleetActivityView() {
           <SectionActionButton
             testID="machines.activity.older"
             title={t('projects.deployments.pageOlder')}
-            icon="caret-right"
+            destination
             loading={state.loadingMore}
             onPress={loadMore}
           />
