@@ -897,8 +897,19 @@ async fn dispatch_handshake(
         // completes.
         let incoming_addr = accepting.remote_addr();
         // Inspect the negotiated ALPN exactly once.
-        let Ok(negotiated) = accepting.alpn().await else {
-            return;
+        let negotiated = match accepting.alpn().await {
+            Ok(negotiated) => negotiated,
+            Err(iroh::endpoint::AlpnError::ConnectionError { source, .. }) => {
+                // Remove this diagnostic when https://github.com/n0-computer/noq/issues/892 ships a fix.
+                if matches!(
+                    IrohError::from(iroh::endpoint::ConnectingError::from(source)),
+                    IrohError::UnsupportedAlpn
+                ) {
+                    eprintln!("[happier-iroh] TLS refused an incompatible ALPN; the peer may report a handshake timeout");
+                }
+                return;
+            }
+            Err(_) => return,
         };
         let Ok(alpn) = IrohAlpn::parse(&negotiated) else {
             // Unknown ALPN: dropped here, which rejects the connection before
@@ -1701,6 +1712,93 @@ impl EndpointKeyStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn native_direct_peer_negotiates_hybrid_key_exchange() {
+        assert_native_peer_key_exchange(
+            EndpointConfig {
+                relay_policy: RelayPolicy::Disabled,
+                ..EndpointConfig::default()
+            },
+            crate::path::IrohObservedPath::Direct,
+        )
+        .await;
+    }
+
+    #[cfg(feature = "test-relay-fixture")]
+    #[tokio::test]
+    async fn native_relayed_peer_negotiates_hybrid_key_exchange() {
+        let relay = crate::LocalTestRelay::spawn()
+            .await
+            .expect("bind stock relay");
+        assert_native_peer_key_exchange(
+            EndpointConfig {
+                relay_policy: RelayPolicy::Automatic,
+                relay_urls: vec![relay.url_string()],
+                disable_ip_transports: true,
+                ..EndpointConfig::default()
+            },
+            crate::path::IrohObservedPath::Relay,
+        )
+        .await;
+    }
+
+    async fn assert_native_peer_key_exchange(
+        config: EndpointConfig,
+        expected_path: crate::path::IrohObservedPath,
+    ) {
+        use noq::{crypto::rustls::HandshakeData, rustls::NamedGroup};
+
+        let server = IrohEndpoint::bind(&config).await.expect("bind server");
+        let client = IrohEndpoint::bind(&config).await.expect("bind client");
+        let (send, mut recv) = mpsc::channel(1);
+        let _registration = server
+            .register_consumer(IrohAlpn::HomeTunnel, send)
+            .expect("register Home ALPN");
+        if config.disable_ip_transports {
+            tokio::time::timeout(std::time::Duration::from_secs(15), async {
+                tokio::join!(server.inner.online(), client.inner.online());
+            })
+            .await
+            .expect("both peers must register with the stock relay");
+        }
+
+        let dial = crate::tunnel_connection::TunnelConnection::connect(
+            client.endpoint(),
+            server.inner.addr(),
+            server.id(),
+            IrohAlpn::HomeTunnel,
+            config.caps,
+        );
+        let (outbound, inbound) = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            tokio::join!(dial, recv.recv())
+        })
+        .await
+        .expect("the peers must complete the handshake and dispatch the connection");
+        let outbound = outbound.expect("connect via the production tunnel dialer");
+        let inbound = inbound.expect("dispatch authenticated peer connection");
+        assert_eq!(inbound.path.observed_path, expected_path);
+        assert_eq!(inbound.remote_endpoint_id, client.id().to_string());
+
+        for (role, connection) in [
+            ("client", outbound.current()),
+            ("server", inbound.connection.clone()),
+        ] {
+            let handshake = connection
+                .handshake_data()
+                .expect("completed QUIC handshake data")
+                .downcast::<HandshakeData>()
+                .expect("rustls QUIC handshake data");
+            assert_eq!(
+                handshake.negotiated_key_exchange_group,
+                Some(NamedGroup::X25519MLKEM768),
+                "{role} negotiated the wrong group on the {expected_path:?} path",
+            );
+        }
+
+        client.shutdown().await;
+        server.shutdown().await;
+    }
 
     #[cfg(unix)]
     fn unix_key_test_root(label: &str) -> PathBuf {

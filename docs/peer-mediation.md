@@ -205,6 +205,14 @@ from the descriptor. Relay URLs and direct-address hints only help reach that en
 stand in for its authenticated identity. Diagnostics may describe a proven native path as `Direct`
 or `Secure relay`, while an unproven path stays `unknown`.
 
+In unreleased 0.3, native peers negotiate the hybrid TLS 1.3 group
+`X25519MLKEM768` through rustls with AWS-LC, over direct and relayed paths.
+Each native dial includes a hybrid share in its first ClientHello. An
+incompatible ALPN fails before tunnel admission. With noq 1.2.0, a refusal
+for a fragmented ClientHello can appear to the dialer as a handshake timeout.
+The acceptor logs the refusal when it sees the TLS alert.
+[noq issue #892](https://github.com/n0-computer/noq/issues/892)
+
 In 0.3 development source, a native Machine tunnel start that times out or has no
 known peer address carries `nativeErrorReason: relay_disabled` when the initiating
 endpoint's relay policy is disabled. The Session broker issue and finite-copy

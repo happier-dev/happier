@@ -7,6 +7,18 @@ the server routes that accept/emit these values.
 
 For transport and event shapes, see `protocol.md`. For HTTP endpoints, see `api.md`.
 
+## Iroh transport encryption (unreleased 0.3)
+
+Two native Iroh peers use `X25519MLKEM768` (X25519 plus ML-KEM-768) for
+TLS 1.3 key exchange across either a direct path or a relay. EndpointId
+authentication uses Ed25519. The peer handshake and the relay’s own TLS
+connection have separate key exchange policies.
+
+Browser-over-Iroh uses classical key exchange, including for Iroh-only
+Homes. The protected browser transport is HTTPS on an ingress that
+negotiates hybrid TLS. The client-to-peer hybrid exchange protects recorded
+native Iroh traffic. Account content encryption has its own policy.
+
 ## Restore receipt identity (unreleased 0.3)
 
 `Deployment.restoreBackupId` retains the opaque backup selector supplied at
