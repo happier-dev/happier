@@ -2,6 +2,7 @@ import { ExternalSessionMaterializeStartInputV1Schema } from '@happier-dev/proto
 import { readNonAuthoritativeLinkedExternalSessionV1FromMetadata } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { ExternalSessionOperationActionResponseV1, ExternalSessionOperationAuthorIntentV1, ExternalSessionOperationSemanticRequestV1 } from '@happier-dev/protocol';
 
+import { readExternalSessionJsonlRecordLimit } from '@/session/external/providerOps';
 import { loadLinkedExternalSession } from '@/api/session/external/takeover/loadLinkedExternalSession';
 import {
   resolveLinkedExternalSessionQualifiedIdentity,
@@ -161,6 +162,8 @@ export function createExternalSessionMaterializeStartActionExecutor(
         ({ request, accountScope: admissionAccountScope, sourceAdmission } =
           await dependencies.describeSession(intent, context?.accountAdmission));
       } catch (error) {
+        const recordLimit = readExternalSessionJsonlRecordLimit(error);
+        if (recordLimit) return failure(recordLimit.code, recordLimit.message);
         if (
           error instanceof Error
           && error.message === 'linked_session_reconciliation_required'

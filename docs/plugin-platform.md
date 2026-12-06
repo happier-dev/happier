@@ -11070,6 +11070,16 @@ candidate/transcript reads. Explicit caller paging budgets are preserved rather
 than clipped to a second host ceiling. Wire and persisted-data schemas still own
 their declared limits.
 
+In 0.3 development, Claude transcript pages report a required
+`malformed_source_json` diagnostic with a bounded list of byte offsets for
+complete records that cannot be parsed. Live reads still render a placeholder.
+Unknown valid records remain benign. Materialize and catch-up use the required
+item checkpoint to withhold publication until explicit Resume after repair.
+A record that cannot be paged within the JSONL reader's allowance returns
+`JSONL_RECORD_TOO_LARGE` with the scan boundary. The daemon carries that code
+through the transcript and operation surfaces. Use matching 0.3 Plugin SDK,
+Protocol, daemon, and app builds for the new typed refusal.
+
 In 0.3 development, a transcript page can contribute `tailCursorSource` when
 its native tail identifies a narrower source than the browse request. Claude
 supplies the resolved project for a config-wide page. The host qualifies that

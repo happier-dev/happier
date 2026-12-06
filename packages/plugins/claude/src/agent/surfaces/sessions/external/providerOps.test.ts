@@ -238,7 +238,10 @@ describe('Claude native External Sessions contribution', () => {
         await appendFile(file, JSON.stringify({ type: 'assistant', uuid: 'oversized', parentUuid: 'fixture-assistant', message: { content: [{ type: 'text', text: 'after' }] }, padding: 'x'.repeat(9 * 1024 * 1024) }) + '\n');
         const result = operation === 'page' ? await contribution.pageTranscript({ ...request, direction: 'older' })
             : await contribution.readAfterTranscript({ ...request, cursor: initial.value.tailCursor });
-        expect(result).toMatchObject({ ok: false, code: 'agent_error', retryable: false, message: expect.stringContaining('JSONL') });
+        expect(result).toMatchObject({
+            ok: false, code: 'JSONL_RECORD_TOO_LARGE', retryable: false,
+            message: expect.stringMatching(/ at (forward|backward) offset \d+\./u),
+        });
     });
     it('returns a recoverable safe failure when the native file read fails', async () => {
         const root = await mkdtemp(join(tmpdir(), 'claude-transcript-unreadable-'));

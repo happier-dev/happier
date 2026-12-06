@@ -386,6 +386,28 @@ describe('Claude external transcript continuity evidence', () => {
         expect(older.items).toHaveLength(5);
     });
 
+    it('identifies a complete malformed history record while keeping valid unknown types benign', async () => {
+        const fixture = await createTranscript(1, 40);
+        const first = transcriptLine(0, 40);
+        const cursor = await mintTailCursor(fixture);
+        const malformed = '{"type":"user","message":{"content":}}\n';
+        const unknown = '{"type":"future-native-message"}\n';
+        await appendFile(fixture.transcriptPath, malformed + unknown);
+        const required = { code: 'malformed_source_json', severity: 'required', count: 1, positions: [Buffer.byteLength(first)] };
+        const live = await readAfter(fixture, cursor);
+        expect(live.items).toHaveLength(2);
+        expect(live.diagnostics).toContainEqual(required);
+        const older = await pageClaudeExternalSessionTranscript({
+            source: fixture.source, env: fixture.env, providerSessionId: fixture.remoteSessionId,
+            direction: 'older', maxBytes: 64 * 1024, maxItems: 10, resultBudget: { fits: () => true },
+        });
+        expect(older.items).toHaveLength(3);
+        expect(older.diagnostics).toEqual(expect.arrayContaining([
+            required,
+            { code: 'external_sessions_transcript_unsupported_record', severity: 'benign', count: 1, positions: [] },
+        ]));
+    });
+
     it('continues across an append', async () => {
         const fixture = await createTranscript(40, 400);
         const cursor = await mintTailCursor(fixture);

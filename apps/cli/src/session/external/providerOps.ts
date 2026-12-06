@@ -216,6 +216,21 @@ export function isExternalSessionProviderFailureError(error: unknown): error is 
   return error instanceof ExternalSessionProviderFailureError;
 }
 
+export function readExternalSessionJsonlRecordLimit(error: unknown): Readonly<{
+  code: 'JSONL_RECORD_TOO_LARGE';
+  message: string;
+}> | null {
+  if (!isExternalSessionProviderFailureError(error) || error.code !== 'JSONL_RECORD_TOO_LARGE') return null;
+  // Only the scanner's numeric boundary may cross the host's public error surfaces.
+  const boundary = / at (backward|forward) offset (\d{1,16})\./u.exec(error.message);
+  return {
+    code: error.code,
+    message: boundary
+      ? `JSONL record exceeds the read limit at ${boundary[1]} offset ${boundary[2]}.`
+      : 'JSONL record exceeds the read limit.',
+  };
+}
+
 export type ExternalSessionExecutionSurface = Readonly<Partial<ExternalSessionProviderOps>>;
 
 /** Provider callbacks required by the canonical transcript-follow corridor. */

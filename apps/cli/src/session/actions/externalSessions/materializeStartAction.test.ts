@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
+import { ExternalSessionProviderFailureError } from '@/session/external/providerOps';
 
 import type {
   ExternalSessionOperationActionResponseV1,
@@ -362,7 +363,19 @@ describe('external-session materialize start intent', () => {
     );
   });
 
-  it('fails closed without materialization effects when the linked source cannot be derived', async () => {
+  it.each([
+    {
+      error: new Error('external_session_materialize_start_source_unavailable'),
+      expected: { code: 'source_unavailable', message: 'Linked external session identity changed.' },
+    },
+    {
+      error: new ExternalSessionProviderFailureError({
+        code: 'JSONL_RECORD_TOO_LARGE', operation: 'pageTranscript', retryable: false,
+        message: 'JSONL record cannot complete within the 8388608-byte read allowance at backward offset 8388972.',
+      }),
+      expected: { code: 'JSONL_RECORD_TOO_LARGE', message: 'JSONL record exceeds the read limit at backward offset 8388972.' },
+    },
+  ])('refuses materialization before effects with $expected.code', async ({ error, expected }) => {
     const startSemanticRequest = vi.fn();
     const executor = createExternalSessionMaterializeStartActionExecutor({
       resolveAdmission: async () => ({
@@ -370,17 +383,14 @@ describe('external-session materialize start intent', () => {
         operationId: 'external-materialize:test-unavailable',
       }),
       describeSession: async () => {
-        throw new Error('external_session_materialize_start_source_unavailable');
+        throw error;
       },
       startSemanticRequest,
     });
 
     await expect(executor.start({ request: intent })).resolves.toEqual({
       ok: false,
-      error: {
-        code: 'source_unavailable',
-        message: 'Linked external session identity changed.',
-      },
+      error: expected,
     });
     expect(startSemanticRequest).not.toHaveBeenCalled();
   });

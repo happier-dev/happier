@@ -10,7 +10,7 @@ import {
     isExternalSessionFollowFailureError,
     type ExternalSessionFollowFailureKind,
 } from '@/session/external/externalSessionFollowFailure';
-import { isExternalSessionProviderFailureError } from '@/session/external/providerOps';
+import { isExternalSessionProviderFailureError, readExternalSessionJsonlRecordLimit } from '@/session/external/providerOps';
 import { isAgentExternalSessionsFailureCode } from '@happier-dev/plugin-sdk/sessions/external';
 import { ExternalSessionPersistedTakeoverPreflightError } from './persistedTakeoverPreflightError';
 import { classifyServerEndpointError, isNetworkConnectionErrorCode, readNormalizedConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
@@ -65,6 +65,7 @@ function mapProviderFailureCodeToExternalSessionsErrorCode(code: string): Extern
     if (code === 'timeout') return 'agent_timeout';
     if (code === 'agent_error') return 'agent_error';
     if (code === 'format_unsupported') return 'agent_format_unsupported';
+    if (code === 'JSONL_RECORD_TOO_LARGE') return code;
     if (isAgentExternalSessionsFailureCode(code)) return 'agent_unavailable';
     return 'internal_error';
 }
@@ -146,7 +147,7 @@ export function mapExternalSessionProviderFailureToExternalSessionsError(
         ...diagnostic,
     });
     return {
-        ...externalSessionsError(errorCode, localHistoryRefusal
+        ...externalSessionsError(errorCode, readExternalSessionJsonlRecordLimit(error)?.message ?? localHistoryRefusal
             ?? (errorCode === 'agent_format_unsupported' ? readUnsupportedFormatToken(error.message) : undefined)),
         retryable: errorCode === 'agent_format_unsupported' ? false : error.retryable,
     };

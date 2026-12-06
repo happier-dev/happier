@@ -11,6 +11,8 @@ import type {
   LinkedExternalSessionQualifiedIdentityV1,
 } from '@happier-dev/protocol';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createAgentExternalSessionsExecutionSurface } from '@/agent/runtime/registry/agentExternalSessionsExecutionSurface';
+import { createBoundedAgentExternalSessionsContribution } from '@/session/external/agentExternalSessionsInvocation';
 import type {
   AgentExternalSessionsContribution,
   AgentExternalSessionsManagedEndpointRead,
@@ -460,7 +462,7 @@ describe('default external session materialize capture', () => {
     expect(sendHistoricalCommand).not.toHaveBeenCalled();
   });
 
-  it.each(['skipped progress', 'repaired UTF-8'] as const)('materializes the real Claude leaf after %s', async (path) => {
+  it.each(['skipped progress', 'repaired UTF-8', 'repaired JSON', 'oversize'] as const)('materializes the real Claude leaf after %s', async (path) => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-materialize-claude-progress-'));
     roots.push(activeServerDir);
     const configDir = join(activeServerDir, '.claude');
@@ -478,6 +480,10 @@ describe('default external session materialize capture', () => {
     await writeFile(transcriptPath, initialTranscript, 'utf8');
     if (path === 'repaired UTF-8') {
       await appendFile(transcriptPath, Buffer.from([0xff, 0x0a]));
+    } else if (path === 'repaired JSON') {
+      await appendFile(transcriptPath, '{"type":"user","message":{"content":}}\n');
+    } else if (path === 'oversize') {
+      await appendFile(transcriptPath, `${JSON.stringify({ type: 'user', message: { content: 'x'.repeat(8 * 1024 * 1024) } })}\n`);
     }
 
     vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', configDir);
@@ -522,61 +528,27 @@ describe('default external session materialize capture', () => {
     });
     loadLinkedExternalSessionMock.mockResolvedValue({ ok: true, session: linked });
 
-    const invocation = () => ({
-      signal: new AbortController().signal,
-      deadlineAtMs: Date.now() + 30_000,
-      maxSerializedBytes: 512 * 1024,
-      managedEndpointRead: unavailableManagedEndpointRead,
-      exec: unavailableInvocationExec,
-      ripgrep: unavailableInvocationRipgrep,
-    });
-    const pageTranscript = vi.fn(async (request: Readonly<{
-      cursor?: string;
-      direction: 'older' | 'newer';
-      maxItems: number;
-    }>) => {
-      const result = await contribution.pageTranscript({
-        ...invocation(),
-        source: claudeSource,
-        remoteSessionId,
-        direction: request.direction,
-        ...(request.cursor ? { cursor: request.cursor } : {}),
-        maxItems: request.maxItems,
-      });
-      if (!result.ok) throw new Error(result.message);
-      return {
-        ...result.value,
-        items: [...result.value.items],
-        tailCursor: result.value.tailCursor ?? null,
-        hasMore: result.value.hasMore ?? false,
-        truncated: result.value.truncated ?? false,
-      };
-    });
-    const readAfterTranscript = vi.fn(async (request: Readonly<{
-      cursor: string;
-      maxItems: number;
-    }>) => {
-      const result = await contribution.readAfterTranscript({
-        ...invocation(),
-        source: claudeSource,
-        remoteSessionId,
-        cursor: request.cursor,
-        maxItems: request.maxItems,
-      });
-      if (!result.ok) throw new Error(result.message);
-      return result.value;
-    });
+    const retirementSignal = new AbortController().signal;
+    const sourceCustody = { kind: 'development', registeredRootId: 'contribution-1' } as const;
+    const providerOps = createAgentExternalSessionsExecutionSurface(createBoundedAgentExternalSessionsContribution({
+      contribution,
+      identity: {
+        pluginId: 'happier.agent.claude',
+        agentId: 'claude',
+        contributionQualifiedId: 'happier.agent.claude:claude',
+        occurrenceId: 'plugin-occurrence-1',
+        sourceCustody,
+      },
+      isCurrent: () => true,
+      retirementSignal,
+      createInvocationExec: async () => unavailableInvocationExec,
+    }));
+    const readAfterTranscript = vi.fn(providerOps.readAfterTranscript!);
     resolveSurfaceMock.mockResolvedValue({
-      sourceCustody: { kind: 'development', registeredRootId: 'contribution-1' },
+      sourceCustody,
       occurrenceId: 'plugin-occurrence-1',
-      resource: {
-        pluginOccurrenceId: 'contribution-1',
-        retirementSignal: new AbortController().signal,
-      },
-      providerOps: {
-        pageTranscript,
-        readAfterTranscript,
-      },
+      resource: { pluginOccurrenceId: 'contribution-1', retirementSignal },
+      providerOps: { ...providerOps, readAfterTranscript },
     });
     prepareItemMock.mockImplementation(async ({ item }: {
       item: { id: string };
@@ -679,7 +651,16 @@ describe('default external session materialize capture', () => {
       },
     });
 
-    if (path === 'repaired UTF-8') {
+    if (path === 'oversize') {
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: 'JSONL_RECORD_TOO_LARGE', message: expect.stringContaining('offset') },
+      });
+      expect(commandKinds).toEqual([]);
+      return;
+    }
+
+    if (path === 'repaired UTF-8' || path === 'repaired JSON') {
       expect(result).toMatchObject({
         ok: true,
         progress: {

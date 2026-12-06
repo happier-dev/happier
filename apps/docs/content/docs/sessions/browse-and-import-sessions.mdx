@@ -161,6 +161,12 @@ to turn on when the Agent reports those transcript capabilities for the linked
 source. You can still turn off an existing follow policy if the capabilities
 can no longer be verified.
 
+In 0.3 development builds, unreadable Claude transcript records leave a new
+import incomplete. After repairing the source on the original machine, use
+**Resume** to finish the import before sharing the resulting transcript. If a
+record exceeds the source reader's limit before import starts, Happier refuses
+that attempt. Repair the source and start the import again.
+
 If the session has already been imported into Happier, the Happier-managed session remains available as a normal Happier session.
 
 ## Search and filtering

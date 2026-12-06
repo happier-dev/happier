@@ -41,6 +41,7 @@ export function resolveExternalSessionBrowseRpcErrorMessage(
         case 'agent_timeout':
             return t('externalSessions.browseAgentTimedOut');
         case 'agent_error':
+        case 'JSONL_RECORD_TOO_LARGE':
             return agentFailed();
         case 'agent_format_unsupported':
             // Any Agent can answer this; the catalog name says which one needs a newer Happier.

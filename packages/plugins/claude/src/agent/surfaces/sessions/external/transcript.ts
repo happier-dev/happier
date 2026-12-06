@@ -16,6 +16,7 @@ import type {
 } from '@happier-dev/plugin-sdk/sessions/external';
 
 import {
+    MAX_SOURCE_DIAGNOSTIC_POSITIONS,
     readJsonlFileBackwardPage,
     readJsonlFileForward,
     type JsonlScannerFileSystem,
@@ -945,7 +946,7 @@ function encodeForwardCursorEnvelopeProbe(params: Readonly<{
 }
 
 function projectLines(params: Readonly<{
-    lines: ReadonlyArray<Readonly<{ startOffsetBytes: number; value: unknown }>>;
+    lines: ReadonlyArray<Readonly<{ startOffsetBytes: number; value: unknown; malformed?: true }>>;
     fileRelPath: string;
     maxItems: number;
     projection?: 'terminal';
@@ -968,13 +969,36 @@ function projectLines(params: Readonly<{
             alreadyCorrelated: true,
             maxItems: params.maxItems - items.length,
         }, params.projection, undefined, true);
-        if (projected.disposition === 'unsupported') unsupportedRecordCount += 1;
+        if (!line.malformed && projected.disposition === 'unsupported') unsupportedRecordCount += 1;
         for (const item of projected.items) {
             if (items.length >= params.maxItems) break;
             items.push(item);
         }
     }
     return { items, unsupportedRecordCount };
+}
+
+function includeMalformedJsonRecord(
+    current: AgentExternalSessionsReadAfterDiagnostic | undefined,
+    line: Readonly<{ malformed?: true; startOffsetBytes: number }>,
+): AgentExternalSessionsReadAfterDiagnostic | undefined {
+    if (!line.malformed) return current;
+    const positions = current?.positions ?? [];
+    return {
+        code: 'malformed_source_json',
+        severity: 'required',
+        count: (current?.count ?? 0) + 1,
+        positions: positions.length < MAX_SOURCE_DIAGNOSTIC_POSITIONS
+            ? [...positions, line.startOffsetBytes]
+            : positions,
+    };
+}
+
+function withMalformedJsonDiagnostic(
+    diagnostics: readonly AgentExternalSessionsReadAfterDiagnostic[] | undefined,
+    malformed: AgentExternalSessionsReadAfterDiagnostic | undefined,
+): readonly AgentExternalSessionsReadAfterDiagnostic[] | undefined {
+    return malformed ? [...(diagnostics ?? []), malformed] : diagnostics;
 }
 
 function transcriptPageDiagnostics(diagnostics: readonly AgentExternalSessionsReadAfterDiagnostic[] | undefined, unsupportedCount: number) {
@@ -1171,6 +1195,7 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
         // Represent unsupported rows within the same budget as ordinary rows.
         // A refused row stays behind nextCursor rather than becoming a loss.
         let unsupportedRecordCount = 0;
+        let malformedJson: AgentExternalSessionsReadAfterDiagnostic | undefined;
 
         for (let index = page.items.length - 1; index >= 0; index -= 1) {
             throwIfAborted(params.signal);
@@ -1200,13 +1225,15 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
                     branchParentUuid: selection.parentUuid,
                 })
                 : null;
+            const proposedMalformed = includeMalformedJsonRecord(malformedJson, line);
+            const proposedUnsupported = unsupportedRecordCount + (!line.malformed && projected.disposition === 'unsupported' ? 1 : 0);
             const proposed = {
                 items: proposedItems,
                 nextCursor: proposedNextCursor,
                 tailCursor,
                 hasMore: proposedHasMore,
-                ...(cursorMismatch ? { truncated: true } : transcriptPageDiagnostics(page.diagnostics,
-                    unsupportedRecordCount + (projected.disposition === 'unsupported' ? 1 : 0))),
+                ...(cursorMismatch ? { truncated: true } : transcriptPageDiagnostics(
+                    withMalformedJsonDiagnostic(page.diagnostics, proposedMalformed), proposedUnsupported)),
             };
             if (params.resultBudget && !params.resultBudget.fits(proposed)) {
                 if (items.length === 0) {
@@ -1220,7 +1247,8 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
             items.splice(0, items.length, ...proposedItems);
             nextEndOffsetBytes = proposedNextEndOffsetBytes;
             branchParentUuid = selection.parentUuid;
-            if (projected.disposition === 'unsupported') unsupportedRecordCount += 1;
+            malformedJson = proposedMalformed;
+            unsupportedRecordCount = proposedUnsupported;
         }
 
         const hasMore = stoppedBeforeOlderLine || !page.reachedStart;
@@ -1243,7 +1271,8 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
             nextCursor,
             tailCursor,
             hasMore,
-            ...(cursorMismatch ? transcriptDiscontinuity('path_authority') : transcriptPageDiagnostics(page.diagnostics, unsupportedRecordCount)),
+            ...(cursorMismatch ? transcriptDiscontinuity('path_authority') : transcriptPageDiagnostics(
+                withMalformedJsonDiagnostic(page.diagnostics, malformedJson), unsupportedRecordCount)),
         };
         if (params.resultBudget && !params.resultBudget.fits(result)) {
             throw new ClaudeTranscriptResultBudgetTooSmallError(
@@ -1253,11 +1282,13 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
         return result;
     }
     const selectedOffsets = new Set<number>();
+    let malformedJson: AgentExternalSessionsReadAfterDiagnostic | undefined;
     for (let index = page.items.length - 1; index >= 0; index -= 1) {
         const line = page.items[index]!;
         const selection = selectClaudeExternalBranchLine(line.value, branchParentUuid);
         branchParentUuid = selection.parentUuid;
         if (selection.selected) selectedOffsets.add(line.startOffsetBytes);
+        malformedJson = includeMalformedJsonRecord(malformedJson, line);
     }
     const { items, unsupportedRecordCount } = projectLines({
         lines: page.items.filter((line) => selectedOffsets.has(line.startOffsetBytes)),
@@ -1283,7 +1314,8 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
         nextCursor,
         tailCursor,
         hasMore,
-        ...(cursorMismatch ? transcriptDiscontinuity('path_authority') : transcriptPageDiagnostics(page.diagnostics, unsupportedRecordCount)),
+        ...(cursorMismatch ? transcriptDiscontinuity('path_authority') : transcriptPageDiagnostics(
+            withMalformedJsonDiagnostic(page.diagnostics, malformedJson), unsupportedRecordCount)),
     };
 }
 
@@ -1409,6 +1441,7 @@ export async function readAfterClaudeExternalSessionTranscript(params: Readonly<
     const correlateLine = (line: typeof read.items[number]) => branch.offsets?.has(line.startOffsetBytes) === false
         ? { row: line.value, activeReplId, scriptResultId: undefined }
         : correlateClaudeCodeModeTranscriptRow(line.value, activeReplId);
+    let malformedJson: AgentExternalSessionsReadAfterDiagnostic | undefined;
     if (params.resultBudget || params.projection === 'terminal') {
         // The budget is measured against the cursor this page would actually
         // return, so the probe carries the file's real generation rather than a
@@ -1450,6 +1483,8 @@ export async function readAfterClaudeExternalSessionTranscript(params: Readonly<
             const proposedItems = [...items, ...mapped];
             const proposedNextOffsetBytes = read.items[index + 1]?.startOffsetBytes
                 ?? read.nextOffsetBytes;
+            const proposedMalformed = includeMalformedJsonRecord(malformedJson, line);
+            const proposedDiagnostics = withMalformedJsonDiagnostic(read.diagnostics, proposedMalformed);
             const proposed = {
                 items: proposedItems,
                 nextCursor: encodeForwardCursorEnvelopeProbe({
@@ -1460,7 +1495,7 @@ export async function readAfterClaudeExternalSessionTranscript(params: Readonly<
                 }),
                 truncated: false,
                 hasMore: read.hitPageLimit || proposedNextOffsetBytes < read.nextOffsetBytes,
-                ...(read.diagnostics ? { diagnostics: read.diagnostics } : {}),
+                ...(proposedDiagnostics ? { diagnostics: proposedDiagnostics } : {}),
             };
             if (params.resultBudget && !params.resultBudget.fits(proposed)) {
                 if (items.length === 0) {
@@ -1475,6 +1510,7 @@ export async function readAfterClaudeExternalSessionTranscript(params: Readonly<
             } else if (projected.disposition === 'unsupported') {
                 unsupportedPositions.push(line.startOffsetBytes);
             }
+            malformedJson = proposedMalformed;
             items.splice(0, items.length, ...proposedItems);
             nextOffsetBytes = proposedNextOffsetBytes;
             activeReplId = correlated.activeReplId;
@@ -1496,7 +1532,7 @@ export async function readAfterClaudeExternalSessionTranscript(params: Readonly<
             };
         }
         const diagnostics = [
-            ...(read.diagnostics ?? []),
+            ...(withMalformedJsonDiagnostic(read.diagnostics, malformedJson) ?? []),
             ...(knownNonTranscriptPositions.length > 0
                 ? [{
                     code: 'non_transcript_record_skipped',
@@ -1545,6 +1581,7 @@ export async function readAfterClaudeExternalSessionTranscript(params: Readonly<
             alreadyCorrelated: true,
             maxItems: maxItems - projectedItems.length,
         }, undefined, branch.offsets);
+        malformedJson = includeMalformedJsonRecord(malformedJson, line);
         if (projected.disposition === 'known_non_transcript') {
             knownNonTranscriptPositions.push(line.startOffsetBytes);
         } else if (projected.disposition === 'unsupported') {
@@ -1571,7 +1608,7 @@ export async function readAfterClaudeExternalSessionTranscript(params: Readonly<
         };
     }
     const diagnostics = [
-        ...(read.diagnostics ?? []),
+        ...(withMalformedJsonDiagnostic(read.diagnostics, malformedJson) ?? []),
         ...(knownNonTranscriptPositions.length > 0
             ? [{
                 code: 'non_transcript_record_skipped',

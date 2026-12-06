@@ -5,6 +5,7 @@ import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtim
 import { readNonAuthoritativeLinkedExternalSessionV1FromMetadata } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { ExternalSessionOperationRecordV1, ExternalSessionOperationSocketCommandV1, ExternalSessionOperationSocketResponseV1, ExternalSessionRequiredItemDiagnosticV1, ExternalSessionRequiredItemFailuresV1, ExternalSessionTranscriptRawMessageV1 } from '@happier-dev/protocol';
 
+import { readExternalSessionJsonlRecordLimit } from '@/session/external/providerOps';
 import {
   ExternalSessionHistoricalImportRequiredItemError,
   prepareExternalSessionHistoricalImportItem,
@@ -152,16 +153,18 @@ async function admitMaterializeSource(
   return { credentials, linked: loaded.session };
 }
 
-async function readTranscriptPage(
-  read: () => Promise<ExternalSessionTranscriptPage>,
-): Promise<ExternalSessionTranscriptPage> {
+async function readTranscriptSource<T>(
+  read: () => Promise<T>,
+  unavailableMessage = 'External session transcript source could not be read.',
+): Promise<T> {
   try {
     return await read();
-  } catch {
-    throw new ExternalSessionMaterializeSourceInterruptionError(
-      'source_unavailable',
-      'External session transcript source could not be read.',
-    );
+  } catch (error) {
+    const recordLimit = readExternalSessionJsonlRecordLimit(error);
+    if (recordLimit) {
+      throw new ExternalSessionMaterializeSourceInterruptionError(recordLimit.code, recordLimit.message);
+    }
+    throw new ExternalSessionMaterializeSourceInterruptionError('source_unavailable', unavailableMessage);
   }
 }
 
@@ -209,7 +212,7 @@ function requireContinuousReadAfter(
       return {
         items: result.items,
         nextCursor: result.nextCursor,
-        diagnostics: result.diagnostics ?? [],
+        diagnostics: result.diagnostics?.filter((diagnostic) => diagnostic.severity === 'required') ?? [],
       };
     case 'already_current':
       return {
@@ -418,7 +421,7 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
       linked,
       providerOps: resolved.providerOps,
     });
-    const firstPage = await readTranscriptPage(() => resolved.providerOps.pageTranscript!({
+    const firstPage = await readTranscriptSource(() => resolved.providerOps.pageTranscript!({
       source: linked.source,
       remoteSessionId: linked.remoteSessionId,
       direction: 'older',
@@ -695,7 +698,7 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
       }
 
       if (sourceSnapshotEvidenceRef.startsWith('empty:')) {
-        const currentPage = await readTranscriptPage(() => resolved.providerOps.pageTranscript!({
+        const currentPage = await readTranscriptSource(() => resolved.providerOps.pageTranscript!({
           source: current.linked.source,
           remoteSessionId: current.linked.remoteSessionId,
           direction: 'older',
@@ -711,21 +714,13 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
         return;
       }
 
-      let readAfter: ExternalSessionTranscriptReadAfter;
-      try {
-        readAfter = await resolved.providerOps.readAfterTranscript({
-          source: current.linked.source,
-          remoteSessionId: current.linked.remoteSessionId,
-          cursor: sourceSnapshotEvidenceRef,
-          maxBytes: CAPTURE_MAX_BYTES,
-          maxItems: 1,
-        });
-      } catch {
-        throw new ExternalSessionMaterializeSourceInterruptionError(
-          'source_unavailable',
-          'External session transcript source could not be revalidated before continuation.',
-        );
-      }
+      const readAfter = await readTranscriptSource(() => resolved.providerOps.readAfterTranscript!({
+        source: current.linked.source,
+        remoteSessionId: current.linked.remoteSessionId,
+        cursor: sourceSnapshotEvidenceRef,
+        maxBytes: CAPTURE_MAX_BYTES,
+        maxItems: 1,
+      }), 'External session transcript source could not be revalidated before continuation.');
       requireContinuousReadAfter(readAfter, sourceSnapshotEvidenceRef);
     },
     readNewestFirstPages: async function* (
@@ -785,7 +780,7 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
         }
         seenCursors.add(page.nextCursor);
         cursor = page.nextCursor;
-        page = await readTranscriptPage(() => resolved.providerOps.pageTranscript!({
+        page = await readTranscriptSource(() => resolved.providerOps.pageTranscript!({
           source: linked.source,
           remoteSessionId: linked.remoteSessionId,
           direction: 'older',
@@ -803,21 +798,13 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
       if (catchUpCursor !== null) {
         for (; catchUpIndex < MAX_CAPTURE_PAGES; catchUpIndex += 1) {
           const readAfterCursor: string = catchUpCursor;
-          let readAfter: ExternalSessionTranscriptReadAfter;
-          try {
-            readAfter = await resolved.providerOps.readAfterTranscript!({
-              source: linked.source,
-              remoteSessionId: linked.remoteSessionId,
-              cursor: readAfterCursor,
-              maxBytes: CAPTURE_MAX_BYTES,
-              maxItems: CAPTURE_MAX_ITEMS,
-            });
-          } catch {
-            throw new ExternalSessionMaterializeSourceInterruptionError(
-              'source_unavailable',
-              'External session transcript source could not be read during catch-up.',
-            );
-          }
+          const readAfter = await readTranscriptSource(() => resolved.providerOps.readAfterTranscript!({
+            source: linked.source,
+            remoteSessionId: linked.remoteSessionId,
+            cursor: readAfterCursor,
+            maxBytes: CAPTURE_MAX_BYTES,
+            maxItems: CAPTURE_MAX_ITEMS,
+          }), 'External session transcript source could not be read during catch-up.');
           const appended = requireContinuousReadAfter(readAfter, readAfterCursor);
           const nextCursor: string | null = appended.nextCursor;
           const diagnosticFailures = requiredItemFailuresFromTranscriptDiagnostics({
@@ -868,7 +855,7 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
         }
       }
 
-      const finalPage = await readTranscriptPage(() => resolved.providerOps.pageTranscript!({
+      const finalPage = await readTranscriptSource(() => resolved.providerOps.pageTranscript!({
         source: linked.source,
         remoteSessionId: linked.remoteSessionId,
         direction: 'older',
@@ -916,7 +903,7 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
 
       if (sourceSnapshotEvidenceRef.startsWith('empty:')) {
         let cursor: string | undefined;
-        let page = await readTranscriptPage(() => resolved.providerOps.pageTranscript!({
+        let page = await readTranscriptSource(() => resolved.providerOps.pageTranscript!({
           source: current.linked.source,
           remoteSessionId: current.linked.remoteSessionId,
           direction: 'older',
@@ -977,7 +964,7 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
           }
           seenCursors.add(page.nextCursor);
           cursor = page.nextCursor;
-          page = await readTranscriptPage(() => resolved.providerOps.pageTranscript!({
+          page = await readTranscriptSource(() => resolved.providerOps.pageTranscript!({
             source: current.linked.source,
             remoteSessionId: current.linked.remoteSessionId,
             direction: 'older',
@@ -995,7 +982,7 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
         // A diagnostic-only page establishes the refusal but has no valid
         // cursor to use for a success witness.
         if (finalTail === null) return;
-        const finalPage = await readTranscriptPage(() => resolved.providerOps.pageTranscript!({
+        const finalPage = await readTranscriptSource(() => resolved.providerOps.pageTranscript!({
           source: current.linked.source,
           remoteSessionId: current.linked.remoteSessionId,
           direction: 'older',
@@ -1032,21 +1019,13 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
       let cursor = sourceSnapshotEvidenceRef;
       let appendedPageCount = 0;
       for (; appendedPageCount < MAX_CAPTURE_PAGES; appendedPageCount += 1) {
-        let readAfter: ExternalSessionTranscriptReadAfter;
-        try {
-          readAfter = await resolved.providerOps.readAfterTranscript({
-            source: current.linked.source,
-            remoteSessionId: current.linked.remoteSessionId,
-            cursor,
-            maxBytes: CAPTURE_MAX_BYTES,
-            maxItems: CAPTURE_MAX_ITEMS,
-          });
-        } catch {
-          throw new ExternalSessionMaterializeSourceInterruptionError(
-            'source_unavailable',
-            'External session transcript source could not be read during final catch-up.',
-          );
-        }
+        const readAfter = await readTranscriptSource(() => resolved.providerOps.readAfterTranscript!({
+          source: current.linked.source,
+          remoteSessionId: current.linked.remoteSessionId,
+          cursor,
+          maxBytes: CAPTURE_MAX_BYTES,
+          maxItems: CAPTURE_MAX_ITEMS,
+        }), 'External session transcript source could not be read during final catch-up.');
         const appended = requireContinuousReadAfter(readAfter, cursor);
         const nextCursor = appended.nextCursor;
         const diagnosticFailures = requiredItemFailuresFromTranscriptDiagnostics({
@@ -1105,7 +1084,7 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
       // Cursors are opaque. A catch-up cursor and a page tail at the same position can be
       // different strings (a source may carry resume state in one), so only then does the
       // source itself decide whether the catch-up cursor is still at its end.
-      const finalPage = await readTranscriptPage(() => finalResolved.providerOps.pageTranscript!({
+      const finalPage = await readTranscriptSource(() => finalResolved.providerOps.pageTranscript!({
         source: finalCurrent.linked.source,
         remoteSessionId: finalCurrent.linked.remoteSessionId,
         direction: 'older',
@@ -1116,21 +1095,13 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
       if (requiredDiagnostics.length === 0) {
         let alreadyCurrent = !finalPage.truncated && finalPage.tailCursor === cursor;
         if (!finalPage.truncated && !alreadyCurrent) {
-          let continuity: ExternalSessionTranscriptReadAfter;
-          try {
-            continuity = await finalResolved.providerOps.readAfterTranscript!({
-              source: finalCurrent.linked.source,
-              remoteSessionId: finalCurrent.linked.remoteSessionId,
-              cursor,
-              maxBytes: CAPTURE_MAX_BYTES,
-              maxItems: 1,
-            });
-          } catch {
-            throw new ExternalSessionMaterializeSourceInterruptionError(
-              'source_unavailable',
-              'External session transcript source could not be read before finalization.',
-            );
-          }
+          const continuity = await readTranscriptSource(() => finalResolved.providerOps.readAfterTranscript!({
+            source: finalCurrent.linked.source,
+            remoteSessionId: finalCurrent.linked.remoteSessionId,
+            cursor,
+            maxBytes: CAPTURE_MAX_BYTES,
+            maxItems: 1,
+          }), 'External session transcript source could not be read before finalization.');
           alreadyCurrent = continuity.outcome === 'already_current';
           requireContinuousReadAfter(continuity, cursor);
           if (continuity.outcome === 'read_failed' || continuity.outcome === 'advanced') {

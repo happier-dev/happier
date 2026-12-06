@@ -59,6 +59,7 @@ export type ExternalSessionMaterializeSourceAdmission = ExternalSessionMateriali
 }>;
 
 export type ExternalSessionMaterializeSourceInterruptionCode =
+  | 'JSONL_RECORD_TOO_LARGE'
   | 'source_unavailable'
   | 'read_failed'
   | 'source_changed';
@@ -3107,6 +3108,9 @@ export function createExternalSessionMaterializeActionExecutor(
           );
         }
         if (!record) {
+          if (error instanceof ExternalSessionMaterializeSourceInterruptionError && error.code === 'JSONL_RECORD_TOO_LARGE') {
+            return failure(error.code, error.message);
+          }
           return failure(
             'internal_error',
             'Materialization failed.',

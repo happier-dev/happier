@@ -284,6 +284,7 @@ function resolveErrorDetailKey(
             return 'externalSessions.transcriptLoadFailed';
         case 'staging_capacity_exceeded':
             return 'externalSessions.operationErrorCapacity';
+        case 'JSONL_RECORD_TOO_LARGE':
         case 'required_items_failed':
             return 'externalSessions.operationErrorRequiredItems';
         case 'historical_import_failed':

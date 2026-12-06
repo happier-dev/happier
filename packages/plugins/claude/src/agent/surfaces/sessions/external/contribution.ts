@@ -751,7 +751,7 @@ export function createClaudeExternalSessionsContribution(params: Readonly<{
             } catch (error) {
                 const after = invocationFailure(request);
                 if (after) return after;
-                if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed('agent_error', error.message, false);
+                if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed(error.code, error.message, false);
                 if (transcript && error instanceof transcript.ClaudeTranscriptInvalidCursorError) {
                     return failed('invalid_request', 'external_sessions_transcript_cursor_invalid');
                 }
@@ -809,7 +809,7 @@ export function createClaudeExternalSessionsContribution(params: Readonly<{
             } catch (error) {
                 const after = invocationFailure(request);
                 if (after) return after;
-                if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed('agent_error', error.message, false);
+                if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed(error.code, error.message, false);
                 if (transcript && error instanceof transcript.ClaudeTranscriptResultBudgetTooSmallError) {
                     return createAgentExternalSessionsProducerOverflowFailure(error.message);
                 }

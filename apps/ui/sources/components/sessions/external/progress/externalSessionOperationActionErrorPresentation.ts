@@ -33,6 +33,7 @@ const ERROR_TRANSLATION_KEYS: Readonly<
     source_unavailable: 'externalSessions.operationErrorSourceUnavailable',
     source_changed: 'externalSessions.operationErrorSourceChanged',
     read_failed: 'externalSessions.transcriptLoadFailed',
+    JSONL_RECORD_TOO_LARGE: 'externalSessions.operationErrorRequiredItems',
     required_items_failed: 'externalSessions.operationErrorRequiredItems',
     internal_error: 'externalSessions.operationErrorInternal',
 };

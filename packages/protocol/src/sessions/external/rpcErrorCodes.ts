@@ -17,6 +17,7 @@ export const ExternalSessionsRpcErrorCodeSchema = lazyZodSchema(() => z.enum([
   'agent_unavailable',
   'agent_timeout',
   'agent_error',
+  'JSONL_RECORD_TOO_LARGE',
   'agent_format_unsupported',
   'internal_error',
 ]));

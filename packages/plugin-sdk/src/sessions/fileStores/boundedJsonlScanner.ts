@@ -44,6 +44,8 @@ export type JsonlByteCursorV1 = Readonly<{ v: 1; kind: 'byteOffset'; offset: num
 
 export type JsonlParsedLineV1 = Readonly<{
   value: unknown;
+  /** Complete nonblank input that could not be decoded as JSON. */
+  malformed?: true;
   startOffsetBytes: number;
   endOffsetBytes: number;
 }>;
@@ -740,7 +742,8 @@ async function scanJsonlBackwardPage(
       }
       if (parsed === null && (!params.includeMalformedRecords || decoded.value.trim().length === 0
         || (endOffsetAbs === initialEnd && decoded.value.trim() !== 'null'))) continue;
-      acceptLine({ value: parsed, startOffsetBytes: startOffsetAbs, endOffsetBytes: endOffsetAbs });
+      acceptLine({ value: parsed, startOffsetBytes: startOffsetAbs, endOffsetBytes: endOffsetAbs,
+        ...(parsed === null && decoded.value.trim() !== 'null' ? { malformed: true } : {}) });
     }
 
     if (segmentEndIndex > 0) {
@@ -773,7 +776,8 @@ async function scanJsonlBackwardPage(
         }
         if (parsed !== null || (params.includeMalformedRecords && decoded.value.trim().length > 0
           && (carry.length < initialEnd || decoded.value.trim() === 'null'))) {
-          acceptLine({ value: parsed, startOffsetBytes: 0, endOffsetBytes: carry.length });
+          acceptLine({ value: parsed, startOffsetBytes: 0, endOffsetBytes: carry.length,
+            ...(parsed === null && decoded.value.trim() !== 'null' ? { malformed: true } : {}) });
         }
       }
     }
@@ -994,6 +998,7 @@ export async function readJsonlFileForward(params: Readonly<{
         ? []
         : [{
           value: line.value,
+          ...(line.value === null && line.rawLine !== 'null' ? { malformed: true as const } : {}),
           startOffsetBytes: line.startOffsetBytes,
           endOffsetBytes: line.endOffsetBytes,
         }],

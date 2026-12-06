@@ -179,6 +179,7 @@ export const ExternalSessionOperationActionErrorCodeV1Schema = lazyZodSchema(() 
   'source_unavailable',
   'source_changed',
   'read_failed',
+  'JSONL_RECORD_TOO_LARGE',
   'required_items_failed',
   'internal_error',
 ]));
