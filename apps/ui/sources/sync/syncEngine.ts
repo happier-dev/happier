@@ -9,7 +9,7 @@ import { readSessionOrganizationWorkspaceLabel } from '@/sync/domains/session/or
 import { requireSessionOrganizationMutationScope, writeSessionOrganizationWorkspaceLabels } from '@/sync/ops/sessionOrganization';
 import { registerSyncRuntime } from './sync';
 import { ViewDemandSync, type PeripheralFeed } from './engine/viewDemandSync';
-import { whenLaunchUsable } from '@/boot/launchCurtain';
+import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
 import { readAutomationCatalogDemand, readAutomationRunHistoryDemand, readAutomationDefinitionDetailsDemand, retainAutomationDefinitionDetailsDemand } from './domains/automations/automationReadDemand';
 import { markWorkflowRunIdsDeferred, readWorkflowRunReadDemand } from './domains/workflows/workflowRunReadDemand';
 import { workflowRunStoreKey } from './store/domains/workflowRuns';
@@ -8125,10 +8125,12 @@ class Sync {
         if (!isAppend && isOrdinarySessionListFrontierExhausted(frontier)) {
             this.publishActiveSessionListObservation('ready', Date.now(), activeServerId ?? undefined);
         }
-        // First paint/frontier publication precedes the independent migration
-        // census and its gathered full-tuple work, including archived rows.
+        // A foreground list or catch-up can finish while the launch curtain
+        // is still up. The migration has its own Account-scoped lifetime.
         if (!isAppend) {
-            await this.refreshSessionMetadataUpgrades(options?.discoverMetadataUpgrades, result.prefetchedFullSessionReads);
+            const upgrades = this.refreshSessionMetadataUpgrades(options?.discoverMetadataUpgrades, result.prefetchedFullSessionReads);
+            if (options?.discoverMetadataUpgrades && isLaunchUsable()) await upgrades;
+            else fireAndForget(upgrades, { tag: 'Sync.list.metadataUpgradeDiscovery' });
         } else if (!this.embedSessionScope) {
             await ensureSessionDisplayProjectionsForRead({ serverId: activeServerId, credentials,
                 request: sessionRequest, prefetched: result.prefetchedFullSessionReads,
@@ -9175,7 +9177,7 @@ class Sync {
                       return;
                   }
 
-                  await this.refreshSessionMetadataUpgrades();
+                  fireAndForget(this.refreshSessionMetadataUpgrades(), { tag: 'Sync.resume.metadataUpgradeDiscovery' });
 
                   // The durable feed (or its snapshot recovery) carries missed Team
                   // changes on reconnect. Only manual recovery asks again without one.
@@ -14653,7 +14655,9 @@ class Sync {
                         this.metadataUpgradeDiscovery.invalidate();
                         // share rows already refresh the list. A narrow row or
                         // Team change needs only the independent migration owner.
-                        if (!planned.invalidate.sessions) await this.refreshSessionMetadataUpgrades();
+                        if (!planned.invalidate.sessions) {
+                            fireAndForget(this.refreshSessionMetadataUpgrades(), { tag: 'Sync.catchUp.metadataUpgradeDiscovery' });
+                        }
                     }
                     return await applyPlannedChangeActions({
                         planned,

@@ -105,10 +105,10 @@ let launchUsable: Promise<void> | null = null;
  * never waits here, so nothing that holds the curtain depends on this.
  */
 export function whenLaunchUsable(): Promise<void> {
-  if (peek() !== 'up') return Promise.resolve();
+  if (isLaunchUsable()) return Promise.resolve();
   launchUsable ??= new Promise<void>((resolve) => {
     const check = () => {
-      if (peek() === 'up') return;
+      if (!isLaunchUsable()) return;
       listeners.delete(check);
       resolve();
     };
@@ -117,10 +117,12 @@ export function whenLaunchUsable(): Promise<void> {
   return launchUsable;
 }
 
-const readLaunchUsable = () => peek() !== 'up';
+export function isLaunchUsable(): boolean {
+  return peek() !== 'up';
+}
 /** Whether the first destination is usable (see `whenLaunchUsable`). */
 export function useLaunchUsable(): boolean {
-  return React.useSyncExternalStore(subscribe, readLaunchUsable, readLaunchUsable);
+  return React.useSyncExternalStore(subscribe, isLaunchUsable, isLaunchUsable);
 }
 
 export function useLaunchCurtainState(): LaunchCurtainState {

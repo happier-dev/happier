@@ -1,3 +1,5 @@
+import { whenLaunchUsable } from '@/boot/launchCurtain';
+import { yieldToEventLoop } from '@/sync/encryption/cryptoBatchYield';
 import type { ServerFetch } from '@/sync/http/client';
 import type { ApiChangeEntry, ApiUpdateContainer } from '@/sync/api/types/apiTypes';
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
@@ -49,7 +51,10 @@ export class SessionMetadataUpgradeDiscovery {
         if (this.inFlight) return this.inFlight;
         if (!this.pending || !context.isCurrent()) return Promise.resolve();
         const run = async () => {
+            await whenLaunchUsable();
             do {
+                await yieldToEventLoop();
+                if (!context.isCurrent()) return;
                 this.pending = false;
                 this.changedDuringFlight = false;
                 await this.discoverAndMigrate(context);

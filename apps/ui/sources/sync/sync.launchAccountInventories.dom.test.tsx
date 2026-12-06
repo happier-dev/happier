@@ -5,11 +5,15 @@ import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authoringMemory';
 import { finishLaunchCurtain, holdLaunchCurtain } from '@/boot/launchCurtain';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
+import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -43,7 +47,8 @@ function readInboxBadgeReads(counts: ReadonlyMap<string, number>) {
 }
 
 /** A cold web launch on a fresh Home, behind the launch curtain, with whatever `surface` the destination mounts. */
-async function coldLaunch(surface?: React.ReactNode) {
+async function coldLaunch(surface?: React.ReactNode, sessionHttp?: (url: string, init?: RequestInit) => Promise<Response | undefined>,
+    serverUrl = `https://launch-account-inventories-${++homes}.test`) {
     const counts = new Map<string, number>();
     const { profileDefaults } = await import('@/sync/domains/profiles/profile');
     storage.setState(storage.getInitialState(), true);
@@ -56,11 +61,13 @@ async function coldLaunch(surface?: React.ReactNode) {
     const mount = (node: React.ReactNode) => act(async () => root.render(node));
     if (surface) await mount(surface);
     const restored = await restoreServerAccountForTest({
-        serverUrl: `https://launch-account-inventories-${++homes}.test`, accountId,
+        serverUrl, accountId,
         configureSocket: configureConnectedServerSocketBoundary,
         request: async (input, init) => {
             const path = new URL(String(input)).pathname;
             counts.set(path, (counts.get(path) ?? 0) + 1);
+            const sessionResponse = await sessionHttp?.(String(input), init);
+            if (sessionResponse) return sessionResponse;
             if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
@@ -163,14 +170,63 @@ describe('launch Account inventories', () => {
         await launch.attentionRead();
     });
 
-    it('reads none while a destination that waits for none of them is still painting, then reads them', async () => {
+    it('defers metadata upgrades until the route is usable and performs no PATCHes on reopen', async () => {
         // The app shell's rail badge is mounted on every destination and waits for none of them either.
-        const launch = await coldLaunch(<InboxSummaryProvider><RailInboxBadge /></InboxSummaryProvider>);
+        const legacyIds = ['legacy-layout-a', 'legacy-layout-b'];
+        const sessionStore = createSessionMetadataHttpBoundary(() => ({}));
+        for (const id of legacyIds) {
+            const { ownerMetadata: _ownerMetadata, ...record } = createPlainSessionCurrentProjectionRecordFixture({ id });
+            sessionStore.replaceSession(id, SessionCurrentProjectionRecordV1Schema.parse({
+                ...record, metadataLayoutVersion: 0,
+                metadata: JSON.stringify({ name: id, path: '/repository', host: 'host' }),
+            }));
+        }
+        const discovered: string[][] = [];
+        const sessionHttp = createSessionReadBatchFetchBoundary(async (url, init) => {
+            const address = new URL(url instanceof Request ? url.url : url);
+            const path = address.pathname;
+            if (path === '/v2/sessions/metadata-upgrades') {
+                const sessionIds: string[] = [];
+                for (const id of legacyIds) {
+                    const row = await sessionStore.handle(new URL(`/v2/sessions/${id}`, address))!.json();
+                    if (row.session.metadataLayoutVersion === 0) sessionIds.push(id);
+                }
+                discovered.push(sessionIds);
+                return Response.json({ sessionIds });
+            }
+            if (legacyIds.some(id => path === `/v2/sessions/${id}`)) {
+                return sessionStore.handle(address, init) ?? undefined;
+            }
+            return createEmptyAccountBootstrapHttpResponse(path, init) ?? undefined;
+        });
+        const handleSession = (url: string, init?: RequestInit) => new URL(url).pathname.startsWith('/v2/sessions')
+            ? sessionHttp(url, init) : Promise.resolve(undefined);
+        const home = 'https://launch-legacy-session-metadata.test';
+        const launch = await coldLaunch(<InboxSummaryProvider><RailInboxBadge /></InboxSummaryProvider>, handleSession, home);
         await launch.bootReachedInventories();
         expect(readInventoryReads(launch.counts)).toEqual({ sessions: 0, machines: 0, projectRows: 0 });
         expect(readInboxBadgeReads(launch.counts)).toEqual({ workflowAttention: 0, automationAttention: 0, friendRequests: 0 });
-        finishLaunchCurtain();
+        // A foreground list can finish before the destination is usable. Its
+        // repair writes must still wait for the real launch curtain.
+        await launch.mount(<><LoadingSessionList /><InboxSummaryProvider><RailInboxBadge /></InboxSummaryProvider></>);
         await launch.inventoriesRead();
+        await launch.bootReachedInventories();
+        const patchesBeforeUsable = [...sessionStore.writes];
+        const discoveryBeforeUsable = discovered.length;
+
+        finishLaunchCurtain();
         await launch.attentionRead();
+        await vi.waitFor(() => expect(sessionStore.writes.toSorted()).toEqual(legacyIds));
+        expect(discovered[0]).toEqual(legacyIds);
+        await dispose?.();
+
+        // Start another Sync lifetime against the persisted tuple, with no
+        // device-side knowledge of the previous repair.
+        const returned = await coldLaunch(<LoadingSessionList />, handleSession, home);
+        await returned.inventoriesRead();
+        await returned.bootReachedInventories();
+        await vi.waitFor(() => expect(discovered.at(-1)).toEqual([]));
+        expect(sessionStore.writes.toSorted()).toEqual(legacyIds);
+        expect({ patchesBeforeUsable, discoveryBeforeUsable }).toEqual({ patchesBeforeUsable: [], discoveryBeforeUsable: 0 });
     });
 });

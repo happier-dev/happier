@@ -1,3 +1,5 @@
+import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { ServedSessionKeyRow } from '@/sync/encryption/readTransferableSessionDataKey';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { isTerminalAuthError } from '@/sync/runtime/connectivity/authErrors';
@@ -217,6 +219,13 @@ export async function ensureSessionDisplayProjectionsForRead(params: Readonly<{
     if (!sessionIds.length) return 'satisfied';
     if (!params.serverId || !params.isCurrent() || params.signal?.aborted
         || readCredentialAuthorityKind(params.credentials.token) !== 'account') return 'unavailable';
+    if (!isLaunchUsable()) {
+        // List/query rows can already render. The captured full parts retain
+        // their original Account and cancellation checks after launch.
+        fireAndForget(whenLaunchUsable().then(() => ensureSessionDisplayProjectionsForRead(params)),
+            { tag: 'SessionDisplay.afterLaunch' });
+        return 'deferred';
+    }
     const scopeKey = resolveAuthCredentialsScopeKey(params.credentials);
     try {
         return await runWithServerRequestAuthorityForServerAccountScope({ serverId: params.serverId,

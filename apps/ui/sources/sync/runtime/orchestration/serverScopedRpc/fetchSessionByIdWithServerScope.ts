@@ -1,3 +1,5 @@
+import { whenLaunchUsable } from '@/boot/launchCurtain';
+import { yieldToEventLoop } from '@/sync/encryption/cryptoBatchYield';
 import { createPlainSessionOwnerMetadataEnvelopeV1, type SessionOwnerMetadataEnvelopeV1, type SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import type { ComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
@@ -396,6 +398,12 @@ async function maintainAuthorizedFullRead(params: Readonly<{
     if (!snapshot || (!params.requestedTuple && (snapshot.mode === 'shared_editor'
         || readCredentialAuthorityKind(params.credentials.token) !== 'account'))) return params.result;
     try {
+        if (!params.requestedTuple) {
+            await yieldToEventLoop();
+            if (params.signal?.aborted || params.isCurrent?.() === false || !params.accountCurrentnessSource.isCurrent()) {
+                return { ...params.result, displayProjectionMaintenance: 'deferred' };
+            }
+        }
         if (snapshot.mode !== 'shared_editor') await params.accountCurrentnessSource.read();
         const captured = await withMetadataTupleWriterContext({ ...params,
             includeMetadataTupleMutationSnapshot: true });
@@ -478,20 +486,26 @@ async function completeAuthorizedFullRead(params: Parameters<typeof maintainAuth
         request: bindCurrentAccountEncryptionObservation((path: string, init: RequestInit) => maintenanceRequest(path, init),
             credentials => readAccountEncryptionObservationBinding(maintenanceRequest, credentials)),
     });
-    fireAndForget(runWithServerRequestAuthorityForServerAccountScope({ serverId, activeRequest: params.request,
-        signal: params.signal }, async authority => {
-        const credentials = authority.context.credentials;
-        if (!credentials || resolveAuthCredentialsScopeKey(credentials) !== resolveAuthCredentialsScopeKey(params.credentials)) {
-            throw new Error('Session display maintenance Account changed');
-        }
-        maintenanceRequest = authority.request;
-        await maintainAuthorizedFullRead({ ...params, credentials, request: authority.request, accountCurrentnessSource: source,
-            readParams: { ...params.readParams, request: authority.request, readTransport: authority.readTransport,
-                fetchAccountCurrentness: source.read, ensureAccountCurrentness: source.ensureCurrent,
-                readAccountMaterial: source.readAccountMaterial,
-                isCurrent: () => source.isCurrent() && params.isCurrent?.() !== false },
+    const maintain = async () => {
+        await whenLaunchUsable();
+        if (params.signal?.aborted || params.isCurrent?.() === false || !source.isCurrent()) return;
+        await runWithServerRequestAuthorityForServerAccountScope({ serverId, activeRequest: params.request,
+            signal: params.signal }, async authority => {
+            const credentials = authority.context.credentials;
+            if (!credentials || resolveAuthCredentialsScopeKey(credentials) !== resolveAuthCredentialsScopeKey(params.credentials)) {
+                throw new Error('Session display maintenance Account changed');
+            }
+            maintenanceRequest = authority.request;
+            await maintainAuthorizedFullRead({ ...params, credentials, request: authority.request, accountCurrentnessSource: source,
+                readParams: { ...params.readParams, request: authority.request, readTransport: authority.readTransport,
+                    fetchAccountCurrentness: source.read, ensureAccountCurrentness: source.ensureCurrent,
+                    readAccountMaterial: source.readAccountMaterial,
+                    isCurrent: () => source.isCurrent() && params.isCurrent?.() !== false },
+            });
         });
-    }).finally(() => source.dispose()), { onError: () => console.warn('[SessionDisplay] Owner display maintenance deferred; readable full Session retained') });
+    };
+    fireAndForget(maintain().finally(() => source.dispose()),
+        { onError: () => console.warn('[SessionDisplay] Owner display maintenance deferred; readable full Session retained') });
     return params.result;
 }
 

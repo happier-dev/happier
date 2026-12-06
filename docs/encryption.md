@@ -7811,7 +7811,11 @@ the current recipient-privacy owner refuses that shape with
 proof that an unupgraded 0.2-created link can reopen. The owner's ordinary initial
 0.3 sync discovers pending shared layout-0 Sessions, including archived/offscreen
 Sessions, and delegates their exact-source upgrade to the existing metadata tuple
-writer. Discovery is Account-scoped demand: initial acquisition, recovery,
+writer. On web, background discovery and display repair wait until the first
+destination is usable. Account replay and Session list publication can finish
+before the repair. A successful upgrade persists layout 1, which removes the
+Session from legacy discovery on subsequent opens. Discovery is Account-scoped
+demand: initial acquisition, recovery,
 explicit refresh and real sharing/access changes request it; unrelated list
 refreshes, agent-state updates and known message-only changes do not. Unknown
 legacy change hints remain conservative. Concurrent demand joins one operation,

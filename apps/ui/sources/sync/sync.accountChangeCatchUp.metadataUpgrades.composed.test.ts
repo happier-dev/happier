@@ -69,8 +69,8 @@ describe('sync AccountChange catch-up projection · Session metadata upgrades', 
         await expect(catchUp.resumeViaChanges({ accountId: ACCOUNT_ID })).resolves.toMatchObject({
             status: 'ok', refreshedByCatchUp: { sessions: true, machines: true },
         });
-        expect(catchUpRequests).toEqual(['/v2/cursor', '/v2/sessions/metadata-upgrades', '/v2/changes']);
-        expect(discoveryReads).toBe(2);
+        await vi.waitFor(() => expect(discoveryReads).toBe(2));
+        expect(catchUpRequests.filter(path => path !== '/v2/sessions/metadata-upgrades')).toEqual(['/v2/cursor', '/v2/changes']);
         expect(catchUp.changesCursor).toBe('1');
         expect(storage.getState().sessionListRowsByServerId[account!.serverId]?.['unrelated-message-session']?.metadataVersion).toBe(1);
 
@@ -91,12 +91,12 @@ describe('sync AccountChange catch-up projection · Session metadata upgrades', 
         changesResponse.mockResolvedValue({ changes: [{ cursor: 3, kind: 'session', entityId: 'unknown-legacy-session',
             changedAt: 3, hint: null }], nextCursor: 3 });
         await catchUp.resumeViaChanges({ accountId: ACCOUNT_ID });
-        expect(discoveryReads).toBe(3);
+        await vi.waitFor(() => expect(discoveryReads).toBe(3));
         const { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } = await import('@happier-dev/protocol/changes');
         changesResponse.mockResolvedValue({ changes: [{ cursor: 4, kind: 'account', entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1,
             changedAt: 4, hint: null }], nextCursor: 4 });
         await catchUp.resumeViaChanges({ accountId: ACCOUNT_ID });
-        expect(discoveryReads).toBe(4);
+        await vi.waitFor(() => expect(discoveryReads).toBe(4));
     });
 
     it.each([404, 503])('joins concurrent metadata discovery and retains failed demand for the next sync (%s)', async status => {
@@ -132,8 +132,7 @@ describe('sync AccountChange catch-up projection · Session metadata upgrades', 
             onUpdate?.('update', { id: 'share-during-discovery', seq: 1, createdAt: 1,
                 body: { t: 'public-share-created', sessionId: 'new-share-candidate' } });
             retryDiscovery.resolve();
-            await (sync as unknown as { sessionsSync: Pick<InvalidateSync, 'awaitQueue'> }).sessionsSync.awaitQueue();
-            expect(discoveryReads).toBe(3);
+            await vi.waitFor(() => expect(discoveryReads).toBe(3));
             sync.invalidateSessionListSnapshot(account!.serverId);
             await (sync as unknown as { sessionsSync: Pick<InvalidateSync, 'awaitQueue'> }).sessionsSync.awaitQueue();
             expect(discoveryReads).toBe(3);
@@ -327,9 +326,10 @@ describe('sync AccountChange catch-up projection · Session metadata upgrades', 
             http.replaceSession(sources[1]!.id, sources[1]!.record);
             const engine = (await import('./syncEngine')).sync;
             engine.invalidateSessionListSnapshot(serverId);
-            await (engine as unknown as { sessionsSync: Pick<InvalidateSync, 'awaitQueue'> }).sessionsSync.awaitQueue();
-            expect(discoveryReads).toBe(2);
-            expect(http.writes.toSorted()).toEqual(initialSources.map(source => source.id).toSorted());
+            await vi.waitFor(() => {
+                expect(discoveryReads).toBe(2);
+                expect(http.writes.toSorted()).toEqual(initialSources.map(source => source.id).toSorted());
+            });
             for (const source of initialSources) {
                 const mutation = patches.find(value => value.sessionId === source.id)?.patch;
                 expect(mutation).toMatchObject({ mode: 'owner_migration', source: { metadataLayoutVersion: 0,
@@ -378,8 +378,8 @@ describe('sync AccountChange catch-up projection · Session metadata upgrades', 
                 changedAt: 1, hint: null }], nextCursor: 1 });
             const catchUp = sync as unknown as SyncAccountChangeCatchUpHarness;
             await catchUp.resumeViaChanges({ accountId: ACCOUNT_ID });
-            expect(discoveryReads).toBe(3);
             await vi.waitFor(() => {
+                expect(discoveryReads).toBe(3);
                 expect(http.writes.toSorted()).toEqual(ids.toSorted());
             });
             expect(storage.getState().sessions[later.id]).toBeUndefined();
@@ -391,7 +391,7 @@ describe('sync AccountChange catch-up projection · Session metadata upgrades', 
             changesResponse.mockResolvedValue({ changes: [{ cursor: 2, kind: 'share', entityId: later.id,
                 changedAt: 2, hint: null }], nextCursor: 2 });
             await catchUp.resumeViaChanges({ accountId: ACCOUNT_ID });
-            expect(discoveryReads).toBe(4);
+            await vi.waitFor(() => expect(discoveryReads).toBe(4));
             expect(http.writes).toHaveLength(3);
             expect([...new Set(batches.flatMap(batch => batch.sessionIds))].toSorted()).toEqual(ids.toSorted());
             expect(batches.every(batch => batch.includeTurns === false && batch.includeMessages === false)).toBe(true);
