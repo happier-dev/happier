@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   buildHappierSeriesPath,
@@ -17,6 +17,18 @@ import {
 } from './dataModel.js';
 
 describe('shared data presentation rules', () => {
+  it('allocates a formatter once per locale and precision when a report reads many values', () => {
+    const numberFormat = vi.spyOn(Intl, 'NumberFormat');
+    try {
+      const values = Array.from({ length: 240 }, (_, index) => formatHappierDataValue(1000 + index, 'es-ES'));
+      const bytes = Array.from({ length: 240 }, (_, index) => formatHappierDataBytes(1500 + index, { kind: 'storage', locale: 'es-ES' }));
+      expect(values.at(-1)).toBe('1239');
+      expect(bytes[0]).toBe('1,5\u00a0KB');
+      expect(formatHappierDataValue(1.25, 'es-ES')).toBe('1,25');
+      expect(formatHappierDataValue(1.25, 'en-GB')).toBe('1.25');
+      expect(numberFormat).toHaveBeenCalledTimes(4);
+    } finally { numberFormat.mockRestore(); }
+  });
   it('normalizes stacked observations without treating a comparison overlay as another part', () => {
     const geometry = resolveHappierSeriesGeometry([
       { id: 'observed', label: 'Mean', points: [{ id: 'a', x: 0, y: 20 }] },

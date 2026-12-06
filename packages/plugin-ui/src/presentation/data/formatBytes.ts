@@ -1,3 +1,7 @@
+import { createNumberFormatter } from './numberFormatter.js';
+
+const formatBytesValue = createNumberFormatter({ maximumSignificantDigits: 3 });
+
 /** What a byte figure measures determines its base across app and daemon notices. */
 export type HappierDataBytesKind = 'storage' | 'memory';
 
@@ -16,7 +20,7 @@ export function formatHappierDataBytesParts(bytes: number, options: Readonly<{ k
   if (options.unit === undefined && index < units.length - 1 && rounded >= base) { rounded = 1; index += 1; }
   let text: string;
   try {
-    text = new Intl.NumberFormat(options.locale === undefined ? undefined : [options.locale], { maximumSignificantDigits: 3 }).format(rounded);
+    text = formatBytesValue(rounded, options.locale);
   } catch {
     text = String(rounded);
   }

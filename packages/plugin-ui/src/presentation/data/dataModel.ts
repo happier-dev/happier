@@ -1,4 +1,20 @@
 import { resolveHappierCollectionTableColumns } from '../collection/collectionTable.js';
+import { createNumberFormatter } from './numberFormatter.js';
+
+const MIN_EXACT_SHARE_DIGITS = 4;
+const MAX_EXACT_SHARE_DIGITS = 15;
+const formatInteger = createNumberFormatter({ maximumFractionDigits: 0 });
+const formatDecimal = createNumberFormatter({ maximumSignificantDigits: MAX_EXACT_SHARE_DIGITS });
+const formatMilliseconds = createNumberFormatter({
+  style: 'unit', unit: 'millisecond', unitDisplay: 'short', maximumFractionDigits: 0,
+});
+const formatSeconds = createNumberFormatter({
+  style: 'unit', unit: 'second', unitDisplay: 'short', minimumSignificantDigits: 3, maximumSignificantDigits: 3,
+});
+const formatCompactPercent = createNumberFormatter({ maximumFractionDigits: 2 });
+const formatWholeShare = createNumberFormatter({ style: 'percent', maximumFractionDigits: 0 });
+const exactPercentFormatters = Array.from({ length: MAX_EXACT_SHARE_DIGITS - MIN_EXACT_SHARE_DIGITS },
+  (_, index) => createNumberFormatter({ maximumSignificantDigits: index + MIN_EXACT_SHARE_DIGITS }));
 
 /**
  * The pure rules of the shared data presentation (lab `dashboards` DP/DPp): how a value reads, how a
@@ -39,9 +55,7 @@ export function formatHappierDataValue(value: HappierDataValue | null, locale?: 
   if (value === null) return missingMeasurementText;
   if (typeof value !== 'number') return String(value);
   try {
-    return new Intl.NumberFormat(locale === undefined ? undefined : [locale], Number.isInteger(value)
-      ? { maximumFractionDigits: 0 }
-      : { maximumSignificantDigits: 15 }).format(value);
+    return (Number.isInteger(value) ? formatInteger : formatDecimal)(value, locale);
   } catch {
     return String(value);
   }
@@ -53,15 +67,11 @@ export function formatHappierDataValue(value: HappierDataValue | null, locale?: 
  * keeps one precision. The unit word is the locale's own short form.
  */
 export function formatHappierDuration(ms: number, locale?: string): string {
-  const locales = locale === undefined ? undefined : [locale];
   // Rounded first, so 999.6 ms reads "1.00 sec" rather than "1,000 ms".
   if (Math.abs(Math.round(ms)) < 1000) {
-    return new Intl.NumberFormat(locales, { style: 'unit', unit: 'millisecond', unitDisplay: 'short', maximumFractionDigits: 0 })
-      .format(Math.round(ms));
+    return formatMilliseconds(Math.round(ms), locale);
   }
-  return new Intl.NumberFormat(locales, {
-    style: 'unit', unit: 'second', unitDisplay: 'short', minimumSignificantDigits: 3, maximumSignificantDigits: 3,
-  }).format(ms / 1000);
+  return formatSeconds(ms / 1000, locale);
 }
 
 /** Retain caller-owned units and wording alongside any precision its visible formatter hides. */
@@ -80,19 +90,18 @@ export function formatHappierDataExactShare(
   locale?: string,
   precision?: 'compact',
 ): string {
-  const locales = locale === undefined ? undefined : [locale];
   const percent = share * 100;
   if (precision === 'compact') {
     try {
-      return `${new Intl.NumberFormat(locales, { maximumFractionDigits: 2 }).format(percent)}%`;
+      return `${formatCompactPercent(percent, locale)}%`;
     } catch {
       return `${Number(percent.toFixed(2))}%`;
     }
   }
-  let digits = 4;
-  while (digits < 15 && percent < 100 && Number(percent.toPrecision(digits)) >= 100) digits += 1;
+  let digits = MIN_EXACT_SHARE_DIGITS;
+  while (digits < MAX_EXACT_SHARE_DIGITS && percent < 100 && Number(percent.toPrecision(digits)) >= 100) digits += 1;
   try {
-    return `${new Intl.NumberFormat(locales, { maximumSignificantDigits: digits }).format(percent)}%`;
+    return `${(exactPercentFormatters[digits - MIN_EXACT_SHARE_DIGITS] ?? formatDecimal)(percent, locale)}%`;
   } catch {
     return `${Number(percent.toPrecision(digits))}%`;
   }
@@ -102,7 +111,7 @@ export function formatHappierDataExactShare(
 export function formatHappierDataShare(share: number, locale?: string): string {
   if (share > 0 && share < 0.01) return `<${formatHappierDataShare(0.01, locale)}`;
   try {
-    return new Intl.NumberFormat(locale === undefined ? undefined : [locale], { style: 'percent', maximumFractionDigits: 0 }).format(share);
+    return formatWholeShare(share, locale);
   } catch {
     return `${Math.round(share * 100)}%`;
   }
