@@ -29,10 +29,33 @@ async function measureBytes(_name, path, device) {
   return bytes;
 }
 
-export async function postCommitGateDiskAdvisory({ repo, home = homedir(), now = new Date(),
+async function describeLinkedWorktrees(repo, now, env) {
+  try {
+    const { stdout } = await exec('git', ['worktree', 'list', '--porcelain', '-z'], { cwd: repo, env });
+    const paths = stdout.split('\0\0').slice(1).map(record => record.split('\0')[0])
+      .filter(field => field.startsWith('worktree ')).map(field => field.slice('worktree '.length));
+    const worktrees = await Promise.all(paths.map(async path => {
+      const metadata = await lstat(path).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+        return null;
+      });
+      const age = metadata ? Math.max(0, Math.floor((now.getTime() - metadata.mtimeMs) / 3_600_000)) : null;
+      return { path, age };
+    }));
+    worktrees.sort((a, b) => (b.age ?? -1) - (a.age ?? -1));
+    return [
+      `Git reports ${worktrees.length} linked worktree(s). Directory mtime ages do not establish that a worktree is idle.`,
+      ...worktrees.map(({ path, age }) => `- ${JSON.stringify(path)} (${age === null ? 'path missing' : `directory mtime age ${age} h`})`),
+    ];
+  } catch (error) {
+    return [`Git worktree inventory unavailable (${error.code ?? error.name}).`];
+  }
+}
+
+export async function postCommitGateDiskAdvisory({ repo, home = homedir(), env = process.env, now = new Date(),
   observe = observeWorkerFilesystem, measure = measureBytes }) {
-  if (process.platform !== 'linux' || process.env.HAPPIER_DEV_TARGET_EXECUTION === '1') return;
-  const scratch = commitGateScratchRoot();
+  if (process.platform !== 'linux' || env.HAPPIER_DEV_TARGET_EXECUTION === '1') return;
+  const scratch = commitGateScratchRoot(env);
   const first = observe(scratch);
   if (first.availableBytes >= advisoryBytes) return;
   const board = join(repo, BOARD_PATH);
@@ -49,7 +72,7 @@ export async function postCommitGateDiskAdvisory({ repo, home = homedir(), now =
   const stacks = join(home, '.happier', 'stacks');
   const roots = [
     ['commit-typecheck', join(cache, 'commit-typecheck')],
-    ['p03-commit-gate', join(cache, 'p03-commit-gate')],
+    ['p03-commit-gate', env.P03_GATE_CACHE || join(cache, 'p03-commit-gate')],
     ['dependencies', join(cache, 'dependencies')],
     ['workspace-package-output', join(cache, 'workspace-package-output')],
     ['source-bundles', join(stacks, 'source-bundles')],
@@ -70,6 +93,7 @@ export async function postCommitGateDiskAdvisory({ repo, home = homedir(), now =
   const last = observe(scratch).availableBytes;
   const low = Math.min(first.availableBytes, last);
   const high = Math.max(first.availableBytes, last);
+  const worktrees = await describeLinkedWorktrees(repo, now, env);
   const stamp = now.toISOString().replace('T', ' ').slice(0, 16);
   const entry = [
     `### ${stamp} UTC — ${sender} → Systemic, P03 ORCH — URGENT — ${subject}`,
@@ -80,12 +104,14 @@ export async function postCommitGateDiskAdvisory({ repo, home = homedir(), now =
     ...measured.map(({ producer, bytes }) => `- ${producer}: ${bytes} bytes`),
     ...unavailable,
     '',
+    ...worktrees,
+    '',
   ].join('\n');
   const directory = await mkdtemp(join(tmpdir(), 'happier-commit-disk-advisory-'));
   try {
     const file = join(directory, 'entry.md');
     await writeFile(file, entry);
-    await postBoardEntry(board, file, { repo, oncePerUtcDay: true });
+    await postBoardEntry(board, file, { repo, env, oncePerUtcDay: true });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
