@@ -50,6 +50,7 @@ export async function readTranscriptForExport(params: HostedTranscriptExport): P
                 return response;
             },
             shouldContinue: params.shouldContinue,
+            isHistoricalSessionDemandCurrent: () => params.shouldContinue?.() !== false,
             applyMessages: (_sessionId, messages) => { pages.push(messages); },
             log,
         });

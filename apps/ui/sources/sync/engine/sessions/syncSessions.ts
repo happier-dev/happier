@@ -1219,6 +1219,8 @@ export async function fetchAndApplyMessages(params: {
         prefetchedPage: scope === 'main' ? params.prefetchedMainPage : undefined,
         shouldContinue: params.shouldContinue,
         serverId: params.serverId,
+        isHistoricalSessionDemandCurrent: params.isHistoricalSessionDemandCurrent,
+        signal: params.signal,
         page: {
             direction: 'initial',
             requestPath: `/v1/sessions/${params.sessionId}/messages?${qs.toString()}`,
@@ -1285,6 +1287,8 @@ export async function fetchAndApplyOlderMessages(params: {
         sessionId,
         purpose: 'older',
         serverId: params.serverId,
+        isHistoricalSessionDemandCurrent: params.isHistoricalSessionDemandCurrent,
+        signal: params.signal,
         page: {
             direction: 'older',
             requestPath: `/v1/sessions/${sessionId}/messages?${qs.toString()}`,
@@ -1349,6 +1353,8 @@ export async function fetchAndApplyNewerMessages(params: {
         sessionId,
         purpose: 'newer',
         serverId: params.serverId,
+        isHistoricalSessionDemandCurrent: params.isHistoricalSessionDemandCurrent,
+        signal: params.signal,
         page: {
             direction: 'newer',
             requestPath: `/v1/sessions/${sessionId}/messages?${qs.toString()}`,

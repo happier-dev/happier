@@ -45,6 +45,8 @@ export function hasBase64Decryptor(decryptor: Decryptor): decryptor is Decryptor
 }
 
 export type DecryptOptions = Readonly<{
+    /** The caller holds active demand for this authorized historical Session. */
+    historicalSessionDemand?: true;
     signal?: AbortSignal;
     onAuthenticationFailure?: (index: number) => void;
 }>;

@@ -2280,6 +2280,9 @@ class Sync {
               && (!authority || this.isServerAccountSessionReadCurrent(authority, sessionId));
           return {
               isCurrent,
+              signal,
+              isHistoricalSessionDemandCurrent: () =>
+                  isCurrent() && resolveSessionLiveConsumption(sessionId, sessionHome).isFullContentConsumer,
               applyMessageMetadata: (targetSessionId: string, metadataUpdates: readonly TranscriptMessageMetadataUpdate[]) => {
                   if (!isCurrent() || targetSessionId !== sessionId) return;
                   const session = storage.getState().sessions[sessionId] ?? null;
@@ -4628,6 +4631,8 @@ class Sync {
                         accountCurrentnessSource: options?.accountCurrentnessSource,
                         signal: hydrationCancellation.signal,
                         isCurrent: isHydrationCurrent,
+                        isHistoricalSessionDemandCurrent: () => !embedScope && isHydrationCurrent()
+                            && resolveSessionLiveConsumption(normalized, preferredServerId).isFullContentConsumer,
                         onSessionObservation: snapshotRead.observe,
                     });
                     // Retirement can abort the physical read before it returns its stale

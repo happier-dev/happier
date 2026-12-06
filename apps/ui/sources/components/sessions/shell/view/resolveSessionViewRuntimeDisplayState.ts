@@ -48,6 +48,7 @@ function buildCacheKey(input: Input): string {
         getPreferredLanguage(),
         input.session.access ?? null,
         input.session.active ? 1 : 0,
+        input.session.historicalContentReadOnly === true,
         input.session.archivedAt != null ? 1 : 0,
         input.session.lifecycleStateReason ?? null,
         input.session.metadata?.lifecycleStateReason ?? null,
@@ -76,6 +77,7 @@ export function resolveSessionViewRuntimeDisplayState(input: Input): SessionView
     const transcriptInteraction = deriveTranscriptInteractionFromSession({
         access: input.session.access,
         active: input.session.active,
+        historicalContentReadOnly: input.session.historicalContentReadOnly,
         presence: input.session.presence,
     });
     const legacyReason = input.session.metadata?.lifecycleStateReason;
@@ -109,7 +111,7 @@ export function resolveSessionViewRuntimeDisplayState(input: Input): SessionView
     const next: SessionViewRuntimeDisplayState = {
         localControlState,
         transcriptInteraction,
-        inactiveUi,
+        inactiveUi: input.session.historicalContentReadOnly ? { ...inactiveUi, shouldShowInput: false } : inactiveUi,
         bottomNotice,
     };
     SESSION_VIEW_RUNTIME_DISPLAY_STATE_CACHE.set(cacheKey, next);

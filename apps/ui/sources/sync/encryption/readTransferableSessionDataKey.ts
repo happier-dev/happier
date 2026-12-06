@@ -48,7 +48,7 @@ export async function readTransferableSessionDataKey(params: Readonly<{
     const envelope = params.session?.dataEncryptionKey;
     const metadata = params.session?.metadata;
     if (typeof envelope !== 'string' || !envelope || typeof metadata !== 'string' || !params.encryption) return null;
-    const key = await params.encryption.decryptEncryptionKey(envelope, { dataKeyPurpose: 'session', workClass: 'interactive' });
+    const key = await params.encryption.decryptEncryptionKey(envelope, { dataKeyPurpose: 'session', workClass: 'interactive', currentDataKeyOnly: true });
     if (key?.byteLength !== ENCRYPTED_DATA_KEY_V1_BYTES) return null;
     return await isSessionKeyBoundToServedMetadata({
         key,

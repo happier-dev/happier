@@ -2463,7 +2463,32 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
         transcriptSelectionRoleLabels,
     ]);
 
-      const requesterRecoveryBanner = sessionMachineAccessRemoved ? (
+      const showRecoveredHistory = embedded === null && session.historicalContentReadOnly === true;
+      const canContinueRecoveredHistory = session.access?.capabilities.submitAgentInput === true;
+      const openContinuation = () => { openNewSessionSourceContextNavigation({
+          sourceSessionId: sessionId,
+          forkPoint: { type: 'latest' },
+          restoredDraftText: readPendingMessageEditText(),
+          serverId: sessionRouteServerId ?? null,
+          accountLifetime: sessionAccountLifetime,
+          navigateToNewSession: route => router.push(route),
+      }); };
+      const recoveredHistoryBanner = showRecoveredHistory ? (
+          <ComposerAuxiliaryFrame>
+              <WarningActionBanner
+                  testID="session-recovered-history"
+                  tone="neutral"
+                  title={t('session.forking.dividerSubtitle')}
+                  {...(canContinueRecoveredHistory ? {
+                      actionTestID: 'session-recovered-history-continue',
+                      actionLabel: t('session.accessWithdrawnContinue'),
+                      actionAccessibilityLabel: t('session.accessWithdrawnContinue'),
+                      onActionPress: openContinuation,
+                  } : {})}
+              />
+          </ComposerAuxiliaryFrame>
+      ) : null;
+      const requesterRecoveryBanner = sessionMachineAccessRemoved && !showRecoveredHistory ? (
                   <ComposerAuxiliaryFrame>
                       <WarningActionBanner
                           testID="session-requester-access-removed"
@@ -2474,15 +2499,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
                           // Continue opens a new session from this one's context: the label says where it goes.
                           actionLabel={t('session.accessWithdrawnContinue')}
                           actionAccessibilityLabel={t('session.accessWithdrawnContinue')}
-                          onActionPress={() => { openNewSessionSourceContextNavigation({
-                              sourceSessionId: sessionId,
-                              forkPoint: { type: 'latest' },
-                              // Withdrawal unmounts an open edit of a queued message; its unsent words start the new Session.
-                              restoredDraftText: readPendingMessageEditText(),
-                              serverId: sessionRouteServerId ?? null,
-                              accountLifetime: sessionAccountLifetime,
-                              navigateToNewSession: route => router.push(route),
-                          }); }}
+                          onActionPress={openContinuation}
                       />
                   </ComposerAuxiliaryFrame>
               ) : null;
@@ -2536,10 +2553,10 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
                   bottomNotice={shouldShowInput || (sessionMachineAccessRemoved && inactiveUi.inactiveStatusTextKey === 'session.accessWithdrawn') ? null : bottomNotice}
                   controlledByUserOverride={isLocallyAttached}
                   controlSwitchTo={controlSwitchTo}
-                  onRequestSwitchToRemote={isHiddenSystemSessionSession || !canReleaseLocalControl ? undefined : handleRequestSwitchToRemote}
+                  onRequestSwitchToRemote={isHiddenSystemSessionSession || session.historicalContentReadOnly || !canReleaseLocalControl ? undefined : handleRequestSwitchToRemote}
                   externalControl={externalControlFooter}
               />
-              {authRecoveryNotice}{requesterRecoveryBanner}{startFailureBanner}
+              {authRecoveryNotice}{requesterRecoveryBanner}{recoveredHistoryBanner}{startFailureBanner}
           </>
       );
       const content = (

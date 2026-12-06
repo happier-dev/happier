@@ -31,6 +31,7 @@ export function isDataKeyOpeningCancelled(error: unknown): error is DataKeyOpeni
 /** Pure opening custody inside Encryption; row/access admission remains with each reader. */
 export class DataKeyOpenings {
     private readonly scopes = new Map<string, Scope>();
+    constructor(private readonly copyKey: (key: Uint8Array) => Uint8Array = key => key.slice()) {}
 
     clear(): void {
         for (const key of this.scopes.keys()) this.delete(key);
@@ -76,7 +77,7 @@ export class DataKeyOpenings {
             const material = envelope;
             if (material.key) return Promise.resolve().then(() => {
                 if (!isCurrent()) throw new DataKeyOpeningCancelledError();
-                return material.key!.slice();
+                return this.copyKey(material.key!);
             });
             // Same-key interactive demand may bypass held bulk work; completed pure openings are shared.
             let entry = material.openings.get(workClass);
@@ -99,7 +100,7 @@ export class DataKeyOpenings {
                             entries.forEach((item, index) => {
                                 const key = keys[index];
                                 if (key && options.isScopeCurrent()) {
-                                    item.envelope.key ??= key.slice();
+                                    item.envelope.key ??= this.copyKey(key);
                                     item.resolve(item.envelope.key);
                                 } else item.resolve(null);
                             });
@@ -130,7 +131,7 @@ export class DataKeyOpenings {
                 void opening.result.then(key => {
                     if (finished) return;
                     leave();
-                    if (isCurrent()) accept(key?.slice() ?? null);
+                    if (isCurrent()) accept(key ? this.copyKey(key) : null);
                     else reject(new DataKeyOpeningCancelledError());
                 }, error => {
                     if (finished) return;

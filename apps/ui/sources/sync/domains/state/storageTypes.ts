@@ -42,6 +42,8 @@ import type { ScmOperationState as ProtocolScmOperationState } from '@happier-de
 import type { SessionWorkDisplayV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 
 export interface Session {
+    /** Local custody fact from the exact encrypted Session reader. */
+    historicalContentReadOnly?: true,
     [SESSION_OWNER_METADATA_PROJECTION]?: SessionOwnerMetadataProjection | null,
     [SESSION_LIST_DOCUMENT_ADMISSION]?: SessionListDocumentAdmission,
     /** Ephemeral row display only; never a full work-state or mutation-readiness witness. */

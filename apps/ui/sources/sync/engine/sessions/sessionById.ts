@@ -73,7 +73,7 @@ import { buildRenderableFromRowAndCache, createSessionListDocumentAdmission } fr
 import { admitOpenedSessionListDisplayMetadata, admitOpenedSessionListAgentState, mergeSessionListDocumentObservations,
   areSessionListDocumentAdmissionsEqual, resolveSessionListDocumentAdmissionScopes,
   type SessionListDocumentAdmission } from '@/sync/domains/session/sessionDocumentAdmission';
-import type { AgentStateOpenResult } from '@/sync/encryption/sessionEncryption';
+import type { AgentStateOpenResult, SessionEncryption as SessionContentEncryption } from '@/sync/encryption/sessionEncryption';
 import { parsePlainSessionAgentStateResult } from './parsePlainSessionPayload';
 import { SessionDisplayProjectionV1Schema } from '@happier-dev/protocol/sessions';
 import { readSessionByIdHttp, type SessionByIdHttpRead } from './sessionByIdHttp';
@@ -81,6 +81,8 @@ import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/s
 import type { ScopedBatchResolutionContext } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 
 type SessionEncryption = {
+  readonly historicalReadOnly?: boolean;
+  decryptSessionSnapshotStateResult?: SessionContentEncryption['decryptSessionSnapshotStateResult'];
   decryptAgentStateResult?: (version: number, value: string | null | undefined) => Promise<AgentStateOpenResult>;
   encryptRaw?: (payload: unknown) => Promise<string>;
   decryptRaw?: (ciphertext: string) => Promise<unknown>;
@@ -437,6 +439,7 @@ export async function fetchAndApplySessionById(params: Readonly<{
   prefetched?: SessionByIdPrefetchedRead;
   /** Exact access/list reconciliation and draft recovery can omit full Session hydration. */
   contentDemand?: SessionByIdContentDemand;
+  isHistoricalSessionDemandCurrent?: () => boolean;
   serverId?: string | null;
   credentials: AuthCredentials;
   /** Explicit bridge envelope: presence binds this read to a Session recipient. */
@@ -694,6 +697,9 @@ export async function fetchAndApplySessionById(params: Readonly<{
   // Lane 04's strict admission above is the role authority. An unavailable projection fails
   // closed to `recipient`: owner-only Account material is never reached without a proven owner
   // role, and this block never re-infers ownership from `share`.
+  const hasHistoricalSessionDemand = () => isCurrent()
+    && (params.contentDemand === undefined || params.contentDemand === 'session')
+    && params.isHistoricalSessionDemandCurrent?.() === true;
   const viewerRole: SessionDataKeyViewerRole = params.sessionKey !== undefined
     ? 'recipient' : access?.role === 'owner' ? 'owner' : 'recipient';
   const hydrationPlan = createSessionDataKeyHydrationPlan({
@@ -737,7 +743,9 @@ export async function fetchAndApplySessionById(params: Readonly<{
       decryptEncryptionKeys: async (values, scope) => {
         const opened: Array<Uint8Array | null> = [];
         for (const value of values) {
-          opened.push(await params.encryption.decryptEncryptionKey(value, { ...scope, workClass: 'interactive' }));
+          opened.push(await params.encryption.decryptEncryptionKey(value, {
+            ...scope, workClass: 'interactive', currentDataKeyOnly: !hasHistoricalSessionDemand(),
+          }));
         }
         return opened;
       },
@@ -937,6 +945,25 @@ export async function fetchAndApplySessionById(params: Readonly<{
   const metadataDecryptOptions = { onAuthenticationFailure: () => { metadataAuthenticationFailed = true; } };
   const opened = await open(async () => {
     if (!isHydrationCurrent()) return null;
+    const agentStateVisible = isSessionAgentStateVisible({
+      metadataLayoutVersion, access,
+      ownerMetadataAvailable: ownerMetadataRead?.kind === 'owner', contentAvailability,
+    });
+    if (encryptionMode === 'e2ee' && metadataLayoutVersion !== 1
+        && hydration.states.get(sessionId) === 'legacy_fallback_ready'
+        && (params.contentDemand === 'session' || params.contentDemand === undefined)
+        && sessionEncryption?.decryptSessionSnapshotStateResult) {
+      const historicalSessionDemand = hasHistoricalSessionDemand();
+      const result = await sessionEncryption.decryptSessionSnapshotStateResult(
+        row.metadataVersion, row.metadata, agentStateVersion, agentStateVisible ? row.agentState : null, {
+          ...metadataDecryptOptions,
+          ...(historicalSessionDemand ? { historicalSessionDemand: true as const } : {}),
+          signal: params.signal,
+        },
+      );
+      if (historicalSessionDemand && !hasHistoricalSessionDemand()) return null;
+      return [result.metadata, result.agentState] as const;
+    }
     const decryptedMetadataPromise = encryptionMode === 'plain'
       ? Promise.resolve(parsePlainSessionMetadata(row.metadata, row.metadataLayoutVersion))
       : metadataLayoutVersion === 1
@@ -945,10 +972,7 @@ export async function fetchAndApplySessionById(params: Readonly<{
             ?? Promise.resolve(null)
           )
         : sessionEncryption!.decryptMetadata(row.metadataVersion, row.metadata, metadataDecryptOptions);
-    const agentStatePromise: Promise<AgentStateOpenResult> = !isSessionAgentStateVisible({
-      metadataLayoutVersion, access,
-      ownerMetadataAvailable: ownerMetadataRead?.kind === 'owner', contentAvailability,
-    })
+    const agentStatePromise: Promise<AgentStateOpenResult> = !agentStateVisible
         ? Promise.resolve({ status: 'available', value: null })
         : encryptionMode === 'plain'
           ? Promise.resolve(parsePlainSessionAgentStateResult(row.agentState))
@@ -1066,6 +1090,7 @@ export async function fetchAndApplySessionById(params: Readonly<{
   const metadataTupleMutationSnapshot:
     | HydratedSessionMetadataTupleMutationSnapshot
     | null = params.includeMetadataTupleMutationSnapshot !== true
+      || sessionEncryption?.historicalReadOnly === true
       || !metadata
       ? null
       : metadataLayoutVersion === 0
@@ -1192,6 +1217,7 @@ export async function fetchAndApplySessionById(params: Readonly<{
     accessLevel: normalizedAccessLevel,
     canApprovePermissions: access?.capabilities.approveRuntimePermissions,
     encryptedContentAvailability: contentAvailability,
+    historicalContentReadOnly: sessionEncryption?.historicalReadOnly === true ? true as const : undefined,
     ...(sessionTurns
       ? {
         sessionTurns,

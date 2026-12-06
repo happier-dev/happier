@@ -25,6 +25,7 @@ import { resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domain
 import { sameAccountEncryptionIdentity, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
 
 import type { Encryption } from './encryption';
+import { createScopedRecoveryHistoryReader } from './readScopedRecoveryHistory';
 
 type AccountEncryptionOwner = {
     serverId: string;
@@ -146,7 +147,8 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
     const material: AuthCredentials | null = isDataKeyAuthCredentials(credentials)
         ? { token: credentials.token, encryption: { ...credentials.encryption }, ...custody }
         : isLegacyAuthCredentials(credentials)
-            ? { token: credentials.token, secret: credentials.secret, ...custody }
+            ? { token: credentials.token, secret: credentials.secret,
+                ...(credentials.recoveryLocator ? { recoveryLocator: credentials.recoveryLocator } : {}), ...custody }
             : null;
     if (!material) return null;
     let owner: AccountEncryptionOwner;
@@ -228,16 +230,38 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
             }
             owner.identity = identity;
             if (identity.mode === 'plain') return null;
-            if (!resolveCurrentAccountScopedCryptoMaterialSnapshot({ credentials: material, accountCurrentness: identity })) {
-                throw new AccountEncryptionMaterialUnavailableError('Account material does not match the persisted key binding');
+            const accountId = parseToken(material.token);
+            const rotatedContentKeyFingerprint = identity.rotatedContentKeyFingerprint;
+            let encryption: Encryption;
+            if (rotatedContentKeyFingerprint) {
+                const profile = getServerProfileById(serverId);
+                const homeId = profile?.serverIdentityId;
+                if (!accountId || !homeId || !identity.signingKeyFingerprint) {
+                    throw new AccountEncryptionMaterialUnavailableError('The admitted recovery binding requires an exact Home and Account');
+                }
+                const signingKeyFingerprint = identity.signingKeyFingerprint;
+                const isCurrent = () => isOwnerCurrent(owner) && owner.identity === identity;
+                const transport = createCapturedServerReadTransport({ serverId, credentials: material, profile, isCurrent });
+                encryption = await createEncryptionFromAuthCredentials(material, {
+                    contentKeyFingerprint: rotatedContentKeyFingerprint, signingKeyFingerprint,
+                    readHistory: createScopedRecoveryHistoryReader({ transport, isCurrent, homeId, accountId,
+                        ...(isLegacyAuthCredentials(material) ? {
+                            recovery: { locator: material.recoveryLocator, secret: material.secret },
+                        } : {}),
+                        signingKeyFingerprint, rotatedContentKeyFingerprint }),
+                });
+            } else {
+                if (!resolveCurrentAccountScopedCryptoMaterialSnapshot({ credentials: material, accountCurrentness: identity })) {
+                    throw new AccountEncryptionMaterialUnavailableError('Account material does not match the persisted key binding');
+                }
+                encryption = await createEncryptionFromAuthCredentials(material);
             }
-            const encryption = await createEncryptionFromAuthCredentials(material);
             if (!isOwnerCurrent(owner)) {
                 encryption.retireAccountMaterial();
                 throw new AccountEncryptionMaterialUnavailableError('Captured Account encryption material was retired');
             }
             encryption.configureNativeCryptoWorker({ scope: {
-                accountId: parseToken(material.token), serverId, generation: 0,
+                accountId, serverId, generation: 0,
             } });
             encryption.bindAccountMaterialCurrentness(() => isOwnerCurrent(owner) && owner.identity?.mode === 'e2ee');
             owner.encryption = encryption;

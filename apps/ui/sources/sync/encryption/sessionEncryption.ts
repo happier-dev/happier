@@ -66,6 +66,7 @@ export class SessionEncryption {
         cache: EncryptionCache,
         equalityKeyMaterial: Uint8Array | null = null,
         private readonly isCurrent: () => boolean = () => true,
+        readonly historicalReadOnly: boolean = false,
     ) {
         this.sessionId = sessionId;
         this.encryptor = encryptor;
@@ -223,6 +224,7 @@ export class SessionEncryption {
             const acceptedFacts = acceptedIndices.length > 0 ? await decryptBase64Payloads(
                 this.encryptor, acceptedIndices.map((index) => acceptedContent[index]!),
                 { decryptName: 'sync.encryption.decryptMessages.acceptedDelivery', decryptFields: { messages: acceptedIndices.length } },
+                { signal: options.signal, historicalSessionDemand: options.historicalSessionDemand },
             ) : [];
             const acceptedDeliveryByIndex = new Map(acceptedIndices.map((index, position) => {
                 const parsed = SessionMessageAcceptedDeliveryFactsV1StoredSchema.safeParse(acceptedFacts[position]);
@@ -570,11 +572,12 @@ export class SessionEncryption {
             encryptedMetadata,
             agentStateVersion,
             encryptedAgentState,
-        );
+        ) + (options.historicalSessionDemand ? ':history' : '');
         const result = await runWithInFlightDedupe(
             {
-                get: () => this.snapshotStateDecryptInFlight.get(key) ?? null,
+                get: () => options.signal ? null : this.snapshotStateDecryptInFlight.get(key) ?? null,
                 set: (value) => {
+                    if (options.signal) return;
                     if (value) {
                         this.snapshotStateDecryptInFlight.set(key, value);
                     } else {
@@ -587,9 +590,10 @@ export class SessionEncryption {
                 encryptedMetadata,
                 agentStateVersion,
                 encryptedAgentState,
+                options,
             ),
         );
-        if (!this.isCurrent()) return { metadata: null, agentState: { status: 'unavailable' } };
+        if (!this.isCurrent() || options.signal?.aborted) return { metadata: null, agentState: { status: 'unavailable' } };
         if (result.metadataAuthenticationFailed) options.onAuthenticationFailure?.(0);
         return { metadata: result.metadata, agentState: result.agentState };
     }
@@ -599,6 +603,7 @@ export class SessionEncryption {
         encryptedMetadata: string,
         agentStateVersion: number,
         encryptedAgentState: string | null | undefined,
+        options: DecryptOptions,
     ): Promise<{ metadata: Metadata | null; agentState: AgentStateOpenResult; metadataAuthenticationFailed: boolean }> {
         const cachedMetadata = this.cache.getCachedMetadata(this.sessionId, metadataVersion);
         const cachedAgentState = typeof encryptedAgentState === 'string'
@@ -643,11 +648,11 @@ export class SessionEncryption {
                         },
                     },
                 },
-                { onAuthenticationFailure: (index) => {
+                { ...options, onAuthenticationFailure: (index) => {
                     if (tasks[index].kind === 'metadata') metadataAuthenticationFailed = true;
                 } },
             );
-            if (!this.isCurrent()) {
+            if (!this.isCurrent() || options.signal?.aborted) {
                 return { metadata: null, agentState: { status: 'unavailable' }, metadataAuthenticationFailed: false };
             }
 

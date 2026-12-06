@@ -470,7 +470,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
         return null;
     },
 });
-const { SessionView } = await import('./SessionView');
+const { SessionView } = await import('@/components/sessions/shell/SessionView');
 const { SessionChatFooter } = await import('@/components/sessions/transcript/ChatFooter');
 const { useSessionDestinationAccountBinding } = await import('@/components/sessions/viewer/SessionViewerDestinationScope');
 const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
@@ -2198,6 +2198,25 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
                 .toMatchObject({ selectedMachineId: null, executionTarget: null });
             expect(readSessionOwnerMetadataView(currentSession())?.codexSessionId).toBe('codex-session-1');
             expect(resumeCalls()).toHaveLength(0);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('offers Continue for recovered historical content without submitting to the old Session', async () => {
+        const screen = await renderSessionView();
+        try {
+            await act(async () => { updateSession({ historicalContentReadOnly: true }); });
+            expect(currentSession().historicalContentReadOnly).toBe(true);
+            await vi.waitFor(() => expect(screen.findByTestId('session-recovered-history')).toBeTruthy());
+            expect(screen.tree.findAllByType('AgentInput' as any)).toHaveLength(0);
+            await act(async () => { await emitSessionResumeRequest('s1'); });
+            expect(resumeCalls()).toHaveLength(0);
+            await screen.pressByTestIdAsync('session-recovered-history-continue');
+            await vi.waitFor(() => expect(routerPushSpy).toHaveBeenCalledWith(expect.objectContaining({
+                pathname: '/new', params: expect.objectContaining({ draftId: expect.any(String) }),
+            })));
+            expect(pendingWrites()).toHaveLength(0);
         } finally {
             await screen.unmount();
         }

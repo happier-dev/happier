@@ -4140,7 +4140,13 @@ sign-ins. A concurrent password change or a stale binding rejects the mutation.
 The same Account transaction records the Account-scoped write-policy transition.
 
 Historical content uses the on-demand Account encryption history reader for its
-exact Home and Account. The CLI uses ordinary Home sign-in during explicit tagged
+exact Home and Account. An explicitly opened historical Session borrows its
+predecessor keys for the exact envelope or transcript read. Recovery-bearing UI
+credentials may open the raw SecretBox fields of a released keyless Session.
+The borrowed material serves read-only history and yields no metadata mutation
+snapshot. The mounted Session offers Continue, which creates a new Session.
+Background list and snapshot reads and key delivery cannot acquire
+historical custody. The CLI uses ordinary Home sign-in during explicit tagged
 backup recovery to open original Directory label material. The Account Directory
 credential keeps its existing authority, and pre-existing labels retain their
 ciphertext. This development writer remains behind the coordinated Account PQ

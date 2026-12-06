@@ -1560,10 +1560,11 @@ export function useSessionComposerController({
         fingerprint: string;
         status: StaleSessionRunnerOperationStatus;
     }> | null>(null);
-    const hasWriteAccess = hasSessionWriteAccess(session.access);
+    const hasWriteAccess = !session.historicalContentReadOnly && hasSessionWriteAccess(session.access);
     // Changing the model is its own capability: text submission, or an embed credential that grants
     // `session.model.set` on its own (Change model without Send). The server rechecks the exact Action.
-    const canSelectModel = hasWriteAccess || (embedded?.modelSelectionGranted === true && embedded.modelPicker === true);
+    const canSelectModel = hasWriteAccess
+        || (!session.historicalContentReadOnly && embedded?.modelSelectionGranted === true && embedded.modelPicker === true);
     const sessionMachineRecord = useServerScopedMachine(sessionRouteServerId, typeof machineId === 'string' ? machineId : '');
     const creationManagedRef = sessionManagedCreation && !sessionManagedCreation.ready ? sessionMachineRecord?.managedMachineRef : null;
     const creationMarkHomes = React.useMemo(() => creationManagedRef && sessionRouteServerId ? [sessionRouteServerId] : [],
@@ -4684,7 +4685,7 @@ export function useSessionComposerController({
                 ...(code === RPC_ERROR_CODES.OUTCOME_UNKNOWN ? { title: t('session.resumeOutcomeUnknown') } : {}) });
         };
 
-        if (sessionMachineAccessRemoved) return false;
+        if (sessionMachineAccessRemoved || session.historicalContentReadOnly) return false;
         // Its machine's Start already waits for the person: Resume opens that decision rather than leaving it behind.
         if (sessionStartApprovalId && !silent) {
             openSessionStartApproval();

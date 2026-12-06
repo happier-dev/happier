@@ -106,6 +106,7 @@ export function buildSessionViewShellSessionSignature(session: Session): string 
         agentStateVersion: session.agentStateVersion ?? null,
         encryptionMode: session.encryptionMode ?? null,
         encryptedContentAvailability: session.encryptedContentAvailability ?? null,
+        historicalContentReadOnly: session.historicalContentReadOnly === true,
         currentStorageState: session.currentStorageState ?? null,
         acceptedThroughServerSeq: session.acceptedThroughServerSeq ?? null,
         publishedThroughServerSeq: session.publishedThroughServerSeq ?? null,

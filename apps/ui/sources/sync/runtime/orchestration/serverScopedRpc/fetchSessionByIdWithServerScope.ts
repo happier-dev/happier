@@ -8,6 +8,7 @@ import type {
     SessionMetadataOwnerMigrationCurrentnessV1,
 } from '@happier-dev/cli-common/sessionMetadata';
 import type { DecryptOptions } from '@/sync/encryption/encryptor';
+import type { SessionEncryption } from '@/sync/encryption/sessionEncryption';
 import type { EncryptionScopeInput } from '@/sync/encryption/encryption';
 import { createSessionDisplayCrypto } from '@/sync/encryption/sessionDisplayCrypto';
 import { validateSessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions';
@@ -205,8 +206,10 @@ export function getScopedSessionByIdEncryption(context: Readonly<{
             }
 
             const maybeEncryption = candidate as Partial<{
+                historicalReadOnly: SessionEncryption['historicalReadOnly'];
                 encryptRaw: (payload: unknown) => Promise<string>;
                 decryptRaw: (ciphertext: string) => Promise<unknown>;
+                decryptSessionSnapshotStateResult: SessionEncryption['decryptSessionSnapshotStateResult'];
                 decryptAgentState: (version: number, value: string | null) => Promise<unknown>;
                 decryptAgentStateResult: (version: number, value: string | null | undefined) => Promise<import('@/sync/encryption/sessionEncryption').AgentStateOpenResult>;
                 decryptMetadata: (version: number, value: string, options?: DecryptOptions) => Promise<unknown>;
@@ -217,6 +220,10 @@ export function getScopedSessionByIdEncryption(context: Readonly<{
             }
 
             return {
+                ...(maybeEncryption.historicalReadOnly === true ? { historicalReadOnly: true } : {}),
+                ...(typeof maybeEncryption.decryptSessionSnapshotStateResult === 'function' ? {
+                    decryptSessionSnapshotStateResult: maybeEncryption.decryptSessionSnapshotStateResult.bind(maybeEncryption),
+                } : {}),
                 ...(typeof maybeEncryption.decryptRaw === 'function'
                     ? { decryptRaw: (ciphertext: string) => maybeEncryption.decryptRaw!(ciphertext) }
                     : {}),
@@ -532,6 +539,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
     sessionId: string;
     prefetched?: SessionByIdPrefetchedRead;
     contentDemand?: SessionByIdContentDemand;
+    isHistoricalSessionDemandCurrent?: () => boolean;
     serverId?: string | null;
     activeCredentials: AuthCredentials;
     sessionKey?: string | null;
@@ -638,6 +646,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
             sessionId: params.sessionId,
             prefetched: params.prefetched,
             contentDemand: params.contentDemand,
+            isHistoricalSessionDemandCurrent: params.isHistoricalSessionDemandCurrent,
             serverId: params.serverId ?? null,
             credentials: params.activeCredentials,
             accountCurrentness: accountCurrentnessSource.peek(),
@@ -718,6 +727,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
         sessionId: params.sessionId,
         prefetched: params.prefetched,
         contentDemand: params.contentDemand,
+        isHistoricalSessionDemandCurrent: params.isHistoricalSessionDemandCurrent,
         serverId: context.targetServerId,
         credentials: context.credentials,
         accountCurrentness: accountCurrentnessSource.peek(),

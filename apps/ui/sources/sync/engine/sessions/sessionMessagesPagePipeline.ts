@@ -53,6 +53,8 @@ export type MessageDecryptBatchOptions = {
 };
 
 export type SessionMessagesPageOptions = MessageDecryptBatchOptions & {
+    isHistoricalSessionDemandCurrent?: () => boolean;
+    signal?: AbortSignal;
     applyMessageMetadata?: (sessionId: string, updates: readonly TranscriptMessageMetadataUpdate[]) => void;
     isCurrent?: () => boolean;
     sessionEncryptionMode?: SessionMessagesEncryptionMode;
@@ -287,7 +289,7 @@ async function decryptMessagesInBatchesWithTelemetry(
     direction: MessagePageDirection,
     encryption: SessionMessagesEncryption,
     messages: SessionMessageV1[],
-    options: MessageDecryptBatchOptions & Pick<DecryptOptions, 'onAuthenticationFailure'> & Pick<SessionMessagesPageOptions, 'isCurrent'>,
+    options: MessageDecryptBatchOptions & Pick<DecryptOptions, 'onAuthenticationFailure'> & Pick<SessionMessagesPageOptions, 'isCurrent' | 'isHistoricalSessionDemandCurrent' | 'signal'>,
 ): Promise<Array<DecryptedSessionMessage | null>> {
     const batchSize = resolveMessageDecryptBatchSize(direction, options);
     return syncPerformanceTelemetry.measureAsync(
@@ -333,13 +335,17 @@ function measureMessageNormalization<T>(
 async function decryptMessagesInBatches(
     encryption: SessionMessagesEncryption,
     messages: SessionMessageV1[],
-    options: MessageDecryptBatchOptions & Pick<DecryptOptions, 'onAuthenticationFailure'> & Pick<SessionMessagesPageOptions, 'isCurrent'>,
+    options: MessageDecryptBatchOptions & Pick<DecryptOptions, 'onAuthenticationFailure'> & Pick<SessionMessagesPageOptions, 'isCurrent' | 'isHistoricalSessionDemandCurrent' | 'signal'>,
     batchSize: number,
 ): Promise<Array<DecryptedSessionMessage | null>> {
     if (messages.length === 0 || options.isCurrent?.() === false) return [];
 
+    const readOptions = (start: number): DecryptOptions => ({
+        onAuthenticationFailure: (index) => options.onAuthenticationFailure?.(start + index),
+        ...(options.isHistoricalSessionDemandCurrent?.() ? { historicalSessionDemand: true, signal: options.signal } : {}),
+    });
     if (batchSize >= messages.length) {
-        return encryption.decryptMessages(messages, { onAuthenticationFailure: options.onAuthenticationFailure });
+        return encryption.decryptMessages(messages, readOptions(0));
     }
 
     const yieldDelayMs = normalizeNonNegativeInteger(options.messageDecryptYieldDelayMs, 0);
@@ -353,9 +359,7 @@ async function decryptMessagesInBatches(
         }
         if (options.isCurrent?.() === false) break;
         const batch = messages.slice(start, start + batchSize);
-        decryptedMessages.push(...await encryption.decryptMessages(batch, {
-            onAuthenticationFailure: (index) => options.onAuthenticationFailure?.(start + index),
-        }));
+        decryptedMessages.push(...await encryption.decryptMessages(batch, readOptions(start)));
     }
 
     return decryptedMessages;
