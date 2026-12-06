@@ -5647,6 +5647,10 @@ The headless filesystem client requires finite admission for downloads and
 copy source reads when the protected writer profile is active. It reports the
 refusal and uses the existing completion path to release the prepared export.
 
+The UI uses the same finite admission for prepared filesystem uploads and
+copy destinations while the protected writer profile is active. If admission
+is unavailable, the UI aborts the staged import before reading or sending data.
+
 ### Machine metadata + daemon state
 
 The 0.3 Machine data-key reader dispatches by the exact stored envelope tag

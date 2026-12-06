@@ -1,4 +1,5 @@
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { FilesystemUploadOutputSchema, FilesystemTransferCancelOutputSchema, type FilesystemPreparedCopyInput, type FilesystemUploadOutput } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { randomUUID } from '@/platform/randomUUID';
 import { callFilesystemTransferAction } from './filesystemTransferActionClient';
@@ -22,7 +23,13 @@ import {
     DirectTransferHttpStatusError,
     DirectTransferRequestTimeoutError,
 } from './directTransferEndpointRetry';
-import { rebaseMachineCarrierHttpEndpoint, type MachineCarrierHttpLease, type MachineCarrierHttpRequester } from './machineCarrierHttpLease';
+import {
+    MACHINE_CARRIER_REQUIRED_TRANSFER_ERROR,
+    MACHINE_CARRIER_UNAVAILABLE_ERROR_CODE,
+    rebaseMachineCarrierHttpEndpoint,
+    type MachineCarrierHttpLease,
+    type MachineCarrierHttpRequester,
+} from './machineCarrierHttpLease';
 import { createEncryptedTransferChunkEnvelope, createFiniteUploadSender } from './transferChunkEncryption';
 
 export type ComposerMediaStageUploadRequest = Readonly<{
@@ -527,7 +534,10 @@ export async function prepareDirectImportSession(params: Readonly<{
     }
 
     const uploadId = typeof prepare.uploadId === 'string' ? prepare.uploadId.trim() : '';
-    const failOwnedSession = async (failure: DirectImportPrepareFailure): Promise<DirectImportPrepareFailure> => {
+    const failOwnedSession = async (
+        failure: DirectImportPrepareFailure,
+        preparedSession?: PreparedDirectImportSession,
+    ): Promise<DirectImportPrepareFailure> => {
         await releasePreacquiredCarrier();
         if (!uploadId) {
             return failure;
@@ -537,6 +547,7 @@ export async function prepareDirectImportSession(params: Readonly<{
             ...(typeof params.serverId === 'string' ? { serverId: params.serverId } : {}),
             ...(params.accountId ? { accountId: params.accountId } : {}),
             uploadId,
+            preparedSession,
             timeoutMs: params.timeoutMs,
             ...(params.request.t === 'session_file_upload_v1' ? { filesystemRootPath: params.request.workingDirectory } : {}),
         }) ?? failure;
@@ -632,23 +643,32 @@ export async function prepareDirectImportSession(params: Readonly<{
             : { success: false, error: 'Direct import endpoints unavailable' });
     }
 
-    return {
-        success: true,
-        session: {
-            uploadId,
-            destDisplayPath: prepare.destDisplayPath,
-            expectedSizeBytes: prepare.expectedSizeBytes,
-            chunkSizeBytes,
-            recipientPublicKeyBase64,
-            expiresAt: prepare.expiresAt,
-            baseUrls,
-            ...(params.request.t === 'session_file_upload_v1' ? { filesystemRootPath: params.request.workingDirectory } : {}),
-            ...(preparedCarrier && preparedCarrier.kind !== 'native_http' ? { request: preparedCarrier.request } : {}),
-            ...(preparedCarrier ? { carrierKind: preparedCarrier.kind } : {}),
-            ...(preparedCarrier?.finiteAdmission ? { finiteAdmission: preparedCarrier.finiteAdmission } : {}),
-            ...(preparedCarrier ? { releaseCarrier: preparedCarrier.release } : {}),
-        },
+    const session: PreparedDirectImportSession = {
+        uploadId,
+        destDisplayPath: prepare.destDisplayPath,
+        expectedSizeBytes: prepare.expectedSizeBytes,
+        chunkSizeBytes,
+        recipientPublicKeyBase64,
+        expiresAt: prepare.expiresAt,
+        baseUrls,
+        ...(params.request.t === 'session_file_upload_v1' ? { filesystemRootPath: params.request.workingDirectory } : {}),
+        ...(preparedCarrier && preparedCarrier.kind !== 'native_http' ? { request: preparedCarrier.request } : {}),
+        ...(preparedCarrier ? { carrierKind: preparedCarrier.kind } : {}),
+        ...(preparedCarrier?.finiteAdmission ? { finiteAdmission: preparedCarrier.finiteAdmission } : {}),
+        ...(preparedCarrier ? { releaseCarrier: preparedCarrier.release } : {}),
     };
+    if (pqcWriterActivationEnabled && session.filesystemRootPath !== undefined && !session.finiteAdmission) {
+        try {
+            return await failOwnedSession({
+                success: false,
+                error: MACHINE_CARRIER_REQUIRED_TRANSFER_ERROR,
+                errorCode: MACHINE_CARRIER_UNAVAILABLE_ERROR_CODE,
+            }, session);
+        } finally {
+            await Promise.resolve(session.releaseCarrier?.()).catch(() => undefined);
+        }
+    }
+    return { success: true, session };
 }
 
 export function createDirectImportChunkWriter(session: PreparedDirectImportSession) {

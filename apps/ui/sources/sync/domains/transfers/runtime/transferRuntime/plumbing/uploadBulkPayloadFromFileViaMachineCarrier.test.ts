@@ -2,6 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const prepareImportSessionMock = vi.hoisted(() => vi.fn());
 const resolveMachineCarrierRouteMock = vi.hoisted(() => vi.fn());
+const writerActivation = vi.hoisted(() => ({ enabled: false }));
+vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({
+    get pqcWriterActivationEnabled() { return writerActivation.enabled; },
+}));
 
 // The Home profile and credential stores are device persistence boundaries;
 // captureLazyActionAccountContext and its actual lifetime remain real.
@@ -35,6 +39,8 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/guardedMachineRpc', () => 
 // modules this graph already pulled in.
 vi.mock('./machineCarrierHttpLease', () => ({
     MACHINE_CARRIER_INTERRUPTED_TRANSFER_ERROR: 'The direct machine connection was interrupted. Retry the transfer.',
+    MACHINE_CARRIER_REQUIRED_TRANSFER_ERROR: 'A machine connection is required.',
+    MACHINE_CARRIER_UNAVAILABLE_ERROR_CODE: 'machine_carrier_unavailable',
     MACHINE_CARRIER_TRANSPORT_FAILED_ERROR_CODE: 'machine_carrier_transport_failed',
     rebaseMachineCarrierHttpEndpoint: () => {
         throw new Error('a selected browser stream carrier never rebases a native loopback origin');
@@ -59,6 +65,63 @@ describe('uploadBulkPayloadFromFileViaMachineCarrier', () => {
         prepareImportSessionMock.mockReset();
         resolveMachineCarrierRouteMock.mockReset();
         resetRuntimeFetch();
+        writerActivation.enabled = false;
+    });
+
+    it.each([0, 1])('refuses a protected %i-byte filesystem upload without finite admission', async sizeBytes => {
+        writerActivation.enabled = true;
+        let sessionActive = false;
+        const effects: string[] = [];
+        prepareImportSessionMock.mockImplementation(async ({ method }) => {
+            if (method === 'daemon.filesystem.upload') {
+                sessionActive = true;
+                return {
+                    success: true, uploadId: 'protected-upload', destDisplayPath: '/repo/protected.bin',
+                    expectedSizeBytes: sizeBytes, chunkSizeBytes: 1,
+                    recipientPublicKeyBase64: Buffer.alloc(32, 7).toString('base64'), expiresAt: 5_000,
+                    endpointCandidates: [{ kind: 'http', url: 'http://127.0.0.1:46001/machine-transfers/direct/imports/protected-upload', expiresAt: 5_000 }],
+                };
+            }
+            throw new Error(`unexpected Machine action ${method}`);
+        });
+        resolveMachineCarrierRouteMock.mockResolvedValue({
+            kind: 'iroh_peer', serverId: 'server-1', carrierKind: 'browser_stream',
+            acquire: async () => ({
+                kind: 'browser_stream' as const,
+                request: async (target: RequestInfo | URL) => {
+                    const path = new URL(String(target)).pathname;
+                    effects.push(path);
+                    if (path.endsWith('/abort')) {
+                        sessionActive = false;
+                        return Response.json({ success: true });
+                    }
+                    return Response.json(String(target).includes('/finalize')
+                        ? { success: true, finalized: { success: true, path: '/repo/protected.bin', sizeBytes }, sha256: 'sha256:accepted' }
+                        : { success: true });
+                },
+                release: async () => { effects.push('release-carrier'); },
+            }),
+        });
+
+        const result = await uploadBulkPayloadFromFileViaMachineCarrier<FileUploadResponse>({
+            callAdmittedAction: callAdmittedFilesystemTransferActionRpc,
+            machineId: 'machine-1', serverId: 'server-1',
+            fileReader: {
+                sizeBytes,
+                readBytes: async () => { effects.push('read-bytes'); return Uint8Array.of(7); },
+                close: async () => { effects.push('close-reader'); },
+            },
+            directImportRequest: {
+                t: 'session_file_upload_v1', workingDirectory: '/repo',
+                path: 'protected.bin', sizeBytes, overwrite: false,
+            },
+        });
+
+        expect.soft(result).toMatchObject({ success: false, errorCode: 'machine_carrier_unavailable' });
+        expect.soft(effects).toEqual([
+            '/machine-transfers/direct/imports/protected-upload/abort', 'release-carrier', 'close-reader',
+        ]);
+        expect(sessionActive).toBe(false);
     });
 
     it('scopes the finalize-recovery carrier acquisition to the recovery instead of the completed upload', async () => {
