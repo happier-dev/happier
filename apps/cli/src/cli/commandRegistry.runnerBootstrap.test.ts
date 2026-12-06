@@ -1,7 +1,9 @@
 import fastify from 'fastify';
+import { execFile } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
@@ -15,7 +17,7 @@ import { acquireSessionRunnerLock } from '@/daemon/sessionRunnerLock';
 import { logger } from '@/ui/logger';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY } from '@/agent/runtime/session/process/agentRuntimeRunnerEnvironment';
-import { ensureMergedAgentCommandRegistryLoaded, findCommandDispatchDescriptor } from './commandRegistry';
+import { ensureMergedAgentCommandRegistryLoaded, findCommandDispatchDescriptor, loadAdmittedRunnerAgentCommandCatalog } from './commandRegistry';
 import { dispatchCli } from './dispatch';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
@@ -44,6 +46,41 @@ function createRecordedAdmittedBootstrap(backendId: string, manifest: typeof cod
 }
 
 describe('admitted runner command selection', () => {
+  it('selects the admitted command without loading the general contribution registry', async () => {
+    const repo = resolve(import.meta.dirname, '../../../..');
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-runner-command-load-'));
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+    env.patch({ HAPPIER_HOME_DIR: happyHomeDir });
+    reloadConfiguration();
+    const bootstrap = await createRecordedAdmittedBootstrap('codex', codexManifest);
+    try {
+      const script = `
+        import { registerHooks } from 'node:module';
+        let registryLoads = 0;
+        registerHooks({ load(url, context, next) {
+          if (url.endsWith('/plugins/projection/registry/createResolvedContributionRegistry.ts')) registryLoads++;
+          return next(url, context);
+        }});
+        const { loadAdmittedRunnerAgentCommandCatalog, findCommandDispatchDescriptor } =
+          await import('./apps/cli/src/cli/commandRegistry.ts');
+        await loadAdmittedRunnerAgentCommandCatalog(process.argv[1]);
+        console.log(JSON.stringify({ command: findCommandDispatchDescriptor('codex')?.command, registryLoads }));
+      `;
+      const { stdout } = await promisify(execFile)(process.execPath, [
+        '--conditions=happier-source', '--import', resolve(repo, 'packages/cli-common/registerSourceRuntime.mjs'),
+        '--input-type=module', '-e', script, bootstrap.authorization.bootstrapFilePath,
+      ], { cwd: repo, env: { ...process.env, TSX_TSCONFIG_PATH: resolve(repo, 'apps/cli/tsconfig.json') } });
+      const result = JSON.parse(stdout.trim());
+      expect(result.command).toBe('codex');
+      expect(result.registryLoads).toBe(0);
+    } finally {
+      await bootstrap.cleanupBootstrapFile();
+      env.restore();
+      reloadConfiguration();
+      await rm(happyHomeDir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
   it.each([
     { backendId: 'ohMyPi', command: 'ohmypi', manifest: ohMyPiManifest },
     { backendId: 'codex', command: 'codex', manifest: codexManifest },
@@ -166,8 +203,7 @@ describe('admitted runner command selection', () => {
 
       // The carrier projects one admitted Agent; it cannot select a different
       // command or discover more Agents through the child's Account credentials.
-      await ensureMergedAgentCommandRegistryLoaded({ happyHomeDir, commandRoot: 'claude',
-        runnerBootstrapFilePath: bootstrap.authorization.bootstrapFilePath });
+      await loadAdmittedRunnerAgentCommandCatalog(bootstrap.authorization.bootstrapFilePath);
       expect(findCommandDispatchDescriptor('claude')).toBeNull();
       expect(accountAdmissions).toBe(0);
     } finally {

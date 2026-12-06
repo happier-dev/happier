@@ -191,7 +191,9 @@ export function listRegisteredCommandSurfaceEntries(): readonly CommandSurfaceDe
   ]);
 }
 
-function syncAgentCommandRegistryFromCatalogSnapshot(registry: ResolvedContributionRegistry): void {
+type AgentCommandCatalog = Pick<ResolvedContributionRegistry, 'agentDefinitionsById' | 'catalogEntriesById' | 'pluginEnablementById'>;
+
+function syncAgentCommandRegistryFromCatalogSnapshot(registry: AgentCommandCatalog): void {
   for (const key of dynamicAgentCommandKeys) {
     delete mutableCommandRegistry[key];
     delete mutableCommandPolicies[key];
@@ -516,30 +518,32 @@ export function resolveCommandDispatchRegistry(): CommandDispatchRegistry {
   );
 }
 
+export async function loadAdmittedRunnerAgentCommandCatalog(bootstrapFilePath: string): Promise<AgentCommandCatalog> {
+  const [{ readRunnerAgentSessionBootstrap }, { projectManifestAgentContribution }] = await Promise.all([
+    import('@/agent/runtime/session/process/runnerAgentSessionBootstrap'),
+    import('@/plugins/projection/registry/projectManifestAgentContribution'),
+  ]);
+  const { descriptor } = await readRunnerAgentSessionBootstrap(bootstrapFilePath);
+  if (!descriptor.agentDeclaration) throw new Error('Runner Agent declaration is unavailable');
+  // The receiving daemon already admitted this declaration. The runner needs only
+  // its Agent view for command selection and keeps the launch's runtime authority.
+  const agent = projectManifestAgentContribution({
+    ...descriptor.agentDeclaration,
+    pluginId: descriptor.pluginId,
+    sessionRuntimeId: descriptor.backendId,
+  });
+  const catalog = {
+    agentDefinitionsById: new Map([[agent.id, agent]]),
+    catalogEntriesById: agent.catalogEntry ? { [agent.id]: agent.catalogEntry } : {},
+  } satisfies AgentCommandCatalog;
+  syncAgentCommandRegistryFromCatalogSnapshot(catalog);
+  return catalog;
+}
+
 export async function ensureMergedAgentCommandRegistryLoaded(params: Readonly<{
   happyHomeDir?: string;
   commandRoot?: string;
-  runnerBootstrapFilePath?: string;
 }> = {}): Promise<ResolvedContributionRegistry> {
-  if (params.runnerBootstrapFilePath) {
-    const [{ readRunnerAgentSessionBootstrap }, { projectManifestAgentContribution }, { createResolvedContributionRegistry }] = await Promise.all([
-      import('@/agent/runtime/session/process/runnerAgentSessionBootstrap'),
-      import('@/plugins/projection/registry/projectManifestAgentContribution'),
-      import('@/plugins/projection/registry/createResolvedContributionRegistry'),
-    ]);
-    const { descriptor } = await readRunnerAgentSessionBootstrap(params.runnerBootstrapFilePath);
-    if (!descriptor.agentDeclaration) throw new Error('Runner Agent declaration is unavailable');
-    // This is the daemon's already-admitted declaration, used only to select
-    // the command. Runtime operations still claim the existing runner authority.
-    // The child must not perform a new Account admission with Session credentials.
-    const registry = createResolvedContributionRegistry({ agents: [projectManifestAgentContribution({
-      ...descriptor.agentDeclaration,
-      pluginId: descriptor.pluginId,
-      sessionRuntimeId: descriptor.backendId,
-    })] });
-    syncAgentCommandRegistryFromCatalogSnapshot(registry);
-    return registry;
-  }
   if (mergedAgentCommandRegistryPromise) {
     const pendingRoot = mergedAgentCommandRegistryRoot;
     const registry = await mergedAgentCommandRegistryPromise;

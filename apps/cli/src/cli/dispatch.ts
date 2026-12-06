@@ -5,6 +5,7 @@ import {
   ensureMergedAgentCommandRegistryLoaded,
   findCommandDispatchDescriptor,
   isAgentCliCommandRoot,
+  loadAdmittedRunnerAgentCommandCatalog,
   resolveAdmittedActionCliCommand,
   resolvePluginCommandTmuxMode,
   type CommandContext,
@@ -425,7 +426,7 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
     : undefined;
   let commandDescriptor = subcommand ? findCommandDispatchDescriptor(subcommand) : null;
   let mergedCommandRegistryForSubcommand = false;
-  let standaloneAgentCatalog: Awaited<ReturnType<typeof ensureMergedAgentCommandRegistryLoaded>> | undefined;
+  let standaloneAgentCatalog: Awaited<ReturnType<typeof loadAdmittedRunnerAgentCommandCatalog>> | undefined;
 
   if (
     !commandDescriptor
@@ -437,9 +438,9 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
   }
 
   if (subcommand && (!commandDescriptor || runnerBootstrapFilePath)) {
-    standaloneAgentCatalog = await ensureMergedAgentCommandRegistryLoaded({ commandRoot: subcommand,
-      ...(runnerBootstrapFilePath ? { runnerBootstrapFilePath } : {}),
-    });
+    standaloneAgentCatalog = runnerBootstrapFilePath
+      ? await loadAdmittedRunnerAgentCommandCatalog(runnerBootstrapFilePath)
+      : await ensureMergedAgentCommandRegistryLoaded({ commandRoot: subcommand });
     mergedCommandRegistryForSubcommand = true;
     commandDescriptor = findCommandDispatchDescriptor(subcommand);
   }
