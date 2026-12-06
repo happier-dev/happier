@@ -5209,4 +5209,66 @@ it('renders the Environment page Server header fact with plain prefix and clicka
   }
 });
 
+it('preserves controllerMachineId: null when opening Use a platform for a Home-hosted Environment (ODEPLOY-FIX-W2C-PLATFORMS)', async () => {
+  const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+  const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+  const { createDeploymentTargetsTestPlugin, DEPLOYMENT_TARGETS_TEST_EXECUTION } = await import('./deploymentPlatformTargetPlugin.testFixture');
+  const { DeploymentHostedCredentialField } = await import('./DeploymentHostedCredentialField');
+  const { ModalProvider, Modal } = await import('@/modal');
+  const authored = createDeploymentTargetsTestPlugin('com.example.hosted-detail-platform', undefined, { emptyChoices: true });
+  const context = await captureLazyActionAccountContext(scope.serverId);
+  const installed = await installPortableAccountPluginReleaseForTest({
+    manifest: authored.manifest,
+    activate: api => authored.activateAccount(api, DEPLOYMENT_TARGETS_TEST_EXECUTION.account),
+    accountLifetime: context.accountLifetime,
+    publishProjection: true,
+  });
+  const base = createDeploymentEnvironmentDetailV1({
+    environment: createDeploymentEnvironmentHeaderV1({
+      serverId: scope.serverId,
+      controllerMachineId: null,
+      runtimeTargetLinkId: undefined,
+    }),
+    targetLinks: [],
+  });
+  const detail = {
+    ...base,
+    content: { ...base.content, definition: { kind: 'repository' as const, ref: 'main' } },
+  };
+  const { controller } = controllerFor({ detail });
+  let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+  try {
+    screen = await renderScreen(
+      <ModalProvider>
+        <DeploymentEnvironmentDetail
+          controller={controller}
+          environmentId={detail.environment.id}
+          demand={shown}
+          accountId={scope.accountId}
+          serverId={scope.serverId}
+          phone={false}
+          deploy={null}
+          disposition={{ deleteEnvironment: vi.fn(), unlink: vi.fn(), teardown: vi.fn(), link: vi.fn(), setBindings: vi.fn() }}
+          platformLink={{ checkPlatformTarget: vi.fn(), inspectPlatformTarget: vi.fn(), link: vi.fn() }}
+          review={noReview}
+          onOpenReceipt={() => {}}
+          lifetime={context.accountLifetime}
+        />
+      </ModalProvider>,
+    );
+    await waitForContent(screen, 'project-deployments.environment.unavailable.noTarget.action');
+    await screen.pressByTestIdAsync('project-deployments.environment.unavailable.noTarget.action');
+    await waitForContent(screen, 'project-deployments.platform.choice');
+    // Home-hosted Environments (controllerMachineId: null) use a saved Home token and never enable Machine-only Create new.
+    expect(screen.findAllByType(DeploymentHostedCredentialField).length).toBeGreaterThan(0);
+    expect(screen.findByTestId('project-deployments.platform.mode')).toBeNull();
+  } finally {
+    await act(async () => Modal.hideAll());
+    await screen?.unmount();
+    controller.retire();
+    installed.dispose();
+    context.dispose();
+  }
+});
+
 });

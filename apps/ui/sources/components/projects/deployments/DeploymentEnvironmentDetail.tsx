@@ -1057,7 +1057,7 @@ export const DeploymentEnvironmentDetail = React.memo(
         initialTargetKey: initialTargetKey ?? null,
         name: detail.content.name,
         environment: { id: detail.environment.id, revision: detail.environment.revision,
-          projectSourceId: detail.environment.projectSourceId, controllerMachineId: controllerMachineId ?? undefined,
+          projectSourceId: detail.environment.projectSourceId, controllerMachineId,
           definition: detail.content.definition.kind === 'repository' ? detail.content.definition : { kind: 'stored' } },
         ownerAccountId: props.accountId,
         lifetime,

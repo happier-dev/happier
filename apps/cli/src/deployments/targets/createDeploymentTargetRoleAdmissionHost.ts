@@ -10,7 +10,7 @@ import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountA
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import type { StoredCredentials } from '@/persistence';
@@ -119,7 +119,12 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
             const signed = await projection.createRequestHeaders({ ...request,
                 effectActionId: requesterOperation?.deploymentChild?.actionId ?? authorization!.binding.actionId,
                 ...(current.signal ? { signal: current.signal } : {}) });
-            return signed ? { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...signed } : null;
+            const mode = authorization?.requesterAccountProjection?.accountEncryptionMode
+                ?? projection.accountEncryptionMode
+                ?? authorization?.binding.accountEncryptionMode;
+            return signed ? { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+                ...(mode === undefined ? {} : { [requesterAccountEncryptionMode]: mode }),
+                ...signed } : null;
         }
         return { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${credentials.token}` };
     };

@@ -1061,3 +1061,71 @@ it('B5.1: reuses daemon connectedAccountPurposes & serverFeaturesSnapshot for ow
         fetchSpy.mockRestore();
     }
 });
+
+it('carries admitted requesterAccountEncryptionMode on signed requesterHttpProjection owner Artifact reads (ODEPLOY-FIX-W2C-PLATFORMS)', async () => {
+    const stored = createDeploymentTargetRoleAdmissionFixture('projects.provisionOptions');
+    const header = { ...stored.state.environment.environment, controllerMachineId: 'controller' };
+    const app = fastify();
+    registerAccountHomeHttp(app, { accountId: 'owner-account', serverId: 'home' });
+    const artifacts = registerAccountArtifactRoutes(app, 'owner-account', { encryptionMode: 'plain' });
+    artifacts.seed(header.contentArtifactId,
+        encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: 'Environment' }),
+        encodePlainArtifactStoredContent({ body: JSON.stringify(stored.state.environment.content) }));
+    app.get('/v1/deployments/environments/:environmentId', async () => ({ ok: true, environment: header, targetLinks: [] }));
+    const restore = installAxiosFastifyAdapter({ app, origin: 'https://signed-owner-artifact.test' });
+    try {
+        const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner-account' })).toString('base64url')}.signature`;
+        const parsed = ExternalActionExecutionAuthorizationV1Schema.parse({
+            v: 1,
+            token: 'fixture-signed-external-action-token',
+            binding: {
+                serverIdentityId: 'home',
+                accountId: 'owner-account',
+                authentication: { kind: 'account', tokenEpoch: 0 },
+                accountEncryptionMode: 'plain',
+                machineId: 'controller',
+                installationId: 'installation-controller',
+                custodianAccountId: 'owner-account',
+                actionId: ACTION_INVOKE_ACTION_ID_V1,
+                requestId: 'req-signed-owner-artifact',
+                requestEnvelopeDigest: 'e'.repeat(43),
+                target: { kind: 'machine', machineId: 'controller' },
+            },
+        });
+        const context: ActionExecutorContext = {
+            externalActionExecutionAuthorization: {
+                ...parsed,
+                requesterHttpProjection: {
+                    accountId: 'owner-account',
+                    serverId: 'home',
+                    serverIdentityId: 'home',
+                    serverHttpBaseUrl: 'https://signed-owner-artifact.test',
+                    accountEncryptionMode: 'plain' as const,
+                    isCurrent: async () => true,
+                    // Real signed projections return proof headers without a Bearer Authorization header.
+                    createRequestHeaders: async () => ({ 'x-happier-action-proof': 'signed-proof' }),
+                },
+            } as never,
+        };
+        const host = await createDeploymentTargetRoleAdmissionHost(context, {
+            resolveRequesterIdentity: stored.host.resolveRequesterIdentity,
+            readCurrentMachineId: () => 'controller',
+            accountExecution: {
+                credentials: { token, encryption: null },
+                serverUrl: 'https://signed-owner-artifact.test',
+                serverIdentityId: 'home',
+                isCurrent: async () => true,
+            },
+        });
+        if (!host) throw new Error('Expected signed Account host');
+        const detail = await readDeploymentTargetEnvironmentForHost({
+            serverId: 'home',
+            environmentId: header.id,
+            context,
+        }, host);
+        expect(detail.content).toEqual(stored.state.environment.content);
+    } finally {
+        restore();
+        await app.close();
+    }
+});
