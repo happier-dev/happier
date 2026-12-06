@@ -119,7 +119,13 @@ export type ContextualStartSource = Readonly<{
 }>;
 
 /** One admissibility decision and one presentation over the domain owner's supplied choices. */
-export function useContextualStartComposer(source: ContextualStartSource, admissible: ContextualStartAdmissibleSet) {
+export function useContextualStartComposer(source: ContextualStartSource, admissible: ContextualStartAdmissibleSet): {
+    source: ContextualStartSource;
+    admissible: ContextualStartAdmissibleSet;
+    where: ContextualStartSource['where'];
+    rootStep: SelectionListStep;
+    selectedIds: ContextualStartSource['selectedIds'];
+} {
     const rootStep = React.useMemo<SelectionListStep>(() => {
         const sections = source.sections.filter(entry => admissible.who.includes(entry.category)).map(entry => entry.section);
         return { id: 'contextual-start-who', sections,
