@@ -5,7 +5,7 @@ import type { ResourceAccessLevelV1, ResourceCallerAccessV1, ResourceRecipientKe
 import { isLegacyEncryptedDataKeyEnvelopeV1, parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { isTeamPrincipalRoleV1, TEAM_PRINCIPAL_ROLES_V1, type TeamRoleV1 } from '@happier-dev/protocol/teams';
-import { classicalRecipientEnvelopeWriteFilter, deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadiness,
+import { canWriteClassicalRecipientEnvelopeSetInTx, classicalRecipientEnvelopeWriteFilter, deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadiness,
     type AccountRecipientEnvelopeReadinessRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { projectRecipientContentKey, RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import type { Tx } from '@/storage/inTx';
@@ -625,13 +625,13 @@ export function validateResourceRecipientEnvelopeCommit(input: Readonly<{
 }
 
 /** Account conversion prepares one complete target key set; the target owner's first-key proof supplies its binding. */
-export function validateResourceAccountEncryptionMigrationKeys(input: Readonly<{
+export async function validateResourceAccountEncryptionMigrationKeysInTx(tx: Tx, input: Readonly<{
     ownerAccountId: string;
     toMode: 'plain' | 'e2ee';
     ownerContentPublicKeyFingerprint?: string | null;
     recipients: readonly ReturnType<typeof projectResourceRecipientCensusRow>[];
     recipientKeyEnvelopes?: readonly ResourceRecipientKeyEnvelopeInputV1[];
-}>): boolean {
+}>): Promise<boolean> {
     const envelopes = input.recipientKeyEnvelopes;
     if (!envelopes) return false;
     if (input.toMode === 'plain') return envelopes.length === 0;
@@ -648,7 +648,7 @@ export function validateResourceAccountEncryptionMigrationKeys(input: Readonly<{
         if (envelope.recipientAccountId !== input.ownerAccountId
             && expected.get(envelope.recipientAccountId) !== envelope.recipientContentPublicKeyFingerprint) return false;
     }
-    return true;
+    return canWriteClassicalRecipientEnvelopeSetInTx(tx, expected.keys());
 }
 
 export interface ResourceRecipientEnvelopeStorageAdapter<Envelope extends ResourceRecipientKeyEnvelopeInputV1> extends ResourceGrantStorageAdapter {

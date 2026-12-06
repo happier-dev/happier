@@ -1,7 +1,7 @@
 import * as privacyKit from 'privacy-kit';
 import type { AccountEncryptionMigrateTodosInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
 import type { ResourceRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
-import { validateResourceAccountEncryptionMigrationKeys } from '@/app/teams/resourceGrantAccess';
+import { validateResourceAccountEncryptionMigrationKeysInTx } from '@/app/teams/resourceGrantAccess';
 import { classifyAccountJsonKvStoredContent } from '@/app/kv/accountJsonKvStoredContent';
 import { TASK_DISCUSSION_ID_PREFIX, taskRowIdForDiscussion } from '@/app/discussions/taskDiscussionIdentity';
 import type { Tx } from '@/storage/inTx';
@@ -81,7 +81,7 @@ export async function validateTaskAccountEncryptionMigrationKeysInTx(tx: Tx, inp
     const census = await readTaskRecipientCensusInTx(tx, { actorAccountId: input.accountId,
         ownerAccountId: input.accountId, taskId: input.row.key.slice('todo.'.length) });
     if (!census.ok) return false;
-    return validateResourceAccountEncryptionMigrationKeys({ ownerAccountId: input.accountId, toMode: input.toMode,
+    return validateResourceAccountEncryptionMigrationKeysInTx(tx, { ownerAccountId: input.accountId, toMode: input.toMode,
         ownerContentPublicKeyFingerprint: input.ownerContentPublicKeyFingerprint, recipients: census.value.recipients,
         recipientKeyEnvelopes: envelopes });
 }

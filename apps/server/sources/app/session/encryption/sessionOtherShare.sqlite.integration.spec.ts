@@ -51,6 +51,15 @@ import { storeWorkflowRunInitialKeyEnvelopesInTx } from "@/app/workflows/workflo
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAcceptedSnapshot";
+import { PluginManifestV2Schema } from "@happier-dev/protocol";
+import { PLUGIN_COLLECTION_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1, sealPluginCollectionPrivatePayloadV1 } from "@happier-dev/protocol/plugins/data/collectionsV1";
+import { readPluginsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
+import { createPluginAvailabilityOperations } from "@/app/plugins/availability/operations";
+import { migrateAccountJsonKvEncryptionInTx } from "@/app/kv/migrateAccountJsonKvEncryptionInTx";
+import { applyPluginCollectionAccountEncryptionTransitionInTx } from "@/app/plugins/data/collections/accountEncryptionTransition";
+import { mutatePluginCollectionInTx } from "@/app/plugins/data/collections/mutation";
+import { setCollectionGrant } from "@/app/plugins/data/collections/sharingAccessService";
+import { setTaskGrantInTx } from "@/app/todos/taskAccessService";
 
 import { readSessionDataKeyEnvelopeInTx, writeSessionDataKeyEnvelopeInTx } from "./sessionDataKeyEnvelopePersistence";
 import { applySessionDataKeyEnvelopes } from "./sessionDataKeyEnvelopeService";
@@ -332,6 +341,85 @@ describe("protected Session share", () => {
             expect(admission).toEqual({ ok: false, error: "discussion_invalid_recipient_envelope" });
             const newPredecessorEnvelope = encodeRecipientKey(legacyContentPublicKey);
             const predecessorFingerprint = computeContentPublicKeyFingerprint(legacyContentPublicKey);
+            const taskId = randomUUID();
+            const privateTask = { t: "encrypted", c: nested };
+            const task = await db.userKVStore.create({ data: {
+                accountId: recipient.id, key: `todo.${taskId}`, version: 1,
+                value: new TextEncoder().encode(JSON.stringify(privateTask)),
+            } });
+            const taskGrant = await inTx(async tx => setTaskGrantInTx(tx, {
+                actorAccountId: recipient.id, ownerAccountId: recipient.id, taskId,
+                authentication: createPresentUserSessionAccessAuthentication(),
+                request: {
+                    principal: { kind: "account", accountId: discussionOwner.id }, accessLevel: "edit",
+                    promotion: {
+                        expectedVersion: 1,
+                        content: { t: "encrypted", k: "task", c: encodeBase64(await sealSessionDataKeyBundleV0(payload, dataKey)) },
+                        ownerKeyEnvelope: { recipientAccountId: recipient.id, encryptedDataKey: newPredecessorEnvelope,
+                            recipientContentPublicKeyFingerprint: predecessorFingerprint },
+                        recipientKeyEnvelopes: [],
+                    },
+                },
+            }));
+            expect.soft(taskGrant).toEqual({ ok: false, error: "task_invalid_recipient_envelope" });
+            expect.soft(await db.taskKeyEnvelope.count({ where: { taskId: task.id } })).toBe(0);
+            expect.soft(await db.taskGrant.count({ where: { taskId: task.id } })).toBe(0);
+            expect.soft(await db.userKVStore.findUniqueOrThrow({ where: { id: task.id }, select: { version: true } }))
+                .toEqual({ version: 1 });
+            const manifest = PluginManifestV2Schema.parse({
+                schemaVersion: 2, id: "example.rotation-sharing", version: "1.0.0", displayName: "Rotation fixture",
+                engines: { happier: "^1.0.0" }, runtime: { apiVersion: 1 },
+                contributes: { accountCollections: [{
+                    id: "records", schemaVersion: 1, rowIdField: "id",
+                    schema: { type: "object", properties: {
+                        id: { type: "string", maxLength: 256 }, title: { type: "string", maxLength: 256 },
+                        note: { type: "string", maxLength: 256 },
+                    }, required: ["id", "title", "note"], additionalProperties: false },
+                    serverReadable: ["title"],
+                    indexes: [{ id: "by-title", fields: [{ field: "title", direction: "asc" }] }],
+                }] },
+            });
+            await createPluginAvailabilityOperations().claimCollectionWriters({ accountId: recipient.id, input: { manifest } });
+            const collectionId = "records";
+            const contract = await db.pluginCollectionContract.findFirstOrThrow({ where: { pluginId: manifest.id, collectionId } });
+            const address = { pluginId: manifest.id, collectionId, rowId: randomUUID(), ownerAccountId: recipient.id };
+            const authentication = createPresentUserSessionAccessAuthentication();
+            const privatePayload = { note: "Current Account payload" };
+            const created = await inTx(tx => mutatePluginCollectionInTx({
+                tx, accountId: recipient.id, authentication, deployment: readPluginsFeatureEnv(process.env).collectionLimits,
+                request: {
+                    pluginId: address.pluginId, collectionId,
+                    writerContext: { schemaVersion: contract.schemaVersion, contractDigest: contract.contractDigest },
+                    operations: [{
+                        kind: "put", rowId: address.rowId, expectedRevision: "absent", expectedAbsenceEpoch: 0,
+                        content: { t: "encrypted", c: sealAccountScopedBlobCiphertext({
+                            ...activated, kind: PLUGIN_COLLECTION_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1, payload: privatePayload,
+                        }) },
+                        projection: { title: "Current Account row" },
+                    }],
+                },
+            }));
+            expect(created.status).toBe("updated");
+            const collectionRow = await db.pluginCollectionRow.findFirstOrThrow({
+                where: { accountId: recipient.id, pluginId: address.pluginId, collectionId, rowId: address.rowId },
+            });
+            await expect.soft(setCollectionGrant(recipient.id, {
+                ...address, principal: { kind: "account", accountId: discussionOwner.id }, accessLevel: "edit", expectedRevision: 1,
+                promotion: {
+                    expectedRevision: 1,
+                    content: { t: "encrypted", k: "collection", c: sealPluginCollectionPrivatePayloadV1({
+                        material: { type: "dataKey", machineKey: dataKey }, payload: privatePayload, randomBytes,
+                    }) },
+                    ownerKeyEnvelope: { recipientAccountId: recipient.id, encryptedDataKey: newPredecessorEnvelope,
+                        recipientContentPublicKeyFingerprint: predecessorFingerprint },
+                    recipientKeyEnvelopes: [],
+                },
+            }, authentication)).rejects.toMatchObject({ code: "collection_invalid_recipient_envelope" });
+            expect.soft(await db.pluginCollectionKeyEnvelope.count({ where: { rowDbId: collectionRow.id } })).toBe(0);
+            expect.soft(await db.pluginCollectionGrant.count({ where: { rowDbId: collectionRow.id } })).toBe(0);
+            expect.soft(await db.pluginCollectionRow.findUniqueOrThrow({ where: { id: collectionRow.id }, select: { revision: true } }))
+                .toEqual({ revision: 1 });
+
             expect.soft(await inTx(tx => validateInitialDiscussionGrantsInTx(tx, {
                 actorAccountId: recipient.id, authentication: createPresentUserSessionAccessAuthentication(),
                 request: { dataEncryptionKey: newPredecessorEnvelope,
@@ -357,6 +445,70 @@ describe("protected Session share", () => {
             }))).toEqual({ status: "migration_incomplete" });
             expect.soft(await db.discussion.findUnique({ where: { id: plainDiscussion.id }, select: { encryptionMode: true, keyEnvelopes: true } }))
                 .toEqual({ encryptionMode: "plain", keyEnvelopes: [] });
+
+            const migrationOwnerFingerprint = computeContentPublicKeyFingerprint(discussionOwnerKeys.publicKey);
+            const migrationKeys = [{
+                recipientAccountId: plainDiscussionOwner.id, encryptedDataKey: encodeRecipientKey(discussionOwnerKeys.publicKey),
+                recipientContentPublicKeyFingerprint: migrationOwnerFingerprint,
+            }, {
+                recipientAccountId: recipient.id, encryptedDataKey: newPredecessorEnvelope,
+                recipientContentPublicKeyFingerprint: predecessorFingerprint,
+            }];
+            const migrationAccount = {
+                accountId: plainDiscussionOwner.id, fromMode: "plain", toMode: "e2ee",
+                ownerContentPublicKeyFingerprint: migrationOwnerFingerprint,
+            } as const;
+            const plainTaskId = randomUUID();
+            const plainTask = await db.userKVStore.create({ data: {
+                accountId: migrationAccount.accountId, key: `todo.${plainTaskId}`, version: 1,
+                value: new TextEncoder().encode(JSON.stringify({
+                    t: "plain", v: { id: plainTaskId, title: "Shared plain Task", done: false, createdAt: 1, updatedAt: 1 },
+                })),
+            } });
+            await db.taskGrant.create({ data: { principalKind: "account", taskId: plainTask.id,
+                accountId: recipient.id, accessLevel: "edit", createdByAccountId: migrationAccount.accountId } });
+            const encryptedTask = { t: "encrypted", k: "task", c: encodeBase64(await sealSessionDataKeyBundleV0(payload, dataKey)) };
+            expect.soft(await inTx(tx => migrateAccountJsonKvEncryptionInTx({
+                ...migrationAccount, tx, namespace: "todo", directive: { action: "migrate", items: [{
+                    key: plainTask.key, expectedVersion: plainTask.version, value: encodeBase64(new TextEncoder().encode(JSON.stringify(encryptedTask))),
+                    recipientKeyEnvelopes: migrationKeys,
+                }] },
+            }))).toEqual({ status: "migration_incomplete" });
+            expect.soft(await db.taskKeyEnvelope.count({ where: { taskId: plainTask.id } })).toBe(0);
+            expect.soft(await db.userKVStore.findUniqueOrThrow({ where: { id: plainTask.id } })).toEqual(plainTask);
+
+            await createPluginAvailabilityOperations().claimCollectionWriters({ accountId: migrationAccount.accountId, input: { manifest } });
+            const migratingRowId = randomUUID();
+            const sourceEnvelope = { t: "plain", v: privatePayload } as const;
+            expect((await inTx(tx => mutatePluginCollectionInTx({
+                tx, accountId: migrationAccount.accountId, authentication, deployment: readPluginsFeatureEnv(process.env).collectionLimits,
+                request: {
+                    pluginId: manifest.id, collectionId,
+                    writerContext: { schemaVersion: contract.schemaVersion, contractDigest: contract.contractDigest },
+                    operations: [{
+                        kind: "put", rowId: migratingRowId, expectedRevision: "absent", expectedAbsenceEpoch: 0,
+                        content: sourceEnvelope, projection: { title: "Shared plain Collection row" },
+                    }],
+                },
+            }))).status).toBe("updated");
+            const migratingRow = await db.pluginCollectionRow.findFirstOrThrow({
+                where: { accountId: migrationAccount.accountId, pluginId: manifest.id, collectionId, rowId: migratingRowId },
+            });
+            await db.pluginCollectionGrant.create({ data: { principalKind: "account", rowDbId: migratingRow.id,
+                accountId: recipient.id, accessLevel: "edit", createdByAccountId: migrationAccount.accountId } });
+            expect.soft(await inTx(tx => applyPluginCollectionAccountEncryptionTransitionInTx({
+                ...migrationAccount, tx, limits: { participantLimit: 8, encodedByteLimit: 1024n * 1024n },
+                directive: { action: "migrate", items: [{
+                    pluginId: manifest.id, collectionId, rowId: migratingRowId,
+                    expectedRevision: migratingRow.revision, schemaVersion: contract.schemaVersion, contractDigest: contract.contractDigest,
+                    sourceEnvelope, targetEnvelope: { t: "encrypted", k: "collection", c: sealPluginCollectionPrivatePayloadV1({
+                        material: { type: "dataKey", machineKey: dataKey }, payload: privatePayload, randomBytes,
+                    }) },
+                    recipientKeyEnvelopes: migrationKeys,
+                }] },
+            }))).toEqual({ status: "invalid_content" });
+            expect.soft(await db.pluginCollectionKeyEnvelope.count({ where: { rowDbId: migratingRow.id } })).toBe(0);
+            expect.soft(await db.pluginCollectionRow.findUniqueOrThrow({ where: { id: migratingRow.id } })).toEqual(migratingRow);
 
             await expect(applySessionDataKeyEnvelopes({
                 actorAccountId: owner.id, sessionId: predecessorSession.id, authentication: createPresentUserSessionAccessAuthentication(),

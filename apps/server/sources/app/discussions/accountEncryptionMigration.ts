@@ -2,13 +2,12 @@ import { isDeepStrictEqual } from 'node:util';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { isLegacyEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { DiscussionMessageContentV1StoredSchema, DiscussionTitleV1StoredSchema, readDiscussionAttachmentReferencesV1 } from '@happier-dev/protocol/discussions/content';
 import { DiscussionWrappedTaskKeyV1Schema } from '@happier-dev/protocol/discussions/models';
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import type { AccountEncryptionMigrateDiscussionsDirectiveV1, DiscussionAccountEncryptionInventoryV1 } from '@happier-dev/protocol/discussions/accountEncryptionMigration';
 import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
-import { classicalRecipientEnvelopeWriteFilter, deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
+import { canWriteClassicalRecipientEnvelopeSetInTx, deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { projectResourceRecipientEnvelope } from '@/app/teams/resourceGrantAccess';
 import { readOwnedTaskMigrationKeysInTx } from '@/app/todos/accountEncryptionMigration';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
@@ -217,12 +216,8 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
                 || !projectResourceRecipientEnvelope(account, { ...envelope, encryptedDataKey })) return { status: 'migration_incomplete' };
             recipientIds.add(envelope.recipientAccountId);
         }
-        // Conversion cannot drop a retained recipient to make a stale envelope set admissible.
-        if (pqcWriterActivationEnabled && recipientIds.size > 0) {
-            const currentRecipients = await tx.account.count({
-                where: { id: { in: [...recipientIds] }, ...classicalRecipientEnvelopeWriteFilter() },
-            });
-            if (currentRecipients !== recipientIds.size) return { status: 'migration_incomplete' };
+        if (!await canWriteClassicalRecipientEnvelopeSetInTx(tx, recipientIds)) {
+            return { status: 'migration_incomplete' };
         }
     }
     for (const row of rows) {

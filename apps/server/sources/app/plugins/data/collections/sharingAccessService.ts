@@ -10,7 +10,7 @@ import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/ac
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 import { readPluginsFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
 import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
-import { deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
+import { classicalRecipientEnvelopeWriteFilter, deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { mayManageResourceGrants, projectResourceGrantRows, validateResourceGrantPrincipalInTx, readResourceGrantPrincipalAudienceInTx,
     projectResourceRecipientCensus, projectResourceRecipientCensusRow, projectResourceRecipientEnvelope,
     validateResourceRecipientEnvelopeCommit, validateResourceRecipientKeyEnvelopes, applyResourceRecipientKeyEnvelopesInTx } from '@/app/teams/resourceGrantAccess';
@@ -144,7 +144,7 @@ export function setCollectionGrant(actorAccountId: string, input: PluginCollecti
                 || promotion.ownerKeyEnvelope.recipientAccountId !== input.ownerAccountId) throw new CollectionSharingError('collection_invalid_recipient_envelope');
             if (promotion.expectedRevision !== input.expectedRevision) throw new CollectionSharingError('collection_revision_conflict');
             validEnvelopes([promotion.ownerKeyEnvelope, ...promotion.recipientKeyEnvelopes]);
-            const owner = await tx.account.findUnique({ where: { id: input.ownerAccountId }, select: RECIPIENT_READINESS_SELECT });
+            const owner = await tx.account.findUnique({ where: { id: input.ownerAccountId, ...classicalRecipientEnvelopeWriteFilter() }, select: RECIPIENT_READINESS_SELECT });
             if (!owner || !projectResourceRecipientEnvelope(owner, { ...promotion.ownerKeyEnvelope,
                 encryptedDataKey: privacyKit.decodeBase64(promotion.ownerKeyEnvelope.encryptedDataKey) })) throw new CollectionSharingError('collection_invalid_recipient_envelope');
             const projection = Object.fromEntries(row.projections.map(field => [field.fieldId, JSON.parse(field.typedEncodedValue) as unknown]));

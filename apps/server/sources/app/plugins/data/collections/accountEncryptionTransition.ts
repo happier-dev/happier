@@ -7,7 +7,7 @@ import type { PluginCollectionSharingCensusResponseV1 } from '@happier-dev/proto
 
 import { readCollectionResourceRecipientCensusInTx } from './sharingAccessService';
 import { collectionRecipientEnvelopeStorageAdapter, publishCollectionSharingChangedInTx } from './sharingStorage';
-import { validateResourceAccountEncryptionMigrationKeys } from '@/app/teams/resourceGrantAccess';
+import { validateResourceAccountEncryptionMigrationKeysInTx } from '@/app/teams/resourceGrantAccess';
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import type { Tx } from "@/storage/inTx";
 import { getActivePrismaRuntime } from "@/storage/prisma";
@@ -152,7 +152,7 @@ async function validResourceTargetInTx(params: Readonly<{ tx: Tx; accountId: str
     if (!resource) return item.recipientKeyEnvelopes === undefined
         && !(item.targetEnvelope.t === 'encrypted' && item.targetEnvelope.k === 'collection');
     if (params.toMode === 'e2ee' && (item.targetEnvelope.t !== 'encrypted' || item.targetEnvelope.k !== 'collection')) return false;
-    return validateResourceAccountEncryptionMigrationKeys({ ownerAccountId: params.accountId, toMode: params.toMode,
+    return validateResourceAccountEncryptionMigrationKeysInTx(params.tx, { ownerAccountId: params.accountId, toMode: params.toMode,
         ownerContentPublicKeyFingerprint: params.ownerContentPublicKeyFingerprint, recipients: resource.recipients,
         recipientKeyEnvelopes: item.recipientKeyEnvelopes });
 }

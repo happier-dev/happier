@@ -5667,7 +5667,10 @@ writes require the enrolled Account and the applicable recipient custody gate.
 
 With the protected writer profile active, the Home refuses classical recipient
 key writes after Account recovery rotation. Machine grants, signed-in Artifact
-links and Workflow Runs use the same Account check. Retained envelopes remain
+links and Workflow Runs use the same Account check. Task and Collection
+promotion check the owner envelope before saving the promoted body or grant.
+Task, Collection and Discussion mode conversion validate the complete recipient
+set before replacing content or key envelopes. Retained envelopes remain
 readable under the released custody rules.
 
 At the unreleased 0.3 cutover, a legacy Home bearer can reconnect an existing

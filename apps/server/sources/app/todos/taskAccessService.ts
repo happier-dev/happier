@@ -11,7 +11,7 @@ import { applyUserKvMutationsInTx } from '@/app/kv/kvMutate';
 import { assertAccountJsonKvMutationStoredContent,
     AccountJsonKvStoredContentModeMismatchError,
     type AccountJsonKvStoredContentClassification } from '@/app/kv/accountJsonKvStoredContent';
-import { deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadiness } from '@/app/encryption/accountRecipientEnvelopeReadiness';
+import { classicalRecipientEnvelopeWriteFilter, deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadiness } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { backgroundDeliveryAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, projectAccountDisplayProfileV1, resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
@@ -187,7 +187,7 @@ async function validatePromotionInTx(tx: Tx, context: TaskPromotionContext, prom
     if (promotion.ownerKeyEnvelope.recipientAccountId !== context.access.ownerAccountId) return { ok: false, error: 'task_invalid_recipient_envelope' };
     const inputs = [promotion.ownerKeyEnvelope, ...promotion.recipientKeyEnvelopes];
     if (new Set(inputs.map(envelope => envelope.recipientAccountId)).size !== inputs.length) return { ok: false, error: 'task_invalid_recipient_envelope' };
-    const account = await tx.account.findUnique({ where: { id: context.access.ownerAccountId }, select: RECIPIENT_READINESS_SELECT });
+    const account = await tx.account.findUnique({ where: { id: context.access.ownerAccountId, ...classicalRecipientEnvelopeWriteFilter() }, select: RECIPIENT_READINESS_SELECT });
     if (!account || !projectResourceRecipientEnvelope(account, { ...promotion.ownerKeyEnvelope,
         encryptedDataKey: privacyKit.decodeBase64(promotion.ownerKeyEnvelope.encryptedDataKey) })) {
         return { ok: false, error: 'task_invalid_recipient_envelope' };
