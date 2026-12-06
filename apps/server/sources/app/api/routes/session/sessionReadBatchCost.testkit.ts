@@ -163,7 +163,7 @@ export function sessionReadBatchCostContract(provider: 'sqlite' | 'postgres') {
             }
         }
     });
-    it('CR01 preserves publication ceilings independently for hosted, partial and Machine-only transcripts', async () => {
+    it.each(['explicit', 'initial'] as const)('CR01 preserves publication ceilings for %s hosted, partial and Machine-only transcripts', async (kind) => {
         const owner = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain' } });
         const ids = Array.from({ length: 3 }, () => crypto.randomUUID());
         try {
@@ -175,12 +175,15 @@ export function sessionReadBatchCostContract(provider: 'sqlite' | 'postgres') {
                     content: { t: 'plain', v: { role: 'agent', content: [{ type: 'text', text: `${sessionId}:${seq}` }] } } } satisfies Prisma.SessionMessageCreateManyInput))) });
             await withAuthenticatedTestApp(app => { registerSessionReadBatchRoute(app); registerSessionMessageRoutes(app); }, async (app) => {
                 const headers = { 'x-test-user-id': owner.id, 'x-happier-account-stored-content-protocol': '4' };
-                const response = await app.inject({ method: 'POST', url: '/v2/sessions/read-batch', headers,
-                    payload: { sessionIds: ids, includeSnapshot: false, includeMessages: true } });
+                const initial = kind === 'initial';
+                const response = await app.inject({ method: 'POST',
+                    url: initial ? '/v2/sessions/read-batch?initialTranscript=main' : '/v2/sessions/read-batch', headers,
+                    payload: { sessionIds: ids, includeSnapshot: initial, includeMessages: !initial } });
                 expect(response.statusCode, response.body).toBe(200);
                 const results = SessionReadBatchResponseV1Schema.parse(response.json()).results;
                 for (let index = 0; index < ids.length; index++) {
-                    const scalar = await app.inject({ method: 'GET', url: `/v1/sessions/${ids[index]}/messages?scope=all&roles=user,agent,event`, headers });
+                    const query = initial ? 'scope=main' : 'scope=all&roles=user,agent,event';
+                    const scalar = await app.inject({ method: 'GET', url: `/v1/sessions/${ids[index]}/messages?${query}`, headers });
                     expect(results[index]?.messages).toEqual({ status: scalar.statusCode, body: scalar.json() });
                     const messages = results[index]?.messages;
                     expect(messages?.status).toBe(200);
@@ -343,7 +346,7 @@ export function sessionReadBatchCostContract(provider: 'sqlite' | 'postgres') {
                 expect(rows.map(row => row.transactions)).toEqual([1, 1, 1]);
                 // Related detail facts still have their independent Session queries. Adding
                 // transcript demand reuses detail's existing access/publication row read.
-                const sessionQueries = kind === 'messages' ? 1 : 3;
+                const sessionQueries = kind === 'messages' ? 1 : 2;
                 expect(rows.map(row => row.operations['Session.findMany'])).toEqual([sessionQueries, sessionQueries, sessionQueries]);
                 const batchOperations = rows.map(({ size, operations }) => {
                     const { 'SessionMessage.findMany': messageReads, ...rest } = operations;

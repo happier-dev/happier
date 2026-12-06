@@ -38,6 +38,7 @@ import { evaluateAccountStoredContentCompatibility } from '@/app/clientCompatibi
 import type { Fastify } from '@/app/api/types';
 import { readSessionDetails, registerSessionListingRoutes } from './registerSessionListingRoutes';
 import { registerSessionReadBatchRoute } from './registerSessionReadBatchRoute';
+import { SessionListQueryResponseV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { registerSessionMessageRoutes } from './registerSessionMessageRoutes';
 import { registerSessionTurnMutationRoute } from './registerSessionTurnMutationRoute';
 import { registerSessionPatchRoute } from './registerSessionPatchRoute';
@@ -49,6 +50,7 @@ import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access
 import * as requestPrincipalOwner from '@/app/api/utils/verifyRequestPrincipal';
 import * as sessionAccessOwner from '@/app/session/access/sessionAccess';
 import { sessionReadBatchCostContract } from './sessionReadBatchCost.testkit';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 
 const flowSql = vi.hoisted(() => ({ statements: 0 }));
 // Observe the real adapter, including independent read-snapshot clients. No
@@ -95,12 +97,109 @@ describe('Session id-batched reads (SQLite integration)', () => {
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-session-read-batch-', initAuth: true, initEncrypt: true, env: {
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+            HAPPIER_SQL_TELEMETRY: '1',
+            HAPPIER_FEATURE_SESSIONS_FILTERED_LISTING__ENABLED: '1',
             HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1',
         } });
     }, 120_000);
     afterAll(async () => { await harness?.close(); vi.unstubAllEnvs(); });
 
     sessionReadBatchCostContract('sqlite');
+
+    it('uses one ordered Session access branch for a solo listing and preserves granted Sessions', async () => {
+        const [reader, owner] = await Promise.all([0, 1].map(() => db.account.create({
+            data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain' },
+        })));
+        const [own, shared] = await Promise.all([reader, owner].map(account => db.session.create({
+            data: { accountId: account.id, tag: crypto.randomUUID(), metadata: '{"v":1}', metadataLayoutVersion: 1,
+                ownerMetadata: '{"t":"plain","v":{"v":1}}', encryptionMode: 'plain' },
+        })));
+        await withAuthenticatedTestApp(registerSessionReadRoutes, async app => {
+            const headers = { 'x-test-user-id': reader.id, ...currentAccountStoredContentCompatibilityHeaders };
+            const read = async () => {
+                let branches = 0;
+                const operations: Record<string, number> = {};
+                const stop = observeSqliteRequests({ before: request => {
+                    const key = `${request.model ?? 'raw'}.${request.action}`;
+                    operations[key] = (operations[key] ?? 0) + 1;
+                    if (request.model === 'Session' && request.action === 'findMany' && request.args
+                        && typeof request.args === 'object' && 'orderBy' in request.args) branches++;
+                } });
+                try {
+                    const { result, summary } = await captureSqlTelemetry(() => app.inject({ url: '/v2/sessions', headers }));
+                    expect(result.statusCode, result.body).toBe(200);
+                    return { ids: V2SessionListResponseSchema.parse(result.json()).sessions.map(row => row.id), branches, summary, operations };
+                } finally { stop(); }
+            };
+            const solo = await read();
+            const directGrant = await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: shared.id,
+                accountId: reader.id, createdByAccountId: owner.id, accessLevel: 'view' } });
+            const granted = await read();
+            const detail = await captureSqlTelemetry(() => app.inject({ url: `/v2/sessions/${own.id}`, headers }));
+            expect(detail.result.statusCode, detail.result.body).toBe(200);
+            console.info('RUN_I_LIST_SQL', JSON.stringify({ solo, granted, detail: detail.summary }));
+            expect(solo.ids).toEqual([own.id]);
+            expect(new Set(granted.ids)).toEqual(new Set([own.id, shared.id]));
+            expect(granted.branches).toBe(8);
+            await db.sessionGrant.delete({ where: { id: directGrant.id } });
+            const team = await db.team.create({ data: { name: 'Listing SQL Team' } });
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: reader.id, role: 'member' } });
+            await db.sessionGrant.create({ data: { principalKind: 'team', teamId: team.id, sessionId: shared.id,
+                accessLevel: 'view', effectiveAt: new Date() } });
+            const effective = await app.inject({ method: 'POST', url: '/v2/sessions/query', headers,
+                payload: SessionListQueryV1Schema.parse({ v: 1, storage: 'active', includeInactive: true,
+                    scope: 'all_accessible', attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } }) });
+            expect(effective.statusCode, effective.body).toBe(200);
+            expect(new Set(SessionListQueryResponseV1Schema.parse(effective.json()).sessions.map(row => row.id)))
+                .toEqual(new Set([own.id, shared.id]));
+            // The canonical activity order has four publication/recency partitions
+            // per access arm. Solo Accounts need only the four owner queries.
+            expect(solo.branches).toBe(4);
+            expect(solo.operations['Session.findMany']).toBe(solo.branches + 1);
+            expect(solo.summary?.sqlCount).toBeLessThan(granted.summary?.sqlCount ?? 0);
+        });
+    });
+
+    it('recovers finished turns with one managed-worker set read', async () => {
+        const owner = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain' } });
+        const ids = Array.from({ length: 5 }, () => crypto.randomUUID());
+        const now = new Date();
+        await db.session.createMany({ data: ids.map(id => ({
+            id, accountId: owner.id, tag: id, metadata: '{}', encryptionMode: 'plain',
+            active: true, lastActiveAt: now, latestTurnId: id, latestTurnStatus: 'completed',
+            latestTurnStatusObservedAt: BigInt(now.getTime()), runtimeActivityRevision: 1n,
+            runtimeActivityObservedAt: BigInt(now.getTime()), runtimeActivityState: 'idle',
+        })) });
+        const read = async (sessionIds: string[]) => captureSqlTelemetry(() => readSessionDetails({
+            userId: owner.id, sessionIds, authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: 'present_user' }),
+            accessProjectionVersion: 1, storedContentCompatibility: evaluateAccountStoredContentCompatibility(
+                parseAccountStoredContentCompatibilityHttpHeadersV1(currentAccountStoredContentCompatibilityHeaders)),
+            runtimeSnapshot: true, finishedTurn: true,
+        }));
+        const single = await read(ids.slice(0, 1));
+        const multi = await read(ids);
+        for (const id of ids) {
+            expect(multi.result.get(id)).toMatchObject({ status: 'fulfilled', value: { status: 200, body: { session: { finishedTurnId: id } } } });
+        }
+        console.info('RUN_I_FINISHED_SQL', JSON.stringify({ single: single.summary, multi: multi.summary }));
+        expect(single.summary?.sqlCount).toBeGreaterThan(0);
+        expect(multi.summary?.sqlCount).toBe(single.summary?.sqlCount);
+
+        const worker = await db.session.create({ data: {
+            accountId: owner.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain',
+            active: true, lastActiveAt: now, runtimeActivityRevision: 1n, runtimeActivityState: 'active',
+            runtimeActivityObservedAt: BigInt(now.getTime()), runtimeActivityActiveCount: 1,
+        } });
+        await db.sessionFollowEdge.create({ data: {
+            sourceSessionId: worker.id, destinationSessionId: ids[0]!, relation: 'manager',
+            managerSourceSessionId: worker.id, policyJson: JSON.stringify({ preset: 'important' }),
+            sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'session', sessionId: worker.id }),
+        } });
+        const working = await read(ids);
+        expect(working.result.get(ids[0]!)).toMatchObject({ status: 'fulfilled',
+            value: { status: 200, body: { session: { finishedTurnId: null } } } });
+        expect(working.result.get(ids[1]!)).toEqual(multi.result.get(ids[1]!));
+    });
 
     it('serves the runtime snapshot projection for authorized batch details', async () => {
         const owner = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain' } });
@@ -205,6 +304,16 @@ describe('Session id-batched reads (SQLite integration)', () => {
         try {
             await withAuthenticatedTestApp(registerSessionReadRoutes, async app => {
                 const headers = { authorization: `Bearer ${token}`, 'x-happier-account-stored-content-protocol': '4' };
+                const read = (demanded: typeof sessions) => app.inject(route === 'list'
+                    ? { method: 'GET', url: `/v2/sessions?limit=${demanded.length}`, headers }
+                    : { method: 'POST', url: '/v2/sessions/read-batch', headers, payload: {
+                        sessionIds: demanded.map(session => session.id), accessProjectionVersion: 1,
+                        includeSnapshot: true, includeTurns: false, includeMessages: false,
+                    } });
+                // Bearer admission can load Home policy on first use. Compare
+                // Session demand sizes after that one-time work on both paths.
+                const warmup = await read(sessions.slice(0, 1));
+                expect(warmup.statusCode, warmup.body).toBe(200);
                 for (const demanded of [sessions.slice(0, 1), sessions]) {
                     principal.mockClear(); scalarAccess.mockClear(); batchAccess.mockClear();
                     flowSql.statements = 0;
@@ -216,12 +325,7 @@ describe('Session id-batched reads (SQLite integration)', () => {
                         if (request.model === 'Session' && args?.select?.metadata === true) documentReads++;
                     } });
                     const response = await (async () => {
-                        try { return await app.inject(route === 'list'
-                            ? { method: 'GET', url: `/v2/sessions?limit=${demanded.length}`, headers }
-                            : { method: 'POST', url: '/v2/sessions/read-batch', headers, payload: {
-                                sessionIds: demanded.map(session => session.id), accessProjectionVersion: 1,
-                                includeSnapshot: true, includeTurns: false, includeMessages: false,
-                            } }); } finally { stop(); }
+                        try { return await read(demanded); } finally { stop(); }
                     })();
                     expect(response.statusCode, response.body).toBe(200);
                     const bodies = route === 'list' ? V2SessionListResponseSchema.parse(response.json()).sessions
@@ -1053,6 +1157,7 @@ describe('Session id-batched reads (SQLite integration)', () => {
         const denied = await db.session.create({ data: { accountId: foreign.id, tag: crypto.randomUUID(), metadata: 'private' } });
         const corrupt = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
         const retained = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+        const empty = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
         await db.sessionMessage.createMany({ data: Array.from({ length: 151 }, (_, index) => ({
             sessionId: plain.id, seq: index + 1, messageRole: 'user',
             content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: `input ${index}` } } },
@@ -1078,6 +1183,26 @@ describe('Session id-batched reads (SQLite integration)', () => {
         const ids = [plain.id, encrypted.id, denied.id, 'missing-session', corrupt.id, retained.id];
         await withAuthenticatedTestApp(registerSessionReadRoutes, async app => {
             const headers = { 'x-test-user-id': owner.id, 'x-happier-account-stored-content-protocol': '4' };
+            const measureInitial = async (sessionIds: string[]) => {
+                const { result, summary } = await captureSqlTelemetry(() => app.inject({ method: 'POST',
+                    url: '/v2/sessions/read-batch?initialTranscript=main', headers, payload: { sessionIds, accessProjectionVersion: 1 } }));
+                expect(result.statusCode, result.body).toBe(200);
+                return { summary, results: SessionReadBatchResponseV1Schema.parse(result.json()).results };
+            };
+            const single = await measureInitial([retained.id]);
+            const multi = await measureInitial([...ids, empty.id]);
+            expect(multi.results[5]).toEqual(single.results[0]);
+            for (const result of multi.results) {
+                if (result.detail?.status === 404) {
+                    expect(result.messages).toBeUndefined();
+                } else {
+                    const scalar = await app.inject({ url: `/v1/sessions/${result.sessionId}/messages?scope=main`, headers });
+                    expect(result.messages).toEqual({ status: scalar.statusCode, body: scalar.json() });
+                }
+            }
+            console.info('RUN_I_INITIAL_SQL', JSON.stringify({ single: single.summary, multi: multi.summary }));
+            expect(single.summary?.sqlCount).toBeGreaterThan(0);
+            expect(multi.summary?.sqlCount).toBe(single.summary?.sqlCount);
             const response = await app.inject({ method: 'POST', url: '/v2/sessions/read-batch', headers,
                 payload: { sessionIds: ids, accessProjectionVersion: 1, includeSnapshot: true, includeMessages: true } });
             expect(response.statusCode).toBe(200);
@@ -1106,6 +1231,12 @@ describe('Session id-batched reads (SQLite integration)', () => {
                 { inputAdmissionReceipt: retainedAttribution },
             ] } } });
             expect(results[5].messages.body.messages[0].inputAdmissionReceipt).not.toHaveProperty('followSources');
+
+            // JSON null fails in storage decoding, before response projection can isolate a row.
+            await db.$executeRaw`UPDATE "SessionMessage" SET "content" = 'null' WHERE "sessionId" = ${corrupt.id}`;
+            const decodeFailure = await measureInitial([corrupt.id, retained.id]);
+            expect(decodeFailure.results[0]?.messages).toEqual({ status: 503, body: { error: 'session_read_unavailable' } });
+            expect(decodeFailure.results[1]?.messages).toEqual(results[5].messages);
 
             const snapshot = await app.inject({ method: 'POST', url: '/v2/sessions/read-batch', headers,
                 payload: { sessionIds: [plain.id], accessProjectionVersion: 1 } });

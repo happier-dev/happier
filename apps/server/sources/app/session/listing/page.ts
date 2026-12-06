@@ -9,7 +9,10 @@ import type { Tx } from "@/storage/inTx";
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
 import { buildSessionAccessWhere, resolveEffectiveSessionAccessWhere, type SessionCollectiveAccessSnapshot } from "@/app/session/access/sessionAccessWhere";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
-import { resolveCurrentSessionRecipientAccountIdsBySessionInTx } from "@/app/session/access/sessionRecipients";
+import {
+    resolveCurrentSessionRecipientAccountIdsBySessionInTx,
+    type CurrentSessionRecipientSessionRow,
+} from "@/app/session/access/sessionRecipients";
 import {
     collectSessionTranscriptVisibleRowsBeforeTake,
     createSessionTranscriptPublicationActivityQueryBranches,
@@ -84,7 +87,9 @@ type FindV2SessionListRowsParams = Readonly<{
 
 export async function findV2SessionListRows(params: FindV2SessionListRowsParams): Promise<V2SessionListRowCompat[]> {
     const { userId, orderBy, take, cursor } = params;
-    const readFrom = async (reader: Pick<Tx, "session">, visibilityWhere: Prisma.SessionWhereInput, collectiveAccessSnapshot?: SessionCollectiveAccessSnapshot) => {
+    const readFrom = async (reader: Pick<Tx, "session">, visibilityWhere: Prisma.SessionWhereInput,
+        collectiveAccessSnapshot?: SessionCollectiveAccessSnapshot,
+        visibilityWhereBranches = params.source?.baseWhereBranches) => {
         const read = (
             select: SessionListRowSelect,
             page: Readonly<{ cursor?: V2SessionListMeaningfulActivityCursor; take?: number }> = {},
@@ -93,7 +98,7 @@ export async function findV2SessionListRows(params: FindV2SessionListRowsParams)
                 reader,
                 select,
                 visibilityWhere,
-                visibilityWhereBranches: params.source?.baseWhereBranches,
+                visibilityWhereBranches,
                 where: params.where,
                 cursor: page.cursor ?? cursor,
                 take: page.take ?? take,
@@ -133,7 +138,7 @@ export async function findV2SessionListRows(params: FindV2SessionListRowsParams)
     if (params.source) return await readFrom(params.source.reader, params.source.baseWhere, params.source.collectiveAccessSnapshot);
     return await captureReadSnapshot(async (tx) => {
         const access = await resolveEffectiveSessionAccessWhere({ tx, accountId: userId, capability: "readTranscript", mode: "effective_access_v1", authentication: params.authentication });
-        return await readFrom(tx, access.where, access.collectiveAccessSnapshot);
+        return await readFrom(tx, access.where, access.collectiveAccessSnapshot, access.queryBranches);
     });
 }
 
@@ -247,12 +252,13 @@ export function mapV2SessionListRows(params: Readonly<{
 
 /** Projects one safe audience-existence bit; recipient identities stay server-internal. */
 export async function readSessionListOtherNamedCollaboratorFacts(
-    rows: ReadonlyArray<Readonly<{ id: string; accountId: string }>>,
+    rows: readonly CurrentSessionRecipientSessionRow[],
     userId: string,
-    reader: Tx = db,
+    reader?: Tx,
 ): Promise<ReadonlyMap<string, boolean>> {
-    const recipientsBySessionId = await resolveCurrentSessionRecipientAccountIdsBySessionInTx(reader, {
+    const recipientsBySessionId = await resolveCurrentSessionRecipientAccountIdsBySessionInTx(reader ?? db, {
         sessionIds: rows.map((row) => row.id),
+        sessions: reader ? rows : undefined,
     });
     return new Map(rows.map((row) => [
         row.id,

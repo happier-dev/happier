@@ -78,6 +78,14 @@ type ReportOperationalRow = Prisma.SessionGetPayload<{ select: typeof REPORT_SES
 
 export const SESSION_FINISHED_TURN_SELECT = { ...REPORT_SESSION_SELECT, deliveryMutes: true } as const;
 type FinishedTurnRow = Prisma.SessionGetPayload<{ select: typeof SESSION_FINISHED_TURN_SELECT }>;
+const FINISHED_TURN_WORKER_SELECT = {
+    destinationSessionId: true,
+    sourceSession: { select: { ...REPORT_SESSION_SELECT, originKind: true } },
+    deliveredTurnId: true,
+    deliveredTurnStatus: true,
+    policyJson: true,
+} as const satisfies Prisma.SessionFollowEdgeSelect;
+type FinishedTurnWorker = Prisma.SessionFollowEdgeGetPayload<{ select: typeof FINISHED_TURN_WORKER_SELECT }>;
 
 function projectReportOperational(row: ReportOperationalRow, nowMs: number, managedWorkingCount = 0) {
     const liveFacts = hasSessionTranscriptPublicationLiveFacts(row);
@@ -165,18 +173,46 @@ export async function readSessionFinishedTurnInTx(
     nowMs: number,
     options?: Readonly<{ recoverFromSnapshot: true }>,
 ) {
-    const recovering = options?.recoverFromSnapshot === true;
-    const turnId = session.latestTurnId;
-    // A read can show an expired wake as idle without authorizing delivery.
-    if (!turnId || (recovering && (!session.active || session.runtimeActivityScheduledWake !== null))) return null;
-    const primary = projectReportOperational(session, nowMs);
-    if (!isSessionAwarenessTurnFinishedV1(primary.lifecycle.latestTurnStatus, primary.operational)) return null;
+    return (await readSessionFinishedTurnsInTx(tx, [session], nowMs, options)).get(session.id) ?? null;
+}
 
-    const workers = await tx.sessionFollowEdge.findMany({
-        where: { relation: 'manager', destinationSessionId: session.id },
-        select: { sourceSession: { select: { ...REPORT_SESSION_SELECT, originKind: true } },
-            deliveredTurnId: true, deliveredTurnStatus: true, policyJson: true },
+export async function readSessionFinishedTurnsInTx(
+    tx: Tx,
+    sessions: readonly FinishedTurnRow[],
+    nowMs: number,
+    options?: Readonly<{ recoverFromSnapshot: true }>,
+) {
+    const recovering = options?.recoverFromSnapshot === true;
+    const finished = new Map<string, string | null>(sessions.map(session => [session.id, null]));
+    const candidates = sessions.filter(session => {
+        // A read can show an expired wake as idle without authorizing delivery.
+        if (!session.latestTurnId || (recovering && (!session.active || session.runtimeActivityScheduledWake !== null))) return false;
+        const primary = projectReportOperational(session, nowMs);
+        return isSessionAwarenessTurnFinishedV1(primary.lifecycle.latestTurnStatus, primary.operational);
     });
+    if (candidates.length === 0) return finished;
+    const workers = await tx.sessionFollowEdge.findMany({
+        where: { relation: 'manager', destinationSessionId: { in: candidates.map(session => session.id) } },
+        select: FINISHED_TURN_WORKER_SELECT,
+    });
+    const workersByManager = new Map<string, typeof workers>();
+    for (const edge of workers) {
+        const reports = workersByManager.get(edge.destinationSessionId) ?? [];
+        reports.push(edge);
+        workersByManager.set(edge.destinationSessionId, reports);
+    }
+    for (const session of candidates) {
+        finished.set(session.id, projectFinishedTurn(session, workersByManager.get(session.id) ?? [], nowMs, recovering));
+    }
+    return finished;
+}
+
+function projectFinishedTurn(
+    session: FinishedTurnRow,
+    workers: readonly FinishedTurnWorker[],
+    nowMs: number,
+    recovering: boolean,
+) {
     const awaitingReports: string[] = [];
     const managedWorkingCount = workers.filter(edge => {
         const worker = edge.sourceSession;
@@ -204,7 +240,7 @@ export async function readSessionFinishedTurnInTx(
         }))) return null;
     }
     const { lifecycle, operational } = projectReportOperational(session, nowMs, managedWorkingCount);
-    return isSessionAwarenessTurnFinishedV1(lifecycle.latestTurnStatus, operational) ? turnId : null;
+    return isSessionAwarenessTurnFinishedV1(lifecycle.latestTurnStatus, operational) ? session.latestTurnId : null;
 }
 
 type SessionManagerContribution = Readonly<{

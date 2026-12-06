@@ -34,7 +34,8 @@ import { createV2SessionListServerTiming } from "@/app/session/listing/timing";
 import { registerSessionFilteredListingRoute } from "./registerSessionFilteredListingRoute";
 import { assembleProjectedSessionRecord, parseProjectedSessionByIdResponse } from './sessionRecordResponse';
 import { readSessionTurnsForRowsInTx } from './readSessionTurns';
-import { readSessionMessagePage } from './readSessionMessagePage';
+import { readSessionMessagePages } from './readSessionMessagePages';
+import type { SessionMessagePageResponse } from './sessionMessagePageProjection';
 import type { SessionTranscriptAccessWitness } from '@/app/session/access/readSessionTranscriptRows';
 import {
     createSessionMetadataListRepresentabilityWhere,
@@ -54,7 +55,7 @@ import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentic
 import { listQueuedExecutionRunPendingTargetsForSessions } from "@/app/session/pending/pendingMessageService";
 import { loadPendingActivationPublicationsInTx } from '@/app/session/pending/publishPendingMutation';
 import { PRESENT_USER_REQUIRED_ERROR } from "@/app/api/utils/apiTokenRouteAdmission";
-import { projectSessionManagerForRowsInTx, readSessionFinishedTurnInTx, SESSION_FINISHED_TURN_SELECT } from "@/app/session/awareness/sessionManagerProjection";
+import { projectSessionManagerForRowsInTx, readSessionFinishedTurnsInTx, SESSION_FINISHED_TURN_SELECT } from "@/app/session/awareness/sessionManagerProjection";
 import { projectSessionTurnWaitingHttpResponse } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
 import { readAcceptedSessionTeamCredentialProviderModelBindingsInTx } from '@/app/teams/credentials/sessionBinding';
 import { readSessionManagedSubtreeSessionIdsInTx, projectSessionRuntimeManagedSubtreeAccess } from '@/app/session/follow/sessionManagerSubtree';
@@ -164,7 +165,7 @@ type SessionDetailInput = Readonly<{ userId: string; authentication: SessionAcce
      * detail. The component decides its own `readTranscript` permission from those rows.
      */
     turnResults?: Map<string, PromiseSettledResult<Awaited<ReturnType<typeof readSessionTurnsForRowsInTx>> extends ReadonlyMap<string, infer R> ? (R extends PromiseSettledResult<infer V> ? V : never) : never>>;
-    initialTranscriptResults?: Map<string, PromiseSettledResult<Awaited<ReturnType<typeof readSessionMessagePage>>>>;
+    initialTranscriptResults?: Map<string, PromiseSettledResult<SessionMessagePageResponse>>;
 }>;
 export type SessionDetailResponse =
     | { status: 200; body: z.infer<typeof V2SessionByIdResponseSchema> }
@@ -292,13 +293,11 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                     runs.push(target.runId);
                     pendingRuns.set(target.sessionId, runs);
                 }
-                const finishedCandidates = input.finishedTurn
-                    ? await tx.session.findMany({ where: { id: { in: ownerIds } }, select: SESSION_FINISHED_TURN_SELECT })
-                    : [];
-                const finishedTurnIds = new Map<string, string | null>();
-                for (const candidate of finishedCandidates) {
-                    finishedTurnIds.set(candidate.id, await readSessionFinishedTurnInTx(tx, candidate, Date.now(), { recoverFromSnapshot: true }));
-                }
+                const finishedTurnIds = input.finishedTurn && ownerIds.length
+                    ? await readSessionFinishedTurnsInTx(tx,
+                        await tx.session.findMany({ where: { id: { in: ownerIds } }, select: SESSION_FINISHED_TURN_SELECT }),
+                        Date.now(), { recoverFromSnapshot: true })
+                    : undefined;
                 const launchFactIds = input.runtimeSnapshot ? [] : ownerIds;
                 const bindings = await readAcceptedSessionTeamCredentialProviderModelBindingsInTx(tx, launchFactIds);
                 const activations = await loadPendingActivationPublicationsInTx(tx, launchFactIds);
@@ -323,7 +322,7 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                                 ...(input.runtimeSnapshot ? {} : { acceptedTeamCredentialBinding: binding?.status === 'fulfilled' ? binding.value : null,
                                     primaryTeamId: teamContexts.get(session.id) ?? null }),
                                 ...(workflowOriginBindings ? { workflowOriginBound: workflowOriginBindings.has(session.id) } : {}),
-                                ...(finishedTurnIds.has(session.id) ? { finishedTurnId: finishedTurnIds.get(session.id) } : {}),
+                                ...(finishedTurnIds?.has(session.id) ? { finishedTurnId: finishedTurnIds.get(session.id) } : {}),
                                 pendingActivationAuthorization: activations.get(session.id), pendingExecutionRunIds: pendingRuns.get(session.id) ?? [],
                             } : { ...session, ...(computerBindings.has(session.id)
                                 ? { computerMachineBinding: computerBindings.get(session.id) } : {}) }) };
@@ -331,18 +330,16 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                     } catch (error) { result.set(session.id, sessionDetailFailure(error)); }
                 }
                 if (input.initialTranscriptResults && combined) {
+                    const transcriptAccess = new Map<string, SessionTranscriptAccessWitness>();
                     for (const row of rows) {
                         if (result.get(row.id)?.kind !== 'found') continue;
                         const decision = combined[1]?.get(row.id);
-                        if (!decision) continue;
-                        try {
-                            const page = await readSessionMessagePage({ userId, sessionId: row.id, authentication,
-                                initialSnapshot: { tx, decision, publication: row } });
-                            input.initialTranscriptResults.set(row.id, { status: 'fulfilled', value: page });
-                        } catch (reason) {
-                            input.initialTranscriptResults.set(row.id, { status: 'rejected', reason });
-                        }
+                        if (decision) transcriptAccess.set(row.id, { decision, row });
                     }
+                    const pages = await readSessionMessagePages({
+                        userId, sessionIds: [...transcriptAccess.keys()], authentication, scope: 'main',
+                    }, { tx, transcriptAccess });
+                    for (const [id, page] of pages) input.initialTranscriptResults.set(id, page);
                 }
                 if (input.turnResults) {
                     const admittedIds = batch.filter(id => result.get(id)?.kind === 'found');

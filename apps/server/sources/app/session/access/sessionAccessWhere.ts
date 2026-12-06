@@ -92,13 +92,16 @@ function composeAccessWhereBranches(input: AccessWhereInput, collective: Prisma.
     const rule = SESSION_CAPABILITY_RULES[input.capability];
     const owner = { accountId: input.accountId,
         ...(activeAccountResolved ? {} : { account: { status: "active" as const } }) } satisfies Prisma.SessionWhereInput;
-    const recipient: Prisma.SessionWhereInput | undefined = rule.level === "owner" ? undefined
-        : { accountId: { not: input.accountId }, AND: [createSessionTranscriptShareableWhere(), { OR: [
-            directShareSessionIds
-                ? { id: { in: [...new Set(directShareSessionIds)] } }
-                : { grants: { some: directShareWhere(input, activeAccountResolved) } },
-            ...collective,
-        ] }] };
+    if (rule.level === "owner") return { owner, recipient: undefined };
+    const recipientBranches = [...collective];
+    if (directShareSessionIds === undefined) {
+        recipientBranches.unshift({ grants: { some: directShareWhere(input, activeAccountResolved) } });
+    } else if (directShareSessionIds.length > 0) {
+        recipientBranches.unshift({ id: { in: [...new Set(directShareSessionIds)] } });
+    }
+    const recipient: Prisma.SessionWhereInput | undefined = recipientBranches.length
+        ? { accountId: { not: input.accountId }, AND: [createSessionTranscriptShareableWhere(), { OR: recipientBranches }] }
+        : undefined;
     return { owner, recipient };
 }
 

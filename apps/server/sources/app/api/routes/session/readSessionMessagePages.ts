@@ -13,7 +13,7 @@ import { SESSION_LIST_PREVIEW_MESSAGE_ROLES } from '@happier-dev/protocol/sessio
 import { PRESENT_USER_REQUIRED_ERROR } from '@/app/api/utils/apiTokenRouteAdmission';
 export type { SessionTranscriptAccessWitness } from '@/app/session/access/readSessionTranscriptRows';
 
-/** The read-batch contract is one first page of all transcript roles per admitted Session. */
+/** Read one bounded first page per admitted Session in the containing snapshot. */
 export async function readSessionMessagePages(input: Readonly<{
     userId: string;
     sessionIds: readonly string[];
@@ -21,6 +21,8 @@ export async function readSessionMessagePages(input: Readonly<{
     /** Derived evidence consumers do not need transcript author presentation. */
     includeAccountActors?: boolean;
     latestMessageOnly?: true;
+    /** Initial detail pages use the scalar route's default main-chain scope and role selection. */
+    scope?: 'main';
     previewRequest?: Parameters<typeof readSessionMessagePage>[0]['previewRequest'];
 }>, snapshot?: Readonly<{
     tx?: Tx;
@@ -30,11 +32,12 @@ export async function readSessionMessagePages(input: Readonly<{
     const ids = [...new Set(input.sessionIds)];
     const results = new Map<string, PromiseSettledResult<SessionMessagePageResponse>>();
     const { latestMessageOnly } = input;
-    const roles = latestMessageOnly ? SESSION_LIST_PREVIEW_MESSAGE_ROLES : SESSION_BATCH_MESSAGE_ROLES;
+    const mainChainOnly = latestMessageOnly || input.scope === 'main';
+    const roles = latestMessageOnly ? SESSION_LIST_PREVIEW_MESSAGE_ROLES : input.scope === 'main' ? [] : SESSION_BATCH_MESSAGE_ROLES;
     const limit = latestMessageOnly ? 1 : SESSION_MESSAGE_PAGE_DEFAULT_LIMIT;
     const readLimit = latestMessageOnly ? limit : limit + 1;
     const includeAccountActors = !latestMessageOnly && input.includeAccountActors !== false;
-    const query = { scope: 'all', roles: SESSION_BATCH_MESSAGE_ROLES.join(',') };
+    const query = input.scope === 'main' ? { scope: 'main' } : { scope: 'all', roles: SESSION_BATCH_MESSAGE_ROLES.join(',') };
     const admittedIds = ids.filter(sessionId => {
         if (!isAdmittedSessionListPreviewRequest({ sessionId, query, request: input.previewRequest ?? {} })) {
             results.set(sessionId, { status: 'fulfilled', value: { status: 403, body: { error: PRESENT_USER_REQUIRED_ERROR } } });
@@ -56,6 +59,7 @@ export async function readSessionMessagePages(input: Readonly<{
                     availableToolOutputIds: ReadonlySet<string> | undefined;
                 }>();
                 const denials = new Map<string, SessionMessagePageResponse>();
+                const failures = new Map<string, PromiseRejectedResult>();
                 // SQL identifiers are static here; only values enter the parameterized query.
                 const mysql = getDbProviderFromEnv(process.env, 'postgres') === 'mysql';
                 const column = (name: 'SessionMessage' | 'sessionId' | 'seq' | 'messageRole' | 'sidechainId') => prismaRuntime.raw(mysql ? '`' + name + '`' : '"' + name + '"');
@@ -93,8 +97,8 @@ export async function readSessionMessagePages(input: Readonly<{
                         return prismaRuntime.sql `SELECT * FROM (
                                     SELECT ${sid} AS session_id, ${seq} AS page_seq FROM ${table}
                                     WHERE ${sid} = ${session.id}
-                                    AND (${role} IN (${prismaRuntime.join([...roles])}) OR ${role} IS NULL)
-                                    ${latestMessageOnly ? prismaRuntime.sql`AND ${sidechainId} IS NULL` : prismaRuntime.empty}
+                                    ${roles.length ? prismaRuntime.sql`AND (${role} IN (${prismaRuntime.join([...roles])}) OR ${role} IS NULL)` : prismaRuntime.empty}
+                                    ${mainChainOnly ? prismaRuntime.sql`AND ${sidechainId} IS NULL` : prismaRuntime.empty}
                                     ${ceiling === null ? prismaRuntime.empty : prismaRuntime.sql `AND ${seq} <= ${ceiling}`}
                                     ORDER BY ${seq} DESC LIMIT ${readLimit}
                                 ) session_page`;
@@ -104,15 +108,23 @@ export async function readSessionMessagePages(input: Readonly<{
                         continue;
                     const rows = await tx.sessionMessage.findMany({ where: {
                             sessionId: { in: chunk.map(session => session.id) },
-                            ...(latestMessageOnly ? { sidechainId: null } : {}),
+                            ...(mainChainOnly ? { sidechainId: null } : {}),
                             AND: [roleWhere ?? {}, { OR: ranges.map(range => ({ sessionId: range.session_id,
                                         seq: { gte: Number(range.min_seq), lte: Number(range.max_seq) } })) }],
-                        }, orderBy: { seq: 'desc' }, select: SESSION_MESSAGE_PAGE_ROW_SELECT }).then(row => decodeStoredSessionMessages(row));
-                    const visible = new Map<string, SessionMessagePageRow[]>();
+                        }, orderBy: { seq: 'desc' }, select: SESSION_MESSAGE_PAGE_ROW_SELECT });
+                    const bySession = new Map<string, typeof rows>();
                     for (const row of rows) {
-                        const sessionRows = visible.get(row.sessionId) ?? [];
+                        const sessionRows = bySession.get(row.sessionId) ?? [];
                         sessionRows.push(row);
-                        visible.set(row.sessionId, sessionRows);
+                        bySession.set(row.sessionId, sessionRows);
+                    }
+                    const visible = new Map<string, SessionMessagePageRow[]>();
+                    for (const [sessionId, sessionRows] of bySession) {
+                        try {
+                            visible.set(sessionId, decodeStoredSessionMessages(sessionRows));
+                        } catch (reason) {
+                            failures.set(sessionId, { status: 'rejected', reason });
+                        }
                     }
                     const pageRows = latestMessageOnly ? [] : [...visible.values()].flatMap(rows => rows.slice(0, limit));
                     const availableToolOutputIds = latestMessageOnly ? undefined : await findAvailableSessionToolOutputs(tx, pageRows);
@@ -124,13 +136,13 @@ export async function readSessionMessagePages(input: Readonly<{
                         actorIndex += count;
                     }
                 }
-                return { pages, denials };
+                return { pages, denials, failures };
             });
             for (const sessionId of batch) {
                 try {
                     const denied = captured.denials.get(sessionId);
                     const page = captured.pages.get(sessionId);
-                    results.set(sessionId, { status: 'fulfilled', value: denied ?? projectSessionMessagePage({
+                    results.set(sessionId, captured.failures.get(sessionId) ?? { status: 'fulfilled', value: denied ?? projectSessionMessagePage({
                             sessionId, resultMessages: page?.rows.slice(0, limit) ?? [],
                             hasMore: (page?.rows.length ?? 0) > limit,
                             availableToolOutputIds: page?.availableToolOutputIds,
