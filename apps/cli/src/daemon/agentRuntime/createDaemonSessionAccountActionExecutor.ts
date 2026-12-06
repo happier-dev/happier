@@ -22,7 +22,7 @@ import { readPluginActionExecutionReference } from '@/session/actions/createDaem
 import { blocksPublicProviderComment, INTERNAL_DISCUSSION_REPLY_MESSAGE, INTERNAL_DISCUSSION_REPLY_REQUIRED }
   from '@/plugins/runtime/invocation/actions/internalDiscussionCommentPolicy';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { isManagedUpdatesChildActionV1, isMountedTeamCredentialUsageChildActionV1, isWorkflowHostAdmittedChildActionIdV1, isWorkflowObservationSetupChildActionV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { isManagedUpdatesChildActionV1, isMountedTeamCredentialUsageChildActionV1, isWorkflowHostAdmittedChildActionIdV1, isWorkflowObservationSetupChildActionV1, SideChatCurrentUiRouteV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { isManagedUpdatesParentActionIdV1 } from '@happier-dev/protocol/actions/updatesActionIdsV1';
 import { WORKFLOW_AUTHORING_ACTION_ID } from '@happier-dev/protocol/actions/workflowAuthoringActionIds';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -336,6 +336,8 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
       managedMachineCreationEnabled: actionSettingsProvider.getAccountSettings()?.managedMachineCreationEnabled,
     });
     if (preferenceFailure) return preferenceFailure;
+    const storedUiRoute = admitted.sessionOwnerMetadata?.sideChatUiRouteV1;
+    const sideChatUiRoute = storedUiRoute === undefined ? null : SideChatCurrentUiRouteV1Schema.parse(storedUiRoute);
     let context: ActionExecutorContext = {
       recordActionStartDiagnostic,
       surface: operationSurface, authority: 'account_automation', serverId: params.serverId,
@@ -354,6 +356,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
       // Agent: its own led subtree. Its approval origin records it for replay.
       ...(operationSurface === 'agent' ? { sessionListAccess: 'led_subtree' as const } : {}),
       ...admitted.approvalProfile,
+      ...(sideChatUiRoute ? { sideChatUiRouteV1: sideChatUiRoute } : {}),
       callerPermissionMode: witness.callerPermissionMode ?? null,
       causalPermissionAuthority: witness.causalPermissionAuthority ?? null,
       ...(witness.actionRequestAttributionV1 ? {

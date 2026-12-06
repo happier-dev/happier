@@ -65,6 +65,7 @@ const MetadataObjectSchema = lazyZodSchema(() => z.looseObject({
     os: z.optional(z.string()),
     profileId: z.optional(z.nullable(z.string())), // Session-scoped profile identity (non-secret)
     approvalProfileId: z.catch(createStoredReadSchema(SessionOwnerCompatibilityViewV1Schema.shape.approvalProfileId), undefined),
+    sideChatUiRouteV1: z.catch(createStoredReadSchema(SessionOwnerCompatibilityViewV1Schema.shape.sideChatUiRouteV1), undefined),
     approvalReviewerEnabled: z.optional(z.boolean()),
     summary: z.optional(z.object({
         text: z.string(),

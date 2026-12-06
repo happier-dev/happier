@@ -156,6 +156,7 @@ export async function createUiPreparedSessionBirthV1(
             } } : {}),
         } : {}),
         ...(input.checkoutCreationDraft ? { checkoutCreationDraft: input.checkoutCreationDraft } : {}),
+        ...(input.sideChatUiRouteV1 ? { sideChatUiRouteV1: input.sideChatUiRouteV1 } : {}),
     } });
     const accountSettings = await account.readSettings();
     account.assertCurrent();

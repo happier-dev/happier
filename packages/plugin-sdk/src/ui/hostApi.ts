@@ -52,6 +52,7 @@ import type {
     PluginInvocableActionId,
 } from '../actions/actionTypeMap.generated.js';
 import { CURRENT_UI_CONTEXT_BOUNDED_INCOMPLETENESS_V1 as canonicalCurrentUiContextBoundedIncompletenessV1 } from '@happier-dev/protocol/plugins/ui/currentUiContext';
+import type { PluginUiCurrentUiActionResultV1 } from '@happier-dev/protocol/plugins/ui/currentUiContext';
 import { PLUGIN_UI_SUB_PATH_MAX_UTF8_BYTES_V1 as canonicalPluginUiSubPathMaxUtf8BytesV1, normalizePluginUiSubPathV1 as canonicalNormalizePluginUiSubPathV1, pluginUiTargetedContributionOperationKey as canonicalPluginUiTargetedContributionOperationKey, selectPluginUiTargetedContributionOperationV1 as canonicalSelectPluginUiTargetedContributionOperationV1, selectPluginUiTargetedContributionSurfaceV1 as canonicalSelectPluginUiTargetedContributionSurfaceV1, selectPluginUiTargetedContributionV1 as canonicalSelectPluginUiTargetedContributionV1, PluginUiPreparedReviewWorkspaceResultV1Schema as canonicalPluginUiPreparedReviewWorkspaceResultV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { COMPOSER_MEDIA_CONTENT_CAPABILITY_V1 as canonicalComposerMediaContentCapabilityV1, MAX_COMPOSER_CONTENT_INSPECT_BYTES_V1 as canonicalMaxComposerContentInspectBytesV1, ComposerContentHandleV1Schema as canonicalComposerContentHandleV1Schema, ComposerContentInspectRequestV1Schema as canonicalComposerContentInspectRequestV1Schema, ComposerContentInspectWireResultV1Schema as canonicalComposerContentInspectWireResultV1Schema, ComposerContentPickMediaRequestV1Schema as canonicalComposerContentPickMediaRequestV1Schema } from '@happier-dev/protocol/runtime/input/composerContentV1';
 import { COMPOSER_CONTROL_STATE_CONTENT_TYPE_V1 as canonicalComposerControlStateContentTypeV1, MAX_COMPOSER_CONTROL_STATE_RESOURCE_BYTES_V1 as canonicalMaxComposerControlStateResourceBytesV1, ComposerControlStateContentTypeV1Schema as canonicalComposerControlStateContentTypeV1Schema, ComposerControlStateV1Schema as canonicalComposerControlStateV1Schema, ComposerDecorationResultV1Schema as canonicalComposerDecorationResultV1Schema, ComposerDecorationSetV1Schema as canonicalComposerDecorationSetV1Schema, ComposerFocusResultV1Schema as canonicalComposerFocusResultV1Schema, ComposerInputLockRequestV1Schema as canonicalComposerInputLockRequestV1Schema, ComposerOperationV1Schema as canonicalComposerOperationV1Schema, ComposerReadResultV1Schema as canonicalComposerReadResultV1Schema, ComposerSurfaceInputV1Schema as canonicalComposerSurfaceInputV1Schema, ComposerSnapshotV1Schema as canonicalComposerSnapshotV1Schema, ComposerTransactionResultV1Schema as canonicalComposerTransactionResultV1Schema, ComposerTransactionV1Schema as canonicalComposerTransactionV1Schema } from '@happier-dev/protocol/plugins/ui/composer';
@@ -429,6 +430,9 @@ export type SelectActionInputRequest = PluginUiSelectActionInputRequestV1;
 /** Exact closed Protocol settlement: targeted submission, Session draft, or cancellation. */
 export type SelectActionInputResult = PluginUiSelectActionInputResultV1;
 export type OpenNewSessionRequest = PluginUiOpenNewSessionRequestV1;
+/** A Side Chat can open an exact Session or present the ordinary seeded composer in place. */
+export type OpenSideChatRequest = Readonly<{ kind: 'existing'; serverId: string; sessionId: string }>
+    | Readonly<{ kind: 'seed'; seed: OpenNewSessionRequest }>;
 export type PreparedReviewWorkspaceResult = PluginUiPreparedReviewWorkspaceResultV1;
 export const PreparedReviewWorkspaceResultSchema: PluginUiSchema<PreparedReviewWorkspaceResult> =
     canonicalPluginUiPreparedReviewWorkspaceResultV1Schema;
@@ -438,7 +442,7 @@ export type EphemeralInputSettlement = PluginUiEphemeralInputSettlementV1;
  * The exact target-scoped settlement an outer contributed Action may consume.
  * It is transient host-selection data, never part of the Action input payload.
  */
-export type PluginUiActionExecutionOptions = ActionExecutionOptions & Readonly<{
+export type PluginUiActionExecutionOptions = Omit<ActionExecutionOptions, 'machineId'> & Readonly<{
     /** Observe the issued host request identity without changing the Action result. */
     onIssued?: (requestId: string) => void;
     /** Exact invocation identity for observing or stopping this Action operation. */
@@ -548,6 +552,11 @@ export interface PluginUiHostApi {
      * supply data only and receive no callback or routing authority.
      */
     publishCurrentUiContext(enrichment: PluginUiContextEnrichmentV1 | null): void;
+    /** Observe successful parameterized Actions invoked through this exact published record. */
+    watchCurrentUiAction?(
+        listener: (event: PluginUiCurrentUiActionResultV1) => void,
+        options?: PluginCancellationOptions,
+    ): Promise<Disposable>;
     /** Publish outer page Tabs for this mount; null withdraws it. Controlled Tabs remains the selection owner. */
     setPageNavigation(navigation: import('./publicContract.js').PluginUiPageNavigationV1 | null, options?: PluginCancellationOptions): Promise<void>;
     context(options?: PluginCancellationOptions): Promise<SurfaceContext>;
@@ -594,6 +603,8 @@ export interface PluginUiHostApi {
         request: OpenNewSessionRequest,
         options?: OpenNewSessionOptions,
     ): Promise<void>;
+    /** Present a Side Chat in the current Window. A seed settles when its draft opens. */
+    openSideChat(request: OpenSideChatRequest, options?: PluginCancellationOptions): Promise<void>;
     /** Open Event authoring with omitted account/Machine left unselected; never configure or enroll on open. */
     openAutomationEvent(request: OpenAutomationEventRequest, options?: PluginCancellationOptions): Promise<void>;
     /** Settle this exact ephemeral mount once with strict input or cancellation. */

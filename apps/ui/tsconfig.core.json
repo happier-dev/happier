@@ -4244,7 +4244,6 @@
     "sources/components/work/status/workStatusRowMarkModel.ts",
     "sources/components/work/status/workStatusTreatment.ts",
     "sources/components/work/status/workflowWorkStatusFacts.ts",
-    "sources/components/workflows/authoring/WorkflowAuthoringSessionPane.tsx",
     "sources/components/workflows/authoring/useWorkflowAgentAuthoring.tsx",
     "sources/components/workflows/authoring/useWorkflowMakeRepeatable.tsx",
     "sources/components/workflows/authoring/useWorkflowSentenceDraft.ts",

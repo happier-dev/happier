@@ -10,6 +10,10 @@ export function isWritableSessionSelectionCandidate(session: SessionSelectionCan
     return session.access?.capabilities.submitAgentInput === true && isUserFacingSession(session);
 }
 
+export function isReadableSessionSelectionCandidate(session: Session | SessionListRenderableSession): boolean {
+    return session.access?.capabilities.readTranscript === true && isUserFacingSession(session);
+}
+
 export function readSessionListIndexSessionItems(
     byServer: Readonly<Record<string, readonly SessionListIndexItem[] | null | undefined>>,
 ): Extract<SessionListIndexItem, { type: 'session' }>[] {

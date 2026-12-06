@@ -1,4 +1,5 @@
 import { VoiceConversationBirthV1Schema } from '../../voice/voiceConversationBirthV1.js';
+import { SideChatCurrentUiRouteV1Schema } from '../../plugins/ui/currentUiContextRoute.js';
 import { MachineInstallationProofV1Schema } from '../../machines/identity/installationKeySchemas.js';
 import { projectNativeJsonValueForTransport } from '../../json/strictJsonValue.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
@@ -138,9 +139,10 @@ const createSessionCreationImmutableRecipeSchema = () => z.strictObject({
   configuration: z.nullable(AgentSessionConfigurationSnapshotV1Schema),
   connectedServices: z.nullable(ConnectedServiceBindingsV2IngressSchema),
   capabilitySelection: z.nullable(SessionCapabilitySelectionAuthoringV1Schema),
-  transcriptStorage: z.nullable(z.enum(['persisted', 'direct'])),
+  transcriptStorage: SessionAuthoringSelectionFieldsV1.transcriptStorage,
   terminal: z.nullable(SessionAuthoringTerminalV1Schema),
   initialVoiceConversation: z.optional(VoiceConversationBirthV1Schema),
+  sideChatUiRouteV1: z.optional(SideChatCurrentUiRouteV1Schema),
   agentSessionStartupInstructionsMarkerV1:
     z.nullable(AgentSessionStartupInstructionsMarkerV1Schema),
   checkout: z.nullable(z.strictObject({

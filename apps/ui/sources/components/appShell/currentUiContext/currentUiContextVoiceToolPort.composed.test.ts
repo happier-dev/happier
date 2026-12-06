@@ -690,6 +690,47 @@ async function startSpokenConfirmation(serverId: string, adapterId: string, canA
 }
 
 describe('current UI context Voice tool port', () => {
+    it('refuses another Design record before dispatch and only delivers the bound Action settlement', async () => {
+        const action = CLIENT_ACTION_ID;
+        const handler = vi.fn(async (value: unknown) => ({ applied: value }));
+        const fixture = createCurrentUiClientActionFixture({ handler, surfaces: ['agent'] });
+        await fixture.composition.reconcile([fixture.activation]);
+        const record = { kind: 'happier.design/design-work', id: 'mounted-work' };
+        const ref = { serverId: clientHomeId, artifactId: record.id };
+        const snapshot: CurrentUiContextSnapshotV1 = { navigation: { area: 'design', screen: 'work' },
+            commands: [{ id: COMMAND_ID, title: 'Edit frame layers' }] };
+        const receive = vi.fn();
+        const command: CurrentUiContextResolvedCommand = {
+            id: COMMAND_ID, actionInputKeys: ['operations'],
+            command: { kind: 'executeAction', action, input: { ref, frameId: 'active-frame', expectedFrameRevision: 4 } },
+            onActionResult: receive, retirementSignal: new AbortController().signal,
+        };
+        const matches = (pin: typeof record | undefined) => !pin || pin.kind === record.kind && pin.id === record.id;
+        const port = createCurrentUiContextVoiceToolPort({ invocationSurface: 'agent',
+            reader: { readCurrentUiContext: pin => matches(pin) ? snapshot : null,
+                resolveCurrentUiCommand: (id, pin) => id === command.id && matches(pin) ? command : null,
+                subscribe: () => () => {} },
+            readProjection: () => fixture.projection, readNavigationBinding: () => null,
+        });
+        const operations = [{ op: 'set_text', nodeId: 'label', text: 'Updated' }];
+        const invoke = port.invokeCurrentUiCommand!;
+        try {
+            await expect(invoke({ commandId: COMMAND_ID, recordPin: record, input: {
+                ref: { ...ref, artifactId: 'foreign-work' }, operations,
+            } })).resolves.toMatchObject({ ok: false, errorCode: 'invalid_input', actionHandlerInvocation: 'notStarted' });
+            await expect(invoke({ commandId: COMMAND_ID, recordPin: { ...record, id: 'foreign-work' }, input: { operations } }))
+                .resolves.toMatchObject({ ok: false, errorCode: 'client_not_available' });
+            expect(handler).not.toHaveBeenCalled();
+            expect(receive).not.toHaveBeenCalled();
+            const boundInput = { ref, frameId: 'active-frame', expectedFrameRevision: 4, operations };
+            await expect(invoke({ commandId: COMMAND_ID, recordPin: record, input: { operations } }))
+                .resolves.toEqual({ ok: true, result: { applied: boundInput } });
+            expect(receive).toHaveBeenCalledExactlyOnceWith({ action: action.localId, input: boundInput, result: { applied: boundInput } });
+        } finally {
+            await fixture.composition.unload();
+        }
+    });
+
     it('executes all mounted UI Actions through the admitted shared MCP Voice handle', async () => {
         const handler = vi.fn(async (value: unknown) => ({ applied: value }));
         const fixture = createCurrentUiClientActionFixture({ handler, surfaces: ['voice'], dangerLevel: 'writesRemote',

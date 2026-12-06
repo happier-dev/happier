@@ -6,6 +6,17 @@ import type { KeyboardCommandId } from './types';
 afterEach(() => vi.unstubAllGlobals());
 const settings = { keyboardSingleKeyShortcutsEnabled: true, keyboardShortcutDisabledCommandIdsV1: [], keyboardShortcutOverridesV1: {} };
 describe('browser-delivered defaults', () => {
+  it.each(['macos', 'windows', 'linux'] as const)('opens Side Chat from the browser shortcut on %s without claiming Terminal Jump', platform => {
+    const sideChat = vi.fn();
+    const terminal = vi.fn();
+    const dispatch = createKeyboardShortcutDispatcher({ platform, surface: 'web', webHost: 'browser', singleKeyShortcutsEnabled: false,
+      disabledCommandIds: [], overrides: {}, handlers: { 'sideChat.switcher.open': sideChat, 'terminal.jump': terminal },
+      getContext: () => ({ isEditableTarget: true, isComposing: false }) });
+    expect(dispatch({ key: 'Y', code: 'KeyY', shiftKey: true, metaKey: platform === 'macos', ctrlKey: platform !== 'macos', altKey: false, repeat: false, isComposing: false })).toBe(true);
+    expect(sideChat).toHaveBeenCalledOnce();
+    expect(terminal).not.toHaveBeenCalled();
+  });
+
   it.each(['windows', 'linux'] as const)('preserves AltGr text entry on %s while accepting the actual Ctrl+Alt shortcut', platform => {
     const dom = new JSDOM();
     const select = vi.fn();

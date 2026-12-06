@@ -4362,6 +4362,7 @@
 | `./ui` | `OpenManagedMachineConfigurationRequest` | type | any |
 | `./ui` | `OpenNewSessionOptions` | type | any |
 | `./ui` | `OpenNewSessionRequest` | type | any |
+| `./ui` | `OpenSideChatRequest` | type | any |
 | `./ui` | `OpenSurfaceOptions` | type | any |
 | `./ui` | `OpenableContentBody` | type | any |
 | `./ui` | `OpenableContentReadRequest` | type | any |

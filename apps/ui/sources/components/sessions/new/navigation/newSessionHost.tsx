@@ -15,6 +15,7 @@ import type { ModelOption } from '@/sync/domains/models/modelOptions';
 import type { PermissionMode } from '@/constants/PermissionModes';
 import type { SessionSpawnNewActionExecutor } from '@/sync/ops/actions/sessionSpawnNewAction';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { SideChatCurrentUiRouteV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 
 /**
  * Where the one New Session surface lives.
@@ -41,6 +42,8 @@ export type NewSessionEmbeddedHost = Readonly<{
     promptLink?: PromptLinkOffer | null;
     /** A contextual embed's Home, independent of the Account's globally selected Home. */
     targetServerId?: string;
+    /** Captured by the shell before this Side Chat's first submitted turn. */
+    sideChatUiRouteV1?: SideChatCurrentUiRouteV1;
     /** Merges into the host's params; `undefined` clears a key, as `router.setParams` does. */
     setParams: (patch: Readonly<Record<string, unknown>>) => void;
     /** Opens another draft in place of the current one (start another, delete). */

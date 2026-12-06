@@ -349,6 +349,32 @@ import { browserToolTranslations as feature_browserToolTranslations } from './fe
 import { accountEncryptionRecoveryTranslations as feature_accountEncryptionRecoveryTranslations } from './features/en';
 
 import { glassAppearanceTranslations as feature_glassAppearanceTranslations } from './features/en';
+const enSideChat = {
+  title: "Side Chat",
+  openSwitcher: "Open Side Chat switcher",
+  dock: "Dock Side Chat",
+  float: "Float Side Chat",
+  minimize: "Minimize Side Chat",
+  restore: "Restore Side Chat",
+  expand: "Expand Side Chat",
+  shrink: "Shrink Side Chat",
+  resize: "Resize Side Chat",
+  composerOnPage: "The composer is open on the Session page.",
+  reclaim: "Take over here",
+  openInSideChat: "Open in Side Chat",
+  forThisRecord: "For this record",
+  active: "Active side chats",
+  recent: "Recent",
+  openExistingSession: "Open existing session…",
+  openBot: "Open a bot…",
+  new: "New Side Chat",
+  searchSessions: "Search Sessions",
+  searchBots: "Search Bots",
+  noSessions: "No matching sessions",
+  noBots: "No matching bots",
+  unavailable: "This Session can’t be opened in Side Chat.",
+};
+
 const { promptPickerTranslations } = feature_promptPickerTranslations;
 
 const { pendingNavigationTranslations } = feature_pendingNavigationTranslations;
@@ -26302,6 +26328,7 @@ export const en: TranslationStructure = {
     conversationSearch: enConversationSearch,
   ...machineSharing,
   ...sideQuestion,
+  sideChat: enSideChat,
   machineResources: { ask: machineResourceUiTranslations.en.ask, askSuggestions: machineResourceUiTranslations.en.askSuggestions },
   machines: { ...machineSharing.machines, widgets: machineResourceUiTranslations.en.widgets },
   ...managedMachines,
@@ -27416,7 +27443,7 @@ type EnglishNamespaces31 = TranslationOverlay<EnglishNamespaces30, typeof themeS
 
 type EnglishNamespaces32 = TranslationOverlay<
   EnglishNamespaces31,
-  typeof sideQuestion
+  typeof sideQuestion & { sideChat: typeof enSideChat }
 >;
 
 export type TranslationsEn = EnglishNamespaces32 & Readonly<{

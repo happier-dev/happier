@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { Disposable } from '@happier-dev/plugin-sdk';
 import type { BaseModalConfig } from '@/modal/types';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -82,6 +83,7 @@ export type CurrentUiContextVoiceInvocationOutcome = Pick<ActionExecuteResult, '
 
 export type CurrentUiContextVoiceCommandInvocationInput = Readonly<{
     commandId: string;
+    recordPin?: Parameters<CurrentUiContextReader['readCurrentUiContext']>[0];
     includeCommandTitle?: true;
     input?: PluginUiJsonValueV1;
     signal?: AbortSignal;
@@ -243,8 +245,9 @@ function listCurrentContributedActionDefinitions(
 function isResolvedCommandCurrent(
     reader: CurrentUiContextReader,
     resolved: CurrentUiContextResolvedCommand,
+    recordPin?: CurrentUiContextVoiceCommandInvocationInput['recordPin'],
 ): boolean {
-    const current = reader.resolveCurrentUiCommand(resolved.id);
+    const current = reader.resolveCurrentUiCommand(resolved.id, recordPin);
     return current !== null
         && current.id === resolved.id
         && current.command === resolved.command;
@@ -466,7 +469,7 @@ export function createCurrentUiContextVoiceToolPort(
     ): Promise<CurrentUiContextVoiceInvocationOutcome> => {
         const isCurrent = (): boolean => (
             request.signal?.aborted !== true
-            && isResolvedCommandCurrent(input.reader, resolved)
+            && isResolvedCommandCurrent(input.reader, resolved, request.recordPin)
         );
         if (!isCurrent()) return stale();
 
@@ -535,13 +538,31 @@ export function createCurrentUiContextVoiceToolPort(
             if (resolved.retirementSignal.aborted) retire();
             const mergedSignal = mergeAbortSignals([admission.signal, request.signal]);
             try {
-                const actionInput = resolved.command.input === undefined ? request.input : resolved.command.input;
-                return await invokeProjectedAction({
-                    action: resolved.command.action,
+                const { actionInputKeys } = resolved;
+                const { action, input: authoredInput } = resolved.command;
+                let admittedInput = authoredInput === undefined ? request.input : authoredInput;
+                if (actionInputKeys !== undefined) {
+                    if (request.input === null || typeof request.input !== 'object' || Array.isArray(request.input)
+                        || Object.keys(request.input).some(key => !actionInputKeys.includes(key))
+                        || authoredInput === null || typeof authoredInput !== 'object' || Array.isArray(authoredInput)) {
+                        return { ok: false, code: 'denied', errorCode: 'invalid_input', actionHandlerInvocation: 'notStarted' };
+                    }
+                    admittedInput = { ...authoredInput, ...request.input };
+                }
+                const outcome = await invokeProjectedAction({
+                    action,
                     ...(request.spokenActionRequest ? { spokenActionRequest: request.spokenActionRequest } : {}),
-                    ...(actionInput === undefined ? {} : { input: actionInput }),
+                    ...(admittedInput === undefined ? {} : { input: admittedInput }),
                     signal: mergedSignal.signal,
                 }, isCurrent, true, undefined, releaseRetirement);
+                const deliver = resolved.onActionResult;
+                if (deliver && outcome.ok && admittedInput !== undefined && outcome.result !== undefined) {
+                    const event = { action: action.localId, input: admittedInput, result: outcome.result };
+                    fireAndForget(Promise.resolve().then(() => deliver(event)), {
+                        tag: 'current-ui-action-result-delivery', logError: false,
+                    });
+                }
+                return outcome;
             } finally {
                 releaseRetirement();
                 mergedSignal.dispose();
@@ -574,10 +595,14 @@ export function createCurrentUiContextVoiceToolPort(
 
     const invokeCurrentUiCommand: NonNullable<CurrentUiContextVoiceToolPort['invokeCurrentUiCommand']> = async request => {
         if (request.signal?.aborted) return unavailable();
-        const resolved = input.reader.resolveCurrentUiCommand(request.commandId);
-        if (!resolved) return input.reader.readCurrentUiContext() === null
-            ? unavailable()
-            : { ok: false, code: 'unavailable', errorCode: 'unsupported_action' };
+        const resolved = input.reader.resolveCurrentUiCommand(request.commandId, request.recordPin);
+        if (!resolved) {
+            if (request.recordPin && input.reader.readCurrentUiContext(request.recordPin) === null) {
+                return { ok: false, code: 'unavailable', errorCode: 'client_not_available' };
+            }
+            return input.reader.readCurrentUiContext() === null ? unavailable()
+                : { ok: false, code: 'unavailable', errorCode: 'unsupported_action' };
+        }
         const outcome = await invokeResolvedCurrentUiCommand(request, resolved);
         return request.includeCommandTitle && outcome.ok && resolved.title
             ? { ...outcome, commandTitle: resolved.title }

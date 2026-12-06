@@ -2,7 +2,7 @@ import { ACTION_IDS } from './actionIds.js';
 import { WORKFLOW_TRIGGER_REMOVE_ACTION_ID } from './workflowTriggerActionIds.js';
 import { resolveProfiledActionsSettingsV1, type ApprovalProfileResolutionV1, type ActionTargetApprovalV1 } from './approvalProfiles.js';
 import { isAutomationApprovalRequestSurface, canRequestPresentUserApprovalForActionInputV1 } from './decisionAuthority.js';
-import { ActionIdSchema, type ActionId } from './actionIds.js';
+import { ActionIdSchema, isCurrentUiContextActionId, type ActionId } from './actionIds.js';
 import { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '../machines/managed/machinePresetActionIdsV1.js';
 import { resolveUnattendedPresetPreparationPolicyV1, type UnattendedPresetPreparationEvidenceV1, type UnattendedPresetPreparationPolicyV1 } from './managedPresetPreparationApproval.js';
 import type { ActionExecutorContext } from './actionExecutor.js';
@@ -43,6 +43,7 @@ export type ActionApprovalRoutingDecision = Readonly<{
   inputRequired?: true;
   flow: ActionApprovalFlow;
   result: ActionApprovalResult;
+  liveSideChatUiRoute?: ActionExecutorContext['sideChatUiRouteV1'];
   profile?: ApprovalProfileResolutionV1;
   unattendedPresetPreparation?: UnattendedPresetPreparationPolicyV1;
 }>;
@@ -76,7 +77,7 @@ export function consumeApprovedEnvironmentApprovalScopeV1(
 type ApprovalInvocationContext = Pick<ActionExecutorContext,
   'surface' | 'callerSurface' | 'authority' | 'presentUserConfirmation' | 'actionCaller'
   | 'externalActionCredential' | 'externalActionExecutionAuthorization' | 'rpcSessionAuthorization' | 'workflowTriggerMutationAdmission'
-  | 'mountedHostedUiEffect'>;
+  | 'mountedHostedUiEffect' | 'sideChatUiRouteV1'>;
 
 function usesMountedHostedUiDirectDefault(spec: ActionSpec, ctx?: ApprovalInvocationContext | null): boolean {
   return ctx?.surface === 'plugin' && ctx.mountedHostedUiEffect === true
@@ -377,6 +378,14 @@ function resolveUnwiredApprovalDefault(
   return requiresDefaultApprovalFloor(actionId, context, undefined, input);
 }
 
+export function readSideChatUiApprovalRoute(
+  actionId: ActionId,
+  context?: Pick<ActionExecutorContext, 'actionCaller' | 'sideChatUiRouteV1'> | null,
+): ActionExecutorContext['sideChatUiRouteV1'] {
+  return context?.actionCaller?.kind === 'session' && isCurrentUiContextActionId(actionId)
+    ? context.sideChatUiRouteV1 : undefined;
+}
+
 export function readActionApprovalDeciderRequirement(spec: ActionSpec, input: unknown,
   hostRequirement?: ActionExecutorContext['approvalDeciderRequirement']): ActionExecutorContext['approvalDeciderRequirement'] {
   return hostRequirement ?? spec.approvalPolicy?.deciderRequirementForInput?.(input);
@@ -520,8 +529,9 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   const originalPersonOwnsLiveResult = args.explicitApprovalRequest !== true && !!args.context
     && (isPresentUserHostInvocation(args.context)
     || isHomeAdmittedPresentUserHostInvocation(args.context, args.actionId));
+  const liveSideChatUiRoute = args.explicitApprovalRequest ? undefined : readSideChatUiApprovalRoute(args.actionId, args.context);
   const custodyStaysOnLiveInvocation = args.spec.approvalInputCustody === 'live_only'
-    || args.spec.approvalResultCustody === 'live_only' && originalPersonOwnsLiveResult;
+    || args.spec.approvalResultCustody === 'live_only' && originalPersonOwnsLiveResult || !!liveSideChatUiRoute;
   // A mounted Settings field already owns an exact declaration/target intent.
   // Retain that same closure with the incumbent human waiter; Artifact replay
   // cannot restore a host-private field assertion. Other UI/CLI callers keep
@@ -564,6 +574,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     ...(args.inputRequired ? { inputRequired: true as const } : {}),
     flow,
     result: deciderRequirement || args.inputRequired || preparedReviewRequired ? 'required' : args.spec.approval.result,
+    ...(liveSideChatUiRoute ? { liveSideChatUiRoute } : {}),
     ...(profile ? { profile } : {}),
   };
 }

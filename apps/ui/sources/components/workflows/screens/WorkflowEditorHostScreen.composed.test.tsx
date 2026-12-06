@@ -264,12 +264,28 @@ async function pressRunStart(screen: Awaited<ReturnType<typeof renderHostScreen>
     await screen.pressByTestIdAsync('workflow-run-inputs-run');
 }
 
+const { SideChatContext } = await import('@/components/sessions/sideChat/SideChatProvider');
+const { createSideChatPresentation } = await import('@/components/sessions/sideChat/sideChatPresentation');
+const presentSideChatDraft = vi.fn<NonNullable<React.ContextType<typeof SideChatContext>>['openDraft']>(() => true);
+const openSideChatSession = vi.fn<NonNullable<React.ContextType<typeof SideChatContext>>['open']>(async () => ({ status: 'applied' }));
+function readSideChatDraft() {
+    const call = presentSideChatDraft.mock.lastCall;
+    if (!call) throw new Error('Expected the shell to receive the authoring draft');
+    return call[1];
+}
+
 async function renderScreen(element: React.ReactElement, {
-    initialCredentials = editorCredentials, ...options
-}: NonNullable<Parameters<typeof renderHostScreen>[1]> & { initialCredentials?: AuthCredentials | null } = {}) {
+    initialCredentials = editorCredentials, presentation, ...options
+}: NonNullable<Parameters<typeof renderHostScreen>[1]> & { initialCredentials?: AuthCredentials | null; presentation?: ReturnType<typeof createSideChatPresentation> } = {}) {
     const PaneWrapper = options.wrapper ?? AppPaneProvider;
+    presentSideChatDraft.mockClear();
+    openSideChatSession.mockClear();
     editorScreen = await renderHostScreen(element, { ...options,
-        wrapper: ({ children }) => <AuthProvider initialCredentials={initialCredentials}><RealModalProvider><ObserveModals /><PaneWrapper>{children}</PaneWrapper></RealModalProvider></AuthProvider>,
+        wrapper: ({ children }) => <AuthProvider initialCredentials={initialCredentials}><RealModalProvider><ObserveModals /><PaneWrapper>
+            <SideChatContext.Provider value={{ serverId: 'server-a', presentation, openDraft: presentSideChatDraft, open: openSideChatSession, toggleSwitcher() {} }}>
+                {children}
+            </SideChatContext.Provider>
+        </PaneWrapper></RealModalProvider></AuthProvider>,
         createNodeMock: options.createNodeMock ?? ((node) => ({
             focus: () => focusPromptSpy(node.props), blur: () => {}, setNativeProps: () => {}, scrollTo: () => {},
             getBoundingClientRect: () => ({ left: 600, top: 100, width: 160, height: 40 }),
@@ -284,8 +300,9 @@ async function renderScreen(element: React.ReactElement, {
     return editorScreen;
 }
 
-function renderRunEditor(element: React.ReactElement) {
+function renderRunEditor(element: React.ReactElement, presentation?: ReturnType<typeof createSideChatPresentation>) {
     return renderScreen(element, {
+        presentation,
         wrapper: ({ children }) => <AppPaneProvider>{children}</AppPaneProvider>,
         // Physical anchor geometry is the platform boundary; the Popover and composer stay real.
         createNodeMock: () => ({
@@ -2486,7 +2503,6 @@ describe('WorkflowEditorHostScreen composition', () => {
         const copy = boundary.creates[0]!;
         expect(copy).toBeDefined();
         if (memoryFailure) await memoryWriteRejected.promise;
-        expect(readBodyProps()!.authoringSessionId).toBeNull();
         const revised = await updateWorkflowDefinition({ definitionId: original.definitionId, expectedRevision: original.revision,
             definition: original.definition, metadata: { title: 'Original Agent revision after Copy' } });
         const completed = createToolCallMessageFixture({ seq: 101, tool: { ...createToolCallMessageFixture().tool,
@@ -2516,25 +2532,25 @@ describe('WorkflowEditorHostScreen composition', () => {
         const boundary = await serveMountedDraftActionHome();
         await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
         await act(async () => { readBodyProps()!.onEditWithAgent!(); });
-        const pending = readBodyProps()!.authoringDraft!;
+        const pending = readSideChatDraft();
         expect(pending).toBeDefined();
         await copyDirectlyFromUi();
         const copyId = boundary.creates[0]!.id;
-        expect(readBodyProps()!.authoringDraft).toBeUndefined();
-        await act(async () => { pending.onSessionCreated('/session/original-author', { sessionId: 'original-author', serverId: boundary.scope.serverId }); });
-        expect(readBodyProps()!.authoringSessionId).toBeNull();
+        await act(async () => { pending.onCreated?.({ sessionId: 'original-author', serverId: boundary.scope.serverId }); });
         await act(async () => { readBodyProps()!.onEditWithAgent!(); });
-        const next = readBodyProps()!.authoringDraft!;
+        const next = readSideChatDraft();
         expect(next).toBeDefined();
-        expect(next.draftId).not.toBe(pending.draftId);
-        const seed = readNewSessionDraftProjectionFromRepository({ draftId: next.draftId, scope: boundary.scope });
+        expect(next.params.draftId).not.toBe(pending.params.draftId);
+        expect(next.recordRef).toEqual({ kind: 'workflow', id: copyId });
+        const seed = readNewSessionDraftProjectionFromRepository({ draftId: String(next.params.draftId), scope: boundary.scope });
         // The person's text is the plain lead; the copy's identity rides the seed's current-screen context (F2).
         expect(seed?.draft.input).not.toContain(copyId);
         expect(seed?.draft.composerAttachmentSeeds?.[0]?.value).toMatchObject({
             value: { entity: { kind: 'workflow', reference: { definitionId: copyId } } },
         });
-        await act(async () => { next.onSessionCreated('/session/copy-author', { sessionId: 'copy-author', serverId: boundary.scope.serverId }); });
-        expect(readBodyProps()!.authoringSessionId).toBe('copy-author');
+        await act(async () => { next.onCreated?.({ sessionId: 'copy-author', serverId: boundary.scope.serverId }); });
+        await act(async () => readBodyProps()!.onEditWithAgent!());
+        expect(openSideChatSession).toHaveBeenCalledWith({ sessionId: 'copy-author', serverId: boundary.scope.serverId }, next.recordRef);
     });
 
     it.each(['add', 'remove'] as const)('Copy retires original pending trigger %s and its Undo history before normal Save', async (kind) => {
@@ -4413,7 +4429,11 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(readSection().draft.adds).toEqual([{ clientId: 'schedule-1', trigger }]);
     });
 
-    it.each([false, true])('adopts a serialized MCP edit receipt with history when Home push arrives first=%s', async (pushFirst) => {
+    it.each([
+        { pushFirst: false, fromHistory: false },
+        { pushFirst: true, fromHistory: false },
+        { pushFirst: false, fromHistory: true },
+    ])('adopts a serialized MCP edit receipt (Home push first=$pushFirst, reopened from history=$fromHistory)', async ({ pushFirst, fromHistory }) => {
         const boundary = await serveMountedDraftActionHome();
         const [{ registerHappierMcpBuiltInTools }, { createActionToolExecutorBridge },
             { createActionExecutor, createWorkflowDefinitionActions, createWorkflowActionExecutor, createRoleSourceReaderV1 },
@@ -4426,11 +4446,19 @@ describe('WorkflowEditorHostScreen composition', () => {
         ]);
         const sessionId = 'authoring-session';
         getStorage().getState().applySessions([createSessionFixture({ id: sessionId, seq: 0 })]);
-        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved',
-            definitionId: SAVED_TRIGGER_WORKFLOW_ID, authoringSessionId: sessionId }} />);
-        const original = readBodyProps()!.draftStore.get();
         const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
         const originalSaved = await getWorkflowDefinition({ definitionId: SAVED_TRIGGER_WORKFLOW_ID });
+        const agentRevisionSeedId = fromHistory ? undefined : storeWorkflowAgentRevision({ ...originalSaved, changedBlockIds: [] }, sessionId);
+        const presentation = createSideChatPresentation(boundary.scope.serverId, true);
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved',
+            definitionId: SAVED_TRIGGER_WORKFLOW_ID, agentRevisionSeedId }} />, presentation);
+        if (fromHistory) {
+            await act(async () => {
+                presentation.open({ serverId: boundary.scope.serverId, sessionId },
+                    { kind: 'workflow', id: SAVED_TRIGGER_WORKFLOW_ID });
+            });
+        }
+        const original = readBodyProps()!.draftStore.get();
         const originalDraftRevision = readBodyProps()!.mountedDraftActions!.getSnapshot()!.draftRevision;
         const editedBlockId = original.blocks[0]!.id;
         const input = WorkflowDefinitionEditRequestV1Schema.parse({ definitionId: SAVED_TRIGGER_WORKFLOW_ID,
@@ -4617,7 +4645,8 @@ describe('WorkflowEditorHostScreen composition', () => {
         };
         getStorage().setState({ sessions: { 'author-session': createSessionFixture({ id: 'author-session', seq: 100 }) } });
         publish([running, historical]);
-        const screen = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId, agentRevision: base, authoringSessionId: 'author-session' }} />);
+        const agentRevisionSeedId = storeWorkflowAgentRevision(base, 'author-session');
+        const screen = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId, agentRevisionSeedId }} />);
         expect(readBodyProps()?.draftStore.get().name).toBe('Agent snapshot');
         if (dirty) await act(async () => readBodyProps()!.onChange({ ...readBodyProps()!.draftStore.get(), name: 'My unsaved edit' }));
 
@@ -4683,7 +4712,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         await act(async () => readBodyProps()?.onSelectBlock('step-1'));
         expect(readBodyProps()?.highlightedBlockIds).toEqual([]);
     });
-    it('Edit with an agent seeds the saved identity and revision into the Agent tab, never the local draft', async () => {
+    it('Edit with an agent seeds the saved identity and revision into Side Chat, never the local draft', async () => {
         await prepareSessionDraftPersistenceStorage();
         const definitionId = SAVED_TRIGGER_WORKFLOW_ID;
         const base = { definitionId, definition: createWorkflowDefinitionFixture(),
@@ -4696,9 +4725,8 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(readBodyProps()?.menuActions?.find((action) => action.id === 'agent')).toBeUndefined();
         await act(async () => readBodyProps()?.onEditWithAgent?.());
         expect(readCustomModal('workflow-agent-authoring-sheet')).toBeUndefined();
-        const authoringDraft = readBodyProps()?.authoringDraft;
-        if (!authoringDraft) throw new Error('Expected the Agent tab draft');
-        const seed = readNewSessionDraftProjectionFromRepository({ draftId: authoringDraft.draftId, scope: { serverId: 'server-a', accountId: 'account-a' } });
+        const authoringDraft = readSideChatDraft();
+        const seed = readNewSessionDraftProjectionFromRepository({ draftId: String(authoringDraft.params.draftId), scope: { serverId: 'server-a', accountId: 'account-a' } });
         // The person's text names the saved workflow only; its identity and revision ride the seed's
         // current-screen context, never the local draft (F2).
         expect(seed?.draft.input).toContain('name=Saved');
@@ -4710,7 +4738,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         });
         expect(JSON.stringify(seed?.draft.composerAttachmentSeeds)).not.toContain('Unsaved local name');
     });
-    it('on a phone, Edit with an agent stays in ⋯ and opens the seeded sheet', async () => {
+    it('on a phone, Edit with an agent stays in ⋯ and presents the seeded Side Chat', async () => {
         nativeRouteBoundary.width = 390;
         await prepareSessionDraftPersistenceStorage();
         const definitionId = SAVED_TRIGGER_WORKFLOW_ID;
@@ -4721,7 +4749,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         const edit = readBodyProps()?.menuActions?.find((action) => action.id === 'agent');
         expect(edit).toBeDefined();
         await act(async () => edit?.onSelect());
-        expect(readCustomModal('workflow-agent-authoring-sheet')).toBeDefined();
+        expect(readSideChatDraft().recordRef).toEqual({ kind: 'workflow', id: definitionId });
     });
     it('keeps the authoring Session after Edit immediately following a new draft Save', async () => {
         await prepareSessionDraftPersistenceStorage();
@@ -4739,11 +4767,10 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(definitionActions.create).toHaveBeenCalledOnce();
         expect(routerSpy.replace).toHaveBeenCalledWith(`/workflows/${encodeURIComponent(createdDefinitionId())}`);
         await act(async () => readBodyProps()?.onEditWithAgent?.());
-        const authoringDraft = readBodyProps()?.authoringDraft;
-        if (!authoringDraft) throw new Error('Expected the Agent tab draft');
-        await act(async () => authoringDraft.onSessionCreated('/session/author-session?serverId=server-a', { sessionId: 'author-session', serverId: 'server-a' }));
-        expect(readBodyProps()?.authoringSessionId).toBe('author-session');
-        expect(readBodyProps()?.authoringDraft).toBeUndefined();
+        const authoringDraft = readSideChatDraft();
+        await act(async () => authoringDraft.onCreated?.({ sessionId: 'author-session', serverId: 'server-a' }));
+        await act(async () => readBodyProps()?.onEditWithAgent?.());
+        expect(openSideChatSession).toHaveBeenCalledWith({ sessionId: 'author-session', serverId: 'server-a' }, authoringDraft.recordRef);
     });
     it('does not attach a pending authoring Session to another editor source', async () => {
         await prepareSessionDraftPersistenceStorage();
@@ -4753,16 +4780,15 @@ describe('WorkflowEditorHostScreen composition', () => {
         const base = { ...original, changedBlockIds: [] };
         const screen = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: base.definitionId, agentRevision: base }} />);
         await act(async () => readBodyProps()?.onEditWithAgent?.());
-        const pending = readBodyProps()?.authoringDraft;
-        if (!pending) throw new Error('Expected the Agent tab draft');
+        const pending = readSideChatDraft();
         const second = { ...await createWorkflowDefinition({ definitionId: '00000000-0000-4000-8000-000000000006',
             definition: original.definition, metadata: { title: 'Second' } }), changedBlockIds: [] };
         await screen.update(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: second.definitionId, agentRevision: second }} />);
-        expect(readBodyProps()?.authoringDraft).toBeUndefined();
-        await act(async () => pending.onSessionCreated(`/session/author-session?serverId=${boundary.scope.serverId}`,
-            { sessionId: 'author-session', serverId: boundary.scope.serverId }));
+        await act(async () => pending.onCreated?.({ sessionId: 'author-session', serverId: boundary.scope.serverId }));
         expect(readBodyProps()?.draftStore.get().name).toBe('Second');
-        expect(readBodyProps()?.authoringSessionId).toBeNull();
+        await act(async () => readBodyProps()?.onEditWithAgent?.());
+        expect(openSideChatSession).not.toHaveBeenCalled();
+        expect(readSideChatDraft().recordRef).toEqual({ kind: 'workflow', id: second.definitionId });
     });
     it('keeps an unavailable saved trigger in its known query after removal instead of inventing inline membership', async () => {
         const set = { automationId: TRIGGER_SET_ID, revision: 3, enabled: true,

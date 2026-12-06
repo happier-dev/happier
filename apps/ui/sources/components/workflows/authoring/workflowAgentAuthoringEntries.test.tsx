@@ -26,7 +26,8 @@ const { createSessionFixture, createTestSessionTranscriptSource, renderScreen: r
 const { ModalProvider, useModal } = await import('@/modal/ModalProvider');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 let authCredentials: React.ComponentProps<typeof InjectedAuthProvider>['credentials'] = null;
-const { WorkflowAgentAuthoringDraft } = await import('./useWorkflowAgentAuthoring');
+const { SideChatContext } = await import('@/components/sessions/sideChat/SideChatProvider');
+const presentSideChatDraft = vi.fn<NonNullable<React.ContextType<typeof SideChatContext>>['openDraft']>(() => true);
 type ModalEntries = ReturnType<typeof useModal>['state']['modals'];
 let modalEntries: ModalEntries = [];
 function ObserveModals() {
@@ -34,7 +35,11 @@ function ObserveModals() {
     return null;
 }
 function ModalCustody({ children }: React.PropsWithChildren) {
-    return <InjectedAuthProvider credentials={authCredentials}><ModalProvider><ObserveModals />{children}</ModalProvider></InjectedAuthProvider>;
+    return <InjectedAuthProvider credentials={authCredentials}><ModalProvider><ObserveModals />
+        <SideChatContext.Provider value={{ serverId: state.serverId, open: async () => ({ status: 'unavailable', reason: 'not_found' }), openDraft: presentSideChatDraft, toggleSwitcher: () => {} }}>
+            {children}
+        </SideChatContext.Provider>
+    </ModalProvider></InjectedAuthProvider>;
 }
 function renderScreen(content: React.ReactElement) {
     return renderTestScreen(content, { wrapper: ModalCustody });
@@ -65,6 +70,7 @@ const { restoreConnectionToActiveServer, disconnectActiveServerConnection } = aw
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { AUTHORING_MEMORY_ROUTE_V1} = await import('@happier-dev/protocol/account/authoringMemory');
 beforeEach(async () => {
+    presentSideChatDraft.mockClear();
     await home.reset();
     resetSessionDraftRepositoryForTests();
     await prepareSessionDraftPersistenceStorage();
@@ -92,33 +98,25 @@ beforeEach(async () => {
 });
 afterEach(async () => { await standardCleanup(); await disconnectActiveServerConnection(); vi.unstubAllGlobals(); });
 
-function expectSeededSheet(screen: Awaited<ReturnType<typeof renderScreen>>) {
-    expect(visibleModals()).toHaveLength(1);
-    const modal = visibleModals()[0];
-    if (modal.type !== 'custom') throw new Error('Expected the real custom authoring sheet');
-    expect(modal?.chrome?.testID).toBe('workflow-agent-authoring-sheet');
-    const props = modal?.props as { draftId: string } | undefined;
-    expect(props?.draftId).toBeTruthy();
-    const snapshot = props ? readNewSessionDraftProjectionFromRepository({ draftId: props.draftId, scope: { serverId: state.serverId, accountId: 'account-a' } }) : null;
+function expectSeededSideChat() {
+    expect(visibleModals()).toHaveLength(0);
+    expect(presentSideChatDraft).toHaveBeenCalledTimes(1);
+    const [scope, { params }] = presentSideChatDraft.mock.calls[0]!;
+    expect(scope).toEqual({ serverId: state.serverId, accountId: 'account-a' });
+    expect(typeof params.draftId).toBe('string');
+    const snapshot = readNewSessionDraftProjectionFromRepository({ draftId: String(params.draftId), scope });
     expect(snapshot?.draft.input).toBe(buildWorkflowAgentAuthoringSeed({ kind: 'create' }).prompt);
-    // The sheet states what happens before anything is sent (07 S22).
-    if (modal.chrome?.kind !== 'card') throw new Error('Expected authoring sheet card chrome');
-    expect(modal.chrome.subtitle).toBe('workflows.authoring.description');
-    const composers = screen.findAllByType(WorkflowAgentAuthoringDraft);
-    expect(composers).toHaveLength(1);
-    expect(composers[0].props.draftId).toBe(props?.draftId);
-    expect(screen.findHostByTestId('workflow-agent-authoring-sheet')).not.toBeNull();
 }
 
-it('the column + entry opens the seeded real-composer sheet', async () => {
+it('the column + entry presents the seeded ordinary composer in the shell', async () => {
     const screen = await renderScreen(<WorkflowsColumnActions canCreate />);
     const menu = screen.root.findAllByType(DropdownMenu).find((node) => node.props.testID === 'workflows-column:add:menu');
     expect(menu?.props.items.some((item: { id: string }) => item.id === 'agent')).toBe(true);
     await act(async () => menu?.props.onSelect('agent'));
-    expectSeededSheet(screen);
+    await vi.waitFor(expectSeededSideChat);
 });
 
-it.each([false, true])('the first-visit/home entry opens the same seeded sheet (populated=%s)', async (populated) => {
+it.each([false, true])('the first-visit/home entry opens the same seeded Side Chat (populated=%s)', async (populated) => {
     if (populated) {
         await createWorkflowDefinition({ definitionId: '00000000-0000-4000-8000-000000000005',
             definition: createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'review',
@@ -131,7 +129,7 @@ it.each([false, true])('the first-visit/home entry opens the same seeded sheet (
         expect(screen.findByTestId(entryId), screen.getTextContent()).not.toBeNull();
     });
     await screen.pressByTestIdAsync(entryId);
-    expectSeededSheet(screen);
+    await vi.waitFor(expectSeededSideChat);
 });
 
 function MountedComposer(props: Readonly<{

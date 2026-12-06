@@ -948,6 +948,12 @@ export const PluginUiOpenNewSessionRequestV1Schema = lazyZodSchema(() => z.safeE
 }));
 export type PluginUiOpenNewSessionRequestV1 = z.infer<typeof PluginUiOpenNewSessionRequestV1Schema>;
 
+export const PluginUiOpenSideChatRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('existing'), serverId: z.string().check(z.trim(), z.minLength(1)), sessionId: asProtocolZod(SessionIdSchema) }),
+  z.strictObject({ kind: z.literal('seed'), seed: PluginUiOpenNewSessionRequestV1Schema }),
+]));
+export type PluginUiOpenSideChatRequestV1 = z.infer<typeof PluginUiOpenSideChatRequestV1Schema>;
+
 /**
  * The source-neutral fact consumed after an admitted review-workspace
  * operation succeeds. The operation's feature protocol remains the owner of

@@ -1,0 +1,119 @@
+/** @vitest-environment jsdom */
+import * as React from 'react';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { expect, it, vi } from 'vitest';
+
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { storage } from '@/sync/domains/state/storageStore';
+import { createThemeFixture } from '@/dev/testkit/fixtures/themeFixtures';
+import {
+  SideChatSheetGrabber,
+  SideChatWindowSurface,
+  SideChatWindowTitle,
+} from './SideChatWindowChrome';
+
+vi.mock('react-native', async () =>
+  vi.importActual<typeof import('react-native-web')>('react-native-web'),
+);
+vi.mock('react-native-unistyles', async () =>
+  (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
+);
+
+it('lets a tap or assistive technology step the phone sheet between its detents', async () => {
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const changes: string[] = [];
+  function Harness() {
+    const [large, setLarge] = React.useState(false);
+    return (
+      <SideChatSheetGrabber
+        large={large}
+        sheetHeightPx={400}
+        onChange={(change) => {
+          changes.push(change);
+          setLarge(change === 'large');
+        }}
+      />
+    );
+  }
+  const grabber = () =>
+    document.querySelector<HTMLElement>(
+      '[data-testid="side-chat-sheet-grabber"]',
+    );
+  try {
+    await act(async () => root.render(<Harness />));
+    expect(grabber()?.getAttribute('role')).toBe('button');
+    expect(grabber()?.getAttribute('aria-expanded')).toBe('false');
+    await act(async () => grabber()?.click());
+    expect(grabber()?.getAttribute('aria-expanded')).toBe('true');
+    await act(async () => grabber()?.click());
+    expect(changes).toEqual(['large', 'medium']);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it('titles a window from the live Session row and keeps its content inside one floating surface', async () => {
+  const home = 'side-chat-chrome-test-home';
+  const address = { serverId: home, sessionId: 'session' };
+  const previous = storage.getState();
+  const setRow = (name: string) =>
+    storage.setState({
+      profileScope: { serverId: home, accountId: 'account' },
+      sessionListRowsByServerId: {
+        [home]: {
+          [address.sessionId]: createSessionListRenderableSessionFixture({
+            id: address.sessionId,
+            metadata: { name, host: 'runner', path: '/workspace/launch' },
+          }),
+        },
+      },
+    });
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const surface = () =>
+    document.querySelector<HTMLElement>('[data-testid="side-chat-window"]');
+  try {
+    setRow('Launch Carousel copy');
+    await act(async () =>
+      root.render(
+        <SideChatWindowSurface shape="window" focused testID="side-chat-window">
+          <SideChatWindowTitle address={address} title="Launch Carousel copy" />
+          <span data-testid="side-chat-body">body</span>
+        </SideChatWindowSurface>,
+      ),
+    );
+    expect(surface()?.textContent).toContain('Launch Carousel copy');
+    expect(
+      surface()?.querySelector('[data-testid="side-chat-body"]'),
+    ).not.toBeNull();
+    // The title carries the theme's own ink. Text has no default colour, so without it a dark surface showed the
+    // browser's black (W5 real-Chromium QA).
+    const title = [...(surface()?.querySelectorAll<HTMLElement>('*') ?? [])].find(
+      (node) => node.childElementCount === 0 && node.textContent === 'Launch Carousel copy',
+    );
+    const ink = document.createElement('span');
+    ink.style.color = createThemeFixture().colors.text.primary;
+    expect(title?.style.color).toBe(ink.style.color);
+    await act(async () =>
+      root.render(
+        <SideChatWindowSurface shape="window" focused testID="side-chat-window">
+          <SideChatWindowTitle
+            address={address}
+            title="Launch Carousel copy"
+            note="The composer is on this page."
+          />
+        </SideChatWindowSurface>,
+      ),
+    );
+    expect(surface()?.textContent).toContain('The composer is on this page.');
+  } finally {
+    await act(async () => root.unmount());
+    storage.setState(previous);
+    container.remove();
+  }
+});

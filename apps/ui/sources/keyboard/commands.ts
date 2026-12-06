@@ -739,6 +739,11 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
             { binding: 'Mod+Alt+9', platforms: ['web'], webHost: 'browser', allowInEditable: true },
         ],
     },
+    {
+        id: 'sideChat.switcher.open',
+        settingsTitleKey: 'sideChat.openSwitcher',
+        defaultBinding: { binding: 'Mod+Shift+Y', allowInEditable: true, nativeConsumable: true },
+    },
     // Jump to a terminal (terminal lab B4): the command palette in its Terminals scope. Like the
     // palette itself, the web surface (which includes the desktop app) uses Alt because the host
     // browser keeps Mod+J for its downloads view.

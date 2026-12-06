@@ -28,10 +28,6 @@ import { glassSurfaceBackgroundColor } from '@/components/ui/glass/glassSurfaceP
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { useOptionalAppPaneScopeLayout } from '@/components/appShell/panes/hooks/useAppPaneScopeLayout';
-import { useRunSessionModels } from '@/components/sessions/runs/useRunSessionModels';
-import { resolveSessionModelLabel } from '@/sync/domains/models/modelOptions';
-import { useSessionSelector } from '@/sync/store/hooks';
-import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
 import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
@@ -111,8 +107,6 @@ import { useWorkflowFlowChildren } from '../flow/useWorkflowFlowChildren';
 import { describeWorkflowCommandBlockedReason } from '../presentation/workflowBlockedReasonText';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkflowRunAsTarget, WorkflowRunAsTargetKind } from '../run/workflowRunAsTargets';
-import { WorkflowAuthoringSessionPane } from '../authoring/WorkflowAuthoringSessionPane';
-import { WorkflowAgentAuthoringDraft, type WorkflowAgentAuthoringDraftProps } from '../authoring/useWorkflowAgentAuthoring';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { Stack } from '@/components/appShell/workspace/destinationRoute';
@@ -120,7 +114,6 @@ import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import { formatWorkflowIssueText } from '../editor/workflowIssueText';
 import { WORKFLOW_DOCUMENT_INSET_PX, WORKFLOW_PAGE_TABS_EDGE_PX, WORKFLOW_PAGE_TITLE_EDGE_PX, WORKFLOW_PHONE_NAME_EDGE_PX, WorkflowDocumentGridContext } from '../editor/workflowEditorStyles';
-import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 
 /**
  * The workflow editor page (04 §4, lab `editor-E1`, round 1115 r16).
@@ -267,11 +260,6 @@ const styles = StyleSheet.create((theme) => ({
         padding: theme.space.s12,
     },
     /** The seeded composer at the foot of the Agent tab, where the Session's own composer will sit. */
-    agentDraft: {
-        flex: 1,
-        justifyContent: 'flex-end',
-        padding: theme.space.s12,
-    },
 }));
 
 /**
@@ -327,13 +315,6 @@ export type WorkflowEditorBodyProps = Readonly<{
      */
     draftStore: WorkflowEditorDraftStore;
     highlightedBlockIds?: readonly string[];
-    authoringSessionId?: string | null;
-    authoringServerId?: string | null;
-    /**
-     * Edit with an agent before its Session exists (04 §4.7): the seeded ordinary composer the
-     * details pane's Agent tab shows until Send creates the Session.
-     */
-    authoringDraft?: Omit<WorkflowAgentAuthoringDraftProps, 'onClose'>;
     /** The header's quiet **Edit with an agent** (07 §3); absent where the editor cannot offer it. */
     onEditWithAgent?: () => void;
     onChange: (next: WorkflowEditorDraft, label?: string, committed?: boolean) => void;
@@ -715,37 +696,6 @@ function WorkflowEditorCompanionFit(props: Readonly<{
     return null;
 }
 
-/**
- * Edit with an agent's pane header (07 S22): what the pane is for, then which conversation does the
- * editing and on which model ("{session} · {model}"), read through the Session's own name and model owners.
- */
-function WorkflowAgentCompanionHeader(props: Readonly<{
-    sessionId: string | null;
-    serverId?: string | null;
-    actions?: React.ReactNode;
-    onClose: () => void;
-    testID: string;
-}>) {
-    const sessionId = props.sessionId ?? '';
-    const addresses = React.useMemo(() => [{ sessionId, serverId: props.serverId ?? null }], [sessionId, props.serverId]);
-    const [sessionName] = useSessionDisplayTitles(addresses);
-    const models = useRunSessionModels(props.sessionId, props.serverId);
-    const modelId = useSessionSelector(sessionId, props.serverId, (session) => session?.modelMode ?? null);
-    const modelLabel = models && modelId && modelId !== 'default'
-        ? resolveSessionModelLabel(models.agentId, models.metadata, modelId) ?? modelId : null;
-    const subtitle = props.sessionId === null ? null
-        : [sessionName, modelLabel].filter((part): part is string => typeof part === 'string' && part.length > 0).join(' · ');
-    return (
-        <PaneHeader
-            testID={props.testID}
-            title={t('workflows.authoring.edit')}
-            {...(subtitle ? { subtitle } : {})}
-            {...(props.actions === undefined ? {} : { actions: props.actions })}
-            onClose={props.onClose}
-        />
-    );
-}
-
 /** The pane host names the workflow beside a hidden main column; only this shell reads the name for it. */
 function WorkflowEditorPaneScopeHost(props: Omit<React.ComponentProps<typeof AppPaneScopeHost>, 'mainColumn'> & Readonly<{
     draftStore: WorkflowEditorDraftStore;
@@ -917,39 +867,18 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         ? onEditorBack()
         : safeRouterBack({ router, navigation: backNavigation, fallbackHref: '/workflows' }));
     const whereRef = React.useRef<WorkflowProjectTargetControlHandle | null>(null);
-    // One details companion beside the page: the authoring agent (Plan T U5). Step options are the one
-    // settings popover, never a sidebar (owner 2026-11-15); the workflow's own settings are in How and where it runs.
     const [detailsCompanion, setDetailsCompanion] = React.useState<WorkflowEditorCompanion | null>(null);
-    const authoringDraftId = props.authoringDraft?.draftId ?? null;
-    const hasAgentTab = Boolean(props.authoringSessionId) || authoringDraftId !== null;
-    // A new conversation opens its pane once, when a pane can show it; a viewport change never reopens one the
-    // person closed.
-    const agentConversation = props.authoringSessionId || authoringDraftId;
-    const openedAgentConversationRef = React.useRef<string | null>(null);
-    React.useEffect(() => {
-        if (!agentConversation || compactLayout || openedAgentConversationRef.current === agentConversation) return;
-        openedAgentConversationRef.current = agentConversation;
-        setDetailsCompanion('agent');
-    }, [agentConversation, compactLayout]);
-    const editWithAgent = React.useCallback(() => {
-        // A live agent conversation is reopened, never replaced by a second one.
-        if (hasAgentTab) {
-            setDetailsCompanion('agent');
-            return;
-        }
-        props.onEditWithAgent?.();
-    }, [hasAgentTab, props.onEditWithAgent]);
     /** Field-level issues stay silent until an explicit Run or Save is refused (B3). */
     const [issuesRevealed, setIssuesRevealed] = React.useState(false);
     /**
-     * The one settings popover (owner 2026-11-15), in two scopes: the workflow's (Workflow settings)
-     * or a block's (Step options). Anchored beside the control that opened it; a phone shows the
-     * shared sheet.
+     * The step open in the Step I/O overlay (Plan D `UD4`): one opener for every block control and the canvas,
+     * the centre tab it opens on, and the control focus returns to when it closes.
      */
     const [settingsPopover, setSettingsPopover] = React.useState<Readonly<{
         blockId: string;
-        /** The control that opened it: the panel hangs from it and focus returns here. */
+        /** The control that opened it: focus returns here. */
         anchorRef: React.RefObject<View | null>;
+        tab: WorkflowStepIoCentreTab;
     }> | null>(null);
     const promptFocusByBlockId = React.useRef(new Map<string, () => void>());
     /**
@@ -1166,7 +1095,6 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const liveEventsAnchorRef = React.useRef<View | null>(null);
     const shownCompanion = detailsCompanion;
     const settingsOpen = shownCompanion !== null;
-    const agentCompanionAvailable = hasAgentTab && (!compactLayout || Boolean(props.authoringSessionId));
     const phoneNavigation = useDeviceType() === 'phone';
     const activeScope = useActiveServerAccountScope();
     const navigationScope = props.accountLifetime === undefined ? activeScope : props.accountLifetime?.scope ?? null;
@@ -1191,13 +1119,6 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             setDetailsCompanion((current) => (current === 'events' ? null : 'events'));
             return;
         }
-        if (id !== 'agent') return;
-        // A phone keeps the agent's own Session as its presenter.
-        if (compactLayout) {
-            if (props.authoringSessionId) router.push(buildScopedSessionRouteHref({ sessionId: props.authoringSessionId, serverId: props.authoringServerId }) as never);
-            return;
-        }
-        setDetailsCompanion((current) => (current === id ? null : id));
     });
     const closeCompanion = React.useCallback(() => {
         if (shownCompanion !== null) closeSettings();
@@ -1206,7 +1127,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const activeCompanions = React.useMemo(() => [...(shownCompanion !== null ? [shownCompanion] : []), ...(flowOpen ? ['flow'] : [])], [shownCompanion, flowOpen]);
     const navigation = useWorkflowNavigation({ pageKind: 'workflowEditor', identity: draftId, scope: navigationScope,
         activeId: props.view,
-        phone: phoneNavigation, presented: hasPageCommands, agentAvailable: agentCompanionAvailable,
+        phone: phoneNavigation, presented: hasPageCommands,
         selectPage, companion: { activeId: activeCompanions[0] ?? null, activeIds: activeCompanions, select: selectCompanion, close: closeCompanion } });
     const executeNavigation = useMountedScopeActionCommand(navigationScope);
     const selectNavigation = React.useCallback((id: string) => selectWorkflowNavigationItem(executeNavigation, navigation.model, id),
@@ -1600,7 +1521,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                                 tooltip={t('workflows.authoring.edit')}
                                 iconName="sparkle"
                                 variant="plain"
-                                onPress={editWithAgent}
+                                onPress={props.onEditWithAgent}
                             />
                         ) : (
                             <RoundButton
@@ -1608,7 +1529,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                                 display="inverted"
                                 title={t('workflows.authoring.edit')}
                                 leading={<Icon name="sparkle" size={14} color={theme.colors.text.secondary} />}
-                                onPress={editWithAgent}
+                                onPress={props.onEditWithAgent}
                             />
                         )}
                         {menu}
@@ -1752,39 +1673,12 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             </View>
         ),
     };
-    const agentSessionPane = props.authoringSessionId ? (
-        // Kept mounted while another companion shows, so the conversation keeps its place.
-        <WorkflowAuthoringSessionPane sessionId={props.authoringSessionId} serverId={props.authoringServerId}
-            active={shownCompanion === 'agent'} composer />
-    ) : null;
-    const companionHeader = shownCompanion === 'agent' ? (
-        <WorkflowAgentCompanionHeader
-            testID={`${testIDPrefix}-agent-pane-header`}
-            sessionId={props.authoringSessionId ?? null}
-            serverId={props.authoringServerId}
-            {...(props.authoringSessionId ? { actions: <IconButton
-                testID={`${testIDPrefix}-agent-open-session`}
-                accessibilityLabel={t('workflows.authoring.openSession')}
-                tooltip={t('workflows.authoring.openSession')}
-                iconName="arrows-out"
-                variant="plain"
-                onPress={() => router.push(buildScopedSessionRouteHref({ sessionId: props.authoringSessionId!, serverId: props.authoringServerId }) as never)} /> } : {})}
-            onClose={closeSettings}
-        />
-    ) : null;
     const companionDetails: AppPaneDestinationDetails | null = compactLayout || shownCompanion === null ? null : {
         pane: (
             <View testID={`${testIDPrefix}-${shownCompanion}-pane`} style={styles.paneBody}>
                 {shownCompanion === 'events' ? <WorkflowLiveEventsPane testID={`${testIDPrefix}-live-events`} active
                     onAddTrigger={props.onAddTriggerWhen ?? null} hasTriggerRow={props.hasTriggerRow ?? null} canUndoAddedTrigger={props.canUndoAddedTrigger}
                     onUndoAddedTrigger={props.onUndoAddedTrigger} onClose={closeSettings} /> : null}
-                {companionHeader}
-                {agentCompanionAvailable ? agentSessionPane : null}
-                {shownCompanion === 'agent' && !props.authoringSessionId && props.authoringDraft !== undefined ? (
-                    <View testID={`${testIDPrefix}-agent-draft`} style={styles.agentDraft}>
-                        <WorkflowAgentAuthoringDraft {...props.authoringDraft} />
-                    </View>
-                ) : null}
             </View>
         ),
         onClose: closeSettings,

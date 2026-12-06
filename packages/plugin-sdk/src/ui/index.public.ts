@@ -260,6 +260,7 @@ export type { PluginUiActionResultFor } from './hostApi.js';
 export type { SelectActionInputRequest } from './hostApi.js';
 export type { SelectActionInputResult } from './hostApi.js';
 export type { OpenNewSessionRequest } from './hostApi.js';
+export type { OpenSideChatRequest } from './hostApi.js';
 export type { RevealSessionInputRequest } from './hostApi.js';
 export type { PreparedReviewWorkspaceResult } from './hostApi.js';
 export { PreparedReviewWorkspaceResultSchema } from './hostApi.js';

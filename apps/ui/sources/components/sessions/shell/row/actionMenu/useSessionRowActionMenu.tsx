@@ -73,6 +73,7 @@ const executeRowTriage = (actionId: Parameters<typeof executeRowAction>[0], inpu
 import { buildSessionTagsMenuContent } from '@/components/sessions/organization/SessionTagsMenuContent';
 import {
     SESSION_ROW_ACTION_OPEN_ID,
+    SESSION_ROW_ACTION_OPEN_SIDE_CHAT_ID,
     SESSION_ROW_ACTION_SELECT_ID,
     type SessionRowActionMenuState,
 } from './sessionRowActionMenuTypes';
@@ -149,6 +150,7 @@ export function useSessionRowActionMenu(params: Readonly<{
     /** The row's picture: an accepted Pin to rail travels from here to its rail slot (lab `b-rail`). */
     flightOriginRef?: React.RefObject<View | null>;
     onOpen?: () => void;
+    onOpenedInSideChat?: () => void;
     onMoveToFolder?: () => void;
     /** Move to section's choices and chooser; the choices are read only while a menu is open. */
     sectionMove?: SessionRowSectionMove;
@@ -170,6 +172,11 @@ export function useSessionRowActionMenu(params: Readonly<{
     closeMenus?: () => void;
 }>): SessionRowActionMenuState {
     const target = params.target;
+    const sideChat = useSideChat();
+    const address = normalizeSessionAddress(target.serverId, target.sessionId);
+    const sideChatAvailable = address !== null && sideChat !== null
+        && areServerProfileIdentifiersEquivalent(sideChat.serverId, address.serverId)
+        && isReadableSessionSelectionCandidate(target.session);
     const openedTarget = React.useRef<SessionActionTarget | null>(null);
     React.useLayoutEffect(() => {
         if (!params.menuOpen) openedTarget.current = null;
@@ -363,11 +370,12 @@ export function useSessionRowActionMenu(params: Readonly<{
         if (params.surface === 'botsRoster') {
             return [...pluginActions.items, ...settleItems,
                 ...buildSessionRowMoreMenuItems({ target, iconColor: params.iconColor, surface: 'botsRoster', archivePending,
-                    reminderPresets, reminder: params.reminder })];
+                    sideChatAvailable, reminderPresets, reminder: params.reminder })];
         }
         return buildSessionRowMoreMenuItems({
             target,
             archivePending,
+            sideChatAvailable,
             iconColor: params.iconColor,
             leadingItems: [
                 ...settleItems,
@@ -403,11 +411,18 @@ export function useSessionRowActionMenu(params: Readonly<{
         params.surface,
         reminderPresets,
         params.reminder,
+        sideChatAvailable,
         target,
     ]);
 
     const handleMoreMenuSelect = React.useCallback(async (itemId: string, selection?: DropdownMenuSelection) => {
         const reminderTarget = openedTarget.current ?? target;
+        if (itemId === SESSION_ROW_ACTION_OPEN_SIDE_CHAT_ID) {
+            const selectedAddress = normalizeSessionAddress(reminderTarget.serverId, reminderTarget.sessionId);
+            if (selectedAddress && (await sideChat?.open(selectedAddress))?.status === 'applied') params.onOpenedInSideChat?.();
+            else Modal.alert(t('common.error'), t('sideChat.unavailable'));
+            return;
+        }
         const membershipChoice = spaceMembershipMenu?.choices.get(itemId);
         if (membershipChoice) {
             spaceMembershipMenu?.choose(membershipChoice);
@@ -552,6 +567,7 @@ export function useSessionRowActionMenu(params: Readonly<{
         target,
         params.onEnterSelectionMode,
         params.onOpen,
+        params.onOpenedInSideChat,
         params.onOpenFollowEditor,
         params.onMoveToFolder,
         params.sectionMove,
@@ -561,6 +577,7 @@ export function useSessionRowActionMenu(params: Readonly<{
         params.flightOriginRef,
         reminderPresets,
         applyReminderPresetIntent,
+        sideChat,
         settle, submitReminder,
     ]);
 

@@ -3,7 +3,8 @@ import * as z from '../../zodRuntimePolicy.js';
 import { ActionSurfaceSchema, type ActionSurfaces } from '../metadata.js';
 import type { ActionExecutorContext } from './types.js';
 import { normalizeId } from './inputReading.js';
-import { type ActionId } from '../actionIds.js';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '../actionIds.js';
+import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from '../invocationAuthority.js';
 import type { ActionExecuteFailure } from './types.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { assertNonEscalatingPermissionMode, resolveEffectivePermissionMode, resolveNearestPermissionModeAtOrBelow, type PermissionEscalationDecision } from '../permissionPrivilege.js';
@@ -30,10 +31,16 @@ export function normalizeActionCallerContext(ctx: ActionExecutorContext): Action
     actionCaller: { ...ctx.actionCaller, sessionId } } : null;
 }
 
-export function sessionAttestedContextCallerFailure(
+export function sessionBirthCallerFailure(
   actionId: ActionId, input: unknown, ctx: ActionExecutorContext,
 ): ActionExecuteFailure | null {
-  if (actionId !== 'session.spawn_new' || readRecord(input).attestedContext === undefined) return null;
+  if (actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1) return null;
+  const birth = readRecord(input);
+  if (birth.sideChatUiRouteV1 !== undefined
+    && !isPresentUserHostInvocation(ctx) && !isHomeAdmittedPresentUserHostInvocation(ctx, actionId)) {
+    return { ok: false, errorCode: 'permission_denied', error: 'permission_denied' };
+  }
+  if (birth.attestedContext === undefined) return null;
   if (ctx.surface === 'plugin' && ctx.actionCaller?.kind === 'plugin'
     && normalizeId(ctx.actionCaller.pluginId)) return null;
   return { ok: false, errorCode: 'session_attested_context_forbidden', error: 'session_attested_context_forbidden' };

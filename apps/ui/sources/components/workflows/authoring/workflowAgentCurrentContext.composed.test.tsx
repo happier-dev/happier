@@ -110,13 +110,14 @@ const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { AppPaneModalProvider } = await import('@/components/appShell/providers/AppPaneModalProvider');
 const { NewSessionShellHostProvider } = await import('@/components/sessions/new/navigation/newSessionEntry');
 const { NewSessionComposerCard } = await import('@/components/sessions/new/components/NewSessionComposerCard');
+// Load the real lazy draft entry before measuring readiness in the mounted flow.
+await import('@/components/sessions/new/NewSessionScreen');
 const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
-const { useModal } = await import('@/modal/ModalProvider');
 const { CurrentUiContextProvider } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
 const { CurrentUiContextActionHost } = await import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort');
 const { ClientActionReverseRuntime } = await import('@/components/appShell/runtime/ClientActionReverseRuntime');
 const { WorkflowsColumnActions } = await import('../column/WorkflowsColumnActions');
-const { WorkflowAgentAuthoringDraft } = await import('./useWorkflowAgentAuthoring');
+const { SideChatHost } = await import('@/components/sessions/sideChat/SideChatHost');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 const { WorkflowEditorBody } = await import('../screens/WorkflowEditorBody');
 const { WorkflowCompanionNavigation } = await import('../navigation/WorkflowNavigationViews');
@@ -142,10 +143,8 @@ const savedId = '00000000-0000-4000-8000-000000000042';
 const machineId = 'workflow-authoring-machine';
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let restoreActionLoader: (() => void) | undefined;
-let modals: ReturnType<typeof useModal>['state']['modals'] = [];
 let workspace: import('@/components/appShell/workspace/WorkspaceNavigationContext').WorkspaceNavigationContextValue | undefined;
 const releases: Array<() => void> = [];
-function ObserveModals() { modals = useModal().state.modals; return null; }
 const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: true, friends: false } });
 
 beforeEach(async () => {
@@ -201,6 +200,8 @@ beforeEach(async () => {
             if (spawnedSessionId && new URL(String(input)).pathname === `/v2/sessions/${createdSessionId}`)
                 return Response.json({ session });
             const path = new URL(String(input)).pathname;
+            if (path === '/v2/account/session-drafts/read') return Response.json({ status: 'absent' });
+            if (path === '/v2/account/session-drafts/list') return Response.json({ items: [] });
             if (dictationFeatures && (path === '/v1/features' || path === '/v1/features/authenticated'))
                 return Response.json(dictationFeatures);
             // Account bootstrap must serve the preferences this Home fixture declares;
@@ -232,7 +233,7 @@ beforeEach(async () => {
             storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }) } }));
     const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
     observeMachinePresenceForTest({ serverId: connection.serverId, accountId: 'account-a' }, [machineId]);
-    modals = []; workspace = undefined;
+    workspace = undefined;
     // Expo's module-loader boundary resolves the actual production route modules.
     registerWorkspaceRouteContext(Object.assign((key: string) => {
         if (key === './(app)/workflows/index.tsx') return import('@/app/(app)/workflows/index');
@@ -251,11 +252,11 @@ afterEach(async () => {
 
 function CurrentContextApp(props: Readonly<{ hosted: boolean; editor: boolean }>) {
     return <CurrentUiContextProvider><CurrentUiContextActionHost /><ClientActionReverseRuntime />
-                <KeyboardShortcutProvider handlers={{}}>
+                <KeyboardShortcutProvider handlers={{}}><SideChatHost enabled>
                     {props.hosted ? <HorizontalSafeAreaProvider value={{ left: 0, right: 0, padded: false }}>
                             <WorkspaceShell catalog={catalog} />{props.editor ? <WorkflowRouteEntry /> : <WorkflowsIndexRouteEntry />}
                         </HorizontalSafeAreaProvider> : props.editor ? <WorkflowRouteEntry /> : <WorkflowsColumnActions canCreate />}
-                </KeyboardShortcutProvider>
+                </SideChatHost></KeyboardShortcutProvider>
             </CurrentUiContextProvider>;
 }
 function App(props: Readonly<{ hosted: boolean; editor: boolean }>) {
@@ -264,7 +265,7 @@ function App(props: Readonly<{ hosted: boolean; editor: boolean }>) {
         <CurrentContextApp {...props} />
     </MainAppTabStateProvider></NewSessionShellHostProvider>;
     return <InjectedAuthProvider credentials={connection.credentials}>
-        <AppPaneModalProvider><ObserveModals />
+        <AppPaneModalProvider>
             {props.hosted ? <WorkspaceProvider enabled={route.width === 1440} phone={route.width === 390} catalog={catalog}>{owner => {
                 workspace = owner;
                 return content;
@@ -433,10 +434,7 @@ it.each([
         if (!menu) throw new Error('Expected Create menu');
         await act(async () => menu.props.onSelect('agent'));
     }
-    await vi.waitFor(() => expect(screen.findAllByType(WorkflowAgentAuthoringDraft)).toHaveLength(1));
-    expect(screen.findHostByTestId('workflow-agent-authoring-sheet')).not.toBeNull();
-    const authoringSheet = modals.find(modal => modal.type === 'custom' && modal.chrome?.testID === 'workflow-agent-authoring-sheet');
-    if (!authoringSheet) throw new Error('Expected real authoring modal');
+    await vi.waitFor(() => expect(screen.findHostByTestId('side-chat-new')).not.toBeNull());
     await vi.waitFor(() => expect(screen.findHostByTestId('new-session-composer-send')).not.toBeNull());
     // The mounted document owns Send readiness; the visual CTA can appear while inventory settles.
     await vi.waitFor(() => {
@@ -447,7 +445,7 @@ it.each([
     });
     await screen.pressByTestIdAsync('new-session-composer-send');
     await vi.waitFor(() => expect(spawnedSessionId).toBe(createdSessionId));
-    await vi.waitFor(() => expect(modals.some(modal => modal.id === authoringSheet.id && 'visible' in modal && modal.visible)).toBe(false));
+    await vi.waitFor(() => expect(screen.findHostByTestId('side-chat-new')).toBeNull());
     const pathname = source === 'new' ? '/workflows/new' : `/workflows/${savedId}`;
     if (hosted) await act(async () => workspace!.openHref(pathname));
     route.pathname = pathname;
@@ -468,6 +466,7 @@ it.each([
     // Focus the actual editable step prompt, preserving its mounted editor address.
     const step = body.props.draftStore.get().blocks.find((block: { kind: string }) => block.kind === 'step');
     if (!step) throw new Error('Expected the real editor initial step');
+    await act(async () => body.props.onSelectBlock(step.id));
     const promptId = `workflow-editor-step-${step.id}-prompt`;
     const summaryId = promptId.replace(/-prompt$/, '-summary-prompt');
     if (screen.findHostByTestId(summaryId)) await screen.pressByTestIdAsync(summaryId);
@@ -492,7 +491,8 @@ it.each([
         ]));
     }
     expect(context).toMatchObject({ ok: true, result: { entity: { kind: 'workflow', reference: {
-        scope: mounted.scope, draftId: mounted.draftId, ...(source === 'saved' ? { workflowId: savedId } : {}),
+        scope: mounted.scope, draftId: mounted.draftId, view: 'steps', selectedBlockId: step.id,
+        ...(source === 'saved' ? { workflowId: savedId } : {}),
     } } } });
     await act(async () => input.props.onComposerBlur?.());
     expect(await agent.executeActionByToolName('action_execute', { actionId: 'ui.current_context.read', input: {} }, createdSessionId))

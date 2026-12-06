@@ -269,6 +269,13 @@ export const journeys = Object.freeze({
       'render the updated frame to PNG and observe the Artifact save receipt',
     ],
   },
+  P02: {
+    steps: [
+      'open an editable Design fixture',
+      'edit a layer and observe the committed change in live preview',
+      'render the updated frame to PNG and observe the Artifact save receipt',
+    ],
+  },
   deploymentCreate: { justification: deploymentCreateMinimum, core: true,
     steps: ['create Deployment with enrolled Machine', 'build and install revision artifact with ingress', 'observe operational receipt and healthy HTTP from deployed revision'],
     ade: { metric: 'D02-deploy-own-server', ...phases('deployStartMs', 'servingHealthyMs') } },

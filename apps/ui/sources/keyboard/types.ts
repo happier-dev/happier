@@ -131,6 +131,7 @@ export type KeyboardCommandId =
     | 'workspace.tab.closeAll'
     | 'workspace.tab.reopen'
     | `workspace.tab.select${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`
+    | 'sideChat.switcher.open'
     | 'terminal.jump'
     | 'terminal.toggle'
     | 'terminal.newShell'
@@ -165,6 +166,7 @@ type SessionKeyboardCommandTitleKey = Extract<
 
 export type KeyboardCommandSettingsTitleKey = SessionKeyboardCommandTitleKey | (typeof RIGHT_SIDEBAR_DESTINATION_METADATA)[number]['titleKey'] | (typeof PANE_FOCUS_KEYBOARD_COMMAND_METADATA)[number]['titleKey'] | 'settingsKeyboard.groupApp' | Extract<
     TranslationKeyNoParams,
+    | 'sideChat.openSwitcher'
     | 'settingsKeyboard.runScript'
     | 'settingsKeyboard.runLastScript'
     | 'actionPresentation.titles.code_definition_get'
@@ -341,8 +343,6 @@ export type KeyboardCommand = Readonly<{
     settingsTitleKey: KeyboardCommandSettingsTitleKey;
     /** Catalog Actions already own their display title; do not translate an Action id. */
     settingsTitle?: string;
-    /** Consume an explicitly configured chord through the existing native keyboard bridge. */
-    nativeConsumable?: boolean;
     /** Catalog availability is descriptive; only offered destinations register an activation handler. */
     available?: boolean;
     /** A registered focused editor owns these keys, independent of app-wide shortcut opt-ins. */
@@ -350,6 +350,8 @@ export type KeyboardCommand = Readonly<{
     allowInEditable?: boolean;
     /** Held-key navigation advances on each repeat; other commands fire once per press. */
     allowRepeat?: boolean;
+    /** Consume an explicitly configured chord through the existing native keyboard bridge. */
+    nativeConsumable?: boolean;
     defaultBinding?: KeybindingRule;
     defaultBindings?: readonly KeybindingRule[];
     when?: (context: KeyboardContext) => boolean;

@@ -26,6 +26,7 @@ import { SessionForkVisualsV1Schema } from '../board/forkVisualCopies.js';
 import { SessionUserActionRequiredOccurrenceV1Schema } from '../userActionRequiredOccurrenceV1.js';
 import { SessionCapabilityNoticeV1Schema } from '../messages/sessionCapabilityNoticeV1.js';
 import { SessionDisplayProjectionV1Schema } from './sessionDisplaySchemasV1.js';
+import { SideChatCurrentUiRouteV1Schema } from '../../plugins/ui/currentUiContextRoute.js';
 export { SessionDisplayProjectionV1Schema, validateSessionDisplayProjectionV1 } from './sessionDisplaySchemasV1.js';
 import { readSessionTitleInMetadata } from './sessionTitle.js';
 export { hasSessionTitleInMetadata } from './sessionTitle.js';
@@ -1156,6 +1157,7 @@ const SessionOwnerRollbackRangesV1Schema = lazyZodSchema(() => z.strictObject({
 
 const SessionOwnerRuntimeV1Schema = lazyZodSchema(() => z.strictObject({
   ...AgentSessionToolPolicyShapeV1,
+  sideChatUiRouteV1: z.optional(SideChatCurrentUiRouteV1Schema),
   approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
   approvalProfileTeamOrGroupDerived: z.optional(z.boolean()),
   workspaceWrites: z.optional(z.enum(['allow', 'deny'])),
@@ -2095,6 +2097,7 @@ const RELEASED_NATIVE_SESSION_COMPATIBILITY_KEYS = [
 ] as const;
 
 const RUNTIME_OWNER_KEYS = [
+  'sideChatUiRouteV1',
   'approvalProfileId',
   'approvalProfileTeamOrGroupDerived',
   'allowedTools',

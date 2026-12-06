@@ -5,7 +5,7 @@ import type {
     PluginUiJsonValueV1,
 } from '@happier-dev/protocol/plugins/ui';
 
-import { createPluginOpenNewSessionHostApiHandler } from './pluginOpenNewSessionHostApi';
+import { createPluginOpenNewSessionHostApiHandler, createPluginOpenSideChatHostApiHandler } from './pluginOpenNewSessionHostApi';
 
 const triageCaller = { pluginId: 'happier.triage', contributionLocalId: 'triage-app' } as const;
 
@@ -243,4 +243,16 @@ describe('openNewSession Host API producer', () => {
         });
         expect(openNewSession).not.toHaveBeenCalled();
     });
+});
+
+it('waits for the exact Side Chat result and carries its refusal to the plugin', async () => {
+    const pending = Promise.withResolvers<{ status: 'unavailable'; reason: 'route_claim_refused' }>();
+    const handler = createPluginOpenSideChatHostApiHandler({
+        ...triageCaller, accountLifetime, isCurrent: () => true, readRecordRef: () => undefined,
+        sideChat: { serverId: accountLifetime.scope.serverId, open: () => pending.promise,
+            openDraft: () => false, toggleSwitcher() {} },
+    });
+    const result = handler({ ...request({ kind: 'existing', serverId: 'server-a', sessionId: 'exact' }), method: 'openSideChat' });
+    pending.resolve({ status: 'unavailable', reason: 'route_claim_refused' });
+    expect(await result).toMatchObject({ code: 'unavailable', diagnostics: ['route_claim_refused'] });
 });

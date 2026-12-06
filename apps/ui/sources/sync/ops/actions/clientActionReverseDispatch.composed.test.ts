@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
 import { type ActionExecutorDeps} from '@happier-dev/protocol/actions/executor/types';
 import { RPC_METHODS} from '@happier-dev/protocol/rpc/methods';
-import { sessionUiActionClientRpcMethod, UiActionDispatchRequestV1Schema} from '@happier-dev/protocol/actions/clientDispatchV1';
+import { sessionUiActionClientRpcMethod, SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD, UiActionDispatchRequestV1Schema} from '@happier-dev/protocol/actions/clientDispatchV1';
 import { ActionIdSchema} from '@happier-dev/protocol/actions/actionIds';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
@@ -1349,7 +1349,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     expect(retirementNotified).toBe(true);
     expect(insertionUpdates.map(error => error.stack)).toEqual([]);
   });
-  it('routes current UI context through its mounted app instead of another generic app socket', async () => {
+  it('routes current UI context through the mounted app and keeps Side Chat on the opener after a reconnect', async () => {
     const { ClientActionReverseRuntime } = await import('@/components/appShell/runtime/ClientActionReverseRuntime');
     const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
     const { usePublishCurrentUiContext } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
@@ -1361,6 +1361,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     });
     const socket = clientSockets.slice().reverse().find(candidate => candidate.listeners(SOCKET_RPC_EVENTS.REQUEST).length > 0);
     if (!socket) throw new Error('Account transport did not install its reverse receiver');
+    socket.id = 'opener-connection';
     const registered = new Set<string>();
     const emit = vi.spyOn(socket, 'emit').mockImplementation((event, ...args) => {
       const payload: unknown = args[0];
@@ -1371,13 +1372,16 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       return socket;
     });
     let invoked = 0;
+    let updateHomeResponder: ((value: boolean) => void) | undefined;
     function CurrentContextOwner(): React.ReactElement {
-      const enrichment = React.useMemo(() => ({ commands: [{ title: 'Choose Studio Home', command: {
+      const [homeResponder, setHomeResponder] = React.useState(true);
+      React.useEffect(() => { updateHomeResponder = setHomeResponder; return () => { updateHomeResponder = undefined; }; }, []);
+      const enrichment = React.useMemo(() => ({ recordRef: { kind: 'studio', id: 'a' }, commands: [{ title: 'Choose Studio Home', command: {
         kind: 'hostLocal' as const,
         invoke: () => { invoked++; return { ok: true as const }; },
       } }] }), []);
       usePublishCurrentUiContext(enrichment);
-      return React.createElement(ClientActionReverseRuntime);
+      return React.createElement(ClientActionReverseRuntime, { sideChatOnly: !homeResponder });
     }
     // The generic response models the earlier-sorting background App socket from
     // QA. Only the mounted provider registers the capability-specific methods.
@@ -1385,6 +1389,8 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE
         || registered.has(`${machine.id}:${method}`),
       callConnectedClientRpc: async (method, payload, options) => {
+        if (!registered.has(`${machine.id}:${method}`) || (options.answeringClient?.clientId !== undefined
+          && options.answeringClient?.clientId !== socket.id)) return { ok: false, errorCode: 'RPC_CLIENT_NOT_AVAILABLE' };
         options.onIssued();
         if (method === RPC_METHODS.UI_ACTION_EXECUTE) return { ok: true, result: { v: 1, execution: {
           ok: false, errorCode: 'unsupported_action', error: 'current_ui_context_unavailable',
@@ -1411,6 +1417,23 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       expect(typeof commandId).toBe('string');
       expect(await caller.execute('ui.current_context.command.invoke', { commandId }, context)).toMatchObject({ ok: true });
       expect(invoked).toBe(1);
+      const sideChat = { ...context, sideChatUiRouteV1: { rendererId: 'opener-connection', recordPin: { kind: 'studio', id: 'a' } } };
+      expect(registered.has(`${machine.id}:${SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD}`)).toBe(true);
+      await expect(caller.execute('ui.current_context.read', {}, sideChat)).resolves.toEqual(read);
+      // Another window won ordinary Home-response selection. The opener's exact room survives.
+      await act(async () => { updateHomeResponder?.(false); });
+      expect(registered.has(`${machine.id}:${RPC_METHODS.UI_ACTION_EXECUTE}`)).toBe(false);
+      await expect(caller.execute('ui.current_context.read', {}, sideChat)).resolves.toEqual(read);
+      const changedRecord = { ...sideChat, sideChatUiRouteV1: { ...sideChat.sideChatUiRouteV1, recordPin: { kind: 'studio', id: 'b' } } };
+      await expect(caller.execute('ui.current_context.read', {}, changedRecord)).resolves.toMatchObject({ ok: false, errorCode: 'client_not_available' });
+      await expect(caller.execute('ui.current_context.command.invoke', { commandId }, changedRecord))
+        .resolves.toMatchObject({ ok: false, errorCode: 'client_not_available' });
+      socket.id = 'reconnected-opener';
+      await expect(caller.execute('ui.current_context.command.invoke', { commandId }, sideChat))
+        .resolves.toMatchObject({ ok: false, errorCode: 'client_not_available' });
+      const reclaimed = { ...sideChat, sideChatUiRouteV1: { ...sideChat.sideChatUiRouteV1, rendererId: socket.id } };
+      await expect(caller.execute('ui.current_context.command.invoke', { commandId }, reclaimed)).resolves.toMatchObject({ ok: true });
+      expect(invoked).toBe(2);
     } finally {
       await runtime.unmount();
       emit.mockRestore();

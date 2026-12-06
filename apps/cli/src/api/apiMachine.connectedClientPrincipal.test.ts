@@ -6,6 +6,7 @@ import { createClientActionReverseDispatcher } from '@/session/actions/clientAct
 import { registerDaemonBrowserControlHandler } from '@/rpc/handlers/daemonBrowserControl';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { CURRENT_UI_CONTEXT_READ_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { ApiMachineClient } from './apiMachine';
@@ -41,6 +42,14 @@ describe('ApiMachineClient reverse client RPC principal', () => {
     expect(await browser({ actionId: 'browser.automation.snapshot', input: view, context: context('member') } as never)).toMatchObject({ ok: false });
     // Typed client absence (inbox.get settles as status 'unavailable'), never a delivery.
     expect(await presenter({ actionId: 'inbox.get', input: {}, context: context('member') })).toEqual({ ok: true, result: { status: 'unavailable' } });
+    // The member owns this turn and its renderer hint, but this Machine belongs to another Account.
+    expect(await presenter({ actionId: CURRENT_UI_CONTEXT_READ_ACTION_ID, input: {}, context: {
+      ...context('member'), serverId: 'home', authority: 'account_automation',
+      actionCaller: { kind: 'session', sessionId: 'hosted-session', starterDepth: 0, turnDepth: 0 },
+      actionRequestAttributionV1: { requestRef: 'hosted-turn', requester: { accountId: 'member', serverId: 'home' },
+        persona: { serverId: 'home', sessionId: 'hosted-session' }, origin: null },
+      sideChatUiRouteV1: { rendererId: 'owner-app' },
+    } })).toMatchObject({ ok: false, errorCode: 'client_not_available' });
     expect(emitted).toEqual([]);
     await plugin(contributed, { principalAccountId: 'owner' });
     await browser({ actionId: 'browser.automation.snapshot', input: view, context: context('owner') } as never);

@@ -554,6 +554,77 @@ it('keeps history and current operands when opening the full editor, and refuses
     expect(home.creates).toEqual([]);
 });
 
+it('derives the saved name from the current sentence and restores generated ownership with history', async () => {
+    const home = await sourceHome();
+    const hook = await renderHook(() => authoring.useWorkflowSentenceDraft({ name: 'Initial suggestion',
+        step: { ...message, name: 'Tell me' }, trigger, project: { machineId: 'machine-a', directory: '/repo' } }, home.lifetime));
+    const initialName = hook.getCurrent().draftStore.get().name;
+    expect(initialName).toContain('workflows.triggers.summary.everyDayAt(time=');
+    expect(initialName).toContain(' → tell me');
+    const clientId = hook.getCurrent().triggers.draft.adds[0]!.clientId;
+    const when = { kind: 'action' as const, phase: 'before' as const, mode: 'wait' as const, onFailure: 'refuse' as const,
+        actionIds: ['scm.commit.create'], enabled: true };
+    await act(async () => hook.getCurrent().triggers.setDraft(editWorkflowTriggerDraft(hook.getCurrent().triggers.draft,
+        { kind: 'add', clientId, trigger: when })));
+    const actionName = hook.getCurrent().draftStore.get().name;
+    expect(actionName).toContain('workflows.triggers.link.beforeAction(action=');
+    expect(actionName).toContain(' → tell me');
+    expect(actionName).not.toContain('beforeWait');
+    await act(async () => hook.getCurrent().history.undo());
+    expect(hook.getCurrent().draftStore.get().name).toBe(initialName);
+    expect(hook.getCurrent().triggers.draft.adds[0]!.trigger).toEqual(trigger);
+    await act(async () => hook.getCurrent().history.redo());
+    expect(hook.getCurrent().draftStore.get().name).toBe(actionName);
+    await act(async () => hook.getCurrent().onChange({ ...hook.getCurrent().draftStore.get(), name: 'My own name' }));
+    await act(async () => hook.getCurrent().history.undo());
+    expect(hook.getCurrent().draftStore.get().name).toBe(actionName);
+    await act(async () => hook.getCurrent().changeStep({ ...message, name: 'Notify the team' }));
+    expect(hook.getCurrent().draftStore.get().name).toContain(' → notify the team');
+    await act(async () => hook.getCurrent().history.undo());
+    expect(hook.getCurrent().draftStore.get().name).toBe(actionName);
+    await act(async () => hook.getCurrent().history.redo());
+    const generated = hook.getCurrent().draftStore.get().name;
+    home.interceptCreate(async () => new Response(null, { status: 503 }));
+    await act(async () => { expect(await hook.getCurrent().save()).toMatchObject({ status: 'refused' }); });
+    await act(async () => hook.getCurrent().changeStep({ ...message, name: 'Tell the team' }));
+    const currentName = hook.getCurrent().draftStore.get().name;
+    expect(currentName).not.toBe(generated);
+    expect(currentName).toContain(' → tell the team');
+    home.interceptCreate(undefined);
+    await act(async () => { expect(await hook.getCurrent().save()).toEqual({ status: 'applied' }); });
+    expect(home.creates.length).toBeGreaterThanOrEqual(2);
+    expect(home.creates.every(create => JSON.stringify(create) === JSON.stringify(home.creates[0]))).toBe(true);
+    const persisted = await getWorkflowDefinition({ definitionId: hook.getCurrent().saved!.definitionId, accountLifetime: home.lifetime });
+    expect(persisted.metadata.title).toBe(currentName);
+});
+
+it('keeps an edited name through trigger and operand changes, undo and redo, and a pending save', async () => {
+    const home = await sourceHome();
+    const hook = await renderHook(() => authoring.useWorkflowSentenceDraft({ name: 'Initial suggestion',
+        step: { ...message, name: 'Tell me' }, trigger, project: { machineId: 'machine-a', directory: '/repo' } }, home.lifetime));
+    await act(async () => hook.getCurrent().onChange({ ...hook.getCurrent().draftStore.get(), name: 'My own name' }));
+    await act(async () => hook.getCurrent().history.undo());
+    expect(hook.getCurrent().draftStore.get().name).not.toBe('My own name');
+    await act(async () => hook.getCurrent().history.redo());
+    const pending = createDeferred<Response | undefined>();
+    home.interceptCreate(() => pending.promise);
+    let saving!: Promise<unknown>;
+    await act(async () => { saving = hook.getCurrent().save(); await vi.waitFor(() => expect(home.creates).toHaveLength(1)); });
+    const clientId = hook.getCurrent().triggers.draft.adds[0]!.clientId;
+    await act(async () => {
+        hook.getCurrent().changeOperand('message', { kind: 'literal', value: 'Recovered' });
+        hook.getCurrent().triggers.setDraft(editWorkflowTriggerDraft(hook.getCurrent().triggers.draft,
+            { kind: 'add', clientId, trigger: { ...trigger, schedule: { ...trigger.schedule, scheduleExpr: '0 12 * * *' } } }));
+    });
+    expect(hook.getCurrent().draftStore.get().name).toBe('My own name');
+    await act(async () => hook.getCurrent().history.undo());
+    await act(async () => hook.getCurrent().history.redo());
+    expect(hook.getCurrent().draftStore.get().name).toBe('My own name');
+    await act(async () => { pending.resolve(undefined); expect(await saving).toEqual({ status: 'applied' }); });
+    expect(home.creates).toHaveLength(1);
+    expect(hook.getCurrent().draftStore.get().name).toBe('My own name');
+});
+
 it('saves and hands over the place the sentence chose, not the place it started from', async () => {
     const home = await sourceHome();
     const hook = await renderHook(() => authoring.useWorkflowSentenceDraft({ name: 'Notify', step: message, trigger,
@@ -573,29 +644,6 @@ it('saves and hands over the place the sentence chose, not the place it started 
     expect(home.creates).toHaveLength(1);
     expect(JSON.stringify(home.automations.creates[0])).toContain('machine-b');
     expect(JSON.stringify(home.automations.creates[0])).not.toContain('machine-a');
-});
-
-it('carries unresolved native Event intent through sentence history and the full editor without reading the watched Machine', async () => {
-    const home = await sourceHome();
-    const nativeEvent = { key: 'presence', kind: 'machine', machineId: 'offline-machine', event: 'offline',
-        sourceRevision: 999_999, occurredAt: 10, coverage: 'live' } as const;
-    const hook = await renderHook(() => authoring.useWorkflowSentenceDraft({ name: 'Offline', step: message, nativeEvent }, home.lifetime));
-    expect(hook.getCurrent().triggers.incomplete.pending).toMatchObject([{ nativeEvent, when: { kind: 'pluginEvent', value: null } }]);
-    expect(hook.getCurrent().triggers.incomplete.pending[0]?.when).not.toHaveProperty('eventRef');
-    const edited = { ...message, input: { ...message.input, message: { kind: 'literal' as const, value: 'Edited offline notice' } } };
-    await act(async () => hook.getCurrent().changeStep(edited));
-    await act(async () => hook.getCurrent().history.undo());
-    expect(hook.getCurrent().draftStore.get().blocks).toEqual([message]);
-    await act(async () => hook.getCurrent().history.redo());
-    const project = { machineId: 'controller', directory: '/repo' };
-    await act(async () => hook.getCurrent().changeProject(project));
-    const entry = hook.getCurrent().openInEditor();
-    if (!entry) throw new Error('Expected the ordinary full editor entry');
-    expect(readWorkflowDefinitionDraftSeed(entry.params.definitionDraftSeedId, home.lifetime.scope))
-        .toMatchObject({ project, draft: { blocks: [edited] }, incompleteTriggers: { pending: [{ nativeEvent }] } });
-    expect(home.requests.some(request => request.includes('offline-machine'))).toBe(false);
-    expect(home.creates).toEqual([]);
-    expect(home.automations.creates).toEqual([]);
 });
 
 it('does not turn an unresolved native Events seed into a manual workflow on Save', async () => {
@@ -646,4 +694,51 @@ it('does not turn an unresolved native Events seed into a manual workflow on Sav
     const persisted = await getWorkflowDefinition({ definitionId: resumed.getCurrent().saved!.definitionId, accountLifetime: home.lifetime });
     expect(persisted.metadata.title).toBe(derivedName);
     expect(home.automations.creates).toHaveLength(1);
+});
+
+it('carries unresolved native Event intent through sentence history and the full editor without reading the watched Machine', async () => {
+    const home = await sourceHome();
+    const nativeEvent = { key: 'presence', kind: 'machine', machineId: 'offline-machine', event: 'offline',
+        sourceRevision: 999_999, occurredAt: 10, coverage: 'live' } as const;
+    const hook = await renderHook(() => authoring.useWorkflowSentenceDraft({ name: 'Offline', step: message, nativeEvent }, home.lifetime));
+    expect(hook.getCurrent().triggers.incomplete.pending).toMatchObject([{ nativeEvent, when: { kind: 'pluginEvent', value: null } }]);
+    expect(hook.getCurrent().triggers.incomplete.pending[0]?.when).not.toHaveProperty('eventRef');
+    expect(hook.getCurrent().draftStore.get().name).not.toContain('manualSentence');
+    expect(hook.getCurrent().draftStore.get().name).not.toContain('pluginEvent');
+    const edited = { ...message, input: { ...message.input, message: { kind: 'literal' as const, value: 'Edited offline notice' } } };
+    await act(async () => hook.getCurrent().changeStep(edited));
+    await act(async () => hook.getCurrent().history.undo());
+    expect(hook.getCurrent().draftStore.get().blocks).toEqual([message]);
+    await act(async () => hook.getCurrent().history.redo());
+    const project = { machineId: 'controller', directory: '/repo' };
+    await act(async () => hook.getCurrent().changeProject(project));
+    const entry = hook.getCurrent().openInEditor();
+    if (!entry) throw new Error('Expected the ordinary full editor entry');
+    expect(readWorkflowDefinitionDraftSeed(entry.params.definitionDraftSeedId, home.lifetime.scope))
+        .toMatchObject({ project, draft: { blocks: [edited] }, incompleteTriggers: { pending: [{ nativeEvent }] } });
+    const { AutomationTriggerDefinitionInputSchema } = await import('@happier-dev/protocol/automations/automationTriggerDefinition');
+    const { commitWorkflowTriggerWhen } = await import('../triggers/workflowTriggerStarts');
+    // The configured source is the Event setup transport's result, including its authored presentation.
+    const configured = AutomationTriggerDefinitionInputSchema.parse({ kind: 'pluginEvent', enabled: true,
+        eventRef: { pluginId: 'acme.presence', localId: 'offline' }, sourceInstanceId: 'offline-machine',
+        sourceContractVersion: 1, sourceConfig: {}, displayLabel: 'When this Machine goes offline', filter: null,
+        maximumObservationAgeMs: null, observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+            machineId: 'controller', pluginId: 'acme.presence', materializationId: 'presence-1',
+        } } });
+    if (configured.kind !== 'pluginEvent' || !('sourceInstanceId' in configured)) throw new Error('Expected a configured Event');
+    const clientId = hook.getCurrent().triggers.incomplete.pending[0]!.clientId;
+    const next = commitWorkflowTriggerWhen({ draft: hook.getCurrent().triggers.draft, row: { kind: 'new', clientId },
+        when: { kind: 'pluginEvent', value: configured }, enabled: true, sessionId: null });
+    if (next === null) throw new Error('Expected the completed Event to enter the draft');
+    await act(async () => {
+        hook.getCurrent().triggers.updateIncomplete(current => ({ ...current, pending: [] }));
+        hook.getCurrent().triggers.setDraft(next);
+    });
+    expect(hook.getCurrent().draftStore.get().name).toContain('When this Machine goes offline → ');
+    const completed = hook.getCurrent().openInEditor();
+    expect(completed && readWorkflowDefinitionDraftSeed(completed.params.definitionDraftSeedId, home.lifetime.scope))
+        .toMatchObject({ draft: { name: hook.getCurrent().draftStore.get().name }, triggers: { rows: [{ trigger: configured }] } });
+    expect(home.requests.some(request => request.includes('offline-machine'))).toBe(false);
+    expect(home.creates).toEqual([]);
+    expect(home.automations.creates).toEqual([]);
 });

@@ -110,7 +110,7 @@ import { SecretRequestInputV1Schema } from './specs/secretRequests.js';
 export { projectApprovalExecutionOriginCaller, buildApprovalExecutionOriginV1 } from './executor/approvalOrigins.js';
 import { materializeSessionCreationActionInput, buildSessionSpawnNewArgs, sameSessionCreationDirectoryApproval } from './executor/sessionSpawn.js';
 import { resolveProfiledActionsSettingsV1 } from './approvalProfiles.js';
-import { parseActionSurfaceKey, isAgentCaller, normalizeActionCallerContext, sessionAttestedContextCallerFailure, createPermissionPolicyResult, causalPermissionAuthorityFailure, resolveAgentEffectivePermission, assertAgentPermission, resolveSessionMessageSendAdmission, resolveAgentExecutionRunPermission, bindAgentExistingExecutionRunAuthority } from './executor/callerContext.js';
+import { parseActionSurfaceKey, isAgentCaller, normalizeActionCallerContext, sessionBirthCallerFailure, createPermissionPolicyResult, causalPermissionAuthorityFailure, resolveAgentEffectivePermission, assertAgentPermission, resolveSessionMessageSendAdmission, resolveAgentExecutionRunPermission, bindAgentExistingExecutionRunAuthority } from './executor/callerContext.js';
 import type { SessionMessageSendAdmission } from './executor/callerContext.js';
 import { projectReviewNewRoundRunInvocationV1, resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendOptionValue, normalizeExecutionBackendTargetValue, resolveFanoutTeamCredentialModel, resolveFanoutConnectedServicesSelections, buildAvailableExecutionBackendOptionKeys, readReviewRunActionPayload, readFanoutStartError, fanoutStarts, readCompleteExecutionRunStartIdentity, hasExecutionRunStartIdentityEvidence, classifyExecutionRunStartFailure, classifyExecutionRunStartPreDispatchFailure, parseExecutionRunWaitResult, isExecutionRunWaitCancellation, startExecutionRunWithSelectionV1 } from './executor/executionRuns.js';
 import type { ExecutionRunCallOptions } from './executor/executionRuns.js';
@@ -410,7 +410,7 @@ import { parseInputTypeOptionsSourceId } from '../inputs/inputTypes.js';
 import { readInputFieldOptionsSourceId } from '../inputs/inputTypeRuntime.js';
 import { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '../machines/managed/machinePresetActionIdsV1.js';
 import { readUnattendedPresetPreparationEvidenceV1 } from './managedPresetPreparationApproval.js';
-import { isSharedRequesterActionV1, isSignedCliMachineGrantReviewInvocationV1, readActionApprovalDeciderRequirement, resolveActionApprovalRouting, type ActionApprovalPolicyScopeV1, type ActionApprovalRoutingDecision } from './actionApprovalPolicy.js';
+import { isSharedRequesterActionV1, isSignedCliMachineGrantReviewInvocationV1, readActionApprovalDeciderRequirement, readSideChatUiApprovalRoute, resolveActionApprovalRouting, type ActionApprovalPolicyScopeV1, type ActionApprovalRoutingDecision } from './actionApprovalPolicy.js';
 import { readActionCallerLedSubtreeSessionIds } from './executor/sessionLedSubtree.js';
 import { resolveApprovalRequestApproveAdmission, readPluginInstallApprovalPendingReview } from './actionApprovalPresentation.js';
 import { resolveRequestedSessionModeId } from './sessionModeIds.js';
@@ -1866,6 +1866,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     retainedPluginPublication?: boolean;
     /** Page values stay with the original blocking invocation, never durable approval replay. */
     retainedWidgetAreaContext?: ActionExecutorContext['widgetAreaContext'];
+    retainedSideChatUiRoute?: ActionExecutorContext['sideChatUiRouteV1'];
     retainedPublicProfileAction?: ActionExecutorContext['publicProfilePreparedAction'];
     retainedPublicProfilePreview?: ActionExecutorContext['publicProfilePreviewResult'];
     continuesLiveWorkflow?: true;
@@ -2242,7 +2243,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       && getActionSpec(actionId).approvalPolicy?.retainUiFieldIntent === true
       && requestSurface === 'ui' && args.retainedPluginSettingsIntent?.() === true;
     if (requiresRetainedHostInvocation && !args.privateSecretContinuation && !args.privateActionInputContinuation && !retainedPluginContext
-      && !retainsHostInvocation && !retainsHostOperation && !retainsUiFieldIntent) {
+      && !retainsHostInvocation && !retainsHostOperation && !retainsUiFieldIntent && !args.retainedSideChatUiRoute) {
       return await persistExecutionFailure(request, { ...buildApprovalOriginFailure('live_invocation_unavailable'), effectAttempted: false });
     }
     const persistedDirectoryApproval = request.actionId === 'session.spawn_new'
@@ -2485,6 +2486,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(args.retainedPluginSettingsIntent
         ? { isPluginSettingsIntentCurrent: args.retainedPluginSettingsIntent } : {}),
       ...(args.retainedWidgetAreaContext ? { widgetAreaContext: args.retainedWidgetAreaContext } : {}),
+      ...(args.retainedSideChatUiRoute ? { sideChatUiRouteV1: args.retainedSideChatUiRoute } : {}),
       ...(args.retainedPublicProfileAction ? { publicProfilePreparedAction: args.retainedPublicProfileAction } : {}),
       ...(args.retainedPublicProfilePreview ? { publicProfilePreviewResult: args.retainedPublicProfilePreview } : {}),
       ...(actionId !== null && (actionId === 'plugins.install'
@@ -3001,8 +3003,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       return { ok: false, errorCode: 'confidential_choice_required', error: 'confidential_choice_required' };
     }
 
-    const attestationFailure = existingAdmission ? null : sessionAttestedContextCallerFailure(actionId, input, ctx);
-    if (attestationFailure) return attestationFailure;
+    const birthCallerFailure = existingAdmission ? null : sessionBirthCallerFailure(actionId, input, ctx);
+    if (birthCallerFailure) return birthCallerFailure;
 
     const originationPreferenceFailure = resolveActionOriginationPreferenceFailureV1(actionId, ctx);
     if (originationPreferenceFailure) return originationPreferenceFailure;
@@ -4674,7 +4676,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             if (!prepared) return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
             if ('ok' in prepared) return prepared;
             const retainsAutomaticInvocation = spec.approvalInputCustody === 'live_only'
-              || spec.approvalResultCustody === 'live_only' || retainHostOperationApproval;
+              || spec.approvalResultCustody === 'live_only' || retainHostOperationApproval || !!baseApprovalRouting.liveSideChatUiRoute;
             const created = await createActionApprovalRequest({ actionId, input: admittedInput,
               actionArgs: prepared.actionArgs, preview: prepared.preview, context: ctx, sharedRequesterRequest, hostChild: hostInternal,
               onEffectDispatch: options?.onEffectDispatch,
@@ -4734,6 +4736,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               request: automaticRequest, artifactServerId: normalizeId(ctx.serverId) || null, ctx: automaticContext,
               continuesLiveWorkflow: true,
               ...(retainsAutomaticInvocation ? { liveOnlyActionArgs: admittedInput } : {}),
+              retainedSideChatUiRoute: baseApprovalRouting.liveSideChatUiRoute,
               ...(ctx.widgetAreaContext ? { retainedWidgetAreaContext: ctx.widgetAreaContext } : {}),
               ...(ctx.publicProfilePreparedAction ? { retainedPublicProfileAction: ctx.publicProfilePreparedAction } : {}),
               ...(ctx.publicProfilePreviewResult ? { retainedPublicProfilePreview: ctx.publicProfilePreviewResult } : {}) });
@@ -5021,6 +5024,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
                 artifactServerId: effectiveServerId,
                 ctx: continuationContext,
                 retainedPluginPublication,
+                retainedSideChatUiRoute: approvalRouting.liveSideChatUiRoute,
                 ...liveOnlyCustody,
                 ...(ctx.widgetAreaContext ? { retainedWidgetAreaContext: ctx.widgetAreaContext } : {}),
                 ...(ctx.publicProfilePreparedAction ? { retainedPublicProfileAction: ctx.publicProfilePreparedAction } : {}),
@@ -5038,6 +5042,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             artifactServerId: effectiveServerId,
             ctx: continuationContext,
             retainedPluginPublication,
+            retainedSideChatUiRoute: approvalRouting.liveSideChatUiRoute,
             ...liveOnlyCustody,
             ...(ctx.widgetAreaContext ? { retainedWidgetAreaContext: ctx.widgetAreaContext } : {}),
             ...(ctx.publicProfilePreparedAction ? { retainedPublicProfileAction: ctx.publicProfilePreparedAction } : {}),

@@ -20,6 +20,8 @@ import { executeCapturedScopeContributedAction } from './contributedActionInvoca
 import type { CurrentUiContextCommandInvokeInput, CurrentUiContextCommandInvokeOutput } from '@happier-dev/protocol/actions/actionSpecs';
 import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { isCurrentUiContextActionId } from '@happier-dev/protocol/actions/actionIds';
+import { readSideChatRendererId } from './sideChatCurrentUiRoute';
 
 /** Deliver an ordinary Action's typed settlement through its mounted command. */
 export function projectActionResultForCurrentUiCommand(outcome: ActionExecuteResult): CurrentUiContextVoiceInvocationOutcome {
@@ -119,6 +121,9 @@ export async function executeCurrentUiContextAction(
     hostAction?: PluginSurfaceHostActionBinding,
     currentUiPort?: CurrentUiContextVoiceToolPort,
 ): Promise<ActionExecuteResult> {
+    const route = isCurrentUiContextActionId(request.actionId) ? request.context.sideChatUiRouteV1 : undefined;
+    const rendererUnavailable = () => ({ ok: false as const, errorCode: 'client_not_available', error: 'client_not_available' });
+    if (route && (!route.rendererId || route.rendererId !== readSideChatRendererId())) return rendererUnavailable();
     const surface = PluginActionSurfaceV2Schema.safeParse(request.context.surface);
     // Declared field effects borrow the mounted UI reader, not generic plugin
     // current-context admission. The effect retains its original context below.
@@ -127,6 +132,7 @@ export async function executeCurrentUiContextAction(
         : null;
     const port = currentUiPort ?? (invocationSurface ? mountedPortFactory?.(invocationSurface, hostAction) : null);
     if (!port || request.context.signal?.aborted) {
+        if (route) return rendererUnavailable();
         if (request.actionId.startsWith('ui.voice_global.dictation.')) return { ok: true,
             result: { status: 'unavailable', code: 'dictation_field_unmounted' } };
         return { ok: false, errorCode: 'unsupported_action', error: 'current_ui_context_not_mounted' };
@@ -137,10 +143,10 @@ export async function executeCurrentUiContextAction(
             ?? { ok: true, result: { status: 'unavailable', code: 'dictation_field_unmounted' } };
     }
     if (request.actionId === 'ui.current_context.read') {
-        const snapshot = port.readCurrentUiContext();
-        return snapshot === null
-            ? { ok: false, errorCode: 'unsupported_action', error: 'current_ui_context_unavailable' }
-            : { ok: true, result: snapshot };
+        const snapshot = port.readCurrentUiContext(route?.recordPin);
+        if (snapshot !== null) return { ok: true, result: snapshot };
+        if (route) return rendererUnavailable();
+        return { ok: false, errorCode: 'unsupported_action', error: 'current_ui_context_unavailable' };
     }
     if (request.actionId === 'account.home_continuation.invoke') {
         return port.invokeAccountHomeContinuation?.({ input: request.input, context: request.context })
@@ -149,6 +155,7 @@ export async function executeCurrentUiContextAction(
     // The ordinary Action executor has already admitted this strict input.
     const input = request.input as CurrentUiContextCommandInvokeInput;
     const outcome = await port.invokeCurrentUiCommand?.({ commandId: input.commandId, includeCommandTitle: true, signal: request.context.signal,
+        ...(route?.recordPin ? { recordPin: route.recordPin } : {}),
         ...(input.input === undefined ? {} : { input: input.input }) });
     if (outcome?.ok) {
         const settlement = { ok: true, result: outcome.result ?? null } as const;
@@ -211,18 +218,18 @@ export async function executeCurrentUiContextContributedAction(
 
 /** Preserve the mounted dispatcher's authored settlement at every Action adapter. */
 export function projectCurrentUiContextActionOutcome(outcome: CurrentUiContextVoiceInvocationOutcome): ActionExecuteResult {
-    if (outcome.ok) return { ok: true as const, result: outcome.result ?? null };
+    if (outcome.ok) return withActionAutomationNoticesV1({ ok: true as const, result: outcome.result ?? null }, outcome.automationNotices);
     const errorCode = outcome.code === 'outcome_unknown' ? PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE
         : outcome.errorCode ?? (outcome.code === 'denied' ? 'permission_denied' : 'contributed_action_unavailable');
     const failure = normalizeActionExecutorThrownError(createPluginSurfaceActionFailureError({
         ...outcome, code: errorCode, reason: errorCode,
     }));
-    return { ok: false, ...failure,
+    return withActionAutomationNoticesV1({ ok: false, ...failure,
         ...(outcome.requestId === undefined ? {} : { requestId: outcome.requestId }),
         ...(outcome.effectAttempted === undefined ? {} : { effectAttempted: outcome.effectAttempted }),
         ...(outcome.actionHandlerInvocation ? { details: {
             ...(failure.details !== null && typeof failure.details === 'object' && !Array.isArray(failure.details) ? failure.details : {}),
             actionHandlerInvocation: outcome.actionHandlerInvocation,
         } } : {}),
-    };
+    }, outcome.automationNotices);
 }

@@ -59,6 +59,18 @@ vi.mock('@/components/ui/code/editor/CodeEditor', async () => {
             React.useImperativeHandle(ref, () => ({
                 focus: () => { if (editorBoundary.ready) editorBoundary.focused = true; },
                 getValue: () => editorBoundary.pendingValue ?? value.current,
+                runCommand: command => {
+                    if (typeof command === 'object' && 'replaceDocument' in command) {
+                        value.current = command.replaceDocument;
+                        latestProps.current.onChange(value.current);
+                    } else if (command === 'undo') {
+                        const previous = latestProps.current.history?.undo(value.current);
+                        if (previous != null) {
+                            value.current = previous;
+                            latestProps.current.onChange(previous, { history: 'undo' });
+                        }
+                    }
+                },
                 flushPendingChange: async () => {
                     if (editorBoundary.rejectFlush) throw new Error('snapshot_unconfirmed');
                     if (editorBoundary.pendingValue === null) return;
@@ -120,6 +132,47 @@ describe('ArtifactEditor', () => {
         editorBoundary.rejectFlush = false;
         editorBoundary.ready = false;
         editorBoundary.focused = false;
+    });
+
+    it('edits the exact unsaved document and uses the Markdown editor history for Undo', async () => {
+        await restoreEditorHome('https://artifact-editor-side-chat.test');
+        navigation.pathname = '/artifacts/new';
+        const ArtifactEditor = await loadArtifactEditor();
+        const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { createCurrentUiContextVoiceToolPort } = await import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort');
+        let reader: ReturnType<typeof useOptionalCurrentUiContextReader> = null;
+        function ReadContext() { reader = useOptionalCurrentUiContextReader(); return null; }
+        const screen = await renderMountedCurrentUiContext(<><ReadContext /><ArtifactEditor artifact={null} mode="new" /></>);
+        const current = reader as ReturnType<typeof useOptionalCurrentUiContextReader>;
+        if (!current) throw new Error('Expected the mounted context reader');
+        const record = current.readCurrentRecordRef?.();
+        expect(record).toMatchObject({ kind: 'artifact-draft', id: expect.any(String) });
+        const port = createCurrentUiContextVoiceToolPort({ reader: current, invocationSurface: 'agent', readProjection: () => null, readNavigationBinding: () => null });
+        const command = (title: string) => {
+            const result = current.readCurrentUiContext(record ?? undefined)?.commands.find(item => item.title === title);
+            if (!result) throw new Error(`Missing editor command ${title}`);
+            return result.id;
+        };
+        const edit = (expectedText: string, replacement: string) => port.invokeCurrentUiCommand!({
+            commandId: command('common.edit'), recordPin: record ?? undefined,
+            input: { expectedText, replacement },
+        });
+        editorBoundary.pendingValue = 'My unsaved draft';
+        await act(async () => expect(await edit('', 'Agent text')).toMatchObject({ ok: false, errorCode: 'version_mismatch' }));
+        await act(async () => expect(await edit('My unsaved draft', 'My unsaved draft plus a sentence')).toMatchObject({ ok: true }));
+        expect(screen.findHostByTestId('artifact-editor:body:source')?.props.value).toBe('My unsaved draft plus a sentence');
+        await act(async () => expect(await port.invokeCurrentUiCommand!({
+            commandId: command('common.undo'), recordPin: record ?? undefined,
+        })).toMatchObject({ ok: true }));
+        expect(screen.findHostByTestId('artifact-editor:body:source')?.props.value).toBe('My unsaved draft');
+        await act(async () => expect(await edit('My unsaved draft', 'Agent revision')).toMatchObject({ ok: true }));
+        editorBoundary.pendingValue = 'My newer draft';
+        await act(async () => expect(await port.invokeCurrentUiCommand!({
+            commandId: command('common.undo'), recordPin: record ?? undefined,
+        })).toMatchObject({ ok: false, errorCode: 'version_mismatch' }));
+        expect(screen.findHostByTestId('artifact-editor:body:source')?.props.value).toBe('My newer draft');
+        await screen.unmount();
     });
 
     it('focuses a new document when its engine becomes ready without taking focus back on a later ready event', async () => {

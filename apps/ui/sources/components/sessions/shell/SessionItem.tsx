@@ -1161,6 +1161,7 @@ const SessionItemContent = React.memo(
             surface: actionMenuSurface,
             flightOriginRef: identityRef,
             onOpen: handleOpenFromMenu,
+            onOpenedInSideChat: onOpened,
             onMoveToFolder,
             sectionMove,
             spaceMembership,

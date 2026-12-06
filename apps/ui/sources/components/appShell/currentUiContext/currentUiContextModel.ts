@@ -6,6 +6,7 @@ import { readSessionDisplayTitleField } from '@/sync/state/selectors';
 import type { ParameterFreeRouteProjection } from '@/track/parameterFreeRouteProjection';
 import type { CurrentUiContextVoiceInvocationOutcome } from './currentUiContextVoiceToolPort';
 import type { AccountHomeContinuationInputV1 } from '@happier-dev/protocol/actions';
+import type { SideChatCurrentUiRouteV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
@@ -101,14 +102,21 @@ type CurrentUiContextFrameworkPrivacy = Readonly<{
  * composer receives the projection below, never these executable command
  * payloads.
  */
+export type CurrentUiContextRecordRef = NonNullable<SideChatCurrentUiRouteV1['recordPin']>;
+
 export type CurrentUiContextMountedEnrichment = Readonly<{
+    onActionResult?: (event: import('@happier-dev/protocol/plugins/ui').PluginUiCurrentUiActionResultV1) => void;
+    /** Exact durable record identity, host-private and scoped to the current Home. */
+    recordRef?: CurrentUiContextRecordRef;
     sessionRouteHydration?: import('@/sync/domains/session/sessionRouteHydrationState').SessionRouteHydrationState;
+    selectedActionTargets?: readonly import('./currentUiContextSelection').CurrentUiSelectedActionTarget[];
     entity?: CurrentUiContextSnapshotV1['entity'];
     detail?: CurrentUiContextSnapshotV1['detail'];
     commands?: readonly Readonly<{
         title: string;
         description?: string;
         command: CurrentUiContextMountedCommand;
+        actionInputKeys?: readonly string[];
         /** Foreground overlay membership is supplied by the Modal presentation owner, never serialized. */
         foreground?: Readonly<{ modalId: string | null }>;
         /** Supplied by the Details workspace boundary, never serialized. */
@@ -118,7 +126,9 @@ export type CurrentUiContextMountedEnrichment = Readonly<{
 
 /** Host projection; the snapshot composer explicitly omits private selected identities. */
 export type CurrentUiContextMountProjection = Readonly<{
+    recordRef?: CurrentUiContextRecordRef;
     sessionRouteHydration?: import('@/sync/domains/session/sessionRouteHydrationState').SessionRouteHydrationState;
+    selectedActionTargets?: readonly import('./currentUiContextSelection').CurrentUiSelectedActionTarget[];
     entity?: CurrentUiContextSnapshotV1['entity'];
     detail?: CurrentUiContextSnapshotV1['detail'];
     commands: readonly CurrentUiCommandDescriptorV1[];

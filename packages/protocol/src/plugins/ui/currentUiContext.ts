@@ -5,6 +5,7 @@ import { normalizePluginJsonSchema } from '../actions/protocolComposableSchema.j
 
 import { PluginUiJsonValueV1Schema } from '../contributions/ui/json.js';
 import { PluginUiSemanticCommandV1Schema } from './semanticCommands.js';
+import { SideChatRecordRefV1Schema } from './currentUiContextRoute.js';
 
 /** The standard composer attachment that carries one captured app screen. */
 export const CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1 = Object.freeze({
@@ -39,7 +40,16 @@ export const CurrentUiCommandDeclarationV1Schema = lazyZodSchema(() => z.strictO
   title: CurrentUiTextV1Schema,
   description: z.optional(CurrentUiTextV1Schema),
   command: PluginUiSemanticCommandV1Schema,
-}));
+  /** Names supplied by the caller. The mounted command owns every other field. */
+  actionInputKeys: z.optional(z.array(CurrentUiTextV1Schema)),
+}).check(z.superRefine((entry, ctx) => {
+  if (entry.actionInputKeys === undefined) return;
+  const boundInput = entry.command.kind === 'executeAction' ? entry.command.input : undefined;
+  if (boundInput === null || typeof boundInput !== 'object' || Array.isArray(boundInput)
+      || entry.actionInputKeys.some(key => Object.hasOwn(boundInput, key))) {
+    ctx.addIssue({ code: 'custom', path: ['actionInputKeys'], message: 'Caller inputs must be separate from bound Action inputs.' });
+  }
+})));
 export type CurrentUiCommandDeclarationV1 = z.infer<typeof CurrentUiCommandDeclarationV1Schema>;
 
 /** A host-generated opaque command handle; semantic payloads never cross it. */
@@ -51,11 +61,20 @@ export const CurrentUiCommandDescriptorV1Schema = lazyZodSchema(() => z.strictOb
 export type CurrentUiCommandDescriptorV1 = z.infer<typeof CurrentUiCommandDescriptorV1Schema>;
 
 export const PluginUiContextEnrichmentV1Schema = lazyZodSchema(() => z.strictObject({
+  recordRef: z.optional(SideChatRecordRefV1Schema),
   entity: z.optional(CurrentUiContextEntityV1Schema),
   detail: z.optional(PluginUiJsonValueV1Schema),
   commands: z.optional(z.array(CurrentUiCommandDeclarationV1Schema)),
 }));
 export type PluginUiContextEnrichmentV1 = z.infer<typeof PluginUiContextEnrichmentV1Schema>;
+
+/** Successful projected Action settlement, delivered only to the publishing mount. */
+export const PluginUiCurrentUiActionResultV1Schema = lazyZodSchema(() => z.strictObject({
+  action: CurrentUiTextV1Schema,
+  input: PluginUiJsonValueV1Schema,
+  result: PluginUiJsonValueV1Schema,
+}));
+export type PluginUiCurrentUiActionResultV1 = z.infer<typeof PluginUiCurrentUiActionResultV1Schema>;
 
 export const CurrentUiContextSnapshotV1Schema = lazyZodSchema(() => z.strictObject({
   navigation: z.strictObject({

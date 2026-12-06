@@ -455,7 +455,13 @@ export const REVIEW_COMMENT_MUTATION_ACTION_IDS_V1 = Object.freeze([
 ] as const);
 const otherReviewCommentMutationActionIds = REVIEW_COMMENT_MUTATION_ACTION_IDS_V1.filter(id => id !== REVIEW_COMMENT_CREATE_ACTION_ID_V1);
 
+export const CURRENT_UI_CONTEXT_READ_ACTION_ID = 'ui.current_context.read' as const;
 export const CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID = 'ui.current_context.command.invoke' as const;
+
+export function isCurrentUiContextActionId(actionId: string): actionId is
+  typeof CURRENT_UI_CONTEXT_READ_ACTION_ID | typeof CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID {
+  return actionId === CURRENT_UI_CONTEXT_READ_ACTION_ID || actionId === CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID;
+}
 
 export const SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 = Object.freeze({
   waitResumeEnable: 'session.usageLimit.waitResume.enable',
@@ -880,7 +886,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'ui.voice_agent.teleport',
   ],
   current_ui_context: [
-    'ui.current_context.read',
+    CURRENT_UI_CONTEXT_READ_ACTION_ID,
     CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID,
   ],
   account_home_continuation: ['account.home_continuation.invoke'],

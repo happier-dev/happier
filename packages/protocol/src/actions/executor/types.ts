@@ -1,3 +1,4 @@
+import type { SideChatCurrentUiRouteV1 } from '../../plugins/ui/currentUiContextRoute.js';
 import type {
   AccountSignInsListInputSchema, AccountSignInsListOutputSchema,
   AccountSignInsRevokeInputSchema, AccountSignInsRevokeOutputSchema, RevokeLegacyAccountSignInsInputSchema,
@@ -1164,6 +1165,8 @@ export type ActionExecutorContext = Readonly<{
   requesterWorkAttributionV1?: RequesterWorkAttributionV1;
   /** Host-stamped exact input/turn cause, distinct from process ownership and never authority. */
   actionRequestAttributionV1?: ActionRequestAttributionV1;
+  /** Exact renderer captured at Session admission, private to the current-UI continuation. */
+  sideChatUiRouteV1?: SideChatCurrentUiRouteV1;
 
   /**
    * Optional explicit server routing hint. When omitted, deps may resolve serverId

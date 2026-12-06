@@ -28,6 +28,7 @@ import {
     PluginUiHostApiRequestEnvelopeV1Schema,
     PluginUiJsonValueV1Schema,
     PluginUiOpenNewSessionRequestV1Schema,
+    PluginUiOpenSideChatRequestV1Schema,
     PluginUiOpenAutomationEventRequestV1Schema,
     PluginUiOpenConnectedAccountsRequestV1Schema,
     PluginUiOpenConnectedAccountsResultV1Schema,
@@ -85,6 +86,7 @@ import {
 import { qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginUiPresenceLocationV1Schema, PluginUiPresenceSnapshotV1Schema, PluginUiWatchPresenceRequestV1Schema,
     type PluginUiPresenceSnapshotV1, type PluginUiWatchPresenceRequestV1 } from '@happier-dev/protocol/plugins/ui';
+import { PluginUiCurrentUiActionResultV1Schema, type PluginUiCurrentUiActionResultV1 } from '@happier-dev/protocol/plugins/ui/currentUiContext';
 import type {
     PluginUiHostApi,
     PluginUiActionExecutionOptions,
@@ -135,6 +137,8 @@ type PluginReactNativeHostRequestSubscription = Readonly<{
  */
 type PluginReactNativeHostRequestTransport = Readonly<{
     watchPresence: (payload: PluginUiWatchPresenceRequestV1, listener: (snapshot: PluginUiPresenceSnapshotV1) => void,
+        options?: PluginSurfaceHostApiRequestOptions) => Promise<PluginReactNativeHostRequestSubscription>;
+    watchCurrentUiAction: (subscriptionId: string, listener: (result: PluginUiCurrentUiActionResultV1) => void,
         options?: PluginSurfaceHostApiRequestOptions) => Promise<PluginReactNativeHostRequestSubscription>;
     actionControl: (payload: Extract<import('@happier-dev/protocol/plugins/ui').PluginUiActionControlRequestV1, { kind: 'bind' }>, listener: (event: unknown, subscriptionId: string) => void, onRetire: () => void, options?: PluginSurfaceHostApiRequestOptions) => Promise<PluginReactNativeHostRequestSubscription>;
     watchEntityDragDrop: (payload: import('@happier-dev/protocol/plugins/ui').PluginUiWatchEntityDragDropRequestV1 & Readonly<{ subscriptionId: string }>, listener: (state: import('@happier-dev/protocol/plugins/ui').PluginUiEntityDragDropStateV1) => void, options?: PluginSurfaceHostApiRequestOptions) => Promise<PluginReactNativeHostRequestSubscription>;
@@ -648,6 +652,14 @@ function createPluginReactNativeHostRequestTransport(params: Readonly<{
                 await request('watchPresence', parsed.data, { ...options, presenceSubscription: subscription });
             } catch (error) { subscription.dispose(); throw error; }
             return { subscriptionId: parsed.data.subscriptionId, dispose: async () => { subscription.dispose(); } };
+        },
+        watchCurrentUiAction: async (subscriptionId, listener, options) => {
+            const subscription = subscriptions.registerValue(params.requestSurface, subscriptionId,
+                value => listener(PluginUiCurrentUiActionResultV1Schema.parse(value)));
+            try {
+                await request('watchCurrentUiAction', { subscriptionId }, { ...options, currentUiActionSubscription: subscription });
+            } catch (error) { subscription.dispose(); throw error; }
+            return { subscriptionId, dispose: async () => { subscription.dispose(); } };
         },
         watchResource,
         watchSession,
@@ -1207,6 +1219,13 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             // stays a success (the request carrier delivers every admitted
             // settlement, even after that teardown disposed it).
         },
+        openSideChat: async (openRequest, options) => {
+            assertActive(options?.signal);
+            assertInstalled('openSideChat');
+            const payload = PluginUiOpenSideChatRequestV1Schema.safeParse(openRequest);
+            if (!payload.success) throwHostApiError('invalid_payload');
+            await transport.request('openSideChat', payload.data, options?.signal ? { signal: options.signal } : undefined);
+        },
         openAutomationEvent: async (openRequest, options) => {
             assertActive(options?.signal);
             assertInstalled('openAutomationEvent');
@@ -1379,6 +1398,12 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             const parsed = PluginUiPresenceLocationV1Schema.safeParse(location);
             if (!parsed.success) throwHostApiError('invalid_payload');
             const subscription = await transport.watchPresence({ location: parsed.data, subscriptionId: randomUUID() }, listener, options);
+            if (disposed || options?.signal?.aborted) { await subscription.dispose(); assertActive(options?.signal); }
+            return disposable(() => { void subscription.dispose(); });
+        },
+        watchCurrentUiAction: async (listener, options) => {
+            assertActive(options?.signal); assertInstalled('watchCurrentUiAction');
+            const subscription = await transport.watchCurrentUiAction(randomUUID(), listener, options);
             if (disposed || options?.signal?.aborted) { await subscription.dispose(); assertActive(options?.signal); }
             return disposable(() => { void subscription.dispose(); });
         },

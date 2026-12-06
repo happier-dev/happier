@@ -1,0 +1,50 @@
+import type { SideChatCurrentUiRouteV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
+
+import { apiSocket } from '@/sync/api/session/apiSocket';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+
+/** A socket reconnect deliberately gets a new renderer address. */
+export function readSideChatRendererId(): string | null {
+    return apiSocket.getSocketId() || null;
+}
+
+export function subscribeSideChatRendererId(listener: () => void): () => void {
+    return apiSocket.onStatusChange(listener);
+}
+
+export function captureSideChatCurrentUiRoute(recordPin?: SideChatCurrentUiRouteV1['recordPin']): SideChatCurrentUiRouteV1 {
+    return { rendererId: readSideChatRendererId(), ...(recordPin ? { recordPin } : {}) };
+}
+
+export type SideChatRouteClaimResult = 'claimed' | 'claimed_elsewhere' | 'unavailable';
+
+/** An explicit reclaim may replace a different renderer's existing Session binding. */
+export async function claimSideChatCurrentUiRoute(input: ServerAccountScope & Readonly<{
+    sessionId: string;
+    recordPin?: SideChatCurrentUiRouteV1['recordPin'];
+    reclaim?: boolean;
+    isCallerCurrent?: () => boolean;
+}>): Promise<SideChatRouteClaimResult> {
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    const rendererId = readSideChatRendererId();
+    if (!lifetime || !areServerAccountScopesEqual(lifetime.scope, input) || (input.reclaim && !rendererId)) return 'unavailable';
+    const { sync } = await import('@/sync/sync');
+    const isCurrent = () => lifetime.isCurrent() && readSideChatRendererId() === rendererId && (input.isCallerCurrent?.() ?? true);
+    let result: SideChatRouteClaimResult = 'unavailable';
+    try {
+        await sync.patchSessionMetadataWithRetry(input.sessionId, metadata => {
+            const previous = metadata.sideChatUiRouteV1;
+            if (previous && previous.rendererId !== rendererId && input.reclaim !== true) {
+                result = 'claimed_elsewhere';
+                return metadata;
+            }
+            result = 'claimed';
+            const recordPin = input.recordPin ?? previous?.recordPin;
+            if (previous?.rendererId === rendererId && previous.recordPin?.kind === recordPin?.kind
+                && previous.recordPin?.id === recordPin?.id) return metadata;
+            return { ...metadata, sideChatUiRouteV1: { rendererId, ...(recordPin ? { recordPin } : {}) } };
+        }, { accountLifetime: { scope: lifetime.scope, isCurrent } });
+        return result;
+    } catch { return 'unavailable'; }
+}

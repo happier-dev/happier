@@ -47,6 +47,7 @@ export function createHostApiStub(
     admitAction: async () => unsupportedHostMethod(),
     selectActionInput: async () => ({ kind: 'cancelled' as const }),
     openNewSession: async () => unsupportedHostMethod(),
+    openSideChat: async () => unsupportedHostMethod(),
     openAutomationEvent: async () => unsupportedHostMethod(),
     pickWorkspaceFile: async () => unsupportedHostMethod(),
     openConnectedAccounts: async () => unsupportedHostMethod(),

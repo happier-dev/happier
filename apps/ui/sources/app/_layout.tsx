@@ -51,6 +51,7 @@ import { BotsRosterRuntimeProvider } from '@/components/sessions/bots/BotsRoster
 import { CommandPaletteProvider } from '@/components/appShell/commandPalette/CommandPaletteProvider';
 import { NewSessionShellHostProvider } from '@/components/sessions/new/navigation/newSessionEntry';
 import { NewSessionDockedHost } from '@/components/sessions/new/components/NewSessionDockedHost';
+import { SideChatHost } from '@/components/sessions/sideChat/SideChatHost';
 import { WorkspaceAppShellProvider } from '@/components/appShell/workspace/WorkspaceAppShellProvider';
 import { AuthenticatedTeamSetupPlanProvider } from '@/components/teams/setup/TeamSetupPlanProvider';
 import { useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
@@ -1044,7 +1045,9 @@ function AppActivityOwner(props: React.PropsWithChildren): React.ReactElement {
 
 function SignedInNewSessionDockedHost(props: React.PropsWithChildren) {
     const { isAuthenticated } = useAuth();
-    return <NewSessionDockedHost enabled={isAuthenticated}>{props.children}</NewSessionDockedHost>;
+    return <SideChatHost enabled={isAuthenticated}>
+        <NewSessionDockedHost enabled={isAuthenticated}>{props.children}</NewSessionDockedHost>
+    </SideChatHost>;
 }
 
 /** Breakpoint geometry updates this frame without rebuilding the boot/provider/route tree. */

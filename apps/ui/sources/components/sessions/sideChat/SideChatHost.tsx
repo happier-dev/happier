@@ -1,0 +1,533 @@
+import * as React from 'react';
+import { Keyboard, Platform, TextInput, View, useWindowDimensions, type ViewStyle } from 'react-native';
+import Animated, { useAnimatedStyle } from 'react-native-reanimated';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { HAPPIER_ICON_BUTTON_SIZE, type FrameRect } from '@happier-dev/plugin-ui/presentation';
+import type { SideChatCurrentUiRouteV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
+
+import { captureSideChatCurrentUiRoute, claimSideChatCurrentUiRoute, readSideChatRendererId,
+    subscribeSideChatRendererId } from '@/components/appShell/currentUiContext/sideChatCurrentUiRoute';
+import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
+import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
+import { useComposerKeyboardLayout } from '@/components/sessions/keyboardAvoidance';
+import { useSideChatBodyTakenOver } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
+import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
+import { IconButton } from '@/components/ui/buttons/IconButton';
+import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
+import { NativeBackLayerBoundary } from '@/components/ui/overlays/NativeBackLayerBoundary';
+import { resolveOverlayPointerEvents } from '@/components/ui/overlays/resolveOverlayPointerEvents';
+import { ResizableDockedPane } from '@/components/ui/panels/ResizableDockedPane';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { Text } from '@/components/ui/text/Text';
+import { VOICE_ORB_Z_INDEX } from '@/components/voice/presence/voicePresenceGeometry';
+import { useSessionCockpitPageBottomClearance } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { readDocumentFocusReturnTarget, readPressFocusReturnTarget, restoreFocusToBestTarget, type FocusReturnTarget } from '@/keyboard/focusReturn';
+import { useActiveServerAccountScopeLifetime, useSessionDisplayNameSource, useSessionSelector } from '@/sync/store/hooks';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { sync } from '@/sync/sync';
+import { storage } from '@/sync/domains/state/storageStore';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { getSessionName } from '@/utils/sessions/sessionUtils';
+import { t } from '@/text';
+
+import { SideChatContext, type SideChatTarget } from './SideChatProvider';
+import { SideChatFloatingFrame } from './SideChatFloatingFrame';
+import { SideChatSheetGrabber, SideChatWindowSurface, SideChatWindowTitle } from './SideChatWindowChrome';
+import type { SideChatSheetDetentChange } from './sideChatSheetDetent';
+import { registerSideChatActionOwner } from './sideChatActionOwner';
+import { readSideChatDeviceState, saveSideChatDeviceState } from './sideChatDeviceState';
+import { createSideChatPresentation, isSideChatBodyVisible, isSideChatOverlayPresented, type SideChat, type SideChatOpenResult, type SideChatPresentation } from './sideChatPresentation';
+import { useSideChatSwitcherShortcut } from './useSideChatSwitcherShortcut';
+
+const NO_CHATS: readonly SideChat[] = [];
+const EMPTY_SESSION_IDS: readonly string[] = Object.freeze([]);
+const EMPTY_HOST_LAYOUT = Object.freeze({
+    expandedDockSessionId: null as string | null,
+    overlaySessionIds: EMPTY_SESSION_IDS,
+});
+const noChanges = () => () => {};
+const readNoChats = () => NO_CHATS;
+const noRecord = () => null;
+
+function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+        if (a[i] !== b[i]) return false;
+    }
+    return true;
+}
+
+function useSideChatHostLayout(presentation: SideChatPresentation | null, desktop: boolean) {
+    const cache = React.useRef(EMPTY_HOST_LAYOUT);
+    const getSnapshot = React.useCallback(() => {
+        if (!presentation) return EMPTY_HOST_LAYOUT;
+        const chats = presentation.read();
+        const expandedDockSessionId = desktop
+            ? (chats.find(chat => chat.placement === 'docked' && !chat.collapsed)?.address.sessionId ?? null)
+            : null;
+        // Focus changes stacking without reordering mounted DOM nodes or a live pointer capture.
+        const overlaySessionIds = chats
+            .filter(chat => chat.address.sessionId !== expandedDockSessionId)
+            .sort((a, b) => a.stagger - b.stagger)
+            .map(chat => chat.address.sessionId);
+        const previous = cache.current;
+        if (previous.expandedDockSessionId === expandedDockSessionId
+            && sameStringList(previous.overlaySessionIds, overlaySessionIds)) {
+            return previous;
+        }
+        const next = Object.freeze({ expandedDockSessionId, overlaySessionIds });
+        cache.current = next;
+        return next;
+    }, [desktop, presentation]);
+    return React.useSyncExternalStore(presentation?.subscribe ?? noChanges, getSnapshot, () => EMPTY_HOST_LAYOUT);
+}
+
+type SideChatWindowSlice = Readonly<{
+    chat: SideChat;
+    order: number;
+    focused: boolean;
+    dockWidth: number | undefined;
+}>;
+
+function useSideChatWindowSlice(
+    presentation: SideChatPresentation,
+    sessionId: string,
+    docked: boolean,
+): SideChatWindowSlice | null {
+    const cache = React.useRef<SideChatWindowSlice | null>(null);
+    const getSnapshot = React.useCallback((): SideChatWindowSlice | null => {
+        const chats = presentation.read();
+        const order = chats.findIndex(entry => entry.address.sessionId === sessionId);
+        if (order < 0) return null;
+        const chat = chats[order]!;
+        const focused = order === chats.length - 1;
+        const dockWidth = docked ? presentation.readDevice().dockWidth : undefined;
+        const previous = cache.current;
+        if (previous && previous.chat === chat && previous.order === order
+            && previous.focused === focused && previous.dockWidth === dockWidth) {
+            return previous;
+        }
+        const next: SideChatWindowSlice = { chat, order, focused, dockWidth };
+        cache.current = next;
+        return next;
+    }, [docked, presentation, sessionId]);
+    return React.useSyncExternalStore(presentation.subscribe, getSnapshot, () => null);
+}
+const CHAT_MIN_WIDTH = PAGE_LIST_METRICS.dialogWidthPx.default;
+const SHEET_MEDIUM = 0.56;
+const SHEET_LARGE = 0.74;
+// The floating window's header is its drag handle; touch on a wide tablet browser must not pan the page instead.
+const GRAB_CURSOR_STYLE = (Platform.OS === 'web' ? { cursor: 'grab', touchAction: 'none', userSelect: 'none' } : {}) as ViewStyle;
+
+const SessionInPane = retryableLazy(() => import('@/components/sessions/panes/SessionInPane')
+    .then(({ SessionInPane }) => ({ default: SessionInPane })));
+const SideChatSwitcher = retryableLazy(() => import('./SideChatSwitcher')
+    .then(({ SideChatSwitcher }) => ({ default: SideChatSwitcher })));
+const SideChatDraft = retryableLazy(() => import('./SideChatDraft')
+    .then(({ SideChatDraft }) => ({ default: SideChatDraft })));
+
+function useSideChatPresentationHost(enabled: boolean, desktop: boolean) {
+    const lifetime = useActiveServerAccountScopeLifetime(enabled);
+    const desktopRef = React.useRef(desktop);
+    desktopRef.current = desktop;
+    const presentation = React.useMemo(() => lifetime ? createSideChatPresentation(
+        lifetime.scope.serverId, desktopRef.current, readSideChatDeviceState(lifetime.scope),
+        state => saveSideChatDeviceState(lifetime.scope, state),
+    ) : null, [lifetime]);
+    React.useLayoutEffect(() => presentation?.setDesktop(desktop), [desktop, presentation]);
+    return { lifetime, presentation };
+}
+
+type SwitcherAnchor = React.RefObject<unknown>;
+type SeededDraft = Parameters<NonNullable<React.ContextType<typeof SideChatContext>>['openDraft']>[1];
+
+export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ enabled: boolean }>): React.ReactElement {
+    const { width, height } = useWindowDimensions();
+    const desktop = Platform.OS === 'web' && !isMobileLayoutWidth(width);
+    const { lifetime, presentation } = useSideChatPresentationHost(enabled, desktop);
+    const layout = useSideChatHostLayout(presentation, desktop);
+    const launcher = React.useRef<View>(null);
+    const launcherControl = React.useRef<FocusReturnTarget>(null);
+    const registerLauncherControl = React.useCallback((target: FocusReturnTarget) => { launcherControl.current = target; }, []);
+    const focusOrigin = React.useRef<FocusReturnTarget>(null);
+    const draftPresented = React.useRef(false);
+    const switcherOrigin = React.useRef<{ owner: SideChatPresentation; target: FocusReturnTarget } | null>(null);
+    const [switcher, setSwitcher] = React.useState<{ owner: SideChatPresentation; anchor: SwitcherAnchor } | null>(null);
+    const [draft, setDraft] = React.useState<{ owner: SideChatPresentation; route: SideChatCurrentUiRouteV1; seed?: SeededDraft } | null>(null);
+
+    const closeSwitcher = React.useCallback(() => {
+        switcherOrigin.current = null;
+        setSwitcher(null);
+    }, []);
+    const toggleSwitcher = React.useCallback((anchor: SwitcherAnchor = launcher, origin?: FocusReturnTarget) => {
+        if (!presentation || !lifetime?.isCurrent()) return;
+        switcherOrigin.current = { owner: presentation, target: origin
+            ?? (typeof document === 'undefined' ? null : readDocumentFocusReturnTarget(document))
+            ?? launcherControl.current };
+        setSwitcher(current => current?.owner === presentation && current.anchor === anchor
+            ? null : { owner: presentation, anchor });
+    }, [lifetime, presentation]);
+    const toggleFromShell = React.useCallback(() => toggleSwitcher(), [toggleSwitcher]);
+    useSideChatSwitcherShortcut(presentation ? toggleFromShell : undefined);
+    const open = React.useCallback(async (
+        target: SideChatTarget,
+        recordRef?: CurrentUiContextRecordRef,
+        isCallerCurrent: () => boolean = () => true,
+    ): Promise<SideChatOpenResult> => {
+        if (!presentation || !lifetime || !areServerProfileIdentifiersEquivalent(target.serverId, lifetime.scope.serverId)) {
+            return { status: 'unavailable', reason: 'side_chat_target_unavailable' };
+        }
+        const address = normalizeSessionAddress(lifetime.scope.serverId, target.sessionId);
+        if (!address) return { status: 'unavailable', reason: 'side_chat_target_unavailable' };
+        const origin = (switcherOrigin.current?.owner === presentation ? switcherOrigin.current.target : null)
+            ?? (typeof document === 'undefined' ? TextInput.State?.currentlyFocusedInput?.() ?? null : readDocumentFocusReturnTarget(document));
+        const isCurrent = () => lifetime.isCurrent() && isCallerCurrent();
+        const fromOutsideOverlay = !isSideChatOverlayPresented(presentation.read(), draftPresented.current);
+        const result = await presentation.openExisting(address, recordRef, {
+            isCurrent,
+            resolve: async ({ sessionId, serverId }) => {
+                const hydrated = await sync.ensureSessionVisibleForMessageRoute(sessionId, {
+                    serverId, forceRefresh: true, scopeCurrentness: isCurrent,
+                });
+                if (hydrated.kind === 'available') return null;
+                return hydrated.kind === 'awaiting_push' ? hydrated.errorCode : hydrated.errorCode ?? hydrated.cause;
+            },
+            claim: async (target, pin) => {
+                const session = storage.getState().sessions[target.sessionId];
+                // Recipients may read the Session but cannot write its owner's private routing metadata.
+                if (session && !isSessionAccessOwner(session.access, session.accessLevel)) return 'claimed';
+                return claimSideChatCurrentUiRoute({
+                    ...target, accountId: lifetime.scope.accountId, recordPin: pin, isCallerCurrent: isCurrent,
+                });
+            },
+        });
+        if (result.status === 'applied' || result.reason === 'route_claim_refused') {
+            if (fromOutsideOverlay) focusOrigin.current = origin;
+            closeSwitcher();
+        }
+        return result;
+    }, [closeSwitcher, lifetime, presentation]);
+    const openNew = React.useCallback((recordRef?: CurrentUiContextRecordRef) => {
+        if (!presentation || !lifetime?.isCurrent()) return;
+        if (!isSideChatOverlayPresented(presentation.read(), draftPresented.current)) {
+            focusOrigin.current = switcherOrigin.current?.target ?? null;
+        }
+        setDraft({ owner: presentation, route: captureSideChatCurrentUiRoute(recordRef) });
+        closeSwitcher();
+    }, [closeSwitcher, lifetime, presentation]);
+    const openDraft = React.useCallback((scope: ServerAccountScope, seed: SeededDraft) => {
+        if (!presentation || !lifetime?.isCurrent() || !areServerAccountScopesEqual(scope, lifetime.scope)) return false;
+        if (!isSideChatOverlayPresented(presentation.read(), draftPresented.current)) {
+            focusOrigin.current = typeof document === 'undefined'
+                ? TextInput.State?.currentlyFocusedInput?.() ?? null : readDocumentFocusReturnTarget(document);
+        }
+        setDraft({ owner: presentation, route: captureSideChatCurrentUiRoute(seed.recordRef), seed });
+        closeSwitcher();
+        return true;
+    }, [closeSwitcher, lifetime, presentation]);
+    const closeNew = React.useCallback(() => {
+        setDraft(null);
+        restoreFocusToBestTarget({ current: focusOrigin.current }, launcherControl);
+    }, []);
+    const handoffNew = React.useCallback((target: SideChatTarget) => {
+        if (!draft || draft.owner !== presentation || !lifetime?.isCurrent()
+            || !presentation.open(target, draft.route.recordPin)) return;
+        setDraft(null);
+        draft.seed?.onCreated?.(target);
+    }, [draft, lifetime, presentation]);
+    const reclaim = React.useCallback((chat: SideChat) => {
+        if (!lifetime?.isCurrent()) return;
+        return claimSideChatCurrentUiRoute({
+            ...chat.address, accountId: lifetime.scope.accountId, recordPin: chat.recordRef, reclaim: true,
+        }).then(() => undefined);
+    }, [lifetime]);
+    const restoreOpener = React.useCallback(() => {
+        restoreFocusToBestTarget({ current: focusOrigin.current }, launcherControl);
+    }, []);
+    const close = React.useCallback((sessionId: string) => {
+        if (!presentation || !lifetime?.isCurrent()) return;
+        presentation.close(sessionId);
+        if (!desktop) Keyboard.dismiss();
+        restoreOpener();
+    }, [desktop, lifetime, presentation, restoreOpener]);
+    const value = React.useMemo(() => lifetime && presentation ? {
+        serverId: lifetime.scope.serverId, presentation, open, openDraft, toggleSwitcher,
+    } : null, [lifetime, presentation, open, openDraft, toggleSwitcher]);
+    const activeSwitcher = switcher && switcher.owner === presentation ? switcher : null;
+    const activeDraft = draft?.owner === presentation ? draft : null;
+    React.useLayoutEffect(() => { draftPresented.current = activeDraft !== null; }, [activeDraft]);
+    // OF-5: one expanded transient overlay on a phone. While the switcher's sheet is up, the chat or draft sheet
+    // steps aside, still mounted, and comes back at the same detent when it closes.
+    const phoneSwitcherOpen = !desktop && activeSwitcher !== null;
+    const insets = useChromeSafeAreaInsets();
+    const { theme } = useUnistyles();
+    const viewport = React.useMemo<FrameRect>(() => ({
+        x: insets.left, y: insets.top,
+        width: Math.max(0, width - insets.left - insets.right),
+        height: Math.max(0, height - insets.top - insets.bottom),
+    }), [height, insets.bottom, insets.left, insets.right, insets.top, width]);
+    const showWindows = !activeDraft || desktop;
+    const showExpandedDock = !activeDraft;
+    const isWindowPresented = React.useCallback((chat: SideChat) =>
+        showWindows && !phoneSwitcherOpen && (showExpandedDock || chat.placement !== 'docked' || chat.collapsed),
+    [phoneSwitcherOpen, showExpandedDock, showWindows]);
+    React.useLayoutEffect(() => lifetime && presentation
+        ? registerSideChatActionOwner({ lifetime, presentation, open, close, isWindowPresented }) : undefined,
+    [lifetime, presentation, open, close, isWindowPresented]);
+    const pointer = resolveOverlayPointerEvents('box-none');
+    const draftContent = activeDraft && lifetime ? <React.Suspense fallback={null}>
+        <SideChatDraft key={String(activeDraft.seed?.params.draftId ?? '')} scope={lifetime.scope}
+            params={activeDraft.seed?.params} route={activeDraft.route} onCreated={handoffNew} onClose={closeNew} />
+    </React.Suspense> : null;
+
+    return <SideChatContext.Provider value={value}>
+        <View style={styles.shell}>
+            <View style={styles.columns}>
+                {/* The launcher belongs to the page column: a docked or draft column beside it, or a floating window over
+                    it, keeps its own header controls on top (W5 Chromium hit-tested the docked Close to the launcher). */}
+                <View style={styles.page} testID="side-chat-page">
+                    {children}
+                    {presentation && lifetime ? <View ref={launcher}
+                        style={[styles.launcher, { top: insets.top + theme.space.s8, right: insets.right + theme.space.s8 }]}>
+                        <IconButton iconName="sparkle" accessibilityLabel={t('sideChat.openSwitcher')}
+                            onPress={event => toggleSwitcher(launcher, readPressFocusReturnTarget(event))}
+                            controlRef={registerLauncherControl} expanded={activeSwitcher !== null} hasPopup="dialog"
+                            shortcutCommandId="sideChat.switcher.open" testID="side-chat-launcher" />
+                    </View> : null}
+                </View>
+                {presentation && layout.expandedDockSessionId && showExpandedDock ? <SideChatWindow
+                    key={layout.expandedDockSessionId}
+                    sessionId={layout.expandedDockSessionId} presentation={presentation} viewport={viewport}
+                    desktop docked toggleSwitcher={toggleSwitcher} restoreOpener={restoreOpener}
+                    closeChat={close} reclaim={reclaim}
+                /> : null}
+                {activeDraft && desktop ? <View style={[styles.dockedSheet, { width: CHAT_MIN_WIDTH, flex: 0 }]}>{draftContent}</View> : null}
+            </View>
+            {presentation && lifetime ? <>
+                <View pointerEvents={pointer.nativePointerEvents} style={[styles.floatLayer, pointer.webStyle]} testID="side-chat-overlay">
+                    {(showWindows ? layout.overlaySessionIds : EMPTY_SESSION_IDS).map((sessionId) =>
+                        <SideChatWindow key={sessionId} sessionId={sessionId} presentation={presentation}
+                            viewport={viewport} desktop={desktop}
+                            toggleSwitcher={toggleSwitcher} restoreOpener={restoreOpener}
+                            closeChat={close} reclaim={reclaim} withdrawn={phoneSwitcherOpen} />)}
+                    {activeDraft && !desktop ? <SideChatPhoneFrame height={viewport.height} withdrawn={phoneSwitcherOpen} onBack={closeNew}>
+                        {draftContent}
+                    </SideChatPhoneFrame> : null}
+                </View>
+                {activeSwitcher ? <OpenSideChatSwitcher anchor={activeSwitcher.anchor} close={closeSwitcher}
+                    presentation={presentation} scope={lifetime.scope}
+                    open={open} onNew={openNew} /> : null}
+            </> : null}
+        </View>
+    </SideChatContext.Provider>;
+}
+
+function OpenSideChatSwitcher(props: Readonly<{
+    anchor: SwitcherAnchor;
+    close: () => void;
+    presentation: SideChatPresentation;
+    scope: ServerAccountScope;
+    open: (target: SideChatTarget, recordRef?: CurrentUiContextRecordRef) => Promise<SideChatOpenResult>;
+    onNew: (recordRef?: CurrentUiContextRecordRef) => void;
+}>) {
+    const chats = React.useSyncExternalStore(props.presentation.subscribe, props.presentation.read, readNoChats);
+    const reader = useOptionalCurrentUiContextReader();
+    const record = React.useSyncExternalStore(reader?.subscribe ?? noChanges, reader?.readCurrentRecordRef ?? noRecord, noRecord);
+    const active = React.useMemo(() => chats.map(chat => chat.address), [chats]);
+    return <React.Suspense fallback={null}>
+        <SideChatSwitcher anchorRef={props.anchor} onClose={props.close}
+            active={active} recents={props.presentation.readDevice().recents} serverId={props.scope.serverId} open={props.open} onNew={props.onNew}
+            recordRef={record} recordScope={props.scope} />
+    </React.Suspense>;
+}
+
+const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
+    sessionId: string;
+    presentation: SideChatPresentation;
+    viewport: FrameRect;
+    desktop: boolean;
+    docked?: boolean;
+    toggleSwitcher: (anchor: SwitcherAnchor, origin?: FocusReturnTarget) => void;
+    restoreOpener: () => void;
+    closeChat: (sessionId: string) => void;
+    reclaim: (chat: SideChat) => Promise<void> | undefined;
+    withdrawn?: boolean;
+}>) {
+    const { theme } = useUnistyles();
+    const { sessionId, presentation, desktop, viewport } = props;
+    const slice = useSideChatWindowSlice(presentation, sessionId, Boolean(props.docked));
+    const chat = slice?.chat ?? null;
+    const order = slice?.order ?? 0;
+    const focused = slice?.focused ?? false;
+    const serverId = chat?.address.serverId ?? '';
+    const titleSource = useSessionDisplayNameSource(sessionId, serverId);
+    const title = titleSource ? getSessionName(titleSource, serverId, { snapshotOnly: true }) : t('sideChat.title');
+    const pageTookSeat = useSideChatBodyTakenOver(chat?.address ?? null);
+    const collapsed = chat ? !isSideChatBodyVisible(chat, pageTookSeat) : true;
+    const anchor = React.useRef<View>(null);
+    const headerHeight = HAPPIER_ICON_BUTTON_SIZE + theme.space.s16;
+    const focus = React.useCallback(() => presentation.focus(sessionId), [presentation, sessionId]);
+    const collapse = React.useCallback(() => {
+        presentation.collapse(sessionId);
+        if (!desktop) Keyboard.dismiss();
+        props.restoreOpener();
+    }, [desktop, presentation, props.restoreOpener, sessionId]);
+    const close = React.useCallback(() => props.closeChat(sessionId), [props.closeChat, sessionId]);
+    const restore = React.useCallback(() => { if (chat) presentation.open(chat.address); }, [chat, presentation]);
+    const changePlacement = React.useCallback(() => {
+        if (!chat) return;
+        presentation.place(sessionId, chat.placement === 'floating' ? 'docked' : 'floating');
+    }, [chat, presentation, sessionId]);
+    const commit = React.useCallback((rect: FrameRect) => presentation.commitGeometry(sessionId, rect), [presentation, sessionId]);
+    const reclaim = React.useCallback(() => (chat ? props.reclaim(chat) : undefined), [chat, props.reclaim]);
+    if (!chat) return null;
+    const floating = desktop && chat.placement === 'floating';
+
+    const header = <View ref={anchor} style={[styles.header, { height: headerHeight }, floating ? GRAB_CURSOR_STYLE : null]}>
+        <SideChatWindowTitle address={chat.address} title={title} note={pageTookSeat ? t('sideChat.composerOnPage') : null} />
+        {!collapsed ? <IconButton iconName="caret-down" variant="plain" accessibilityLabel={t('sideChat.openSwitcher')}
+            hasPopup="dialog" testID="side-chat-window-switcher"
+            onPress={event => props.toggleSwitcher(anchor, readPressFocusReturnTarget(event))} /> : null}
+        {desktop && !collapsed ? <IconButton iconName={chat.placement === 'floating' ? 'sidebar-right-open' : 'arrow-square-out'}
+            variant="plain" accessibilityLabel={t(chat.placement === 'floating' ? 'sideChat.dock' : 'sideChat.float')}
+            onPress={changePlacement} /> : null}
+        {!pageTookSeat ? <IconButton iconName={collapsed ? 'caret-up' : 'minus'} variant="plain"
+            accessibilityLabel={t(collapsed ? 'sideChat.restore' : 'sideChat.minimize')} onPress={collapsed ? restore : collapse} /> : null}
+        {!collapsed ? <SideChatReclaimButton address={chat.address} reclaim={reclaim} /> : null}
+        <IconButton iconName="x" variant="plain" accessibilityLabel={t('common.close')} onPress={close} />
+    </View>;
+
+    const body = collapsed ? null : <View style={styles.body}>
+        <PluginSurfaceFocusEligibilityProvider active={focused && !props.withdrawn}
+            presentationActive={!props.withdrawn} currentUiContextActive={false}>
+            <React.Suspense fallback={null}>
+                <SessionInPane sessionId={sessionId} serverId={serverId} active composer placement="sideChat"
+                    focused={focused} keyboardLiftSuppressed={!desktop} />
+            </React.Suspense>
+        </PluginSurfaceFocusEligibilityProvider>
+    </View>;
+
+    if (!desktop) return collapsed
+        ? <SideChatPhoneBar header={header} />
+        : <SideChatPhoneFrame height={viewport.height} withdrawn={props.withdrawn} onMinimize={collapse} onBack={collapse}>
+            {header}{body}
+        </SideChatPhoneFrame>;
+
+    if (chat.placement === 'floating') {
+        const stagger = (chat.stagger % Math.max(1, Math.floor(viewport.height / headerHeight))) * theme.space.s12;
+        const defaultWidth = CHAT_MIN_WIDTH + theme.space.s48 + theme.space.s48;
+        const rect = chat.rect ?? {
+            x: viewport.x + viewport.width - defaultWidth - theme.space.s16 - stagger,
+            y: viewport.y + theme.space.s24 + stagger,
+            width: defaultWidth,
+            height: viewport.height * SHEET_MEDIUM,
+        };
+        return <SideChatFloatingFrame rect={rect} viewport={viewport} order={order} collapsed={collapsed}
+            minWidth={CHAT_MIN_WIDTH} minHeight={headerHeight * 4} headerHeight={headerHeight}
+            dragRegionRef={anchor} onFocus={focus} onCommit={commit}>
+            <SideChatWindowSurface shape={collapsed ? 'bar' : 'window'} focused={focused} testID="side-chat-window">
+                {header}{body}
+            </SideChatWindowSurface>
+        </SideChatFloatingFrame>;
+    }
+    if (!props.docked || collapsed) return <View style={[
+        styles.dockedCollapsed, { right: theme.space.s12, bottom: theme.space.s12 + order * (headerHeight + theme.space.s8) },
+    ]}><SideChatWindowSurface shape="bar" focused={focused}>{header}</SideChatWindowSurface></View>;
+
+    const limit = Math.max(0, viewport.width - CHAT_MIN_WIDTH);
+    const minWidth = Math.min(CHAT_MIN_WIDTH, limit);
+    const width = Math.min(limit, Math.max(minWidth, slice?.dockWidth ?? CHAT_MIN_WIDTH));
+    return <View style={styles.dock} onStartShouldSetResponderCapture={() => { focus(); return false; }}>
+        <ResizableDockedPane widthPx={width} minWidthPx={minWidth} maxWidthPx={limit}
+        testID="side-chat-docked" onCommitWidthPx={presentation.commitDockWidth}>
+            <View style={styles.dockedSheet}>{header}{body}</View>
+        </ResizableDockedPane>
+    </View>;
+});
+
+function SideChatReclaimButton({ address, reclaim }: { address: SideChatTarget; reclaim: () => void | Promise<void> }) {
+    const claimedBy = useSessionSelector(address.sessionId, address.serverId, session => {
+        const ownerMetadata = session && readSessionOwnerMetadataView(session);
+        return ownerMetadata ? ownerMetadata.sideChatUiRouteV1?.rendererId ?? null : undefined;
+    });
+    const rendererId = React.useSyncExternalStore(subscribeSideChatRendererId, readSideChatRendererId, () => null);
+    if (claimedBy === undefined || !rendererId || claimedBy === rendererId) return null;
+    return <IconButton iconName="link" variant="plain" accessibilityLabel={t('sideChat.reclaim')} onPress={reclaim} />;
+}
+
+function SideChatPhoneBar({ header }: { header: React.ReactNode }) {
+    const insets = useChromeSafeAreaInsets();
+    const { theme } = useUnistyles();
+    const bottomChrome = useSessionCockpitPageBottomClearance();
+    return <View style={[styles.phoneCollapsed, { bottom: Math.max(insets.bottom, bottomChrome) + theme.space.s8 }]}>
+        <SideChatWindowSurface shape="bar" focused>{header}</SideChatWindowSurface>
+    </View>;
+}
+
+function SideChatPhoneFrame(props: React.PropsWithChildren<{
+    height: number;
+    /** Present but stepped aside while another expanded overlay (the phone switcher) is up. */
+    withdrawn?: boolean;
+    /** Dragging down from the medium detent; a sheet without it settles back. */
+    onMinimize?: () => void;
+    onBack: () => void;
+}>) {
+    const { bottom: safeAreaBottom } = useChromeSafeAreaInsets();
+    const bottomChrome = useSessionCockpitPageBottomClearance();
+    const { keyboardHeightLive } = useComposerKeyboardLayout();
+    const { height } = props;
+    const [large, setLarge] = React.useState(false);
+    const onMinimize = props.onMinimize;
+    const changeDetent = React.useCallback((change: SideChatSheetDetentChange) => {
+        if (change === 'minimize') onMinimize?.();
+        else setLarge(change === 'large');
+    }, [onMinimize]);
+    const geometry = useAnimatedStyle(() => {
+        const keyboard = keyboardHeightLive.value;
+        const bottom = keyboard > 0 ? keyboard : Math.max(safeAreaBottom, bottomChrome);
+        return { bottom, height: Math.min(height * (large || keyboard > 0 ? SHEET_LARGE : SHEET_MEDIUM),
+            Math.max(0, height + safeAreaBottom - bottom)) };
+    }, [bottomChrome, height, keyboardHeightLive, large, safeAreaBottom]);
+    return <NativeBackLayerBoundary active={!props.withdrawn} onRequestClose={props.onBack} forwardInputBack>
+        <Animated.View style={[styles.sheet, geometry, props.withdrawn ? styles.withdrawn : null]} testID="side-chat-sheet">
+            {/* Nondimming (OF-5): the page above stays visible and live while the sheet is up. */}
+            <SideChatWindowSurface shape="sheet" focused>
+                <SideChatSheetGrabber large={large}
+                    sheetHeightPx={height * (large ? SHEET_LARGE : SHEET_MEDIUM)} onChange={changeDetent} />
+                {props.children}
+            </SideChatWindowSurface>
+        </Animated.View>
+    </NativeBackLayerBoundary>;
+}
+
+const styles = StyleSheet.create(theme => ({
+    shell: { flex: 1, position: 'relative', minWidth: 0 },
+    columns: { flex: 1, flexDirection: 'row', minWidth: 0 },
+    page: { flex: 1, minWidth: 0, minHeight: 0 },
+    dock: { alignSelf: 'stretch' },
+    floatLayer: { position: 'absolute', top: 0, bottom: 0, right: 0, left: 0, zIndex: VOICE_ORB_Z_INDEX - 1 },
+    launcher: { position: 'absolute', zIndex: VOICE_ORB_Z_INDEX - 1 },
+    header: {
+        flexShrink: 0, flexDirection: 'row', alignItems: 'center', gap: theme.space.s4,
+        paddingLeft: theme.space.s12, paddingRight: theme.space.s4,
+    },
+    body: {
+        flex: 1, minHeight: 0, minWidth: 0,
+        borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.divider,
+    },
+    dockedSheet: {
+        flex: 1, minHeight: 0, minWidth: 0, backgroundColor: theme.colors.surface.base,
+        borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: theme.colors.border.subtle,
+    },
+    sheet: { position: 'absolute', right: 0, left: 0, minHeight: 0 },
+    withdrawn: { display: 'none' },
+    phoneCollapsed: {
+        position: 'absolute', left: theme.space.s12, right: theme.space.s12,
+    },
+    dockedCollapsed: { position: 'absolute', width: CHAT_MIN_WIDTH },
+}));

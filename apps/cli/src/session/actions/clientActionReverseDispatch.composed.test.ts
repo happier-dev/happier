@@ -5,13 +5,15 @@ import tweetnacl from 'tweetnacl';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { createBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { WORKFLOW_LIBRARY_VIEW_ACTION_IDS, WORKFLOW_RUN_VIEW_ACTION_IDS } from '@happier-dev/protocol/actions/scopeActionIdsV1';
+import { SIDE_CHAT_ACTION_IDS } from '@happier-dev/protocol/actions/sideChatActionIds';
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor, getActionSpec, RPC_METHODS, RPC_ERROR_CODES, UiActionDispatchRequestV1Schema, ActionIdSchema } from '@happier-dev/protocol';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createClientActionReverseDispatcher, type ClientActionMachineRpc } from './clientActionReverseDispatch';
 import { createCliSettingsDeclarationAction } from './settingsDeclarationAction';
-import { clientActionUnavailable, mountedWorkReadClientRpcMethod, sessionUiActionClientRpcMethod, voiceRunActionClientRpcMethod, VoiceRunActionDispatchRequestV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { clientActionUnavailable, mountedWorkReadClientRpcMethod, sessionUiActionClientRpcMethod, SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD, voiceRunActionClientRpcMethod, VoiceRunActionDispatchRequestV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { ApprovalRequestV2Schema, StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { projectSettledApprovalExecution } from '@happier-dev/protocol/actions/executor/approvalResults';
@@ -34,6 +36,41 @@ const disconnectedClient: ClientActionMachineRpc = {
 };
 
 describe('client Action reverse delivery', () => {
+  it('routes Side Chat window Actions to the requester’s App and refuses another requester before delivery', async () => {
+    const sessionId = 'shared-session';
+    const target = { serverId: 'home', sessionId: 'target' };
+    const deliveries: string[] = [];
+    const client: ClientActionMachineRpc = {
+      hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE,
+      callConnectedClientRpc: async (method, raw, options) => {
+        deliveries.push(method);
+        expect(method).toBe(RPC_METHODS.UI_ACTION_EXECUTE);
+        expect(UiActionDispatchRequestV1Schema.parse(raw)).toMatchObject({
+          actionId: SIDE_CHAT_ACTION_IDS.open, input: { clientId: 'chosen-app', target },
+        });
+        expect(options.answeringClient).toEqual({ clientId: 'chosen-app', requireSingle: true });
+        expect(options.principalAccountId).toBe('alice');
+        options.onIssued();
+        return { ok: true, result: { v: 1, execution: { ok: true, result: { status: 'applied' } } } };
+      },
+    };
+    const actions = executor(client);
+    const base = { surface: 'agent', authority: 'account_automation', serverId: 'home',
+      defaultSessionId: sessionId, runtimeAccountId: 'alice', bypassApprovals: true,
+      actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } } as const;
+    for (const accountId of ['bob', 'alice']) {
+      const actionRequestAttributionV1 = ActionRequestAttributionV1Schema.parse({
+        requestRef: 'admitted-turn', requester: { serverId: 'home', accountId },
+        persona: { serverId: 'home', sessionId }, origin: null,
+      });
+      await expect(actions.execute(SIDE_CHAT_ACTION_IDS.open, { target, clientId: 'chosen-app' }, {
+        ...base, actionRequestAttributionV1,
+      })).resolves.toMatchObject(accountId === 'alice'
+        ? { ok: true, result: { status: 'applied' } } : { ok: false, errorCode: 'client_not_available' });
+    }
+    expect(deliveries).toEqual([RPC_METHODS.UI_ACTION_EXECUTE]);
+  });
+
   it('reads the Runs view outside the invoking Session and addresses the next change to its answering client', async () => {
     const { get, set } = WORKFLOW_RUN_VIEW_ACTION_IDS;
     const view = { searchQuery: '', filters: {}, selectedSpaceId: 'all', coverage: 'complete', visibleKeys: ['run-a'] };
@@ -592,6 +629,117 @@ describe('client Action reverse delivery', () => {
       expect(app.deliveries).toEqual([screenMethod]);
     });
 
+    it('sends a Side Chat turn only to its claimed renderer even when a sibling can answer', async () => {
+      const sideChatUiRouteV1 = { rendererId: 'side-chat-renderer', recordPin: { kind: 'workflow', id: 'record-a' } };
+      const exactMethod = SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD;
+      const deliveries: string[] = [];
+      let claimedRendererConnected = true;
+      const client: ClientActionMachineRpc = {
+        hasConnectedClientRpcHandler: method => method === screenMethod || (method === exactMethod && claimedRendererConnected),
+        callConnectedClientRpc: async (method, payload, options) => {
+          expect(method).toBe(exactMethod);
+          expect(options.answeringClient).toEqual({ clientId: sideChatUiRouteV1.rendererId, requireSingle: true });
+          expect(UiActionDispatchRequestV1Schema.parse(payload).context).toMatchObject({ sideChatUiRouteV1 });
+          if (!claimedRendererConnected) return { ok: false, errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE };
+          deliveries.push(method);
+          options.onIssued();
+          return { ok: true, result: { v: 1, execution: { ok: true, result } } };
+        },
+      };
+      const turn = { ...context, actionRequestAttributionV1: attribution('alice'), sideChatUiRouteV1 };
+      const action = executor(client);
+      await expect(action.execute(actionId, input, { ...turn, sideChatUiRouteV1: { ...sideChatUiRouteV1, rendererId: null } }))
+        .resolves.toMatchObject(refusal);
+      await expect(action.execute(actionId, input, turn)).resolves.toEqual({ ok: true, result });
+      claimedRendererConnected = false;
+      await expect(action.execute(actionId, input, turn)).resolves.toMatchObject(refusal);
+      expect(deliveries).toEqual([exactMethod]);
+    });
+
+    it.each(['approve', 'reject'] as const)('settles a required Side Chat Action through its original waiter after %s', async decision => {
+      const approval = createBlockingApprovalCoordinator();
+      let joinedWaiter!: () => void;
+      const waiterReady = new Promise<void>(resolve => { joinedWaiter = resolve; });
+      const artifactId = 'side-chat-screen-approval';
+      const deliveries: string[] = [];
+      const sideChatUiRouteV1 = { rendererId: 'original-side-chat' };
+      let stored: ReturnType<typeof ApprovalRequestV2Schema.parse> | null = null;
+      const client: ClientActionMachineRpc = {
+        hasConnectedClientRpcHandler: method => method === SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD,
+        callConnectedClientRpc: async (method, payload, options) => {
+          expect(method).toBe(SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD);
+          expect(UiActionDispatchRequestV1Schema.parse(payload).context.sideChatUiRouteV1).toEqual(sideChatUiRouteV1);
+          const clientId = options.answeringClient?.clientId ?? 'unspecified';
+          deliveries.push(clientId);
+          options.onIssued();
+          return { ok: true, result: { v: 1, execution: { ok: true, result } } };
+        },
+      };
+      const action = createActionExecutor({
+        ...createUnavailableActionTransportDeps(),
+        clientActionExecute: createClientActionReverseDispatcher(() => client),
+        readActionsSettings: () => ActionsSettingsV1Schema.parse({
+          v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } },
+        }),
+        approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId }; },
+        approvalsGet: async () => stored,
+        approvalsUpdate: async ({ request }) => {
+          if (!stored) throw new Error('Missing Side Chat approval');
+          const transition = decideApprovalRequestTransition(stored, request);
+          if (!transition.ok) return transition;
+          stored = ApprovalRequestV2Schema.parse(request);
+          return { ok: true };
+        },
+        approvalsWaitForDecision: async args => {
+          const pending = approval.waitForDecision(args);
+          joinedWaiter();
+          const observed = await pending;
+          return { ...observed, request: ApprovalRequestV2Schema.parse(observed.request) };
+        },
+        approvalsResolveBlockingDecision: approval.resolveBlockingDecision,
+        isApprovalExecutionOriginCurrent: async () => true,
+      });
+      const pending = action.execute(actionId, input, { ...context, actionRequestId: 'side-chat-screen',
+        actionRequestAttributionV1: attribution('alice'), sideChatUiRouteV1, defaultSessionMachineId: 'alice-machine',
+        serverIdentityId: 'stable-home',
+      });
+      try {
+        await expect(Promise.race([waiterReady.then(() => 'waiting'), pending])).resolves.toBe('waiting');
+        expect(stored).toMatchObject({ status: 'open', approval: { flow: 'blocking', result: 'required' } });
+        expect(deliveries).toEqual([]);
+        expect(await action.execute('approval.request.decide', { artifactId, decision }, {
+          surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home', runtimeAccountId: 'alice',
+          serverIdentityId: 'stable-home',
+        })).toMatchObject({ ok: true });
+        if (decision === 'approve') {
+          await expect(pending).resolves.toEqual({ ok: true, result });
+          expect(deliveries).toEqual(['original-side-chat']);
+        } else {
+          await expect(pending).resolves.toMatchObject({ ok: false, errorCode: 'approval_rejected' });
+          expect(deliveries).toEqual([]);
+        }
+      } finally {
+        approval.dispose();
+        await pending.catch(() => {});
+      }
+    });
+
+    it('refuses detached approval creation for the Side Chat renderer', async () => {
+      const artifacts: string[] = [];
+      const action = createActionExecutor({
+        ...createUnavailableActionTransportDeps(),
+        approvalsCreate: async ({ request }) => { artifacts.push(request.actionId); return { artifactId: 'detached' }; },
+      });
+      const proposal = await action.execute('approval.request.create', {
+        actionId, actionArgs: input, summary: 'Review the screen', createdBy: { surface: 'agent' },
+      }, { ...context, actionRequestAttributionV1: attribution('alice'),
+        serverIdentityId: 'stable-home', defaultSessionMachineId: 'alice-machine', actionRequestId: 'side-chat-explicit-proposal',
+        sideChatUiRouteV1: { rendererId: 'side-chat-renderer' },
+      });
+      expect(proposal, JSON.stringify(proposal)).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+      expect(artifacts).toEqual([]);
+    });
+
     it.each([
       ['another Account', attribution('bob')],
       ['a null requester', attribution(null)],
@@ -1147,10 +1295,17 @@ describe('client Action reverse delivery', () => {
     };
     const context = { surface, authority: 'account_automation', bypassApprovals: true } as const;
     for (const operation of operations) {
+      // 58d §D3 keeps answering-App setup out of the standalone CLI catalog;
+      // CLI SSH enrollment uses the native machine-enroll command instead.
+      if (surface === 'cli') {
+        expect(await executor(client).execute(operation.actionId, operation.input, context))
+          .toMatchObject({ ok: false, errorCode: 'action_disabled', details: { reason: 'unsupported_surface' } });
+        continue;
+      }
       expect(await executor(client).execute(operation.actionId, operation.input, context)).toEqual({ ok: true, result: operation.result });
       expect(await executor(disconnectedClient).execute(operation.actionId, operation.input, context)).toMatchObject({ ok: false, errorCode: 'unavailable', error: 'noClient' });
     }
-    expect(delivered).toBe(operations.length);
+    expect(delivered).toBe(surface === 'cli' ? 0 : operations.length);
   });
 
   it.each(['cli', 'agent', 'mcp'] as const)('delivers Machine metadata to the answering client for %s and refuses a disconnected client', async surface => {

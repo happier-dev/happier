@@ -10,6 +10,7 @@ import {
   currentUiContextReadClientRpcMethod,
   mountedWorkReadClientRpcMethod,
   sessionUiActionClientRpcMethod,
+  SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD,
   parseClientActionDispatchResult,
   resolveDesktopUiActionClientRpcMethod,
   voiceRunActionClientRpcMethod, UiActionDispatchResultV1Schema, type VoiceRunActionDispatchRequestV1,
@@ -26,10 +27,11 @@ import { retainAdmittedClientActionParent } from './admittedClientActionChildren
 import { MOUNTED_BROWSER_DIAGNOSTICS_ACTION_IDS } from '@happier-dev/protocol/browser/automation/reverseDispatchV1';
 import { createBrowserAutomationReverseDispatcher } from '@/daemon/browser/automation/reverseDispatch';
 import { isVoiceConversationActionId } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
+import { isSideChatActionId } from '@happier-dev/protocol/actions/sideChatActionIds';
 import { isSettingsDeclarationActionIdV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { isUpdatesActionId } from '@happier-dev/protocol/actions/updatesActionFamily';
 import { isWorkspaceActionId } from '@happier-dev/protocol/actions/workspaceActionFamily';
-import { CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, isSessionClientControlActionId, isSessionOrganizationAppearanceActionId, SESSION_PENDING_SEND_NOW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isCurrentUiContextActionId, isSessionClientControlActionId, isSessionOrganizationAppearanceActionId, SESSION_PENDING_SEND_NOW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readWidgetActionSessionTargetV1, readWidgetActionSurfaceV1 } from '@happier-dev/protocol/widgets/actionsV1';
 
 export type ClientActionMachineRpc = Readonly<{
@@ -52,11 +54,15 @@ export function createClientActionReverseDispatcher(
 ): (request: ClientActionReverseRequest) => Promise<ActionExecuteResult> {
   return async ({ actionId, input, context, executeChild, admittedHostReviewedChildren }) => {
     const principalAccountId = readActionPrincipalAccountId(context);
-    const currentUiContextAction = actionId === 'ui.current_context.read' || actionId === CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID;
-    if (currentUiContextAction && !voiceRun && context.actionCaller?.kind === 'session'
+    const currentUiContextAction = isCurrentUiContextActionId(actionId);
+    const exactUiRoute = currentUiContextAction && !voiceRun ? context.sideChatUiRouteV1 : undefined;
+    const clientNotAvailable = () => ({ ok: false as const, errorCode: 'client_not_available', error: 'client_not_available' });
+    const sideChatAction = isSideChatActionId(actionId);
+    if ((currentUiContextAction || sideChatAction) && !voiceRun && context.actionCaller?.kind === 'session'
       && (!principalAccountId || context.actionRequestAttributionV1?.requester?.accountId !== principalAccountId)) {
-      return { ok: false, errorCode: 'client_not_available', error: 'client_not_available' };
+      return clientNotAvailable();
     }
+    if (exactUiRoute?.rendererId === null) return clientNotAvailable();
     const requestedClientId: unknown = input && typeof input === 'object' ? Reflect.get(input, 'clientId') : undefined;
     const clientId = typeof requestedClientId === 'string' ? requestedClientId : undefined;
     const machineTransportUnavailable = (errorCode = 'machine_transport_unavailable') => ({
@@ -89,6 +95,7 @@ export function createClientActionReverseDispatcher(
     const spec = getActionSpec(actionId);
     const requesterAppReview = requiresRequesterAppReview(spec, input, context.actionCaller, context.surface);
     const unavailable = () => {
+      if (exactUiRoute) return clientNotAvailable();
       if (requesterAppReview) return {
         ok: false as const,
         errorCode: 'client_not_available',
@@ -107,7 +114,7 @@ export function createClientActionReverseDispatcher(
       || isSessionClientControlActionId(actionId)
       || isSessionOrganizationAppearanceActionId(actionId)
       || isWorkspaceActionId(actionId) || actionId === USAGE_HISTORY_ACTION_IDS.read
-      || actionId === 'session.open'
+      || actionId === 'session.open' || sideChatAction
       || actionId === 'links.openExternal' || actionId === 'file.view.preference.set'
       || actionId === 'projects.sources.moveToTeam' || actionId === 'session.messages.pins'
       || actionId === 'session.space_membership.set';
@@ -137,7 +144,8 @@ export function createClientActionReverseDispatcher(
     const listsThemeDevices = actionId === THEME_ACTION_IDS.list && input !== null && typeof input === 'object' && Reflect.get(input, 'includeDevices') === true;
     const reportsAnsweringClient = actionId === 'plugins.execution_origin.list' || readsWorkflowView;
     const listsAnsweringClients = listsThemeDevices || reportsAnsweringClient;
-    const answeringClient = { ...(clientId ? { clientId } : {}), requireSingle: true as const,
+    const answeringClientId = exactUiRoute?.rendererId ?? clientId;
+    const answeringClient = { ...(answeringClientId ? { clientId: answeringClientId } : {}), requireSingle: true as const,
       ...(listsAnsweringClients ? { includeCandidates: true as const } : {}) };
     // Project only the address from the already-admitted full Action input.
     const address = isWorkflowAuthoringActionId(actionId) && input && typeof input === 'object'
@@ -147,6 +155,7 @@ export function createClientActionReverseDispatcher(
     // must not re-decide the answering client's availability.
     const desktopMethod = resolveDesktopUiActionClientRpcMethod(actionId, input);
     const method = voiceRun ? voiceRunActionClientRpcMethod(voiceRun.runId)
+      : exactUiRoute ? SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD
       : desktopMethod ? desktopMethod
       : actionId === 'session.work.get' && input && typeof input === 'object'
       && typeof Reflect.get(input, 'sessionId') === 'string'
@@ -157,7 +166,7 @@ export function createClientActionReverseDispatcher(
       : address?.success ? workflowDraftClientRpcMethod(address.data)
       : !clientId && !originInput && !workflowViewAction && !listsThemeDevices && !accountClientAction && targetSessionId ? sessionUiActionClientRpcMethod()
       : RPC_METHODS.UI_ACTION_EXECUTE;
-    if (!client) return machineTransportUnavailable();
+    if (!client) return exactUiRoute ? clientNotAvailable() : machineTransportUnavailable();
     // Advertisements are hints, not receiver authority: reconnect/withdrawal can
     // race them. The server selects current handlers and returns typed absence
     // or ambiguity before any client executes the Action.
@@ -208,6 +217,8 @@ export function createClientActionReverseDispatcher(
         },
       });
       if (!response.ok) {
+        if (exactUiRoute && (response.errorCode === RPC_ERROR_CODES.CLIENT_AMBIGUOUS
+          || response.errorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE)) return clientNotAvailable();
         if (response.errorCode === RPC_ERROR_CODES.CLIENT_AMBIGUOUS) return clientActionAmbiguous(response.answeringClients);
         if (response.errorCode === RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE) {
           const result = unavailable();

@@ -29,6 +29,8 @@ import { resolveRuntimeFeatureDecisionOrThrow } from '@/sync/domains/features/fe
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { isSideChatActionId } from '@happier-dev/protocol/actions/sideChatActionIds';
+import { invokeSideChatAction } from '@/components/sessions/sideChat/sideChatActionOwner';
 
 export async function openMaterializedNewSessionDraft(
     draftId: string, lifetime: ServerAccountScopeLifetime, signal?: AbortSignal,
@@ -54,6 +56,7 @@ export async function appendToActiveSessionDraft(
 /** Thin projection of the incumbent bulk-acknowledgement and draft-repository owners. */
 export function createAppShellAction(accountContext?: LazyActionAccountContext): NonNullable<ActionExecutorDeps['appShellAction']> {
     return async ({ actionId, input, context }) => {
+        if (isSideChatActionId(actionId)) return invokeSideChatAction(actionId, input, context);
         if (isAccountNoticeMutationActionIdV1(actionId)) {
             const accountId = readNoticeInboxAccountIdV1(context);
             const serverId = accountContext?.serverId ?? context.serverId;

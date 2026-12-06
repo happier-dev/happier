@@ -6,6 +6,9 @@ import type { ComposerInputLockSnapshotV1 } from '@happier-dev/protocol/plugins/
 
 import type { PermissionMode } from '@/constants/PermissionModes';
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
+import type { ComposerKeyboardScaffoldProps } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardScaffoldTypes';
+
+type EmbeddedComposerKeyboardLayout = Pick<ComposerKeyboardScaffoldProps, 'keyboardLiftSuppressed' | 'reportPageComposerChrome'>;
 
 /**
  * The embedded presentation of the one Session renderer (`SessionView`).
@@ -22,6 +25,10 @@ export type SessionViewEmbeddedPresentation = Readonly<{
     composer: 'auto' | 'none';
     /** Default `'minimal'`. The trusted app peek retains the Session's existing goal/MCP/plugin controls. */
     composerControls?: 'minimal' | 'session';
+    /** App panes share the composer seat. Side Chat keeps its focus local to the overlay. */
+    panePlacement?: 'peek' | 'sideChat';
+    /** A shell pane can provide its own keyboard clearance and page chrome. */
+    composerKeyboardLayout?: EmbeddedComposerKeyboardLayout;
     /** Retains the input and its edits while authenticated submission reconnects. */
     composerInputLocked?: boolean;
     /** Default `true`. `false` removes the attachment affordance; it never adds one. */
@@ -88,24 +95,24 @@ export function resolveEmbeddedComposerControls(
 }
 
 /**
- * The embedded arm's one interaction narrowing: the minimum of the Session's own access and the
- * arm's read-only choice. It is applied once, where `SessionView` derives its interaction; no row
- * re-decides it. Composer targeting never narrows interaction.
+ * `SessionView` narrows the Session's own access once for each presentation. The composer seat
+ * and embedded options can withhold mutation affordances while leaving the transcript readable.
  */
 export function narrowTranscriptInteractionForPresentation(
     interaction: TranscriptInteraction,
     presentation: SessionViewEmbeddedPresentation | null,
+    ownsComposerSeat = true,
 ): TranscriptInteraction {
-    if (!presentation) return interaction;
-    const readOnly = presentation.composer === 'none';
-    const canSendMessages = interaction.canSendMessages && !readOnly && !presentation.composerInputLocked;
+    if (!presentation && ownsComposerSeat) return interaction;
+    const readOnly = !ownsComposerSeat || presentation?.composer === 'none';
+    const canSendMessages = interaction.canSendMessages && !readOnly && !presentation?.composerInputLocked;
     const canApprovePermissions = interaction.canApprovePermissions && !readOnly;
     if (canSendMessages && canApprovePermissions) return interaction;
     // Native prompts keep their inactive reason; Action decisions retain their independent grant
     // only in writable presentations.
     const permissionDisabledReason = interaction.permissionDisabledReason === 'inactive'
         ? 'inactive'
-        : presentation.readOnlyNotice === 'readOnly'
+        : presentation?.readOnlyNotice === 'readOnly'
             ? 'readOnly'
             : 'openSession';
     return {

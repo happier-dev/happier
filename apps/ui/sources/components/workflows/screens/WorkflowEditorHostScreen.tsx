@@ -20,7 +20,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useActiveMachineFacts, useSetting } from '@/sync/domains/state/storage';
-import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { t, tLoose } from '@/text';
 import { getWorkflowContextChipDefinition } from '../workflowComposerControlPlacements';
@@ -140,7 +140,8 @@ import { confirmWorkflowDocumentExport } from '../actions/confirmWorkflowDocumen
 import { WorkflowImportReview } from '../editor/WorkflowImportReview';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import { readWorkflowAgentRevision, type WorkflowAgentRevision } from '@/sync/domains/workflows/workflowAgentRevision';
-import { seedWorkflowAgentDraft, useWorkflowAgentAuthoring } from '../authoring/useWorkflowAgentAuthoring';
+import { useWorkflowAgentAuthoring, workflowSideChatRecord } from '../authoring/useWorkflowAgentAuthoring';
+import { useSideChat, useSideChatRecordSession } from '@/components/sessions/sideChat/SideChatProvider';
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
 import { useWorkflowAgentRevision } from '../authoring/useWorkflowAgentRevision';
 import { useWorkflowTestRunPresentation } from '../editor/useWorkflowTestRunPresentation';
@@ -229,7 +230,6 @@ export type WorkflowEditorSource =
         intent?: WorkflowSavedEntryIntent;
         agentRevision?: WorkflowAgentRevision;
         agentRevisionSeedId?: string;
-        authoringSessionId?: string;
     }>;
 
 type SavedRevision = Readonly<{ definitionId: string; revision: WorkflowArtifactRevisionV1 }>;
@@ -552,10 +552,17 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         && props.source.kind === 'saved' && props.source.agentRevision === undefined;
     const initializationKey = requestedInitializationKey;
     const authoringSourceKey = String(sourceGenerationRef.current);
+    const sideChat = useSideChat();
+    const selectedRecordSession = useSideChatRecordSession(sideChat,
+        editableDefinitionId !== null && activeAccountScope && focusedAccountScope
+            && areServerAccountScopesEqual(activeAccountScope, focusedAccountScope)
+            ? workflowSideChatRecord(editableDefinitionId) : null);
     const [agentSession, setAgentSession] = React.useState<Readonly<{ sessionId: string; serverId: string; scopeKey: string | null; definitionId: string; sourceKey: string }> | null>(null);
-    const authoringSessionId = agentSession?.scopeKey === accountScopeKey && agentSession.sourceKey === authoringSourceKey && agentSession.definitionId === editableDefinitionId
-        ? agentSession.sessionId : routeAgentSourceIsCurrent && props.source.kind === 'saved' ? agentSeed?.sessionId ?? props.source.authoringSessionId ?? null : null;
-    const authoringServerId = agentSession?.sessionId === authoringSessionId ? agentSession.serverId : activeAccountScope?.serverId ?? null;
+    const locallyCreatedSession = agentSession?.scopeKey === accountScopeKey && agentSession.sourceKey === authoringSourceKey
+        && agentSession.definitionId === editableDefinitionId ? agentSession : null;
+    const authoringSessionId = selectedRecordSession?.sessionId ?? locallyCreatedSession?.sessionId
+        ?? (routeAgentSourceIsCurrent && props.source.kind === 'saved' ? agentSeed?.sessionId ?? null : null);
+    const authoringServerId = selectedRecordSession?.serverId ?? locallyCreatedSession?.serverId ?? activeAccountScope?.serverId ?? null;
     const authoringHomeIsActive = authoringServerId !== null && focusedAccountScope !== null
         && areServerProfileIdentifiersEquivalent(authoringServerId, focusedAccountScope.serverId);
     const liveAgentRevision = useWorkflowAgentRevision(authoringHomeIsActive ? authoringSessionId : null, editableDefinitionId, `${authoringSourceKey}\u0000${accountScopeKey ?? ''}`);
@@ -567,31 +574,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (editableDefinitionId === null || authoringSourceKey !== String(sourceGenerationRef.current)) return;
         setAgentSession({ ...target, scopeKey: accountScopeKey, definitionId: editableDefinitionId, sourceKey: authoringSourceKey });
     }, [accountScopeKey, authoringSourceKey, editableDefinitionId]);
-    const openAgentAuthoring = useWorkflowAgentAuthoring(onAgentSessionCreated, t('workflows.authoring.edit'));
-    // Edit with an agent opens in the details pane's Agent tab where the pane exists (04 §4.6,
-    // §4.7; 07 S22): the seeded ordinary composer shows there, and its Session replaces it once sent.
+    const openAgentAuthoring = useWorkflowAgentAuthoring();
     const detailsPaneAvailable = useDetailsPaneAvailable();
-    const [agentDraft, setAgentDraft] = React.useState<Readonly<{
-        draftId: string; serverId: string; isCurrent: () => boolean; scopeKey: string | null; definitionId: string; sourceKey: string;
-    }> | null>(null);
-    const authoringDraft = agentDraft !== null && agentDraft.scopeKey === accountScopeKey && agentDraft.sourceKey === authoringSourceKey
-        && agentDraft.definitionId === editableDefinitionId && authoringSessionId === null ? agentDraft : null;
-    const openAgentEdit = React.useCallback((seed: ReturnType<typeof buildWorkflowAgentAuthoringSeed>) => {
-        if (!detailsPaneAvailable || editableDefinitionId === null) {
-            openAgentAuthoring(seed);
-            return;
-        }
-        const definitionId = editableDefinitionId;
-        seedWorkflowAgentDraft(seed, (draft) => {
-            if (authoringSourceKey !== String(sourceGenerationRef.current)) return;
-            setAgentDraft({ ...draft, scopeKey: accountScopeKey, definitionId, sourceKey: authoringSourceKey });
-        }, props.accountLifetime);
-    }, [accountLifetime, accountScopeKey, authoringSourceKey, detailsPaneAvailable, editableDefinitionId, openAgentAuthoring]);
-    const onAgentDraftSessionCreated = React.useCallback((_destination: string, target: Readonly<{ sessionId: string; serverId: string }>) => {
-        if (agentDraft === null || !agentDraft.isCurrent() || agentDraft.sourceKey !== String(sourceGenerationRef.current)) return;
-        setAgentDraft(null);
-        onAgentSessionCreated(target);
-    }, [agentDraft, onAgentSessionCreated]);
     const [hydrationFailure, setHydrationFailure] = React.useState<Readonly<{ error: unknown }> | null>(null);
     const hydrationRefreshRef = React.useRef<(() => void) | null>(null);
     const [view, setView] = React.useState<WorkflowEditorView>(definitionDraftSeed?.initialView ?? 'steps');
@@ -2208,15 +2192,27 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     };
     /** The name the menu shares, read when chosen: a rename does not rebuild the menu. */
     const readShareName = React.useCallback(() => draftStore.get()?.name.trim() ?? '', [draftStore]);
-    const editWithAgent = React.useCallback(() => {
+    const editWithAgent = React.useCallback(async () => {
         if (!canEditDefinition || saved === null) return;
-        openAgentEdit(buildWorkflowAgentAuthoringSeed({
+        const recordRef = workflowSideChatRecord(saved.definitionId);
+        const sourceIsCurrent = captureSourceGeneration();
+        const isCurrent = () => sourceIsCurrent() && (accountLifetime?.isCurrent() ?? true);
+        if (authoringSessionId && authoringServerId && sideChat) {
+            const result = await sideChat.open({ sessionId: authoringSessionId, serverId: authoringServerId }, recordRef, isCurrent);
+            if (result.status === 'applied' || !isCurrent()) return;
+            if (result.reason !== 'not_found') {
+                Modal.alert(t('common.error'), t('sideChat.unavailable'));
+                return;
+            }
+        }
+        return openAgentAuthoring(buildWorkflowAgentAuthoringSeed({
             kind: 'edit',
             name: savedDraftRef.current?.name ?? readShareName(),
             definitionId: saved.definitionId,
             revision: saved.revision,
-        }));
-    }, [canEditDefinition, openAgentEdit, readShareName, saved]);
+        }), { recordRef, onCreated: onAgentSessionCreated });
+    }, [accountLifetime, authoringServerId, authoringSessionId, canEditDefinition, captureSourceGeneration,
+        onAgentSessionCreated, openAgentAuthoring, readShareName, saved, sideChat]);
     React.useEffect(() => {
         // The guard must receive the accepted draft and trigger snapshot before
         // replacement. Edits made during Save stay here until they are saved.
@@ -2529,7 +2525,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         <WorkflowEventValueContext.Provider value={eventValueContext}>
         <View style={styles.root}>
             {presented ? <WorkflowEditorCurrentContext draftStore={bodyDraftStore} scope={authoringHost.sessionBindingScope}
-                workflowId={saved?.definitionId} /> : null}
+                workflowId={saved?.definitionId} view={view} selectedBlockId={selection.selectedBlockId} /> : null}
             {deletePending ? <SurfaceStateCard testID="workflow-editor-deleting" size="line" kind="loading"
                 title={t('status.working')} reason={t('workflows.page.deleteWorkflow')} accessibilitySemantics="status" /> : null}
             {/* The editor body owns this page's one scroll, because it also owns
@@ -2542,14 +2538,6 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 onBack={draftNavigation.requestBack}
                 focusNameOnMount={newCatalogSource !== null && (catalogSeed !== undefined || newCatalogSource.exampleKey !== undefined)}
                 documentPresentation={testRunPresentation}
-                authoringSessionId={canEditDefinition ? authoringSessionId : null}
-                authoringServerId={authoringServerId}
-                {...(!canEditDefinition || authoringDraft === null ? {} : { authoringDraft: {
-                    draftId: authoringDraft.draftId,
-                    serverId: authoringDraft.serverId,
-                    isCurrent: authoringDraft.isCurrent,
-                    onSessionCreated: onAgentDraftSessionCreated,
-                } })}
                 {...(!canEditDefinition || saved === null || !detailsPaneAvailable ? {} : { onEditWithAgent: editWithAgent })}
                 {...(reviewedRunSeed === null ? {} : {
                     reviewNotice: (

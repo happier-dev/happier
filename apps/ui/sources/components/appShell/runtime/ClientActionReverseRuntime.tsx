@@ -10,7 +10,7 @@ import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServe
 import { isMachineSelectableForFleet } from '@/sync/domains/machines/administration/fleetUnion';
 import { createUiClientActionReverseHandler } from '@/sync/ops/actions/clientActionReverseDispatch';
 import { DESKTOP_UI_ACTION_CLIENT_RPC_METHOD, currentUiContextReadClientRpcMethod, isCurrentUiContextClientRpcMethod,
-    sessionUiActionClientRpcMethod } from '@happier-dev/protocol/actions/clientDispatchV1';
+    sessionUiActionClientRpcMethod, SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { createCurrentUiContributedActionRpcHandler } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
 import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { useAppShellPluginUiDeclarationProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -106,12 +106,12 @@ function isSocketRoom(method: string): boolean {
 }
 
 /** Currently reachable Machines share the existing reconnect-safe reverse-RPC channel. */
-export function ClientActionReverseRuntime(): null {
+export function ClientActionReverseRuntime({ sideChatOnly = false }: Readonly<{ sideChatOnly?: boolean }>): null {
     const { serverId, generation } = useActiveServerSnapshot();
     const accountId = useStorage(state => state.profile?.id ?? null);
     const { selectableMachineIds } = useMachinePresenceMembership(serverId);
     const pluginUiProjection = useAppShellPluginUiDeclarationProjection();
-    const actions = Object.values(pluginUiProjection?.actionsById ?? {});
+    const actions = sideChatOnly ? [] : Object.values(pluginUiProjection?.actionsById ?? {});
     const receivesAccountActions = actions.some(action => {
         const { execution, surfaces } = action;
         if (execution.target === 'account') return execution.invokingUi && execution.agentInvokingUi;
@@ -130,14 +130,17 @@ export function ClientActionReverseRuntime(): null {
     const windowSurfaces = React.useSyncExternalStore(subscribeDesktopAppWindowMountedSurfaces,
         getDesktopAppWindowMountedSurfaces, getDesktopAppWindowMountedSurfaces);
     const currentUiReader = useOptionalCurrentUiContextReader();
-    const currentSessionId = currentUiReader?.readCurrentSessionId?.() ?? null;
+    const currentSessionId = sideChatOnly ? null : currentUiReader?.readCurrentSessionId?.() ?? null;
     // The authenticated Home responder is already elected by the native window owner.
     const desktopMethod = desktopHostKind() === 'tauri' ? DESKTOP_UI_ACTION_CLIENT_RPC_METHOD : null;
-    const methods = React.useMemo(() => [...new Set([RPC_METHODS.UI_ACTION_EXECUTE,
-        ...(desktopMethod ? [desktopMethod] : []), ...localMethods,
-        ...windowSurfaces.flatMap(surface => surface.homeId === serverId && surface.accountId === accountId
-            ? surface.methods ?? [] : []),
-    ])].filter(isSocketRoom), [serverId, accountId, desktopMethod, localMethods, windowSurfaces]);
+    const methods = React.useMemo(() => {
+        const exact = localMethods.includes(currentUiContextReadClientRpcMethod()) ? [SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD] : [];
+        if (sideChatOnly) return exact;
+        return [...new Set([RPC_METHODS.UI_ACTION_EXECUTE, ...(desktopMethod ? [desktopMethod] : []), ...localMethods,
+            ...windowSurfaces.flatMap(surface => surface.homeId === serverId && surface.accountId === accountId
+                ? surface.methods ?? [] : []),
+        ])].filter(isSocketRoom).concat(exact);
+    }, [serverId, accountId, desktopMethod, localMethods, windowSurfaces, sideChatOnly]);
     // Registration belongs to the runtime, without one React mount per Machine or method.
     useMachineClientActionBindings({ serverId, generation, accountId, machineIds: selectableMachineIds, methods,
         sessionId: currentSessionId, readCurrentSessionId: currentUiReader?.readCurrentSessionId, contributedMachineIds });

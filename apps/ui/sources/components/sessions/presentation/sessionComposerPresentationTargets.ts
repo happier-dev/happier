@@ -444,6 +444,97 @@ let pendingSessionComposerActionChip: Readonly<{ addressKey: string; chipKey: st
 const listeners = new Set<() => void>();
 const listenersByTargetKey = new Map<string, Set<() => void>>();
 
+type SessionComposerPlacement = 'route' | 'pane';
+type SessionComposerSeatPresence = Readonly<{
+    placement: SessionComposerPlacement;
+    presented: boolean;
+    focused: boolean;
+}>;
+const FOCUSED_ROUTE_PRIORITY = 3;
+type SessionComposerSeatClaim = Readonly<{ id: symbol; priority: number }>;
+type SessionComposerSeatElection = Readonly<{
+    claims: readonly SessionComposerSeatClaim[];
+    owner: SessionComposerSeatClaim;
+}>;
+
+/** The elected presentation owns the visual composer and its actionable transcript prompts. */
+type SessionComposerSeat = Readonly<{
+    get: () => boolean;
+    subscribe: (listener: () => void) => () => void;
+}>;
+const UNCONTESTED_SESSION_COMPOSER_SEAT: SessionComposerSeat = { get: () => true, subscribe: () => () => {} };
+export const SessionComposerSeatContext = React.createContext(UNCONTESTED_SESSION_COMPOSER_SEAT);
+
+// Claims precede the composer target registrations below: when the full route takes over,
+// the duplicate overlay body must be able to withdraw before it hydrates a composer.
+const sessionComposerSeats = new Map<string, SessionComposerSeatElection>();
+const sessionComposerSeatListeners = new Map<string, Set<() => void>>();
+
+function sessionComposerSeatPriority(presence: SessionComposerSeatPresence): number {
+    if (!presence.presented) return 0;
+    if (!presence.focused) return 1;
+    return presence.placement === 'route' ? FOCUSED_ROUTE_PRIORITY : 2;
+}
+
+function setSessionComposerSeatClaims(key: string, claims: readonly SessionComposerSeatClaim[]): void {
+    const previous = sessionComposerSeats.get(key)?.owner;
+    // Equal-priority presenters follow the existing latest-registration rule.
+    const owner = claims.reduce<SessionComposerSeatClaim | undefined>((current, claim) => (
+        !current || claim.priority >= current.priority ? claim : current
+    ), undefined);
+    if (owner) sessionComposerSeats.set(key, { claims, owner });
+    else sessionComposerSeats.delete(key);
+    if (owner !== previous) {
+        for (const listener of sessionComposerSeatListeners.get(key) ?? []) listener();
+    }
+}
+
+function useSessionComposerSeatSubscription(key: string | null): SessionComposerSeat['subscribe'] {
+    return React.useCallback((listener: () => void) => {
+        if (key === null) return () => {};
+        const listeners = sessionComposerSeatListeners.get(key) ?? new Set();
+        sessionComposerSeatListeners.set(key, listeners);
+        listeners.add(listener);
+        return () => {
+            listeners.delete(listener);
+            if (listeners.size === 0) sessionComposerSeatListeners.delete(key);
+        };
+    }, [key]);
+}
+
+export function useSessionComposerSeat(address: SessionAddress | null, input: SessionComposerSeatPresence): SessionComposerSeat {
+    const key = address ? sessionAddressKey(address) : null;
+    const priority = sessionComposerSeatPriority(input);
+    // Focus and visibility can change while the same input stays mounted.
+    const [id] = React.useState(() => Symbol());
+    React.useLayoutEffect(() => {
+        if (key === null) return;
+        const claim = { id, priority };
+        setSessionComposerSeatClaims(key, [...(sessionComposerSeats.get(key)?.claims ?? []), claim]);
+        return () => {
+            const election = sessionComposerSeats.get(key);
+            if (election) setSessionComposerSeatClaims(key, election.claims.filter(candidate => candidate !== claim));
+        };
+    }, [id, key, priority]);
+    const subscribe = useSessionComposerSeatSubscription(key);
+    return React.useMemo(() => key === null ? UNCONTESTED_SESSION_COMPOSER_SEAT : {
+        get: () => sessionComposerSeats.get(key)?.owner.id === id,
+        subscribe,
+    }, [id, key, subscribe]);
+}
+
+export function readSideChatBodyTakenOver(address: SessionAddress | null): boolean {
+    return address !== null && sessionComposerSeats.get(sessionAddressKey(address))?.owner.priority === FOCUSED_ROUTE_PRIORITY;
+}
+
+/** The shell, pane, and Actions read the same composer seat election. */
+export function useSideChatBodyTakenOver(address: SessionAddress | null): boolean {
+    const key = address ? sessionAddressKey(address) : null;
+    const subscribe = useSessionComposerSeatSubscription(key);
+    const getSnapshot = () => readSideChatBodyTakenOver(address);
+    return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
 function emit(ref?: ComposerRefV1): void {
     for (const listener of listeners) listener();
     if (!ref) return;

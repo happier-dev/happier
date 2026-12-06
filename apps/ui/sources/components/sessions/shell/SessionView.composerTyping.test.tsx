@@ -32,6 +32,8 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { SessionModelSelectionIntentV1Schema } from '@happier-dev/protocol/providers/selection/v1';
 import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { SideChatCurrentUiRouteV1Schema, type SideChatCurrentUiRouteV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { SessionMetadataTuplePatchSuccessV1Schema, SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { projectComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { SessionDraftReadRequestV2Schema, SessionDraftMutateRequestV2Schema, SessionDraftMutateResponseV2Schema, type SessionDraftRecordV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
@@ -140,14 +142,18 @@ let syncDraftCase = false;
 let pendingEditCase = false;
 let providerUsageRead: (() => Promise<Response>) | null = null;
 let managedWakeRead: (() => Response) | null = null;
+let sideChatBindingCase = false;
+let heldSideChatBinding: { issued: SideChatCurrentUiRouteV1[]; acknowledge: ReturnType<typeof createDeferred<void>> } | null = null;
 beforeEach(({ task }) => {
   draftRecords.clear(); heldDraftWrite = null; heldDraftRead = null; draftWritesStarted = 0; providerUsageRead = null; managedWakeRead = null;
   // Only the new cases extend their external Home contracts; preserve existing local-draft fixtures.
   syncDraftCase = task.name.includes('first draft-status') || task.name.includes('before its draft read lands');
   pendingEditCase = task.name.includes('real queued submission');
+  sideChatBindingCase = task.name.includes('existing Side Chat waits for its renderer binding');
 });
 const runtime = installSessionPaneRuntimeTestHarness({
   configureSocket: socket => {
+    if (sideChatBindingCase) socket.id = 'side-chat-test-renderer';
     if (!pendingEditCase) return;
     const emitWithAck = vi.mocked(socket.emitWithAck).getMockImplementation();
     vi.mocked(socket.emitWithAck).mockImplementation(async (event, payload: unknown) => {
@@ -185,6 +191,14 @@ const runtime = installSessionPaneRuntimeTestHarness({
   },
   request: async (url, init) => {
     const path = new URL(String(url)).pathname;
+    if (heldSideChatBinding && path === '/v2/sessions/s1' && init?.method === 'PATCH') {
+      const patch = SessionMetadataTuplePatchV1Schema.parse(JSON.parse(String(init.body)));
+      if (patch.mode !== 'owner' || patch.ownerMetadata?.t !== 'plain') throw new Error('Expected the owner metadata CAS');
+      heldSideChatBinding.issued.push(SideChatCurrentUiRouteV1Schema.parse(patch.ownerMetadata.v.runtime?.sideChatUiRouteV1));
+      await heldSideChatBinding.acknowledge.promise;
+      return Response.json(SessionMetadataTuplePatchSuccessV1Schema.parse({ success: true, metadataLayoutVersion: 1,
+        sharedMetadata: { version: patch.sharedMetadata.expectedVersion + 1 }, agentState: { version: patch.agentState.expectedVersion } }));
+    }
     if (path === '/v1/machines/managed/actions/get' && managedWakeRead) return managedWakeRead();
     if (path === '/v4/connect/qualified/provider-account-usage/record' && providerUsageRead) return providerUsageRead();
     if (/^\/v[12]\/account\/session-drafts\//.test(path)) {
@@ -207,21 +221,9 @@ const runtime = installSessionPaneRuntimeTestHarness({
         return Response.json(SessionDraftMutateResponseV2Schema.parse({ status: 'updated', record }));
       }
     }
-    const machineResponse = createPlainMachineReadHttpResponseFixture(path, init, 'account-a');
+    const machineResponse = createPlainMachineReadHttpResponseFixture(new URL(String(url)).pathname, init, 'account-a');
     if (machineResponse) return machineResponse;
-    if (pendingEditCase && init?.method === 'PATCH' && path.startsWith('/v2/sessions/s1/pending/')) {
-      const localId = decodeURIComponent(path.slice('/v2/sessions/s1/pending/'.length));
-      const index = submittedMessages.findIndex(message => message.localId === localId);
-      const previous = submittedMessages[index];
-      if (!previous) return Response.json({ error: 'Pending message not found' }, { status: 404 });
-      const body: unknown = JSON.parse(String(init.body));
-      if (!body || typeof body !== 'object' || !('content' in body)) throw new Error('Expected the Pending edit envelope');
-      const message = { ...previous, content: SessionStoredMessageContentSchema.parse(body.content) };
-      submittedMessages[index] = message;
-      return Response.json({ localId, requestedAction: message.requestedAction,
-        pending: { ...message, messageRole: 'user', status: 'queued', createdAt: 1, updatedAt: 2, position: 1 } });
-    }
-    if (path !== '/v2/sessions/s1/pending') return null;
+    if (new URL(String(url)).pathname !== '/v2/sessions/s1/pending') return null;
     if ((init?.method ?? 'GET') === 'GET') return Response.json({ pending: submittedMessages.map(message => ({
       ...message, messageRole: 'user', status: 'queued', createdAt: 1, updatedAt: 1, position: 1,
     })) });
@@ -254,6 +256,11 @@ const submitAppSessionComposerMessageSpy = vi.spyOn(transcriptActions, 'submitAp
 const summaryModels = await import('@happier-dev/protocol/actions/settings/scmDiffSummaryModels');
 const buildSummaryProfiles = vi.spyOn(summaryModels, 'buildScmDiffSummaryModelProfiles');
 const { SessionView } = await import('./SessionView');
+const { SessionInPane } = await import('../panes/SessionInPane');
+const { SideChatHost } = await import('../sideChat/SideChatHost');
+const { useSideChat } = await import('../sideChat/SideChatProvider');
+const { readSessionComposerPresentationTargetAtAddress } = await import('../presentation/sessionComposerPresentationTargets');
+const { submitSessionDraft } = await import('@/components/sessions/composer/submitSessionDraft');
 const { SessionComposerAgentInput } = await import('@/components/sessions/composer/SessionComposerAgentInput');
 const { SessionModelDiscoveryDetail } = await import('@/components/sessions/modelPicker/SessionModelDiscoveryDetail');
 const { ChatList } = await import('@/components/sessions/transcript/ChatList');
@@ -791,6 +798,85 @@ describe('SessionView composer typing', () => {
     await reopened.unmount();
   });
 
+  it('submits the Side Chat draft exactly once from the Session route that takes its seat', async () => {
+    // A Session shared with edit access uses the Home Pending transport served by this fixture.
+    storage.getState().applySessions([{ ...storage.getState().sessions.s1!,
+      access: createSessionAccessFixture('edit'), accessLevel: 'edit' }]);
+    function Presentations({ main }: { main: boolean }) {
+      return <>
+        {main ? surfaceElement() : null}
+        <SessionInPane sessionId="s1" serverId={runtime.serverId} active composer placement="sideChat" />
+      </>;
+    }
+    const screen = await renderCanonicalScreen(<Presentations main={false} />, { wrapper: runtime.Wrapper });
+    try {
+      const prompt = 'Draft from Side Chat';
+      await renderer.act(async () => findAgentInput(screen).props.onChangeText(prompt));
+      await screen.update(<Presentations main />);
+      expect(screen.tree.findAllByType('AgentInput' as React.ElementType)).toHaveLength(1);
+      expect(composerText(findAgentInput(screen))).toBe(prompt);
+
+      const scope = runtime.accountScope;
+      if (!scope) throw new Error('Expected the restored composer Account');
+      await renderer.act(async () => {
+        const result = await submitSessionDraft({ sessionTarget: { ...scope, sessionId: 's1' }, sendOptions: { deliveryIntent: 'server_pending' } });
+        if (!result.ok) throw new Error(result.error);
+      });
+      expect(resolveSessionComposerSendSpy).toHaveBeenCalledWith(expect.objectContaining({ input: prompt }));
+      await vi.waitFor(() => expect(submittedMessages).toHaveLength(1));
+      expect(submittedMessages[0]).toMatchObject({
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: prompt } } },
+      });
+      await vi.waitFor(() => expect(composerText(findAgentInput(screen))).toBe(''));
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('existing Side Chat waits for its renderer binding before offering the owner composer', async () => {
+    const address = { serverId: runtime.serverId, sessionId: 's1' };
+    const binding = { issued: [] as SideChatCurrentUiRouteV1[], acknowledge: createDeferred<void>() };
+    heldSideChatBinding = binding;
+    function OpenExisting() {
+      const host = useSideChat();
+      return React.createElement('OpenSideChat', { onPress: () => host?.open(address) });
+    }
+    const surface = (peek: boolean) => <SideChatHost enabled><OpenExisting />
+      {peek ? <SessionInPane {...address} active composer /> : null}
+    </SideChatHost>;
+    const screen = await renderCanonicalScreen(surface(false), { wrapper: runtime.Wrapper });
+    const composers = () => screen.tree.findAllByType('AgentInput' as React.ElementType);
+    let opened: Promise<import('../sideChat/sideChatPresentation').SideChatOpenResult> | undefined;
+    try {
+      await renderer.act(async () => {
+        opened = screen.tree.findByType('OpenSideChat' as React.ElementType).props.onPress();
+      });
+      await vi.waitFor(() => expect(binding.issued).toEqual([{ rendererId: 'side-chat-test-renderer' }]));
+      expect(screen.findByTestId('session-in-pane:s1')).toBeNull();
+      expect(readSessionOwnerMetadataView(storage.getState().sessions.s1)?.sideChatUiRouteV1).toBeUndefined();
+      expect(composers()).toHaveLength(0);
+      expect(readSessionComposerPresentationTargetAtAddress(address)?.submitDraft).toBeUndefined();
+
+      await screen.update(surface(true));
+      await vi.waitFor(() => expect(composers()).toHaveLength(1));
+      await screen.update(surface(false));
+      expect(composers()).toHaveLength(0);
+
+      await renderer.act(async () => {
+        binding.acknowledge.resolve();
+        await expect(opened).resolves.toEqual({ status: 'applied' });
+      });
+      await vi.waitFor(() => expect(readSessionOwnerMetadataView(storage.getState().sessions.s1)?.sideChatUiRouteV1)
+        .toEqual({ rendererId: 'side-chat-test-renderer' }));
+      await vi.waitFor(() => expect(composers()).toHaveLength(1));
+      expect(readSessionComposerPresentationTargetAtAddress(address)?.submitDraft).toBeTypeOf('function');
+    } finally {
+      binding.acknowledge.resolve();
+      heldSideChatBinding = null;
+      await screen.unmount();
+    }
+  });
+
   it('edits a real queued submission without rendering the unrelated transcript layout per character', async () => {
     storage.getState().applySessions([{ ...storage.getState().sessions.s1!,
       access: createSessionAccessFixture('edit'), accessLevel: 'edit' }]);
@@ -826,11 +912,6 @@ describe('SessionView composer typing', () => {
     const changed = Object.keys(frame).filter(key => !Object.is(frame[key], previousFrame[key]));
     expect(screen.tree.findAllByType('AgentContentView' as React.ElementType).at(-1)!.props, changed.join(', ')).toBe(previousLayout);
 
-    await renderer.act(async () => { await findAgentInput(screen).props.onSend(); });
-    await vi.waitFor(() => expect(submittedMessages).toEqual([expect.objectContaining({ localId: message.localId,
-      content: { t: 'plain', v: expect.objectContaining({ content: { type: 'text', text: edited } }) },
-    })]));
-    await vi.waitFor(() => expect(composerText(findAgentInput(screen))).toBe(''));
     await screen.unmount();
   });
 

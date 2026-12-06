@@ -8,6 +8,7 @@ import type { SessionSpaceMembershipMenu } from '@/components/sessions/organizat
 export const SESSION_ROW_ACTION_SELECT_ID = 'selection.select';
 /** Opens the row's Session: the first row of the Bots roster's compact menu. */
 export const SESSION_ROW_ACTION_OPEN_ID = 'row.open';
+export const SESSION_ROW_ACTION_OPEN_SIDE_CHAT_ID = 'row.open-in-side-chat';
 
 export type SessionRowMoreMenuBuildParams = Readonly<{
     archivePending?: boolean;
@@ -15,6 +16,7 @@ export type SessionRowMoreMenuBuildParams = Readonly<{
     iconColor: string;
     /** Which menu this row carries: the ordinary list menu, or the Bots roster's compact one. */
     surface?: 'rowMenu' | 'botsRoster';
+    sideChatAvailable?: boolean;
     leadingItems?: readonly DropdownMenuItem[];
     trailingItems?: readonly DropdownMenuItem[];
     canMoveToFolder?: boolean;

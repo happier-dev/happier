@@ -1242,6 +1242,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           terminal: normalizedTerminal?.data ?? null,
           agentSessionStartupInstructionsMarkerV1: startupInstructionsMarker,
           ...(input.initialVoiceConversation ? { initialVoiceConversation: input.initialVoiceConversation } : {}),
+          ...(input.admittedInput?.sideChatUiRouteV1 ? { sideChatUiRouteV1: input.admittedInput.sideChatUiRouteV1 } : {}),
           checkout: immutableCheckout,
         },
       });

@@ -22,8 +22,6 @@ import { McpServerCatalogRowMutationV1Schema, sealMcpServerCatalogContentV1, ope
     MCP_SERVER_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { readSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { readConnectedServiceMaterializationIdentityV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/connectedServiceMaterializationIdentityV1';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createMachineFixture, createMachineMetadataFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import tweetnacl from 'tweetnacl';
 import { encodeBase64, decodeBase64 } from '@/encryption/base64';
@@ -171,10 +169,12 @@ it.each([
     });
     let sessionDataEncryptionKey: string | null = null;
     const creationKey = SessionCreationKeyV1Schema.parse('browser-bot-copy');
+    const sideChatUiRouteV1 = { rendererId: 'side-chat-opener', recordPin: { kind: 'workflow', id: 'release' } };
     const input = SessionSpawnNewInputV2Schema.parse({ creationKey,
         executionTarget: { serverId, machineId: 'asleep-machine' }, directory: { kind: 'managed' },
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
         identity: { bot: { kind: 'bot' }, createdAsBot: true }, memoryEnabled: false,
+        sideChatUiRouteV1,
         connectedServices: { v: 2, bindingsByServiceId: {
             'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'codex-pool' },
         } },
@@ -216,9 +216,13 @@ it.each([
         expect(raw).toMatchObject({ organizationPlacement: input.organizationPlacement, encryptionMode: mode });
         expect(Reflect.has(raw as object, 'templateRequesterAuthorization')).toBe(false);
         expect(new Headers(http.init?.headers).get('Authorization')).toBe(`Bearer ${credentials.token}`);
-        if (mode === 'plain') expect(raw).toMatchObject({ ownerMetadata: { t: 'plain', v: { system: { sessionCreationCorrespondenceV1: { recipe: {
+        if (mode === 'plain') expect(raw).toMatchObject({ ownerMetadata: { t: 'plain', v: { runtime: { sideChatUiRouteV1 }, system: { sessionCreationCorrespondenceV1: { recipe: {
                 execution: { directory: { kind: 'managed' } }, agentTarget: input.agentTarget,
             } } } } } });
+        if (mode === 'plain') {
+            const shared = (raw as { sharedMetadata?: { ciphertext?: string } }).sharedMetadata?.ciphertext;
+            expect(JSON.parse(shared ?? '')).not.toHaveProperty('sideChatUiRouteV1');
+        }
         if (ordinarySetupBirth) {
             expect(raw).not.toHaveProperty('ownerMetadata.v.system.sessionCreationCorrespondenceV1.recipe.machineSetupPlanInput');
             expect(raw).not.toHaveProperty('ownerMetadata.v.system.sessionCreationCorrespondenceV1.recipe.machineSetupExecution');
@@ -239,7 +243,7 @@ it.each([
         if (encryptedGuest) {
             const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: mode, envelope: Reflect.get(raw, 'ownerMetadata'),
                 material: resolveAccountScopedCryptoMaterialFromCredentials(credentials) });
-            expect(opened).toMatchObject({ ok: true, ownerMetadata: { runtime: { nativeSandbox: 'off' } } });
+            expect(opened).toMatchObject({ ok: true, ownerMetadata: { runtime: { nativeSandbox: 'off', sideChatUiRouteV1 } } });
         }
         sessionDataEncryptionKey = typeof Reflect.get(raw, 'dataEncryptionKey') === 'string' ? Reflect.get(raw, 'dataEncryptionKey') : null;
         if (!http.init) throw new Error('Expected the Session birth request');

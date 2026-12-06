@@ -24,6 +24,7 @@ import { AccountNoticeDismissInputV1Schema, AccountNoticeDismissResultV1Schema }
 import { AccountNoticeReminderSetInputV1Schema, AccountNoticeReminderSetResultV1Schema } from '../activity/accountNoticeDismissalV1.js';
 import { AttentionRemindAtV1Schema } from '../activity/attentionReminderV1.js';
 import { AutomationV3RunListResponseSchema } from '../automations/automationApiV3.js';
+import { SIDE_CHAT_ACTION_IDS } from './sideChatActionIds.js';
 export { mutateAccountNoticeArtifactV1 } from '../activity/accountNoticeDismissalV1.js';
 
 /** One host-enforced Account admission for private notices and headless Inbox reads. */
@@ -158,7 +159,19 @@ export const NewSessionDraftAgentIntentSchema = lazyZodSchema(() => z.discrimina
 ]));
 export type NewSessionDraftAgentIntent = z.infer<typeof NewSessionDraftAgentIntentSchema>;
 
+const SideChatTargetSchema = lazyZodSchema(() => z.strictObject({
+  serverId: z.string().check(z.trim(), z.minLength(1)),
+  sessionId: z.string().check(z.trim(), z.minLength(1)),
+}));
+const SideChatTargetInputSchema = lazyZodSchema(() => z.strictObject({ target: SideChatTargetSchema }));
+const SideChatMutationResultSchema = lazyZodSchema(() => z.strictObject({ status: z.enum(['applied', 'unavailable']) }));
+
 export const AppShellActionInputSchemas = lazyActionSpecRecord(() => ({
+  [SIDE_CHAT_ACTION_IDS.open]: SideChatTargetInputSchema,
+  [SIDE_CHAT_ACTION_IDS.close]: SideChatTargetInputSchema,
+  [SIDE_CHAT_ACTION_IDS.focus]: SideChatTargetInputSchema,
+  [SIDE_CHAT_ACTION_IDS.switch]: SideChatTargetInputSchema,
+  [SIDE_CHAT_ACTION_IDS.list]: z.strictObject({}),
   'session.work.get': z.strictObject({ sessionId: z.string().check(z.minLength(1)) }),
   'inbox.get': z.union([z.strictObject({}), z.strictObject({
     projection: z.literal('automation_attention'), cursor: z.optional(z.string().check(z.minLength(1))),
@@ -179,6 +192,17 @@ export const AppShellActionInputSchemas = lazyActionSpecRecord(() => ({
     discussionSource: z.optional(z.omit(DiscussionSelectionSourceV1Schema, { draftCorrelationId: true })) }),
 } as const));
 export const AppShellActionOutputSchemas = lazyActionSpecRecord(() => ({
+  [SIDE_CHAT_ACTION_IDS.open]: z.discriminatedUnion('status', [
+    z.strictObject({ status: z.literal('applied') }),
+    z.strictObject({ status: z.literal('unavailable'), reason: z.optional(z.string()) }),
+  ]),
+  [SIDE_CHAT_ACTION_IDS.close]: SideChatMutationResultSchema,
+  [SIDE_CHAT_ACTION_IDS.focus]: SideChatMutationResultSchema,
+  [SIDE_CHAT_ACTION_IDS.switch]: SideChatMutationResultSchema,
+  [SIDE_CHAT_ACTION_IDS.list]: z.discriminatedUnion('status', [ReadUnavailableSchema, z.strictObject({
+    status: z.literal('ready'),
+    chats: z.array(z.strictObject({ target: SideChatTargetSchema, collapsed: z.boolean(), bodyVisible: z.optional(z.boolean()), focused: z.boolean() })),
+  })]),
   'session.work.get': z.discriminatedUnion('status', [ReadUnavailableSchema, ReadLoadingSchema, z.strictObject({
     status: z.literal('ready'), sessionId: z.string(),
     summary: z.strictObject({ outstanding: z.number(), needsYou: z.number(), stalled: z.number(), sessions: z.number(), runs: z.number() }),
@@ -215,8 +239,44 @@ export const AppShellActionOutputSchemas = lazyActionSpecRecord(() => ({
   })]),
 } as const));
 
+function sideChatActionSpec<Operation extends keyof typeof SIDE_CHAT_ACTION_IDS>(operation: Operation) {
+  const titles = {
+    open: 'Open a Session in Side Chat',
+    close: 'Close a Side Chat window',
+    focus: 'Bring an open Side Chat to the front',
+    switch: 'Switch to an open Side Chat',
+    list: 'List open Side Chats',
+  } as const;
+  const id = SIDE_CHAT_ACTION_IDS[operation];
+  return {
+    id, title: titles[operation],
+    description: operation === 'list'
+      ? 'Read open Side Chat windows in focus order from one signed-in app. This returns window state only.'
+      : operation === 'open'
+        ? 'Open one exact Session and bind its private screen route when the caller owns the Session.'
+        : 'Change one Side Chat window for an exact Home and Session. This affects the app presentation only.',
+    safety: 'safe', sideEffectClass: operation === 'list' ? 'read' : 'external',
+    requiredAuthority: 'account_automation', executionPlacement: 'client',
+    approval: { result: 'required' },
+    placements: [], bindings: { mcpToolName: `side_chat_${operation}` },
+    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
+    cli: { acceptsServerId: true, commands: [{ path: ['side-chat', operation], visibility: 'canonical' }] },
+    toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
+    inputSchema: AppShellActionInputSchemas[id], outputSchema: AppShellActionOutputSchemas[id],
+    inputHints: { fields: operation === 'list' ? [] : [
+      { path: 'target.serverId', title: 'Home', widget: 'text', required: true },
+      { path: 'target.sessionId', title: 'Session', widget: 'text', required: true },
+    ] },
+  } as const satisfies PreNormalizedActionSpec;
+}
+
 function createAppShellActionSpecs() {
   return [
+  { ...sideChatActionSpec('open'), id: 'ui.side_chat.open' as const, inputSchema: AppShellActionInputSchemas['ui.side_chat.open'], outputSchema: AppShellActionOutputSchemas['ui.side_chat.open'] },
+  { ...sideChatActionSpec('close'), id: 'ui.side_chat.close' as const, inputSchema: AppShellActionInputSchemas['ui.side_chat.close'], outputSchema: AppShellActionOutputSchemas['ui.side_chat.close'] },
+  { ...sideChatActionSpec('focus'), id: 'ui.side_chat.focus' as const, inputSchema: AppShellActionInputSchemas['ui.side_chat.focus'], outputSchema: AppShellActionOutputSchemas['ui.side_chat.focus'] },
+  { ...sideChatActionSpec('switch'), id: 'ui.side_chat.switch' as const, inputSchema: AppShellActionInputSchemas['ui.side_chat.switch'], outputSchema: AppShellActionOutputSchemas['ui.side_chat.switch'] },
+  { ...sideChatActionSpec('list'), id: 'ui.side_chat.list' as const, inputSchema: AppShellActionInputSchemas['ui.side_chat.list'], outputSchema: AppShellActionOutputSchemas['ui.side_chat.list'] },
   {
     id: INBOX_NOTICE_REMINDER_SET_ACTION_ID_V1, approval: { result: 'required' }, approvalPolicy: { agentDefault: 'authority' },
     title: 'Set an Inbox reminder',

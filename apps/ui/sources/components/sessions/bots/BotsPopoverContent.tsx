@@ -17,6 +17,8 @@ import {
   resolveSessionListViewContextDefaults,
 } from '@/components/sessions/shell/search/sessionListViewFilters';
 import { SessionItem } from '@/components/sessions/shell/SessionItem';
+import { PagedSessionSelectionList } from '@/components/sessions/selection/PagedSessionSelectionList';
+import { createOpenSessionPageReader } from '@/components/sessions/selection/readSessionSelectionPage';
 import { filterCollapsedSessionListItems } from '@/components/sessions/shell/filterCollapsedSessionListItems';
 import { readSessionRelationRecord, selectSessionReportIds } from '@/components/sessions/work/reportSubtree';
 import { resolveSessionListHomeKey } from '@/sync/domains/session/listing/sessionListRowStateLookup';
@@ -54,6 +56,7 @@ import { buildSessionOrganizationListViewStateForServers, projectAvailableSessio
 import { useStorage, useSessionListRowRenderablesForItems, useSessionOrganizationProjections } from '@/sync/domains/state/storage';
 import { collapsedGroupsState, useCollapsedGroupKeys } from '@/sync/domains/state/disclosureUiState';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { readSessionPresentationRecord, readSessionPresentationServerId, readSessionPresentationInputDisplay,
   readSessionPresentationInputRelations, type SessionRelationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { t } from '@/text';
@@ -105,22 +108,24 @@ function useBotsRosterQueryHomes() {
         : [];
     return [...new Set(values.map((value) => value.trim()).filter(Boolean))];
   }, [selection.activeServerId, selection.allowedServerIds]);
-  return React.useMemo(() => {
-    const { defaults } = resolveSessionListViewContextDefaults(
-      { kind: 'global' },
-      mountedHomeServerIds,
-      'all',
-    );
-    const filters = { ...defaults, bot: 'bot' as const };
-    return buildSessionListFilterQueryHomes(filters, {
-      storage: 'active',
-      includeInactive: true,
-      mountedHomeServerIds,
-    }).map(home => ({
-      ...home,
-      ordinaryAdapter: resolveSessionListFilterOrdinaryPageAdapter(filters, home.query),
-    }));
-  }, [mountedHomeServerIds]);
+  return React.useMemo(() => buildBotsRosterQueryHomes(mountedHomeServerIds), [mountedHomeServerIds]);
+}
+
+function buildBotsRosterQueryHomes(mountedHomeServerIds: readonly string[]) {
+  const { defaults } = resolveSessionListViewContextDefaults(
+    { kind: 'global' },
+    mountedHomeServerIds,
+    'all',
+  );
+  const filters = { ...defaults, bot: 'bot' as const };
+  return buildSessionListFilterQueryHomes(filters, {
+    storage: 'active',
+    includeInactive: true,
+    mountedHomeServerIds,
+  }).map(home => ({
+    ...home,
+    ordinaryAdapter: resolveSessionListFilterOrdinaryPageAdapter(filters, home.query),
+  }));
 }
 
 function readRosterCounts(
@@ -193,24 +198,47 @@ function BotRosterReports(props: Readonly<{
 /** The roster's drawn width (lab `b-rail A`): a name, its current line and the trailing time on one row. */
 export const BOTS_ROSTER_WIDTH_PX = 376;
 
+type BotSessionChoice = Readonly<{ serverId: string; onSelect: (address: SessionAddress) => void }>;
+type BotsPopoverContentProps = Readonly<{
+  close: () => void;
+  maxHeight: number;
+  presentation?: 'popover' | 'sheet';
+}> & (
+  | Readonly<{ chooseSession: BotSessionChoice; wearPet?: never }>
+  | Readonly<{
+    chooseSession?: never;
+    /** A chosen Bot opens its own face chooser wearing this pet. */
+    wearPet?: Readonly<{ pet: PetAccountReferenceV1; name: string }>;
+  }>
+);
+
+function BotSessionPicker({ close, maxHeight, chooseSession }: Pick<BotsPopoverContentProps, 'close' | 'maxHeight'> &
+  Readonly<{ chooseSession: BotSessionChoice }>) {
+  const { serverId, onSelect } = chooseSession;
+  const serverIds = React.useMemo(() => [serverId], [serverId]);
+  const queries = React.useMemo(() => new Map(buildBotsRosterQueryHomes(serverIds).map(home => [home.serverId, home.query])),
+    [serverIds]);
+  const supported = useSessionListQueryHomeSupportByServerId(serverIds, true, queries)[serverId] === true;
+  const query = supported ? queries.get(serverId) ?? null : null;
+  const readPage = React.useMemo(() => createOpenSessionPageReader(serverId, { query }), [serverId, query]);
+  return <PagedSessionSelectionList readPage={readPage} title={t('sideChat.openBot')}
+    testID="side-chat-bot-picker" searchPlaceholder={t('sideChat.searchBots')} emptyStateLabel={t('sideChat.noBots')}
+    rowPresentation="inline" liveRowDetails maxHeight={maxHeight} onSelectSession={onSelect} onRequestClose={close} />;
+}
+
+export function BotsPopoverContent(props: BotsPopoverContentProps) {
+  return props.chooseSession
+    ? <BotSessionPicker close={props.close} maxHeight={props.maxHeight} chooseSession={props.chooseSession} />
+    : <BotsRosterContent {...props} />;
+}
+
 /**
  * The Bots roster (lab `b-rail A/M/S/G`): every Bot of the Homes the app shows, as the ordinary
  * Session rows (seeded avatar, the awareness line, Talk and the shared More on hover), then New bot
  * and Ask Happier. Mounted only while the popover or sheet is open; it never wakes a machine and
  * never subscribes to transcripts.
  */
-export function BotsPopoverContent(
-  props: Readonly<{
-    close: () => void;
-    maxHeight: number;
-    presentation?: 'popover' | 'sheet';
-    /**
-     * "Use as a Bot's face…" (DECISIONS-R12 §10): the roster picks the Bot that wears this pet. A chosen Bot opens with
-     * its face chooser wearing it; with no Bots yet, New bot starts one wearing it.
-     */
-    wearPet?: Readonly<{ pet: PetAccountReferenceV1; name: string }>;
-  }>,
-) {
+function BotsRosterContent(props: Extract<BotsPopoverContentProps, { chooseSession?: never }>) {
   const { theme } = useUnistyles();
   const { lanes, mark, words } = useSessionRowDisplay();
   const styles = stylesheet;

@@ -130,7 +130,8 @@ import {
     createPluginActionInputSelectionHostApiHandler,
 } from './pluginActionInputSelectionHostApi';
 import type { PluginActionInputSelectionSnapshot } from './pluginActionInputSelectionFacts';
-import { createPluginOpenNewSessionHostApiHandler } from './pluginOpenNewSessionHostApi';
+import { createPluginOpenNewSessionHostApiHandler, createPluginOpenSideChatHostApiHandler } from './pluginOpenNewSessionHostApi';
+import { useSideChat } from '@/components/sessions/sideChat/SideChatProvider';
 import { createPluginContributedActionController } from '@/components/plugins/actions/pluginContributedActionController';
 import { presentActionInputForm } from '@/components/plugins/actions/presentActionInputForm';
 import { createPluginSurfaceSessionHandlers } from './pluginSurfaceSessionState';
@@ -811,12 +812,16 @@ function normalizeCurrentUiContextPublication(input: Readonly<{
         commands.push(Object.freeze({
             title: declaration.title,
             ...(declaration.description === undefined ? {} : { description: declaration.description }),
+            ...(declaration.actionInputKeys === undefined ? {} : { actionInputKeys: declaration.actionInputKeys }),
             command,
         }));
     }
     return Object.freeze({
         ok: true as const,
         enrichment: Object.freeze({
+            ...(enrichment.recordRef ? { recordRef: {
+                kind: `${input.pluginId}/${enrichment.recordRef.kind}`, id: enrichment.recordRef.id,
+            } } : {}),
             ...(enrichment.entity === undefined ? {} : { entity: enrichment.entity }),
             ...(enrichment.detail === undefined ? {} : { detail: enrichment.detail }),
             ...(enrichment.commands === undefined ? {} : { commands: Object.freeze(commands) }),
@@ -831,6 +836,8 @@ function omitControllerOwnedHostApiHandlers(
     if (!handlers) return handlers;
     const {
         publishCurrentUiContext: _ignoredCurrentUiContext,
+        watchCurrentUiAction: _ignoredCurrentUiAction,
+        openSideChat: _ignoredOpenSideChat,
         openConnectedAccounts: _ignoredConnectedAccounts,
         watchLiveStream: _ignoredLiveStream,
         watchPresence: _ignoredPresence,
@@ -843,6 +850,7 @@ function omitControllerOwnedHostApiHandlers(
 export function createBoundPluginSurfaceController(input: Readonly<{
     facts: BoundPluginSurfaceFacts;
     binding?: BoundPluginSurfaceBinding;
+    sideChat?: ReturnType<typeof useSideChat>;
 }>): BoundPluginSurfaceController {
     const surfaceContext = resolveBoundPluginSurfaceContext(input.facts);
     const interactionOccurrenceId = input.facts.occurrenceId?.trim() || null;
@@ -997,7 +1005,20 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         : mountedHandlerFactory?.({ isCurrent: isInteractionCurrent });
     let currentUiContextEnrichment: CurrentUiContextMountedEnrichment | null = null;
     let currentUiContextEligible = false;
+    const mountLifetime = new AbortController();
     let mountedHandlersActivated = false;
+    let currentUiActionSubscription: PluginSurfaceHostApiRequestOptions['currentUiActionSubscription'];
+    const watchCurrentUiAction: PluginSurfaceHostApiMethodHandler = (_request, options) => {
+        const subscription = options?.currentUiActionSubscription;
+        if (!subscription || !isInteractionCurrent()) return createPluginSurfaceHostApiError('unavailable', [
+            'plugin_current_ui_action_subscription_unavailable',
+        ]);
+        currentUiActionSubscription = subscription;
+        subscription.retain(() => {
+            if (currentUiActionSubscription === subscription) currentUiActionSubscription = undefined;
+        });
+        return null;
+    };
     const publishCurrentUiContext = (request: PluginUiHostApiRequestEnvelopeV1): PluginUiJsonValueV1 => {
         const normalized = normalizeCurrentUiContextPublication({
             pluginId: surfaceContext.pluginId,
@@ -1008,12 +1029,23 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                 'plugin_current_ui_context_payload_invalid',
             ]);
         }
-        if (!mountedHandlerBundle?.currentUiContext?.publish(normalized.enrichment)) {
+        const record = normalized.enrichment?.recordRef;
+        const subscription = currentUiActionSubscription;
+        const enrichment = normalized.enrichment && record && subscription ? {
+            ...normalized.enrichment,
+            onActionResult: (event: Parameters<typeof subscription.publish>[0]) => {
+                const mountedRecord = currentUiContextEnrichment?.recordRef;
+                if (!isInteractionCurrent() || currentUiActionSubscription !== subscription
+                    || mountedRecord?.kind !== record.kind || mountedRecord.id !== record.id) return;
+                subscription.publish(event);
+            },
+        } : normalized.enrichment;
+        if (!mountedHandlerBundle?.currentUiContext?.publish(enrichment)) {
             return createPluginSurfaceHostApiError('unavailable', [
                 'plugin_current_ui_context_unavailable',
             ]);
         }
-        currentUiContextEnrichment = normalized.enrichment;
+        currentUiContextEnrichment = enrichment;
         return null;
     };
     // A mounted bundle may contribute other semantic handlers, but only this
@@ -1022,10 +1054,18 @@ export function createBoundPluginSurfaceController(input: Readonly<{
     const bindingMountedHostApiHandlers = omitControllerOwnedHostApiHandlers(
         binding?.mountedHostApiHandlers,
     );
+    const openSideChat = input.sideChat && accountLifetime && !isOpenableContentViewer
+        ? createPluginOpenSideChatHostApiHandler({
+            sideChat: input.sideChat, accountLifetime, pluginId: surfaceContext.pluginId,
+            contributionLocalId: input.facts.contributionId, lifetimeSignal: mountLifetime.signal,
+            isCurrent: isInteractionCurrent,
+            readRecordRef: () => currentUiContextEligible ? currentUiContextEnrichment?.recordRef : undefined,
+        }) : undefined;
     const readMountedHostApiHandlers = (): PluginSurfaceHostApiHandlers => ({
         ...bindingMountedHostApiHandlers,
         ...omitControllerOwnedHostApiHandlers(mountedHandlerBundle?.handlers),
-        ...(mountedHandlerBundle?.currentUiContext ? { publishCurrentUiContext } : {}),
+        ...(mountedHandlerBundle?.currentUiContext ? { publishCurrentUiContext, watchCurrentUiAction } : {}),
+        ...(openSideChat ? { openSideChat } : {}),
         ...(openConnectedAccounts ? { openConnectedAccounts } : {}),
     });
     const disposeMountedBundle = () => {
@@ -1276,7 +1316,6 @@ export function createBoundPluginSurfaceController(input: Readonly<{
     // Linked-Session state and permission answers are client-realm host
     // capabilities of this Account (r0.42). They share the mount's one
     // invalidation fan-out and its disposal, so they add no second channel.
-    const mountLifetime = new AbortController();
     const watchPresence: PluginSurfaceHostApiMethodHandler | undefined = accountLifetime && !isOpenableContentViewer
         ? (request, options) => {
             const parsed = PluginUiWatchPresenceRequestV1Schema.safeParse(request.payload);
@@ -1955,6 +1994,7 @@ export function useBoundPluginSurfaceController(input: Readonly<{
     facts: BoundPluginSurfaceFacts & Readonly<{ actionInputSelectionFactsKey: PluginActionInputSelectionSnapshot }>;
     binding?: BoundPluginSurfaceBinding;
 }>): BoundPluginSurfaceController {
+    const sideChat = useSideChat();
     const facts = input.facts;
     useServerScopedMachine(facts.serverId, facts.machineId, canManageMachine);
     const binding = input.binding;
@@ -2035,6 +2075,7 @@ export function useBoundPluginSurfaceController(input: Readonly<{
     const actionInputSelectionFactsKey = selectionLifetime.current.key;
     const controller = React.useMemo(
         () => createBoundPluginSurfaceController({
+            sideChat,
             facts: { ...facts, get machineDisplayName() { return machineDisplayNameRef.current; },
                 get executionOriginSelectionKind() { return executionOriginSelectionKindRef.current; },
                 get executionOriginRefusal() { return executionOriginRefusalRef.current; },
@@ -2049,6 +2090,7 @@ export function useBoundPluginSurfaceController(input: Readonly<{
         // identity would otherwise churn the controller on every parent render and
         // retire every subscription the mounted surface holds (UI-D03).
         [
+            sideChat,
             facts.pluginId,
             facts.contributionId,
             facts.surfaceId,

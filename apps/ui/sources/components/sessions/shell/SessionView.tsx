@@ -1,4 +1,5 @@
 import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { SessionComposerSeatContext, useSessionComposerSeat } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { useSessionManagedWakePresentation, type SessionManagedWakePresentation } from '@/components/sessions/pending/useSessionManagedWakePresentation';
 import { SessionManagedRunContext } from '@/components/sessions/pending/ManagedRunTranscriptSurface';
 import { Typography } from "@/constants/Typography";
@@ -216,6 +217,14 @@ export { resolveSessionAuthSurfaceState } from './sessionAuthSurfaceState';
 
 const MemoizedSessionViewLoaded = React.memo(SessionViewLoaded);
 
+// The demo build's Demo pill leads a phone Session header (a desktop pane draws none: the title strip holds it);
+// the literal flag keeps demo bytes out of every other build.
+let DEMO_SESSION_HEADER_PILL: React.ReactNode = null;
+if (process.env.EXPO_PUBLIC_HAPPIER_DEMO_BUILD === '1') {
+    const { DemoChromeButton } = require('../../../demoMode/ui/DemoChromeButton') as typeof import('../../../demoMode/ui/DemoChromeButton');
+    DEMO_SESSION_HEADER_PILL = <DemoChromeButton placement="phone" />;
+}
+
 type SessionViewProps = Readonly<{
     id: string;
     routeServerId?: string | null;
@@ -299,17 +308,18 @@ const SessionSurfaceActivationHost = React.memo(function SessionSurfaceActivatio
     sessionId: string;
     serverId: string | null;
     sessionAccepted: boolean;
+    foreground: boolean;
 }>) {
     const presence = useSessionSurfacePresence();
     useSessionSurfaceActivation({
         sessionId: props.sessionId,
         serverId: props.serverId,
-        onSessionVisible: props.sessionAccepted && (presence.focused || presence.routeAnchor) ? sync.onSessionVisible : undefined,
-        surfaceFocused: presence.focused,
+        onSessionVisible: props.foreground && props.sessionAccepted && (presence.focused || presence.routeAnchor) ? sync.onSessionVisible : undefined,
+        surfaceFocused: props.foreground && presence.focused,
         // A web route host releases a mounted Session it no longer presents; native back stacks keep theirs.
         surfaceRetained: Platform.OS === 'web' ? presence.presented : true,
         surfaceVisible: presence.visible,
-        routeAnchor: presence.routeAnchor,
+        routeAnchor: props.foreground && presence.routeAnchor,
     });
     return null;
 });
@@ -519,12 +529,14 @@ const SessionEmbeddedPartsPublisher = React.memo(function SessionEmbeddedPartsPu
     composer,
     placeholder,
     arrangement,
+    composerKeyboardLayout,
     ...renderStateInput
 }: SessionTranscriptRenderStateInput & Readonly<{
     transcript: React.ReactNode;
     composer: React.ReactNode;
     placeholder: React.ReactNode;
     arrangement: React.ReactNode | undefined;
+    composerKeyboardLayout: SessionViewEmbeddedPresentation['composerKeyboardLayout'];
 }>) {
     const { shouldRenderChatTimeline } = useSessionTranscriptTimelineDecision(renderStateInput);
     const parts = React.useMemo<EmbeddedSessionPartsValue>(() => ({
@@ -533,7 +545,8 @@ const SessionEmbeddedPartsPublisher = React.memo(function SessionEmbeddedPartsPu
         composer: composer ?? null,
         state: 'ready',
         chatBottomSpacing: 'none',
-    }), [composer, placeholder, shouldRenderChatTimeline, transcript]);
+        composerKeyboardLayout,
+    }), [composer, composerKeyboardLayout, placeholder, shouldRenderChatTimeline, transcript]);
     return (
         <EmbeddedSessionPartsProvider value={parts}>
             {arrangement ?? <EmbeddedSessionStandardLayout />}
@@ -981,7 +994,15 @@ const SessionViewRetainedSurface = React.memo((props: SessionViewProps & {
     sessionSurfaceKey: string;
 }) => {
     // Hosts supply visibility independently of focus and route ownership.
-    const isPresented = useSessionSurfacePresence().presented;
+    const presence = useSessionSurfacePresence();
+    const isPresented = presence.presented;
+    const embedded = readEmbeddedSessionPresentation(props.presentation);
+    const sharesComposerSeat = props.contentOverride == null && (!embedded
+        || (embedded.panePlacement !== undefined && embedded.composer === 'auto'));
+    const composerSeat = useSessionComposerSeat(
+        sharesComposerSeat ? normalizeSessionAddress(props.routeServerId, props.sessionId) : null,
+        { placement: embedded ? 'pane' : 'route', focused: presence.focused, presented: isPresented },
+    );
     const [hasBeenPresented, setHasBeenPresented] = React.useState(isPresented);
     React.useLayoutEffect(() => {
         if (isPresented && !hasBeenPresented) {
@@ -1015,7 +1036,9 @@ const SessionViewRetainedSurface = React.memo((props: SessionViewProps & {
             }}
             {...accessibilityProps}
         >
-            <SessionViewFocusedSurface {...props} />
+            <SessionComposerSeatContext.Provider value={composerSeat}>
+                <SessionViewFocusedSurface {...props} />
+            </SessionComposerSeatContext.Provider>
         </View>
     );
 });
@@ -1762,6 +1785,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     // pane host offers hiding.
     const headerRightElement = React.useMemo(() => (
         <>
+            {DEMO_SESSION_HEADER_PILL}
             {headerProps.rightElement}
             <PaneMainHideButton color={theme.colors.chrome.header.foreground} />
         </>
@@ -1780,9 +1804,10 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
             <SessionViewLiveStatusPaneHeader
                 {...headerProps}
                 rightElement={headerRightElement}
-                // Desktop renames in place (the title is the field); a phone keeps ⋯ Rename.
-                rename={isTablet && stableSessionForHeader?.access?.capabilities.renameSession === true
-                    ? { sessionId, serverId: currentSessionRouteServerId || null } : undefined}
+                rename={stableSessionForHeader?.access?.capabilities.renameSession === true
+                    ? { sessionId, serverId: currentSessionRouteServerId || null,
+                        presentation: isTablet && Platform.OS === 'web' ? 'inline' : 'prompt' }
+                    : undefined}
                 editBotFace={stableSessionForHeader?.access?.capabilities.renameSession === true
                     ? { sessionId, serverId: currentSessionRouteServerId || null, accountLifetime: sessionAccountBinding } : undefined}
                 agentIdentity={headerProps.agentId ? (
@@ -1932,6 +1957,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
                 sessionId={sessionId}
                 serverId={session?.serverId ?? currentSessionRouteServerId}
                 sessionAccepted={session != null}
+                foreground={embedded?.panePlacement !== 'sideChat'}
             />
             {embedded ? null : <SessionSurfaceEscapeToHome router={router} />}
             {/* ⌘J / ⌥J: Jump to a terminal of this session. An embedded presentation is not the focused session. */}
@@ -2103,19 +2129,24 @@ function SessionTranscriptSelectionBoundary(props: Readonly<{
     >{props.children}</TranscriptMessageSelectionProvider>;
 }
 
-function SessionViewLoaded(props: Parameters<typeof SessionViewLoadedContent>[0]) {
+function SessionViewLoaded(props: Omit<Parameters<typeof SessionViewLoadedContent>[0], 'ownsComposerSeat'>) {
     // The transcript, header and panes present at once; only the composer waits for this Session's
     // own draft read (never the Account's whole draft collection) before it takes custody.
     const draftAddresses = React.useMemo(() => [{ kind: 'session' as const, sessionId: props.sessionId }], [props.sessionId]);
-    const draftsAdmitted = useSessionDraftHydrationAdmission({ lifetime: props.accountBinding, addresses: draftAddresses });
+    const seat = React.useContext(SessionComposerSeatContext);
+    const ownsComposerSeat = React.useSyncExternalStore(seat.subscribe, seat.get, seat.get);
+    const draftHydrationAdmitted = useSessionDraftHydrationAdmission({
+        lifetime: ownsComposerSeat ? props.accountBinding : null,
+        addresses: draftAddresses,
+    });
     const interaction = React.useMemo(
-        () => narrowTranscriptInteractionForPresentation(deriveTranscriptInteractionFromSession(props.session), props.embedded),
-        [props.session.access, props.session.active, props.session.presence, props.embedded],
+        () => narrowTranscriptInteractionForPresentation(deriveTranscriptInteractionFromSession(props.session), props.embedded, ownsComposerSeat),
+        [props.session.access, props.session.active, props.session.presence, props.embedded, ownsComposerSeat],
     );
     return <AppSessionTranscriptSourceProvider sessionId={props.sessionId} serverId={props.routeServerId ?? props.session.serverId} interaction={interaction} navigation={props.embedded?.navigation}>
-        <SessionDraftAdmissionContext.Provider value={draftsAdmitted}>
+        <SessionDraftAdmissionContext.Provider value={ownsComposerSeat && draftHydrationAdmitted}>
             <SessionDiscussionSourceLinksProvider sessionId={props.sessionId} serverId={props.routeServerId ?? props.session.serverId ?? null}>
-                <SessionViewLoadedContent {...props} />
+                <SessionViewLoadedContent {...props} ownsComposerSeat={ownsComposerSeat} />
             </SessionDiscussionSourceLinksProvider>
         </SessionDraftAdmissionContext.Provider>
     </AppSessionTranscriptSourceProvider>;
@@ -2766,6 +2797,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
                         composer={inputWithTranscriptSelection}
                         placeholder={placeholder}
                         arrangement={embeddedArrangement}
+                        composerKeyboardLayout={embedded.composerKeyboardLayout}
                     />
                 ) : <SessionTranscriptViewLayout
                     sessionId={sessionId}

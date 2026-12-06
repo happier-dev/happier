@@ -2026,6 +2026,7 @@ export function useCreateNewSession(params: Readonly<{
                     current.selectedMachine?.operationProtocolCapabilities, 'sessionSpawnAuthoringOrigin',
                 ) ? current.authoringOrigin : undefined;
                 const spawnInput = { ...authoredSpawnInput,
+                    ...(embeddedHost?.sideChatUiRouteV1 ? { sideChatUiRouteV1: embeddedHost.sideChatUiRouteV1 } : {}),
                     ...(birthOrigin ? { authoringOrigin: birthOrigin } : {}) };
                 // Readiness and strict input construction may refuse before dispatch.
                 // Publish spawning only after those synchronous admissions succeed.

@@ -510,6 +510,8 @@ export function buildCommittedLaunchMetadata(input: Readonly<{
         ...(machineId ? { machineId } : {}),
         ...(options.sessionCreationCorrespondence ? { sessionCreationCorrespondenceV1: options.sessionCreationCorrespondence } : {}),
         ...buildVoiceConversationBirthMetadataV1(options.sessionCreationCorrespondence?.recipe),
+        ...(options.sessionCreationCorrespondence?.recipe.sideChatUiRouteV1
+            ? { sideChatUiRouteV1: options.sessionCreationCorrespondence.recipe.sideChatUiRouteV1 } : {}),
         ...(options.sessionCreationCorrespondence?.recipe.checkout?.branchName !== undefined
             ? { branch: options.sessionCreationCorrespondence.recipe.checkout.branchName } : {}),
         ...(options.placementOrigin ? { placementOrigin: options.placementOrigin } : {}),

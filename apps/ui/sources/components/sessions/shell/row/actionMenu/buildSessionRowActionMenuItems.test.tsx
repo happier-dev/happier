@@ -16,6 +16,7 @@ import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtur
 import { buildSessionSpaceMembershipMenu } from '@/components/sessions/organization/sessionSpaceMembershipMenu';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 
+import { SESSION_ATTENTION_REMINDER_MENU_ID } from './sessionAttentionReminderAction';
 import { buildSessionRowMoreMenuItems } from './buildSessionRowActionMenuItems';
 import { SESSION_ROW_ACTION_OPEN_ID, SESSION_ROW_ACTION_SELECT_ID } from './sessionRowActionMenuTypes';
 
@@ -65,6 +66,16 @@ function makeViewOnlySession(overrides?: Partial<SessionListRenderableSession>):
 }
 
 describe('buildSessionRowMoreMenuItems', () => {
+    it('can open a read-only Session in Side Chat from both ordinary and Bot rows', () => {
+        const target = createSessionActionTarget({ session: makeViewOnlySession(), serverId: 'server_1', currentUserId: 'viewer', isConnected: true });
+        for (const surface of ['rowMenu', 'botsRoster'] as const) {
+            expect(buildSessionRowMoreMenuItems({ target, iconColor: 'c', surface, sideChatAvailable: true })
+                .some(item => item.id === 'row.open-in-side-chat')).toBe(true);
+            expect(buildSessionRowMoreMenuItems({ target, iconColor: 'c', surface })
+                .some(item => item.id === 'row.open-in-side-chat')).toBe(false);
+        }
+    });
+
     it('offers Add, explicit source-to-destination Move, and Remove for an opted-in Space catalog', () => {
         const target = createSessionActionTarget({ session: makeSession(), serverId: 'server_1', currentUserId: 'user_1', isConnected: true });
         const menu = buildSessionSpaceMembershipMenu([
@@ -112,6 +123,7 @@ describe('buildSessionRowMoreMenuItems', () => {
             'ui.session.rail.pin',
             'ui.session.work.open',
             'ui.session.make-regular',
+            SESSION_ATTENTION_REMINDER_MENU_ID,
         ]);
         // Only the rail choice explains itself; the list's organising rows stay in the Sessions list.
         expect(items.filter((item) => item.subtitle !== undefined).map((item) => item.id))

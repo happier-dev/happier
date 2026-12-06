@@ -298,6 +298,35 @@ describe('exact Session input reveal', () => {
     });
 });
 
+describe('Side Chat presentation', () => {
+    it.each([true, false])('opens the exact Session only when the host advertises Side Chat (%s)', async supported => {
+        let receive: ((message: unknown) => void) | undefined;
+        const requests: PluginUiHostApiWireEnvelopeV1[] = [];
+        const apiVersion = supported ? PLUGIN_UI_HOST_API_VERSION_V1 : '1.4.0';
+        const api = await createPluginUiHostApiClientFromTransport({ identity, apiRange: apiVersion, transport: {
+            subscribe(listener) { receive = listener; return { dispose() {} }; },
+            send(message) {
+                if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
+                    apiVersion, methods: supported ? ['openSideChat'] : ['openNewSession'] });
+                if (message.kind === 'request') {
+                    requests.push(message);
+                    receive?.({ wireVersion: 1, kind: 'result', identity, requestId: message.requestId,
+                        method: message.method, result: null });
+                }
+            },
+        } });
+        const target = { kind: 'existing', serverId: 'home', sessionId: 'session' } as const;
+        if (!supported) {
+            await expect(api.openSideChat(target)).rejects.toMatchObject({ code: 'unsupported_method' });
+            expect(requests).toEqual([]);
+            return;
+        }
+        await expect(api.openSideChat(target)).resolves.toBeUndefined();
+        await expect(api.openSideChat({ ...target, sessionId: '' })).rejects.toMatchObject({ code: 'invalid_payload' });
+        expect(requests).toEqual([expect.objectContaining({ method: 'openSideChat', payload: target })]);
+    });
+});
+
 describe('Automation Event authoring navigation', () => {
     it.each([[true, true], [true, false], [false, true], [false, false]])('opens a complete or partial editor seed without executing setup and rejects unknown routing fields: %s/%s', async (knownAccount, knownMachine) => {
         let receive: ((message: unknown) => void) | undefined;

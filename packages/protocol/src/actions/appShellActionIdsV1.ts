@@ -1,4 +1,6 @@
 
+import { SIDE_CHAT_ACTION_IDS } from './sideChatActionIds.js';
+
 /** Action identity leaf: schema modules and the registry share these constants. */
 export const INBOX_GET_ACTION_ID_V1 = 'inbox.get' as const;
 export const INBOX_NOTICE_DISMISS_ACTION_ID_V1 = 'inbox.notice.dismiss' as const;
@@ -15,4 +17,4 @@ export function isNewSessionDraftEditActionIdV1(actionId: string): actionId is
         || actionId === SESSION_DRAFT_MODEL_SET_ACTION_ID_V1
         || actionId === SESSION_DRAFT_AGENT_SET_ACTION_ID_V1;
 }
-export const APP_SHELL_ACTION_IDS = ['session.work.get', INBOX_GET_ACTION_ID_V1, 'inbox.mark_all_read', INBOX_NOTICE_DISMISS_ACTION_ID_V1, INBOX_NOTICE_REMINDER_SET_ACTION_ID_V1, 'session.draft.open', 'session.draft.delete', SESSION_DRAFT_DIRECTORY_SET_ACTION_ID_V1, SESSION_DRAFT_MODEL_SET_ACTION_ID_V1, SESSION_DRAFT_AGENT_SET_ACTION_ID_V1, 'session.draft.append'] as const;
+export const APP_SHELL_ACTION_IDS = ['session.work.get', INBOX_GET_ACTION_ID_V1, 'inbox.mark_all_read', INBOX_NOTICE_DISMISS_ACTION_ID_V1, INBOX_NOTICE_REMINDER_SET_ACTION_ID_V1, 'session.draft.open', 'session.draft.delete', SESSION_DRAFT_DIRECTORY_SET_ACTION_ID_V1, SESSION_DRAFT_MODEL_SET_ACTION_ID_V1, SESSION_DRAFT_AGENT_SET_ACTION_ID_V1, 'session.draft.append', ...Object.values(SIDE_CHAT_ACTION_IDS)] as const;

@@ -869,6 +869,14 @@ describe('CurrentUiContextProvider + PluginSurfaceHost composition', () => {
             expect(read.ok).toBe(true);
             if (!read.ok) throw new Error('Expected current-context read');
             const snapshot = CurrentUiContextSnapshotV1Schema.parse(read.result);
+            expect(snapshot.detail, JSON.stringify({
+                phase: 'release-public-context',
+                navigationArea: snapshot.navigation.area,
+                entityKind: snapshot.entity?.kind,
+                commandTitles: snapshot.commands.map(command => command.title),
+                detailPresent: Object.prototype.hasOwnProperty.call(snapshot, 'detail'),
+                detailType: typeof snapshot.detail,
+            })).toBeDefined();
             const detail = PluginUiJsonObjectV1Schema.parse(snapshot.detail);
             if (typeof detail.mountId !== 'string')
                 throw new Error('Expected the actual page to publish its public mountId');
@@ -1079,7 +1087,7 @@ describe('CurrentUiContextProvider + PluginSurfaceHost composition', () => {
         const hostApi = hostedRenderer.hostApi;
         const surfaceContext = hostedRenderer.surfaceContext;
         if (!hostApi || !surfaceContext) throw new Error('Expected the real mounted Host API.');
-        await expect(hostApi.handleRequest({
+        expect(await hostApi.handleRequest({
             version: 1,
             requestId: 'current-ui-client-action',
             surface: surfaceContext,
@@ -1088,7 +1096,7 @@ describe('CurrentUiContextProvider + PluginSurfaceHost composition', () => {
                 action: { pluginId: placement.pluginId, localId: CLIENT_ACTION_ID },
                 input: null,
             },
-        })).resolves.toEqual({ currentEntityLabel: 'Issue A' });
+        })).toEqual({ currentEntityLabel: 'Issue A' });
         expect(handlerCalls).toBe(1);
         expect(receivedContext).toEqual(currentReader.readCurrentUiContext());
 

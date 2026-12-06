@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 
 import { createDeferred, createMachineFixture, createMachineMetadataFixture, createSessionFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { collectUnexpectedRawTextNodes } from '@/dev/testkit/render/renderScreen';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getStorage } from '@/sync/domains/state/storage';
@@ -19,6 +20,7 @@ const nativeAppState = vi.hoisted(() => ({
     currentState: 'active' as string,
     platformOS: 'ios' as string,
     listeners: new Set<(state: string) => void>(),
+    backListeners: new Set<() => boolean>(),
 }));
 
 const hostView = vi.hoisted(() => ({
@@ -44,6 +46,12 @@ vi.mock('react-native', async () => {
                 return { remove: () => nativeAppState.listeners.delete(listener) };
             },
         },
+        BackHandler: {
+            addEventListener: (_event: string, listener: () => boolean) => {
+                nativeAppState.backListeners.add(listener);
+                return { remove: () => nativeAppState.backListeners.delete(listener) };
+            },
+        },
     });
 });
 
@@ -51,7 +59,7 @@ vi.mock('react-native', async () => {
 // The lifecycle fact itself is exercised through real browser/native
 // boundaries in useHostActivelyViewed.test.tsx; this is not integration proof
 // of that owner.
-vi.mock('@/utils/runtime/useHostActivelyViewed', async () => {
+vi.mock('@/utils/runtime/useHostActivelyViewed', async (importOriginal) => {
     const ReactModule = await import('react');
     const readHostActivelyViewed = (): boolean => (
         nativeAppState.currentState === 'active'
@@ -65,6 +73,7 @@ vi.mock('@/utils/runtime/useHostActivelyViewed', async () => {
         };
     };
     return {
+        ...await importOriginal<typeof import('@/utils/runtime/useHostActivelyViewed')>(),
         readHostActivelyViewed,
         subscribeToHostActivelyViewed,
         useHostActivelyViewed: (): boolean => ReactModule.useSyncExternalStore(
@@ -89,13 +98,16 @@ vi.mock('expo-router', async () => {
         segments: () => providerState.routeSegments }).module;
 });
 
-vi.mock('@/modal', () => ({
+vi.mock('@/modal/ModalProvider', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/modal/ModalProvider')>(),
     useVisibleModalKind: () => providerState.visibleModalKind,
 }));
 
-vi.mock('@/components/appShell/panes/AppPaneProvider', () => ({
+vi.mock('@/components/appShell/panes/AppPaneProvider', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/components/appShell/panes/AppPaneProvider')>(),
     // The provider reads one pane fact through the owner's selector form.
     useAppPaneContext: (select?: (value: unknown) => unknown) => (value => select ? select(value) : value)({
+        getDriver: () => null,
         state: providerState.focusedDetailsWorkspace
             ? {
                 activeScopeId: 'details',
@@ -1160,6 +1172,196 @@ describe('CurrentUiContextProvider', () => {
         expect(currentReader.resolveCurrentUiCommand(commandId)?.retirementSignal.aborted).toBe(false);
 
         await screen.unmount();
+    });
+
+    it('withholds pinned context and mounted commands after the active record changes', async () => {
+        const hook = await renderHook(() => ({
+            publisher: useCurrentUiContextMountPublisher(),
+            reader: useOptionalCurrentUiContextReader(),
+        }), { wrapper: CurrentUiContextTestProvider });
+        const { publisher, reader } = hook.getCurrent();
+        const mount = publisher!.createMount();
+        const pin = { kind: 'workflow', id: 'one' };
+        const publish = (recordRef: typeof pin) => mount.publish({
+            recordRef,
+            entity: { kind: 'workflow', label: recordRef.id },
+            commands: [{ title: 'Open workflow', command: { kind: 'openSurface', destination: { pluginId: 'triage', localId: 'entries' } } }],
+        });
+        await act(async () => { expect(publish(pin)).toBe(true); });
+        const commandId = reader!.readCurrentUiContext(pin)?.commands[0]?.id ?? '';
+        const command = reader!.resolveCurrentUiCommand(commandId, pin);
+        expect(command).not.toBeNull();
+        await act(async () => {
+            mount.clear();
+            expect(command?.retirementSignal.aborted).toBe(true);
+            expect(publish({ ...pin, id: 'two' })).toBe(true);
+            expect(reader!.readCurrentUiContext(pin)).toBeNull();
+            expect(reader!.resolveCurrentUiCommand(commandId, pin)).toBeNull();
+        });
+        expect(reader!.readCurrentUiContext()?.entity?.label).toBe('two');
+        const newCommandId = reader!.readCurrentUiContext()?.commands[0]?.id ?? '';
+        expect(reader!.resolveCurrentUiCommand(newCommandId, pin)).toBeNull();
+        const secondPin = { ...pin, id: 'two' };
+        const secondCommand = reader!.resolveCurrentUiCommand(newCommandId, secondPin);
+        expect(secondCommand).not.toBeNull();
+
+        // A route may change identity while a mounted controller is retained.
+        providerState.routeParams = { id: 'a-different-route-record' };
+        await hook.rerender();
+        expect(secondCommand?.retirementSignal.aborted).toBe(true);
+        expect(reader!.readCurrentUiContext(secondPin)).toBeNull();
+        expect(reader!.resolveCurrentUiCommand(newCommandId, secondPin)).toBeNull();
+    });
+
+    it('keeps the mounted page current while the shell presents one Side Chat across navigation', async () => {
+        nativeAppState.platformOS = 'android';
+        const { SideChatHost } = await import('@/components/sessions/sideChat/SideChatHost');
+        const { useSideChat } = await import('@/components/sessions/sideChat/SideChatProvider');
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { SessionCockpitBottomChromeHeightContext } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
+        const { t } = await import('@/text');
+        const { StyleSheet, useWindowDimensions } = await import('react-native');
+        const home = currentUiHome!.homes.context!.id;
+        const focusLauncher = vi.fn();
+        let sideChat: ReturnType<typeof useSideChat> = null;
+        let reader: CurrentUiContextReader | null = null;
+        let height = 0;
+        function Controls(): null {
+            sideChat = useSideChat();
+            reader = useOptionalCurrentUiContextReader();
+            height = useWindowDimensions().height;
+            return null;
+        }
+        providerState.routeSegments = ['(app)', 'workflows', '[id]'];
+        const renderPage = (id: string) => React.createElement(AppPaneProvider, { children:
+            React.createElement(CurrentUiContextTestProvider, null,
+            React.createElement(SessionCockpitBottomChromeHeightContext.Provider, { value: 80 },
+                React.createElement(SideChatHost, { enabled: true },
+                    React.createElement(PluginSurfaceFocusEligibilityProvider, { active: true, currentUiContextActive: true,
+                        children: React.createElement(BuiltInCurrentUiContextSurface, { enrichment: { entity: { kind: 'workflow', label: id } } }) }),
+                    React.createElement(Controls)))) });
+        const screen = await renderScreen(renderPage('First workflow'), {
+            createNodeMock: ({ props }) => props.testID === 'side-chat-launcher' ? { focus: focusLauncher } : null,
+        });
+        const controls = sideChat as NonNullable<ReturnType<typeof useSideChat>> | null;
+        if (!controls) throw new Error('Expected authenticated Side Chat controls');
+        const currentReader = requireCurrentUiContextReader(reader);
+        const readSheetGeometry = () => StyleSheet.flatten(screen.findHostByTestId('side-chat-sheet')?.props.style);
+        expect(screen.findAllByTestId('side-chat-sheet')).toHaveLength(0);
+        await act(async () => { expect(await controls.open({ serverId: 'another-home', sessionId: 'session-a' })).toEqual({ status: 'unavailable', reason: 'side_chat_target_unavailable' }); });
+        await act(async () => { expect(controls.presentation?.open({ serverId: home, sessionId: 'session-a' })).toBe(true); });
+        await act(async () => { await vi.dynamicImportSettled(); });
+        expect(screen.findAllHostsByTestId('side-chat-sheet')).toHaveLength(1);
+        expect(screen.findAllHostsByTestId('session-in-pane:session-a')).toHaveLength(1);
+        // Raw icon names inside a native View are invalid host text nodes.
+        expect(collectUnexpectedRawTextNodes(screen.tree.toJSON()).map(node => node.value))
+            .not.toContain('sparkle');
+        expect(readSheetGeometry()).toMatchObject({ height: height * 0.56, bottom: 80 });
+        expect(currentReader.readCurrentUiContext()?.entity?.label).toBe('First workflow');
+        expect(currentReader.readCurrentSessionId?.()).toBeNull();
+
+        await screen.update(renderPage('Second workflow'));
+        expect(screen.findAllByTestId('side-chat-sheet').length).toBeGreaterThan(0);
+        expect(currentReader.readCurrentUiContext()?.entity?.label).toBe('Second workflow');
+        await act(async () => { expect(controls.presentation?.open({ serverId: home, sessionId: 'session-b' })).toBe(true); });
+        expect(screen.findAllHostsByTestId('session-in-pane:session-b')).toHaveLength(1);
+        expect(screen.findAllHostsByTestId('side-chat-sheet')).toHaveLength(1);
+        expect(screen.findAllByTestId('session-in-pane:session-a')).toHaveLength(0);
+        const expand = screen.findAllByProps({ accessibilityLabel: t('sideChat.expand') })
+            .find(node => typeof node.props.onPress === 'function');
+        expect(expand).toBeDefined();
+        await act(async () => { await expand?.props.onPress(); });
+        expect(readSheetGeometry()).toMatchObject({ height: height * 0.74, bottom: 80 });
+        await act(async () => {
+            expect([...nativeAppState.backListeners].reverse().some(handle => handle())).toBe(true);
+        });
+        expect(screen.findAllByTestId('side-chat-sheet')).toHaveLength(0);
+        expect(screen.findAllByTestId('session-in-pane:session-b')).toHaveLength(0);
+        expect(nativeAppState.backListeners.size).toBe(0);
+        expect(focusLauncher).toHaveBeenCalledOnce();
+    });
+
+    it('presents one expanded phone overlay at a time and gives the draft its detents', async () => {
+        nativeAppState.platformOS = 'android';
+        const { SideChatHost } = await import('@/components/sessions/sideChat/SideChatHost');
+        const { useSideChat } = await import('@/components/sessions/sideChat/SideChatProvider');
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { SessionCockpitBottomChromeHeightContext } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
+        const { StyleSheet, useWindowDimensions } = await import('react-native');
+        const home = currentUiHome!.homes.context!.id;
+        let sideChat: ReturnType<typeof useSideChat> = null;
+        let height = 0;
+        function Controls(): null {
+            sideChat = useSideChat();
+            height = useWindowDimensions().height;
+            return null;
+        }
+        providerState.routeSegments = ['(app)', 'workflows', '[id]'];
+        const screen = await renderScreen(React.createElement(AppPaneProvider, { children:
+            React.createElement(CurrentUiContextTestProvider, null,
+            React.createElement(SessionCockpitBottomChromeHeightContext.Provider, { value: 80 },
+                React.createElement(SideChatHost, { enabled: true }, React.createElement(Controls)))) }));
+        const controls = sideChat as NonNullable<ReturnType<typeof useSideChat>> | null;
+        if (!controls) throw new Error('Expected authenticated Side Chat controls');
+        const readSheet = () => StyleSheet.flatten(screen.findHostByTestId('side-chat-sheet')?.props.style);
+        const pressable = (testID: string) => screen.findAllByProps({ testID }).find(node => typeof node.props.onPress === 'function');
+        try {
+            // Admission is the host's open owner (covered above); this case starts from an already presented chat.
+            await act(async () => { expect(controls.presentation?.open({ serverId: home, sessionId: 'session-b' })).toBe(true); });
+            await act(async () => { await vi.dynamicImportSettled(); });
+            // The switcher's sheet and the chat sheet are never expanded together; the chat keeps its body and detent.
+            await act(async () => { await pressable('side-chat-sheet-grabber')?.props.onPress(); });
+            expect(readSheet()).toMatchObject({ height: height * 0.74 });
+            await act(async () => { await pressable('side-chat-launcher')?.props.onPress(); });
+            await act(async () => { await vi.dynamicImportSettled(); });
+            expect(readSheet()).toMatchObject({ display: 'none' });
+            expect(screen.findAllHostsByTestId('session-in-pane:session-b')).toHaveLength(1);
+            await act(async () => { await pressable('side-chat-launcher')?.props.onPress(); });
+            expect(readSheet()?.display).not.toBe('none');
+            expect(readSheet()).toMatchObject({ height: height * 0.74 });
+
+            // A new chat's draft sheet steps between the same two detents.
+            const lifetime = captureActiveServerAccountScopeLifetime();
+            if (!lifetime) throw new Error('Expected an active Account scope');
+            await act(async () => { expect(controls.openDraft(lifetime.scope, { params: {} })).toBe(true); });
+            expect(screen.findAllHostsByTestId('side-chat-sheet')).toHaveLength(1);
+            expect(readSheet()).toMatchObject({ height: height * 0.56 });
+            await act(async () => { await pressable('side-chat-sheet-grabber')?.props.onPress(); });
+            expect(readSheet()).toMatchObject({ height: height * 0.74 });
+        } finally {
+            await act(async () => screen.unmount());
+        }
+    });
+
+    it('keeps the shell launcher in the page column so it never covers a desktop Side Chat header control', async () => {
+        nativeAppState.platformOS = 'web';
+        const { SideChatHost } = await import('@/components/sessions/sideChat/SideChatHost');
+        const { useSideChat } = await import('@/components/sessions/sideChat/SideChatProvider');
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const home = currentUiHome!.homes.context!.id;
+        let sideChat: ReturnType<typeof useSideChat> = null;
+        function Controls(): null {
+            sideChat = useSideChat();
+            return null;
+        }
+        providerState.routeSegments = ['(app)', 'workflows', '[id]'];
+        const screen = await renderScreen(React.createElement(AppPaneProvider, { children:
+            React.createElement(CurrentUiContextTestProvider, null,
+                React.createElement(SideChatHost, { enabled: true }, React.createElement(Controls))) }));
+        const controls = sideChat as NonNullable<ReturnType<typeof useSideChat>> | null;
+        if (!controls) throw new Error('Expected authenticated Side Chat controls');
+        try {
+            await act(async () => { expect(controls.presentation?.open({ serverId: home, sessionId: 'session-a' })).toBe(true); });
+            await act(async () => { await vi.dynamicImportSettled(); });
+            // Real Chromium hit-tested the docked header's Close to the launcher that floated over the shell's corner.
+            const dock = screen.findHostByTestId('side-chat-docked');
+            expect(dock).not.toBeNull();
+            const page = screen.findHostByTestId('side-chat-page');
+            expect(page?.findAll(node => node.props.testID === 'side-chat-launcher').length).toBeGreaterThan(0);
+            expect(dock?.findAll(node => node.props.testID === 'side-chat-launcher')).toHaveLength(0);
+        } finally {
+            await act(async () => screen.unmount());
+        }
     });
 
     it('projects only one exact mounted record, never leaks command payloads, and fences a retired A mount from B', async () => {

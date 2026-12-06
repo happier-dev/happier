@@ -50,7 +50,6 @@ import { ChartTooltip } from '@/components/ui/charts/ChartTooltip';
 vi.mock('@/components/ui/popover', async importOriginal =>
     (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal,
         { maxHeight: 600, maxWidth: 400, placement: 'bottom' }));
-
 vi.mock('@/components/ui/popover/Popover', async importOriginal =>
     (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal,
         { maxHeight: 600, maxWidth: 400, placement: 'bottom' }));
@@ -805,8 +804,7 @@ describe('mounted current-context descendant commands', () => {
     });
     it('reveals the Session filter search anchor after the root route retained the Projects tab', async () => {
         home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://filter-search.test', accountId: 'account-a' }],
-            route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] })
-                : request.path === '/v1/kv' && request.method === 'POST' ? Response.json({ success: true, results: [{ key: 'ui:active-tab', version: 1 }] }) : undefined });
+            route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined });
         const server = home.homes.a!;
         publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
@@ -818,12 +816,12 @@ describe('mounted current-context descendant commands', () => {
             <AppPaneProvider><ObserveTabs /><MainView key={routeState.params.setting ?? 'home'} variant="phone" /></AppPaneProvider>
         </MainAppTabStateProvider></InjectedAuthProvider>;
         const screen = await renderScreen(tree());
-        await act(async () => { await tabs!.setActiveTab('projects'); });
+        await act(async () => { tabs!.setActiveTab('projects'); });
         expect(tabs!.activeTab).toBe('projects');
         routeState.params = { setting: 'session.list.filters' };
         await screen.update(tree());
         expect(tabs!.activeTab).toBe('sessions');
-        await act(async () => { await tabs!.setActiveTab('projects'); });
+        await act(async () => { tabs!.setActiveTab('projects'); });
         expect(tabs!.activeTab).toBe('projects');
     });
     it.each(['sessionWork', 'workflow', 'discussion'] as const)('opens only the current %s filter through its Settings declaration and retires prior contexts', async entityKind => {

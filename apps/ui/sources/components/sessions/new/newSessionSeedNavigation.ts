@@ -12,7 +12,7 @@ export type SessionAuthoringPresentation = Pick<Parameters<typeof import('./newS
 
 type NewSessionSeedNavigationInput = Parameters<SessionAuthoringPresentation['navigateToNewSession']>[0];
 
-function buildNewSessionSeedRoute(input: NewSessionSeedNavigationInput, scope: ServerAccountScope, afterSend?: 'open') {
+export function buildNewSessionSeedRoute(input: NewSessionSeedNavigationInput, scope: ServerAccountScope, afterSend?: 'open') {
     const { dataId, draftId, worktree, spawnServerId, machineId, directory } = input;
     return {
         pathname: '/new',

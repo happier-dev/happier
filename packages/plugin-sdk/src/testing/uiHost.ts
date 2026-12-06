@@ -11,6 +11,7 @@ import { PluginUiActionControlRequestV1Schema, PluginUiActionControlEventV1Schem
 import { PluginUiReadAuthorityReferenceV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiOpenManagedMachineConfigurationRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiOpenDeploymentRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
+import { PluginUiOpenSideChatRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiSetUnsavedChangesRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { PluginUiPickWorkspaceFileRequestV1Schema, PluginUiPickWorkspaceFileResultV1Schema, type PluginUiPickWorkspaceFileResultV1 } from '@happier-dev/protocol/plugins/ui';
 import { PluginUiDeviceStateRequestV1Schema, PluginUiDeviceStateResultV1Schema, type PluginUiDeviceStateRequestV1, type PluginUiDeviceStateResultV1 } from '@happier-dev/protocol/plugins/ui';
@@ -586,6 +587,7 @@ export type PluginUiTestkitHostHandlers = Readonly<{
     openNewSession?: (
         input: PluginUiTestkitOpenNewSessionInput,
     ) => void | Promise<void>;
+    openSideChat?: (input: Readonly<{ request: import('../ui/hostApi.js').OpenSideChatRequest; signal: AbortSignal }>) => void | Promise<void>;
     openAutomationEvent?: (input: Readonly<{ request: import('../ui/hostApi.js').OpenAutomationEventRequest; signal: AbortSignal }>) => void | Promise<void>;
     revealSessionInput?: (input: Readonly<{ request: import('../ui/hostApi.js').RevealSessionInputRequest; signal: AbortSignal }>) => void | Promise<void>;
     openConnectedAccounts?: (
@@ -730,6 +732,7 @@ const hostMethodPolicies = {
     openExternalLink: 'openExternalLink',
     selectActionInput: 'selectActionInput',
     openNewSession: 'openNewSession',
+    openSideChat: 'openSideChat',
     openAutomationEvent: 'openAutomationEvent',
     settleEphemeralInput: 'settleEphemeralInput',
     activeComposer: 'activeComposer',
@@ -1456,6 +1459,13 @@ async function createPluginUiTestkitInternal<TSurface>(
                         : {}),
                     signal,
                 });
+                return null;
+            }
+            case 'openSideChat': {
+                if (!handlers.openSideChat) throw fixtureError('unsupported_method', 'openSideChat is not installed.');
+                const payload = PluginUiOpenSideChatRequestV1Schema.safeParse(message.payload);
+                if (!payload.success) throw fixtureError('invalid_payload', 'Side Chat request is invalid.');
+                await handlers.openSideChat({ request: payload.data, signal });
                 return null;
             }
             case 'openAutomationEvent': {

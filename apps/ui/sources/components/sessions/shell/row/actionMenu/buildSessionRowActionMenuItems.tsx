@@ -21,7 +21,7 @@ import { listVisibleSessionActionIds } from '@/components/sessions/actions/sessi
 import { createSessionActionDropdownItem } from '@/components/sessions/actions/sessionActionPresentation';
 import { t } from '@/text';
 
-import { SESSION_ROW_ACTION_OPEN_ID, SESSION_ROW_ACTION_SELECT_ID, type SessionRowMoreMenuBuildParams } from './sessionRowActionMenuTypes';
+import { SESSION_ROW_ACTION_OPEN_ID, SESSION_ROW_ACTION_OPEN_SIDE_CHAT_ID, SESSION_ROW_ACTION_SELECT_ID, type SessionRowMoreMenuBuildParams } from './sessionRowActionMenuTypes';
 import { Icon } from '@/components/ui/icons/Icon';
 import {
     SESSION_ATTENTION_REMINDER_CUSTOM_ID,
@@ -89,15 +89,15 @@ export function buildSessionReminderMenuItem(
 
 /**
  * The Bots roster's row menu (lab `b-rail M`): Open, Talk, the rail choice with what it does, Instructions and
- * voice, then Make a regular session. The list's organising rows (rename, read state, reminders, folders) stay
+ * voice, then Make a regular session. The list's organising rows (rename, read state, folders) stay
  * in the Sessions list and the session's own menu.
  */
-function buildBotsRosterRowMenuItems(params: SessionRowMoreMenuBuildParams): DropdownMenuItem[] {
+function buildBotsRosterRowMenuItems(params: SessionRowMoreMenuBuildParams, sideChatItems: DropdownMenuItem[]): DropdownMenuItem[] {
     const items: DropdownMenuItem[] = [{
         id: SESSION_ROW_ACTION_OPEN_ID,
         title: t('common.open'),
         icon: <Icon name="arrow-right" size={16} color={params.iconColor} />,
-    }];
+    }, ...sideChatItems];
     for (const actionId of listVisibleSessionActionIds({ target: params.target, surface: 'botsRoster' })) {
         const item = createSessionActionDropdownItem({ actionId, target: params.target, iconColor: params.iconColor, archivePending: params.archivePending });
         if (!item) continue;
@@ -117,12 +117,17 @@ function placeMoveToSection(items: readonly DropdownMenuItem[], move: DropdownMe
 }
 
 export function buildSessionRowMoreMenuItems(params: SessionRowMoreMenuBuildParams): DropdownMenuItem[] {
+    const sideChatItems: DropdownMenuItem[] = params.sideChatAvailable ? [{
+        id: SESSION_ROW_ACTION_OPEN_SIDE_CHAT_ID,
+        title: t('sideChat.openInSideChat'),
+        icon: <Icon name="chats-circle" size={16} color={params.iconColor} />,
+    }] : [];
     const reminderItems = (params.target.reminderAction.canSchedule
         || (params.reminder && params.target.reminderAction.canClear)) ? [buildSessionReminderMenuItem(
             params.iconColor, params.reminderPresets, params.reminder,
             params.reminderNowMs ?? Date.now(), params.target.reminderAction.canSchedule,
         )] : [];
-    if (params.surface === 'botsRoster') return buildBotsRosterRowMenuItems(params);
+    if (params.surface === 'botsRoster') return [...buildBotsRosterRowMenuItems(params, sideChatItems), ...reminderItems];
     const selectItems = (params.leadingItems ?? []).filter((item) => item.id === SESSION_ROW_ACTION_SELECT_ID);
     const contextualItems = (params.leadingItems ?? []).filter((item) => item.id !== SESSION_ROW_ACTION_SELECT_ID);
     const primaryActionIds = new Set([
@@ -192,6 +197,7 @@ export function buildSessionRowMoreMenuItems(params: SessionRowMoreMenuBuildPara
 
     return [
         ...selectItems,
+        ...sideChatItems,
         ...primaryItems,
         ...(appearanceItem ? [appearanceItem] : []),
         ...reminderItems,

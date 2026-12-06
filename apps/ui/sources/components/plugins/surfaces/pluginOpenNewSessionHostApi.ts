@@ -1,5 +1,6 @@
 import {
     PluginUiOpenNewSessionRequestV1Schema,
+    PluginUiOpenSideChatRequestV1Schema,
     PluginUiPreparedReviewWorkspaceResultV1Schema,
     PluginUiSelectActionInputResultV1Schema,
     pluginUiSelectedActionInputMatchesOperation,
@@ -10,6 +11,8 @@ import {
 } from '@happier-dev/protocol/plugins/ui';
 
 import type { openOrdinaryNewSessionSeed } from '../../sessions/new/newSessionSeedNavigation';
+import type { useSideChat } from '@/components/sessions/sideChat/SideChatProvider';
+import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
@@ -268,5 +271,43 @@ export function createPluginOpenNewSessionHostApiHandler(input: Omit<PluginOpenN
                 ...request, method: 'executeAction', payload,
             }, operationOptions),
         })(request.payload, options);
+    };
+}
+
+export function createPluginOpenSideChatHostApiHandler(input: Pick<PluginOpenNewSessionBinding,
+    'pluginId' | 'contributionLocalId' | 'accountLifetime' | 'lifetimeSignal' | 'isCurrent'> & Readonly<{
+    sideChat: NonNullable<ReturnType<typeof useSideChat>>;
+    readRecordRef: () => CurrentUiContextRecordRef | undefined;
+}>): PluginSurfaceHostApiMethodHandler {
+    return async (request, options) => {
+        const parsed = PluginUiOpenSideChatRequestV1Schema.safeParse(request.payload);
+        if (!parsed.success) return errorPayload('invalid_payload', 'open_side_chat_request_invalid');
+        const isCurrent = () => input.isCurrent() && input.accountLifetime.isCurrent();
+        if (!isCurrent()) return errorPayload('stale_surface', 'open_side_chat_surface_retired');
+        if (input.lifetimeSignal?.aborted || options?.signal?.aborted) return errorPayload('unavailable', 'open_side_chat_aborted');
+        const { scope } = input.accountLifetime;
+        const recordRef = input.readRecordRef();
+        if (parsed.data.kind === 'existing') {
+            const result = await input.sideChat.open({ serverId: parsed.data.serverId, sessionId: parsed.data.sessionId },
+                recordRef, () => isCurrent() && !input.lifetimeSignal?.aborted && !options?.signal?.aborted);
+            if (result.status === 'applied') return null;
+            return errorPayload(isCurrent() ? 'unavailable' : 'stale_surface', result.reason);
+        }
+        return createPluginOpenNewSessionHandler({
+            ...input,
+            executeSelectedOperation: async () => errorPayload('invalid_payload', 'side_chat_prepared_workspace_unsupported'),
+            openNewSession: async params => {
+                const { buildNewSessionSeedRoute, openOrdinaryNewSessionSeed } = await import('../../sessions/new/newSessionSeedNavigation');
+                let accepted = false;
+                const result = await openOrdinaryNewSessionSeed({ ...params, presentation: {
+                    navigateToNewSession: entry => {
+                        accepted = input.sideChat.openDraft(scope, {
+                            params: buildNewSessionSeedRoute(entry, scope).params, recordRef,
+                        });
+                    },
+                } });
+                return result.kind === 'opened' && !accepted ? { kind: 'stale', reason: 'host_retired' } : result;
+            },
+        })(parsed.data.seed, options);
     };
 }

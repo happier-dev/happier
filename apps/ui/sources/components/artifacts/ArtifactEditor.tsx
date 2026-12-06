@@ -1,11 +1,14 @@
 import * as React from 'react';
 import { View, type LayoutChangeEvent } from 'react-native';
+import { z } from 'zod';
 import { HAPPIER_FIELD_BOX_METRICS, HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { ArtifactHeaderMetadataV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
-import type { CodeEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
+import { usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
+import type { CurrentUiContextMountedEnrichment } from '@/components/appShell/currentUiContext/currentUiContextModel';
+import type { TextEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
 import { MarkdownCodeEditorField } from '@/components/ui/markdown/editor/MarkdownCodeEditorField';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -28,6 +31,8 @@ import { ArtifactView } from './ArtifactView';
 import { presentArtifactActionFailure } from './artifactActionFailure';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 
+const mountedEditInput = z.strictObject({ expectedText: z.string(), replacement: z.string() });
+
 /**
  * Writing a document: its title edited in the page header, its body below, one Save. A save the
  * server refuses for a budget keeps every edit and names the size and the cap (lab A8p).
@@ -47,7 +52,52 @@ export function ArtifactEditor(props: Readonly<{ artifact: DecryptedArtifact | n
     const [saving, setSaving] = React.useState(false);
     const [quota, setQuota] = React.useState<ArtifactQuota | null>(null);
     const [conflict, setConflict] = React.useState(false);
-    const editorRef = React.useRef<CodeEditorHandle | null>(null);
+    const editorRef = React.useRef<TextEditorHandle | null>(null);
+    const lastAgentEdit = React.useRef<Readonly<{ before: string; after: string }> | null>(null);
+    const draftId = React.useId();
+    const canEditText = mode === 'new' || (opening?.isDecrypted === true && typeof opening.body === 'string');
+    const mountedContext = React.useMemo<CurrentUiContextMountedEnrichment | null>(() => {
+        if (!scope || !canEditText) return null;
+        const unavailable = () => ({ ok: false as const, code: 'unavailable' as const });
+        return {
+            recordRef: opening ? { kind: 'artifact', id: opening.id } : { kind: 'artifact-draft', id: draftId },
+            entity: { kind: 'artifact', label: t('artifacts.bodyLabel') },
+            commands: [{
+                title: t('common.edit'),
+                description: 'Replace the draft text using expectedText and replacement. The expected text must match the current draft.',
+                command: { kind: 'hostLocal', invoke: async ({ input, signal }) => {
+                    const edit = mountedEditInput.safeParse(input);
+                    if (!edit.success) return { ok: false, code: 'denied', errorCode: 'invalid_parameters' };
+                    const editor = editorRef.current;
+                    if (!editor?.runCommand) return unavailable();
+                    await editor.flushPendingChange();
+                    if (signal.aborted || editorRef.current !== editor) return unavailable();
+                    if (editor.getValue() !== edit.data.expectedText) return { ok: false, code: 'denied', errorCode: 'version_mismatch' };
+                    if (edit.data.expectedText === edit.data.replacement) return { ok: true };
+                    editor.runCommand({ replaceDocument: edit.data.replacement });
+                    await editor.flushPendingChange();
+                    lastAgentEdit.current = { before: edit.data.expectedText, after: edit.data.replacement };
+                    return { ok: true };
+                } },
+            }, {
+                title: t('common.undo'),
+                command: { kind: 'hostLocal', invoke: async ({ signal }) => {
+                    const editor = editorRef.current;
+                    if (!editor?.runCommand) return unavailable();
+                    await editor.flushPendingChange();
+                    if (signal.aborted || editorRef.current !== editor) return unavailable();
+                    const edit = lastAgentEdit.current;
+                    if (!edit) return unavailable();
+                    if (editor.getValue() !== edit.after) return { ok: false, code: 'denied', errorCode: 'version_mismatch' };
+                    editor.runCommand({ replaceDocument: edit.before });
+                    lastAgentEdit.current = null;
+                    await editor.flushPendingChange();
+                    return { ok: true };
+                } },
+            }],
+        };
+    }, [canEditText, draftId, opening, scope]);
+    usePublishCurrentUiContext(mountedContext);
     const initialFocusRequested = React.useRef(false);
     // Engines boot after the page mounts. Ask once when the active surface can accept focus;
     // a mode switch must not take the cursor back from the title or another control.

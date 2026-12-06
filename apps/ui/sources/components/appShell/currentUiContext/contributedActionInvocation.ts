@@ -1,7 +1,7 @@
 import { arePluginMachineExecutionOriginsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { withActionAutomationNoticesV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { createPluginSurfaceActionFailureError } from '@/components/plugins/surfaces/actionFailure';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
@@ -246,6 +246,7 @@ export async function executeCapturedScopeContributedAction(
         } : {}),
         ...(request.signal ? { signal: request.signal } : {}), isCurrent,
     });
-    if (outcome.ok) return { ok: true, result: outcome.result };
-    return { ok: false, ...normalizeActionExecutorThrownError(createPluginSurfaceActionFailureError(outcome)) };
+    if (outcome.ok) return withActionAutomationNoticesV1({ ok: true, result: outcome.result }, outcome.automationNotices);
+    return withActionAutomationNoticesV1({ ok: false,
+        ...normalizeActionExecutorThrownError(createPluginSurfaceActionFailureError(outcome)) }, outcome.automationNotices);
 }

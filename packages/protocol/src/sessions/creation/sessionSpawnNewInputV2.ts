@@ -28,6 +28,7 @@ import { SessionDiscussionParticipantV1Schema } from './sessionDiscussionPartici
 import { SessionAttestedContextV1Schema } from './sessionAttestedContextV1.js';
 import { SessionSectionPlacementV1Schema } from './sessionSpawnNewResultV1.js';
 import { PluginUiNewSessionSeedOriginV1Schema } from '../../plugins/ui/newSessionSeedOrigin.js';
+import { SideChatCurrentUiRouteV1Schema } from '../../plugins/ui/currentUiContextRoute.js';
 import { MachineSetupPlanInputV1Schema } from '../../machines/managed/actionsV1.js';
 import { AgentInstallJobConsentSchema } from '../../daemon/agentInstallJobs.js';
 import { SessionPlacementSelectionV1Schema, SessionProjectFilesSourceV1Schema } from './sessionPlacementSelectionV1.js';
@@ -107,6 +108,8 @@ export const SessionSpawnNewInputV2BaseSchema = lazyZodSchema(() => z.strictObje
   observeSessionCommit: z.optional(z.literal(true)),
   /** Owner-private original authoring destination, negotiated with the target daemon. */
   authoringOrigin: z.optional(PluginUiNewSessionSeedOriginV1Schema),
+  /** Private opening App renderer supplied by an authenticated person's launch. */
+  sideChatUiRouteV1: z.optional(SideChatCurrentUiRouteV1Schema),
   /** Host-owned identity facts persisted at ordinary Session birth. */
   identity: zMini.optional(SessionIdentityAdditionsV1Schema),
   /** Plugin-only, immutable integrator facts; never authored by an Agent or token. */
@@ -269,13 +272,13 @@ export function projectSessionSpawnNewActionInputV2(input: SessionSpawnNewInputV
   } } : {}) };
 }
 
-export const SessionSpawnNewActionAgentAuthoringInputV2Schema = lazyZodSchema(() => z.partial(z.omit(SessionSpawnNewActionInputV2BaseSchema, { observeSessionCommit: true, isolationOverride: true }), {
+export const SessionSpawnNewActionAgentAuthoringInputV2Schema = lazyZodSchema(() => z.partial(z.omit(SessionSpawnNewActionInputV2BaseSchema, { observeSessionCommit: true, isolationOverride: true, sideChatUiRouteV1: true }), {
   executionTarget: true,
   agentTarget: true,
 }).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn)));
 
 /** Session Agents may inherit these choices; the start owner resolves them before creation admission. */
-export const SessionSpawnNewAgentAuthoringInputV2Schema = lazyZodSchema(() => z.partial(z.omit(SessionSpawnNewInputV2BaseSchema, { observeSessionCommit: true, isolationOverride: true }), {
+export const SessionSpawnNewAgentAuthoringInputV2Schema = lazyZodSchema(() => z.partial(z.omit(SessionSpawnNewInputV2BaseSchema, { observeSessionCommit: true, isolationOverride: true, sideChatUiRouteV1: true }), {
   executionTarget: true,
   agentTarget: true,
 }).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn)));
@@ -285,7 +288,7 @@ export const SessionSpawnNewAgentAuthoringInputV2Schema = lazyZodSchema(() => z.
  * server-start transport consumes this exact projection without owning a
  * second Session input schema.
  */
-export const SessionServerStartSpawnDraftV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.omit(SessionSpawnNewInputV2BaseSchema, {
+export const SessionServerStartSpawnDraftV1Schema: z.ZodMiniObject<(ReturnType<typeof z.omit<typeof SessionSpawnNewInputV2BaseSchema, { creationKey: true; observeSessionCommit: true; initialInput: true; environmentVariables: true; agentArgs: true; attestedContext: true; authoringOrigin: true; sideChatUiRouteV1: true }>>)['shape'], z.core.$strict> = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.omit(SessionSpawnNewInputV2BaseSchema, {
   creationKey: true,
   observeSessionCommit: true,
   initialInput: true,
@@ -293,9 +296,10 @@ export const SessionServerStartSpawnDraftV1Schema = lazyZodSchema(() => (<T exte
   agentArgs: true,
   attestedContext: true,
   authoringOrigin: true,
+  sideChatUiRouteV1: true,
 })).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn)));
 
 export type SessionServerStartSpawnDraftV1 = Omit<
   SessionSpawnNewInputV2,
-  'creationKey' | 'observeSessionCommit' | 'initialInput' | 'environmentVariables' | 'agentArgs' | 'attestedContext' | 'authoringOrigin'
+  'creationKey' | 'observeSessionCommit' | 'initialInput' | 'environmentVariables' | 'agentArgs' | 'attestedContext' | 'authoringOrigin' | 'sideChatUiRouteV1'
 >;

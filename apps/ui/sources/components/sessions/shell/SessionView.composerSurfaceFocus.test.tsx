@@ -5,7 +5,7 @@ import { createReactNavigationNativeMock } from '@/dev/testkit/mocks/reactNaviga
 import renderer from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen as renderCanonicalScreen } from '@/dev/testkit/render/renderScreen';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import type { PluginUiHostApiRequestEnvelopeV1 } from '@happier-dev/protocol/plugins/ui';
@@ -225,6 +225,8 @@ const { storage: shellStorage } = await import('@/sync/domains/state/storage');
 const { installSessionPaneRuntimeTestHarness } = await import('../panes/sessionPaneRuntimeTestHarness');
 const accountRuntime = installSessionPaneRuntimeTestHarness();
 const { SessionView } = await import('./SessionView');
+const { SessionInPane } = await import('../panes/SessionInPane');
+const { getFocusedSessionAddress } = await import('@/sync/domains/session/sessionSurfaceVisibility');
 const { NewSessionShellHostProvider, useNewSessionShellHost } = await import('../new/navigation/newSessionEntry');
 const { Pressable } = await import('react-native');
 const {
@@ -287,7 +289,8 @@ describe('SessionView composer surface focus', () => {
   beforeEach(async () => {
     sessionState.session = createSessionFixture({
       id: 's1', serverId: accountRuntime.serverId, active: true,
-      metadata: { machineId: 'm1', host: 'test-home', flavor: 'codex', path: '/tmp', homeDir: '/tmp' },
+      metadata: { machineId: 'm1', host: 'test-home', flavor: 'codex', path: '/tmp', homeDir: '/tmp',
+        sideChatUiRouteV1: { rendererId: 'previous-renderer' } },
       agentState: { controlledByUser: true },
     });
     shellStorage.setState({
@@ -423,6 +426,100 @@ describe('SessionView composer surface focus', () => {
     await full.unmount();
     expect(readSessionComposerPresentationTargetAtAddress(address)).toBeNull();
   });
+
+  it('moves one writable composer and its draft between Side Chat, the route and Peek', async () => {
+    const address = { serverId: accountRuntime.serverId, sessionId: 's1' };
+    shellStorage.getState().applySessions([{
+      ...sessionState.session,
+      pendingPermissionRequestCount: 1,
+      agentStateVersion: sessionState.session.agentStateVersion + 1,
+      agentState: {
+        controlledByUser: true,
+        requests: { 'side-chat-permission': { tool: 'Read', arguments: {}, createdAt: 1 } },
+      },
+    }]);
+    function Presentations({ main, peek = false }: { main: false | 'chat' | 'files'; peek?: boolean }) {
+      return <>
+        {main ? <SessionView id={address.sessionId} routeServerId={address.serverId} surfaceFocusedOverride surfaceVisibleOverride
+          contentOverride={main === 'files' ? <React.Fragment /> : undefined} /> : null}
+        {peek ? <SessionInPane {...address} active composer /> : null}
+        <SessionInPane {...address} active composer placement="sideChat" focused={!peek} />
+      </>;
+    }
+    const screen = await renderScreen(<Presentations main={false} />);
+    const composers = () => screen.tree.findAllByType('AgentInput' as never);
+    const composer = () => {
+      expect(composers()).toHaveLength(1);
+      return composers()[0]!;
+    };
+    try {
+      expect(screen.findByTestId('session-in-pane:s1')).not.toBeNull();
+      expect(composer().props.canApprovePermissions).toBe(true);
+      expect(composer().props.permissionRequests).toEqual([expect.objectContaining({ id: 'side-chat-permission' })]);
+      await renderer.act(async () => composer().props.onChangeText('Draft written in Side Chat'));
+      const sideChatTarget = readSessionComposerPresentationTargetAtAddress(address);
+      expect(sideChatTarget?.submitDraft).toBeTypeOf('function');
+
+      await screen.update(<Presentations main="chat" />);
+      expect(screen.findByTestId('session-in-pane:s1')).toBeNull();
+      expect(composer().props.value.getPrompt()).toBe('Draft written in Side Chat');
+      expect(composer().props.canApprovePermissions).toBe(true);
+      expect(composer().props.permissionRequests).toEqual([expect.objectContaining({ id: 'side-chat-permission' })]);
+      await expect(sideChatTarget?.submitDraft?.(undefined)).resolves.toMatchObject({
+        ok: false, errorCode: 'session_input_target_unavailable',
+      });
+
+      await screen.update(<Presentations main="chat" peek />);
+      expect(composer().props.value.getPrompt()).toBe('Draft written in Side Chat');
+
+      await screen.update(<Presentations main={false} peek />);
+      expect(composer().props.value.getPrompt()).toBe('Draft written in Side Chat');
+
+      await screen.update(<Presentations main={false} />);
+      expect(screen.findByTestId('session-in-pane:s1')).not.toBeNull();
+      expect(composer().props.value.getPrompt()).toBe('Draft written in Side Chat');
+
+      await screen.update(<Presentations main="files" />);
+      expect(screen.findByTestId('session-in-pane:s1')).not.toBeNull();
+      expect(composer().props.value.getPrompt()).toBe('Draft written in Side Chat');
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('keeps local Side Chat focus out of the foreground Session identity', async () => {
+    const address = { serverId: accountRuntime.serverId, sessionId: 's1' };
+    const screen = await renderScreen(<SessionInPane {...address} active composer placement="sideChat" />);
+    try {
+      // The pane is open and can receive input, but the foreground reader has no Session route.
+      expect(screen.tree.findAllByType('AgentInput' as never)).toHaveLength(1);
+      expect(getFocusedSessionAddress()).toBeNull();
+      await screen.update(surfaceElement({ surfaceFocused: true }));
+      expect(getFocusedSessionAddress()).toEqual(address);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('lets a Team viewer read the Side Chat without providing a writable composer', async () => {
+    const address = { serverId: accountRuntime.serverId, sessionId: 's1' };
+    shellStorage.getState().applySessions([{
+      ...sessionState.session,
+      access: {
+        ...createSessionAccessFixture('view'),
+        sources: [{ kind: 'team', teamId: 'team-viewers', requiredByTeamPolicy: true }],
+      },
+    }]);
+    const screen = await renderScreen(<SessionInPane {...address} active composer placement="sideChat" />);
+    try {
+      expect(screen.tree.findAllByType('AgentContentView' as never)).toHaveLength(1);
+      expect(screen.tree.findAllByType('AgentInput' as never)).toHaveLength(0);
+      expect(readSessionComposerPresentationTargetAtAddress(address)?.submitDraft).toBeUndefined();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('stops being the active composer once its mounted surface is no longer focused', async () => {
     const screen = await renderSessionSurface({ surfaceFocused: true });
     await renderer.act(async () => {

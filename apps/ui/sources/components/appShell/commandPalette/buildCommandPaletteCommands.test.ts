@@ -112,8 +112,9 @@ it('lists mounted keyboard commands with their personal binding and invokes thei
     const commands = buildCommandPaletteCommands({
         sessionsById: {}, isDev: false, activeSessionId: 'session-a',
         features: { executionRunsEnabled: false, voiceEnabled: false },
-        shortcutLabels: { 'session.panel.files.open': 'Ctrl+Shift+F', 'shortcutsHelp.open': '?' },
-        keyboardCommands: { isAvailable: id => id === 'session.panel.files.open' || id === 'sessionList.source.toggle' || id === 'shortcutsHelp.open',
+        shortcutLabels: { 'session.panel.files.open': 'Ctrl+Shift+F', 'shortcutsHelp.open': '?', 'sideChat.switcher.open': 'Ctrl+Shift+Y' },
+        keyboardCommands: { isAvailable: id => id === 'session.panel.files.open' || id === 'sessionList.source.toggle'
+            || id === 'shortcutsHelp.open' || id === 'sideChat.switcher.open',
             execute: id => { selected.push(id); return true; } },
         nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
         actions: { execute: async () => ({ ok: true }) }, alert: () => {},
@@ -125,7 +126,10 @@ it('lists mounted keyboard commands with their personal binding and invokes thei
     const help = commands.find(command => command.id === 'shortcutsHelp.open');
     expect(help?.shortcut).toBe('?');
     await help!.action();
-    expect(selected).toEqual(['session.panel.files.open', 'sessionList.source.toggle', 'shortcutsHelp.open']);
+    const sideChat = commands.find(command => command.id === 'sideChat.switcher.open');
+    expect(sideChat).toMatchObject({ title: t('sideChat.openSwitcher'), shortcut: 'Ctrl+Shift+Y' });
+    await sideChat!.action();
+    expect(selected).toEqual(['session.panel.files.open', 'sessionList.source.toggle', 'shortcutsHelp.open', 'sideChat.switcher.open']);
     expect(commands.some(command => command.id === 'session.panel.git.open')).toBe(false);
 });
 

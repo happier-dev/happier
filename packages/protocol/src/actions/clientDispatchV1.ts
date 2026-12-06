@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { ACTION_INVOKE_ACTION_ID_V1, ACTION_ID_FAMILIES_V1, ActionIdSchema, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, SESSION_PENDING_SEND_NOW_ACTION_ID_V1, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1, type ActionId } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, ACTION_ID_FAMILIES_V1, ActionIdSchema, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, isCurrentUiContextActionId, SESSION_PENDING_SEND_NOW_ACTION_ID_V1, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1, type ActionId } from './actionIds.js';
 import { ActionSurfaceSchema, ActionRequiredAuthoritySchema, getActionSpec, requiresRequesterAppReview, resolveActionExecutionPlacementForInput } from './actionSpecs.js';
 import type { ActionExecuteResult, ActionExecutorContext } from './executor/types.js';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema, type ActionExecuteFailure } from './actionExecutionResult.js';
@@ -25,6 +25,8 @@ import { computeActionInputApprovalDigestV1 } from './decisionAuthority.js';
 import { TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1 } from '../teams/credentials/actionIdsV1.js';
 import { PERSONAL_HOME_CREATE_ACTION_ID_V1 } from './specs/machineConnectionActionIdsV1.js';
 import { LOCAL_CLI_PATH_EXPOSURE_SET_ACTION_ID_V1 } from './specs/localDaemonServiceActionIdsV1.js';
+import { SideChatCurrentUiRouteV1Schema } from '../plugins/ui/currentUiContextRoute.js';
+export { SideChatCurrentUiRouteV1Schema, type SideChatCurrentUiRouteV1 } from '../plugins/ui/currentUiContextRoute.js';
 export { withoutClientActionInput } from './clientActionInput.js';
 
 /** One deterministic recovery contract for every client-placed Action family. */
@@ -115,10 +117,13 @@ export function isMountedWorkReadClientRpcMethod(method: string): boolean {
   catch { return false; }
 }
 
-/** Current UI reads advertise only from an App that can presently disclose a snapshot. */
+/** Ordinary current-UI reads advertise only from a mounted App responder. */
 export function currentUiContextReadClientRpcMethod(): string {
   return `${RPC_METHODS.UI_ACTION_EXECUTE}.current-context.read`;
 }
+
+/** The exact opener connection answers this room without native focus selection. */
+export const SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD = `${RPC_METHODS.UI_ACTION_EXECUTE}.current-context.side-chat`;
 
 /** Opaque command ids bind follow-up execution to the App that produced the descriptor. */
 export function currentUiContextCommandClientRpcMethod(commandId: string): string {
@@ -126,7 +131,7 @@ export function currentUiContextCommandClientRpcMethod(commandId: string): strin
 }
 
 export function isCurrentUiContextClientRpcMethod(method: string): boolean {
-  if (method === currentUiContextReadClientRpcMethod()) return true;
+  if (method === currentUiContextReadClientRpcMethod() || method === SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD) return true;
   const prefix = `${RPC_METHODS.UI_ACTION_EXECUTE}.current-context.command.`;
   if (!method.startsWith(prefix)) return false;
   try {
@@ -156,6 +161,7 @@ export const UiActionDispatchRequestV1Schema = lazyZodSchema(() => z.strictObjec
     callerPermissionMode: ApprovalExecutionOriginV1Schema.shape.callerPermissionMode,
     causalPermissionAuthority: ApprovalExecutionOriginV1Schema.shape.causalPermissionAuthority,
     actionRequestId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+    sideChatUiRouteV1: z.optional(SideChatCurrentUiRouteV1Schema),
     externalActionCredential: z.optional(z.strictObject({
       accountId: z.string().check(z.minLength(1)), principalId: z.string().check(z.minLength(1)), credentialId: z.string().check(z.minLength(1)),
       grant: ApiTokenGrantV1Schema,
@@ -172,6 +178,9 @@ export const UiActionDispatchRequestV1Schema = lazyZodSchema(() => z.strictObjec
     ctx.addIssue({ code: 'custom', message: 'Invalid client Action', path: ['input'] });
   }
   const children = request.context.admittedHostReviewedChildren;
+  if (request.context.sideChatUiRouteV1 && !isCurrentUiContextActionId(request.actionId)) {
+    ctx.addIssue({ code: 'custom', message: 'Side Chat route belongs to a current-UI Action', path: ['context', 'sideChatUiRouteV1'] });
+  }
   if (children && (children.parentActionId !== request.actionId
     || children.parentInputDigest !== computeActionInputApprovalDigestV1(request.actionId, request.input))) {
     ctx.addIssue({ code: 'custom', message: 'Reviewed children belong to another parent input', path: ['context', 'admittedHostReviewedChildren'] });
@@ -186,12 +195,13 @@ export function buildUiActionDispatchRequestV1(request: Readonly<{
   sessionId?: string;
 }>): UiActionDispatchRequestV1 {
   const shape = UiActionDispatchRequestV1Schema.shape.context.shape;
-  const { callerPermissionMode, causalPermissionAuthority, defaultSessionId, defaultSessionMachineId, ...hostContext } = request.context;
+  const { callerPermissionMode, causalPermissionAuthority, defaultSessionId, defaultSessionMachineId, sideChatUiRouteV1, ...hostContext } = request.context;
   // Only the executor's closed admission supplies these facts, never a caller's context projection.
   const context = { ...Object.fromEntries(Object.entries(hostContext)
     .filter(([key]) => key !== 'admittedHostReviewedChildren' && Object.hasOwn(shape, key))),
     ...(defaultSessionId == null ? {} : { defaultSessionId }),
     ...(defaultSessionMachineId == null ? {} : { defaultSessionMachineId }),
+    ...(sideChatUiRouteV1 && isCurrentUiContextActionId(request.actionId) ? { sideChatUiRouteV1 } : {}),
     // The staged permission Action is new to this wire. Keep existing Actions readable by older clients.
     ...(request.actionId === SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 ? {
       ...(callerPermissionMode === undefined ? {} : { callerPermissionMode }),
