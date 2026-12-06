@@ -268,12 +268,12 @@ export async function readGitHubTeamMembershipObservation(
     }>,
 ): Promise<GitHubTeamMembershipObservation> {
     const teamIds = [...new Set(params.githubTeamIds)];
-    const organizationId = toSafeInstallationId(params.githubOrganizationId);
+    const organizationId = toSafeGitHubId(params.githubOrganizationId);
     if (organizationId === null) return { status: "incomplete" };
     const parsedIds = teamIds.map((id) => {
         if (!/^[1-9][0-9]*$/u.test(id)) return null;
         const value = BigInt(id);
-        return toSafeInstallationId(value);
+        return toSafeGitHubId(value);
     });
     if (parsedIds.some((id) => id === null)) return { status: "incomplete" };
     if (teamIds.length === 0) return { status: "complete", activeTeamIds: [] };
