@@ -896,6 +896,22 @@ describe('Work and Coach widget bodies', () => {
       await hook.unmount();
     } finally { storage.setState(previous, true); }
   });
+  it('omits a never-resolved Machine name from the Project ledger until the inventory names it', async () => {
+    const previous = storage.getState();
+    const machine = createMachineFixture({ id: 'machine' });
+    storage.setState({ machines: {}, machineDisplayById: {}, sessionListRowsByServerId: {} });
+    try {
+      storage.getState().applyMachines([{ ...machine, metadata: null, availability: undefined }]);
+      const ledger = await renderScreen(<UsageProjectLedgerWidget {...props}
+        id="usage_project_ledger" testID="pending-machine-ledger" />);
+      expect(ledger.getTextContent()).not.toContain(t('common.loading'));
+      await act(async () => storage.getState().applyMachines([{ ...machine,
+        metadata: { ...machine.metadata!, displayName: 'Named computer' } }]));
+      expect(ledger.getTextContent()).toContain('Named computer');
+      await ledger.unmount();
+    } finally { storage.setState(previous, true); }
+  });
+
   it('keeps the Session-published Machine name in Work and Session meta when the Home inventory is unavailable', async () => {
     const previous = storage.getState();
     const serverId = actionHome!.homes.work!.id;

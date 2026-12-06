@@ -23,7 +23,7 @@ import { usageActiveDayBasis } from './usageChartHost';
 import { usageComparison } from '../usageComparisonPresentation';
 import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
 import { isMonetaryUsageFact } from '@happier-dev/protocol/usage/usageCostFacts';
-import { readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { readUsageCoverageTotalBound, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
 import { UsageCostBasisChip } from './UsageModelPrices';
 import { usagePeriodSummaryColumns, usagePeriodSummaryStyles } from './usageBodyReadingRoom';
@@ -37,6 +37,10 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
   const { theme } = useUnistyles();
   const chartTheme = useUsagePluginTheme();
   const view = useUsageAnalyticsView(props.slice, props.query);
+  const accounting = props.slice.accounting;
+  const previousAccounting = props.slice.comparison?.accounting;
+  const unknown = isUnwitnessedPeriod(accounting);
+  const previousUnknown = isUnwitnessedPeriod(previousAccounting);
   const previousCost = useUsageComparisonCost(props.slice, props.query.costBasis,
     props.query.metric === 'cost' ? view?.pageCost.selection : null);
   const { period } = useUsageCardCaptionFacts(props.query);
@@ -56,25 +60,25 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
   const costCaption = usagePageCostCaption(selectedCost, props.query.sources);
   // A total over coverage that can only be missing usage is a lower bound: "at least". One that may be off either way
   // keeps the partial word in its caption (design clarity 1203 §3.3).
-  const coverage = props.slice.accounting?.coverage;
+  const coverage = accounting?.coverage;
   const qualifier = (measure: 'tokens' | 'cost') =>
     readUsageCoverageTotalBound(coverage, measure) === 'at_least' ? t('usage.board.page.atLeast') : undefined;
   const formatCost = (value: number) => formatUsageCost(value, currency);
   // The money's basis is a chip beside it rather than a caption; a cost the owner could not total keeps its reason.
-  const costBasisChip = !basisOnPage && selectedCost.unavailableReason === null && selectedCost.selection && selectedCost.amountUsd !== null
+  const amount = unknown ? null : selectedCost.amountUsd;
+  const costBasisChip = !basisOnPage && selectedCost.unavailableReason === null && selectedCost.selection && amount !== null
     ? <UsageCostBasisChip slice={props.slice} kind={selectedCost.selection.kind}
       appCalls={appCalls}
-      figure={[qualifier('cost'), formatCost(selectedCost.amountUsd)].filter(Boolean).join(' ')}
+      figure={[qualifier('cost'), formatCost(amount)].filter(Boolean).join(' ')}
       testID={`${props.testID}.cost.basis`} /> : null;
-  const costFigureCaption = costBasisChip || basisOnPage ? undefined : costCaption;
+  const costFigureCaption = unknown || costBasisChip || basisOnPage ? undefined : costCaption;
   // The measured token figure is the analytics owner's (`resolveUsageMeasuredTokens`): the reported total, or else
   // the sum of the parts agents reported. "At least" qualifies it; how it was added up is the header Details' (80B M2).
-  const tokens = view.hero.totalTokens;
-  const current = cost ? selectedCost.amountUsd : tokens;
-  const previousAccounting = props.slice.comparison?.accounting;
+  const tokens = unknown ? null : view.hero.totalTokens;
+  const current = cost ? amount : tokens;
   // A measured floor in either period cannot establish an exact change.
   const previousTokens = previousAccounting ? resolveUsageMeasuredTokens(previousAccounting.totals.tokens) : null;
-  const previous = previousAccounting
+  const previous = previousAccounting && !previousUnknown
     ? cost
       ? previousCost
       : view.hero.totalTokensFromParts || previousTokens?.fromParts ? null : previousAccounting.totals.tokens.total
@@ -90,9 +94,7 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
   const intervals = measuredIntervals?.coverage === 'complete_for_supplied_facts' ? measuredIntervals : null;
   const subline = [
     comparison !== null ? t('usage.board.page.vsPrevious') : null,
-    t('usage.board.page.sessionsCount', {
-      count: view.hero.sessions.toLocaleString(),
-    }),
+    unknown ? null : t('usage.board.page.sessionsCount', { count: view.hero.sessions.toLocaleString() }),
     // Only beside what you paid: when the Cost column shows the same API-priced amount, the line would say it twice
     // (design clarity 1203 #10).
     !cost && invoice?.amountUsd != null && apiEquivalent?.amountUsd != null
@@ -117,9 +119,9 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
       stats.push(invoice?.amountUsd != null
         ? { id: 'paid', label: t('usage.board.page.youPaid'), value: invoice.amountUsd,
           valueFormatter: (value) => formatUsageCost(value, currency), caption: usageCostKindPhrase('invoice') }
-        : { id: 'cost', label: t('usage.cost'), value: selectedCost.amountUsd,
+        : { id: 'cost', label: t('usage.cost'), value: amount,
           valueFormatter: formatCost, caption: costFigureCaption, basis: costBasisChip,
-          ...(selectedCost.amountUsd !== null && qualifier('cost') ? { qualifier: qualifier('cost') } : {}) });
+          ...(amount !== null && qualifier('cost') ? { qualifier: qualifier('cost') } : {}) });
     else if (column === 'merged')
       stats.push({ id: 'merged', label: t('usage.board.page.mergedPrs'), value: merged,
         // A measured figure, a zero included, says what counted it.
@@ -144,7 +146,7 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
           id: 'total',
           label: cost ? t('usage.cost') : t('usage.tokens'),
           value: current ?? UNKNOWN_VALUE,
-          caption: cost ? costFigureCaption : current === null ? t('common.unavailable') : undefined,
+          caption: cost ? costFigureCaption : current === null && !unknown ? t('common.unavailable') : undefined,
           ...(cost && costBasisChip ? { basis: costBasisChip } : {}),
           ...(current !== null && qualifier(cost ? 'cost' : 'tokens') ? { qualifier: qualifier(cost ? 'cost' : 'tokens') } : {}),
           // An unknown total is the quiet dash alone: "— tokens" would read as a measured figure.
@@ -173,3 +175,8 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
 
 
 const UNKNOWN_VALUE = '—';
+
+/** The empty aggregate's additive zero cannot establish a total when coverage is unknown. */
+function isUnwitnessedPeriod(accounting: UsageAnalyticsQueryResponse | undefined): boolean {
+  return accounting?.totals.eventCount === 0 && accounting.coverage?.status === 'unknown';
+}

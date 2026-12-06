@@ -7,7 +7,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { useMachineDisplayById } from '@/sync/store/hooks';
-import { getSessionMachineLabel, resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
+import { getSessionMachineLabel, isMachineDisplayNamePending, resolveMachineDisplayNames, type MachineNameSource } from '@/utils/sessions/machineDisplayNames';
 import { formatUsageCalendarDate } from '@/sync/domains/usage/usageCalendarPresentation';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
@@ -141,13 +141,21 @@ export function useUsageWorkSessionNavigation(
       const metadata = renderables?.[row.sessionId]?.metadata;
       return metadata?.machineId && metadata.host?.trim() ? [[metadata.machineId, metadata] as const] : [];
     }));
-    return Object.fromEntries([...resolveMachineDisplayNames([...Object.values(displays),
-      ...[...referenced].filter(id => !displays[id]).map(id => {
-        const session = sessionMachines.get(id);
-        return session?.host?.trim()
-          ? { id, metadata: { displayName: getSessionMachineLabel({ machineId: id, machine: null, session }) } }
-          : { id, absence: 'unlisted' as const };
-      })])].filter(([id]) => referenced.has(id)));
+    const candidates = new Map<string, MachineNameSource>(Object.entries(displays));
+    for (const id of referenced) {
+      const display = displays[id];
+      if (display && !isMachineDisplayNamePending(display)) continue;
+      const session = sessionMachines.get(id);
+      if (session) {
+        candidates.set(id, { id, metadata: { displayName: getSessionMachineLabel({ machineId: id, machine: null, session }) } });
+      } else if (display) {
+        // A Work fact line can omit the place while its name is unknown.
+        candidates.delete(id);
+      } else {
+        candidates.set(id, { id, absence: 'unlisted' });
+      }
+    }
+    return Object.fromEntries([...resolveMachineDisplayNames([...candidates.values()])].filter(([id]) => referenced.has(id)));
   }, [sessions, machineIds, renderables]));
   // Fact lines retain the Machine owner's distinction between same-named registrations.
   const machinePlace = React.useCallback((ids: readonly string[]) =>

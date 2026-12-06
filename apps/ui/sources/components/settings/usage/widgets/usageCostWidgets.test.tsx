@@ -289,6 +289,23 @@ describe('one selected money basis across Usage bodies', () => {
     expect(screen.findHostByTestId('unknown-summary.hero')?.props.accessibilityLabel).toContain(`${t('usage.tokens')}: 0`);
   });
 
+  it('distinguishes an empty accounting rollup with unknown coverage from a measured zero', async () => {
+    const base = mountedCosts(false, 0);
+    const query = normalizeUsageQuery({ ...base.query, metric: 'tokens', session: 's' });
+    const measured = base.slice.accounting!;
+    const coverage = { status: 'unknown' as const, reasons: [], missingDimensions: [],
+      range: { startMs: 0, endMs: day, complete: false }, ranked: [], sources: [] };
+    const accounting = { v: 1 as const, coverage, totals: { ...measured.totals, eventCount: 0 } };
+    const summary = (accounting: typeof measured) => <UsagePeriodSummaryWidget {...base} query={query}
+      slice={{ ...base.slice, accounting }} id="usage_period_summary" testID="empty-session-summary" />;
+    const screen = await renderScreen(summary(accounting));
+    const hero = () => screen.findAllByType(HappierDataMetric).find(node => node.props.testID === 'empty-session-summary.hero')!;
+    expect(hero().props).toMatchObject({ value: '—', unit: undefined });
+    expect(hero().props.qualifier).toBeUndefined();
+    await screen.update(summary({ ...measured, coverage }));
+    expect(hero().props).toMatchObject({ value: 0, unit: t('usage.board.page.tokensUnit') });
+  });
+
   it('leads the period summary with the measured token parts when no agent reported a total (USAGE-ACCEPT #13)', async () => {
     const base = mountedCosts();
     const partTokens = { input: 6900, output: 16, reasoning: null, cacheRead: 0, cacheWrite: 0, total: null };
