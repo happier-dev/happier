@@ -2,8 +2,8 @@ import { resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { observeWorkerFilesystem } from '../../apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs';
 
-// Systemic's controller recovery floor after the November 25 disk exhaustion.
-const CONTROLLER_DISK_FLOOR_BYTES = 30 * 1024 ** 3;
+import { CONTROLLER_DISK_FLOOR_BYTES } from './commitGateDiskFloor.mjs';
+
 export const COMMIT_GATE_DISK_LOW = 'COMMIT_GATE_DISK_LOW';
 
 export function commitGateScratchRoot(env = process.env) {

@@ -1945,6 +1945,7 @@ async function controllerDeclarationFixture(t, { lockfile } = {}) {
   await write('apps/stack/scripts/perf/entry-graphs.mjs',
     "export const ENTRY_GRAPHS = [{ id: 'cli', entry: 'apps/cli/src/index.ts' }];\n");
   await write('packages/protocol/tsconfig.json', JSON.stringify({ compilerOptions: { declaration: true } }));
+  await write('packages/protocol/unchanged.txt', 'tracked comparison input\n');
   if (lockfile) {
     await write('pnpm-workspace.yaml', 'packages:\n  - packages/*\n');
     await write('pnpm-lock.yaml', lockfile);
@@ -1961,7 +1962,7 @@ shift 2
 exec "${process.execPath}" "${entry}" "$@"
 `, 0o755);
   await write('scripts/workspaces/runTypeScriptCli.mjs', `
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { shouldRouteTypeScriptCliThroughHstack } from ${JSON.stringify(new URL('./resolveTypeScriptCliInvocation.mjs', import.meta.url).href)};
 if (shouldRouteTypeScriptCliThroughHstack({ args: process.argv.slice(2), env: process.env })) process.exit(98);
@@ -1973,6 +1974,15 @@ if (process.env.TEST_DECLARATION_COMPILER === 'wait') {
 }
 const comparison = resolve(process.cwd(), '../../../..');
 if (readdirSync(comparison).length !== 1) throw new Error('parent and candidate trees occupy disk at the same time');
+if (process.env.TEST_DECLARATION_REUSE) {
+  const inode = String(statSync('unchanged.txt').ino);
+  if (!source.includes('= 41')) {
+    writeFileSync(process.env.TEST_DECLARATION_REUSE, inode);
+    writeFileSync('compiler-scratch.txt', 'one side only');
+  } else if (readFileSync(process.env.TEST_DECLARATION_REUSE, 'utf8') !== inode || existsSync('compiler-scratch.txt')) {
+    throw new Error('the comparison must reuse unchanged files and remove generated files between sides');
+  }
+}
 if (source.includes('= 99')) process.exit(97);
 if (source.includes('from-new-workspace')) {
   const selected = readFileSync('node_modules/@happier-dev/new-package/src/index.ts', 'utf8');
@@ -2003,17 +2013,23 @@ if (source.includes('= 41') && process.argv[process.argv.indexOf('-p') + 1] !== 
     repo, trees: [git('rev-parse', `${candidate}^^{tree}`), git('rev-parse', `${candidate}^{tree}`)],
     packages: ['packages/protocol'], sides: ['base', 'head'],
   };
-  return { repo, candidate, scratch, env, git, write, request };
+  const remainingScratch = async () => {
+    const remaining = await readdir(scratch, { withFileTypes: true });
+    return (await Promise.all(remaining.map(entry => (entry.isDirectory() && /^happier-\d+$/.test(entry.name))
+      ? readdir(join(scratch, entry.name)) : [entry.name]))).flat();
+  };
+  return { repo, candidate, scratch, env, git, write, request, remainingScratch };
 }
 
 test('the controller declaration gate admits and judges both Git trees with its installed toolchain', { skip: process.platform === 'win32' }, async t => {
-  const { repo, candidate, scratch, env, request } = await controllerDeclarationFixture(t);
+  const { repo, candidate, env, request, remainingScratch } = await controllerDeclarationFixture(t);
+  env.TEST_DECLARATION_REUSE = join(repo, 'comparison-inode');
   const result = await commitGateTypecheck({ repo, base: `${candidate}^`, tree: candidate,
     env, packages: request.packages });
   assert.deepEqual([result.incomplete, result.unavailable], [[], []]);
   assert.deepEqual(result.fresh.map(row => [row.package, row.code]), [['packages/protocol', 9007]]);
   assert.ok(readFileSync(join(repo, 'admissions'), 'utf8').includes(`--judged-trees=${request.trees.join(',')}`));
-  assert.deepEqual(await readdir(scratch), []);
+  assert.deepEqual(await remainingScratch(), []);
 });
 
 test('rolling runtime loads publish one stall and recovery across newer HEADs', async t => {
@@ -2252,24 +2268,24 @@ snapshots:
 });
 
 test('the controller compiler accepts a queued request without a scratch path and removes its own scratch', { skip: process.platform === 'win32' }, async t => {
-  const { repo, scratch, env, request } = await controllerDeclarationFixture(t);
+  const { repo, env, request, remainingScratch } = await controllerDeclarationFixture(t);
   const entry = fileURLToPath(new URL('./commitGateTypecheck.mjs', import.meta.url));
   const stdout = execFileSync(process.execPath, [entry, '--compiler-admitted'], {
     cwd: repo, encoding: 'utf8',
     env: { ...env, HAPPIER_COMMIT_TYPECHECK_CONTROLLER_REQUEST: JSON.stringify(request) },
   });
   assert.match(stdout, /9007/u);
-  assert.deepEqual(await readdir(scratch), []);
+  assert.deepEqual(await remainingScratch(), []);
 });
 
 test('controller declaration scratch is removed on failure and after cancellation', { skip: process.platform === 'win32', timeout: 20_000 }, async t => {
-  const { repo, scratch, env, request } = await controllerDeclarationFixture(t);
+  const { repo, env, request, remainingScratch } = await controllerDeclarationFixture(t);
   const command = [fileURLToPath(new URL('./commitGateTypecheck.mjs', import.meta.url)), '--compiler-admitted'];
   const childEnv = { ...env, HAPPIER_COMMIT_TYPECHECK_CONTROLLER_REQUEST: JSON.stringify(request) };
   const failed = spawnSync(process.execPath, command, { cwd: repo, encoding: 'utf8', timeout: 8_000,
     env: { ...childEnv, TEST_DECLARATION_COMPILER: 'fail' } });
   assert.equal(failed.status, 2, failed.stderr + failed.stdout);
-  assert.deepEqual(await readdir(scratch), []);
+  assert.deepEqual(await remainingScratch(), []);
 
   const ready = join(repo, 'comparison-started');
   const events = watch(repo, { signal: t.signal });
@@ -2287,7 +2303,7 @@ test('controller declaration scratch is removed on failure and after cancellatio
     assert(running && existsSync(ready), 'the compiler reached an active exact scratch tree');
     child.kill('SIGTERM');
     await ended;
-    assert.deepEqual(await readdir(scratch), [], 'cancelled comparison removed its exact-tree scratch before returning');
+    assert.deepEqual(await remainingScratch(), [], 'cancelled comparison removed its exact-tree scratch before returning');
   } finally {
     await events.return();
     // Also retire the fixture leaf when this test runs against the pre-fix process owner.

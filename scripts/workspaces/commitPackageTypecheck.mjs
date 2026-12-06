@@ -1952,10 +1952,12 @@ export function workerTreeRows({ repo, state, env = process.env, log = message =
 
 async function withControllerDeclarationScratch(env, run) {
   const { assertCommitGateDisk, commitGateScratchRoot } = await import('./commitGateScratch.mjs');
-  assertCommitGateDisk(env);
-  const { allocateRegisteredScratch } = await import('../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs');
+  const root = commitGateScratchRoot(env);
+  const { allocateRegisteredScratch, reclaimScratchBeforeAllocation } = await import('../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs');
   const { removeHappierTempDirAsync } = await import('../../packages/cli-common/tempDirOwnership.mjs');
-  const scratch = allocateRegisteredScratch('commit-scratch', commitGateScratchRoot(env), 'happier-controller-declarations-');
+  await reclaimScratchBeforeAllocation(root);
+  assertCommitGateDisk(env);
+  const scratch = allocateRegisteredScratch('commit-scratch', root, 'happier-controller-declarations-');
   const stop = new AbortController();
   const interrupt = signal => stop.abort(signal);
   const signals = ['SIGHUP', 'SIGINT', 'SIGTERM'];
@@ -2063,27 +2065,30 @@ function canMountPublishedDependencies(selected, installed, dirs) {
 
 async function compileControllerDeclarations({ repo, trees, packages, sides, scratch }, signal) {
   const { assertCommitGateDisk } = await import('./commitGateScratch.mjs');
-  const { extractRevision } = await import('../../apps/stack/scripts/build/source_revision_install.mjs');
   const { mountCapturedWorkspaceDependencies } = await import('./buildInputConvergence.mjs');
   const { inspectDependencyRefresh, readDependencyPublicationState, withDependencyConsumption } = await import('../../apps/stack/scripts/utils/proc/dependency_refresh.mjs');
   const log = message => console.error(message);
   const byTree = {};
   try {
-    // Hold one publication across both verdicts, materializing one Git tree
-    // at a time. Archiving the whole tree preserves compiler inputs outside
-    // the package closure, including root configuration and generated inputs.
+    // Both sides use one private Git index and checkout. Moving its index
+    // retains unchanged files, including compiler inputs outside the package
+    // closure. Nothing reads or writes the committer's index or worktree.
     await withDependencyConsumption({ installDir: repo, signal, wait: false }, async admittedEnv => {
       const installed = await readDependencyPublicationState({ installDir: repo });
+      const state = join(scratch, 'comparison');
+      const worktree = join(state, 'worktree');
+      const outputs = join(state, 'outputs');
+      const gitDir = gitAt(repo)(['rev-parse', '--absolute-git-dir']).trim();
+      const git = args => gitAt(worktree)(['--git-dir', gitDir, '--work-tree', worktree, '-c', 'core.autocrlf=false', ...args],
+        { env: { ...gitEnv(), GIT_INDEX_FILE: join(state, 'index') } });
+      mkdirSync(worktree, { recursive: true });
       let publishedLock;
       for (const [index, tree] of trees.entries()) {
         signal?.throwIfAborted();
         const side = sides[index];
-        const state = join(scratch, String(index));
-        const worktree = join(state, 'worktree');
+        assertCommitGateDisk(admittedEnv, scratch);
+        git(['read-tree', '--reset', '-u', tree]);
         try {
-          assertCommitGateDisk(admittedEnv, scratch);
-          mkdirSync(worktree, { recursive: true });
-          await extractRevision({ repoDir: repo, revision: tree, outputDir: worktree });
           const selected = await inspectDependencyRefresh({ installDir: worktree });
           const workspaces = readCommitTreeWorkspacePackages(repo, tree);
           if (selected.installIdentity !== installed.identity) {
@@ -2102,11 +2107,19 @@ async function compileControllerDeclarations({ repo, trees, packages, sides, scr
           await mountCapturedWorkspaceDependencies({ sourceDir: repo, captureDir: worktree, workspaceDirs: dirs, capturedOnly: true });
           signal?.throwIfAborted();
           // Keep compiler emit directories inside the dispatcher's lifetime as well.
-          const env = { ...admittedEnv, HAPPIER_HSTACK_EXECUTION: '1', TMPDIR: state, TMP: state, TEMP: state };
-          const { rowsAt } = treeTypechecker({ repo, state, env, log, capturedWorktree: worktree });
+          mkdirSync(outputs);
+          const env = { ...admittedEnv, HAPPIER_HSTACK_EXECUTION: '1', TMPDIR: outputs, TMP: outputs, TEMP: outputs };
+          const { rowsAt } = treeTypechecker({ repo, state: outputs, env, log, capturedWorktree: worktree });
           byTree[tree] = Object.fromEntries(rowsAt(tree, packages, side));
         } finally {
-          rmSync(state, { recursive: true, force: true });
+          rmSync(outputs, { recursive: true, force: true });
+          if (index + 1 < trees.length) {
+            // Policy generation, dependency mounts and the compiler may add
+            // files. The next side must observe only its own inputs.
+            for (const path of nulList(git(['ls-files', '--others', '--directory', '-z']))) {
+              rmSync(join(worktree, path), { recursive: true, force: true });
+            }
+          }
         }
       }
     });

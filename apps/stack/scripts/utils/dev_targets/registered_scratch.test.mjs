@@ -61,11 +61,12 @@ test('pre-allocation reclaims oldest registered scratch and preserves process re
   writeFileSync(join(proc, 'maps'), '');
   symlinkSync(cwd, join(proc, 'cwd'));
   symlinkSync(opened, join(proc, 'fd', '10'));
-  const observe = () => ({ availableBytes: (existsSync(first) ? 44 : 45) * 1024 ** 3 });
+  const observe = () => ({ availableBytes: (existsSync(first) ? 29 : 30) * 1024 ** 3 });
   await reclaimRegisteredScratch(root, { observe, procRoot });
   assert.equal(existsSync(first), false);
   assert.equal(existsSync(getHappierTempDirOwnerPath(first)), false);
-  for (const path of [cwd, held, second, live, unregistered, protectedRoot]) assert.equal(existsSync(path), true, path);
+  assert.equal(existsSync(second), false, 'abandoned commit scratch is also reclaimed after space recovers');
+  for (const path of [cwd, held, live, unregistered, protectedRoot]) assert.equal(existsSync(path), true, path);
 });
 
 test('pressure reclaims an abandoned native test root before newer registered scratch', { skip: process.platform !== 'linux' }, async t => {
@@ -87,8 +88,22 @@ test('pressure reclaims an abandoned native test root before newer registered sc
   writeFileSync(getHappierTempDirOwnerPath(newer), JSON.stringify({
     v: 1, purpose: 'commit-scratch', pid: Number(pid), processInstanceFingerprint: 'finished',
   }));
-  const observe = () => ({ availableBytes: (existsSync(native) ? 44 : 45) * 1024 ** 3 });
+  const observe = () => ({ availableBytes: (existsSync(native) ? 29 : 30) * 1024 ** 3 });
   await reclaimRegisteredScratch(root, { observe, procRoot });
   assert.equal(existsSync(native), false);
-  assert.equal(existsSync(newer), true);
+  assert.equal(existsSync(newer), false);
+});
+
+test('the next allocation can reclaim abandoned commit scratch without waiting for disk pressure', { skip: process.platform !== 'linux' }, async t => {
+  const fixture = createTempFixtureSync(t);
+  const procRoot = fixture.path('proc');
+  mkdirSync(procRoot);
+  const directory = allocateRegisteredScratch('commit-scratch', fixture.root);
+  const pid = Number(execFileSync(process.execPath, ['-p', 'process.pid'], { encoding: 'utf8' }));
+  writeFileSync(getHappierTempDirOwnerPath(directory), JSON.stringify({
+    v: 1, purpose: 'commit-scratch', pid, processInstanceFingerprint: 'finished',
+  }));
+  await reclaimRegisteredScratch(fixture.root, { observe: () => ({ availableBytes: 90 * 1024 ** 3 }), procRoot });
+  assert.equal(existsSync(directory), false);
+  assert.equal(existsSync(getHappierTempDirOwnerPath(directory)), false);
 });

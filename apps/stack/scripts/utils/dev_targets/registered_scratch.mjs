@@ -9,8 +9,8 @@ import {
   readHappierTempDirOwnerForDirectory, readHappierTempDirOwnerLiveness,
 } from '../../../../../packages/cli-common/tempDirOwnership.mjs';
 import { reapCompletedCommandTempRoot, reapHistoricalTempRoots } from './historical_temp_roots.mjs';
+import { CONTROLLER_DISK_FLOOR_BYTES } from '../../../../../scripts/workspaces/commitGateDiskFloor.mjs';
 
-const RECLAIM_FLOOR_BYTES = 45 * 1024 ** 3;
 const scratchPurposes = new Set(['commit-scratch', 'export-scratch', 'hstack-qa-browser']);
 const nativeCustody = fileURLToPath(new NodeURL('./remote_execution_custody.sh', import.meta.url));
 
@@ -92,7 +92,9 @@ function addRetiredReviewWorktrees(candidates, parent, repo, uid, device) {
 }
 
 export async function reclaimRegisteredScratch(root, { observe = observeAvailableSpace, procRoot = '/proc', worktreeRepo } = {}) {
-  if (process.platform !== 'linux' || observe(root).availableBytes >= RECLAIM_FLOOR_BYTES) return;
+  if (process.platform !== 'linux') return;
+  const underPressure = () => observe(root).availableBytes < CONTROLLER_DISK_FLOOR_BYTES;
+  const pressure = underPressure();
   const parent = realpathSync(root);
   const namespace = getHappierTempRoot(parent);
   const info = lstatSync(namespace, { throwIfNoEntry: false });
@@ -106,29 +108,32 @@ export async function reclaimRegisteredScratch(root, { observe = observeAvailabl
       if (!isPrivateDirectory(stat, uid, device)) continue;
       const owner = readHappierTempDirOwnerForDirectory(directory, uid);
       if (!scratchPurposes.has(owner?.purpose) || readHappierTempDirOwnerLiveness(owner) !== 'gone') continue;
+      const pressureOnly = owner.purpose !== 'commit-scratch';
+      if (pressureOnly && !pressure) continue;
       candidates.set(directory, {
+        pressureOnly,
         mtimeMs: stat.mtimeMs,
         cleanup: prepareHappierTempDirOwnerCleanup(directory, uid),
       });
     }
   }
-  for (const directory of listAbandonedTestRoots(parent)) {
+  for (const directory of pressure ? listAbandonedTestRoots(parent) : []) {
     if (dirname(directory) !== parent) continue;
     const stat = lstatSync(directory, { throwIfNoEntry: false });
     if (!isPrivateDirectory(stat, uid, device)) continue;
     const markerPath = join(directory, '.happier-test-temp-owner');
     const marker = readOwnedMarker(markerPath, uid);
     if (!marker) continue;
-    candidates.set(directory, { mtimeMs: stat.mtimeMs,
+    candidates.set(directory, { mtimeMs: stat.mtimeMs, pressureOnly: true,
       stillEligible: () => readOwnedMarker(markerPath, uid)?.identity === marker.identity,
     });
   }
-  if (worktreeRepo) addRetiredReviewWorktrees(candidates, parent, worktreeRepo, uid, device);
+  if (pressure && worktreeRepo) addRetiredReviewWorktrees(candidates, parent, worktreeRepo, uid, device);
   const registeredDirectories = [...candidates.keys()].sort((left, right) =>
     candidates.get(left).mtimeMs - candidates.get(right).mtimeMs || left.localeCompare(right));
   const sweep = reapHistoricalTempRoots(parent, procRoot, {
     ownerUid: uid, minimumAgeMs: null, singleDevice: true, registeredDirectories,
-    retainCandidate: directory => observe(root).availableBytes >= RECLAIM_FLOOR_BYTES
+    retainCandidate: directory => (candidates.get(directory).pressureOnly !== false && !underPressure())
       || candidates.get(directory).stillEligible?.() === false,
     removeCandidate: directory => {
       const remove = candidates.get(directory).remove;
