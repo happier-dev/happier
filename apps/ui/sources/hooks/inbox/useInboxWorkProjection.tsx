@@ -77,7 +77,7 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
     const artifactSource = useInboxArtifactSource();
     const profileScope = useStorage(state => state.profileScope);
     const pluginSessionInbox = useInboxPluginSessionRows(waitForInitialResourceCoverage);
-    const executionRuns = useInboxExecutionRunSource();
+    const executionRuns = useInboxExecutionRunSource(readsDetails);
     const { workflowAttention, workflowRunIdsWithOccurrence, workflowRunIdsWithApproval } = useFullWorkflowAttentionSource(readsDetails);
     const occurrenceRunIds = useInboxWorkflowOccurrenceRunIds();
     const workflowRunOnceDeliveries = React.useMemo(() => new Map(executionRuns.workflowFollows.map(follow =>

@@ -1693,6 +1693,33 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         expect(executionRunBoundary.list.mock.calls.length - reads).toBe(1);
     });
 
+    it('reads a delivered terminal Run only while its Inbox details can be shown', async () => {
+        listRuns.mockResolvedValue(page([]));
+        const run = ExecutionRunPublicStateSchema.parse({ runId: 'settled-run', callId: 'call', sidechainId: 'sidechain',
+            intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, display: { title: 'Review changes' },
+            permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+            status: 'succeeded', startedAtMs: 100, finishedAtMs: 200 });
+        const source = { kind: 'execution_run', sessionId: 'run-session', runId: run.runId } as const;
+        executionRunBoundary.follows.mockResolvedValue({ follows: [{ source, following: false, persistent: false,
+            policy: { preset: 'custom', events: {} }, once: null,
+            onceDeliveries: [{ original: { source, terminalEventId: 'terminal-one' }, event: { kind: 'finished' } }],
+        }] });
+        executionRunBoundary.get.mockResolvedValue({ run });
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        const view = (active: boolean) => <PluginSurfaceFocusEligibilityProvider active={active}>
+            <InboxModelProvider><Probe /></InboxModelProvider>
+        </PluginSurfaceFocusEligibilityProvider>;
+        const screen = await renderScreen(view(false));
+        try {
+            await vi.waitFor(() => expect(executionRunCount).toBe(1));
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+            expect.soft(executionRunBoundary.get.mock.calls.length).toBe(0);
+            await screen.update(view(true));
+            await vi.waitFor(() => expect(model!.items.some(item => item.focus.id === run.runId)).toBe(true));
+            expect(executionRunBoundary.get.mock.calls.length).toBe(1);
+        } finally { await screen.unmount(); }
+    });
+
     it.each(['target_unavailable', RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE, 'server_error', 'malformed'])(
         'keeps a delivered terminal Run through %s and recovers its cold projection', async errorCode => {
         const degradedNotice = errorCode === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE;
