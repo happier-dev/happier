@@ -11,10 +11,12 @@ import { runNodeCapture } from '../apps/stack/scripts/testkit/core/run_node_capt
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const oxlint = join(repoRoot, 'node_modules/oxlint/bin/oxlint');
 
-async function copyLintConfig(fixture) {
+async function copyLintConfig(fixture, perfBaseline = {}) {
   await mkdir(fixture.path('scripts'), { recursive: true });
-  await Promise.all(['.oxlintrc.json', 'scripts/request-origin-lint.mjs'].map(file =>
+  const config = JSON.parse(await readFile(join(repoRoot, '.oxlintrc.json'), 'utf8'));
+  await Promise.all(['.oxlintrc.json', ...config.jsPlugins].map(file =>
     copyFile(join(repoRoot, file), fixture.path(file))));
+  await writeFile(fixture.path('scripts/perf-wall-baseline.json'), JSON.stringify(perfBaseline));
 }
 
 test('UI and package sources import protocol subpaths and shared presentation imports SDK leaves', async (t) => {
@@ -262,4 +264,129 @@ test('warns when canonical Home HTTP calls omit a purpose declaration', async t 
   const diagnostics = JSON.parse(result.stdout).diagnostics;
   assert.equal(diagnostics.length, 2);
   assert.ok(diagnostics.every(row => row.code === 'request-origin(declared-purpose)' && row.severity === 'warning'));
+});
+
+async function writeLintSources(fixture, sources) {
+  await Promise.all(Object.entries(sources).map(async ([file, source]) => {
+    await mkdir(dirname(fixture.path(file)), { recursive: true });
+    await writeFile(fixture.path(file), source);
+  }));
+}
+
+async function assertPerfWall(fixture, expected) {
+  const result = await runNodeCapture([oxlint, '--format=json'], { cwd: fixture.root });
+  const diagnostics = JSON.parse(result.stdout).diagnostics;
+  const findings = diagnostics.map(row => [row.filename, row.code, row.labels[0].span.line]);
+  assert.deepEqual(findings.sort(), expected.sort(), result.stdout + result.stderr);
+  assert.equal(result.code, expected.length > 0 ? 1 : 0, result.stdout + result.stderr);
+}
+
+test('perf wall rejects direct owned-state and client bypasses outside the declaring modules', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-perf-wall-owned-state-' });
+  await copyLintConfig(fixture);
+  const apiOwner = 'apps/cli/src/api/api.ts';
+  const currentnessOwner = 'apps/cli/src/api/client/accountEncryptionCurrentness.ts';
+  const consumer = 'apps/cli/src/consumer.ts';
+  await writeLintSources(fixture, {
+    [apiOwner]: 'export class ApiClient { static create() {} }\nApiClient.create();',
+    [currentnessOwner]: 'export function fetchAccountEncryptionCurrentness() {}\nfetchAccountEncryptionCurrentness();',
+    // The usual owner path cannot grant an exemption when the definition is absent.
+    'apps/cli/src/settings/accountSettings/bootstrapAccountSettingsContext.ts': 'bootstrapAccountSettingsContext();',
+    [consumer]: [
+      "import { ApiClient as Client } from './api/api';",
+      "import { fetchAccountEncryptionCurrentness as read } from '@/api/client/accountEncryptionCurrentness';",
+      "import * as features from './features/serverFeaturesClient';",
+      'fetchAccountEncryptionCurrentnessFromServer();',
+      'fetchServerFeaturesSnapshot();',
+      'features.observeServerFeaturesSnapshot();',
+      'readStoredCredentials();',
+      'Client.create();',
+      'Client.otherMethod();',
+      'read();',
+      'function decode(readStoredCredentials: () => void) { readStoredCredentials(); }',
+      "const { fetchAccountEncryptionCurrentness: readLazy } = await import('./api/client/accountEncryptionCurrentness');",
+      'readLazy();',
+      "const [lazyFeatures] = await Promise.all([import('./features/serverFeaturesClient')]);",
+      'lazyFeatures.observeServerFeaturesSnapshot();',
+    ].join('\n'),
+    'apps/cli/src/features/serverFeaturesClient.ts': 'export function observeServerFeaturesSnapshot() {}',
+    'apps/cli/src/other/accountEncryptionCurrentness.ts': 'fetchAccountEncryptionCurrentness();',
+    'apps/cli/src/consumer.test.ts': 'readStoredCredentials();',
+  });
+  const rule = 'perf-wall(no-direct-owned-state-bypass)';
+  await assertPerfWall(fixture, [
+    ...[4, 5, 6, 7, 8, 10, 13, 15].map(line => [consumer, rule, line]),
+    ['apps/cli/src/settings/accountSettings/bootstrapAccountSettingsContext.ts', rule, 1],
+    ['apps/cli/src/other/accountEncryptionCurrentness.ts', rule, 1],
+  ]);
+});
+
+test('perf wall requires an adjacent owner or reason and a stop condition on intervals', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-perf-wall-interval-' });
+  await copyLintConfig(fixture);
+  const file = 'apps/ui/sources/intervals.ts';
+  const unaudited = 'setInterval(tick, 1000);';
+  await writeLintSources(fixture, {
+    [file]: [
+      unaudited,
+      '// Owner: sync lease.',
+      unaudited,
+      '// Stop: when the window closes.',
+      unaudited,
+      '// Owner: sync supervisor; Stop: on disconnect.',
+      'const timer = setInterval(tick, 1000);',
+      'globalThis.setInterval(tick, 1000); // Reason: upstream lacks events; Stop: on abort.',
+      'window.setInterval(tick, 1000);',
+      unaudited,
+      'const inline = /* Owner: heartbeat; Stop: on socket close. */ setInterval(tick, 1000);',
+    ].join('\n'),
+    'apps/ui/sources/intervals.fixture.ts': unaudited,
+    'apps/ui/sources/generated/intervals.ts': unaudited,
+    'apps/ui/sources/__tests__/intervals.ts': unaudited,
+  });
+  await assertPerfWall(fixture, [1, 3, 5, 9, 10].map(line =>
+    [file, 'perf-wall(require-setinterval-owner-comment)', line]));
+});
+
+test('perf wall rejects directly awaited Prisma queries in server production loops', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-perf-wall-prisma-' });
+  await copyLintConfig(fixture);
+  const file = 'apps/server/sources/queries.ts';
+  const query = 'for (const id of ids) await db.account.findUnique({ where: { id } });';
+  await writeLintSources(fixture, {
+    [file]: [
+      query,
+      'for (let i = 0; i < 2; i++) await tx.account.update({});',
+      'for (const key in keys) await prisma.$executeRaw`DELETE FROM example`;',
+      'while (pending()) { if (ready()) await reader.account.findMany(); }',
+      'do { await db.$queryRawUnsafe(sql); } while (pending());',
+      'while (pending()) { await reader.file.read(); await fetchNext(); }',
+      'while (pending()) { const later = async () => await db.account.count(); }',
+      'while (pending()) await Promise.all([db.account.count()]);',
+      'await db.account.count();',
+    ].join('\n'),
+    'apps/server/sources/queries.integration.spec.ts': query,
+    'apps/server/scripts/queries.ts': query,
+  });
+  await assertPerfWall(fixture, [1, 2, 3, 4, 5].map(line =>
+    [file, 'perf-wall(no-prisma-await-in-loop)', line]));
+});
+
+test('perf wall allowances are counted independently per file and rule and tolerate burn-down', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-perf-wall-baseline-' });
+  const file = 'apps/server/sources/baseline.ts';
+  const violations = {
+    'no-direct-owned-state-bypass': 'readStoredCredentials();',
+    'no-prisma-await-in-loop': 'while (pending()) await db.account.count();',
+    'require-setinterval-owner-comment': 'setInterval(tick, 1000);',
+  };
+  await copyLintConfig(fixture, { [file]: Object.fromEntries(Object.keys(violations).map(rule => [rule, 1])) });
+  for (const [rule, violation] of Object.entries(violations)) {
+    await writeLintSources(fixture, { [file]: `${violation}\n${violation}` });
+    await assertPerfWall(fixture, [[file, `perf-wall(${rule})`, 2]]);
+  }
+  await writeLintSources(fixture, { [file]: Object.values(violations).join('\n') });
+  await assertPerfWall(fixture, []);
+  await writeLintSources(fixture, { [file]: Object.values(violations).slice(1).join('\n') });
+  await assertPerfWall(fixture, []);
 });

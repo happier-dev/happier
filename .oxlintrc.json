@@ -1,10 +1,13 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": [],
-  "jsPlugins": ["./scripts/request-origin-lint.mjs"],
+  "jsPlugins": ["./scripts/request-origin-lint.mjs", "./scripts/perf-wall-lint.mjs"],
   "categories": { "correctness": "off" },
   "rules": {
     "request-origin/declared-purpose": "warn",
+    "perf-wall/no-direct-owned-state-bypass": "error",
+    "perf-wall/require-setinterval-owner-comment": "error",
+    "perf-wall/no-prisma-await-in-loop": "error",
     "no-debugger": "error",
     "no-dupe-keys": "error",
     "constructor-super": "error",
