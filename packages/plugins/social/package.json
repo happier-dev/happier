@@ -27,7 +27,8 @@
       "default": "./dist/ui/index.js"
     },
     "./happier-plugin-ui/social-settings-native": "./src/ui/SocialSettingsSurface.tsx",
-    "./happier-plugin-ui/social-posts-native": "./src/ui/SocialPostsSurface.tsx"
+    "./happier-plugin-ui/social-posts-native": "./src/ui/SocialPostsSurface.tsx",
+    "./happier-plugin-ui/social-posts-migrations": "./src/collectionMigrationArtifact.ts"
   },
   "files": [
     "src",

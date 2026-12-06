@@ -6,6 +6,7 @@ import { defineProtocolArray, defineProtocolJsonValue, defineProtocolLiteral, de
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
 import type { Post } from './providers/contract.js';
 import type { PublishOutcome } from './providers.js';
+import { SOCIAL_COLLECTION_MIGRATIONS, SOCIAL_POSTS_MIGRATIONS_ARTIFACT_ID } from './collectionMigrations.js';
 
 export const text = defineProtocolString({ minLength: 1 });
 export const timestamp = defineProtocolNumber({ integer: true, minimum: 0 });
@@ -49,7 +50,8 @@ export function recordedPosts(outcome: Record<string, unknown>): readonly Post[]
 export const scheduledPosts = defineAccountCollection({
     id: 'scheduled-posts', schemaVersion: 2, readableSchemaVersions: [1, 2],
     rowIdField: 'id', identityFields: ['id'], serverReadable: ['id'], indexes: [],
-    migrations: [{ id: 'scheduled-posts-v1-to-v2', fromSchemaVersion: 1, toSchemaVersion: 2, migrate: value => value }],
+    migrations: SOCIAL_COLLECTION_MIGRATIONS['scheduled-posts'],
+    migrationArtifact: { artifactId: SOCIAL_POSTS_MIGRATIONS_ARTIFACT_ID, exportName: 'collectionMigrations' },
     schema: defineProtocolObject({
         id: text, account: QualifiedConnectedAccountRefSchema, parts, scheduledAt: timestamp,
         siteId: text.optional(), teamId: text.optional(), cloudCredential: cloudCredential.optional(),

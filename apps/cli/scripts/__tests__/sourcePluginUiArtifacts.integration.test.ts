@@ -10,8 +10,27 @@ import { publishBundledPluginArtifactsAfterWorkspaceBuild } from '../buildShared
 import { prepareSourceCliPluginUiArtifacts } from '../prepareSourcePluginUiArtifacts.mjs';
 import { bundledPluginManifestAssetRelativePath } from '../build-owned/bundledPlugins/manifestAssetPath.mjs';
 import { writeBundledPluginSourceInputs, FIXTURE_PNPM_WORKSPACE_YAML } from './testkit/packageLayoutSandbox';
+import { manifest as socialManifest } from '@happier-dev/plugins-social/manifest';
+import { buildUniversalPluginUiArtifacts } from '../../../../packages/plugin-sdk/src/ui/build/buildUniversalUiArtifacts';
 
 describe('source CLI Plugin UI preparation with the real compiler', () => {
+  it('prepares the bundled social Account Collection migration Artifact', async () => {
+    const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url));
+    const tempDir = createTempDirSync('happier social migration UI-');
+    try {
+      const manifestPath = join(tempDir, 'plugin.json');
+      writeFileSync(manifestPath, JSON.stringify(socialManifest));
+      const result = await buildUniversalPluginUiArtifacts(
+        join(repoRoot, 'packages/plugins/social'), manifestPath,
+        { outputDir: join(tempDir, 'out'), exportConditions: ['happier-source'] },
+      );
+      expect(result.manifest.entries).toContainEqual(expect.objectContaining({
+        artifactId: 'social-posts-migrations', tier: 'reactNative',
+        executable: expect.objectContaining({ exports: expect.arrayContaining(['collectionMigrations']) }),
+      }));
+    } finally { removeTempDirSync(tempDir); }
+  });
+
   it.each(['deployment-supabase', 'deployment-railway'])('prepares the bundled %s Account entry', async directory => {
     const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url));
     const result = await prepareSourceCliPluginUiArtifacts({
