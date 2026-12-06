@@ -24,20 +24,23 @@ function withoutCost<T extends { cost?: UsageObservationCost }>(value: T): Omit<
     const { cost: _cost, ...metadata } = value;
     return metadata;
 }
-function buildRankedPricing(rows: readonly UsageAnalyticsContribution[], dimension: UsageLeaderDimension,
+function buildRankedPricing(readRows: () => readonly UsageAnalyticsContribution[], dimension: UsageLeaderDimension,
     demands: readonly RankedPricingDemand[], sources: boolean,
     sharedStates?: UsagePricingPopulationStates, wholePopulation?: UsagePricingPopulation, admitted?: UsagePricingRank): RankedPricing {
     // A caller may expand a rich response's output demand before contracting it.
     // A narrower admitted frontier cannot supply those additional candidates.
     if (admitted && demands.some(demand => demand.entries.length > admitted!.candidates.length)) admitted = undefined;
     const populationFor = (selected: readonly UsageAnalyticsContribution[]) => buildUsagePricingPopulation(selected, sharedStates);
-    const countedRows = hasUsageEventCounts(rows) ? rows : undefined;
     const groups = new Map<string, UsageAnalyticsContribution[]>();
-    if (!admitted) for (const row of rows) {
-        const key = !countedRows && dimension === 'model' ? row.modelId ?? 'unknown'
-            : resolveUsageContributionDimensionKey(row, dimension) ?? 'unknown';
-        const group = groups.get(key);
-        if (group) group.push(row); else groups.set(key, [row]);
+    if (!admitted) {
+        const rows = readRows();
+        const counted = hasUsageEventCounts(rows);
+        for (const row of rows) {
+            const key = !counted && dimension === 'model' ? row.modelId ?? 'unknown'
+                : resolveUsageContributionDimensionKey(row, dimension) ?? 'unknown';
+            const group = groups.get(key);
+            if (group) group.push(row); else groups.set(key, [row]);
+        }
     }
     const admittedCandidates = admitted && new Map(admitted.candidates.map(candidate => [candidate.value.key, candidate]));
     const selections = demands.map(({ key, entries: previous }) => {
@@ -50,10 +53,11 @@ function buildRankedPricing(rows: readonly UsageAnalyticsContribution[], dimensi
         }).sort((left, right) => compareUsageMeasurementsDescending(resolveUsageMeasuredTokens(left.tokens).total, resolveUsageMeasuredTokens(right.tokens).total));
         const admittedBoundary = admittedValues?.[Math.min(previous.length, admittedValues.length) - 1];
         const admittedFrontier = admittedBoundary ? resolveUsageMeasuredTokens(admittedBoundary.tokens).total : undefined;
-        const candidates = countedRows && !witnessedAll
+        const contextRows = witnessedAll ? undefined : readRows();
+        const candidates = contextRows && hasUsageEventCounts(contextRows)
             ? decorateUsageBreakdownList(admittedValues?.filter(entry => admittedFrontier !== undefined && compareUsageMeasurementsDescending(resolveUsageMeasuredTokens(entry.tokens).total, admittedFrontier) <= 0)
-                ?? selectUsageLeaderTokenFrontier(countedRows, dimension, previous.length, labels).map(group => group.value),
-                countedRows, dimension, previous)
+                ?? selectUsageLeaderTokenFrontier(contextRows, dimension, previous.length, labels).map(group => group.value),
+                contextRows, dimension, previous)
             : previous;
         const boundary = candidates[Math.min(previous.length, candidates.length) - 1];
         const frontier = boundary ? resolveUsageMeasuredTokens(boundary.tokens).total : undefined;
@@ -66,7 +70,7 @@ function buildRankedPricing(rows: readonly UsageAnalyticsContribution[], dimensi
     const populations = new Map([...new Set(selections.flatMap(selection => selection.entries.map(entry => entry.key)))].map(key => {
         const prepared = admittedCandidates?.get(key);
         if (prepared) return [key, { population: wholePopulation
-                && prepared.population.groups.reduce((count, group) => count + group.contributionCount, 0) === rows.length
+                && prepared.population.groups.reduce((count, group) => count + group.contributionCount, 0) === readRows().length
                 ? wholePopulation : prepared.population,
             ...(sources ? { sources: prepared.sources ?? [] } : {}) }] as const;
         const selected = groups.get(key) ?? [];
@@ -75,7 +79,7 @@ function buildRankedPricing(rows: readonly UsageAnalyticsContribution[], dimensi
         // Source populations are admitted in the sibling `sources` field;
         // timeline decorations are not Breakdown metadata on the compact wire.
         return [key, {
-            population: selected.length === rows.length && wholePopulation ? wholePopulation : populationFor(selected),
+            population: wholePopulation && selected.length === readRows().length ? wholePopulation : populationFor(selected),
             ...(sources ? { sources: sourceGroups.map(group => ({
                 value: group.value,
                 population: populationFor(group.rows) })) } : {}) }] as const;
@@ -96,13 +100,19 @@ function* buildSummaryPricing(value: UsageAnalyticsQueryResponse, rows: readonly
         : buildUsagePricingPopulation(rows, shared, complete) };
     yield;
     const rankedPricing: RankedPricing = {};
-    const rowsForBucket = groupUsageTimelineContributions(rows,
-        [...value.series ?? [], ...value.modelTimeline ?? [], ...value.engineTimeline ?? []]);
-    yield;
+    let bucketRows: ReturnType<typeof groupUsageTimelineContributions> | undefined;
+    const rowsForBucket = (bucket: Parameters<ReturnType<typeof groupUsageTimelineContributions>>[0]) =>
+        (bucketRows ??= groupUsageTimelineContributions(rows,
+            [...value.series ?? [], ...value.modelTimeline ?? [], ...value.engineTimeline ?? []]))(bucket);
     for (const [index, bucket] of (value.series ?? []).entries()) {
-        const selected = rowsForBucket(bucket);
-        pricing[`series:${index}`] = selected.length === rows.length ? pricing.totals!
-            : admitted?.series.get(usageTimelinePartitionKey('series', bucket)) ?? buildUsagePricingPopulation(selected, shared);
+        const prepared = admitted?.series.get(usageTimelinePartitionKey('series', bucket));
+        if (prepared) {
+            const count = prepared.groups.reduce((sum, group) => sum + group.contributionCount, 0);
+            pricing[`series:${index}`] = count === rows.length ? pricing.totals! : prepared;
+        } else {
+            const selected = rowsForBucket(bucket);
+            pricing[`series:${index}`] = selected.length === rows.length ? pricing.totals! : buildUsagePricingPopulation(selected, shared);
+        }
         yield;
     }
     const demands = new Map<UsageLeaderDimension, RankedPricingDemand[]>();
@@ -121,11 +131,11 @@ function* buildSummaryPricing(value: UsageAnalyticsQueryResponse, rows: readonly
             entries: entries.filter((entry): entry is UsageAnalyticsBreakdownEntry => entry.tokens !== undefined && entry.cost !== undefined) });
     }
     for (const [dimension, outputs] of demands) {
-        Object.assign(rankedPricing, buildRankedPricing(rows, dimension, outputs, false, shared, pricing.totals, admitted?.ranked.get(dimension)));
+        Object.assign(rankedPricing, buildRankedPricing(() => rows, dimension, outputs, false, shared, pricing.totals, admitted?.ranked.get(dimension)));
         yield;
     }
     for (const family of ['modelTimeline', 'engineTimeline'] as const) for (const [index, bucket] of (value[family] ?? []).entries()) {
-        Object.assign(rankedPricing, buildRankedPricing(rowsForBucket(bucket),
+        Object.assign(rankedPricing, buildRankedPricing(() => rowsForBucket(bucket),
             family === 'modelTimeline' ? 'model' : 'engine', [{ key: `${family}:${index}`,
                 entries: bucket.leaders.filter((entry): entry is UsageAnalyticsBreakdownEntry => entry.tokens !== undefined && entry.cost !== undefined) }], true, shared,
                 undefined, admitted?.timelines.get(usageTimelinePartitionKey(family === 'modelTimeline' ? 'model' : 'engine', bucket))));

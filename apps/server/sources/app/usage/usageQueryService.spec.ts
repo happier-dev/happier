@@ -362,7 +362,8 @@ describe('captured usage query projection', () => {
         const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 0, endMs: 200 },
             includeSeries: true, includeActivity: false, includeInsights: false, includeLeaders: false });
         const breakdown = UsageAnalyticsQueryRequestSchema.parse({ ...query, breakdowns: ['model'] });
-        const queries = [query, breakdown];
+        const timeline = UsageAnalyticsQueryRequestSchema.parse({ ...query, includeEngineTimeline: true });
+        const queries = [query, breakdown, timeline];
         const priceCatalog = { fetchEnabled: false, stored: null };
         const rows = Array.from({ length: 256 }, (_, index) => ({
             ...row(String(index), 1, null), modelId: 'claude-haiku-4-5', reportedCostUsd: 0.125,
@@ -378,7 +379,7 @@ describe('captured usage query projection', () => {
                 snapshots: new Map(queries.map(demand => [getUsageAnalyticsQueryRequestKey(demand), snapshot])),
             }, queries, true, true);
             const coverage = await inspector.post('Profiler.takePreciseCoverage');
-            const callCount = (name: string) => coverage.result.filter(script => script.url.includes('usageAggregation.'))
+            const callCount = (name: string, owner = 'usageAggregation') => coverage.result.filter(script => script.url.includes(owner + '.'))
                 .flatMap(script => script.functions).filter(fn => fn.functionName === name)
                 .reduce((sum, fn) => sum + fn.ranges[0]!.count, 0);
             for (const result of projected.results) {
@@ -387,6 +388,11 @@ describe('captured usage query projection', () => {
                 expect(result.value.series?.[0]?.cost.reportedUsd).toBe(32);
             }
             expect(callCount('createUsageCostPartitionAccumulator'), 'the selected-money owner actually ran').toBeGreaterThan(0);
+            expect({
+                populationFolds: callCount('projectUsageCoverageEvidence', 'projectUsageCoverageEvidence'),
+                bucketPartitions: callCount('groupUsageTimelineContributions', 'usageLeaderProjection'),
+            }, 'compact series, ranking, and timeline share the admitted population and priced buckets')
+                .toEqual({ populationFolds: 1, bucketPartitions: 1 });
             expect(callCount('aggregateUsageContributionCosts'), 'no selected-money fold before pricing replaces that selection').toBe(0);
         } finally {
             await inspector.post('Profiler.stopPreciseCoverage');
