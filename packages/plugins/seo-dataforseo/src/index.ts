@@ -1,1 +1,1 @@
-export { activate, PLUGIN_MANIFEST } from './manifest.js';
+export { activate, PLUGIN_MANIFEST, PLUGIN_MANIFEST as manifest } from './manifest.js';

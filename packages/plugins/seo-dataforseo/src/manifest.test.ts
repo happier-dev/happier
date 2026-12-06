@@ -5,6 +5,13 @@ import { seoChecksProtocol, seoRedirectSuggestionsRef } from '@happier-dev/plugi
 import { pluginActionRequiresPresentUserIntent } from '../../../protocol/src/plugins/actions/invocation.js';
 import { activate, activateAccount, PLUGIN_MANIFEST as manifest } from './manifest.js';
 
+it('exposes the named manifest and activation required by the artifact publisher', async () => {
+    await expect(import('./index.js')).resolves.toMatchObject({
+        manifest: { id: 'happier.seo.dataforseo' },
+        activate: expect.any(Function),
+    });
+});
+
 const credentialRef = { service: { pluginId: manifest.id, localId: 'dataforseo' }, accountId: 'research-account' };
 const locale = { locationCode: 2840, languageCode: 'en' };
 const metric = { keyword: 'research', searchVolume: 40, cpc: null, competition: null, difficulty: null };
