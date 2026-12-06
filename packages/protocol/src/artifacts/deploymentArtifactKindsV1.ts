@@ -18,6 +18,17 @@ export function isDeploymentArtifactKindV1(kind: string): boolean {
     return deploymentArtifactKinds.has(kind);
 }
 
+const hostedDeploymentArtifactKinds = new Set<string>([
+    DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
+    DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
+    DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
+]);
+
+/** Deployment Artifact kinds Home may author in plain mode on an encrypted Account. */
+export function isHostedDeploymentArtifactKindV1(kind: unknown): boolean {
+    return typeof kind === 'string' && hostedDeploymentArtifactKinds.has(kind);
+}
+
 export const DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 = encodeArtifactKindV1({ kind: 'other', kindHint: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 });
 export const DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 = encodeArtifactKindV1({ kind: 'other', kindHint: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 });
 export const DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 = encodeArtifactKindV1({ kind: 'other', kindHint: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 });

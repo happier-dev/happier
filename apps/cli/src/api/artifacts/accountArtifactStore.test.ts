@@ -3750,6 +3750,37 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     expect(mockPost).not.toHaveBeenCalled();
   });
 
+  it('opens previously-disclosed plain hosted deployment Artifacts on an E2EE Account while still refusing non-deployment plain Artifacts and plain updates (ODEPLOY-FIX-W3B-VERIF-PURPOSE)', async () => {
+    const store = createAccountArtifactStore({
+      credentials: { token: 'token', encryption: null },
+      getAccountEncryptionMode: async () => 'e2ee',
+    });
+    const hostedEnvRow = {
+      id: 'hosted-env-1',
+      header: encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: 'PagesM1' }),
+      body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, definition: { kind: 'repository' } }) }),
+      headerVersion: 1, bodyVersion: 1, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+      seq: 1, createdAt: 1, updatedAt: 1,
+      ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain',
+    };
+    mockGet.mockResolvedValueOnce({ status: 200, data: hostedEnvRow });
+    await expect(store.read('hosted-env-1')).resolves.toMatchObject({
+      artifactId: 'hosted-env-1',
+      header: { kind: 'deployment-environment.v1', title: 'PagesM1' },
+    });
+    // Updates to a plain hosted deployment Artifact on an E2EE Account still refuse plain writes.
+    mockGet.mockResolvedValueOnce({ status: 200, data: hostedEnvRow });
+    await expect(store.update({ artifactId: 'hosted-env-1', expectedRevision: { headerVersion: 1, bodyVersion: 1 },
+      header: { kind: 'deployment-environment.v1', title: 'Changed' }, body: '{}' })).rejects.toMatchObject({ code: 'artifact_account_mode_mismatch' });
+    expect(mockPost).not.toHaveBeenCalled();
+    // Non-deployment plain Artifacts on an E2EE Account must still be refused even if server projects encryptionMode: 'plain'.
+    mockGet.mockResolvedValueOnce({ status: 200, data: {
+      ...hostedEnvRow, id: 'plain-role-1',
+      header: encodePlainArtifactStoredContent({ kind: 'role.v1', title: 'Downgraded' }),
+    } });
+    await expect(store.read('plain-role-1')).rejects.toMatchObject({ code: 'artifact_account_mode_mismatch' });
+  });
+
   it('uses the resource owner mode and retains shared access when a keyless viewer opens a plain grant', async () => {
     const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: null },
       getAccountEncryptionMode: async () => 'e2ee' });

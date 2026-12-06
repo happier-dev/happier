@@ -1254,6 +1254,62 @@ describe('private installed Environment secret launch transport', () => {
             expect(deleted.statusCode, deleted.body).toBe(401);
         }, { authentication: 'real' });
     });
+
+    it('admits Environment and live link content reads under action.options.resolve while refusing receipts, unrelated artifacts, and foreign custodians (ODEPLOY-FIX-W3B-VERIF-PURPOSE)', async () => {
+        const f = await admittedTeamDelivery('plain');
+        const row = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.payload.environmentId } });
+        const link = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: f.payload.targetLinkId }, select: { contentArtifactId: true } });
+        const unrelated = await f.artifact('role.v1');
+        const machine = await db.machine.findUniqueOrThrow({ where: { id: f.controller.machineId }, select: { accountId: true } });
+        await db.machine.update({ where: { id: f.controller.machineId }, data: { accountId: f.owner.id } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const actionId = 'action.options.resolve' as const;
+        const read = async (accountId: string, tokenEpoch: number, path = `/v1/deployments/environments/${row.id}?serverId=${serverId}`,
+            signer: Readonly<{ machineId: string; installationId: string; keys: nacl.SignKeyPair }> = f.controller) => {
+            const target = { kind: 'machine' as const, machineId: signer.machineId };
+            const actionInput = { actionId: 'happier.deploy.neon/provision-options-read', fieldPath: 'regionId',
+                draftInput: { serverId, environmentId: row.id, expectedRevision: row.revision, providerAccountId: 'org-fixture' } };
+            const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input: actionInput };
+            const authorization = await auth.mintExternalActionExecutionAuthorization({ accountId, serverIdentityId: serverId,
+                authentication: { kind: 'account', tokenEpoch }, actionId, machineId: target.machineId, target,
+                requestId: envelope.requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) });
+            return { method: 'GET' as const, url: path, headers: {
+                [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+                [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: authorization.token,
+                    effectActionId: actionId, target, installationId: signer.installationId, requestId: envelope.requestId,
+                    method: 'GET', path, privateKey: signer.keys.secretKey }),
+            } };
+        };
+        await withAuthenticatedTestApp(app => { registerDeploymentRoutes(app); artifactsRoutes(app); }, async app => {
+            const envRead = await app.inject(await read(f.owner.id, f.owner.tokenEpoch));
+            expect(envRead.statusCode, envRead.body).toBe(200);
+            expect(envRead.json()).toMatchObject({ ok: true, environment: { id: row.id } });
+            const envContent = await app.inject(await read(f.owner.id, f.owner.tokenEpoch, `/v1/artifacts/${row.contentArtifactId}`));
+            expect(envContent.statusCode, envContent.body).toBe(200);
+            const linkContent = await app.inject(await read(f.owner.id, f.owner.tokenEpoch, `/v1/artifacts/${link.contentArtifactId}`));
+            expect(linkContent.statusCode, linkContent.body).toBe(200);
+            // Receipt metadata and unrelated non-deployment artifacts must stay refused under action.options.resolve.
+            const receiptRead = await app.inject(await read(f.owner.id, f.owner.tokenEpoch,
+                `/v1/deployments/environments/${row.id}/deployments/${f.receipt.deploymentId}?serverId=${serverId}`));
+            expect(receiptRead.statusCode, receiptRead.body).toBe(401);
+            expect(receiptRead.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+            const unrelatedRead = await app.inject(await read(f.owner.id, f.owner.tokenEpoch, `/v1/artifacts/${unrelated.contentArtifactId}`));
+            expect(unrelatedRead.statusCode, unrelatedRead.body).toBe(401);
+            expect(unrelatedRead.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+            // Outsider's own Machine still hits the route's own access refusal (not 200, not 401).
+            const outsiderMachine = await ownInstalledMachine(outsider.id);
+            const foreign = await app.inject(await read(outsider.id, outsider.tokenEpoch, `/v1/deployments/environments/${row.id}?serverId=${serverId}`, outsiderMachine));
+            expect(foreign.statusCode, foreign.body).not.toBe(200);
+            expect(foreign.statusCode, foreign.body).not.toBe(401);
+            // Foreign custodian without access to the Environment stays refused with 401 verification_purpose.
+            await db.machine.update({ where: { id: f.controller.machineId }, data: { accountId: machine.accountId } });
+            const custodian = await app.inject(await read(f.owner.id, f.owner.tokenEpoch));
+            expect(custodian.statusCode, custodian.body).toBe(401);
+            expect(custodian.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+        }, { authentication: 'real' });
+    });
     it('opens the active own-server receipt for Workbench target listing under the contributed root', async () => {
         // The Machine-targeted Workbench Action carries the same root through receipt metadata and its content read.
         const f = await admittedTeamDelivery('plain');

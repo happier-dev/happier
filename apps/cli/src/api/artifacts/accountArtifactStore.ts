@@ -27,6 +27,7 @@ import { type UsageNoticeArtifactHeaderV1,
   type ServiceHealthNoticeNotificationV1, type AccountNoticeArtifactHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { isHostedDeploymentArtifactKindV1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { PrivateBinaryStorageUnavailableResponseV1Schema } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { createResourceDataKey, openResourceDataKey, ResourceDataKeyUnavailableError } from '@/api/encryption/resourceDataKey';
 import { ArtifactAccessGrantsListResponseV1Schema, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessRecipientCensusResponseV1Schema, ArtifactRecipientKeyEnvelopeCommitResponseV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchInputV1Schema, ArtifactReadHeadersBatchResponseV1Schema, ArtifactHttpReadV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactStoredSizeBytesV1Schema, type ArtifactLockedAvailabilityV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -690,25 +691,42 @@ export function createAccountArtifactStore(params: Readonly<{
     signal?: AbortSignal }>) => params.readOnlyAccountEncryptionMode && !options?.authorizationHeaders
       ? params.readOnlyAccountEncryptionMode(options?.signal)
       : readAccountMode(options);
-  const assertOwnerAccountMode = async (stored: Pick<StoredArtifact, 'access' | 'encryptionMode'>,
+  const isHostedDisclosedPlainDeploymentArtifact = (stored: Pick<StoredArtifactHeader, 'encryptionMode' | 'dataEncryptionKey' | 'header'>) => {
+    if (stored.encryptionMode !== 'plain' || !isPlainArtifactDataKeyMarker(stored.dataEncryptionKey)) return false;
+    const decoded = decodePlainArtifactStoredContent(stored.header);
+    return Boolean(decoded && typeof decoded === 'object' && !Array.isArray(decoded)
+      && isHostedDeploymentArtifactKindV1(Reflect.get(decoded, 'kind')));
+  };
+  const assertOwnerAccountMode = async (stored: Pick<StoredArtifact, 'access' | 'encryptionMode'>
+    & Partial<Pick<StoredArtifactHeader, 'dataEncryptionKey' | 'header'>>,
     timing?: { accountModeMs: number; codecMs: number },
-    options?: Readonly<{ authorizationHeaders?: ArtifactRequestAuthorizationHeaders; signal?: AbortSignal }>,
+    options?: Readonly<{ authorizationHeaders?: ArtifactRequestAuthorizationHeaders; signal?: AbortSignal; allowHostedDeploymentRead?: boolean }>,
     admittedMode?: Promise<ConnectedServiceAccountEncryptionMode>) => {
     // Personal Artifact reads/writes follow the persisted Account mode. Shared
     // recipients instead open the owner's content mode, which may differ from theirs.
+    // Previously disclosed hosted deployment content stays readable on an encrypted Account after a controller is assigned.
     if (stored.access === 'owner') {
       const startedAt = performance.now();
       const accountMode = await (admittedMode ?? readAccountMode(options));
       if (timing) timing.accountModeMs += performance.now() - startedAt;
       if (accountMode === 'unknown') throw accountModeRefusal('account_encryption_mode_unavailable');
-      if (accountMode !== stored.encryptionMode) throw accountModeRefusal('artifact_account_mode_mismatch');
+      if (accountMode !== stored.encryptionMode) {
+        if (options?.allowHostedDeploymentRead && accountMode === 'e2ee'
+          && stored.dataEncryptionKey !== undefined && stored.header !== undefined
+          && isHostedDisclosedPlainDeploymentArtifact({
+            encryptionMode: stored.encryptionMode,
+            dataEncryptionKey: stored.dataEncryptionKey,
+            header: stored.header,
+          })) return;
+        throw accountModeRefusal('artifact_account_mode_mismatch');
+      }
     }
   };
-  const openStored = async (stored: Pick<StoredArtifact, 'access' | 'encryptionMode' | 'dataEncryptionKey'>,
+  const openStored = async (stored: Pick<StoredArtifactHeader, 'access' | 'encryptionMode' | 'dataEncryptionKey' | 'header'>,
     timing?: { accountModeMs: number; codecMs: number },
-    options?: Readonly<{ authorizationHeaders?: ArtifactRequestAuthorizationHeaders; signal?: AbortSignal }>,
+    options?: Readonly<{ authorizationHeaders?: ArtifactRequestAuthorizationHeaders; signal?: AbortSignal; allowHostedDeploymentRead?: boolean }>,
     admittedMode?: Promise<ConnectedServiceAccountEncryptionMode>) => {
-    await assertOwnerAccountMode(stored, timing, options, admittedMode);
+    await assertOwnerAccountMode(stored, timing, { ...options, allowHostedDeploymentRead: options?.allowHostedDeploymentRead ?? true }, admittedMode);
     const startedAt = performance.now();
     try { return await openCodec(contentCredentials, stored.dataEncryptionKey, stored.encryptionMode); }
     finally { if (timing) timing.codecMs += performance.now() - startedAt; }
@@ -1154,7 +1172,7 @@ export function createAccountArtifactStore(params: Readonly<{
     // admitting the same Account may explicitly authorize both reads and writes.
     const stored = storedBasis ?? await fetchStored(input.artifactId, input.signal, input.authorizationHeaders);
     if (!stored) return { ok: false, errorCode: 'not_found', error: 'artifact_not_found' } as const;
-    const codec = openedCodec ?? await openStored(stored, undefined, { signal: input.signal, authorizationHeaders: input.authorizationHeaders });
+    const codec = openedCodec ?? await openStored(stored, undefined, { signal: input.signal, authorizationHeaders: input.authorizationHeaders, allowHostedDeploymentRead: false });
     await validateHtmlContent(input.header, input, input.artifactId, input.signal);
     const content = await prepareWriteContent(codec, input);
     requireBodyForArtifactKind(input.header, content.body);

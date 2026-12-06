@@ -2,7 +2,7 @@ import type { ArtifactContentReadAdmission, ArtifactFullReadResult } from '@/app
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { WIDGET_CATALOG_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/instanceIdsV1';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionInputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
-import { MACHINE_LIST_ACTION_ID_V1, EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, isLiveAgentInventoryActionIdV1, isContributedActionRoot } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, isLiveAgentInventoryActionIdV1, isContributedActionRoot } from '@happier-dev/protocol/actions/actionIds';
 import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { readDatabaseActionMachineAdmissionV1 } from '@happier-dev/protocol/actions/databaseActionMetadata';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -3592,14 +3592,15 @@ async function isContributedRootEnvironmentRead(verified: VerifiedSignedChildReq
     const binding = verified.binding;
     // An Environment database listing carries its admitted Environment; its reads stay inside it.
     const listing = binding.deploymentReadAdmission;
-    if (!isContributedActionRoot(binding.actionId) || verified.effectActionId !== binding.actionId
+    const contributedRoot = isContributedActionRoot(binding.actionId);
+    if (!(contributedRoot || binding.actionId === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1) || verified.effectActionId !== binding.actionId
         || listing !== undefined && !('databaseEnvironment' in listing)) return false;
     let environmentId: string;
     if (isAccountActionHttpOperation(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, proof)) {
         const read = DeploymentEnvironmentGetInputV1Schema.safeParse(proof.routeInput);
         if (!read.success || read.data.serverId !== binding.serverIdentityId) return false;
         environmentId = read.data.environmentId;
-    } else if (isAccountActionHttpOperation(DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, proof)) {
+    } else if (contributedRoot && isAccountActionHttpOperation(DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, proof)) {
         // A database target list reads its Environment's active receipt metadata; private evidence stays on the host.
         const read = DeploymentReceiptGetInputV1Schema.safeParse(proof.routeInput);
         if (!read.success || read.data.serverId !== binding.serverIdentityId || read.data.projection !== undefined) return false;
