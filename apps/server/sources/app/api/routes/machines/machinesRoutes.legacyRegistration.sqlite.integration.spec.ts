@@ -1,13 +1,12 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createPersistentTokenGenerator } from "privacy-kit";
 import tweetnacl from "tweetnacl";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createCanonicalJsonSigningInput } from "@happier-dev/protocol/crypto/canonicalJson";
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from "@happier-dev/protocol/crypto/accountPqEnrollment";
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from "@happier-dev/protocol/crypto/keyDerivation";
-import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
 import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { sealMachineContentRootDeliveryV1 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeCryptoV1";
 import {
@@ -33,6 +32,10 @@ import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { createAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { machinesRoutes } from "./machinesRoutes";
+
+vi.mock("@happier-dev/protocol/crypto/pqcWriterActivation", () => ({
+    pqcWriterActivationEnabled: true,
+}));
 
 describe("Machine installation registration at the 0.3 cutover", () => {
     let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
@@ -194,7 +197,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             const mlDsa65Pk = encode(await deriveAccountMlDsa65PublicKey(signing));
             const xWingDraft11Pk = encode(accountRecipient.publicKey);
             const binding = { v: 1 as const, homeId, accountId, ed25519Pk, predecessorInstallations, mlDsa65Pk, xWingDraft11Pk };
-            const possessionSignature = encode(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), signing));
+            const possessionSignature = encode(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), signing, randomBytes));
             const admitted = await inTx(tx => admitAccountPqEnrollmentInTx(tx, f.account.id, {
                 operation: "enroll_pq", mlDsa65Pk, xWingDraft11Pk,
                 incumbentSignature: encode(tweetnacl.sign.detached(createAccountPqEnrollmentSigningInput(binding), incumbent.secretKey)),
@@ -256,7 +259,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
                 const response = await app.inject({ method: "POST", url: `/v1/machines/${f.id}/revoke`,
                     headers: { authorization: `Bearer ${holder}` } });
                 expect(response.statusCode, response.body).toBe(200);
-                expect(await readSwitch()).toEqual(pqcWriterActivationEnabled ? expect.any(Date) : null);
+                expect(await readSwitch()).toEqual(expect.any(Date));
                 expect((await post(ack)).statusCode).toBe(403);
                 expect((await get(f.legacyBearer, proofHeader)).statusCode).toBe(403);
                 expect((await db.machine.findUniqueOrThrow({ where: { id: f.id } })).contentRootUpgradeV1).toBeNull();
@@ -265,14 +268,14 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             const accepted = await post(ack);
             expect(accepted.statusCode, accepted.body).toBe(200);
             expect(accepted.json()).toEqual({ phase: "ready" });
-            expect(await readSwitch()).toEqual(pqcWriterActivationEnabled && outcome === "acknowledgement" ? expect.any(Date) : null);
+            expect(await readSwitch()).toEqual(outcome === "acknowledgement" ? expect.any(Date) : null);
             if (outcome === "replacement") {
                 await inTx(tx => applyMachineReplacement({
                     tx, accountId, oldMachineId: offlineMachineId, replacementMachineId: f.id,
                     reason: "manual_repair", source: "manual", actorUserId: accountId,
                 }));
                 const switched = await readSwitch();
-                expect(switched).toEqual(pqcWriterActivationEnabled ? expect.any(Date) : null);
+                expect(switched).toEqual(expect.any(Date));
                 const undo = await app.inject({
                     method: "DELETE", url: `/v1/machines/${offlineMachineId}/replacement`,
                     headers: { authorization: `Bearer ${holder}` },
@@ -320,7 +323,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
                     payload: { ...payload, accountSignature },
                 });
                 expect((await submitDirectAck()).statusCode).toBe(403);
-                const ready = await submitDirectAck(encode(await signAccountMlDsa65(acknowledgement, signing)));
+                const ready = await submitDirectAck(encode(await signAccountMlDsa65(acknowledgement, signing, randomBytes)));
                 expect(ready.statusCode, ready.body).toBe(200);
                 expect(ready.json()).toEqual({ phase: "ready" });
                 expect(await readSwitch()).toEqual(switched);

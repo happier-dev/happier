@@ -1,4 +1,5 @@
 import { z } from "zod/mini";
+import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
 import {
     MACHINE_CONTENT_ROOT_UPGRADE_HTTP_PATH_V1,
     MachineContentRootUpgradeOperationV1Schema,
@@ -10,6 +11,8 @@ import { machineContentRootUpgradeInTx } from "@/app/machines/machineContentRoot
 import { inTx } from "@/storage/inTx";
 
 export function registerMachineContentRootUpgradeRoutes(app: Fastify): void {
+    if (!pqcWriterActivationEnabled) return;
+
     const params = z.strictObject({ id: z.string().check(z.minLength(1)) });
     const forbidden = { error: "machine_upgrade_forbidden" } as const;
     const unavailable = { error: "machine_upgrade_unavailable" } as const;
