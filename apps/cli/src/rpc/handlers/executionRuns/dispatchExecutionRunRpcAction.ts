@@ -166,7 +166,7 @@ type ExecutionRunRpcActionDepsParams = Readonly<{
   approvalDeps?: Partial<ExecutionRunRpcApprovalDeps>;
 }>;
 
-type ExecutionRunRpcActionContext = Readonly<{
+type ExecutionRunRpcActionContext = Pick<ExecutionRunRpcHandlerContext, 'machineId' | 'readHomeServerIdentityId'> & Readonly<{
   /** Installed host Account whose Review ports this registration holds. */
   runtimeAccountId?: string;
   projectLaunchContext?: import('@/agent/runtime/registry/engineRegistryTypes').ExecutionRunProjectLaunchContext;
