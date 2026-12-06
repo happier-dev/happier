@@ -235,7 +235,8 @@ function deriveQueueProviderFacts(input: Readonly<{
     const storeSubscriptions = Object.entries(input.subscriber?.entitlements ?? {})
         .filter(([kind]) => input.planOrder.includes(kind))
         .map(([, entitlement]) => input.subscriber?.subscriptions[entitlement.product_identifier])
-        .filter((subscription) => subscription && !subscription.is_sandbox && !subscription.refunded_at);
+        .filter((subscription): subscription is NonNullable<typeof subscription> =>
+            subscription !== undefined && !subscription.is_sandbox && !subscription.refunded_at);
     const cancellingStore = storeSubscriptions.filter(subscription => subscription.unsubscribe_detected_at);
     const revenueCat: QueueProviderHealth | null = input.hasRevenueCat ? {
         lastVerifiedAt, statuses: null, livePlanSubscriptionCount: null, pastDue: null,
