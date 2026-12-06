@@ -3846,8 +3846,30 @@ Account signing seed from the existing recovery secret. The content root derives
 distinct keys for each SELF envelope purpose, each Account-scoped ciphertext
 kind, and the Account's X-Wing recipient seed. The two initial branches use
 distinct derivation labels `Happier Content Root` and `Happier Account Signing`
-with path `v2`. A 0.2 classical account-link or terminal exchange that exposed
-the recovery secret also exposes keys derived from it.
+with path `v2`.
+
+### 0.3 release claim limits
+
+Initial enrollment uses the existing recovery secret `S`. A recorder who later
+breaks a 0.2 classical account-link or legacy terminal exchange that carried `S`
+can recover it and derive the new content root, recipient keys and Account signing
+keys. Hardened pairing protects later exchanges under its own requirements.
+Earlier recordings and retained copies of old pairing responses keep their original
+exposure. A voluntary recovery-key rotation is planned to derive future keys from
+a fresh secret while retaining access to historical content.
+
+Existing Session data keys, predecessor lookup tags derived from `L`, and already
+issued content credentials keep the protection they had when issued. Retained
+keys can still open content encrypted under them. The 0.3 design keeps predecessor
+readers and re-seals only the supported active secrets when the Account write policy
+switches. Already-issued bearers follow the existing expiry and revocation policy.
+
+Transport protection applies separately to each hop that negotiates hybrid key
+exchange. Application content protection depends on the loaded client, the Account
+write policy and the format actually used for that content. Release claims remain
+conditional on composed validation and independent security review.
+
+### DEK envelope formats
 
 The fixed DEK suite table allocates tag `00` and 105 bytes for predecessor NaCl
 boxes, tag `01` and 73 bytes for purpose-bound SELF secretboxes, and tag `02`
