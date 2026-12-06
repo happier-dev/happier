@@ -1,6 +1,6 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import childProcess, { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import fs, { existsSync, readFileSync } from 'node:fs';
 import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, symlink, watch, writeFile } from 'node:fs/promises';
@@ -16,7 +16,7 @@ import { runCommitGate } from './commitGate.mjs';
 import { BOARD_PATH } from '../board/postBoardEntry.mjs';
 import { resolveTypeScriptCliInvocation } from './resolveTypeScriptCliInvocation.mjs';
 import { workerRowsCpuTimes } from './workerRowsProgress.mjs';
-import { GIT_WORKER_TOOL_PATHS, attributeRollingRange, commitGateTypecheck, commitGateTypecheckPlan, reportCommitGateTypecheck, runNextCommitGateReport, queueCommitGateReport, runGitTypecheckWorker, workerTreeRows, treeDependencyPreparer, treeTypechecker, commitPackageTypecheckRefuses, nextRollingScope, runRollingVerdictRound, commitTypecheckApps, commitTypecheckPackages, packageTypecheckRows, readRollingRuntimeEntryVerdict, rollingBroadReport, rollingHeadTypecheckPass, rollingRuntimeEntryLoads } from './commitPackageTypecheck.mjs';
+import { kickRollingHeadTypecheck, GIT_WORKER_TOOL_PATHS, attributeRollingRange, commitGateTypecheck, commitGateTypecheckPlan, reportCommitGateTypecheck, runNextCommitGateReport, queueCommitGateReport, runGitTypecheckWorker, workerTreeRows, treeDependencyPreparer, treeTypechecker, commitPackageTypecheckRefuses, nextRollingScope, runRollingVerdictRound, commitTypecheckApps, commitTypecheckPackages, packageTypecheckRows, readRollingRuntimeEntryVerdict, rollingBroadReport, rollingHeadTypecheckPass, rollingRuntimeEntryLoads } from './commitPackageTypecheck.mjs';
 
 
 test('the exact-tree worker archive can load its verifier and preparation tooling', { skip: process.platform === 'win32' }, async t => {
@@ -803,6 +803,22 @@ test('an incomplete packages pass retries the same HEAD when the worker recovers
   assert.deepEqual(attempts, [['packages', 'base', 'target'], ['packages', 'base', 'target']]);
   assert.equal(checkpoint, 'target');
   assert.deepEqual(stalls, [{ scope: 'packages', head: 'target', status: 2 }]);
+});
+
+test('a deterministic failure stalls without consuming the temporary-recovery turn', async () => {
+  const calls = [];
+  const stalled = [];
+  const stopped = await runRollingVerdictRound({
+    scopes: ['packages'], head: () => 'target', recorded: () => 'base', log: () => {},
+    onStalled: stall => stalled.push(stall),
+    run: async (_scope, _base, head) => {
+      calls.push(head);
+      return { status: 2, retryable: false };
+    },
+  });
+  assert.equal(stopped, 'target');
+  assert.deepEqual(calls, ['target']);
+  assert.deepEqual(stalled, [{ scope: 'packages', head: 'target', status: 2 }]);
 });
 
 test('packages and broad settle their recovery turns even while HEAD advances', async () => {
@@ -2617,4 +2633,53 @@ test('a historical probe that cannot judge the current broad failure preserves t
   assert.ok(posts[0].includes(head));
   assert.ok(posts[0].includes('Entry load (action map)'));
   assert.ok(!posts[0].includes('old-test.ts'));
+});
+
+test('identical broad findings share evidence while each exact HEAD keeps its verdict', { skip: process.platform === 'win32' }, async t => {
+  const { repo, commit } = await workspace(t);
+  const base = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+  const first = await commit('apps/cli/src/index.ts', 'export const value = 2;');
+  const second = await commit('apps/cli/src/index.ts', 'export const value = 3;');
+  const state = join(repo, '.git/typecheck-state');
+  const runner = join(repo, 'scripts/workspaces/runCommitPostChecks.sh');
+  const exportKey = 'same-export-finding-'.repeat(100);
+  await mkdir(dirname(runner), { recursive: true });
+  await mkdir(state);
+  await writeFile(runner, `printf 'HAPPIER_POST_COMMIT_CHECK\\tExport scan\\t%s\\n' '${exportKey}'\n`);
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
+  assert.equal(await rollingBroadReport({ repo, env, recorded: base, head: first }), 0);
+  assert.equal(await rollingBroadReport({ repo, env, recorded: first, head: second }), 0);
+  const ledger = readFileSync(join(state, 'verdicts.log'), 'utf8');
+  const rows = ledger.split('\n').filter(line => line.includes(' BROAD-REPORT-ok '));
+  assert.equal(rows.length, 2);
+  assert.ok(rows[0].includes(first) && rows[1].includes(second));
+  assert.ok(ledger.length < exportKey.length, 'the high-volume findings belong outside the ledger');
+  const evidence = await readdir(join(state, 'broad-checks'));
+  assert.equal(evidence.length, 1);
+  assert.deepEqual(JSON.parse(readFileSync(join(state, 'broad-checks', evidence[0]), 'utf8')), [['Export scan', [exportKey]]]);
+});
+
+test('kick leaves a busy HEAD follower in charge and wakes it again after release', async t => {
+  const { repo } = await workspace(t);
+  const state = join(repo, '.git/typecheck-state');
+  await mkdir(state);
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
+  const detached = [];
+  const spawn = t.mock.method(childProcess, 'spawn', (_program, args) => {
+    detached.push(args.at(-1));
+    return { unref() {} };
+  });
+  syncBuiltinESMExports();
+  try {
+    await withWorkspaceBundleLock(() => kickRollingHeadTypecheck({ repo, env }),
+      { lockPath: join(state, 'runtime-entry-loads.lock') });
+    assert.ok(detached.includes('--rolling-reports'));
+    assert.ok(!detached.includes('--rolling-entry-loads'), JSON.stringify(detached));
+    detached.length = 0;
+    kickRollingHeadTypecheck({ repo, env });
+    assert.ok(detached.includes('--rolling-entry-loads'));
+  } finally {
+    spawn.mock.restore();
+    syncBuiltinESMExports();
+  }
 });

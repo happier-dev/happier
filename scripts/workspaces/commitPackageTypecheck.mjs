@@ -44,7 +44,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CompilerDiagnosticOutsideRepositoryError, compilerDiagnosticFromLine } from '../testing/lib/compilerBaseline.mjs';
 import { redactFailureDiagnostic } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { diagnosticHunks, newDiagnostics } from './commitTypeCoherenceDiagnostics.mjs';
-import { WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE, withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
+import { WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE, isWorkspaceBundleLockActive, withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
 import { BOARD_PATH, commitLane } from '../board/postBoardEntry.mjs';
 import packageExportMatch from '../../packages/cli-common/packageExportMatch.cjs';
 import { packageNameOfSpecifier, resolveWorkspaceSource, workspaceSourcePackageClosure } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
@@ -942,18 +942,33 @@ function hasBroadCommitReplay(repo, base, head) {
     .split('\0').some(path => BROAD_REPLAY_PATH.test(path));
 }
 
-function broadFailureAtHead({ git, verdictPath, cut, failure }) {
+function storeBroadChecks(state, checks) {
+  const serialized = JSON.stringify([...checks]);
+  const digest = createHash('sha256').update(serialized).digest('hex');
+  const directory = join(state, 'broad-checks');
+  const path = join(directory, digest);
+  if (!existsSync(path)) {
+    mkdirSync(directory, { recursive: true });
+    const temporary = `${path}.${process.pid}.tmp`;
+    writeFileSync(temporary, serialized);
+    renameSync(temporary, path);
+  }
+  return digest;
+}
+
+function broadFailureAtHead({ git, state, verdictPath, cut, failure }) {
   const reports = new Map();
   const lines = readFileSync(verdictPath, 'utf8').split('\n');
   lines.pop(); // Another drainer may be appending the last record.
   for (const line of lines) {
-    const row = /^\S+ BROAD-REPORT-(?:ok|RED|incomplete) commit=([0-9a-f]+) exit=\S+(?: checks=(.*))?$/u.exec(line);
-    if (row) reports.set(row[1], row[2]);
+    const row = /^\S+ BROAD-REPORT-(?:ok|RED|incomplete) commit=([0-9a-f]+) exit=\S+(?: checks=(.*)| checksHash=([0-9a-f]{64}))?$/u.exec(line);
+    if (row) reports.set(row[1], { inline: row[2], hash: row[3] });
   }
   // The queue can finish old commits after newer ones. Choose by branch order.
   const head = git(['log', '--first-parent', '--format=%H', `${cut}^..HEAD`]).trim().split('\n')
     .find(sha => reports.has(sha));
-  const checks = reports.get(head);
+  const report = reports.get(head);
+  const checks = report?.hash ? readFileSync(join(state, 'broad-checks', report.hash), 'utf8') : report?.inline;
   // A replay may skip this graph, stop at an earlier phase, or predate per-check evidence.
   const keys = checks && failure && JSON.parse(checks).find(([check]) => check === failure.check)?.[1];
   return { head, present: keys ? keys.includes(failure.key ?? 'failed') : undefined };
@@ -994,15 +1009,16 @@ async function reportBroadCommitReplay({ repo, commit, env, post = entry => post
     return [75];
   });
   const verdict = status === 0 ? 'ok' : status === 10 ? 'RED' : 'incomplete';
-  const verdictPath = join(commitPackageTypecheckStateDir(repo, env), 'verdicts.log');
+  const state = commitPackageTypecheckStateDir(repo, env);
+  const verdictPath = join(state, 'verdicts.log');
   const kind = historical ? 'BROAD-PROBE' : 'BROAD-REPORT';
-  appendFileSync(verdictPath, `${new Date().toISOString()} ${kind}-${verdict} commit=${commit} exit=${status} checks=${JSON.stringify([...checks])}\n`);
+  appendFileSync(verdictPath, `${new Date().toISOString()} ${kind}-${verdict} commit=${commit} exit=${status} checksHash=${storeBroadChecks(state, checks)}\n`);
   const result = { status, failure, checks };
   if (status !== 10 || !notify || (typeof notify === 'function' && !notify(failure))) return result;
   const cut = cutAfterCommit(repo, commit);
   let checkedHead;
   if (cut) {
-    const { head, present } = broadFailureAtHead({ git, verdictPath, cut, failure });
+    const { head, present } = broadFailureAtHead({ git, state, verdictPath, cut, failure });
     if (!present) {
       const status = present === false ? `fixed by HEAD ${head}` : `HEAD unverified at or after cut ${cut}`;
       appendFileSync(verdictPath, `${new Date().toISOString()} BROAD-REPORT-HEAD introduced at ${commit}, ${status} ${failure?.check ?? 'Broad post-commit replay'} ${failure?.path ?? ''}\n`);
@@ -1487,8 +1503,9 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
     const evidence = result.headTree
       ? ` headTree=${result.headTree} diagnostics=${result.diagnostics}${pending ? '' : ` greenPackages=${greenPackages.join(',') || '-'}`}` : '';
     const details = result.failures.filter(failure => failure.detail);
+    const retry = result.failures.length && result.failures.every(deterministicRollingFailure) ? ' retryable=false' : '';
     const failureDetail = details.length ? ` failureDetail=${JSON.stringify(details)}` : '';
-    appendFileSync(join(state, 'verdicts.log'), `${new Date().toISOString()} ROLLING-${verdict} scope=${scope} base=${base} head=${head} packages=${result.packages.join(',') || '-'} new=${result.fresh ?? result.attributions.reduce((sum, entry) => sum + entry.rows.length, 0)}${gaps}${failures}${staleSignal}${invalidated}${evidence} ${((Date.now() - started) / 1000).toFixed(1)}s${result.attributions.map(entry => ` | ${entry.commit.slice(0, 11)}: ${entry.rows.length}`).join('')}${failureDetail}\n`);
+    appendFileSync(join(state, 'verdicts.log'), `${new Date().toISOString()} ROLLING-${verdict} scope=${scope} base=${base} head=${head} packages=${result.packages.join(',') || '-'} new=${result.fresh ?? result.attributions.reduce((sum, entry) => sum + entry.rows.length, 0)}${gaps}${failures}${staleSignal}${invalidated}${evidence}${retry} ${((Date.now() - started) / 1000).toFixed(1)}s${result.attributions.map(entry => ` | ${entry.commit.slice(0, 11)}: ${entry.rows.length}`).join('')}${failureDetail}\n`);
   };
   const ledger = join(state, 'verdicts.log');
   const readLedger = () => existsSync(ledger) ? readFileSync(ledger, 'utf8').split('\n') : [];
@@ -2443,11 +2460,23 @@ export async function attributeRollingRange({ repo, env = process.env, scope = '
   }
 }
 
+const rollingScopeLock = scope => `rolling-${scope.replaceAll('/', '__')}`;
+
+function activeHeadFollower(state, mode) {
+  const active = lane => isWorkspaceBundleLockActive(join(state, `${lane}.lock`));
+  if (mode === '--rolling') return ROLLING_VERDICT_SCOPES.every(scope => active(rollingScopeLock(scope)));
+  if (mode === '--rolling-entry-loads') return active('runtime-entry-loads');
+  if (mode === '--rolling-reports') return active('rolling-reports');
+  return false;
+}
+
 function spawnRollingModes(repo, env, state, modes) {
+  const ready = modes.filter(mode => !activeHeadFollower(state, mode));
+  if (!ready.length) return;
   mkdirSync(join(state, 'runs'), { recursive: true });
   const descriptor = openSync(join(state, 'runs', 'rolling.log'), 'a');
   try {
-    for (const mode of modes) {
+    for (const mode of ready) {
       spawn(process.execPath, [fileURLToPath(import.meta.url), mode], {
         cwd: repo, env, detached: true, stdio: ['ignore', descriptor, descriptor],
       }).unref();
@@ -2517,7 +2546,8 @@ export async function runRollingVerdictRound({ scopes, head, recorded, run, log,
     }
     const scope = nextRollingScope({ pending: eligible, lastScope, lastApp });
     const before = recorded(scope);
-    const status = await run(scope, before, current);
+    const outcome = await run(scope, before, current);
+    const { status, retryable = true } = typeof outcome === 'number' ? { status: outcome } : outcome;
     tried.add(scope);
     lastScope = scope;
     if (scope !== 'packages') lastApp = scope;
@@ -2526,10 +2556,10 @@ export async function runRollingVerdictRound({ scopes, head, recorded, run, log,
       continue;
     }
     log(`[rolling-head-typecheck] ${scope} incomplete at ${current} (exit=${status}); last judged verdict remains ${before || 'unset'}`);
-    if (status !== COMMIT_GATE_EXIT.unavailable || retrying.has(scope)) {
+    if (!retryable || status !== COMMIT_GATE_EXIT.unavailable || retrying.has(scope)) {
       onStalled?.({ scope, head: current, status });
     }
-    if (!retrying.has(scope) && (status === COMMIT_GATE_EXIT.unavailable || status === TYPECHECK_INCOMPLETE_EXIT)) {
+    if (retryable && !retrying.has(scope) && (status === COMMIT_GATE_EXIT.unavailable || status === TYPECHECK_INCOMPLETE_EXIT)) {
       retrying.add(scope);
     } else stalled.add(scope);
   }
@@ -2618,17 +2648,17 @@ async function rollingAttribution(repo) {
 async function rollingReports(repo) {
   const state = commitPackageTypecheckStateDir(repo);
   const { head, recorded } = rollingRevisions(repo, state);
-  return await withRollingLane(state, 'rolling-reports', async () => {
-    let checked;
-    for (;;) {
-      const current = head();
-      if (current !== checked && current !== recorded(BROAD_SCOPE)) {
-        checked = current;
-        await rollingBroadReport({ repo, recorded: recorded(BROAD_SCOPE), head: current });
+  let attempted;
+  for (;;) {
+    const status = await withRollingLane(state, 'rolling-reports', async () => {
+      attempted = head();
+      if (attempted !== recorded(BROAD_SCOPE)) {
+        await rollingBroadReport({ repo, recorded: recorded(BROAD_SCOPE), head: attempted });
       }
-      if (current === head()) return 0;
-    }
-  });
+      return 0;
+    });
+    if (status !== 0 || attempted === head()) return status;
+  }
 }
 
 // The scope lease serializes transitions. A new checkpoint is still part of
@@ -2651,11 +2681,18 @@ export function syncRollingFreshness({ repo, state, scope, checkpoint, head, now
   return stale ? undefined : remaining;
 }
 
+// The old declaration producer emitted UNKNOWN for this explicit source drift.
+function deterministicRollingFailure({ code, detail }) {
+  return code === 'declaration-preparation:UNKNOWN'
+    && detail?.includes('Protocol exports are stale (package.json exports or the generated Plugin UI host modules)')
+    && detail.includes('packages/protocol/scripts/generate-exports.mjs:');
+}
+
 async function rollingScope(repo, scope, state) {
   const { head, recorded } = rollingRevisions(repo, state);
   let started = false;
   for (;;) {
-    const stopped = await withRollingLane(state, `rolling-${scope.replaceAll('/', '__')}`, async () => {
+    const stopped = await withRollingLane(state, rollingScopeLock(scope), async () => {
       if (!started) {
         console.error(`[rolling-head-typecheck] ${scope} starting at HEAD ${head()}`);
         if (scope === 'packages') {
@@ -2666,8 +2703,9 @@ async function rollingScope(repo, scope, state) {
         started = true;
       }
       const ledger = join(state, 'verdicts.log');
-      const notices = new Set(existsSync(ledger) ? readFileSync(ledger, 'utf8').split('\n')
-        .flatMap(line => / (ROLLING-(?:STALE|STALLED) scope=\S+ lastJudged=\S+(?: status=\d+)?)(?: |$)/u.exec(line)?.[1] ?? []) : []);
+      const ledgerLines = existsSync(ledger) ? readFileSync(ledger, 'utf8').split('\n') : [];
+      const notices = new Set(ledgerLines
+        .flatMap(line => / (ROLLING-(?:STALE|STALLED) scope=\S+ lastJudged=\S+(?: status=\d+)?)(?: |$)/u.exec(line)?.[1] ?? []));
       const notify = (kind, current, extra, detail) => {
         const key = `ROLLING-${kind} scope=${scope} lastJudged=${recorded(scope) || 'unset'}${extra}`;
         if (notices.has(key)) return;
@@ -2687,16 +2725,20 @@ async function rollingScope(repo, scope, state) {
         scopes: [scope], head, recorded, log: console.error,
         onStalled: ({ head: current, status }) =>
           notify('STALLED', current, ` status=${status}`, rollingStallDetail(state, scope, current, status)),
-        run: async (_scope, before) => {
+        run: async (_scope, before, current) => {
           checkFreshness();
           try {
+            const base = rollingBase(repo, before, current);
+            const prior = ledgerLines.findLast(line => line.includes(` ROLLING-INCOMPLETE scope=${scope} base=${base} head=${current} `));
+            if (prior?.includes(' retryable=false ')) return { status: TYPECHECK_INCOMPLETE_EXIT, retryable: false };
             const result = await rollingHeadTypecheckPass({ repo, scope, attribute: false });
             checkFreshness(false);
             const modes = [];
             if (recorded(scope) !== before) modes.push('--rolling-prune-reports');
             if (existsSync(rollingPendingPath(state, scope))) modes.push('--rolling-attribution');
             if (modes.length) spawnRollingModes(repo, process.env, state, modes);
-            return result.failures.length ? TYPECHECK_INCOMPLETE_EXIT : 0;
+            return { status: result.failures.length ? TYPECHECK_INCOMPLETE_EXIT : 0,
+              retryable: !result.failures.length || !result.failures.every(deterministicRollingFailure) };
           } finally {
             clearTimeout(freshnessTimer);
           }
