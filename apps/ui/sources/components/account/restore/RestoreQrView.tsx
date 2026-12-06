@@ -192,6 +192,7 @@ function parseRestoreRedirectReason(value: unknown): RestoreRedirectReason | nul
 export type RestoreQrViewProps = Readonly<{
     entryIntent: HomeQrEntryIntent;
     targetProfileId?: string | null;
+    repairAccountId?: string;
     embedded?: boolean;
     onBack?: () => void;
     onOpenSecretKeyLogin?: () => void;
@@ -240,12 +241,13 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
     const reversePairing = useReversePairingSession({
         enabled: true,
         targetProfileId: props.targetProfileId ?? null,
+        repairAccountId: props.repairAccountId,
         beforeAdoption: firstRun && Platform.OS === 'web' && props.entryIntent === 'enter_home' ? beforeAdoption : undefined,
     });
     const pairing = reversePairing.presentation;
     const [shellNavigationRequested, setShellNavigationRequested] = React.useState<Exclude<OpenEnrolledHomeResult, 'cancelled'> | null>(null);
     const [setupCompletedProfileId, setSetupCompletedProfileId] = React.useState<string | null>(null);
-    const requiresComputerSetup = isDesktopHost() && pairing.phase === 'succeeded'
+    const requiresComputerSetup = !props.repairAccountId && isDesktopHost() && pairing.phase === 'succeeded'
         && setupCompletedProfileId !== pairing.profileId;
     // Keep the approved code in place until the visible entrance has settled and adoption has finished.
     const shownCodeRef = React.useRef<Readonly<{ link: string; qrAvailable: boolean }> | null>(null);
@@ -282,7 +284,7 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
     const claimOwnsNavigation = presentation.phase === 'verifying'
         || presentation.phase === 'adding';
     const showEmbeddedActions = embedded && (approvalVisible || (!claimOwnsNavigation && pairing.phase !== 'succeeded'));
-    const chooseHome = showEmbeddedActions && !props.targetProfileId && !approvalVisible ? {
+    const chooseHome = showEmbeddedActions && !props.targetProfileId && !props.repairAccountId && !approvalVisible ? {
         testID: 'restore-choose-home',
         label: t('connect.addPhoneChooseHomeTitle'),
         onPress: () => router.push('/server'),
@@ -332,8 +334,12 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
 
     React.useEffect(() => {
         if (!shellNavigationRequested || claimOwnsNavigation) return;
+        if (props.repairAccountId) {
+            router.replace('/settings/account');
+            return;
+        }
         resolvePostAuthLanding({ replace: router.replace, resumePendingTerminal: shellNavigationRequested === 'opened' });
-    }, [claimOwnsNavigation, router, shellNavigationRequested]);
+    }, [claimOwnsNavigation, props.repairAccountId, router, shellNavigationRequested]);
 
     React.useEffect(() => () => {
         openGenerationRef.current += 1;
@@ -481,7 +487,7 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
                         {(() => {
                             const leading = <>
                                 {rowBack ? <StepRowBackButton disabled={approvalVisible} onPress={() => { void reversePairing.cancel(); rowBack(); }} /> : null}
-                                <StepRowWayButton
+                                {!props.repairAccountId ? <StepRowWayButton
                                     testID={RESTORE_MANUAL_TEST_ID}
                                     nativeID={Platform.OS === 'web' ? undefined : RESTORE_MANUAL_TEST_ID}
                                     accessibilityLabel={t('connect.secretKeyInputLabel')}
@@ -489,7 +495,7 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
                                     iconName="key"
                                     disabled={approvalVisible}
                                     onPress={openSecretKeyLogin}
-                                />
+                                /> : null}
                                 {/* Reserve the way during generation. The secret is only available while the code is ready. */}
                                 {pendingCode || pairing.phase === 'ready' ? (
                                     <StepRowWayButton

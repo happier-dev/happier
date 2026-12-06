@@ -37,6 +37,7 @@ export type RestoreIndexEmbeddedProps = Readonly<{
     /** `paste` when the entry the person chose promised link entry (a device that cannot scan). */
     initialView?: RestoreView;
     reverseTargetProfileId?: string | null;
+    repairAccountId?: string;
     onBack: () => void;
     onOpenSecretKeyLogin?: () => void;
     renderAdditionalSignInWays?: RestoreQrViewProps['renderAdditionalSignInWays'];
@@ -78,8 +79,8 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
     // Production entry point for the requester-displayed direction: an explicit
     // caller target wins, otherwise this device's own unambiguous saved Home.
     const reverseTargetProfileId = React.useMemo(
-        () => props.reverseTargetProfileId ?? resolveReverseQrTargetProfileId(props.initialView === 'qr' ? getActiveServerId() : undefined),
-        [props.initialView, props.reverseTargetProfileId],
+        () => props.reverseTargetProfileId ?? (props.repairAccountId ? null : resolveReverseQrTargetProfileId(props.initialView === 'qr' ? getActiveServerId() : undefined)),
+        [props.initialView, props.repairAccountId, props.reverseTargetProfileId],
     );
     const showScannerFirst =
         Boolean(props.initialPairingLink)
@@ -216,15 +217,16 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
                 <RestoreQrView
                     entryIntent={props.entryIntent}
                     targetProfileId={reverseTargetProfileId}
+                    repairAccountId={props.repairAccountId}
                     embedded
                     onBack={onBack}
                     onOpenSecretKeyLogin={props.onOpenSecretKeyLogin}
                     renderAdditionalSignInWays={props.renderAdditionalSignInWays}
-                    onOpenScanQr={openScanner}
-                    onOpenPairingLinkEntry={openPasteEntry}
+                    onOpenScanQr={props.repairAccountId ? undefined : openScanner}
+                    onOpenPairingLinkEntry={props.repairAccountId ? undefined : openPasteEntry}
                     onNavigationLockChange={props.onNavigationLockChange}
                     onOpenLostAccess={props.onOpenLostAccess}
-                    onOpenTerminalLink={() => openWay('terminal_link')}
+                    onOpenTerminalLink={props.repairAccountId ? undefined : () => openWay('terminal_link')}
                 />
             </StepEntranceBody>
             </View>

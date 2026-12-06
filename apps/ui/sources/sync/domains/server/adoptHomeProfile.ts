@@ -18,6 +18,7 @@ type HomeProfileAdoptionInput = Parameters<typeof adoptHomeProfile>[0];
 
 export type AdoptHomeProfileWithCredentialsInput = HomeProfileAdoptionInput & Readonly<{
     credentials: AuthCredentials;
+    expectedCredentials?: AuthCredentials;
     shouldCancel?: () => boolean;
 }>;
 
@@ -134,7 +135,7 @@ async function migrateExistingHomeCanonicalUrlUnderMutationAuthority(
     const credentialWrite = await setHomeCredentialsWithRollbackUnderMutationAuthority(
         authority,
         fromCanonicalServerUrl,
-        { serverId: identity },
+        { serverId: identity, expectedCredentials: input.expectedCredentials },
         input.credentials,
         'after_profile_commit',
     );
@@ -318,7 +319,7 @@ async function adoptHomeProfileWithCredentialsUnderAuthority(
     const credentialWrite = await setHomeCredentialsWithRollbackUnderMutationAuthority(
         authority,
         target.canonicalServerUrl,
-        { serverId: target.serverIdentityId },
+        { serverId: target.serverIdentityId, expectedCredentials: input.expectedCredentials },
         input.credentials,
         'after_profile_commit',
     );

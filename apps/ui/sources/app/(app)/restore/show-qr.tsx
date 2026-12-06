@@ -15,21 +15,23 @@ import { t } from '@/text';
  */
 export default function RestoreShowQrRoute() {
     const router = useRouter();
-    const params = useLocalSearchParams<{ serverId?: string | string[]; entryIntent?: string | string[] }>();
+    const params = useLocalSearchParams<{ serverId?: string | string[]; entryIntent?: string | string[]; repairAccountId?: string | string[] }>();
     const rawServerId = Array.isArray(params.serverId) ? params.serverId[0] : params.serverId;
     const targetProfileId = typeof rawServerId === 'string' ? rawServerId.trim() : '';
-    const entryIntent = parseHomeQrEntryIntentRouteParam(params[HOME_QR_ENTRY_INTENT_ROUTE_PARAM]) ?? 'enter_home';
+    const rawRepairAccountId = Array.isArray(params.repairAccountId) ? params.repairAccountId[0] : params.repairAccountId;
+    const repairAccountId = rawRepairAccountId?.trim() || undefined;
+    const entryIntent = repairAccountId ? 'enter_home' : parseHomeQrEntryIntentRouteParam(params[HOME_QR_ENTRY_INTENT_ROUTE_PARAM]) ?? 'enter_home';
     const [navigationLocked, setNavigationLocked] = React.useState(false);
     const handleBack = React.useCallback(() => {
         if (navigationLocked) return;
-        safeRouterBack({ router, fallbackHref: '/restore' });
-    }, [navigationLocked, router]);
+        safeRouterBack({ router, fallbackHref: repairAccountId ? '/settings/account' : '/restore' });
+    }, [navigationLocked, repairAccountId, router]);
 
     return (
         <AuthRouteStepFrame
             routeBack
             testID="restore-show-qr"
-            title={t(entryIntent === 'add_home' ? 'setupOnboarding.addHomeTitle' : 'setupOnboarding.authRestoreTitle')}
+            title={t(repairAccountId ? 'status.encryptedRepairNeeded' : entryIntent === 'add_home' ? 'setupOnboarding.addHomeTitle' : 'setupOnboarding.authRestoreTitle')}
             subtitle={t(entryIntent === 'add_home' ? 'setupOnboarding.addHomeSubtitle' : 'setupOnboarding.authRestoreSubtitle')}
             onBack={handleBack}
             backDisabled={navigationLocked}
@@ -40,6 +42,7 @@ export default function RestoreShowQrRoute() {
                     entryIntent={entryIntent}
                     initialView="qr"
                     reverseTargetProfileId={targetProfileId || null}
+                    repairAccountId={repairAccountId}
                     onBack={handleBack}
                     onNavigationLockChange={setNavigationLocked}
                 />

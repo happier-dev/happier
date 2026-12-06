@@ -5,6 +5,7 @@ import { authQRStart, type HomeQrEnrollmentTarget, type QRAuthKeyPair } from '@/
 import { authQRWait, runVisibleQrPoll, waitForQrPollOrVisibilityChange } from '@/auth/flows/qrWait';
 import { buildRenderableHomeQrInviteDeepLink } from '@/auth/pairing/pairingUrl';
 import { resolveReversePairingHome } from '@/auth/pairing/resolveReversePairingHome';
+import { isDataKeyAuthCredentials, needsPairingContentRelink, TokenStorage } from '@/auth/storage/tokenStorage';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { pairingRequest } from '@/sync/api/account/apiPairingAuth';
@@ -18,6 +19,7 @@ import {
 } from '@/sync/domains/server/adoptHomeProfile';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
+import { parseToken } from '@/utils/auth/parseToken';
 import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime/isRuntimeActive';
 import { computeHomeQrBindingProofV2, createHomeQrReverseInviteV2, deriveHomeQrRendezvousSecretV2, type HomeQrInviteV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 import { PAIRING_CONTENT_RELINK_REQUIRED, type PairingProvisioningFailure } from '@happier-dev/protocol/crypto/pairingProvisioning';
@@ -55,6 +57,7 @@ function isTransientStatus(status: number): boolean {
 export function useReversePairingSession(params: Readonly<{
     enabled: boolean;
     targetProfileId: string | null;
+    repairAccountId?: string;
     beforeAdoption?: (signal: AbortSignal) => Promise<(() => void) | undefined>;
 }>): Readonly<{
     presentation: ReversePairingPresentation;
@@ -145,6 +148,13 @@ export function useReversePairingSession(params: Readonly<{
             // are deliberately not enrollment authority.
             const profile = params.targetProfileId ? getServerProfileById(params.targetProfileId) : null;
             if (!profile) {
+                publish(attempt, { phase: 'invalid' });
+                return;
+            }
+            const repairAccountId = params.repairAccountId;
+            const repairCredentials = repairAccountId ? await TokenStorage.getCredentialsForServerUrl(profile.serverUrl, { serverId: profile.id }) : null;
+            if (!isCurrent(attempt)) return;
+            if (repairAccountId && (!needsPairingContentRelink(repairCredentials) || parseToken(repairCredentials.token) !== repairAccountId)) {
                 publish(attempt, { phase: 'invalid' });
                 return;
             }
@@ -322,6 +332,12 @@ export function useReversePairingSession(params: Readonly<{
                 }
                 return;
             }
+            if (repairAccountId && (!isDataKeyAuthCredentials(result.credentials)
+                || result.credentials.encryption.contentRoot === undefined
+                || parseToken(result.credentials.token) !== repairAccountId)) {
+                publish(attempt, { phase: 'invalid', descriptor });
+                return;
+            }
             // The authenticated Home has now returned a sealed response bound to this
             // requester's immutable key. Credential adoption is the first non-cancellable
             // local commit boundary.
@@ -353,6 +369,7 @@ export function useReversePairingSession(params: Readonly<{
                     source: 'qr',
                     preserveUserLabel: true,
                     credentials: result.credentials,
+                    ...(repairCredentials ? { expectedCredentials: repairCredentials } : {}),
                     shouldCancel: () => !isCurrent(attempt!),
                 });
                 adoptedProfileId = adoptedProfile.id;
@@ -394,7 +411,7 @@ export function useReversePairingSession(params: Readonly<{
             if (!adopted || !attempt.presentationAttached) releasePresentation?.();
             await retire(attempt);
         }
-    }, [isCurrent, params.beforeAdoption, params.enabled, params.targetProfileId, publish, retire]);
+    }, [isCurrent, params.beforeAdoption, params.enabled, params.repairAccountId, params.targetProfileId, publish, retire]);
 
     React.useEffect(() => {
         if (!params.enabled || startedRef.current) return;

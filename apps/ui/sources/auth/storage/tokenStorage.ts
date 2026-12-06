@@ -1043,6 +1043,11 @@ export function readAccountE2eeCustody(credentials: AuthCredentials): AccountE2e
     return credentials.custody === 'historical' ? 'historical' : 'active';
 }
 
+export function needsPairingContentRelink(credentials: AuthCredentials | null): credentials is DataKeyAuthCredentials {
+    return credentials !== null && isDataKeyAuthCredentials(credentials)
+        && readAccountE2eeCustody(credentials) === 'active' && credentials.encryption.contentRoot === undefined;
+}
+
 /** Same material, reclassified by this device; never changes the key bytes. */
 export function withAccountE2eeCustody(
     credentials: LegacyAuthCredentials | DataKeyAuthCredentials,

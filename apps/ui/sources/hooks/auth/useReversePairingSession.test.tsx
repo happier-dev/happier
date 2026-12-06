@@ -136,7 +136,11 @@ function readyInvite(hook: Awaited<ReturnType<typeof mount>>): HomeQrInviteV2 {
     return parsed.invite;
 }
 
-function authorized(invite: HomeQrInviteV2, token: string): Response {
+function authorized(
+    invite: HomeQrInviteV2,
+    token: string,
+    material: Parameters<typeof sealHomeQrProvisioningResponseV2>[1] = { type: 'tokenOnly' },
+): Response {
     if (invite.direction !== 'requester_displays') throw new Error('Expected requester-displayed invite');
     const publicKey = decodeBase64(invite.requesterPublicKeyBase64Url, 'base64url');
     return json(200, {
@@ -150,7 +154,7 @@ function authorized(invite: HomeQrInviteV2, token: string): Response {
             qrSecret: decodeBase64(invite.qrSecretBase64Url, 'base64url'),
             issuedAtMs: invite.issuedAtMs,
             expiresAtMs: invite.expiresAtMs,
-        }, { type: 'tokenOnly' }, tweetnacl.randomBytes)),
+        }, material, tweetnacl.randomBytes)),
     });
 }
 
@@ -184,6 +188,41 @@ afterEach(async () => {
 });
 
 describe('useReversePairingSession', () => {
+    it.each([
+        { approval: 'same Account', responseAccountId: 'original-account', phase: 'succeeded' },
+        { approval: 'another Account', responseAccountId: 'another-account', phase: 'invalid' },
+    ])('only updates rootless encrypted access with approval from the same Account ($approval)', async ({ responseAccountId, phase }) => {
+        const accountId = 'original-account';
+        const key = new Uint8Array(32).fill(17);
+        const contentRoot = new Uint8Array(32).fill(81);
+        const tokenForAccount = (sub: string, signature: string) =>
+            `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub })))}.${signature}`;
+        const oldCredentials = {
+            token: tokenForAccount(accountId, 'previous'),
+            encryption: {
+                machineKey: encodeBase64(key),
+                publicKey: encodeBase64(tweetnacl.box.keyPair.fromSecretKey(key).publicKey),
+            },
+        };
+        const scope = { serverId: profileId };
+        expect(await TokenStorage.setCredentialsForServerUrl(descriptor.canonicalServerUrl, scope, oldCredentials)).toBe(true);
+        const hook = await renderHook(() => useReversePairingSession({
+            enabled: true,
+            targetProfileId: profileId,
+            repairAccountId: accountId,
+        }));
+        await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('ready'));
+        const newToken = tokenForAccount(responseAccountId, 'current');
+        heldResponses[0]!.resolve(authorized(readyInvite(hook), newToken, { type: 'dataKey', key, contentRoot }));
+
+        await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe(phase));
+        expect(await TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, scope)).toEqual(
+            phase === 'succeeded'
+                ? { token: newToken, encryption: { ...oldCredentials.encryption, contentRoot: encodeBase64(contentRoot) } }
+                : oldCredentials,
+        );
+    });
+
     it('owns and aborts target verification from the beginning of the generation', async () => {
         const pending = holdResponse();
         http.features.mockImplementation(() => pending.promise);

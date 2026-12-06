@@ -61,6 +61,24 @@ const signIns: readonly AccountSignIn[] = [
 ];
 
 describe('Account → Devices', () => {
+  it('lets this device repair encrypted access when it has no recorded sign-in', async () => {
+    const onRelink = vi.fn();
+    const screen = await renderScreen(
+      <AccountDevicesPageList
+        signIns={[]}
+        legacySignIns="none"
+        onRelink={onRelink}
+        onSignOutLegacy={vi.fn(async () => {})}
+        onLogout={vi.fn()}
+        onSignOut={vi.fn(async () => {})}
+      />,
+    );
+    const repair = findTestInstanceByTypeWithProps(screen, Item, { testID: 'settings-account-device-relink' });
+    expect(repair?.props.title).toBe(t('status.encryptedRepairNeeded'));
+    repair?.props.onPress();
+    expect(onRelink).toHaveBeenCalledOnce();
+  });
+
   it('reads like its sibling sections: plain title, one verb, a named row and ages rather than dates', async () => {
     const screen = await renderScreen(
       <AccountDevicesPageList
