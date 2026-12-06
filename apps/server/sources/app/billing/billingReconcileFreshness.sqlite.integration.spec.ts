@@ -10,7 +10,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { deleteAccountForErasure } from "@/app/plugins/data/accountDataErase";
 
 import type { PolarClient } from "./polarClient";
-import { reconcileBillingForRef } from "./reconcileBilling";
+import { reconcileBillingForRef, reconcileLocalBillingInTx } from "./reconcileBilling";
 
 const DAY_MS = 86_400_000;
 
@@ -95,6 +95,18 @@ describe("Billing & entitlement follow-ups (grace vs Team precedence, cross-repl
         expect(await reconcileBillingForRef(account.id, deps)).toMatchObject({ providerRecoveryNeeded: true });
         expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { plan: true, planSource: true } }))
             .toEqual({ plan: "lite", planSource: "polar" });
+    });
+
+    it("projects a grant inside the caller's grant and audit transaction", async () => {
+        const now = new Date("2026-12-04T20:00:00Z");
+        const env = { HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) };
+        const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
+        await inTx(async tx => {
+            await tx.planGrant.create({ data: { accountId: account.id, planId: "pro", source: "home_admin", startsAt: now } });
+            await reconcileLocalBillingInTx(tx, account.id, { env, now });
+            expect(await tx.account.findUniqueOrThrow({ where: { id: account.id }, select: { plan: true, planSource: true } }))
+                .toEqual({ plan: "pro", planSource: "manual" });
+        });
     });
 
     it("lapses verified Always-On add-ons when the selected plan loses eligibility", async () => {

@@ -263,54 +263,60 @@ export async function reconcileBillingForRef(ref: string, deps: ReconcileBilling
 
 /** Local grant projection consumes the last verified provider facts and current owned add-on readback. */
 async function readAndApplyLocalBillingFacts(accountId: string, deps: ReconcileBillingDeps): Promise<Readonly<{ changed: boolean; providerRecoveryNeeded?: boolean }>> {
-    const table = resolveLimitTable(deps.env);
+    return await inTx(tx => reconcileLocalBillingInTx(tx, accountId, { env: deps.env, now: deps.now?.() }),
+        { isolationLevel: "Serializable" });
+}
+
+/** Use inside the grant writer's transaction so the grant, audit, and effective plan change together. */
+export async function reconcileLocalBillingInTx(tx: Tx, accountId: string, input: Readonly<{
+    env: NodeJS.ProcessEnv; now?: Date;
+}>): Promise<Readonly<{ changed: boolean; providerRecoveryNeeded?: boolean }>> {
+    const table = resolveLimitTable(input.env);
     if (!table.ok) throw new Error(`Billing reconciliation stopped: ${table.error}`);
-    const now = deps.now?.() ?? new Date();
-    return await inTx(async tx => {
-        const account = await tx.account.findUnique({ where: { id: accountId },
-            select: { id: true, plan: true, planSource: true, planEndsAt: true, planRenews: true, planVoiceBillingBlocked: true } });
-        if (!account) return { changed: false };
-        if (account.planSource === "team" && account.plan && account.planEndsAt) {
-            await rememberTeamGraceInTx(tx, accountId, { planId: account.plan, endsAt: account.planEndsAt,
-                voiceBillingBlocked: account.planVoiceBillingBlocked });
+    const now = input.now ?? new Date();
+    const account = await tx.account.findUnique({ where: { id: accountId },
+        select: { id: true, plan: true, planSource: true, planEndsAt: true, planRenews: true, planVoiceBillingBlocked: true } });
+    if (!account) return { changed: false };
+    if (account.planSource === "team" && account.plan && account.planEndsAt) {
+        await rememberTeamGraceInTx(tx, accountId, { planId: account.plan, endsAt: account.planEndsAt,
+            voiceBillingBlocked: account.planVoiceBillingBlocked });
+    }
+    const persisted = await readProviderPlanCandidatesInTx(tx, accountId);
+    const providerRecoveryNeeded = persisted === null || !persisted.verified;
+    const knownPaidFloor: DerivedPlanFacts[] = persisted
+        ? (persisted.verified ? persisted.candidates : persisted.fallback) : (
+        account.plan && account.planSource && account.planSource !== "manual" && account.planSource !== "team"
+            && (!account.planEndsAt || account.planEndsAt > now)
+            ? [{ planId: account.plan, source: account.planSource as AccountPlanSource,
+                endsAt: account.planEndsAt, renews: account.planRenews, voiceBillingBlocked: account.planVoiceBillingBlocked }]
+            : []
+    );
+    if (persisted === null && knownPaidFloor.length) {
+        await writeProviderPlanCandidatesInTx(tx, accountId, knownPaidFloor, false);
+    }
+    const grant = await readActivePlanGrantInTx(tx, accountId, table.planOrder, now);
+    const winner = pickBillingPlan([...knownPaidFloor.filter(candidate => !candidate.endsAt || candidate.endsAt > now),
+        ...(grant ? [grant] : [])], table.planOrder);
+    const teamGrace = winner ? null : await readTeamGraceInTx(tx, accountId);
+    const restoredTeamGrace = teamGrace && teamGrace.endsAt > new Date(now.getTime() - table.graceDays * 86_400_000)
+        ? { plan: teamGrace.planId, planSource: "team" as const, planEndsAt: teamGrace.endsAt,
+            planRenews: false, planVoiceBillingBlocked: teamGrace.voiceBillingBlocked } : null;
+    const plan = await writeAccountPlanStateInTx(tx, accountId, restoredTeamGrace ?? nextPlanColumns(account, winner, now) ?? {});
+    const addOnConfig = table.config?.alwaysOn;
+    let addOnsChanged = false;
+    if (addOnConfig) {
+        await lockAlwaysOnCapacityInTx(tx, [accountId]);
+        const addOns = await readAccountPlanAddOnsInTx(tx, accountId, addOnConfig);
+        const effective = await readAccountPlanEntitlementInTx(tx, accountId, table, now);
+        if ((effective?.resolved.plan?.id !== addOnConfig.planId || effective?.resolved.graceEndsAt !== null)
+            && (addOns.managedServers || addOns.serverMonitors)) {
+            addOnsChanged = await writeVerifiedAccountPlanAddOnsInTx(tx, accountId, {
+                managedServers: null, serverMonitors: null,
+            });
         }
-        const persisted = await readProviderPlanCandidatesInTx(tx, accountId);
-        const providerRecoveryNeeded = persisted === null || !persisted.verified;
-        const knownPaidFloor: DerivedPlanFacts[] = persisted
-            ? (persisted.verified ? persisted.candidates : persisted.fallback) : (
-            account.plan && account.planSource && account.planSource !== "manual" && account.planSource !== "team"
-                && (!account.planEndsAt || account.planEndsAt > now)
-                ? [{ planId: account.plan, source: account.planSource as AccountPlanSource,
-                    endsAt: account.planEndsAt, renews: account.planRenews, voiceBillingBlocked: account.planVoiceBillingBlocked }]
-                : []
-        );
-        if (persisted === null && knownPaidFloor.length) {
-            await writeProviderPlanCandidatesInTx(tx, accountId, knownPaidFloor, false);
-        }
-        const grant = await readActivePlanGrantInTx(tx, accountId, table.planOrder, now);
-        const winner = pickBillingPlan([...knownPaidFloor.filter(candidate => !candidate.endsAt || candidate.endsAt > now),
-            ...(grant ? [grant] : [])], table.planOrder);
-        const teamGrace = winner ? null : await readTeamGraceInTx(tx, accountId);
-        const restoredTeamGrace = teamGrace && teamGrace.endsAt > new Date(now.getTime() - table.graceDays * 86_400_000)
-            ? { plan: teamGrace.planId, planSource: "team" as const, planEndsAt: teamGrace.endsAt,
-                planRenews: false, planVoiceBillingBlocked: teamGrace.voiceBillingBlocked } : null;
-        const plan = await writeAccountPlanStateInTx(tx, accountId, restoredTeamGrace ?? nextPlanColumns(account, winner, now) ?? {});
-        const addOnConfig = table.config?.alwaysOn;
-        let addOnsChanged = false;
-        if (addOnConfig) {
-            await lockAlwaysOnCapacityInTx(tx, [accountId]);
-            const addOns = await readAccountPlanAddOnsInTx(tx, accountId, addOnConfig);
-            const effective = await readAccountPlanEntitlementInTx(tx, accountId, table, now);
-            if ((effective?.resolved.plan?.id !== addOnConfig.planId || effective?.resolved.graceEndsAt !== null)
-                && (addOns.managedServers || addOns.serverMonitors)) {
-                addOnsChanged = await writeVerifiedAccountPlanAddOnsInTx(tx, accountId, {
-                    managedServers: null, serverMonitors: null,
-                });
-            }
-        }
-        if (addOnsChanged && !plan.changed) await markAccountChangedForPlanInTx(tx, accountId);
-        return { changed: plan.changed || addOnsChanged, ...(providerRecoveryNeeded ? { providerRecoveryNeeded: true } : {}) };
-    }, { isolationLevel: "Serializable" });
+    }
+    if (addOnsChanged && !plan.changed) await markAccountChangedForPlanInTx(tx, accountId);
+    return { changed: plan.changed || addOnsChanged, ...(providerRecoveryNeeded ? { providerRecoveryNeeded: true } : {}) };
 }
 
 async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], deps: ReconcileBillingDeps) {
