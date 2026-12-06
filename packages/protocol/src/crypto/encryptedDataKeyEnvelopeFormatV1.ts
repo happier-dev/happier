@@ -1,3 +1,4 @@
+import { decodeBase64, readCanonicalPaddedBase64DecodedLength } from './base64.js';
 import { BOX_BUNDLE_MIN_BYTES } from './boxBundleFormat.js';
 
 export const ENCRYPTED_DATA_KEY_V1_BYTES = 32;
@@ -33,3 +34,26 @@ export const ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES =
   ENCRYPTED_DATA_KEY_ENVELOPE_SUITES[ENCRYPTED_DATA_KEY_LEGACY_TAG].bytes;
 export const ENCRYPTED_DATA_KEY_ENVELOPE_V1_BASE64_LENGTH =
   4 * Math.ceil(ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES / 3);
+
+
+export type EncryptedDataKeyEnvelopeTag = keyof typeof ENCRYPTED_DATA_KEY_ENVELOPE_SUITES;
+
+function readEnvelopeTag(byte: number, bytes: number): EncryptedDataKeyEnvelopeTag | null {
+  const tag = byte as EncryptedDataKeyEnvelopeTag;
+  return ENCRYPTED_DATA_KEY_ENVELOPE_SUITES[tag]?.bytes === bytes ? tag : null;
+}
+
+export function readEncryptedDataKeyEnvelopeV1Tag(envelope: Uint8Array): EncryptedDataKeyEnvelopeTag | null {
+  return readEnvelopeTag(envelope[0], envelope.byteLength);
+}
+
+const envelopeEncodedLengths = new Set(Object.values(ENCRYPTED_DATA_KEY_ENVELOPE_SUITES)
+  .map(({ bytes }) => 4 * Math.ceil(bytes / 3)));
+
+/** Validates canonical padding and the complete tag/length pair without copying the envelope. */
+export function readEncryptedDataKeyEnvelopeV1Base64Tag(envelope: string): EncryptedDataKeyEnvelopeTag | null {
+  if (!envelopeEncodedLengths.has(envelope.length)) return null;
+  const bytes = readCanonicalPaddedBase64DecodedLength(envelope);
+  if (bytes === null) return null;
+  return readEnvelopeTag(decodeBase64(envelope.slice(0, 4))[0], bytes);
+}

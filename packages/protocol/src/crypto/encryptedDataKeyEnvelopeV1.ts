@@ -1,6 +1,6 @@
 import tweetnacl from 'tweetnacl';
 
-import { decodeBase64, readCanonicalPaddedBase64DecodedLength } from './base64.js';
+import { decodeBase64 } from './base64.js';
 import { openBoxBundle, sealBoxBundle } from './boxBundle.js';
 import { openXWingBoxV1, sealXWingBoxV1, type XWingBoxDigest, type XWingDraft11Kem, type XWingDraft11Recipient } from './xWingBoxV1.js';
 import {
@@ -11,6 +11,9 @@ import {
   ENCRYPTED_DATA_KEY_OTHER_TAG,
   ENCRYPTED_DATA_KEY_SELF_TAG,
   ENCRYPTED_DATA_KEY_V1_BYTES,
+  readEncryptedDataKeyEnvelopeV1Base64Tag,
+  readEncryptedDataKeyEnvelopeV1Tag,
+  type EncryptedDataKeyEnvelopeTag,
 } from './encryptedDataKeyEnvelopeFormatV1.js';
 import {
   deriveDataKeySelfWrappingKeyV1,
@@ -21,19 +24,14 @@ export {
   ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES,
   ENCRYPTED_DATA_KEY_ENVELOPE_V1_VERSION_BYTE,
   ENCRYPTED_DATA_KEY_V1_BYTES,
+  readEncryptedDataKeyEnvelopeV1Tag,
 };
-
-export type EncryptedDataKeyEnvelopeTag = keyof typeof ENCRYPTED_DATA_KEY_ENVELOPE_SUITES;
+export type { EncryptedDataKeyEnvelopeTag };
 
 export type EncryptedDataKeyEnvelopeV1 = Readonly<{
   tag: EncryptedDataKeyEnvelopeTag;
   encryptedDataKey: Uint8Array<ArrayBuffer>;
 }>;
-
-export function readEncryptedDataKeyEnvelopeV1Tag(envelope: Uint8Array): EncryptedDataKeyEnvelopeTag | null {
-  const tag = envelope[0] as EncryptedDataKeyEnvelopeTag;
-  return ENCRYPTED_DATA_KEY_ENVELOPE_SUITES[tag]?.bytes === envelope.byteLength ? tag : null;
-}
 
 /** Used by predecessor writers until their recipient and custody admission switches. */
 export function isLegacyEncryptedDataKeyEnvelopeV1(envelope: Uint8Array): boolean {
@@ -48,14 +46,9 @@ export function parseEncryptedDataKeyEnvelopeV1(
   return tag === null ? null : { tag, encryptedDataKey: new Uint8Array(envelope) };
 }
 
-const envelopeEncodedLengths = new Set(Object.values(ENCRYPTED_DATA_KEY_ENVELOPE_SUITES)
-  .map(({ bytes }) => 4 * Math.ceil(bytes / 3)));
-
-/** Bounds canonical padded inputs before scanning or allocating envelope bytes. */
+/** Bounds canonical padded inputs before allocating envelope bytes. */
 export function decodeEncryptedDataKeyEnvelopeV1Base64(envelope: string): Uint8Array<ArrayBuffer> | null {
-  if (!envelopeEncodedLengths.has(envelope.length) || readCanonicalPaddedBase64DecodedLength(envelope) === null) return null;
-  const decoded = decodeBase64(envelope);
-  return readEncryptedDataKeyEnvelopeV1Tag(decoded) === null ? null : decoded;
+  return readEncryptedDataKeyEnvelopeV1Base64Tag(envelope) === null ? null : decodeBase64(envelope);
 }
 
 type SealInput = Readonly<{

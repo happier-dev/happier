@@ -3973,6 +3973,10 @@ and 1169 bytes for recipient OTHER X-Wing draft-11 envelopes. Tag `00` is
 reserved for predecessor reads in the new profile. The existing box format
 below describes the predecessor profile.
 
+Protocol wire schemas use the same fixed tag and byte-length checks as the
+envelope codec. The Session grant schema also requires a recipient key
+fingerprint alongside an OTHER envelope.
+
 ```mermaid
 flowchart LR
     subgraph "Key Wrapping"
