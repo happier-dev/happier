@@ -58,7 +58,7 @@ import {
 import { refreshSavedSecretCatalogForOperation, savedSecretOperationAdmissionStatus } from "@/settings/secrets/hydrateSavedSecretCatalog";
 import { acquireSavedSecretMaterializerForOperation, SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
-import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken,
   type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -362,7 +362,9 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
         && getActiveAccountSettingsSnapshotLifetimeToken() === lifetimeToken,
     }));
   }
-  if (operationContext && (operationContext.credentials.token !== accountCredentials?.token || !await operationContext.isCurrent())) {
+  if (operationContext && (operationContext.credentials.token !== accountCredentials?.token
+    || normalizeServerHttpBaseUrl(operationContext.serverHttpBaseUrl) !== normalizeServerHttpBaseUrl(params.session.getServerBinding().serverUrl)
+    || !await operationContext.isCurrent())) {
     throw new McpServerCatalogUnavailableError('scope-retired');
   }
   recordStartupPhase('account_authority');
@@ -625,7 +627,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
           callerPermissionMode: mode,
           mcpToolPolicy: { permissionMode: mode, selectedTool: input.selectedTool, readContext: () => ({
             mcpServerIdentities: customIdentities,
-            catalog: operationContext?.readSnapshot()?.mcpServerCatalog ?? accountSnapshot?.mcpServerCatalog ?? null,
+            catalog: (operationContext ? operationContext.readSnapshot() : accountSnapshot)?.mcpServerCatalog ?? null,
           }) },
         });
       if (decision.decision === 'denied' || decision.decision === 'abort') {

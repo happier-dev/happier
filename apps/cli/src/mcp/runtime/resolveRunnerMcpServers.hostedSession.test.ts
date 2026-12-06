@@ -94,6 +94,12 @@ it('materializes the retained requester MCP catalog revision instead of a stale 
       try {
         expect(Object.keys(result.mcpServers)).toEqual(['active']);
       } finally { await result.happierMcpServer.stop(); }
+      await expect(resolveRunnerMcpServers({
+        session: createMutableApiSessionClientFixture({ serverBinding: { serverId: 'other', serverUrl: 'https://other-mcp.test' } }),
+        accountSettingsSnapshot: stale, credentials, operationContext, machineId: 'machine', directory,
+        includeHappierMcpServer: false, localWorkflow: true, tmpDir: directory,
+      }).then(async unrelated => { await unrelated.happierMcpServer.stop(); }))
+        .rejects.toMatchObject({ reason: 'scope-retired' });
     });
   } finally { restoreProjectHttp(); await rm(directory, { recursive: true, force: true }); }
 });

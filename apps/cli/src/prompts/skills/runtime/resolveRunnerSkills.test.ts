@@ -443,7 +443,8 @@ describe('runner skill resolution', () => {
         rows: [{ revision: 2, record: { key: 'skill-rules', value: { v: 1, rules: [coreOff] } } }] } },
       isCurrent: async () => true,
     }));
-    const result = await resolveRunnerSkills({ ...f.input, credentials, accountSnapshot: { ...original, scopeKey }, operationContext },
+    const result = await resolveRunnerSkills({ ...f.input, credentials,
+      accountSnapshot: { ...original, scopeKey: 'retired-account-scope' }, operationContext },
       { artifacts: f.artifacts });
     expect(result.reach?.catalog?.revision).toBe(2);
     expect(f.readIds).toEqual([]);

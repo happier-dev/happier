@@ -67,7 +67,7 @@ export type RunnerSkillsTransports = Readonly<{
 /** Preserve the captured Account authority across asynchronous resolution and native acknowledgement. */
 export function createRunnerSkillsCurrentnessCheck(input: ResolveRunnerSkillsInput): () => Promise<void> {
   const lifetime = getActiveAccountSettingsSnapshotLifetimeToken();
-  const scopeKey = input.accountSnapshot?.scopeKey;
+  const scopeKey = (input.operationContext ? input.operationContext.readSnapshot() : input.accountSnapshot)?.scopeKey;
   return async () => {
     if (input.isCurrent && !await input.isCurrent()) throw new Error('scope-retired');
     if (input.operationContext && (input.operationContext.credentials.token !== input.credentials?.token
@@ -92,7 +92,6 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
   const emptyPlan: SessionSkillPlanV1 = { plan: kind, items: [], nativeDisables: [], diagnostics: [] };
   if (kind === 'none') return { plan: emptyPlan, indexItems: [] };
   const lifetime = getActiveAccountSettingsSnapshotLifetimeToken();
-  const scopeKey = input.accountSnapshot?.scopeKey;
   const checkAccount = createRunnerSkillsCurrentnessCheck(input);
   let selectedCatalog: NonNullable<NonNullable<RunnerSkillsResult['reach']>['catalog']> | undefined;
   const current = async () => {
@@ -112,6 +111,7 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
   try {
     await current();
     let snapshot = input.operationContext ? input.operationContext.readSnapshot() : input.accountSnapshot;
+    const scopeKey = snapshot?.scopeKey;
     // Project legacy context is a current producer of rules, including for a first Session with no Project rule yet.
     // Keep identity, shared/personal context and the migration receipt on that single preparation path.
     const project = await traceSkillPreparationPhase('project_context', () => resolveSessionProjectPromptStack({ credentials, metadata: input.sessionMetadata,
