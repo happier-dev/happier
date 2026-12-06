@@ -340,7 +340,7 @@ it.each([
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify({ error: 'migration-required',
         recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' },
     }), { status: 400 }));
-    vi.stubGlobal('fetch', fetchMock);
+    setRuntimeFetch(fetchMock);
     const request = createServerFetchAtEndpoint({ endpointUrl: 'https://captured-currentness.test', credentials });
     await expect(fetchAccountEncryptionCurrentness(credentials, { request })).rejects.toMatchObject({
         code: 'account-encryption-currentness-unavailable',
@@ -479,29 +479,45 @@ it.each(['unchanged', 'intentional-disconnect', 'explicit-reconnect', 'reconfigu
 });
 
 it('shares the fresh replacement of a withdrawn pending finite currentness read', async () => {
+    const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
     const initial = createPlainAccountEncryptionCurrentnessFixture();
-    let release!: () => void;
-    const held = new Promise<void>(resolve => { release = resolve; });
+    const firstIssued = createDeferred<void>();
+    const releaseFirst = createDeferred<void>();
     let requests = 0;
     const source = createOperationAccountCurrentnessSource({ credentials: { token: 'finite-pending' }, initial,
         request: async () => {
             requests += 1;
             const version = requests + 1;
-            if (requests === 1) await held;
+            if (requests === 1) {
+                firstIssued.resolve();
+                await releaseFirst.promise;
+            }
             return Response.json(createPlainAccountEncryptionCurrentnessFixture({ version }));
         } });
+    const read = () => {
+        const pending = source.read();
+        void pending.catch(() => {});
+        return pending;
+    };
+    invalidateAccountEncryptionModeCache({ reason: 'transport-withdrawal' });
+    const first = read();
+    let second: ReturnType<typeof read> | undefined;
     try {
-        invalidateAccountEncryptionModeCache({ reason: 'transport-withdrawal' });
-        const first = source.read();
+        await firstIssued.promise;
         expect(requests).toBe(1);
         invalidateAccountEncryptionModeCache({ reason: 'transport-withdrawal' });
-        const second = source.read();
+        second = read();
+        await new Promise<void>(resolve => setImmediate(resolve));
         expect(requests).toBe(1);
-        release();
+        releaseFirst.resolve();
         const [firstResult, secondResult] = await Promise.all([first, second]);
         expect(firstResult).toBe(secondResult);
         expect(requests).toBe(2);
-    } finally { release(); source.dispose(); }
+    } finally {
+        releaseFirst.resolve();
+        await Promise.allSettled([first, second]);
+        source.dispose();
+    }
 });
 
 it.each(['healthy', 'socket-reconnect', 'explicit-reconnect', 'reconfigure'] as const)(

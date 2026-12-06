@@ -191,6 +191,7 @@ describe('private catalog Account-change admission', () => {
         let currentnessGets = 0;
         let catalogGets = 0;
         let settingsGets = 0;
+        let historyGets = 0;
         let heldSkillReply: Promise<Response> | null = null;
         let releaseSkillReply = () => {};
         let skillRowReads = 0;
@@ -199,6 +200,7 @@ describe('private catalog Account-change admission', () => {
             const path = new URL(String(url)).pathname;
             if (path.startsWith('/v1/account/entity-rows/prompt-library')) catalogGets++;
             if (path === '/v2/account/settings') settingsGets++;
+            if (path === '/v2/account/settings/history') historyGets++;
             if (path === '/health' || path === '/v1/auth/ping') return Response.json({ ok: true });
             if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
             if (path === '/v1/account/encryption/currentness') {
@@ -238,7 +240,7 @@ describe('private catalog Account-change admission', () => {
         try {
             await owner.refresh();
             await vi.waitFor(() => expect(owner.snapshot()).toMatchObject({ catalog: { status: 'ready' } }));
-            await vi.waitFor(() => expect(owner.snapshot()).toMatchObject({ catalog: { cleanup: { status: 'complete' } } }));
+            expect(getAcknowledgedPromptLibraryCatalogValue(scope, 'skill-rules')).toMatchObject({ status: 'ready', revision: 1 });
             await settle();
             const baseline = currentnessGets;
             const baselineCatalogGets = catalogGets;
@@ -295,6 +297,7 @@ describe('private catalog Account-change admission', () => {
             // even though the captured Account itself remains valid.
             expect(getAcknowledgedPromptLibraryCatalogValue(scope, 'skill-rules').revision).toBe(1);
             expect(publications).not.toContain('unavailable');
+            expect(historyGets).toBe(0);
         } finally { stopRecording(); releaseSkillReply(); release(); }
     });
     it('serves repeated prompt-library uses from the held row and re-reads only after a row wake', async () => {
@@ -331,7 +334,7 @@ describe('private catalog Account-change admission', () => {
         const settle = async () => { await new Promise<void>(resolve => setImmediate(resolve)); };
         const total = () => [...reads.values()].reduce((sum, count) => sum + count, 0);
         await getCommandSuggestions(null, '/', { serverId: home.id });
-        await vi.waitFor(() => expect(getPromptLibraryCatalogSnapshot(scope)).toMatchObject({ catalog: { status: 'ready', cleanup: { status: 'complete' } } }));
+        await vi.waitFor(() => expect(getAcknowledgedPromptLibraryCatalogValue(scope, 'invocations')).toMatchObject({ status: 'ready', revision: 1 }));
         await settle();
         const baseline = total();
         for (let use = 0; use < 3; use++) await getCommandSuggestions(null, '/re', { serverId: home.id });
@@ -344,6 +347,7 @@ describe('private catalog Account-change admission', () => {
         await getCommandSuggestions(null, '/re', { serverId: home.id });
         expect(reads.get('/v1/account/entity-rows/prompt-library')).toBe(2);
         expect(getAcknowledgedPromptLibraryCatalogValue(scope, 'invocations').revision).toBe(2);
+        expect(reads.get('/v2/account/settings/history') ?? 0).toBe(0);
     });
     it.each(['providers', 'configurations', 'purposes', 'metadata', 'remote-hosts', 'acp'] as const)(
         '%s retains admitted authority for unrelated changes, but revalidates its own rows and Account source', async domain => {
@@ -357,7 +361,7 @@ describe('private catalog Account-change admission', () => {
             let settingsRaw: Record<string, unknown> = {};
             const catalogReads = new Map<string, number>();
             // Home HTTP and the disconnected socket are the only substituted boundaries.
-            // Account admission, private-row readers, maintenance and publication all run.
+            // Account admission, private-row readers and publication all run.
             setRuntimeFetch(async (url, init) => {
                 const requestUrl = new URL(String(url));
                 const path = requestUrl.pathname;
@@ -499,8 +503,6 @@ describe('private catalog Account-change admission', () => {
                     await vi.waitFor(() => expect(getProviderCatalogSnapshot(scope)?.catalog).not.toHaveProperty('cleanup'));
                 } else if (domain === 'remote-hosts') {
                     await vi.waitFor(() => expect(getRemoteHostCatalogSnapshot(scope)?.catalog).not.toHaveProperty('cleanup'));
-                } else if (domain === 'acp') {
-                    await vi.waitFor(() => expect(getAcpCatalogSnapshot(scope)?.cleanup?.status).toBe('complete'));
                 }
                 let before = owner.snapshot();
                 await new Promise<void>(resolve => setImmediate(resolve));
@@ -576,10 +578,6 @@ describe('private catalog Account-change admission', () => {
                   if (domain === 'providers')
                     await vi.waitFor(() =>
                       expect(getProviderCatalogSnapshot(scope)?.catalog).not.toHaveProperty('cleanup'),
-                    );
-                  if (domain === 'acp')
-                    await vi.waitFor(() =>
-                      expect(getAcpCatalogSnapshot(scope)?.cleanup?.status).toBe('complete'),
                     );
                   await new Promise<void>((resolve) => setImmediate(resolve));
                 };
@@ -805,6 +803,7 @@ describe('private catalog Account-change admission', () => {
                     expect(getAcpCatalogSnapshot(scope)?.stale).toBe(false);
                     retireActiveServerAccountScopeLifetime();
                     expect(getAcpCatalogSnapshot(scope)?.stale).toBe(true);
+                    expect(catalogReads.get('/v2/account/settings/history') ?? 0).toBe(0);
                 }
             } finally { release(); }
         },
