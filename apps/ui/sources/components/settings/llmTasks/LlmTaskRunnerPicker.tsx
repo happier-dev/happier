@@ -72,6 +72,8 @@ export type LlmTaskRunnerPickerProps = LlmTaskRunnerLeadingChoice & Readonly<{
     engineFieldDescription?: string;
     permissionTitle?: string;
     disabled?: boolean;
+    /** Defer cold catalog, daemon registry and Auto resolution reads until the user opens the picker. */
+    deferReadUntilOpen?: boolean;
     testIDPrefix?: string;
     /** Whether the task has something to run on: an explicit choice, or Auto with a ready pick. */
     onAvailabilityChange?: (available: boolean) => void;
@@ -91,10 +93,10 @@ export function LlmTaskRunnerPicker(props: LlmTaskRunnerPickerProps): React.Reac
         && (props.value == null || ('mode' in props.value && props.value.mode === 'session'));
     const facts = useSessionAuthoringControlFacts({
         machineId: props.machineId, serverId: props.serverId,
-        catalogDemanded: engineOpen || (!inheritsSession && !isUnsetRunnerSelection(props)),
+        catalogDemanded: engineOpen || (!props.deferReadUntilOpen && !inheritsSession && !isUnsetRunnerSelection(props)),
         profilesDemanded: false,
     });
-    return <LlmTaskRunnerControls {...props} facts={facts} engineOpenDemand={<EngineOpenDemand setOpen={setEngineOpen} />} />;
+    return <LlmTaskRunnerControls {...props} facts={facts} engineOpen={engineOpen} engineOpenDemand={<EngineOpenDemand setOpen={setEngineOpen} />} />;
 }
 
 function EngineOpenDemand({ setOpen }: Readonly<{ setOpen: (open: boolean) => void }>) {
@@ -153,7 +155,7 @@ function readSettled(state: LlmTaskRunnerAutoResolutionState): LlmTaskRunnerReso
 }
 
 /** Facts-injected body of {@link LlmTaskRunnerPicker}. */
-export function LlmTaskRunnerControls(props: LlmTaskRunnerPickerProps & Readonly<{ facts: SessionAuthoringControlFacts; engineOpenDemand?: React.ReactNode }>): React.ReactElement {
+export function LlmTaskRunnerControls(props: LlmTaskRunnerPickerProps & Readonly<{ facts: SessionAuthoringControlFacts; engineOpen?: boolean; engineOpenDemand?: React.ReactNode }>): React.ReactElement {
     const { task, facts } = props;
     // One write path for both leading kinds: the props union keeps each caller's own value type.
     const onChange = props.onChange as (next: LlmTaskRunnerChoiceV1 | LlmTaskRunnerSessionChoiceV1) => void;
@@ -173,7 +175,7 @@ export function LlmTaskRunnerControls(props: LlmTaskRunnerPickerProps & Readonly
     const values = React.useMemo(() => projectLlmTaskRunnerAuthoringSelection(choice, facts), [choice, facts]);
     const sessionAgentTargetKey = props.sessionAgentTargetKey ?? null;
     const resolutionState = useLlmTaskRunnerAutoResolution({ task, machineId: props.machineId, serverId: props.serverId,
-        permissionMode, sessionAgentTargetKey, enabled: auto && !leadingSession });
+        permissionMode, sessionAgentTargetKey, enabled: auto && !leadingSession && (!props.deferReadUntilOpen || props.engineOpen === true) });
     const settled = readSettled(resolutionState);
     const currentRunner = formatRunner(settled, facts);
     const autoLabel = leadingSession ? t('sideQuestion.settings.sameAsSession')

@@ -27,8 +27,47 @@ vi.mock('@/modal', async () => {
 afterEach(standardCleanup);
 const { ProjectDeploymentsView } = await import('./ProjectDeploymentsBody');
 const { DeploymentEnvironmentDetail } = await import('./DeploymentEnvironmentDetail');
+const { AppShellColumnContext } = await import('@/components/navigation/shell/appRail/appShellColumnContext');
+const { createDeploymentActions } = await import('./deploymentActions');
 
 describe('receipt route read demand', () => {
+    it('keeps an open Domain hostname when the Services column folds into the phone page', async () => {
+        viewport.width = 1440;
+        router.resetParams();
+        router.module.router.setParams({ deployment: undefined, deploymentTab: 'domains' });
+        const detail = createDeploymentEnvironmentDetailV1();
+        const scope = { serverId: 'home', accountId: 'account-owner', projectSourceId: 'source-app' };
+        const controller = createDeploymentReadControllerV1({ scope, transport: {
+            listEnvironments: async () => ({ ok: true, value: {
+                items: [{ environment: detail.environment, title: 'Lifecycle app' }], nextCursor: null,
+            } }),
+            readEnvironment: async () => ({ ok: true, value: detail }),
+            listDomains: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+            listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+            readReceipt: async () => ({ ok: true, value: createDeploymentReceiptDetailV1() }),
+        } });
+        const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        const actions = createDeploymentActions(lifetime, scope.projectSourceId);
+        const page = (columnVisible: boolean) => <AccountNoticeInvestigationBoundary>
+            <AppShellColumnContext.Provider value={{ present: columnVisible, columnVisible }}>
+                <ProjectDeploymentsView controller={controller} actions={actions}
+                    demand={{ mounted: true, visible: true, focused: true }} lifetime={lifetime}
+                    serverId={scope.serverId} accountId={scope.accountId} sourceId={scope.projectSourceId} />
+            </AppShellColumnContext.Provider>
+        </AccountNoticeInvestigationBoundary>;
+        const screen = await renderScreen(page(true));
+        const addId = 'project-deployments.environment.domains.add';
+        try {
+            await vi.waitFor(() => { expect(screen.findByTestId(addId)).not.toBeNull(); });
+            await screen.pressByTestIdAsync(addId);
+            await act(async () => { screen.changeTextByTestId(`${addId}.host`, 'w1-lifecycle-164.leecloud.ch'); });
+            await act(async () => { viewport.width = 390; await screen.update(page(false)); });
+            expect(screen.findByTestId(`${addId}.host`)?.props.value).toBe('w1-lifecycle-164.leecloud.ch');
+            await act(async () => { viewport.width = 1440; await screen.update(page(true)); });
+            expect(screen.findByTestId(`${addId}.host`)?.props.value).toBe('w1-lifecycle-164.leecloud.ch');
+        } finally { await screen.unmount(); controller.retire(); }
+    });
+
     it.each(['standalone', 'direct page'] as const)('renders the exact Environment while the collection is absent: %s', async entry => {
         viewport.width = 390;
         router.resetParams();
@@ -171,6 +210,87 @@ describe('receipt route read demand', () => {
             await act(async () => { await screen.update(page(false)); });
             expect(screen.findByTestId('project-deployments.receipt')).not.toBeNull();
             expect(watches).toEqual({ collection: 1, detail: 0 });
+        } finally { await screen.unmount(); controller.retire(); }
+    });
+
+    it('skips Project collection read when the Services column hides the local rail on Environment Overview, and loads on Variables', async () => {
+        viewport.width = 1440;
+        router.resetParams();
+        router.module.router.setParams({ deployment: undefined, deploymentTab: undefined });
+        const detail = createDeploymentEnvironmentDetailV1();
+        const counts = { collections: 0, environments: 0 };
+        const scope = { serverId: 'home', accountId: 'account-owner', projectSourceId: 'source-app' };
+        const controller = createDeploymentReadControllerV1({ scope, transport: {
+            listEnvironments: async () => {
+                counts.collections++;
+                return { ok: true, value: { items: [{ environment: detail.environment, title: detail.content.name }], nextCursor: null } };
+            },
+            readEnvironment: async () => {
+                counts.environments++;
+                return { ok: true, value: detail };
+            },
+            listDomains: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+            listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+            readReceipt: async () => ({ ok: true, value: createDeploymentReceiptDetailV1() }),
+        } });
+        const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        const page = () => <AccountNoticeInvestigationBoundary>
+            <AppShellColumnContext.Provider value={{ present: true, columnVisible: true }}>
+                <ProjectDeploymentsView controller={controller} lifetime={lifetime} sourceId={scope.projectSourceId}
+                    serverId={scope.serverId} accountId={scope.accountId} demand={{ mounted: true, visible: true, focused: true }} />
+            </AppShellColumnContext.Provider>
+        </AccountNoticeInvestigationBoundary>;
+        const screen = await renderScreen(page());
+        try {
+            await vi.waitFor(() => { expect(screen.findByTestId('project-deployments.environment')).not.toBeNull(); });
+            expect(counts).toEqual({ collections: 0, environments: 1 });
+            await act(async () => {
+                router.module.router.setParams({ deploymentTab: 'variables' });
+                await screen.update(page());
+            });
+            await vi.waitFor(() => { expect(counts.collections).toBe(1); });
+        } finally { await screen.unmount(); controller.retire(); }
+    });
+
+    it('defers Environment domains read on Overview when no active deployment is serving, and loads on Domains tab', async () => {
+        viewport.width = 1440;
+        router.resetParams();
+        router.module.router.setParams({ deployment: undefined, deploymentTab: undefined });
+        const base = createDeploymentEnvironmentDetailV1();
+        const detail = {
+            ...base,
+            targetLinks: base.targetLinks.map(link => ({
+                ...link,
+                targetLink: { ...link.targetLink, activeDeploymentId: undefined },
+            })),
+        };
+        const counts = { domains: 0 };
+        const scope = { serverId: 'home', accountId: 'account-owner', projectSourceId: 'source-app' };
+        const controller = createDeploymentReadControllerV1({ scope, transport: {
+            listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+            readEnvironment: async () => ({ ok: true, value: detail }),
+            listDomains: async () => {
+                counts.domains++;
+                return { ok: true, value: { items: [], nextCursor: null } };
+            },
+            listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+            readReceipt: async () => ({ ok: true, value: createDeploymentReceiptDetailV1() }),
+        } });
+        const demand = { mounted: true, visible: true, focused: true };
+        const renderDetail = (tab: 'overview' | 'domains') => (
+            <AccountNoticeInvestigationBoundary>
+                <DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+                    demand={demand} accountId={scope.accountId} serverId={scope.serverId} phone={false}
+                    deploy={null} review={{ pendingId: null, request() {}, open() {} }}
+                    destination={{ tab, section: null }} onOpenReceipt={() => {}} />
+            </AccountNoticeInvestigationBoundary>
+        );
+        const screen = await renderScreen(renderDetail('overview'));
+        try {
+            await vi.waitFor(() => { expect(screen.findByTestId('project-deployments.environment')).not.toBeNull(); });
+            expect(counts.domains).toBe(0);
+            await act(async () => { await screen.update(renderDetail('domains')); });
+            await vi.waitFor(() => { expect(counts.domains).toBe(1); });
         } finally { await screen.unmount(); controller.retire(); }
     });
 });

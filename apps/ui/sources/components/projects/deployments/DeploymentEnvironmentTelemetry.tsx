@@ -19,7 +19,7 @@ type Props = Omit<PanelProps, 'detail' | 'appAuthoredSampling' | 'appCollectorSe
 const EMPTY_SERVICES: readonly string[] = Object.freeze([]);
 
 /** Projects the serving deployment's facts for both native Telemetry entry points. */
-export function DeploymentEnvironmentTelemetry({ servingReceipt, controller, demand, ...props }: Props) {
+export const DeploymentEnvironmentTelemetry = React.memo(function DeploymentEnvironmentTelemetry({ servingReceipt, controller, demand, ...props }: Props) {
     const { detail } = props;
     const collectorId = detail.environment.telemetryMachineId;
     const boundEndpoint = React.useMemo(() => readProductEventsEndpoint(detail.content), [detail.content]);
@@ -76,4 +76,4 @@ export function DeploymentEnvironmentTelemetry({ servingReceipt, controller, dem
             member.activation === 'succeeded' && member.currentDeploymentId === activeId
             && member.telemetryMachineId === detail.environment.telemetryMachineId && Boolean(member.telemetryTokenHash))}
     />;
-}
+});

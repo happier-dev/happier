@@ -634,7 +634,8 @@ export const DeploymentEnvironmentDraft = React.memo(
     const onPlatform = targetKey !== null && recommendation.target?.targetClass === 'platform';
     // The Home can also send a platform's deploys itself, with a token the person lets it read: offered on the active
     // Home for the requester's own repository Project (what the Home admits), for the platform's Git integration.
-    const homeOffer = useActiveHomeAlwaysOnOffer(props.lifetime?.scope.serverId ?? null);
+    const homeOfferDemanded = onPlatform || !stepped || configureVisited;
+    const homeOffer = useActiveHomeAlwaysOnOffer(props.lifetime?.scope.serverId ?? null, { enabled: homeOfferDemanded });
     const homeDeployOffered = onPlatform && homeOffer.kind !== 'unavailable' && sourceId !== null && !props.copyFrom
       && Boolean(props.actions?.createHosted)
       && source?.repository != null && source.owner?.kind === 'account' && source.owner.accountId === props.lifetime?.scope.accountId
@@ -657,7 +658,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       ? { id: lookedAfterMachineId, name: lookedAfterMachineName, online: lookedAfterMachineOnline, provider: lookedAfterProvider } : null,
     [lookedAfterMachineId, lookedAfterMachineName, lookedAfterMachineOnline, lookedAfterProvider]);
     const alwaysOn = useAlwaysOnLookAfter({ serverId: props.lifetime?.scope.serverId ?? null, machine: lookedAfterMachine,
-      testID: 'project-deployments.draft' });
+      enabled: homeOfferDemanded, testID: 'project-deployments.draft' });
     const setupProviderNotice = onPlatform && platformTarget ? platformProvider?.reviewNotice : null;
     const railpack = !onPlatform && repositoryBuild === 'railpack' && !storedDefinition && !props.copyFrom && !hasCatalogApp
       && source?.repository != null;

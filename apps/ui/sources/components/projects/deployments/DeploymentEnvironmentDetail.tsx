@@ -351,8 +351,16 @@ export const DeploymentEnvironmentDetail = React.memo(
       ? serviceExports.map((entry) => ({ environmentId: detailEnvironmentId, export: entry.key, service: entry.service,
           network: privateServiceExportReachLabel(entry) }))
       : undefined, [detailEnvironmentId, serviceExports]);
-    // The address under the title (lab d1): the first Domain that is not on its way out.
-    const domains = useDeploymentEnvironmentDomains(props.controller, props.environmentId, props.demand);
+    const runtime = detail?.runtimeTargetLink ?? null;
+    const activeId = runtime?.activeDeploymentId ?? null;
+    // The address under the title (lab d1) and maintenance state apply to a serving Environment or the Domains tab;
+    // an undeployed Overview defers the Domains read until the Domains tab is opened or a deployment is active.
+    const needsDomains = tab === 'domains' || activeId !== null;
+    const domains = useDeploymentEnvironmentDomains(
+      needsDomains ? props.controller : null,
+      props.environmentId,
+      props.demand,
+    );
     const domainHost = domains.result.items.find((item) => item.domain.state !== 'removing')?.content.hostname ?? null;
     // The maintenance page (owner 11-28) lives on each retained own-server Domain; the same Domains read says whether it shows.
     const ownDomains = domains.result.items.filter((item) => item.domain.state !== 'removing' && item.content.target.kind !== 'provider'
@@ -362,8 +370,6 @@ export const DeploymentEnvironmentDetail = React.memo(
     const maintenanceOn = ownDomains.some((item) => item.content.maintenancePage === true);
     const maintenanceChange = useDeploymentChangePress(props.review, domains.retry);
     const openRailpackSetup = useOpenDeploymentRailpackSetup();
-    const runtime = detail?.runtimeTargetLink ?? null;
-    const activeId = runtime?.activeDeploymentId ?? null;
     const settings = tab === 'settings';
     // The header still uses recent attempts for Roll back, Build logs, removal review and first-deploy placement.
     const needsHistory = overview || settings || activeId !== null || detail?.environment.deletedAtMs !== undefined

@@ -42,7 +42,7 @@ export function DeploySuggestionRunnerField(props: Readonly<{
     return <ItemGroup title={t('projects.deployments.autoSectionTitle')}>
         <LlmTaskRunnerPicker task="deploy_suggestion" value={props.value} machineId={props.machineId} serverId={props.serverId}
             primaryTeamId={props.primaryTeamId}
-            engineFieldTitle={t('projects.deployments.autoAgentTitle')} disabled={props.disabled}
+            engineFieldTitle={t('projects.deployments.autoAgentTitle')} disabled={props.disabled} deferReadUntilOpen
             testIDPrefix={props.testIDPrefix} onChange={props.onChange} />
     </ItemGroup>;
 }

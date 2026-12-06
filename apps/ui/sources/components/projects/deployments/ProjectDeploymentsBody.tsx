@@ -287,12 +287,18 @@ const ProjectDeploymentsPage = React.memo(
       deploymentId: routeEnvironmentId ? routeDeploymentId : null,
       database: routeEnvironmentId && !routeDeploymentId ? routeDatabase : null,
     }, [drafting, sourceAvailable, routeDatabase, routeDefaults, routeDeploymentId, routeEnvironmentId]);
-    // The phone Overview, like a Receipt or Database, replaces the list and reads its own selected Environment.
-    const collectionVisible = !(phone && selection.environmentId
-      && (selection.deploymentId || selection.database || destination.tab === 'overview'));
     const environmentId = selection.environmentId;
     const hasDetail = environmentId !== null || selection.drafting === true || selection.defaults === true;
     const usesServicesColumn = props.workspaceRef == null && shellColumnVisible && hasDetail;
+    // The phone Overview, like a Receipt or Database, replaces the list and reads its own selected Environment.
+    // Beside the Services column the local Project rail is not mounted either; only Variables reads sibling Environments.
+    const collectionVisible = !(
+      environmentId !== null
+      && (
+        (phone && (selection.deploymentId || selection.database || destination.tab === 'overview'))
+        || (usesServicesColumn && (selection.deploymentId || selection.database || destination.tab !== 'variables'))
+      )
+    );
     const collection = useDeploymentCollection(props.controller, {
       ...props.demand,
       visible: props.demand.visible && collectionVisible,

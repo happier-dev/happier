@@ -6,6 +6,7 @@ import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropd
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
 import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -37,7 +38,12 @@ export function useDeploymentProjectChoice(input: Readonly<{ lifetime: ServerAcc
   const [newProject, setNewProject] = React.useState(!fixed && input.initiallyNew === true && !input.initialProjectSourceId);
   const [newProjectName, setNewProjectName] = React.useState(input.initialNewProjectName ?? '');
   const [ownerId, setOwnerId] = React.useState('account');
-  const teamsDirectory = useTeamsDirectory({ serverIds: [serverId], enabled: !fixed && newProject && selectorsVisible });
+  const [teamsDemanded, setTeamsDemanded] = React.useState(false);
+  const demandTeams = React.useCallback(() => { setTeamsDemanded(true); }, []);
+  const teamsDirectory = useTeamsDirectory({
+    serverIds: [serverId],
+    enabled: !fixed && newProject && selectorsVisible && (teamsDemanded || ownerId.startsWith('team:')),
+  });
   const owner = React.useMemo(() => ownerId.startsWith('team:')
     ? { kind: 'team' as const, teamId: ownerId.slice('team:'.length) }
     : { kind: 'account' as const, accountId }, [accountId, ownerId]);
@@ -60,7 +66,7 @@ export function useDeploymentProjectChoice(input: Readonly<{ lifetime: ServerAcc
     ? !newProjectName.trim() ? t('capabilities.store.appPage.nameProject') : null
     : !source ? t('capabilities.store.appPage.chooseProject') : null;
   return { selection, missing, newProject, newProjectName, setNewProject, setNewProjectName, sourceId, setSourceId,
-    ownerId, setOwnerId, sources, teams: teamsDirectory.rows, serverId, fixed, fixedProject };
+    ownerId, setOwnerId, demandTeams, sources, teams: teamsDirectory.rows, serverId, fixed, fixedProject };
 }
 
 export type DeploymentProjectChoiceModel = ReturnType<typeof useDeploymentProjectChoice>;
@@ -83,6 +89,7 @@ export function DeploymentProjectChoiceGroups(props: Readonly<{
   const { model, testIDPrefix } = props;
   const [projectMenuOpen, setProjectMenuOpen] = React.useState(false);
   const [ownerMenuOpen, setOwnerMenuOpen] = React.useState(false);
+  const teamsFeatureEnabled = useFeatureDecision('teams', { scopeKind: 'server', serverId: model.serverId })?.state === 'enabled';
   const projectItems = React.useMemo((): DropdownMenuItem[] => [
     { id: DEPLOYMENT_NEW_PROJECT_CHOICE_ID, title: t('capabilities.store.appPage.projectNew'), subtitle: props.newProjectHint,
       checked: model.newProject },
@@ -140,12 +147,15 @@ export function DeploymentProjectChoiceGroups(props: Readonly<{
           showChevron={false}
         />
       ) : null}
-      {/* Owner is offered only when there is a choice: the person's Account or a Team they belong to. */}
-      {model.newProject && ownerItems.length > 1 ? (
+      {/* Owner is offered when Teams are enabled on this Home (loaded on open) or when Team rows are already present. */}
+      {model.newProject && (teamsFeatureEnabled || ownerItems.length > 1) ? (
         <DropdownMenu
           testID={`${testIDPrefix}.owner`}
           open={ownerMenuOpen}
-          onOpenChange={setOwnerMenuOpen}
+          onOpenChange={(open) => {
+            setOwnerMenuOpen(open);
+            if (open) model.demandTeams();
+          }}
           items={ownerItems}
           selectedId={model.ownerId}
           onSelect={(id) => { setOwnerMenuOpen(false); if (id) model.setOwnerId(id); }}

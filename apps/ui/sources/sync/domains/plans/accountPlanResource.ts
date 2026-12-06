@@ -168,10 +168,11 @@ function subscribe(listener: () => void): () => void {
  * Mounts demand for the plan read and selects one fact of it. A selector keeps a consumer of one
  * fact from re-rendering on another; it must return a stable value for equal input.
  */
-export function useAccountPlan<T>(select: (entry: AccountPlanEntry) => T, options: Readonly<{ quota?: boolean }> = {}): T {
+export function useAccountPlan<T>(select: (entry: AccountPlanEntry) => T, options: Readonly<{ quota?: boolean; enabled?: boolean }> = {}): T {
     const serverId = React.useSyncExternalStore(subscribeActiveServer, activeServerId, activeServerId);
     const quota = options.quota === true;
-    React.useEffect(() => retainAccountPlan({ quota }), [serverId, quota]);
+    const enabled = options.enabled !== false;
+    React.useEffect(() => (enabled ? retainAccountPlan({ quota }) : undefined), [serverId, quota, enabled]);
     const getSnapshot = React.useCallback(() => select(getAccountPlanEntry()), [select]);
     return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

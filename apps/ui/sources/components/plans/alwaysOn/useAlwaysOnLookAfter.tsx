@@ -14,6 +14,7 @@ import {
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
@@ -30,9 +31,13 @@ import { getPreferredLanguage, t } from '@/text';
 const selectAccountPlan = (entry: AccountPlanEntry) => entry.data;
 
 /** The Home's Always-On offer, read once from its plan (the one owner every Always-On surface reads). */
-export function useAlwaysOnOffer(homeName: string): AlwaysOnOffer {
-    const plan = useAccountPlan(selectAccountPlan);
-    return React.useMemo(() => resolveAlwaysOnOffer({ plan, homeName, locale: getPreferredLanguage() }), [plan, homeName]);
+export function useAlwaysOnOffer(homeName: string, options?: Readonly<{ enabled?: boolean }>): AlwaysOnOffer {
+    const enabled = options?.enabled !== false;
+    const plan = useAccountPlan(selectAccountPlan, { enabled });
+    return React.useMemo(
+        () => (enabled ? resolveAlwaysOnOffer({ plan, homeName, locale: getPreferredLanguage() }) : ALWAYS_ON_OFFER_UNAVAILABLE),
+        [enabled, plan, homeName],
+    );
 }
 
 /** The Home's name as the Home chooser says it, for the offer when the Home publishes none. */
@@ -41,10 +46,12 @@ export function readHomeName(serverId: string): string {
 }
 
 /** This Home's offer when it is the active Home (the plan read is the active Home's); unavailable for any other. */
-export function useActiveHomeAlwaysOnOffer(serverId: string | null): AlwaysOnOffer {
-    const activeOffer = useAlwaysOnOffer(serverId ? readHomeName(serverId) : '');
-    return serverId !== null && areServerProfileIdentifiersEquivalent(getActiveServerSnapshot().serverId, serverId)
-        ? activeOffer : ALWAYS_ON_OFFER_UNAVAILABLE;
+export function useActiveHomeAlwaysOnOffer(serverId: string | null, options?: Readonly<{ enabled?: boolean }>): AlwaysOnOffer {
+    const isActiveHome = serverId !== null && areServerProfileIdentifiersEquivalent(getActiveServerSnapshot().serverId, serverId);
+    const plansDecision = useFeatureDecision('plans', { scopeKind: 'server', serverId });
+    const enabled = isActiveHome && options?.enabled !== false && plansDecision?.state !== 'disabled';
+    const activeOffer = useAlwaysOnOffer(serverId ? readHomeName(serverId) : '', { enabled });
+    return enabled ? activeOffer : ALWAYS_ON_OFFER_UNAVAILABLE;
 }
 
 export type AlwaysOnLookAfterMachine = Readonly<{
@@ -114,13 +121,14 @@ export function useAlwaysOnLookAfter(params: Readonly<{
     serverId: string | null;
     machine: AlwaysOnLookAfterMachine | null;
     disabled?: boolean;
+    enabled?: boolean;
     testID: string;
     /** `rows` on a page about the Machine (lab f-f5); a field in a flow (Deploy's Setup, f-d1). */
     presentation?: 'field' | 'rows';
 }>): AlwaysOnLookAfter {
     const { testID } = params;
     // The plan read is the active Home's; another Home's Machine has no offer here rather than this Home's.
-    const offer = useActiveHomeAlwaysOnOffer(params.serverId);
+    const offer = useActiveHomeAlwaysOnOffer(params.serverId, { enabled: params.enabled });
     const machine = offer.kind === 'unavailable' ? null : params.machine;
     const machineId = machine?.id ?? null;
     const enrolled = machineId !== null && isMachineLookedAfterByHome(offer, machineId);

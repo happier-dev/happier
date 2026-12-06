@@ -240,4 +240,29 @@ describe('background task runner picker', () => {
         expect(acpRequests()).toHaveLength(1);
         expect(env.inputs).toEqual([]);
     });
+
+    it('defers cold catalogs and Auto runner resolution until opened when deferReadUntilOpen is set', async () => {
+        const env = await setup(() => ({ ok: true, source: 'auto', title: 'GPT-6-Luna', runner: { v: 1, modelSelection: LUNA } }), 'deferred-deploy-runner');
+        const { ACP_CATALOG_ROWS_ROUTE_V1: acpPath } = await import('@happier-dev/protocol/acp/catalog/catalogRowsV1');
+        homes.answer(env.homeId, acpPath, { body: { status: 'deleted', revision: 1 } });
+        homes.answer(env.homeId, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {} } } });
+        const acpRequests = () => homes.requestsFor(acpPath).filter(request => request.serverUrl === env.serverUrl);
+        describeDaemonProjection.mockClear();
+        const screen = await renderSettingsView(<LlmTaskRunnerPicker task="deploy_suggestion"
+            value={null} deferReadUntilOpen onChange={vi.fn()} machineId={env.machine.id} serverId={env.homeId}
+            testIDPrefix="deferred-deploy-runner" />);
+        expect(acpRequests()).toHaveLength(0);
+        expect(describeDaemonProjection).not.toHaveBeenCalled();
+        expect(env.inputs).toEqual([]);
+
+        const trigger = screen.findAll(node => node.props.testID === 'deferred-deploy-runner-agentTarget'
+            && typeof node.props.onPress === 'function')[0];
+        expect(trigger).toBeDefined();
+        await act(async () => { trigger!.props.onPress(); });
+        await vi.waitFor(() => {
+            expect(describeDaemonProjection).toHaveBeenCalledTimes(1);
+            expect(acpRequests()).toHaveLength(1);
+            expect(env.inputs).toHaveLength(1);
+        });
+    });
 });
