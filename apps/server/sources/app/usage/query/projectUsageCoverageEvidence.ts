@@ -2,6 +2,7 @@ import type { UsageAccountingCoverageReason, UsageAnalyticsCoverage } from '@hap
 import type { CapturedUsageAccountingRow } from './loadUsageAccountingRowsForQuery';
 import type { ScopedUsageEventRow } from './resolveScopedUsageContributions';
 import { readScopedUsageAccountingEvidence, type ScopedUsageEvidenceRow } from './scopedUsageEventRow';
+import { usageRetentionBoundaryScope } from '../usageRetentionBoundary';
 
 export interface UsageCoverageEvidence {
     sources: UsageAnalyticsCoverage['sources'];
@@ -38,6 +39,7 @@ function publishCoverageSource(identity: UsageCoverageIdentity, facts: UsageCove
 }
 
 type CoverageWitness = Pick<ScopedUsageEventRow, 'source' | 'machineId' | 'metadata' | 'accountingEvidence'>
+    & Partial<Pick<ScopedUsageEventRow, 'scope'>>
     & Pick<ScopedUsageEvidenceRow, 'historicalEventCount'>
     & ({ captureKind?: undefined } | Pick<Exclude<CapturedUsageAccountingRow, { captureKind: 'report' }>,
         'captureKind' | 'observedAt' | 'createdAt' | 'id'>);
@@ -66,6 +68,7 @@ export function projectUsageCoverageEvidence(rows: readonly CoverageWitness[]): 
 
     for (let index = 0; index < rows.length; index++) {
         const row = rows[index]!;
+        if (row.scope === usageRetentionBoundaryScope) continue;
         const { accounting } = readScopedUsageAccountingEvidence(row);
         const source = row.source ?? 'unknown';
         const path = accounting?.path ?? 'unknown';

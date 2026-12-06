@@ -4,6 +4,7 @@ import { addUsageMeasuredTokens, projectDeclaredUsageMeasuredTokens, resolveUsag
 import { addUsageCost, addUsageTokens, createEmptyUsageCost, createEmptyUsageTokens, subtractUsageCost, subtractUsageTokens, usageHasAnyValue } from '../usageMetrics';
 import type { ResolvedScopedUsageContributions, ScopedUsageContribution, ScopedUsageEventRow } from './resolveScopedUsageContributions';
 import { isScopedUsageTurnDelta, readKeyedUsageThread, readScopedUsageAccountingEvidence } from './scopedUsageEventRow';
+import { usageRetentionBoundaryScope } from '../usageRetentionBoundary';
 
 function scopedUsageInferenceId(row: ScopedUsageEventRow): string | undefined {
     if (!isScopedUsageTurnDelta(row)) return undefined;
@@ -917,7 +918,7 @@ export function foldReleasedUsageContributions(legacy: readonly ScopedUsageEvent
 }
 
 /** Choose the accounting contract only after Home's admission has scoped the rows. */
-export function foldScopedUsageContributions(rows: readonly ScopedUsageEventRow[],
+function foldScopedUsageSeries(rows: readonly ScopedUsageEventRow[],
     ranks: Map<string, number>): ResolvedScopedUsageContributions {
     const first = rows[0] && readKeyedUsageThread(rows[0]);
     if (!first || !rows.every(row => readKeyedUsageThread(row) === first)
@@ -929,4 +930,41 @@ export function foldScopedUsageContributions(rows: readonly ScopedUsageEventRow[
     const contributions = foldNativeThread(rows, ranks, diagnostics, reconciledEvidenceIds);
     const resolved = resolveUsagePopulation(contributions, diagnostics, ranks);
     return reconciledEvidenceIds.size ? { ...resolved, reconciledEvidenceIds } : resolved;
+}
+
+export function foldScopedUsageContributions(rows: readonly ScopedUsageEventRow[],
+    ranks: Map<string, number>): ResolvedScopedUsageContributions {
+    const boundary = rows.find(row => row.scope === usageRetentionBoundaryScope);
+    if (!boundary) return foldScopedUsageSeries(rows, ranks);
+
+    const live = rows.filter(row => row !== boundary);
+    const baseline = boundary.isCumulative ? { ...boundary, scope: 'session_cumulative' } : undefined;
+    const withheld = new Set([ranks.get(boundary.id)]);
+    const diagnostics = createUsageDiagnostics();
+    diagnostics.note(boundary, 'missing_baseline');
+
+    // A non-cumulative boundary is coverage evidence only. A surviving counter
+    // without the same measured starting fields establishes the next baseline.
+    const firstCheckpoints = new Map<string, ScopedUsageEventRow>();
+    for (const row of live) {
+        if (isScopedUsageTurnDelta(row) || isUsageOccupancyOnly(row)
+            || !retainsUncoveredMeasurement(row, emptyUsageMeasurements(row.cost.currency))) continue;
+        const path = threadUsageSource(row);
+        const previous = firstCheckpoints.get(path);
+        if (!previous || ranks.get(row.id)! < ranks.get(previous.id)!) firstCheckpoints.set(path, row);
+    }
+    for (const checkpoint of firstCheckpoints.values()) {
+        if (baseline && baseline.cost.currency === checkpoint.cost.currency && threadUsageSource(checkpoint) === threadUsageSource(baseline)
+            && tokenFacets.every(facet => checkpoint.tokens[facet] === null || baseline.tokens[facet] !== null)
+            && costFacets.every(facet => checkpoint.cost[facet] == null || baseline.cost[facet] != null)
+            && Object.keys(checkpoint.cost.breakdown ?? {}).every(key => baseline.cost.breakdown?.[key] !== undefined)) continue;
+        withheld.add(ranks.get(checkpoint.id));
+        diagnostics.note(checkpoint, 'missing_baseline');
+    }
+    const folded = foldScopedUsageSeries(baseline ? [...live, baseline] : live, ranks);
+    const contributions = folded.totalContributions.filter(row => !withheld.has(ranks.get(row.id)))
+        .map(row => row.cost.reportedTotalId && withheld.has(ranks.get(row.cost.reportedTotalId))
+            ? { ...row, cost: { ...row.cost, reportedTotalId: undefined } } : row);
+    return { ...resolveUsagePopulation(contributions, diagnostics, ranks),
+        ...(folded.reconciledEvidenceIds ? { reconciledEvidenceIds: folded.reconciledEvidenceIds } : {}) };
 }

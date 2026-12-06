@@ -3,6 +3,7 @@ import type { UsageSourceInventoryScope } from '@happier-dev/protocol/inputs/usa
 import type { UsageNativeImportCoverageResult } from '@happier-dev/protocol/usage/usageNativeImportCoverage';
 import { db } from '@/storage/db';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
+import { usageRetentionBoundaryScope } from '../usageRetentionBoundary';
 
 /** Project retained native observations in one Account-scoped aggregate. */
 export async function readNativeUsageImportCoverage(
@@ -13,6 +14,7 @@ export async function readNativeUsageImportCoverage(
         by: ['machineId', 'agentId'],
         where: {
             accountId,
+            scope: { not: usageRetentionBoundaryScope },
             machineId: scope.machines.length ? { in: scope.machines } : { not: null },
             ...(scope.agents.length ? { agentId: { in: expandAgentRoutingIdAliases(scope.agents) } } : {}),
             ...(scope.sources.length ? { source: { in: scope.sources } } : {}),

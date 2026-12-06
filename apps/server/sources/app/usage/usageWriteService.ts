@@ -21,6 +21,7 @@ import { jsonPathEquals } from "@/storage/jsonPathFilter";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { AsyncLock } from "@/utils/runtime/lock";
 import { nativeUsageBatchReader } from "./readNativeUsageBatchRows";
+import { usageRetentionBoundaryScope } from "./usageRetentionBoundary";
 import { LegacyUsageReportDataSchema, legacyUsageReportAgentId, legacyUsageReportCanonicalOrder, readLegacyUsageReportKey } from "./legacyUsageReportSchema";
 import {
     normalizeLegacyUsageCost,
@@ -1188,7 +1189,12 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
                 : buildUsageEventIdempotencyKey(accountId, request));
         const existing = batch ? batch.existing
             : idempotencyKey ? await tx.usageEvent.findUnique({ where: { idempotencyKey } }) : null;
-        if (existing) {
+        const retainedBoundary = existing?.scope === usageRetentionBoundaryScope ? existing : null;
+        if (retainedBoundary && request.observedAt <= retainedBoundary.observedAt.getTime()) {
+            if (batch) batch.settled = retainedBoundary;
+            return { ok: true, event: { id: retainedBoundary.id, createdAt: retainedBoundary.createdAt } };
+        }
+        if (existing && !retainedBoundary) {
             if (batch) batch.settled = existing;
             // A native reader can observe late settlement of the same inference.
             // Its stable subject/key identifies one fact, not an append-only delta.
@@ -1244,6 +1250,14 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
         const next = toUsageEventCreateInput(accountId, request, attribution, idempotencyKey, overlap, subject, parsedRuntimeAccounting);
         const create = { ...next, executionRunId: attribution.executionRunId };
         const settled = await write(async writeTx => {
+            if (retainedBoundary) {
+                // A newer reading owns the replay key. Keep the aged counters as its baseline.
+                const released = await writeTx.usageEvent.updateMany({
+                    where: { id: retainedBoundary.id, scope: usageRetentionBoundaryScope, idempotencyKey },
+                    data: { idempotencyKey: null },
+                });
+                if (released.count !== 1) throw new TransactionReplayRequiredError('usage-native-order-changed');
+            }
             const created = await writeTx.usageEvent.create({ data: create }).catch(error => {
                 // A concurrent first insert must go through the same settlement decision.
                 if (isPrismaUniqueConstraintError(error)) {

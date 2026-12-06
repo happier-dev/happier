@@ -10,6 +10,7 @@ import { inTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { TEAM_CREDENTIAL_ONLY_USAGE_SOURCES } from '../usageSourceClassifier';
+import { usageRetentionBoundaryScope } from '../usageRetentionBoundary';
 
 export type UsageMessageCounts = {
     messageCount: number;
@@ -88,6 +89,7 @@ export async function loadUsageMessageCountsBySessionInTx(
             accountId,
             OR: [
                 { usageEvents: { some: { observedAt: dateFilter,
+                    scope: { not: usageRetentionBoundaryScope },
                     source: { notIn: [...TEAM_CREDENTIAL_ONLY_USAGE_SOURCES] } } } },
                 { usageReports: { some: { updatedAt: dateFilter } } },
             ],
@@ -101,7 +103,7 @@ export async function loadUsageMessageCountsBySessionInTx(
     // and the excluded sources. The candidate filter can exceed that budget too.
     const publicationIdChunks = sessionIds === undefined ? [undefined] : portableQueryChunks({
         values: [...new Set(sessionIds)], bindingsPerValue: 1,
-        fixedBindings: 7 + TEAM_CREDENTIAL_ONLY_USAGE_SOURCES.length,
+        fixedBindings: 8 + TEAM_CREDENTIAL_ONLY_USAGE_SOURCES.length,
     });
     const counts = new Map<string, number>();
     const postgres = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'postgres';

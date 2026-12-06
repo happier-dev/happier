@@ -2161,6 +2161,19 @@ Older strict 0.3 readers of the shared Usage query reject the extra field if a
 caller sends it directly. The stock widget UI uses the matching local reader.
 The inspected 0.2 frontier above has no matching Usage analytics contract.
 
+## Native Usage retention boundary (unreleased 0.3)
+
+A configured Usage-event sweep retains the newest aged observation for each
+native accounting stream as a baseline. The existing Usage event stores its
+accounting identity, counters, and ordinary attribution. The sweep removes
+private metadata and execution details. The retained row supplies no period
+totals, event counts, or transcript activity. When it cannot establish a
+cumulative baseline, the query marks coverage incomplete and withholds the
+unwitnessed amount. Native source deletion and Account erasure also remove the
+retained row. Upgrade the Home reader and sweeper together because earlier 0.3
+development readers do not recognize the retained scope. The 0.2 frontier
+described above has no matching Usage analytics path.
+
 ## Usage filter inventory (unreleased 0.3)
 
 Private accounting responses add optional closed `scopeKeys` entries containing

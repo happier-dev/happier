@@ -5,12 +5,15 @@ import { getUsageAnalyticsQueryRequestKey } from '@happier-dev/protocol/usage/us
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { db } from "@/storage/db";
+import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
+import { createUsageEventRetentionRule } from '@/app/retention/rules/usageEventRetentionRule';
+import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { captureUsageAnalyticsBatchInTx, projectUsageAnalyticsBatch } from "./query/readUsageAnalyticsBatch";
 import { prepareUsageAnalyticsSnapshot } from './query/projectUsageAnalyticsPopulation';
 import { captureUsageAnalyticsInTx, projectUsageAnalytics, queryUsageAnalytics } from "./usageQueryService";
-import { recordLegacyUsageReport, recordUsageEvent } from "./usageWriteService";
+import { deleteNativeUsageHistory, recordLegacyUsageReport, recordUsageEvent } from "./usageWriteService";
 
 async function createUsageOwner(label: string): Promise<{ accountId: string; sessionId: string }> {
     const account = await db.account.create({
@@ -648,6 +651,81 @@ describe("usageQueryService scoped aggregation", () => {
         expect(result.series?.map((bucket) => bucket.tokens.total)).toEqual([20]);
         expect(result.breakdowns?.model?.[0]).toMatchObject({ key: "unknown", tokens: { total: 20 } });
         expect(result.activity?.calendarDays).toEqual([{ date: "2026-07-02", eventCount: 1 }]);
+    });
+
+    it.each([
+        { scope: 'session_cumulative', nextScope: 'session_cumulative', nextTokens: 120, retainedTotal: 20 },
+        { scope: 'turn_delta', nextScope: 'turn_delta', nextTokens: 20, retainedTotal: 20 },
+        { scope: 'turn_delta', nextScope: 'session_cumulative', nextTokens: 170, retainedTotal: null },
+    ] as const)('keeps a native $scope retention boundary out of period totals for $nextScope', async ({ scope, nextScope, nextTokens, retainedTotal }) => {
+        const fixture = `retained-baseline-${scope}-${nextScope}`;
+        const owner = await createUsageOwner(fixture);
+        await db.account.update({ where: { id: owner.accountId }, data: { encryptionMode: 'plain', publicKey: null } });
+        await db.session.update({ where: { id: owner.sessionId }, data: { encryptionMode: 'plain', metadata: '{}' } });
+        const machine = await db.machine.create({ data: { id: `${fixture}-machine`, accountId: owner.accountId, metadata: '{}' } });
+        const subject = { kind: 'native', machineId: machine.id, agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+            sourceRootKey: 'fixture-root', nativeSessionKey: 'fixture-stream', linkedSessionId: owner.sessionId };
+        const event = (observedAt: string, totalTokens: number, eventScope: typeof scope | typeof nextScope) => ({
+            ...buildUsageEvent({ ...owner, observedAt, scope: eventScope, totalTokens }),
+            machineId: machine.id, source: 'native', metadata: { accountingSubject: subject, captureOrigin: 'native',
+                privateFixtureDiagnostic: 'strip when aging out', usageAccounting: { path: 'native', status: 'available', historyComplete: true } },
+        });
+        await db.usageEvent.createMany({ data: [event('2026-06-30T10:00:00Z', 50, scope), event('2026-07-01T10:00:00Z', 100, scope),
+            event('2026-07-03T10:00:00Z', nextTokens, nextScope)] });
+        const period = { dateRange: { startMs: Date.parse('2026-07-02'), endMs: Date.parse('2026-07-04') } };
+        expect((await querySession(owner.accountId, owner.sessionId, period)).totals.tokens.total).toBe(20);
+        const policy = readRetentionPolicyFromEnv({});
+        const sweep = (rule = createUsageEventRetentionRule(), dryRun = false, batchSize = 10) => rule.run({ policy: { ...policy, enabled: true,
+            domains: { ...policy.domains, usageEvents: { mode: 'delete_older_than', days: 1 } } },
+            now: new Date('2026-07-03T00:00:00Z'), batchSize, maxDeletesPerRulePerRun: 10, dryRun });
+        const preview = createUsageEventRetentionRule();
+        expect((await sweep(preview, true, 1)).deleted).toBe(0);
+        expect((await sweep(preview, true, 1)).deleted).toBe(1);
+        expect(await db.usageEvent.count({ where: { accountId: owner.accountId } })).toBe(3);
+        expect((await sweep(undefined, false, 1)).deleted).toBe(0);
+        expect((await sweep(undefined, false, 1)).deleted).toBe(1);
+        expect((await sweep()).deleted).toBe(0);
+        const boundary = await db.usageEvent.findFirstOrThrow({ where: { accountId: owner.accountId, observedAt: { lt: new Date('2026-07-02') } } });
+        expect(boundary.observedAt).toEqual(new Date('2026-07-01T10:00:00Z'));
+        expect(boundary.metadata).not.toHaveProperty('privateFixtureDiagnostic');
+        const retained = await querySession(owner.accountId, owner.sessionId, period);
+        expect(retained.totals.tokens.total).toBe(retainedTotal);
+        if (retainedTotal === null) expect(retained.coverage?.range.complete).toBe(false);
+        const broad = await querySession(owner.accountId, owner.sessionId, {
+            dateRange: { ...period.dateRange, startMs: Date.parse('2026-06-30') },
+        });
+        expect(broad.totals).toMatchObject({ eventCount: retainedTotal === null ? 0 : 1, tokens: { total: retainedTotal } });
+        expect(broad.coverage?.range.complete).toBe(false);
+        if (scope === 'session_cumulative') {
+            expect(await deleteNativeUsageHistory(owner.accountId, { machineId: machine.id, sourceRootKey: subject.sourceRootKey }))
+                .toMatchObject({ ok: true, deletedEventCount: 2 });
+        } else {
+            expect(await deleteAccountForErasure({ accountId: owner.accountId })).toMatchObject({ status: 'deleted' });
+        }
+        expect(await db.usageEvent.count({ where: { accountId: owner.accountId } })).toBe(0);
+    });
+
+    it('keeps the aged baseline when the native writer replays or advances the same observation', async () => {
+        const owner = await createUsageOwner('retention-replay');
+        const machine = await db.machine.create({ data: { id: 'retention-replay-machine', accountId: owner.accountId, metadata: '{}' } });
+        const subject = { kind: 'native', machineId: machine.id, agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+            sourceRootKey: 'fixture-root', nativeSessionKey: 'fixture-stream' };
+        const publish = (at: string, total: number) => recordUsageEvent(owner.accountId, UsageEventIngestRequestSchema.parse({
+            subject, externalKey: 'opaque-observation-key', agentId: 'codex', source: 'codex-native', scope: 'session_cumulative',
+            isCumulative: true, observedAt: Date.parse(at), tokens: { input: total, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total },
+            cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' },
+        }));
+        expect(await publish('2026-07-01', 100)).toMatchObject({ ok: true });
+        const policy = readRetentionPolicyFromEnv({});
+        await createUsageEventRetentionRule().run({ policy: { ...policy, enabled: true,
+            domains: { ...policy.domains, usageEvents: { mode: 'delete_older_than', days: 1 } } },
+            now: new Date('2026-07-03'), batchSize: 10, maxDeletesPerRulePerRun: 10, dryRun: false });
+        expect(await publish('2026-07-01', 100)).toMatchObject({ ok: true });
+        expect(await publish('2026-07-03', 120)).toMatchObject({ ok: true });
+        const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: Date.parse('2026-06-30'), endMs: Date.parse('2026-07-04') } });
+        expect((await queryUsageAnalytics(owner.accountId, query)).totals).toMatchObject({ eventCount: 1, tokens: { total: 20 } });
+        const baseline = await db.usageEvent.findFirstOrThrow({ where: { accountId: owner.accountId, observedAt: new Date('2026-07-01') } });
+        expect(baseline.externalKey).toBeNull();
     });
 
     it("retains per-model inference amounts before applying final-summary/model/source filters", async () => {
