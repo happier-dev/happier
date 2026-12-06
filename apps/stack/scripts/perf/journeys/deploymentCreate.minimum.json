@@ -1,0 +1,42 @@
+{
+  "basis": "D02 Deploy to own server (deploymentCreate) on disposable small bed with one enrolled Machine; excludes optional backup configuration.",
+  "responseBytes": "decodedBytes",
+  "operations": [
+    {
+      "id": "environment-content-artifact",
+      "consumer": "deploymentCreate (content artifact write)",
+      "reason": "feature",
+      "why": "Store the new Environment's content artifact once.",
+      "http": [
+        { "endpoint": "POST /v1/artifacts", "count": 1, "bytes": 4096 }
+      ]
+    },
+    {
+      "id": "environment-create",
+      "consumer": "deploymentCreate (environment admission)",
+      "reason": "feature",
+      "why": "Admit and create the Environment on the enrolled Machine once.",
+      "http": [
+        { "endpoint": "POST /v1/deployments/environments", "count": 1, "bytes": 4096 }
+      ]
+    },
+    {
+      "id": "environment-readback",
+      "consumer": "deploymentCreate (post-create readback)",
+      "reason": "correctness",
+      "why": "Read back the created Environment once.",
+      "http": [
+        { "endpoint": "GET /v1/deployments/environments/:id", "count": 1, "bytes": 8192 }
+      ]
+    },
+    {
+      "id": "receipt-readback",
+      "consumer": "deploymentCreate (operational receipt observation)",
+      "reason": "correctness",
+      "why": "Observe the operational deployment receipt once.",
+      "http": [
+        { "endpoint": "GET /v1/deployments/environments/:id/deployments", "count": 1, "bytes": 4096 }
+      ]
+    }
+  ]
+}

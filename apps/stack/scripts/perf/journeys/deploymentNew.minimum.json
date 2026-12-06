@@ -1,0 +1,15 @@
+{
+  "basis": "New deployment draft (/deployments/new) on a warm authenticated document for own-server compose; warm Account settings and Machine rows are already live.",
+  "responseBytes": "decodedBytes",
+  "operations": [
+    {
+      "id": "project-source-choices",
+      "consumer": "DeploymentDefinitionDraftPage (useDeploymentProjectChoice)",
+      "reason": "feature",
+      "why": "Read existing Project Sources once so the user can attach the new Environment to an existing or new Project.",
+      "http": [
+        { "endpoint": "GET /v1/projects/sources", "count": 1, "bytes": 4096 }
+      ]
+    }
+  ]
+}

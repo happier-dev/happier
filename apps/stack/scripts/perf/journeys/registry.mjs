@@ -5,6 +5,14 @@ import sessionBirthSmallMinimum from './sessionBirthSmall.minimum.json' with { t
 import sessionBirthPopulatedMinimum from './sessionBirthPopulated.minimum.json' with { type: 'json' };
 import workflowCreateMinimum from './workflowCreate.minimum.json' with { type: 'json' };
 import workflowExecuteMinimum from './workflowExecute.minimum.json' with { type: 'json' };
+import deploymentsMinimum from './deployments.minimum.json' with { type: 'json' };
+import deploymentSettingsMinimum from './deploymentSettings.minimum.json' with { type: 'json' };
+import deploymentNewMinimum from './deploymentNew.minimum.json' with { type: 'json' };
+import deploymentProjectMinimum from './deploymentProject.minimum.json' with { type: 'json' };
+import deploymentEnvironmentMinimum from './deploymentEnvironment.minimum.json' with { type: 'json' };
+import deploymentCreateMinimum from './deploymentCreate.minimum.json' with { type: 'json' };
+import deploymentCloudCreateMinimum from './deploymentCloudCreate.minimum.json' with { type: 'json' };
+import deploymentLifecycleMinimum from './deploymentLifecycle.minimum.json' with { type: 'json' };
 import { buildUsageJourney, usageJourneys } from './usage.mjs';
 import machineMinimum from './machine.minimum.json' with { type: 'json' };
 import machineProcessesMinimum from './machineProcesses.minimum.json' with { type: 'json' };
@@ -187,7 +195,24 @@ export const journeys = Object.freeze({
   botTemplates: { browser: route('/plugins/bots') },
   automationEventTrigger: { steps: ['emit Automation Event trigger', 'observe Automation Run settlement'] },
   channelInboundDelivery: { steps: ['deliver inbound Channel message', 'observe Session delivery receipt'] },
-  deploymentCreate: { core: true, steps: ['create Deployment with enrolled Machine', 'observe operational receipt'] },
+  deployments: { justification: deploymentsMinimum, browser: route('/projects/deployments', '[data-testid="all-deployments"], [data-testid="all-deployments.empty"]') },
+  deploymentSettings: { justification: deploymentSettingsMinimum, browser: route('/settings/deployments', '[data-testid="deployment-defaults.deploys"]') },
+  deploymentNew: { justification: deploymentNewMinimum, browser: route('/deployments/new', '[data-testid="project-deployments.draft.header"]') },
+  deploymentProject: { justification: deploymentProjectMinimum, browser: { path: '/deployments/', option: 'deployment-project',
+    query: { serverId: 'deployment-server' },
+    readiness: '[data-testid="project-deployments.project.header"], [data-testid="project-deployments.empty"]' } },
+  deploymentEnvironment: { justification: deploymentEnvironmentMinimum, browser: { path: '/deployments/', option: 'deployment-project',
+    query: { serverId: 'deployment-server', deploymentEnvironment: 'deployment-environment' },
+    readiness: '[data-testid="project-deployments.environment.header"]' } },
+  deploymentCreate: { justification: deploymentCreateMinimum, core: true,
+    steps: ['create Deployment with enrolled Machine', 'build and install revision artifact with ingress', 'observe operational receipt and healthy HTTP from deployed revision'],
+    ade: { metric: 'D02-deploy-own-server', ...phases('deployStartMs', 'servingHealthyMs') } },
+  deploymentCloudCreate: { justification: deploymentCloudCreateMinimum,
+    steps: ['provision cloud Deployment target and auth', 'build and publish revision through cloud worker', 'observe operational receipt and verified serving endpoint'],
+    ade: { metric: 'D03-deploy-cloud', ...phases('deployStartMs', 'servingHealthyMs') } },
+  deploymentLifecycle: { justification: deploymentLifecycleMinimum,
+    steps: ['redeploy or roll back Deployment revision on target Environment', 'exercise backup/restore or monitoring health check', 'observe settled receipt and healthy serving recovery'],
+    ade: { metric: 'D04-deploy-lifecycle', ...phases('lifecycleStartMs', 'servingHealthyMs') } },
   sandboxCreate: { core: true, steps: ['create a Sandbox through its provider', 'observe the ready receipt and run one inspect and exec on it',
     'remove the Sandbox and observe cleanup'] },
   machineEnroll: { steps: ['start Add This Computer from the signed-in app', 'approve the CLI request and install the daemon',
@@ -265,7 +290,16 @@ export function browserJourneyPath(browser, options) {
   if (!browser.option) return browser.path;
   const value = options[browser.option];
   if (!value) return null;
-  return browser.path + encodeURIComponent(value) + (browser.query ?? '');
+  if (typeof browser.query === 'string') return browser.path + encodeURIComponent(value) + browser.query;
+  if (browser.query && typeof browser.query === 'object') {
+    const params = new URLSearchParams();
+    for (const [param, option] of Object.entries(browser.query)) {
+      if (!options[option]) return null;
+      params.set(param, options[option]);
+    }
+    return browser.path + encodeURIComponent(value) + '?' + params.toString();
+  }
+  return browser.path + encodeURIComponent(value);
 }
 
 export function adeMetric(metric) {

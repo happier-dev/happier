@@ -300,3 +300,53 @@ test('Machine enrollment, managed creation and Team Runner flows project fixture
   const saved = JSON.parse(await readFile(out, 'utf8')).flows.machineEnroll;
   assert.deepEqual([saved.status, saved.requests], ['ok', 1]);
 });
+
+test('Deployment flows are registered with readiness selectors, parameterized options, and project through perf run', async t => {
+  const { browserJourneyPath, journeys } = await import('./journeys/registry.mjs');
+  const { compileJustification } = await import('./justification.mjs');
+  for (const name of ['deployments', 'deploymentSettings', 'deploymentNew', 'deploymentProject', 'deploymentEnvironment']) {
+    assert.ok(journeys[name]?.browser?.path, `expected browser route for ${name}`);
+    assert.ok(journeys[name]?.browser?.readiness, `expected readiness selector for ${name}`);
+  }
+  for (const name of ['deployments', 'deploymentSettings', 'deploymentNew', 'deploymentProject', 'deploymentEnvironment', 'deploymentCreate', 'deploymentCloudCreate', 'deploymentLifecycle']) {
+    assert.ok(journeys[name]?.justification, `expected zero-based justification ledger for ${name}`);
+    const compiled = compileJustification(journeys[name].justification);
+    assert.ok(compiled.minimum.http >= 1, `expected positive HTTP minimum for ${name}`);
+  }
+  assert.ok(Array.isArray(journeys.deploymentCreate?.steps) && journeys.deploymentCreate.steps.length >= 3, 'deploymentCreate covers source/build/install/serving');
+  assert.equal(journeys.deploymentCreate?.ade?.metric, 'D02-deploy-own-server');
+  assert.ok(Array.isArray(journeys.deploymentCloudCreate?.steps) && journeys.deploymentCloudCreate.steps.length >= 3, 'deploymentCloudCreate registered for D03');
+  assert.equal(journeys.deploymentCloudCreate?.ade?.metric, 'D03-deploy-cloud');
+  assert.ok(Array.isArray(journeys.deploymentLifecycle?.steps) && journeys.deploymentLifecycle.steps.length >= 3, 'deploymentLifecycle registered for D04');
+  assert.equal(journeys.deploymentLifecycle?.ade?.metric, 'D04-deploy-lifecycle');
+  assert.equal(browserJourneyPath(journeys.deployments.browser, {}), '/projects/deployments');
+  assert.equal(browserJourneyPath(journeys.deploymentSettings.browser, {}), '/settings/deployments');
+  assert.equal(browserJourneyPath(journeys.deploymentNew.browser, {}), '/deployments/new');
+  assert.equal(browserJourneyPath(journeys.deploymentProject.browser, { 'deployment-project': 'ps 1', 'deployment-server': 'srv 1' }), '/deployments/ps%201?serverId=srv+1');
+  assert.equal(browserJourneyPath(journeys.deploymentProject.browser, { 'deployment-project': 'ps 1' }), null);
+  assert.equal(browserJourneyPath(journeys.deploymentProject.browser, {}), null);
+  assert.equal(
+    browserJourneyPath(journeys.deploymentEnvironment.browser, { 'deployment-project': 'ps 1', 'deployment-server': 'srv 1', 'deployment-environment': 'env 1' }),
+    '/deployments/ps%201?serverId=srv+1&deploymentEnvironment=env+1',
+  );
+  assert.equal(browserJourneyPath(journeys.deploymentEnvironment.browser, { 'deployment-project': 'ps1', 'deployment-server': 'srv1' }), null);
+  assert.equal(browserJourneyPath(journeys.deploymentEnvironment.browser, { 'deployment-environment': 'env1' }), null);
+  const temp = await createTempFixture(t, { prefix: 'perf-deploy-flows-' });
+  const script = fileURLToPath(new URL('./perf.mjs', import.meta.url));
+  const input = temp.path('capture.json');
+  const out = temp.path('report.json');
+  await writeFile(input, JSON.stringify({ fixture: 'small', flows: { deploymentEnvironment: {
+    requests: [{ method: 'GET', url: '/v1/deployments/environments/env0123456789abcdef', process: 'ui', origin: '1;ui;deployments;open;useDeploymentReads.ts#read;',
+      trigger: 'route-open', phase: 'action', requestBytes: 0, decodedBytes: 128, encodedBytes: 150, sqlStatements: 2, durationMs: 9 }],
+    frames: [], windowMs: 30, readyMs: 12,
+  } } }));
+  const res = await runNodeCapture([
+    script, 'run', '--suite', 'requests', '--flow', 'deploymentEnvironment',
+    '--deployment-project', 'ps1', '--deployment-server', 'srv1', '--deployment-environment', 'env0123456789abcdef',
+    '--observations', input, '--out', out,
+  ]);
+  assert.equal(res.code, 2, res.stderr);
+  const saved = JSON.parse(await readFile(out, 'utf8')).flows.deploymentEnvironment;
+  assert.equal(saved.requestDetails[0].endpoint, 'GET /v1/deployments/environments/:id');
+  assert.deepEqual(saved.justification.failures, []);
+});
