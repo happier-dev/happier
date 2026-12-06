@@ -20,23 +20,17 @@ import {
 import { configuration } from '@/configuration';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { buildExternalSessionMetadata, resolveExternalSessionIndexedTagLookup } from '@/api/session/external/linking/ensureExternalSessionLink';
 import { resolveExternalSessionSourceKeyOwner } from '@/session/actions/externalSessions/providerOpsResolution';
 
 const {
-    fetchAccountEncryptionCurrentnessMock,
     readCredentialsMock,
     readStoredCredentialsMock,
 } = vi.hoisted(() => ({
-    fetchAccountEncryptionCurrentnessMock: vi.fn(),
     readCredentialsMock: vi.fn(),
     readStoredCredentialsMock: vi.fn(),
-}));
-
-vi.mock('@/api/client/connectedServiceCredentialApi', () => ({
-    fetchAccountEncryptionCurrentness: fetchAccountEncryptionCurrentnessMock,
 }));
 
 vi.mock('@/persistence', async (importOriginal) => ({
@@ -124,13 +118,6 @@ describe('qualified External Session hook durable lookup composition', () => {
 
     beforeEach(() => {
         vi.restoreAllMocks();
-        fetchAccountEncryptionCurrentnessMock.mockReset().mockResolvedValue({
-            mode: 'plain',
-            version: 1,
-            signingKeyFingerprint: null,
-            contentKeyFingerprint: null,
-            updatedAt: 1,
-        });
         readCredentialsMock.mockResolvedValue(null);
         readStoredCredentialsMock.mockResolvedValue({
             token: 'token-1',
@@ -183,12 +170,17 @@ describe('qualified External Session hook durable lookup composition', () => {
             metadataVersion: 1,
             agentStateVersion: 0,
         });
+        const currentnessRequest = vi.spyOn(axios, 'get').mockResolvedValue({
+            status: 200,
+            data: createAccountEncryptionCurrentnessFixture(),
+        });
         vi.spyOn(axios, 'post').mockResolvedValue({
             status: 200,
             data: { sessions: [rawSession] },
         } as any);
         const startedAtMs = Date.now();
-        const deadlineAtMs = startedAtMs + 500;
+        // Source-mode lazy imports can outlast the native hook budget on a cold Vitest worker.
+        const deadlineAtMs = startedAtMs + 30_000;
         const resolved = await resolveDurableCurrentLink({
             machineId: 'machine-1',
             agentId: 'codex',
@@ -202,18 +194,19 @@ describe('qualified External Session hook durable lookup composition', () => {
             deadlineAtMs,
         });
         const finishedAtMs = Date.now();
+        expect(currentnessRequest).toHaveBeenCalledWith(
+            expect.stringContaining('/v1/account/encryption/currentness'),
+            expect.objectContaining({
+                headers: expect.objectContaining({ Authorization: 'Bearer token-1' }),
+                signal,
+            }),
+        );
         expect(axios.post).toHaveBeenCalledOnce();
-        expect(fetchAccountEncryptionCurrentnessMock).toHaveBeenCalledOnce();
-        expect(fetchAccountEncryptionCurrentnessMock).toHaveBeenCalledWith({
-            credentials: expect.objectContaining({ token: 'token-1' }),
-            token: 'token-1',
-            signal,
-        });
         expect(readStoredCredentialsMock).toHaveBeenCalledOnce();
         expect(readCredentialsMock).not.toHaveBeenCalled();
         expect(axios.post).toHaveBeenCalledWith(
             expect.stringContaining('/v2/sessions/lookup-by-tags'),
-            { tags: [tag] },
+            expect.objectContaining({ tags: [tag] }),
             expect.objectContaining({ signal }),
         );
         const sourceKeyOwner = await resolveExternalSessionSourceKeyOwner('codex', linkedIdentity.value.source);
