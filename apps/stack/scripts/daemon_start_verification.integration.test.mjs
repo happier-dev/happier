@@ -472,7 +472,7 @@ test(`source launch readiness ${readinessCase} retires unpublished generations a
     const child = spawnDetachedTestProcess(process.execPath,
       ['-e', "process.send('ready'); process.disconnect(); setInterval(() => {}, 1000);", 'daemon', 'start-sync'], {
         stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-        env: { ...process.env, HAPPIER_STACK_STACK: stackName, HAPPIER_HOME_DIR: cliHomeDir,
+        env: { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_STACK: stackName, HAPPIER_HOME_DIR: cliHomeDir,
           HAPPIER_STACK_PROCESS_KIND: 'daemon', HAPPIER_SERVER_URL: internalServerUrl },
       });
     pids.push(child.pid);
@@ -518,7 +518,7 @@ process.exit(0);
   const options = { cliBin: entrypoint, cliEntrypoint: entrypoint, cliHomeDir, internalServerUrl,
     publicServerUrl: internalServerUrl, stackName, forceRestart: true, isTui: false, isShuttingDown: () => false,
     runtimeStatePath, sourceRuntimeLaunchUpdate: { launch: { entrypoint, cliDir: tmp }, identity: 'source-a' },
-    env: { ...process.env, HAPPIER_STACK_REPO_DIR: '', HAPPIER_STACK_STACK: stackName,
+    env: { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_REPO_DIR: '', HAPPIER_STACK_STACK: stackName,
       HAPPIER_STACK_AUTO_AUTH_SEED: '0', HAPPIER_STACK_MIGRATE_CREDENTIALS: '0',
       HAPPIER_STACK_DAEMON_START_VERIFY_TIMEOUT_MS: '1500',
       HAPPIER_STACK_DAEMON_START_VERIFY_STABLE_MS: '0' } };
@@ -786,7 +786,7 @@ function runNodeWithTimeout(args, { cwd, env, timeoutMs }) {
   });
 }
 
-function createFixtureStackEnv(repoDir, baseEnv = process.env) {
+function createFixtureStackEnv(repoDir, baseEnv = sanitizeStackTestRunnerEnv(process.env)) {
   return {
     ...baseEnv,
     HAPPIER_STACK_REPO_DIR: repoDir,
@@ -1084,7 +1084,7 @@ try {
 
     const result = await runNodeWithTimeout([runnerPath], {
       cwd: tmp,
-      env: process.env,
+      env: sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: tmp }),
       timeoutMs: Number(PROCESS_BACKED_DAEMON_FIXTURE_TIMEOUT_MS),
     });
 
@@ -1724,7 +1724,7 @@ try {
       'utf-8'
     );
 
-    const res = await runNode([runnerPath], { cwd: tmp, env: process.env });
+    const res = await runNode([runnerPath], { cwd: tmp, env: sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: tmp }) });
     assert.match(res.stdout + res.stderr, /\[daemon\] stub daemon start/);
   } finally {
     await rm(tmp, { recursive: true, force: true });
@@ -1789,7 +1789,7 @@ await startLocalDaemonWithAuth({
       'utf-8',
     );
 
-    const res = await runNode([runnerPath], { cwd: tmp, env: process.env });
+    const res = await runNode([runnerPath], { cwd: tmp, env: sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: tmp }) });
     assert.equal(res.code, 0, `${res.stdout}${res.stderr}`);
     assert.match(res.stdout + res.stderr, /daemon start failed before the relay came up; keeping TUI running/);
   } finally {
@@ -1840,7 +1840,7 @@ await startLocalDaemonWithAuth({
       'utf-8',
     );
 
-    const res = await runNode([runnerPath], { cwd: tmp, env: process.env });
+    const res = await runNode([runnerPath], { cwd: tmp, env: sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: tmp }) });
     assert.equal(res.code, 0, `${res.stdout}${res.stderr}`);
     assert.match(res.stdout + res.stderr, /daemon start failed before the relay came up; keeping TUI running/);
   } finally {
@@ -1909,7 +1909,7 @@ await startLocalDaemonWithAuth({
       'utf-8'
     );
 
-    const res = await runNode([runnerPath], { cwd: tmp, env: process.env });
+    const res = await runNode([runnerPath], { cwd: tmp, env: sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: tmp }) });
     assert.equal(res.code, 0, `${res.stdout}${res.stderr}`);
     assert.match(res.stdout + res.stderr, /\[daemon\] .*keeping TUI running\./);
   } finally {
@@ -1983,7 +1983,7 @@ try {
       'utf-8'
     );
 
-    const res = await runNodeWithTimeout([runnerPath], { cwd: tmp, env: process.env, timeoutMs: 15_000 });
+    const res = await runNodeWithTimeout([runnerPath], { cwd: tmp, env: sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: tmp }), timeoutMs: 15_000 });
     assert.equal(res.timedOut, false, `${res.stdout}${res.stderr}`);
     assert.equal(res.code, 1, `${res.stdout}${res.stderr}`);
     assert.match(
@@ -2074,7 +2074,7 @@ exit 0
       isShuttingDown: () => false,
       forceRestart: true,
       env: {
-        ...process.env,
+        ...sanitizeStackTestRunnerEnv(process.env),
         PATH: `${fakeBinDir}:${process.env.PATH ?? ''}`,
         HAPPIER_STACK_REPO_DIR: tmp,
         HAPPIER_STACK_STACK: 'dev',
@@ -2190,7 +2190,7 @@ exit 1
         isShuttingDown: () => false,
         forceRestart: true,
         env: {
-          ...process.env,
+          ...sanitizeStackTestRunnerEnv(process.env),
           PATH: `${fakeBinDir}:${process.env.PATH ?? ''}`,
           HAPPIER_STACK_REPO_DIR: tmp,
           HAPPIER_STACK_STACK: 'dev',
@@ -2311,7 +2311,7 @@ exit 1
         isShuttingDown: () => false,
         forceRestart: true,
         env: {
-          ...process.env,
+          ...sanitizeStackTestRunnerEnv(process.env),
           PATH: `${fakeBinDir}:${process.env.PATH ?? ''}`,
           HAPPIER_STACK_REPO_DIR: tmp,
           HAPPIER_STACK_STACK: 'dev',
@@ -2440,7 +2440,7 @@ exit 113
         isShuttingDown: () => false,
         forceRestart: true,
         env: {
-          ...process.env,
+          ...sanitizeStackTestRunnerEnv(process.env),
           PATH: `${fakeBinDir}:${process.env.PATH ?? ''}`,
           HAPPIER_STACK_REPO_DIR: tmp,
           HAPPIER_STACK_STACK: 'dev',
@@ -2774,7 +2774,7 @@ try {
       'utf-8'
     );
 
-    const res = await runNode([runnerPath], { cwd: tmp, env: process.env });
+    const res = await runNode([runnerPath], { cwd: tmp, env: sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: tmp }) });
     assert.match(res.stdout + res.stderr, /\[daemon\] .*already running/i);
   } finally {
     await rm(tmp, { recursive: true, force: true });
@@ -2881,7 +2881,7 @@ try {
       'utf-8',
     );
 
-    const res = await runNode([runnerPath], { cwd: tmp, env: process.env });
+    const res = await runNode([runnerPath], { cwd: tmp, env: sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: tmp }) });
     assert.equal(res.code, 0, res.stdout + res.stderr);
     assert.match(res.stdout + res.stderr, /dummy-alive/);
     assert.match(res.stdout + res.stderr, /keeping existing daemon/i);
@@ -2953,7 +2953,7 @@ try {
     isShuttingDown: () => false,
     forceRestart: false,
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STACK: 'dev',
       HAPPIER_STACK_AUTO_AUTH_SEED: '0',
       HAPPIER_STACK_MIGRATE_CREDENTIALS: '0',
@@ -2977,7 +2977,7 @@ try {
     const result = await runNode([runnerPath], {
       cwd: tmp,
       env: {
-        ...process.env,
+        ...sanitizeStackTestRunnerEnv(process.env),
       },
     });
 
@@ -3079,7 +3079,7 @@ try {
       isShuttingDown: () => false,
       forceRestart: false,
       env: {
-        ...process.env,
+        ...sanitizeStackTestRunnerEnv(process.env),
         HAPPIER_STACK_STACK: 'dev',
         HAPPIER_STACK_AUTO_AUTH_SEED: '0',
         HAPPIER_STACK_MIGRATE_CREDENTIALS: '0',
@@ -3118,7 +3118,7 @@ try {
     const result = await runNode([runnerPath], {
       cwd: tmp,
       env: {
-        ...process.env,
+        ...sanitizeStackTestRunnerEnv(process.env),
       },
     });
 
@@ -3159,7 +3159,7 @@ test('startLocalDaemonWithAuth allows slower binary daemon startups by default',
       isShuttingDown: () => false,
       forceRestart: true,
       env: {
-        ...process.env,
+        ...sanitizeStackTestRunnerEnv(process.env),
         HAPPIER_STACK_STACK: 'dev',
         HAPPIER_STACK_AUTO_AUTH_SEED: '0',
         HAPPIER_STACK_MIGRATE_CREDENTIALS: '0',
@@ -3213,7 +3213,7 @@ test('startLocalDaemonWithAuth allows slower runtime JS daemon startups by defau
       isShuttingDown: () => false,
       forceRestart: true,
       env: {
-        ...process.env,
+        ...sanitizeStackTestRunnerEnv(process.env),
         HAPPIER_STACK_STACK: 'dev',
         HAPPIER_STACK_AUTO_AUTH_SEED: '0',
         HAPPIER_STACK_MIGRATE_CREDENTIALS: '0',
@@ -3338,7 +3338,7 @@ test('startLocalDaemonWithAuth tolerates transient non-zero direct-executable st
       isShuttingDown: () => false,
       forceRestart: true,
       env: {
-        ...process.env,
+        ...sanitizeStackTestRunnerEnv(process.env),
         HAPPIER_STACK_STACK: 'dev',
         HAPPIER_STACK_AUTO_AUTH_SEED: '0',
         HAPPIER_STACK_MIGRATE_CREDENTIALS: '0',
@@ -3400,7 +3400,7 @@ test('startLocalDaemonWithAuth gives nested daemon start the stack-owned readine
       isShuttingDown: () => false,
       forceRestart: true,
       env: {
-        ...process.env,
+        ...sanitizeStackTestRunnerEnv(process.env),
         HAPPIER_DAEMON_START_WAIT_TIMEOUT_MS: '20',
         HAPPIER_STACK_STACK: 'dev',
         HAPPIER_STACK_AUTO_AUTH_SEED: '0',
@@ -3553,7 +3553,7 @@ process.kill(state.pid, 'SIGTERM');
 
     const res = await runNodeWithTimeout([runnerPath], {
       cwd: tmp,
-      env: process.env,
+      env: sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: tmp }),
       timeoutMs: 15_000,
     });
 
@@ -3572,7 +3572,7 @@ test('checkDaemonState ignores running daemon state from a different active serv
 
   const dummy = spawnDetachedInlineNodeTestProcess('setInterval(()=>{}, 1e6)', {
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_HOME_DIR: cliHomeDir,
       HAPPIER_SERVER_URL: 'http://127.0.0.1:4301',
       HAPPIER_WEBAPP_URL: 'http://localhost:4301',
@@ -3590,7 +3590,7 @@ test('checkDaemonState ignores running daemon state from a different active serv
     );
 
     const env = {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_ACTIVE_SERVER_ID: 'stack_dev2__id_default',
     };
     const state = checkDaemonState(cliHomeDir, { serverUrl: 'http://127.0.0.1:4301', env });

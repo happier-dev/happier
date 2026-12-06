@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { access, copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { sanitizeStackTestRunnerEnv } from '../test/test_env.mjs';
 import { spawnTestProcess } from '../../testkit/core/spawn_test_process.mjs';
 import { buildRemoteQaBrowserStopCommand, resolveRemoteStackStatePaths } from '../dev_targets/remote_commands.mjs';
 import { createServer } from 'node:net';
@@ -45,7 +46,7 @@ async function fixture(t, { inheritedTargets = false, targetName = 'linux1' } = 
   const baseDir = join(root, 'test-remote');
   await mkdir(baseDir);
   const target = { name: targetName, platform: 'posix', ssh: `test-${targetName}`, repoDir: '/remote/repo', cliHomeDir: '/remote/home' };
-  const env = { HAPPIER_STACK_REPO_DIR: root, HAPPIER_STACK_ENV_FILE: join(baseDir, 'env'), HAPPIER_STACK_STORAGE_DIR: root };
+  const env = { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: root }), HAPPIER_STACK_REPO_DIR: root, HAPPIER_STACK_ENV_FILE: join(baseDir, 'env'), HAPPIER_STACK_STORAGE_DIR: root };
   await writeFile(join(baseDir, 'dev-targets.json'), JSON.stringify({ version: 1, targets: inheritedTargets ? [] : [target] }));
   if (inheritedTargets) {
     const authority = resolveRuntimeBuildAuthority({ rootDir: root, consumerStackName: 'test-remote', env, createRepoIdentityIfMissing: false });
@@ -89,7 +90,7 @@ for (const dependencyState of ['failed', 'locked']) test(`browser retirement ign
     catch (error) { if (error.code !== 'ENOENT' || !relative.endsWith('qa_browser_retirement.mjs')) throw error; }
   }
   await writeFile(join(mirror, 'package.json'), JSON.stringify({ private: true }));
-  const dependencyEnv = { ...process.env, HAPPIER_STACK_HOME_DIR: join(f.baseDir, 'dependency-home'),
+  const dependencyEnv = { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_HOME_DIR: join(f.baseDir, 'dependency-home'),
     HAPPIER_STACK_SKIP_REFRESH_DEPS: '0', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '0' };
   const dependencyOptions = { installDir: mirror, env: dependencyEnv };
   if (dependencyState === 'failed') {
@@ -133,7 +134,7 @@ await withDependencyConsumption({ installDir: ${JSON.stringify(mirror)}, env: { 
       process.on('SIGTERM', () => { fs.rmSync(${JSON.stringify(profile)}, { recursive: true, force: true }); process.exit(0); });
       setInterval(() => {}, 1000);
       console.log('ready');
-    `], { env: { ...process.env, NODE_OPTIONS: '', HAPPIER_STACK_STACK: stackName,
+    `], { env: { ...sanitizeStackTestRunnerEnv(process.env), NODE_OPTIONS: '', HAPPIER_STACK_STACK: stackName,
       HAPPIER_STACK_ENV_FILE: envPath, HAPPIER_STACK_PROCESS_KIND: kind }, stdio: ['ignore', 'pipe', 'pipe'] });
     children.push(child);
     await once(child.stdout, 'data');
@@ -149,7 +150,7 @@ await withDependencyConsumption({ installDir: ${JSON.stringify(mirror)}, env: { 
   const neighbor = await browser(`${f.input.stackName}-neighbor`, paths.stackEnvPath, 'browser');
   const otherKind = await browser(f.input.stackName, paths.stackEnvPath, 'session');
   const otherEnv = await browser(f.input.stackName, `${paths.stackEnvPath}-neighbor`, 'browser');
-  const remoteEnv = { ...process.env, NODE_OPTIONS: `--import=${preload}`, BASH_ENV: shellStartup };
+  const remoteEnv = { ...sanitizeStackTestRunnerEnv(process.env), NODE_OPTIONS: `--import=${preload}`, BASH_ENV: shellStartup };
   const direct = await runCaptureResult('/bin/bash', ['-c', buildRemoteQaBrowserStopCommand(healthy, { stackName: f.input.stackName })], { env: remoteEnv });
   assert.equal(direct.ok, true, direct.err);
   assert.deepEqual(JSON.parse(direct.out), { stackName: f.input.stackName, pids: [owned.pid] });
@@ -346,7 +347,7 @@ test('unreachable remote retirement finalizes local stop and survives a move to 
   const runner = spawnDetachedInlineNodeTestProcess(`
     const server = require('node:net').createServer();
     server.listen(0, '127.0.0.1', () => console.log(server.address().port));
-  `, { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env,
+  `, { stdio: ['ignore', 'pipe', 'pipe'], env: { ...sanitizeStackTestRunnerEnv(process.env),
     HAPPIER_STACK_STACK: f.input.stackName,
     HAPPIER_STACK_ENV_FILE: f.input.env.HAPPIER_STACK_ENV_FILE,
     HAPPIER_STACK_PROCESS_KIND: 'infra',
@@ -573,7 +574,7 @@ test('parent stop releases recorded local forwards after remote retirement and p
       const server = require('node:net').createServer();
       server.listen(0, '127.0.0.1', () => console.log(server.address().port));
     `, { stdio: ['ignore', 'pipe', 'pipe'], env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STACK: stackName,
       HAPPIER_STACK_ENV_FILE: stackName === f.input.stackName ? f.input.env.HAPPIER_STACK_ENV_FILE : join(f.baseDir, 'other-env'),
       HAPPIER_STACK_PROCESS_KIND: 'infra',

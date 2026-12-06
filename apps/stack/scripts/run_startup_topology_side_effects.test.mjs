@@ -266,7 +266,7 @@ esac
   const result = await runNode([runScript, '--source', '--no-daemon', '--no-ui'], {
     cwd: repoRoot,
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: tempRoot }),
       PATH: `${binDir}:${process.env.PATH}`,
       SIDE_EFFECT_MARKER: sideEffectMarker,
       FAKE_LISTEN_PID: String(server.child.pid),
@@ -299,7 +299,7 @@ esac
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: tempRoot }),
       PATH: `${binDir}:${process.env.PATH}`,
       SIDE_EFFECT_MARKER: sideEffectMarker,
       FAKE_LISTEN_PID: String(server.child.pid), FAKE_STACK_NAME: stackName, FAKE_STACK_ENV_FILE: envPath,

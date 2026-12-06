@@ -1,3 +1,4 @@
+import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -83,7 +84,7 @@ test('source runner recovery adopts a healthy daemon from its frozen selection w
   await writeFile(join(cliHomeDir, 'access.key'), 'dummy\n');
   const health = await spawnStackOwnedHealthServer({stackName, envPath:join(baseDir, 'env')});
   const serverUrl = `http://127.0.0.1:${health.port}`;
-  const env = {...process.env, CI:'1', HAPPIER_STACK_STACK:stackName,
+  const env = {...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }), CI:'1', HAPPIER_STACK_STACK:stackName,
     HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID:'stack_other__id_other',
     HAPPIER_STACK_STORAGE_DIR:fixture.path('stacks'), HAPPIER_STACK_REPO_DIR:fakeRepo,
     HAPPIER_STACK_ENV_FILE:join(baseDir,'env'), HAPPIER_STACK_RUNTIME_STATE_PATH:runtimeStatePath,
@@ -321,7 +322,7 @@ exit 0
   runner = spawn(process.execPath, [runScript, '--source', '--no-ui'], {
     cwd: repoRoot,
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: tempRoot }),
       PATH: `${binDir}:${process.env.PATH}`,
       REAL_NODE: process.execPath,
       SPAWN_MARKER_PATH: spawnMarkerPath,
@@ -403,7 +404,7 @@ exit 0
   const result = await runNode([runScript, '--source', '--no-daemon', '--no-ui'], {
     cwd: repoRoot,
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: tempRoot }),
       PATH: `${binDir}:${process.env.PATH}`,
       REAL_NODE: process.execPath,
       CI: '1',

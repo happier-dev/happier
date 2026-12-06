@@ -6,6 +6,7 @@ import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { once } from 'node:events';
+import { sanitizeStackTestRunnerEnv } from '../test/test_env.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { spawnTestProcess } from '../../testkit/core/spawn_test_process.mjs';
 
@@ -58,12 +59,13 @@ test(`incomplete daemon Session cleanup reaches the typed Stack failure (${sessi
   const stackName = 'session-failure';
   const cliHomeDir = fixture.path('cli');
   const env = applyStackDaemonLifecycleScopeEnv({ env: {
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_REPO_DIR: fixture.root,
     HAPPIER_STACK_CLI_HOME_DIR: cliHomeDir,
     HAPPIER_STACK_ENV_FILE: fixture.path('env'),
   }, stackName, cliIdentity: 'default' });
   const daemon = spawnTestProcess(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
-    env: { ...process.env, ...env, HAPPIER_STACK_STACK: stackName, HAPPIER_HOME_DIR: cliHomeDir },
+    env: { ...env, HAPPIER_STACK_STACK: stackName, HAPPIER_HOME_DIR: cliHomeDir },
   });
   t.after(async () => {
     if (daemon.exitCode !== null || daemon.signalCode !== null) return;

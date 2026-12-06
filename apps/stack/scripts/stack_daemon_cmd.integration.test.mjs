@@ -153,7 +153,7 @@ function assertExitOk(res, context) {
 
 function buildBaseEnv({ homeDir, storageDir, workspaceDir }) {
   return {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env),
     HAPPIER_STACK_HOME_DIR: homeDir,
     HAPPIER_STACK_STORAGE_DIR: storageDir,
     HAPPIER_STACK_WORKSPACE_DIR: workspaceDir,

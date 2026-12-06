@@ -1,3 +1,4 @@
+import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 // @happier-test-preparation source-condition
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -422,7 +423,7 @@ for (const successor of [false, true]) {
       process.send('ready');
       setInterval(()=>{},1000);
     `], { detached: process.platform !== 'win32', stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-      env: { ...process.env, ...env, HAPPIER_STACK_STACK: stackName,
+      env: { ...sanitizeStackTestRunnerEnv(process.env), ...env, HAPPIER_STACK_STACK: stackName,
         HAPPIER_STACK_ENV_FILE: envPath, HAPPIER_STACK_PROCESS_KIND: 'infra', HAPPIER_HOME_DIR: cliHomeDir } });
     t.after(async () => {
       if (owner.exitCode === null && owner.signalCode === null) { owner.kill('SIGKILL'); await once(owner, 'exit'); }
@@ -479,7 +480,7 @@ for (const owned of [true, false]) {
     const server = spawn(process.execPath, ['--input-type=module', '-e',
       "import {createServer} from 'node:net'; const s=createServer(); s.listen(0,'127.0.0.1',()=>console.log(s.address().port));"], {
       detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'ignore'],
-      env: owned ? { ...process.env, ...env, HAPPIER_STACK_STACK: stackName,
+      env: owned ? { ...sanitizeStackTestRunnerEnv(process.env), ...env, HAPPIER_STACK_STACK: stackName,
         HAPPIER_STACK_ENV_FILE: envPath, HAPPIER_STACK_PROCESS_KIND: 'infra', HAPPIER_HOME_DIR: cliHomeDir }
         : { PATH: process.env.PATH },
     });
@@ -644,7 +645,7 @@ async function runServingRestartIncumbent(t, { stackName, runtimeStatePath, incu
     });
     server.listen(0, '127.0.0.1', () => process.send(server.address().port));
   `], { detached: process.platform !== 'win32', stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-    env: { ...process.env, HAPPIER_STACK_STACK: stackName,
+    env: { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_STACK: stackName,
       HAPPIER_STACK_ENV_FILE: join(baseDir, 'env'), HAPPIER_STACK_PROCESS_KIND: 'infra' } });
   t.after(async () => {
     if (owner.exitCode === null && owner.signalCode === null) { owner.kill('SIGKILL'); await once(owner, 'exit'); }
@@ -865,7 +866,7 @@ test('a source reload waits for an active dependency refresh before any retireme
   // agent-qa-usage-insights reload 201: the replacement waited ~6 min on the
   // controller dependency-refresh lock after the incumbent had been retired.
   const { rootDir, stackName, markerPath } = await createRestartPreflightFixture(t, 'run.mjs');
-  const env = { ...process.env, HAPPIER_DEV_TARGET_EXECUTION: '' };
+  const env = { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_DEV_TARGET_EXECUTION: '' };
   let held;
   const writerHeld = new Promise(resolve => { held = resolve; });
   let releaseWriter;

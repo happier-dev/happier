@@ -774,7 +774,7 @@ async function withTempDir() {
 async function spawnStackOwnedIdleProcess(t, { stackName, envPath }) {
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STACK: stackName,
       HAPPIER_STACK_ENV_FILE: envPath,
       HAPPIER_STACK_PROCESS_KIND: 'server',
@@ -877,7 +877,7 @@ async function spawnStackOwnedHealthServer(t, { stackName, envPath }) {
     setInterval(() => {}, 1000);
   `], {
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STACK: stackName,
       HAPPIER_STACK_ENV_FILE: envPath,
       HAPPIER_STACK_PROCESS_KIND: 'server',
@@ -1147,7 +1147,7 @@ test('failed restart cleanup preserves a same-pid successor with a new lifecycle
       stackName,
       baseDir,
       env: {
-        ...process.env,
+        ...sanitizeStackTestRunnerEnv(process.env),
         HAPPIER_STACK_STACK: stackName,
         HAPPIER_STACK_ENV_FILE: envPath,
         HAPPIER_STACK_CLI_HOME_DIR: cliHomeDir,
@@ -1256,7 +1256,7 @@ test('failed restart cleanup finalizes a definitively unowned reused runner with
     stackName,
     baseDir,
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STACK: stackName,
       HAPPIER_STACK_ENV_FILE: envPath,
       HAPPIER_STACK_CLI_HOME_DIR: cliHomeDir,
@@ -1715,7 +1715,7 @@ test('inspectExistingStartLikeRuntime allows mobile-only dev short-circuit when 
 test('runStackScriptWithStackEnv reports the verified running Expo port instead of stale runtime UI metadata', async (t) => {
   const stackName = 'test-stack';
   const metroNeedle = getComponentDir(process.cwd(), 'happier-ui', {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env),
     HAPPIER_STACK_REPO_DIR: process.cwd(),
   });
   const metro = await spawnMetroLikeServer({ includeNeedle: metroNeedle });

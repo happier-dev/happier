@@ -1,8 +1,9 @@
-import { dirname, join, resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export type RuntimeSnapshotFixture = {
   root: string;
+  env: NodeJS.ProcessEnv;
   storageDir: string;
   stackDir: string;
   stackName: string;
@@ -62,11 +63,5 @@ export async function waitForRuntimeHealth(
 }
 
 export function createStackRuntimeEnv(fixture: RuntimeSnapshotFixture) {
-  return {
-    ...process.env,
-    HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
-    HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
-    HAPPIER_STACK_STACK: fixture.stackName,
-    HAPPIER_STACK_ENV_FILE: join(fixture.stackDir, 'env'),
-  };
+  return { ...fixture.env };
 }

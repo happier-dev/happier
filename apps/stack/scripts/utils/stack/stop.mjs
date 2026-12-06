@@ -1,3 +1,4 @@
+import { assertStackTestLifecycleScope } from './test_lifecycle_scope.mjs';
 import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -408,6 +409,10 @@ export function resolveStackCleanupExecutorLockTimeoutMs(input = {}, lockOptions
 }
 
 async function withStackCleanupExecutorLock(input, dependencies, fn) {
+  assertStackTestLifecycleScope(input.env, {
+    baseDir: input.baseDir,
+    runtimeStatePath: input.baseDir ? join(input.baseDir, 'stack.runtime.json') : undefined,
+  });
   const lockOptions = dependencies.cleanupExecutorLockOptions ?? {};
   const lockPath = lockOptions.lockPath ?? resolveStackCleanupExecutorLockPath(input.baseDir);
   const timeoutMs = resolveStackCleanupExecutorLockTimeoutMs(input, lockOptions);
@@ -445,6 +450,7 @@ async function retireStackQaBrowsers({ stackName, baseDir, sourceDir, env, captu
 /** The browser half of a stop that deferred it (`deferBrowserCleanup`), logged
  * like the stop's own warnings. Called once the restart's replacement launched. */
 export async function retireStackQaBrowsersAfterStop({ rootDir, stackName, baseDir, env }, { runCaptureResultImpl = runCaptureResult } = {}) {
+  assertStackTestLifecycleScope(env, { baseDir });
   const actions = { warnings: [] };
   const warn = warning => {
     actions.warnings.push(warning);
@@ -485,6 +491,7 @@ export async function stopStackServiceWithEnv(input = {}, stopServiceImpl, depen
 
 export async function completeInterruptedStackStopBeforeStart(input = {}, dependencies = {}) {
   const runtimeStatePath = join(input.baseDir, 'stack.runtime.json');
+  assertStackTestLifecycleScope(input.env, { baseDir: input.baseDir, runtimeStatePath });
   const observed = await readStackRuntimeStateFile(runtimeStatePath);
   if (!observed?.stopRequest || typeof observed.stopRequest !== 'object') {
     return { completed: false, reason: 'no_stop_request' };

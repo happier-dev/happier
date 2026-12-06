@@ -1,3 +1,4 @@
+import { assertStackTestLifecycleScope } from '../utils/stack/test_lifecycle_scope.mjs';
 import { writeFile } from 'node:fs/promises';
 import { join, posix, win32 } from 'node:path';
 import { ensureDir, readTextOrEmpty } from '../utils/fs/ops.mjs';
@@ -150,6 +151,8 @@ export async function withStackEnv({
     stackName,
     cliIdentity: (env.HAPPIER_STACK_CLI_IDENTITY ?? '').toString().trim() || 'default',
   });
+
+  if (reconcileDaemonRuntimeState) assertStackTestLifecycleScope(env, { baseDir, runtimeStatePath });
 
   if (typeof beforeRuntimeReconcile === 'function') {
     await beforeRuntimeReconcile({ env, envPath, stackEnv, runtimeStatePath, initialRuntimeState });

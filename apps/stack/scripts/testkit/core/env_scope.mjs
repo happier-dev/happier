@@ -16,7 +16,7 @@ export function buildStackFixtureEnv({
   const isolatedRunnerEnv = stripStackEnv ? sanitizeStackTestRunnerEnv(baseEnv) : {};
   const isolatedRoot = isolatedRunnerEnv.HAPPIER_STACK_TEST_ISOLATED_ROOT;
   const seed = stripStackEnv
-    ? Object.fromEntries(Object.entries(baseEnv ?? {}).filter(([key]) => !key.startsWith('HAPPIER_STACK_')))
+    ? Object.fromEntries(Object.entries(isolatedRunnerEnv).filter(([key]) => !key.startsWith('HAPPIER_STACK_')))
     : { ...(baseEnv ?? {}) };
 
   return sanitizeDefinedEnv({
@@ -32,6 +32,7 @@ export function buildStackFixtureEnv({
     ...(stripStackEnv ? {
       HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
       ...(isolatedRoot ? {
+        HAPPIER_STACK_TEST_ISOLATED_ROOT: isolatedRoot,
         HAPPIER_STACK_CANONICAL_HOME_DIR: isolatedRunnerEnv.HAPPIER_STACK_CANONICAL_HOME_DIR,
       } : {}),
     } : {}),

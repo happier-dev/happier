@@ -1,3 +1,4 @@
+import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { dirname, join } from 'node:path';
@@ -66,7 +67,7 @@ test('runtime start proves its spawned listener after a loaded group-filtered di
     listenerDiscoveryMode: 'delayed-group-proof',
   });
   const env = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
     HAPPIER_STACK_STACK: fixture.stackName,
@@ -103,7 +104,7 @@ test('runtime start retries a transient empty spawned-group listener observation
     listenerDiscoveryMode: 'transient-empty-then-group-proof',
   });
   const env = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
     HAPPIER_STACK_STACK: fixture.stackName,
@@ -140,7 +141,7 @@ test('runtime start keeps a ready server when spawned and broad listener discove
     listenerDiscoveryMode: 'all-inconclusive-after-ready',
   });
   const env = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
     HAPPIER_STACK_STACK: fixture.stackName,

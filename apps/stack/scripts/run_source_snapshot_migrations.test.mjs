@@ -1,3 +1,4 @@
+import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawn } from 'node:child_process';
@@ -70,7 +71,7 @@ await runSqliteMigrationDeploy({serverRoot:${JSON.stringify(serverDir)},runSchem
       await writeFile(join(migrationsDir, 'migration_lock.toml'), 'provider = "sqlite"\n');
       await writeFile(join(migrationsDir, '20260101000000_base/migration.sql'),
         "CREATE TABLE MigrationProbe (id TEXT PRIMARY KEY); INSERT INTO MigrationProbe (id) VALUES ('retained');\n");
-      const env = { ...process.env,
+      const env = { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
         HAPPIER_STACK_HOME_DIR: fixture.path('home'), HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'),
         HAPPIER_STACK_STACK: 'consumer', HAPPIER_STACK_REPO_DIR: sourceRepo,
         HAPPIER_STACK_ENV_FILE: join(baseDir, 'env'), HAPPIER_STACK_RUNTIME_STATE_PATH: join(baseDir, 'stack.runtime.json'),

@@ -1,3 +1,4 @@
+import { assertStackTestLifecycleScope } from './utils/stack/test_lifecycle_scope.mjs';
 import './utils/env/env.mjs';
 import { emitSourceReloadRefusal, formatSourceReloadRefusal } from './runtime/shared/source_reload_refusal.mjs';
 import { parseArgs } from './utils/cli/args.mjs';
@@ -106,8 +107,6 @@ import { watchStackRunnerLogRetention } from './utils/stack/runner_log_retention
  */
 
 async function main() {
-  watchStackRunnerLogRetention({ logPath: process.env.HAPPIER_STACK_RUNNER_LOG_PATH });
-  delete process.env.HAPPIER_STACK_RUNNER_LOG_PATH;
   const argv = process.argv.slice(2);
   const { flags, kv } = parseArgs(argv);
   if (flags.has('--server-cpu-prof')) process.env.HAPPIER_STACK_SERVER_CPU_PROF = '1';
@@ -210,6 +209,11 @@ async function main() {
     publicServerUrl = serverConnection.publicServerUrl;
   }
   const autostart = getDefaultAutostartPaths();
+  if (!json) {
+    assertStackTestLifecycleScope(process.env, { baseDir: autostart.baseDir });
+    watchStackRunnerLogRetention({ logPath: process.env.HAPPIER_STACK_RUNNER_LOG_PATH });
+  }
+  delete process.env.HAPPIER_STACK_RUNNER_LOG_PATH;
   const pendingSourceStart = !json && resolveStackRuntimeMode({ argv, env: process.env }).mode === 'source-snapshot'
     ? await beginPendingSourceStart({ stackBaseDir: autostart.baseDir,
       requestId: kv.get('--source-start-request-id'),

@@ -1,3 +1,4 @@
+import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -18,7 +19,7 @@ test('a superseded TUI exit cannot stop a replacement runtime owner', async () =
   const baseDir = join(storageDir, stackName);
   const envPath = join(baseDir, 'env');
   const runtimeStatePath = join(baseDir, 'stack.runtime.json');
-  const env = { ...process.env, HAPPIER_STACK_STORAGE_DIR: storageDir };
+  const env = { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_STORAGE_DIR: storageDir };
 
   try {
     await mkdir(baseDir, { recursive: true });
@@ -74,7 +75,7 @@ test('an explicit TUI quit stops its matching admitted detached runtime owner', 
   const baseDir = join(storageDir, stackName);
   const envPath = join(baseDir, 'env');
   const runtimeStatePath = join(baseDir, 'stack.runtime.json');
-  const env = { ...process.env, HAPPIER_STACK_STORAGE_DIR: storageDir };
+  const env = { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_STORAGE_DIR: storageDir };
   let owner = null;
 
   try {
@@ -139,7 +140,7 @@ test('stopStackForTuiExit auto-sweeps infra when stack.runtime.json is missing (
   const tmp = await mkdtemp(join(tmpdir(), 'hstack-tui-exit-stop-'));
   const storageDir = join(tmp, 'storage');
   await mkdir(storageDir, { recursive: true });
-  const env = { ...process.env, HAPPIER_STACK_STORAGE_DIR: storageDir };
+  const env = { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_STORAGE_DIR: storageDir };
 
   /** @type {ReturnType<typeof spawnOwnedSleep> | null} */
   let infra = null;

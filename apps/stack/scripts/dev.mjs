@@ -1,3 +1,4 @@
+import { assertStackTestLifecycleScope } from './utils/stack/test_lifecycle_scope.mjs';
 import './utils/env/env.mjs';
 import { emitSourceReloadRefusal, formatSourceReloadRefusal } from './runtime/shared/source_reload_refusal.mjs';
 import { watchStackRunnerLogRetention } from './utils/stack/runner_log_retention.mjs';
@@ -255,6 +256,7 @@ async function main() {
 
 	  const cliBin = join(cliDir, 'bin', 'happier.mjs');
   const autostart = getDefaultAutostartPaths();
+  if (!json) assertStackTestLifecycleScope(process.env, { baseDir: autostart.baseDir });
   let baseEnv = { ...process.env };
   baseEnv.HAPPIER_STACK_DEV_AUTO_REFRESH_DEPS = '1';
   const repoDir = getRepoDir(rootDir, baseEnv);

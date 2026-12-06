@@ -2,6 +2,7 @@ import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { sanitizeStackTestRunnerEnv } from '../utils/test/test_env.mjs';
 import { resolveStackCredentialPaths } from '../utils/auth/credentials_paths.mjs';
 import { buildStackStableScopeId } from '../utils/auth/stable_scope_id.mjs';
 import { allocateAvailableLocalhostPort } from './core/ephemeral_port.mjs';
@@ -410,6 +411,12 @@ sleep 5
 
   return {
     root,
+    env: {
+      ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: root }),
+      HAPPIER_STACK_STORAGE_DIR: storageDir,
+      HAPPIER_STACK_STACK: stackName,
+      HAPPIER_STACK_ENV_FILE: join(stackDir, 'env'),
+    },
     storageDir,
     stackDir,
     stackName,

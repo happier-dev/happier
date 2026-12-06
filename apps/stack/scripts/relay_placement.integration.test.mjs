@@ -1,3 +1,4 @@
+import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { copyFile, mkdir, readFile, stat } from 'node:fs/promises';
@@ -42,7 +43,7 @@ if (args[0] === 'serve' && args[1] === 'status' && args.includes('--json')) {
   process.exit(1);
 } else process.exit(1);
 ` });
-  const env = { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.path('controller'),
+  const env = { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }), HAPPIER_STACK_HOME_DIR: fixture.path('controller'),
     HAPPIER_STACK_IROH_RELAY: '1', HAPPIER_IROH_RELAY_POLICY: '', HAPPIER_IROH_RELAY_URLS: '',
     HAPPIER_STACK_SANDBOX_DIR: '', HAPPIER_STACK_SANDBOX_ALLOW_GLOBAL: '1',
     HAPPIER_TAILSCALE_BIN: binPath, HAPPIER_STACK_TAILSCALE_ENABLE_TIMEOUT_MS: '30000',
@@ -151,7 +152,7 @@ test('certificate denial leaves the HTTPS Home origin intact and starts both ser
 test('tools install exposes the canonical installer failure as JSON with its failing exit status', async t => {
   const fixture = await createTempFixture(t, { prefix: 'relay-install-failure-' });
   const result = await runNode([join(repoDir, 'apps/stack/scripts/tools.mjs'), 'iroh-relay', 'install', '--json'], {
-    cwd: repoDir, env: { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.root,
+    cwd: repoDir, env: { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }), HAPPIER_STACK_HOME_DIR: fixture.root,
       HAPPIER_STACK_SANDBOX_ALLOW_GLOBAL: '1', HAPPIER_STACK_SANDBOX_DIR: '',
       HAPPIER_STACK_IROH_RELAY_BIN: fixture.path('missing-selected-binary') },
   });

@@ -1,3 +1,4 @@
+import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -113,7 +114,7 @@ for (const pinServerPort of [true, false]) test(`background start waits for read
     '--no-browser',
   ];
   const env = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
     HAPPIER_STACK_STACK: fixture.stackName,
@@ -191,7 +192,7 @@ for (const pinServerPort of [true, false]) test(`Ctrl-C during background start 
     await writeFile(envPath, (await readFile(envPath, 'utf8')).replace(/^HAPPIER_STACK_SERVER_PORT=.*\n/m, ''));
   }
   const env = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
     HAPPIER_STACK_STACK: fixture.stackName,
@@ -233,7 +234,7 @@ test('hstack stack start --runtime --background launches the active runtime snap
   const fixture = await createStartableRuntimeSnapshotFixture(t, { stackName: 'runtime-prod' });
 
   const env = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
     HAPPIER_STACK_STACK: fixture.stackName,
@@ -286,7 +287,7 @@ test('runtime stack projects the advertised web hostname as the signed auth audi
   const rootDir = stackRootDirFromMeta(import.meta.url);
   const fixture = await createStartableRuntimeSnapshotFixture(t, { stackName: 'runtime-auth-audience' });
   const env = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
     HAPPIER_STACK_STACK: fixture.stackName,
@@ -326,7 +327,7 @@ test('unmanaged full runtime migrates from the admitted immutable server directo
     serverComponent: 'happier-server',
   });
   const env = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
     HAPPIER_STACK_STACK: fixture.stackName,
@@ -360,7 +361,7 @@ test('unmanaged full runtime with no artifact migration command fails before nor
     runtimeMigration: 'missing',
   });
   const env = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
     HAPPIER_STACK_STACK: fixture.stackName,
@@ -386,7 +387,7 @@ test('hstack stack start --runtime --no-ui publishes the effective disabled UI d
   const rootDir = stackRootDirFromMeta(import.meta.url);
   const fixture = await createStartableRuntimeSnapshotFixture(t, { stackName: 'runtime-no-ui' });
   const env = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
     HAPPIER_STACK_STACK: fixture.stackName,
@@ -440,7 +441,7 @@ test('hstack stack start --runtime --background fails when the requested daemon 
   );
 
   const env = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
     HAPPIER_STACK_STACK: fixture.stackName,
@@ -468,7 +469,7 @@ test('hstack stack start --runtime --restart reuses persisted direct-peer topolo
   const fixture = await createStartableRuntimeSnapshotFixture(t, { stackName: 'runtime-direct-peer' });
 
   const baseEnv = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
     HAPPIER_STACK_STACK: fixture.stackName,
@@ -534,7 +535,7 @@ test('hstack stack start --runtime --restart restarts the daemon in service mode
   const fixture = await createStartableRuntimeSnapshotFixture(t, { stackName: 'runtime-daemon-restart' });
 
   const baseEnv = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
     HAPPIER_STACK_STACK: fixture.stackName,
@@ -603,7 +604,7 @@ test('hstack stack start --runtime --restart restores a running named identity d
   await writeFile(join(identityHome, 'settings.json'), JSON.stringify({ machineId: 'runtime-identity-fixture' }) + '\n', 'utf8');
 
   const baseEnv = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
     HAPPIER_STACK_STACK: fixture.stackName,
@@ -652,7 +653,7 @@ test('hstack stack start --runtime --restart keeps a service-owned daemon alive 
   const fixture = await createStartableRuntimeSnapshotFixture(t, { stackName: 'runtime-service-restart' });
 
   const baseEnv = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
     HAPPIER_STACK_STACK: fixture.stackName,
@@ -732,7 +733,7 @@ test('hstack stack start --runtime --restart cleans preserved daemon state when 
   const fixture = await createStartableRuntimeSnapshotFixture(t, { stackName: 'runtime-restart-failure-cleanup' });
 
   const baseEnv = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
     HAPPIER_STACK_STACK: fixture.stackName,
@@ -827,7 +828,7 @@ test('hstack stack start --runtime --restart keeps a service-mode stack healthy'
   const fixture = await createStartableRuntimeSnapshotFixture(t, { stackName: 'runtime-service-mode-restart' });
 
   const baseEnv = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
     HAPPIER_STACK_STACK: fixture.stackName,

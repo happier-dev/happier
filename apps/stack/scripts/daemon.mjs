@@ -1,3 +1,4 @@
+import { assertStackTestLifecycleScope } from './utils/stack/test_lifecycle_scope.mjs';
 import { killProcessTree, spawnProc, run, runCapture } from './utils/proc/proc.mjs';
 import { resolveAuthSeedFromEnv, resolveAutoCopyFromMainEnabled } from './utils/stack/startup.mjs';
 import { coerceHappyMonorepoRootFromPath, getStacksStorageRoot } from './utils/paths/paths.mjs';
@@ -1831,6 +1832,7 @@ export async function stopLocalDaemon({
   expectedPid = null,
   runtimeArgv = [],
 }) {
+  assertStackTestLifecycleScope(env, { cliHomeDir, runtimeStatePath });
   const runtimeState = runtimeStatePath ? await readStackRuntimeStateFile(runtimeStatePath) : null;
   // Retirement uses its retained launch under the lifecycle lock, including
   // when the Stack's source CLI can no longer be loaded.
@@ -2021,6 +2023,7 @@ export async function startLocalDaemonWithAuth({
   // own recorded Home identity; otherwise profile reconciliation proves it for this CLI identity.
   homeIdentityRecordPath = null,
 }) {
+  assertStackTestLifecycleScope(env, { cliHomeDir, runtimeStatePath });
   const logProgress = progressToStderr ? console.error : console.log;
   const runtimeState = runtimeStatePath ? await readStackRuntimeStateFile(runtimeStatePath) : null;
   if (readStackRuntimeDaemonDesiredState(runtimeState, { cliIdentity }) === 'stopped') {

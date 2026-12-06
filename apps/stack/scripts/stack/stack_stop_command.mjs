@@ -1,3 +1,4 @@
+import { assertStackTestLifecycleScope } from '../utils/stack/test_lifecycle_scope.mjs';
 import { parseArgs } from '../utils/cli/args.mjs';
 import { printResult } from '../utils/cli/cli.mjs';
 import { resolveStackEnvPath } from '../utils/paths/paths.mjs';
@@ -19,6 +20,7 @@ export function resolveStackStopOptions(passthrough) {
 export async function runStackStopCommand({ rootDir, stackName, passthrough, json }) {
   const { noDocker, aggressive, sweepOwned, preserveDaemon } = resolveStackStopOptions(passthrough);
   const baseDir = resolveStackEnvPath(stackName).baseDir;
+  assertStackTestLifecycleScope(process.env, { baseDir });
   // A placed reload uses this command to retire the execution host's
   // incumbent. Only an operator's terminal stop revokes the reload request.
   if (process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1') {

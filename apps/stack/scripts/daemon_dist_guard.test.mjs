@@ -1,3 +1,4 @@
+import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
@@ -51,7 +52,7 @@ function runGit(args, cwd) {
 
 function buildDaemonDistGuardEnv(overrides = {}) {
   return {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env),
     HAPPIER_STACK_REPO_DIR: '',
     HAPPIER_STACK_CLI_ROOT_DIR: '',
     HAPPIER_STACK_ENV_FILE: '',
@@ -224,7 +225,7 @@ test('source admission exposes an unchanged runnable prior dist as degraded when
   const probes = [];
 
   const result = await ensureHappierCliDistExists(
-    { cliBin, env: { ...process.env, HAPPIER_STACK_REPO_DIR: repoDir } },
+    { cliBin, env: { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_REPO_DIR: repoDir } },
     {
       ensureCliBuiltImpl: async () => {
         throw new Error('yarn failed (code=47)');
@@ -262,7 +263,7 @@ test('source admission recognizes a restored release backup as the unchanged pri
   const probes = [];
 
   const result = await ensureHappierCliDistExists(
-    { cliBin, env: { ...process.env, HAPPIER_STACK_REPO_DIR: repoDir } },
+    { cliBin, env: { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_REPO_DIR: repoDir } },
     {
       ensureCliBuiltImpl: async () => {
         await rename(releaseBackupDir, distDir);
@@ -302,7 +303,7 @@ test('source admission exposes a valid prior dist as degraded when builds are di
     {
       cliBin,
       env: {
-        ...process.env,
+        ...sanitizeStackTestRunnerEnv(process.env),
         HAPPIER_STACK_REPO_DIR: repoDir,
         HAPPIER_STACK_CLI_BUILD: '0',
       },
@@ -333,7 +334,7 @@ test('source admission exposes a successful but superseded build as degraded wit
   const fingerprint = String(JSON.parse(await readFile(join(cliDir, 'dist', '.build-manifest.json'), 'utf-8')).fingerprint);
 
   const result = await ensureHappierCliDistExists(
-    { cliBin, env: { ...process.env, HAPPIER_STACK_REPO_DIR: repoDir } },
+    { cliBin, env: { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_REPO_DIR: repoDir } },
     {
       ensureCliBuiltImpl: async () => ({
         built: true,
@@ -372,7 +373,7 @@ test('source daemon admission reuses an exact watcher-admitted dist without a se
       cliBin,
       admittedDistClosureFingerprint: admittedFingerprint,
       env: {
-        ...process.env,
+        ...sanitizeStackTestRunnerEnv(process.env),
         HAPPIER_STACK_REPO_DIR: repoDir,
         HAPPIER_STACK_CLI_BUILD_MODE: 'always',
       },
@@ -396,7 +397,7 @@ test('source daemon admission reuses an exact watcher-admitted dist without a se
       cliBin,
       admittedDistClosureFingerprint: '1111111111111111',
       env: {
-        ...process.env,
+        ...sanitizeStackTestRunnerEnv(process.env),
         HAPPIER_STACK_REPO_DIR: repoDir,
         HAPPIER_STACK_CLI_BUILD_MODE: 'always',
       },
@@ -737,7 +738,7 @@ test('source admission uses a successful current build without entering degraded
   let probes = 0;
 
   const result = await ensureHappierCliDistExists(
-    { cliBin, env: { ...process.env, HAPPIER_STACK_REPO_DIR: repoDir } },
+    { cliBin, env: { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_REPO_DIR: repoDir } },
     {
       ensureCliBuiltImpl: async () => ({ built: true, current: true, reason: 'changed' }),
       probeCliDistRuntimeImportImpl: async () => {
@@ -766,7 +767,7 @@ test('source admission never promotes a different dist identity from a failed re
   let probes = 0;
 
   const result = await ensureHappierCliDistExists(
-    { cliBin, env: { ...process.env, HAPPIER_STACK_REPO_DIR: repoDir } },
+    { cliBin, env: { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_REPO_DIR: repoDir } },
     {
       ensureCliBuiltImpl: async () => {
         await writeFile(distEntrypoint, 'export const changed = true;\n', 'utf-8');
@@ -798,7 +799,7 @@ test('source admission rejects a manifest-valid prior dist when its runtime impo
   writeStubCliDistBuildManifest(cliDir);
 
   const result = await ensureHappierCliDistExists(
-    { cliBin, env: { ...process.env, HAPPIER_STACK_REPO_DIR: repoDir } },
+    { cliBin, env: { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_REPO_DIR: repoDir } },
     {
       ensureCliBuiltImpl: async () => {
         throw new Error('yarn failed (code=47)');
@@ -821,7 +822,7 @@ test('source admission still fails when the current build fails without a usable
   await mkdir(dirname(cliBin), { recursive: true });
 
   const result = await ensureHappierCliDistExists(
-    { cliBin, env: { ...process.env, HAPPIER_STACK_REPO_DIR: repoDir } },
+    { cliBin, env: { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_REPO_DIR: repoDir } },
     {
       ensureCliBuiltImpl: async () => {
         throw new Error('yarn failed (code=47)');
@@ -1290,7 +1291,7 @@ test('pid-only false-ready fixture publishes daemon command identity and cleans 
     const cliHomeDir = join(tmp, 'cli-home');
     await mkdir(cliHomeDir, { recursive: true });
     const env = {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_HOME_DIR: cliHomeDir,
       HAPPIER_STACK_STACK: 'dev',
       HAPPIER_STACK_PROCESS_KIND: 'daemon',

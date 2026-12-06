@@ -1,3 +1,4 @@
+import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -129,7 +130,7 @@ test(`explicit child stop handles ${stopResult.status} before signaling the life
   const cliHomeDir = join(tmp, 'cli-home');
   await mkdir(cliHomeDir, { recursive: true });
   const env = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env),
     HAPPIER_STACK_REPO_DIR: repoRoot,
     HAPPIER_STACK_CLI_HOME_DIR: cliHomeDir,
     HAPPIER_STACK_SERVER_PORT: '4101',
@@ -204,7 +205,7 @@ test(`restart completes with a warning when daemon stop is ${status} (prepared=$
   const cliHomeDir = join(baseDir, 'cli');
   const stackName = 'restart-retirement';
   const env = {
-    ...process.env, HAPPIER_STACK_REPO_DIR: tmp, HAPPIER_STACK_STACK: stackName,
+    ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_REPO_DIR: tmp, HAPPIER_STACK_STACK: stackName,
     HAPPIER_STACK_ENV_FILE: join(baseDir, 'env'), HAPPIER_STACK_CLI_HOME_DIR: cliHomeDir,
     HAPPIER_HOME_DIR: cliHomeDir, HAPPIER_STACK_PROCESS_KIND: 'infra',
     HAPPIER_STACK_STOP_AUTO_SWEEP: '0',
@@ -277,7 +278,7 @@ test('stopStackWithEnv preserveDaemon skips daemon shutdown and keeps daemon con
   );
 
   const env = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env),
     HAPPIER_STACK_REPO_DIR: repoRoot,
     HAPPIER_STACK_CLI_HOME_DIR: cliHomeDir,
     HAPPIER_STACK_SERVER_PORT: '4101',

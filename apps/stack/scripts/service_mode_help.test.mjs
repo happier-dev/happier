@@ -1,3 +1,4 @@
+import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -62,7 +63,7 @@ exit 0
 
   const env = prependPathEntries(
     {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: tmp }),
       HOME: tmp,
       HAPPIER_STACK_HOME_DIR: join(tmp, 'stack-home'),
       HAPPIER_STACK_STORAGE_DIR: join(tmp, 'stacks'),
