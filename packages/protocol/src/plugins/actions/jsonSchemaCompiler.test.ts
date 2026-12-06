@@ -3,6 +3,7 @@ import AjvCore from 'ajv/dist/core.js';
 import { CodeGen } from 'ajv/dist/compile/codegen/index.js';
 import { Session } from 'node:inspector';
 import { setImmediate } from 'node:timers/promises';
+import { getHeapSnapshot } from 'node:v8';
 
 import { compileProtocolJsonSchema } from './jsonSchemaCompiler.js';
 import { HAPPIER_MAX_SERIALIZED_UTF8_BYTES_KEYWORD, HAPPIER_MAX_UTF8_BYTES_KEYWORD } from './protocolComposableSchema.js';
@@ -192,6 +193,50 @@ describe('Protocol JSON Schema compiler lifetime', () => {
       expect(first(2)).toBe(false);
       expect(second(2)).toBe(true);
       expect(second('first')).toBe(false);
+    },
+  );
+
+  it.each(['draft-07', 'draft-2020-12'] as const)(
+    'deduplicates equal %s schema content without retaining serialized JSON strings as map keys',
+    async dialect => {
+      const prefix = `HEAP_KEY_PROBE_${dialect}_`;
+      const makeSchema = (suffix: string) => ({
+        type: 'object',
+        description: `${prefix}${'x'.repeat(65_536)}_${suffix}`,
+        properties: { name: { type: 'string', minLength: 1 } },
+        required: ['name'],
+      });
+      const first = compileProtocolJsonSchema(makeSchema('a'), dialect);
+      const duplicate = compileProtocolJsonSchema(makeSchema('a'), dialect);
+      const distinct = compileProtocolJsonSchema(makeSchema('b'), dialect);
+      expect(duplicate).toBe(first);
+      expect(distinct).not.toBe(first);
+      expect(first({ name: 'ok' })).toBe(true);
+      expect(distinct({ name: '' })).toBe(false);
+
+      const inspector = new Session();
+      inspector.connect();
+      const collectGarbage = () => new Promise<void>((resolve, reject) => inspector.post('HeapProfiler.collectGarbage', error => {
+        if (error) reject(error);
+        else resolve();
+      }));
+      try {
+        await setImmediate();
+        await collectGarbage();
+        await setImmediate();
+        await collectGarbage();
+
+        const snapshot = getHeapSnapshot();
+        let text = '';
+        for await (const chunk of snapshot) text += chunk.toString();
+        const heapStrings = (JSON.parse(text) as { strings: string[] }).strings;
+        // Look for the serialized JSON-stringified schema key (`{"type":"object","description":"HEAP_KEY_PROBE_...`),
+        // constructed dynamically so this test frame never holds the searched literal itself.
+        const serializedProbe = `${'{'}"type":"object","description":"${prefix}`;
+        expect(heapStrings.some(entry => entry.includes(serializedProbe))).toBe(false);
+      } finally {
+        inspector.disconnect();
+      }
     },
   );
 });

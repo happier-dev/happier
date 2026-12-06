@@ -491,6 +491,9 @@ export type ActionDtoShape_024dfc672fa3205d = [
 export type ActionDtoShape_025194d335eb7e48 = [
     ActionDtoShape_06efb3ad7b79502f | ActionDtoShape_961466b579e54f6b | ActionDtoShape_c7ac0819f0d61112
 ][0];
+export type ActionDtoShape_025760f1822c5133 = [
+    ActionDtoShape_8203cec7909e851f | ActionDtoShape_b26ba8999f6bbcdf | ActionDtoShape_1a62a71973c99b45 | ActionDtoShape_2f5ae88bba0a7502 | ActionDtoShape_e88d395c5900086c
+][0];
 export type ActionDtoShape_025b0afa833de912 = [
     {
         sessionId: string;
@@ -12659,9 +12662,6 @@ export type ActionDtoShape_3d0df56d7ae88fbb = [
 export type ActionDtoShape_3d156f1dd8a2694d = [
     Record<string, ActionDtoShape_bcb2367183320f0c> | undefined
 ][0];
-export type ActionDtoShape_3d29bdd280381779 = [
-    ActionDtoShape_10bbc8a01baf51d6 | ActionDtoShape_b26ba8999f6bbcdf | ActionDtoShape_1a62a71973c99b45 | ActionDtoShape_2f5ae88bba0a7502 | ActionDtoShape_e88d395c5900086c
-][0];
 export type ActionDtoShape_3d3403f4a4280d75 = [
     null | ActionDtoShape_2253e20a551a7732
 ][0];
@@ -21208,6 +21208,16 @@ export type ActionDtoShape_6b720128d91968a0 = [
         languageId?: string | undefined;
     }
 ][0];
+export type ActionDtoShape_6b7b0b03ea66caec = [
+    {
+        ref: ActionDtoShape_43ae6f8cc4eecf19;
+        id: string;
+        required?: boolean | undefined;
+        enabled?: boolean | undefined;
+        maxChars?: number | undefined;
+        placement?: 'system_append' | undefined;
+    }
+][0];
 export type ActionDtoShape_6b88f77fbe370482 = [
     undefined | ActionDtoShape_4069a5ea4f181628 | ActionDtoShape_50018dca17771696 | ActionDtoShape_4047bd442e3045b8
 ][0];
@@ -25581,6 +25591,12 @@ export type ActionDtoShape_81ea8407be0c3fc5 = [
 ][0];
 export type ActionDtoShape_81f35dc2fddd004e = [
     undefined | ActionDtoShape_9f840c5e826ef585
+][0];
+export type ActionDtoShape_8203cec7909e851f = [
+    {
+        kind: 'attach';
+        entry: ActionDtoShape_6b7b0b03ea66caec;
+    }
 ][0];
 export type ActionDtoShape_820bb3a6877ed290 = [
     {

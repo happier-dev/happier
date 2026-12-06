@@ -2,6 +2,8 @@
 import { Ajv, _ } from 'ajv';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import formatsImport, { type FormatName, type FormatsPlugin } from 'ajv-formats';
+import { sha256 } from '@noble/hashes/sha2';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
 
 import { forEachJsonSchemaChild, jsonSchemaContainsReference } from '../../actions/actionInputJsonSchema.js';
 import { isNormalizedPluginJsonSchema, type PluginJsonSchemaV2 } from '../contributions/jsonSchema.js';
@@ -211,11 +213,22 @@ const compiledSchemas = {
 };
 // Normalization and declaration parsing hand over a fresh object for the same
 // schema, so equal content also shares a validator while any identity keeps it
-// alive. Held weakly: a retired content's engine is still collectable.
+// alive. Keyed by a fixed-size SHA-256 digest (never the full serialized schema
+// text) and held weakly so retired engines and their keys are collectable.
 const compiledContents = {
   'draft-07': new Map<string, WeakRef<PluginJsonSchemaValidator>>(),
   'draft-2020-12': new Map<string, WeakRef<PluginJsonSchemaValidator>>(),
 };
+const compiledContentCleanup = typeof FinalizationRegistry === 'function'
+  ? new FinalizationRegistry<Readonly<{
+    dialect: 'draft-07' | 'draft-2020-12';
+    digest: string;
+    ref: WeakRef<PluginJsonSchemaValidator>;
+  }>>(({ dialect, digest, ref }) => {
+    const contents = compiledContents[dialect];
+    if (contents.get(digest) === ref) contents.delete(digest);
+  })
+  : null;
 
 export function compileProtocolJsonSchema(
   jsonSchema: object,
@@ -229,14 +242,16 @@ export function compileProtocolJsonSchema(
   const compiled = dialect === 'draft-07' && isNormalizedPluginJsonSchema(schema)
     ? separateOptionalPropertySchemas(schema)
     : schema;
-  const content = JSON.stringify(compiled);
+  const contentDigest = bytesToHex(sha256(utf8ToBytes(JSON.stringify(compiled) ?? '')));
   const contents = compiledContents[dialect];
-  let validate = contents.get(content)?.deref();
+  let validate = contents.get(contentDigest)?.deref();
   if (!validate) {
     validate = createAjv(dialect, compiled === schema).compile(compiled);
     // A new compilation is the rare path: drop keys whose validators were collected.
     for (const [key, ref] of contents) if (!ref.deref()) contents.delete(key);
-    contents.set(content, new WeakRef(validate));
+    const ref = new WeakRef(validate);
+    contents.set(contentDigest, ref);
+    compiledContentCleanup?.register(validate, { dialect, digest: contentDigest, ref });
   }
   validators.set(jsonSchema, validate);
   return validate;

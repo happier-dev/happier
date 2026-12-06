@@ -5,6 +5,7 @@ export async function projectBundledPluginUiDeclaration({ packageName, packageVe
   const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui');
   const { normalizePluginAccountCollectionContractsV1 } = await import('@happier-dev/protocol/plugins/data/collectionsV1');
   const { normalizeStrictJsonValue } = await import('@happier-dev/protocol/json/strictJsonValue');
+  const { compactPluginJsonSchemaV2 } = await import('@happier-dev/protocol/plugins/actions/compactPluginJsonSchema');
   const declaration = PluginPortableReleaseManifestV1Schema.safeParse(manifest);
   if (!declaration.success) {
     const issues = declaration.error.issues.map(({ path, message }) =>
@@ -15,24 +16,83 @@ export async function projectBundledPluginUiDeclaration({ packageName, packageVe
   // JSON publication must not silently omit opaque schema members (for
   // example enum: undefined) and thereby change their authored meaning.
   normalizeStrictJsonValue(normalizedManifest);
-  const pluginId = normalizedManifest.id;
+  const compactContributes = compactDeclarationContributesSchemas(normalizedManifest.contributes, compactPluginJsonSchemaV2);
+  const compactedManifest = compactContributes === normalizedManifest.contributes
+    ? normalizedManifest
+    : { ...normalizedManifest, contributes: compactContributes };
+  const pluginId = compactedManifest.id;
   return {
     pluginId, pluginVersion: packageVersion, packageName,
-    ...((normalizedManifest.contributes.machineProvisioners?.length ?? 0) > 0 ? { hasMachineProvisioners: true } : {}),
-    ...((normalizedManifest.contributes.deploymentTargets?.length ?? 0) > 0 ? { hasDeploymentTargets: true } : {}),
-    ...((normalizedManifest.contributes.machineRecipes?.length ?? 0) > 0 ? { hasMachineRecipes: true } : {}),
-    displayName: typeof normalizedManifest.displayName === 'string' ? normalizedManifest.displayName : normalizedManifest.displayName.fallback,
-    normalizedManifest,
+    ...((compactedManifest.contributes.machineProvisioners?.length ?? 0) > 0 ? { hasMachineProvisioners: true } : {}),
+    ...((compactedManifest.contributes.deploymentTargets?.length ?? 0) > 0 ? { hasDeploymentTargets: true } : {}),
+    ...((compactedManifest.contributes.machineRecipes?.length ?? 0) > 0 ? { hasMachineRecipes: true } : {}),
+    displayName: typeof compactedManifest.displayName === 'string' ? compactedManifest.displayName : compactedManifest.displayName.fallback,
+    normalizedManifest: compactedManifest,
     artifactGraphs,
     declaredExecution: {
-      daemonActions: normalizedManifest.contributes.actions?.some(action => !action.execution || action.execution.target === 'daemon') === true,
-      contributionPoints: (normalizedManifest.contributes.pluginContributionPoints?.length ?? 0) > 0,
+      daemonActions: compactedManifest.contributes.actions?.some(action => !action.execution || action.execution.target === 'daemon') === true,
+      contributionPoints: (compactedManifest.contributes.pluginContributionPoints?.length ?? 0) > 0,
     },
-    entriesById: projectPluginPortableUiDeclarationsV1(normalizedManifest, artifactGraphs),
+    entriesById: projectPluginPortableUiDeclarationsV1(compactedManifest, artifactGraphs),
     collectionContracts: normalizePluginAccountCollectionContractsV1({ pluginId,
-      contributions: normalizedManifest.contributes.accountCollections }).map(({ pluginId, collectionId, schemaVersion, contractDigest }) =>
+      contributions: compactedManifest.contributes.accountCollections }).map(({ pluginId, collectionId, schemaVersion, contractDigest }) =>
       ({ pluginId, collectionId, schemaVersion, contractDigest })),
   };
+}
+
+function compactDeclarationContributesSchemas(contributes, compactSchema) {
+  let changed = false;
+  const actions = Array.isArray(contributes.actions)
+    ? contributes.actions.map((action) => {
+      const nextInput = action.inputSchema ? compactSchema(action.inputSchema) : action.inputSchema;
+      const nextResult = action.resultSchema ? compactSchema(action.resultSchema) : action.resultSchema;
+      if (nextInput === action.inputSchema && nextResult === action.resultSchema) return action;
+      changed = true;
+      return {
+        ...action,
+        ...(nextInput !== undefined ? { inputSchema: nextInput } : {}),
+        ...(nextResult !== undefined ? { resultSchema: nextResult } : {}),
+      };
+    })
+    : contributes.actions;
+  const pluginContributionPoints = Array.isArray(contributes.pluginContributionPoints)
+    ? contributes.pluginContributionPoints.map((point) => {
+      if (!Array.isArray(point.protocols)) return point;
+      let pointChanged = false;
+      const protocols = point.protocols.map((protocol) => {
+        let protocolChanged = false;
+        const operations = protocol.operations
+          ? Object.fromEntries(Object.entries(protocol.operations).map(([role, operation]) => {
+            const nextInputSchema = operation?.input?.schema ? compactSchema(operation.input.schema) : operation?.input?.schema;
+            const nextResultSchema = operation?.resultSchema ? compactSchema(operation.resultSchema) : operation?.resultSchema;
+            if (nextInputSchema === operation?.input?.schema && nextResultSchema === operation?.resultSchema) return [role, operation];
+            protocolChanged = true;
+            return [role, {
+              ...operation,
+              ...(nextInputSchema !== undefined ? { input: { ...operation.input, schema: nextInputSchema } } : {}),
+              ...(nextResultSchema !== undefined ? { resultSchema: nextResultSchema } : {}),
+            }];
+          }))
+          : protocol.operations;
+        const surfaces = protocol.surfaces
+          ? Object.fromEntries(Object.entries(protocol.surfaces).map(([role, surface]) => {
+            const nextInputSchema = surface?.inputSchema ? compactSchema(surface.inputSchema) : surface?.inputSchema;
+            if (nextInputSchema === surface?.inputSchema) return [role, surface];
+            protocolChanged = true;
+            return [role, { ...surface, inputSchema: nextInputSchema }];
+          }))
+          : protocol.surfaces;
+        if (!protocolChanged) return protocol;
+        pointChanged = true;
+        return { ...protocol, operations, surfaces };
+      });
+      if (!pointChanged) return point;
+      changed = true;
+      return { ...point, protocols };
+    })
+    : contributes.pluginContributionPoints;
+  if (!changed) return contributes;
+  return { ...contributes, actions, pluginContributionPoints };
 }
 
 /** Publish target-owned points, bound Actions and their exact renderer chains. */

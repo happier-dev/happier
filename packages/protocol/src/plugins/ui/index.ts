@@ -7,7 +7,7 @@ export * from './entityDragDropHost.js';
 export * from './actionControl.js';
 export * from './currentUiContext.js';
 export * from './transcriptAnnotation.js';
-export * from './hostApi.js';
+export * from './hostApiVersion.js';
 export * from './pageNavigation.js';
 export * from './widgetArea.js';
 export * from './widgetAreaHost.js';
@@ -26,7 +26,6 @@ export * from './hostedWebBuild.js';
 export * from './hostedWebAssetPolicy.js';
 export * from './hostedWebAssetPolicyNative.js';
 export * from './hostedWebBridge.js';
-export * from '../../artifacts/artifactHtmlDocumentV1.js';
 export {
   PluginHostedHtmlSourceV1Schema,
   type PluginHostedHtmlSourceV1,

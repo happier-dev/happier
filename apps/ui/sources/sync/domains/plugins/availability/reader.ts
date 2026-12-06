@@ -23,8 +23,9 @@ import {
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { normalizePluginActionInputHintsV2, overlayPluginActionAuthoredInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { derivePluginAccountExecutionArtifactSlots, derivePluginContributionRegistrationRights } from '@happier-dev/protocol/plugins/contributions/catalog';
-import { PluginUiArtifactsManifestEntryV2Schema, isPluginUiExecutableArtifactHostCompatibleV1, PLUGIN_UI_HOST_API_VERSION_V1,
+import { PluginUiArtifactsManifestEntryV2Schema, PLUGIN_UI_HOST_API_VERSION_V1,
     type PluginUiArtifactsManifestEntryV2, type PluginUiArtifactDigestV1 } from '@happier-dev/protocol/plugins/ui';
+import { isPluginUiExecutableArtifactHostCompatibleV1 } from '@happier-dev/protocol/plugins/ui/hostApi';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { buildQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { resolveConnectedAccountNativeLoginConstraintsV1 } from '@happier-dev/protocol/teams';
@@ -745,7 +746,7 @@ function snapshotDeepDeclaration<T>(value: T): T {
 
 /** Build-owned bundled graphs already have detached ownership; preserve their identity. */
 function freezeDeepDeclaration<T>(value: T): T {
-    if (value && typeof value === 'object') {
+    if (value && typeof value === 'object' && !Object.isFrozen(value)) {
         for (const child of Object.values(value)) freezeDeepDeclaration(child);
         Object.freeze(value);
     }

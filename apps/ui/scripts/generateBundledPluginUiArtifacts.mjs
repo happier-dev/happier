@@ -821,7 +821,8 @@ export async function generateBundledPluginUiArtifacts({
       Buffer.from(renderBundledPluginUiDeclarationSource(declaration))));
     const targetedPaths = [];
     for (const targeted of projectBundledPluginUiTargetDeclarations(declaration)) {
-      const path = await publishBundledDataAsset('declarations', 'targeted-declaration.json.bundle', Buffer.from(JSON.stringify(targeted.manifest)));
+      const path = await publishBundledDataAsset('declarations', 'targeted-declaration.json.bundle',
+        Buffer.from(renderBundledPluginUiDeclarationSource(targeted.manifest)));
       targetedPaths.push({ targetPluginId: targeted.targetPluginId, path });
     }
     targetedDeclarationPaths.set(declaration.pluginId, targetedPaths);

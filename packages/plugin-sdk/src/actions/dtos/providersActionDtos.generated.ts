@@ -177,8 +177,8 @@ export type ProvidersActionInputById = {
         machineId?: string | undefined;
     };
     readonly "providers.models.visibility.set": {
-        hidden: boolean;
         ref: ActionDtoShape_a38ff1c41c256523;
+        hidden: boolean;
         action: 'setVisibility';
         machineId?: string | undefined;
     };

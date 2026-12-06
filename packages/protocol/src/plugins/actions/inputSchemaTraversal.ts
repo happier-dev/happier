@@ -1,5 +1,36 @@
 import type { PluginJsonSchemaV2 } from '../contributions/publicTypes.js';
 
+function resolveLocalJsonSchemaReference(
+  root: PluginJsonSchemaV2,
+  pointer: string,
+): PluginJsonSchemaV2 | null {
+  if (pointer === '#') return root;
+  if (!pointer.startsWith('#/')) return null;
+  let current: unknown = root;
+  for (const segment of pointer.slice(2).split('/')) {
+    if (!current || typeof current !== 'object') return null;
+    current = Reflect.get(current, segment.replace(/~1/g, '/').replace(/~0/g, '~'));
+  }
+  if (!current || typeof current !== 'object' || Array.isArray(current)) return null;
+  return current as PluginJsonSchemaV2;
+}
+
+function dereferenceSchemaNode(
+  schema: PluginJsonSchemaV2,
+  root: PluginJsonSchemaV2,
+  seen: Set<PluginJsonSchemaV2> = new Set(),
+): PluginJsonSchemaV2 {
+  let current = schema;
+  while (typeof current.$ref === 'string') {
+    if (seen.has(current)) return current;
+    seen.add(current);
+    const target = resolveLocalJsonSchemaReference(root, current.$ref);
+    if (!target) return current;
+    current = target;
+  }
+  return current;
+}
+
 /**
  * Expands one declared schema position into the exact alternatives an input
  * value can take there. A union contributes every arm, so a path proven across
@@ -9,15 +40,21 @@ import type { PluginJsonSchemaV2 } from '../contributions/publicTypes.js';
  */
 export function expandDeclaredInputAlternatives(
   schema: PluginJsonSchemaV2,
+  root: PluginJsonSchemaV2 = schema,
+  visited: Set<PluginJsonSchemaV2> = new Set(),
 ): readonly PluginJsonSchemaV2[] {
-  const alternatives = schema.oneOf ?? schema.anyOf;
+  const resolved = dereferenceSchemaNode(schema, root);
+  if (visited.has(resolved)) return [resolved];
+  const alternatives = resolved.oneOf ?? resolved.anyOf;
   if (
     !alternatives
     || alternatives.length === 0
-    || schema.type !== undefined
-    || schema.properties !== undefined
-  ) return [schema];
-  return alternatives.flatMap(expandDeclaredInputAlternatives);
+    || resolved.type !== undefined
+    || resolved.properties !== undefined
+  ) return [resolved];
+  const nextVisited = new Set(visited);
+  nextVisited.add(resolved);
+  return alternatives.flatMap(alternative => expandDeclaredInputAlternatives(alternative, root, nextVisited));
 }
 
 /**
@@ -36,19 +73,21 @@ export function resolveDeclaredInputLeaves(
   for (const segment of path.split('.')) {
     const next: PluginJsonSchemaV2[] = [];
     for (const position of frontier) {
-      for (const arm of expandDeclaredInputAlternatives(position)) {
+      for (const arm of expandDeclaredInputAlternatives(position, inputSchema)) {
         const property = policy === 'review-field' && segment === '[]' && arm.type === 'array' ? arm.items
           : arm.type === 'object' ? arm.properties?.[segment] : undefined;
         if (Array.isArray(property)) {
-          next.push(...property);
-          if (typeof arm.additionalItems === 'object') next.push(arm.additionalItems);
+          next.push(...property.map(item => dereferenceSchemaNode(item, inputSchema)));
+          if (typeof arm.additionalItems === 'object') {
+            next.push(dereferenceSchemaNode(arm.additionalItems, inputSchema));
+          }
           continue;
         }
         if (!property) {
           if (policy !== 'every-arm') continue;
           return null;
         }
-        next.push(property);
+        next.push(dereferenceSchemaNode(property, inputSchema));
       }
     }
     if (next.length === 0) return null;

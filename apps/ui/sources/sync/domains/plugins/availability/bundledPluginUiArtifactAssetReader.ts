@@ -1,12 +1,13 @@
 import { readBundledAssetBytes } from '@/utils/assets/readBundledAssetBytes';
 
+import { decodeBundledDeclarationJson } from './bundledDeclarationJsonCodec.mjs';
 import type { BundledPluginUiAppArtifactFile, PluginHostBundledUiDeclaration, PluginHostBundledUiTargetedDeclaration } from './bundledPluginUiArtifactInventory';
 
 export { readBundledAssetBytes as readBundledPluginUiAppArtifactAssetBytes } from '@/utils/assets/readBundledAssetBytes';
 
 async function readBundledPluginUiJsonAsset<T>(asset: BundledPluginUiAppArtifactFile['asset']): Promise<T> {
     const bytes = await readBundledAssetBytes(asset);
-    return JSON.parse(new TextDecoder().decode(bytes));
+    return decodeBundledDeclarationJson(JSON.parse(new TextDecoder().decode(bytes))) as T;
 }
 
 /** The build-owned declaration is trusted data; selection stays with its caller. */
