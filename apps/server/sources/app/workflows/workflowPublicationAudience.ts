@@ -176,6 +176,11 @@ export async function getWorkflowPublicationAudienceInTx(tx: Tx, scope: Workflow
     }).map(ids => tx.sessionFollowEdge.findMany({ where: {
         sourceWorkflowRunId: { in: [...ids] }, relation: 'follower',
     }, select: { destinationSessionId: true } })))).flat() : [];
+    const followAccounts = shouldIncludeFollowDestinations ? (await Promise.all(portableQueryChunks({
+        values: runs.map(run => run.id), bindingsPerValue: 1, fixedBindings: 1,
+    }).map(ids => tx.accountSessionFollow.findMany({ where: {
+        sourceWorkflowRunId: { in: [...ids] },
+    }, select: { accountId: true } })))).flat() : [];
     const pendingTargetSessionIds: string[] = [];
     // Only legacy non-Workflow Automation runs carry an executionInputEnvelope
     // targeting an existingSession/newSession; Workflow V2 runs store large
@@ -215,6 +220,7 @@ export async function getWorkflowPublicationAudienceInTx(tx: Tx, scope: Workflow
         ...runs.flatMap(run => [run.originSessionId, run.producedSessionId].filter((id): id is string => id !== null)),
     ])].sort();
     const accountIds = new Set([scope.accountId, ...runs.map(run => run.accountId), ...automationAudience.accountIds,
+        ...followAccounts.map(follow => follow.accountId),
         ...scope.additionalAccountIds ?? []]);
     // Each census rereads live authority. Runs with the same frozen authority
     // inputs share that decision only within this capture, recheck or precommit.

@@ -22,6 +22,7 @@ import { db } from "@/storage/db";
 import { getDbProviderFromEnv, isPrismaErrorCode } from "@/storage/prisma";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { markAccountChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
+import { publishDeletedWorkflowRunsFollowWakesInTx, readWorkflowRunsFollowAudienceInTx } from "@/app/session/follow/changes";
 import { acquireAccountEncryptionTransitionFenceInTx, type AccountEncryptionTransitionFenceResult } from "@/app/encryption/accountEncryptionTransition";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
 import {
@@ -4257,9 +4258,11 @@ export async function clearAutomationRunHistory(params: {
             },
             select: { id: true },
         });
+        const runIdsToDelete = candidates.filter(run => !retainedRunIds.has(run.id)).map(run => run.id);
+        const followAudience = await readWorkflowRunsFollowAudienceInTx(tx, runIdsToDelete);
         let clearedRuns = 0;
         for (const ids of automationPortableQueryChunks({
-            values: candidates.filter(run => !retainedRunIds.has(run.id)).map(run => run.id),
+            values: runIdsToDelete,
             bindingsPerValue: 1,
             fixedBindings: 3 + AUTOMATION_RUN_TERMINAL_STATES.length + AUTOMATION_RUN_REPLY_HANDOFF_TERMINAL_STATES.length,
         })) {
@@ -4269,6 +4272,7 @@ export async function clearAutomationRunHistory(params: {
             } })).count;
         }
         if (clearedRuns > 0) {
+            await publishDeletedWorkflowRunsFollowWakesInTx(tx, followAudience);
             await markAutomationChangedTx(tx, {
                 accountId: params.accountId,
                 automationId: automation.id,

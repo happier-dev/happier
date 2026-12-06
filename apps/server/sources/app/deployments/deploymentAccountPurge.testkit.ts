@@ -659,6 +659,39 @@ export function deploymentAccountPurgeCases() {
         });
     });
 
+    it('scrubs erased Environment IDs from surviving Account change hints while preserving coarse invalidation', async () => {
+        const own = await fixture(true);
+        const retained = await fixture(false);
+        const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const erasedAutomation = await db.automation.create({ data: { accountId: other.id, name: 'Erased Environment',
+            enabled: false, deploymentEnvironmentId: own.environment.id, templateCiphertext: '{}' } });
+        const retainedAutomation = await db.automation.create({ data: { accountId: other.id, name: 'Retained Environment',
+            enabled: false, deploymentEnvironmentId: retained.environment.id, templateCiphertext: '{}' } });
+
+        expect(await deleteAutomation({ accountId: other.id, automationId: erasedAutomation.id })).toBeTruthy();
+        expect(await deleteAutomation({ accountId: other.id, automationId: retainedAutomation.id })).toBeTruthy();
+
+        const beforeErasedChange = await db.accountChange.findUniqueOrThrow({
+            where: { accountId_kind_entityId: { accountId: other.id, kind: 'automation', entityId: erasedAutomation.id } },
+            select: { cursor: true, hint: true },
+        });
+        expect(beforeErasedChange.hint).toEqual({ deploymentSavedCheckEnvironmentId: own.environment.id });
+
+        expect(await deleteAccountForErasure({ accountId: own.account.id })).toEqual({ status: 'deleted' });
+
+        const afterErasedChange = await db.accountChange.findUnique({
+            where: { accountId_kind_entityId: { accountId: other.id, kind: 'automation', entityId: erasedAutomation.id } },
+            select: { cursor: true, hint: true },
+        });
+        expect(afterErasedChange).toEqual({ cursor: beforeErasedChange.cursor, hint: null });
+
+        const afterRetainedChange = await db.accountChange.findUnique({
+            where: { accountId_kind_entityId: { accountId: other.id, kind: 'automation', entityId: retainedAutomation.id } },
+            select: { hint: true },
+        });
+        expect(afterRetainedChange?.hint).toEqual({ deploymentSavedCheckEnvironmentId: retained.environment.id });
+    });
+
     it.each(['machine', 'target lineage', 'definition Artifact'] as const)('erases owned history with an outgoing foreign %s reference', async (dependency) => {
         const own = await fixture(true);
         const foreign = await fixture(true);

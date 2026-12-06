@@ -10,7 +10,7 @@ import {
 import { emitAutomationUpsert } from '@/app/automations/automationChangePublisher';
 import type { RetentionPolicy } from '@/app/retention/config/retentionPolicyTypes';
 import type { RetentionRule } from '@/app/retention/runtime/retentionRuleRegistry';
-import { markSessionFollowsChangedForAccountsInTx, markWorkflowFollowReceiversChangedInTx } from '@/app/session/follow/changes';
+import { publishDeletedWorkflowRunsFollowWakesInTx } from '@/app/session/follow/changes';
 import { db } from '@/storage/db';
 import { afterTx, inTx, type Tx } from '@/storage/inTx';
 
@@ -125,8 +125,10 @@ async function deleteAutomationRunHistory(
         },
     });
     if (deleted.count !== 1) return false;
-    await markSessionFollowsChangedForAccountsInTx(tx, current.accountFollows.map(follow => follow.accountId));
-    await markWorkflowFollowReceiversChangedInTx(tx, current.sessionFollowEdges.map(edge => edge.destinationSession.accountId));
+    await publishDeletedWorkflowRunsFollowWakesInTx(tx, {
+        accountFollowAccountIds: current.accountFollows.map(follow => follow.accountId),
+        sessionFollowReceiverAccountIds: current.sessionFollowEdges.map(edge => edge.destinationSession.accountId),
+    });
     const cursor = await markAccountChanged(tx, {
         accountId: current.accountId,
         kind: current.automationId === null ? 'account' : 'automation',

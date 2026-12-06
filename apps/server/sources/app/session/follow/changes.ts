@@ -3,6 +3,48 @@ import { ACCOUNT_WORKFLOW_FOLLOW_RECEIVERS_CHANGE_ENTITY_ID } from '@happier-dev
 import { markAccountChanged, markAccountProjectionChanges, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { scheduleAccountActivityBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { afterTx, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
+
+export type WorkflowRunFollowAudience = Readonly<{
+    accountFollowAccountIds: readonly string[];
+    sessionFollowReceiverAccountIds: readonly string[];
+}>;
+
+/** Capture Follow audiences for Workflow Runs before deletion cascades their rows. */
+export async function readWorkflowRunsFollowAudienceInTx(
+    tx: Tx,
+    runIds: readonly string[],
+): Promise<WorkflowRunFollowAudience> {
+    const uniqueRunIds = [...new Set(runIds)];
+    if (uniqueRunIds.length === 0) return { accountFollowAccountIds: [], sessionFollowReceiverAccountIds: [] };
+    const accountFollowAccountIds = new Set<string>();
+    const sessionFollowReceiverAccountIds = new Set<string>();
+    for (const ids of portableQueryChunks({ values: uniqueRunIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const accountFollows = await tx.accountSessionFollow.findMany({
+            where: { sourceWorkflowRunId: { in: [...ids] } },
+            select: { accountId: true },
+        });
+        for (const follow of accountFollows) accountFollowAccountIds.add(follow.accountId);
+        const sessionFollowEdges = await tx.sessionFollowEdge.findMany({
+            where: { sourceWorkflowRunId: { in: [...ids] }, relation: 'follower' },
+            select: { destinationSession: { select: { accountId: true } } },
+        });
+        for (const edge of sessionFollowEdges) sessionFollowReceiverAccountIds.add(edge.destinationSession.accountId);
+    }
+    return {
+        accountFollowAccountIds: [...accountFollowAccountIds].sort(),
+        sessionFollowReceiverAccountIds: [...sessionFollowReceiverAccountIds].sort(),
+    };
+}
+
+/** Publish canonical Follow invalidations after Workflow Run deletion. */
+export async function publishDeletedWorkflowRunsFollowWakesInTx(
+    tx: Tx,
+    audience: WorkflowRunFollowAudience,
+): Promise<void> {
+    await markSessionFollowsChangedForAccountsInTx(tx, audience.accountFollowAccountIds);
+    await markWorkflowFollowReceiversChangedInTx(tx, audience.sessionFollowReceiverAccountIds);
+}
 
 export async function markWorkflowFollowReceiversChangedInTx(tx: Tx, accountIds: readonly string[]): Promise<void> {
     const unique = [...new Set(accountIds)];

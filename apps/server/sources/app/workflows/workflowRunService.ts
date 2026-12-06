@@ -32,6 +32,7 @@ import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { buildMachineAdmissionFactsSelect, isMachineOwnedByAccountInTx, resolveMachineAdmissionFromFactsInTx } from '@/app/machines/machineAccess';
 import { publishQueuedAutomationRuleMachineWakesInTx, publishWorkflowRunMachineWakeInTx } from './workflowRunMachineRouting';
 import { occupiesAutomationRuleSlot } from '@/app/automations/automationRunClaimEligibility';
+import { publishDeletedWorkflowRunsFollowWakesInTx, readWorkflowRunsFollowAudienceInTx } from '@/app/session/follow/changes';
 import { readWorkflowRunFrontierContinuationsInTx } from './workflowRunFrontierContinuation';
 
 import { markAccountProjectionChanges, type AccountChangePublication } from "@/app/changes/markAccountChanged";
@@ -3941,6 +3942,9 @@ export async function deleteWorkflowRun(params: Readonly<{ accountId: string; ru
         if (candidate && (await readAutomationLiveCauseRunIdsTx(tx, params.accountId)).has(candidate.id)) {
             throw new WorkflowRunServiceError("custody_pending");
         }
+        const followAudience = candidate
+            ? await readWorkflowRunsFollowAudienceInTx(tx, [candidate.id])
+            : { accountFollowAccountIds: [], sessionFollowReceiverAccountIds: [] };
         const deleted = await tx.automationRun.deleteMany({
             where: {
                 id: params.runId,
@@ -3990,6 +3994,7 @@ export async function deleteWorkflowRun(params: Readonly<{ accountId: string; ru
             }
             throw new WorkflowRunServiceError("ineligible_state");
         }
+        await publishDeletedWorkflowRunsFollowWakesInTx(tx, followAudience);
         await markWorkflowRunChangedTx(tx, params.accountId, params.runId);
         return { deleted: true as const, runId: params.runId };
     }, {

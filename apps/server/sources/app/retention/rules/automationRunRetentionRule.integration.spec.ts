@@ -9,6 +9,7 @@ import type {
     AutomationRunState,
 } from "@/app/automations/automationTypes";
 import { clearAutomationRunHistory } from "@/app/automations/automationCrudService";
+import { deleteWorkflowRun } from "@/app/workflows/workflowRunService";
 import type { RetentionPolicy } from "@/app/retention/config/retentionPolicyTypes";
 import { eventRouter } from "@/app/events/eventRouter";
 import { sourceKeyForSessionFollowSourceV1 } from "@/app/session/follow/sessionFollowSourceIdentity";
@@ -198,6 +199,86 @@ describe("automationRunRetentionRule", () => {
                 policy: createPolicy(), batchSize: 100, dryRun: false, maxDeletesPerRulePerRun: 100,
                 now: new Date("2026-08-12T00:00:00.000Z"),
             })).resolves.toMatchObject({ deleted: 1 });
+            expect(await db.sessionFollowEdge.count({ where: { destinationSessionId: session.id } })).toBe(0);
+            expect(await db.accountSessionFollow.count({ where: { accountId: owner.id } })).toBe(0);
+            const recipientsFor = (entityId: string) => emitUpdate.mock.calls.map(([update]) => update)
+                .filter(({ payload }) => payload.body.t === "account-change" && payload.body.entityIds?.includes(entityId))
+                .map(wake => wake.userId);
+            expect(recipientsFor(ACCOUNT_WORKFLOW_FOLLOW_RECEIVERS_CHANGE_ENTITY_ID)).toEqual(withEdge ? [receiver.id] : []);
+            expect(recipientsFor(ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID)).toEqual(withEdge ? [owner.id] : []);
+        } finally {
+            emitUpdate.mockRestore();
+        }
+    });
+
+    it.each([true, false])("wakes Follow receivers on manual deleteWorkflowRun only when Follow rows existed (%s)", async withEdge => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const receiver = await db.account.create({ data: { encryptionMode: "plain" } });
+        const session = await db.session.create({
+            data: { accountId: receiver.id, tag: "workflow-delete-receiver", metadata: "{}" },
+        });
+        const finishedAt = new Date("2026-07-01T00:00:00.000Z");
+        const run = await db.automationRun.create({ data: {
+            accountId: owner.id, state: "failed", originKind: "direct", causeKind: null,
+            workflowCustodyState: "settled", workflowAcceptedSnapshotEnvelope: "{}",
+            scheduledAt: finishedAt, dueAt: finishedAt, finishedAt,
+        } });
+        if (withEdge) {
+            const sourceKey = sourceKeyForSessionFollowSourceV1({ kind: "workflow_run", runId: run.id });
+            await db.sessionFollowEdge.create({ data: {
+                sourceKey, sourceWorkflowRunId: run.id, destinationSessionId: session.id, policyJson: '{"preset":"quiet"}',
+            } });
+            await db.accountSessionFollow.create({ data: { accountId: owner.id, sourceKey, sourceWorkflowRunId: run.id } });
+        }
+
+        const emitUpdate = vi.spyOn(eventRouter, "emitUpdate");
+        try {
+            await expect(deleteWorkflowRun({
+                accountId: owner.id,
+                runId: run.id,
+                expectedRevision: run.revision,
+            })).resolves.toEqual({ deleted: true, runId: run.id });
+            expect(await db.sessionFollowEdge.count({ where: { destinationSessionId: session.id } })).toBe(0);
+            expect(await db.accountSessionFollow.count({ where: { accountId: owner.id } })).toBe(0);
+            const recipientsFor = (entityId: string) => emitUpdate.mock.calls.map(([update]) => update)
+                .filter(({ payload }) => payload.body.t === "account-change" && payload.body.entityIds?.includes(entityId))
+                .map(wake => wake.userId);
+            expect(recipientsFor(ACCOUNT_WORKFLOW_FOLLOW_RECEIVERS_CHANGE_ENTITY_ID)).toEqual(withEdge ? [receiver.id] : []);
+            expect(recipientsFor(ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID)).toEqual(withEdge ? [owner.id] : []);
+        } finally {
+            emitUpdate.mockRestore();
+        }
+    });
+
+    it.each([true, false])("wakes Follow receivers on clearAutomationRunHistory only when Follow rows existed (%s)", async withEdge => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const receiver = await db.account.create({ data: { encryptionMode: "plain" } });
+        const session = await db.session.create({
+            data: { accountId: receiver.id, tag: "workflow-clear-receiver", metadata: "{}" },
+        });
+        const automation = await db.automation.create({ data: {
+            accountId: owner.id, name: "Clear Follow Wakes", enabled: true, templateCiphertext: "{}",
+        } });
+        const finishedAt = new Date("2026-07-01T00:00:00.000Z");
+        const run = await db.automationRun.create({ data: {
+            accountId: owner.id, automationId: automation.id, state: "failed", causeKind: "manual",
+            causeOccurredAt: finishedAt, workflowCustodyState: "settled", workflowAcceptedSnapshotEnvelope: "{}",
+            scheduledAt: finishedAt, dueAt: finishedAt, finishedAt,
+        } });
+        if (withEdge) {
+            const sourceKey = sourceKeyForSessionFollowSourceV1({ kind: "workflow_run", runId: run.id });
+            await db.sessionFollowEdge.create({ data: {
+                sourceKey, sourceWorkflowRunId: run.id, destinationSessionId: session.id, policyJson: '{"preset":"quiet"}',
+            } });
+            await db.accountSessionFollow.create({ data: { accountId: owner.id, sourceKey, sourceWorkflowRunId: run.id } });
+        }
+
+        const emitUpdate = vi.spyOn(eventRouter, "emitUpdate");
+        try {
+            await expect(clearAutomationRunHistory({
+                accountId: owner.id,
+                automationId: automation.id,
+            })).resolves.toEqual({ status: "cleared", clearedRuns: 1 });
             expect(await db.sessionFollowEdge.count({ where: { destinationSessionId: session.id } })).toBe(0);
             expect(await db.accountSessionFollow.count({ where: { accountId: owner.id } })).toBe(0);
             const recipientsFor = (entityId: string) => emitUpdate.mock.calls.map(([update]) => update)

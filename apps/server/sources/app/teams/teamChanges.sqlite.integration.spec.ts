@@ -1,11 +1,14 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { eventRouter } from "@/app/events/eventRouter";
 import { HOME_GOVERNANCE_POLICY_ID } from "@/app/home/governance/governancePolicy";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import type { HomeRole } from "@/storage/enums.generated";
+import { plainPrivateLabel, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 
+import { updateTeamGroupForActorInTx } from "./groups/groupService";
 import { archiveTeamInTx, createTeamInTx, restoreTeamInTx, updateTeamInTx } from "./lifecycle";
 import { TEAM_CHANGE_ENTITY_ID, publishTeamChangedInTx, publishGitHubAppRegistrationTeamsChangedInTx } from "./teamChanges";
 
@@ -166,5 +169,74 @@ describe("Team invalidation audience (SQLite integration)", () => {
         // because this harness retains the administrators earlier tests created —
         // they are legitimately part of every later audience.
         expect(published).toBeGreaterThanOrEqual(2);
+    });
+
+    it("sends precise teamId hints only to recipients who can view the Team and coarse wakes to suspended or departed recipients on a Group edit", async () => {
+        const owner = await account();
+        const activeMember = await account();
+        const suspendedMember = await account();
+        const departedCustodian = await account();
+        const team = await createTeam(owner.id, `Visibility ${crypto.randomUUID()}`);
+
+        await db.teamMembership.create({
+            data: { teamId: team.id, accountId: activeMember.id, role: "member", status: "active" },
+        });
+        await db.teamMembership.create({
+            data: { teamId: team.id, accountId: suspendedMember.id, role: "member", status: "suspended" },
+        });
+        const brokerMachine = await db.machine.create({
+            data: { id: crypto.randomUUID(), accountId: departedCustodian.id, metadata: "{}" },
+        });
+        await db.teamCredentialResource.create({
+            data: {
+                teamId: team.id,
+                custodianAccountId: departedCustodian.id,
+                displayName: "Departed broker resource",
+                disclosureCeiling: "brokered_only",
+                sessionUsePolicy: "personal_allowed",
+                sourceBindingJson: "{}",
+                brokerMachineId: brokerMachine.id,
+            },
+        });
+        const group = await db.teamGroup.create({
+            data: { teamId: team.id, name: storedPlainPrivateLabel("Engineering") },
+        });
+
+        const activeBefore = await seq(activeMember.id);
+        const suspendedBefore = await seq(suspendedMember.id);
+        const departedBefore = await seq(departedCustodian.id);
+
+        const emitUpdate = vi.spyOn(eventRouter, "emitUpdate");
+        try {
+            const updated = await inTx(tx => updateTeamGroupForActorInTx(tx, {
+                teamId: team.id,
+                actorAccountId: owner.id,
+                groupId: group.id,
+                name: plainPrivateLabel("Platform Engineering"),
+            }));
+            expect(updated.ok).toBe(true);
+
+            expect(await seq(activeMember.id)).toBe(activeBefore + 1);
+            expect(await seq(suspendedMember.id)).toBe(suspendedBefore + 1);
+            expect(await seq(departedCustodian.id)).toBe(departedBefore + 1);
+
+            const hintFor = async (accountId: string) => (await db.accountChange.findFirst({
+                where: { accountId, kind: "account", entityId: TEAM_CHANGE_ENTITY_ID },
+                select: { hint: true },
+            }))?.hint ?? null;
+
+            expect(await hintFor(activeMember.id)).toMatchObject({ teamId: team.id });
+            expect(await hintFor(suspendedMember.id)).toBeNull();
+            expect(await hintFor(departedCustodian.id)).toBeNull();
+
+            const wakePayloadFor = (accountId: string) => emitUpdate.mock.calls.map(([update]) => update)
+                .find(({ userId, payload }) => userId === accountId && payload.body.t === "account-change")
+                ?.payload;
+            expect(wakePayloadFor(activeMember.id)).toMatchObject({ teamIds: [team.id] });
+            expect(wakePayloadFor(suspendedMember.id)).not.toHaveProperty("teamIds");
+            expect(wakePayloadFor(departedCustodian.id)).not.toHaveProperty("teamIds");
+        } finally {
+            emitUpdate.mockRestore();
+        }
     });
 });

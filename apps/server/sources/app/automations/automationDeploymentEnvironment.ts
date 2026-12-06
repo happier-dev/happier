@@ -1,9 +1,11 @@
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol';
+import { readDeploymentSavedCheckChangeTargetsV1 } from '@happier-dev/protocol/changes';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { parseAutomationObservationOnlyDefinitionV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { getActivePrismaRuntime } from '@/storage/prisma';
 
 import { admitDeploymentMachineInTx, type DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
 import { loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx } from '@/app/deployments/deploymentEnvironmentService';
@@ -13,16 +15,38 @@ import { disableAutomationInTx } from './automationCrudService';
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
 import { getWorkflowPublicationAudienceInTx, type WorkflowPublicationAudience } from '@/app/workflows/workflowPublicationAudience';
 
-/** Erasure removes the Environment from its own Automations and from already
- * deleted foreign Automations. Foreign Automation history stays with its owner.
+/** Erasure removes the Environment from its own Automations, from already
+ * deleted foreign Automations, and from surviving Accounts' stored Automation
+ * change hints (preserving the coarse invalidation row). Foreign Automation
+ * history stays with its owner.
  */
 export async function clearErasedAccountDeploymentEnvironmentReferencesInTx(tx: Tx, input: Readonly<{
     accountId: string; environmentIds: readonly string[];
 }>): Promise<void> {
+    if (input.environmentIds.length === 0) return;
     for (const ids of portableQueryChunks({ values: input.environmentIds, bindingsPerValue: 1, fixedBindings: 4 })) {
         await tx.automation.updateMany({ where: { deploymentEnvironmentId: { in: [...ids] },
             OR: [{ accountId: input.accountId }, { deletedAt: { not: null } }] },
             data: { deploymentEnvironmentId: null, deploymentPreviewRole: null } });
+    }
+    const erasedEnvironmentIds = new Set(input.environmentIds);
+    const { DbNull } = getActivePrismaRuntime();
+    const survivingHints = await tx.accountChange.findMany({
+        where: { kind: 'automation', accountId: { not: input.accountId }, hint: { not: DbNull } },
+        select: { accountId: true, entityId: true, hint: true },
+    });
+    const toScrub = survivingHints.filter(row => {
+        const targets = readDeploymentSavedCheckChangeTargetsV1([{ kind: 'automation', entityId: row.entityId, hint: row.hint }]);
+        return targets !== undefined && targets.some(id => erasedEnvironmentIds.has(id));
+    });
+    for (const chunk of portableQueryChunks({ values: toScrub, bindingsPerValue: 2, fixedBindings: 2 })) {
+        await tx.accountChange.updateMany({
+            where: {
+                kind: 'automation',
+                OR: chunk.map(({ accountId, entityId }) => ({ accountId, entityId })),
+            },
+            data: { hint: DbNull },
+        });
     }
 }
 

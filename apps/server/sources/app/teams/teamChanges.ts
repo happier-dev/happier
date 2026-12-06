@@ -7,6 +7,7 @@ import { readTeamCredentialSourceBinding } from './credentials/sourceBindingRead
 import { hasTeamCredentialNonBrokeredRoute } from './credentials/resourceDeliveryRead';
 import type { QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { scheduleTeamSeatSyncInTx } from "@/app/billing/teamSeats";
+import { resolveTeamViewableAccountIdsInTx } from "./viewer";
 
 /**
  * The stable coalescing identity for Team invalidation.
@@ -107,8 +108,21 @@ async function publishTeamsChangedInTx(
         assertAccountChangePublicationAudienceInTx(tx, current);
     });
     if (entityId === TEAM_CHANGE_ENTITY_ID && teamIds.length === 1) {
-        return (await markAccountProjectionChanges(tx, "account", new Map([[entityId, recipients]]),
-            { teamId: teamIds[0], previousCursor: null })).length;
+        const viewable = await resolveTeamViewableAccountIdsInTx(tx, { teamId: teamIds[0], accountIds: recipients });
+        const preciseRecipients = recipients.filter(accountId => viewable.has(accountId));
+        const coarseRecipients = recipients.filter(accountId => !viewable.has(accountId));
+        let count = 0;
+        if (preciseRecipients.length > 0) {
+            count += (await markAccountProjectionChanges(tx, "account", new Map([[entityId, preciseRecipients]]),
+                { teamId: teamIds[0], previousCursor: null })).length;
+        }
+        if (coarseRecipients.length > 0) {
+            count += (await markAccountsChanged(tx, {
+                accountIds: coarseRecipients,
+                entityId,
+            })).length;
+        }
+        return count;
     }
     return (await markAccountsChanged(tx, {
         accountIds: recipients,
