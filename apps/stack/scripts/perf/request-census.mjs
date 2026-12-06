@@ -664,21 +664,21 @@ async function runAttached(options, cdp) {
   const appUrl = `${options.ui.replace(/\/$/, '')}/?server=${encodeURIComponent(options.server)}&happier_hmr=0`;
   const measure = async (flow, action) => {
     if (!selected.includes(flow)) return;
-    process.stdout.write(`${flow} ... `);
+    process.stderr.write(`${flow} ... `);
     await cdp.send('Page.bringToFront');
     await rec.start(flow);
     try {
       const detail = await action();
       if (await evaluate(cdp, 'document.visibilityState') !== 'visible') throw new Error('page was hidden during the flow');
       flows[flow] = { status: 'ok', ...(await rec.stop()), ...detail };
-      console.log(`requests ${flows[flow].requests}, socket events ${flows[flow].socketEvents}, snapshot reads ${flows[flow].snapshotReads}, commits ${flows[flow].commits}, renders ${flows[flow].renders}, blocked ${flows[flow].blockedMs} ms`);
+      console.error(`requests ${flows[flow].requests}, socket events ${flows[flow].socketEvents}, snapshot reads ${flows[flow].snapshotReads}, commits ${flows[flow].commits}, renders ${flows[flow].renders}, blocked ${flows[flow].blockedMs} ms`);
       for (const [route, count] of Object.entries(flows[flow].repeatReadsAfterSocket)) {
-        console.log(`  Repeated after socket event: ${route} ×${count}`);
+        console.error(`  Repeated after socket event: ${route} ×${count}`);
       }
     } catch (error) {
       const partial = await rec.stop().catch(() => ({}));
       flows[flow] = { status: 'failed', reason: String(error.message).slice(0, 120), ...partial };
-      console.log(`FAILED (${flows[flow].reason})`);
+      console.error(`FAILED (${flows[flow].reason})`);
     }
   };
   const settle = async () => {
