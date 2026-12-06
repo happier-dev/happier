@@ -184,6 +184,13 @@ describe('explicit daemon Account Artifact query-hint backfill', () => {
       expect(home.bodyReads).toEqual(['retained-notice-700']);
     });
   });
+  it('finishes after one inventory read when the Home already reports complete coverage', async () => {
+    await withHome('plain', { classifiedNoticeInventory: true }, async home => {
+      expect(await backfill(home.store)).toEqual({ status: 'complete', unclassifiedCount: 0 });
+      expect(home.requests.filter(path => path.startsWith('GET /v1/artifacts?'))).toHaveLength(1);
+      expect(home.batches).toEqual([]);
+    });
+  });
   it('returns unsupported without any discovery or hint mutation on an older Home', async () => {
     await withHome('plain', { supported: false }, async home => {
       expect(await backfill(home.store)).toMatchObject({ status: 'unsupported' });

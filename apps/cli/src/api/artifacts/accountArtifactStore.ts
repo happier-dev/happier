@@ -1940,7 +1940,9 @@ export function createAccountArtifactStore(params: Readonly<{
       do {
         if (options.signal.aborted) return { status: 'retired' };
         const page = await fetchHeaderPage({ limit: 500, unclassified: true, ownerAccountId, cursor, signal: options.signal });
+        if (options.signal.aborted) return { status: 'retired' };
         if (!page.kindCoverage) return { status: 'unavailable', reason: phase };
+        if (page.rows.length === 0 && page.kindCoverage.status === 'complete') return page.kindCoverage;
         const items = await projectHeaderRows(page.rows, { includeProvenance: false, signal: options.signal }, { accountModeMs: 0, codecMs: 0 }, readAccountMode);
         if (options.signal.aborted) return { status: 'retired' };
         for (const item of items) {
