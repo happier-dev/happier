@@ -45,21 +45,26 @@ export async function applyUsageGrantInTx(tx: Tx, input: Readonly<GrantInput>) {
         } }, create: data, update: {} });
 }
 
-/** One idempotent set insert for the caller's provider-bound chunk. */
-export async function applyUsageGrantsInTx(tx: Tx, input: Readonly<Omit<GrantInput, 'ownerId'> & {
-    ownerIds: readonly string[];
-    batchId: string;
-}>): Promise<number> {
-    if (input.ownerIds.length === 0) return 0;
-    if (input.ownerIds.length > USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE) {
+type BatchGrantInput = Readonly<Pick<GrantInput, 'meter' | 'amount' | 'now'> & { batchId: string } & (
+    { owners: readonly Pick<GrantInput, 'ownerKind' | 'ownerId'>[] }
+    | { ownerKind: GrantInput['ownerKind']; ownerIds: readonly string[] }
+)>;
+
+/** One idempotent set insert for a provider-bound chunk, including mixed Account and Team owners. */
+export async function applyUsageGrantsInTx(tx: Tx, input: BatchGrantInput): Promise<number> {
+    const owners = 'owners' in input ? input.owners
+        : input.ownerIds.map(ownerId => ({ ownerKind: input.ownerKind, ownerId }));
+    if (owners.length === 0) return 0;
+    if (owners.length > USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE) {
         throw new Error('Usage grant chunk exceeds the portable SQL bind boundary');
     }
     const { sql, identifier, mysql } = storageSql();
     const storedAt = getDbProviderFromEnv(process.env, 'postgres') === 'sqlite' ? input.now.getTime() : input.now;
     const columns = ['id', 'ownerKind', 'ownerId', 'accountId', 'teamId', 'meter', 'period', 'amount',
         'expiresAt', 'status', 'batchId', 'createdAt', 'updatedAt'].map(identifier);
-    const rows = input.ownerIds.map(ownerId => {
-        const grant = currentMonthGrantData({ ...input, ownerId });
+    const rows = owners.map(owner => {
+        const grant = currentMonthGrantData({ ...owner,
+            meter: input.meter, amount: input.amount, now: input.now, batchId: input.batchId });
         return sql.sql`(${randomUUID()}, ${grant.ownerKind}, ${grant.ownerId}, ${grant.accountId}, ${grant.teamId},
             ${grant.meter}, ${grant.period}, ${grant.amount},
             ${storedAt instanceof Date ? grant.expiresAt : grant.expiresAt.getTime()}, ${grant.status},

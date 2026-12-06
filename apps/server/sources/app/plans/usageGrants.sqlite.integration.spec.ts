@@ -66,4 +66,36 @@ describe('Bulk usage grants (SQLite integration)', () => {
             limit: MAX_HOSTED_USAGE_BUCKET_UNITS,
         });
     });
+
+    it('inserts mixed Account and Team grant owners in one statement and dedupes a retry', async () => {
+        const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` } });
+        const team = await db.team.create({ data: { name: `Bulk ${randomUUID()}`, paidSeats: 2 } });
+        const batch = await db.usageGrantBatch.create({ data: {
+            meter: 'growth_crawl_pages', amount: 3, status: 'running',
+        } });
+        const client = await createDbMaintenanceClient('sqlite', undefined, {
+            log: [{ emit: 'event', level: 'query' }],
+        });
+        const statements: string[] = [];
+        onDbClientQuery(client, event => statements.push(event.query));
+        await client.$connect();
+        try {
+            const input = { owners: [
+                { ownerKind: 'account' as const, ownerId: account.id },
+                { ownerKind: 'team' as const, ownerId: team.id },
+            ], meter: 'growth_crawl_pages' as const, amount: 3, batchId: batch.id,
+            now: new Date('2026-12-15T00:00:00.000Z') };
+            expect(input.owners.length).toBeLessThanOrEqual(USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE);
+            statements.length = 0;
+            await client.$transaction(tx => applyUsageGrantsInTx(tx, input));
+            expect(statements.filter(query => /INSERT INTO "UsageGrant"/.test(query))).toHaveLength(1);
+            await client.$transaction(tx => applyUsageGrantsInTx(tx, input));
+            expect(await db.usageGrant.findMany({ where: { batchId: batch.id }, select: {
+                ownerKind: true, ownerId: true, accountId: true, teamId: true,
+            }, orderBy: { ownerKind: 'asc' } })).toEqual([
+                { ownerKind: 'account', ownerId: account.id, accountId: account.id, teamId: null },
+                { ownerKind: 'team', ownerId: team.id, accountId: null, teamId: team.id },
+            ]);
+        } finally { await client.$disconnect(); }
+    });
 });
