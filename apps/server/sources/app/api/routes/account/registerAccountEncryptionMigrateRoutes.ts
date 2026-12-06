@@ -2320,8 +2320,10 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                         error: "plugin_collections_not_empty",
                     });
                 }
+                // An assert-empty partition can become populated before the conversion acquires the Account fence.
                 return reply.code(400).send({
-                    error: "artifacts_not_empty",
+                    error: "invalid-params",
+                    reason: AccountEncryptionMigrateInvalidParamsReasonSchema.def.entries.migration_inventory_changed,
                 });
             }
             if (
