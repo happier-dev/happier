@@ -14,7 +14,8 @@ import { readRequesterAccountEncryptionCurrentness } from '@/api/client/accountE
 import { fetchSessionById, fetchSessionsPage, fetchSessionsQueryPage, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { readServerFeaturesSnapshotForRead } from '@/features/serverFeaturesSnapshotStore';
 import { readSessionOwnerLocality, tryDecryptSessionOwnerMetadata, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { StoredCredentials } from '@/persistence';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -57,6 +58,7 @@ export async function syncMemoryDocuments(params: Readonly<{
   signal?: AbortSignal;
   assertCurrent: () => void;
   readProjectContext?: ReadMemoryProjectContext;
+  getServerFeaturesSnapshot?: () => CliServerFeaturesSnapshot | undefined;
 }>): Promise<MemoryDocumentSearchScope> {
   const startedAtMs = Date.now();
   let phaseStartedAtMs = startedAtMs;
@@ -102,7 +104,11 @@ export async function syncMemoryDocuments(params: Readonly<{
     }
     else {
       const features = params.scope.type === 'project'
-        ? await fetchServerFeaturesSnapshot({ serverUrl: resolveServerHttpBaseUrl(), signal: params.signal }) : undefined;
+        ? await readServerFeaturesSnapshotForRead({
+          serverUrl: resolveServerHttpBaseUrl(),
+          signal: params.signal,
+          readOwner: params.getServerFeaturesSnapshot,
+        }) : undefined;
       const projectKeys = projectScope && features?.status === 'ready'
         && supportsSessionListProjectSelectionV1(features.features) ? [...projectScope.projectKeys] : undefined;
       // Document attachments are current context, not transcript backfill/history coverage.

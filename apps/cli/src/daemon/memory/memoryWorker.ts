@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import type { AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
 import type { MemoryExternalTranscriptSourceV1, MemorySearchQueryV1 } from '@happier-dev/protocol/memory/memorySearch';
 import type { MemoryIndexSourceStatusV1, MemoryWorkerStatusV1 } from '@happier-dev/protocol/memory/memoryStatus';
+import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { INSTALLABLE_KEYS } from '@happier-dev/protocol/installables/keys';
 import { ACCOUNT_CHANGES_PAGE_LIMIT_V1 } from '@happier-dev/protocol/changes';
 import { DEFAULT_SESSION_SPAWN_OPERATION_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
@@ -101,6 +102,7 @@ export async function prepareMemoryWorker(params: Readonly<{
   credentials: StoredCredentials;
   machineId: string;
   sessionLaunchActivity?: SessionLaunchActivity;
+  getServerFeaturesSnapshot?: () => CliServerFeaturesSnapshot | undefined;
   env?: NodeJS.ProcessEnv;
   deps?: Readonly<{
     fetchDecryptedTranscriptPageAfterSeq?: (args: Readonly<{ sessionId: string; afterSeq: number; limit: number; signal?: AbortSignal }>) => Promise<DecryptedTranscriptRow[]>;
@@ -567,6 +569,7 @@ export async function prepareMemoryWorker(params: Readonly<{
     const basis = desired;
     return await syncMemoryDocuments({ credentials: params.credentials, machineId: params.machineId, scope,
       includeArchivedSessions: basis.includeArchivedSessions, signal,
+      getServerFeaturesSnapshot: params.getServerFeaturesSnapshot,
       readProjectContext: (projectRef, signal) => readCliProjectPromptStackContext({ credentials: params.credentials, projectRef, signal }),
       writeIndex: (update, signal) => call((indexer, signal) => indexer.indexDocuments(update, signal), signal),
       assertCurrent: () => { if (stopped || desired !== basis) throw new Error('memory_document_scope_changed'); } });

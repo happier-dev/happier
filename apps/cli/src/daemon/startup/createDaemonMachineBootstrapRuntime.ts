@@ -833,6 +833,7 @@ export function createDaemonMachineBootstrapRuntime(
           credentials: params.credentials,
           machineId: runtimeMachineId,
           sessionLaunchActivity: params.sessionLaunchActivity,
+          getServerFeaturesSnapshot: params.getServerFeaturesSnapshot,
         });
       } catch (error) {
         if (error instanceof MemorySettingsSecretsUnavailableError) {

@@ -13,11 +13,17 @@ import { createCompactSessionListRowFixture, createCompactSessionListQueryRespon
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
 import { SessionReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { projectSessionAccessCapabilitiesV1, readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
-import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
+import { resetServerFeaturesClientForTests, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 
 type LegacySessionProjection = Readonly<Pick<RawSessionRecord, 'metadata' | 'share'>
   & Partial<Pick<RawSessionRecord, 'projectKey' | 'ownerAccountId' | 'encryptionMode'>>>;
+type PrepareDocumentsOptions = Readonly<{
+  includeArchivedSessions?: boolean;
+  signal?: AbortSignal;
+  scope?: import('@happier-dev/protocol/memory/memorySearch').MemorySearchScope;
+  getServerFeaturesSnapshot?: () => CliServerFeaturesSnapshot | undefined;
+}>;
 
 // Load the real API graph once; each fixture reloads its Home through the configuration owner.
 await import('@/api/api');
@@ -49,7 +55,8 @@ async function withCurrentDocumentFixture(run: (fixture: Readonly<{
   scope: MemoryDocumentSearchScope;
   db: DeepIndexDbHandle;
   dbPath: string;
-  prepare: (options?: Readonly<{ includeArchivedSessions?: boolean; signal?: AbortSignal; scope?: import('@happier-dev/protocol/memory/memorySearch').MemorySearchScope }>) => Promise<MemoryDocumentSearchScope>;
+  prepare: (options?: PrepareDocumentsOptions) => Promise<MemoryDocumentSearchScope>;
+  fetchProjectFeatures: typeof fetch;
   serverId: string;
   artifactId: string;
   replaceAccount: () => void;
@@ -275,12 +282,13 @@ async function withCurrentDocumentFixture(run: (fixture: Readonly<{
   const { readCliProjectPromptStackContext } = await import('@/agent/prompting/coding/sessionProjectPromptStack');
   const dbPath = join(homeDir, 'deep.sqlite');
   const db = openDeepIndexDb({ dbPath });
-  const prepare = (options?: Readonly<{ includeArchivedSessions?: boolean; signal?: AbortSignal; scope?: import('@happier-dev/protocol/memory/memorySearch').MemorySearchScope }>) => {
+  const prepare = (options?: PrepareDocumentsOptions) => {
     // Only Project admission uses feature negotiation; preserve other fixtures' network boundaries.
     if (options?.scope?.type === 'project') vi.stubGlobal('fetch', fetchProjectFeatures);
     return syncMemoryDocuments({ credentials, machineId,
     scope: options?.scope ?? (memory ? { type: 'session', sessionId: 'remote-session' } : { type: 'global' }),
     readProjectContext: (projectRef, signal) => readCliProjectPromptStackContext({ credentials, projectRef, signal }),
+    ...options?.getServerFeaturesSnapshot && { getServerFeaturesSnapshot: options.getServerFeaturesSnapshot },
     includeArchivedSessions: options?.includeArchivedSessions ?? false, signal: options?.signal, db, assertCurrent: () => {} });
   };
   try {
@@ -289,7 +297,7 @@ async function withCurrentDocumentFixture(run: (fixture: Readonly<{
     expect(scope.state, JSON.stringify({ httpPaths, diagnostics: diagnostics.mock.calls.filter(([message]) =>
       !String(message).includes('Admission phase')) })).toBe('ready');
     admissionPhase = 'fixture_callback';
-    await run({ scope, db, dbPath, prepare, serverId, artifactId: artifact.id, credentials,
+    await run({ scope, db, dbPath, prepare, fetchProjectFeatures, serverId, artifactId: artifact.id, credentials,
       setArtifactState: state => { artifactState = state; },
       setCurrentnessStatus: status => { currentnessStatus = status; },
       setSessionDetailUnavailable: unavailable => { sessionDetailUnavailable = unavailable; },
@@ -312,8 +320,8 @@ async function withCurrentDocumentFixture(run: (fixture: Readonly<{
   }
 }
 
-it('reads only selected Project Session documents in a large Account and zero for an empty Project', async () => {
-  await withCurrentDocumentFixture(async ({ prepare, dbPath, serverId, setSessionCount, setSessionProject, publishSessionProjects }) => {
+it('uses the installed Home features to read only selected Project Session documents', async () => {
+  await withCurrentDocumentFixture(async ({ prepare, fetchProjectFeatures, dbPath, serverId, setSessionCount, setSessionProject, publishSessionProjects }) => {
     // Same scale as the real-Postgres Project selector contract, above the measured 2,450-Session Account.
     const accountSessionCount = 2748;
     setSessionCount(accountSessionCount);
@@ -325,10 +333,12 @@ it('reads only selected Project Session documents in a large Account and zero fo
     const sessionReads = () => vi.mocked(axios.post).mock.calls.flatMap(([url, body]) =>
       new URL(String(url)).pathname === '/v2/sessions/read-batch' ? SessionReadBatchRequestV1Schema.parse(body).sessionIds : []);
     const { searchTier2Memory } = await import('./searchMemory');
+    const features = FeaturesResponseSchema.parse({ features: { sessions: { enabled: true,
+      filteredListing: { enabled: true, projectSelectorVersion: 1 } } }, capabilities: {} });
     const search = () => searchTier2Memory({ dbPath, previewChars: 64,
       query: { v: 1, query: 'quartz', mode: 'deep', corpora: ['sessions', 'documents'],
         scope: { type: 'project', projectRef: { serverId, projectKey: 'project' } } },
-      resolveDocuments: scope => prepare({ scope }),
+      resolveDocuments: scope => prepare({ scope, getServerFeaturesSnapshot: () => ({ status: 'ready', features }) }),
     });
     const before = sessionReads().length;
     expect(await search()).toMatchObject({ ok: true, project: { state: 'ready' },
@@ -342,6 +352,7 @@ it('reads only selected Project Session documents in a large Account and zero fo
       hits: [expect.objectContaining({ type: 'artifact' })] });
     expect.soft(sessionReads().slice(emptyBefore)).toHaveLength(0);
     expect(sessionReads().slice(before, emptyBefore).filter(id => selected.includes(id))).toEqual(selected);
+    expect(fetchProjectFeatures).not.toHaveBeenCalled();
   }, 'daemon-machine');
 });
 
