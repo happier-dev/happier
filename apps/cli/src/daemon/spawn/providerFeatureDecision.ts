@@ -1,7 +1,8 @@
 import type { ApiClient } from '@/api/api';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
-import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { readServerFeaturesSnapshotForRead } from '@/features/serverFeaturesSnapshotStore';
 import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 
 export async function resolveDaemonProvidersFeatureEnabled(input: Readonly<{
@@ -14,8 +15,10 @@ export async function resolveDaemonProvidersFeatureEnabled(input: Readonly<{
   // the selected Provider still acquires its secret at launch admission.
   const published = await input.api.getServerFeaturesSnapshot();
   const serverSnapshot = published?.status === 'ready' ? published
-    : await (input.resolveServerFeaturesSnapshot?.()
-      ?? fetchServerFeaturesSnapshot({ serverUrl: resolveServerHttpBaseUrl() }));
+    : await readServerFeaturesSnapshotForRead({
+      serverUrl: resolveServerHttpBaseUrl(),
+      readOwner: input.resolveServerFeaturesSnapshot,
+    });
   return resolveCliFeatureDecision({
     featureId: 'providers', env: input.env,
     ...(serverSnapshot ? { serverSnapshot } : {}),

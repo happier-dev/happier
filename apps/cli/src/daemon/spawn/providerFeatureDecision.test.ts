@@ -67,3 +67,15 @@ it('allows the existing refresh owner to recover an unavailable publication on t
   expect(await decide()).toBe(true);
   expect(requests).toEqual([]);
 });
+
+it('keeps Provider admission closed while its installed Home feature owner is unready', async () => {
+  const requests: string[] = [];
+  vi.stubGlobal('fetch', async (url: string | URL | Request) => {
+    requests.push(new URL(String(url)).pathname);
+    return Response.json(FeaturesResponseSchema.parse({ features: { providers: { enabled: true } } }));
+  });
+  const api = await ApiClient.create({ token: 'fixture-token', encryption: null });
+  await expect(resolveDaemonProvidersFeatureEnabled({ api, env: {},
+    resolveServerFeaturesSnapshot: () => undefined })).resolves.toBe(false);
+  expect(requests).toEqual([]);
+});
