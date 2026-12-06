@@ -1239,16 +1239,16 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                     const presentation = params.resolveMachinePresentation?.(machine);
                     const isFavorite = bucketModel.favoriteMachineIdSet.has(machine.id);
                     const copySetupKey = availability.copySetupAction ? JSON.stringify(availability.copySetupAction) : null;
+                    const status = machineStatusParts(machine, scopeForServer(group.serverId), availability.reason ?? presentation?.subtitle,
+                        machinesByEnrolledMachineIdByServerId[group.serverId]?.[machine.id], bucket.id === 'shared',
+                        outcomeClauseFor(group.serverId, machine.id), pickerColumns !== undefined);
                     return retainMachineRowOption(previousRowOptions, nextRowOptions, `${group.serverId}|${bucket.id}|${machine.id}`, [
                         machine, group.serverId, params.serverId, presentation?.title, presentation?.subtitle, machineNames.get(machine.id),
                         availability.selectable, availability.reason, copySetupKey, params.workerPlacement?.workspace,
                         machinesByEnrolledMachineIdByServerId[group.serverId]?.[machine.id], bucket.id === 'shared', isFavorite,
                         params.showCliGlyphs, params.autoDetectCliGlyphs, params.showFavorites, favoriteToggle, params.testIdPrefix, scopeForServer(group.serverId),
-                        outcomeClauseFor(group.serverId, machine.id), pickerColumns,
+                        outcomeClauseFor(group.serverId, machine.id), pickerColumns, status.state, status.line,
                     ], () => {
-                        const status = machineStatusParts(machine, scopeForServer(group.serverId), availability.reason ?? presentation?.subtitle,
-                            machinesByEnrolledMachineIdByServerId[group.serverId]?.[machine.id], bucket.id === 'shared',
-                            outcomeClauseFor(group.serverId, machine.id), pickerColumns !== undefined);
                         return {
                         id: machine.id,
                         testID: buildOptionTestID(params.testIdPrefix, machine),
@@ -1408,17 +1408,17 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                     const availability = resolveRowAvailability(machine, group.serverId, params.resolveMachineAvailability, purpose, resolveMachinePlacementFacts, params.workerSubject, scopeForServer(group.serverId));
                     const presentation = params.resolveMachinePresentation?.(machine);
                     presentationOptionIds.add(`${group.serverId}::${machine.id}`);
+                    // Any shared machine splits this Home's rows into groups named by owner.
+                    const status = machineStatusParts(machine, scopeForServer(group.serverId),
+                        availability.reason ?? (presentation ? presentation.subtitle : machineSubtitle(machine)),
+                        machinesByEnrolledMachineIdByServerId[group.serverId]?.[machine.id], machine.isShared === true,
+                        outcomeClauseFor(group.serverId, machine.id), pickerColumns !== undefined);
                     return retainMachineRowOption(previousRowOptions, nextRowOptions, `${group.serverId}::${machine.id}`, [
                         machine, group.serverId, presentation?.title, presentation?.subtitle, machineNames.get(machine.id),
                         availability.selectable, availability.reason, JSON.stringify(availability.copySetupAction ?? null), params.workerPlacement?.workspace,
                         machinesByEnrolledMachineIdByServerId[group.serverId]?.[machine.id], params.testIdPrefix, scopeForServer(group.serverId),
-                        outcomeClauseFor(group.serverId, machine.id), pickerColumns,
+                        outcomeClauseFor(group.serverId, machine.id), pickerColumns, status.state, status.line,
                     ], () => {
-                        // Any shared machine splits this Home's rows into groups named by owner.
-                        const status = machineStatusParts(machine, scopeForServer(group.serverId),
-                            availability.reason ?? (presentation ? presentation.subtitle : machineSubtitle(machine)),
-                            machinesByEnrolledMachineIdByServerId[group.serverId]?.[machine.id], machine.isShared === true,
-                            outcomeClauseFor(group.serverId, machine.id), pickerColumns !== undefined);
                         return {
                         id: `${group.serverId}::${machine.id}`,
                         testID: buildOptionTestID(params.testIdPrefix, machine),
@@ -1612,7 +1612,9 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
     const rootStep = React.useMemo(() => {
         const offlineIds = new Set(Object.entries(offlineOnlyMachineIdsByServerId).flatMap(([serverId, ids]) =>
             ids.flatMap(id => [id, `${serverId}::${id}`])));
-        return { ...model.rootStep, sections: foldOfflineWorkers(model.rootStep.sections,
+        // Folded fleets still span many short sections. Keep one window across the whole roster,
+        // including shared Machines, pools and actions, rather than mounting every short section.
+        return { ...model.rootStep, virtualization: 'force' as const, sections: foldOfflineWorkers(model.rootStep.sections,
             option => offlineIds.has(option.id), (sectionId, forceOpen) => {
                 const state = offlineStateForSection(sectionId);
                 return {

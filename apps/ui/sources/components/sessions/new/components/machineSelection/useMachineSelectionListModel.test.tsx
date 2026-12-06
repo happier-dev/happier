@@ -53,6 +53,12 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
     spies: { show: modalHost.show },
 }).module);
 
+// The roster now uses the shared virtualized body even for short folded sections.
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ renderItems: true, memoizeItems: true });
+});
+
 const network = await installSessionOpsNetworkBoundary();
 const fixtureScope = { serverId: 'server-a', accountId: 'account-a' };
 const fixtureScopes = new Map([['server-a', fixtureScope], ['server-b', { serverId: 'server-b', accountId: 'account-b' }]]);

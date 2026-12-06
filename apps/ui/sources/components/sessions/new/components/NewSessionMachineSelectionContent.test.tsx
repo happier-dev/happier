@@ -32,6 +32,11 @@ beforeAll(async () => {
     ({ SelectionList } = await import('@/components/ui/selectionList'));
 });
 
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ renderItems: true, memoizeItems: true });
+});
+
 installNewSessionComponentsCommonModuleMocks({
     icons: () => ({
         Ionicons: (props: Record<string, unknown>) => React.createElement('Ionicons', props),

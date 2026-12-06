@@ -43,6 +43,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
     await network.addHome('https://server-a', 'account-a');
+    await network.addHome('https://server-b', 'account-b');
     storage.setState((state) => ({
         ...state,
         machines: {},
@@ -80,12 +81,19 @@ function createFleetMachine(id: string, online: boolean): ServerScopedMachine {
 }
 
 describe('useMachineSelectionListModel folded offline performance (470-machine fleet)', () => {
-    it('renders only the visible fleet and leaves unchanged rows quiet on one last-seen presence arrival', async () => {
+    it.each([[3, 1], [40, 1], [3, 2], [40, 2]])('windows 500 Machines with %i online rows across %i Homes and refreshes only the changed visible Machine', async (onlineCount, homeCount) => {
         const { SelectionList } = await import('@/components/ui/selectionList');
-        const machines = Array.from({ length: 476 }, (_, index) => createFleetMachine(`machine-${index}`, index < 3));
+        const machines = Array.from({ length: 500 }, (_, index) => createFleetMachine(`machine-${index}`, index < onlineCount));
+        // A single shared offline Machine stays named (several would fold), as on QA A.
+        machines[499] = { ...machines[499]!, isShared: true, access: {
+            custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use',
+            resourceMode: 'plain', accessState: 'ready',
+        } };
         publishMachineActivityForTest(machines);
         const groups: ServerScopedMachineGroup[] = [{ serverId: 'server-a', serverName: 'Home A', machines,
             loading: false, signedOut: false, error: false }];
+        if (homeCount === 2) groups.push({ serverId: 'server-b', serverName: 'Home B', machines: [],
+            loading: false, signedOut: false, error: false });
         const renders = new Map<string, number>();
         // Instrument the row's label without changing identity when the real model retains its option.
         const instrumented = new WeakMap<SelectionListOption, SelectionListOption>();
@@ -100,10 +108,12 @@ describe('useMachineSelectionListModel folded offline performance (470-machine f
             });
             const rootStep = { ...model.rootStep, sections: model.rootStep.sections.map(section => section.kind !== 'static'
                 ? section : { ...section, options: section.options.map(option => {
+                    const machineId = option.id.split('::').at(-1)!;
+                    if (!machineId.startsWith('machine-')) return option;
                     let counted = instrumented.get(option);
                     if (!counted) {
                         counted = { ...option, renderLabel: () => {
-                            renders.set(option.id, (renders.get(option.id) ?? 0) + 1);
+                            renders.set(machineId, (renders.get(machineId) ?? 0) + 1);
                             return option.label;
                         } };
                         instrumented.set(option, counted);
@@ -115,14 +125,18 @@ describe('useMachineSelectionListModel folded offline performance (470-machine f
         }
         const screen = await renderScreen(<Picker />);
         try {
-            expect([...renders.keys()].filter(id => id.startsWith('machine-')).sort()).toEqual(['machine-0', 'machine-1', 'machine-2']);
+            const mountedMachines = [...renders.keys()].filter(id => id.startsWith('machine-'));
+            expect(mountedMachines.length).toBeGreaterThan(0);
+            expect(mountedMachines.length).toBeLessThanOrEqual(8);
             renders.clear();
             const before = modelRenders;
-            await act(async () => publishMachineActivityForTest([machines[3]!], {
+            await act(async () => publishMachineActivityForTest([machines[499]!], {
                 active: false, activeAt: Date.now() - 2 * 86_400_000,
             }));
             expect(modelRenders).toBeGreaterThan(before);
-            // Membership and ARIA positions stand: unlike a row entering the fold, this is an unchanged visible row.
+            expect([...renders.keys()]).toEqual(onlineCount === 3 ? ['machine-499'] : []);
+            expect(renders.get('machine-499') ?? 0).toBe(onlineCount === 3 ? 1 : 0);
+            // Membership and ARIA positions stand: only the named row's last-seen subtitle changed.
             expect(renders.get('machine-1') ?? 0).toBe(0);
             expect(renders.get('machine-0') ?? 0).toBe(0);
             expect(renders.get('machine-2') ?? 0).toBe(0);
