@@ -5633,6 +5633,10 @@ profile. Selecting the new profile there requires the prepare receipt to
 bind the peer's recipient to the admitted carrier before the first write.
 Session handoff keeps its existing transfer profile until its own cutover.
 
+The headless filesystem client requires finite admission for downloads and
+copy source reads when the protected writer profile is active. It reports the
+refusal and uses the existing completion path to release the prepared export.
+
 ### Machine metadata + daemon state
 
 The 0.3 Machine data-key reader dispatches by the exact stored envelope tag

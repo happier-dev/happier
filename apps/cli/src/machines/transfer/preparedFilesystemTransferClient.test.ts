@@ -17,6 +17,9 @@ import { prepareWorkspaceEntryExport } from './prepareWorkspaceFileExport';
 import { observeWorkspaceSyncEntryAtRoot } from '@/workspaces/sync/workspaceSyncFileRead';
 import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 
+const writerSeam = vi.hoisted(() => ({ enabled: false }));
+vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({ get pqcWriterActivationEnabled() { return writerSeam.enabled; } }));
+
 const nativeProcessBoundary = vi.hoisted(() => ({ spawn: vi.fn() }));
 vi.mock('node:child_process', async importOriginal => {
   const original = await importOriginal<typeof import('node:child_process')>();
@@ -68,6 +71,39 @@ describe('headless prepared filesystem client', () => {
       overwrite: false, recursive: false })).resolves.toMatchObject({ success: false, status: 'failed', errorCode });
   });
 
+  it('refuses a protected download before requesting bytes from an unadmitted carrier', async () => {
+    const rootPath = await mkdtemp(join(tmpdir(), 'happier-transfer-carrier-required-'));
+    const destinationPath = join(rootPath, 'downloaded.bin');
+    const expiresAt = Date.now() + 60_000;
+    const closeTunnel = vi.fn(async () => {});
+    const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async (request) => {
+      if (String(request).endsWith('/complete')) return Response.json({ success: true });
+      return Response.json({ error: 'Unexpected byte request' }, { status: 403 });
+    });
+    writerSeam.enabled = true;
+    try {
+      const client = createPreparedFilesystemTransferClient({
+        openMachineTunnel: async () => ({ localPort: 48123, observedPath: 'direct', close: closeTunnel }),
+        executeAction: async () => ({ ok: true, result: {
+          success: true, status: 'accepted', operationId: 'protected-download', destinationId: 'destination',
+          prepared: { transferId: 'transfer', name: 'file.bin', sizeBytes: 1, manifestHash: `sha256:${'a'.repeat(64)}`, expiresAt,
+            endpointCandidates: [{ kind: 'http', url: 'http://127.0.0.1:48123/machine-transfers/direct/transfer', expiresAt }] },
+        } }),
+      });
+      const result = await client.download({ targetMachineId: 'machine', rootPath, path: 'file.bin',
+        destinationPath, destinationId: 'destination', asZip: false });
+      expect.soft(result).toMatchObject({ success: false, status: 'failed', errorCode: 'machine_carrier_unavailable' });
+      expect(fetchBoundary.mock.calls.map(([request]) => new URL(String(request)).pathname)).toEqual([
+        '/machine-transfers/direct/transfer/complete',
+      ]);
+      expect(closeTunnel).toHaveBeenCalledOnce();
+      await expect(readFile(destinationPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      writerSeam.enabled = false;
+      fetchBoundary.mockRestore();
+      await rm(rootPath, { recursive: true, force: true });
+    }
+  });
   it('overlaps prepare RPC with openMachineTunnel and closes the tunnel cleanly when prepare returns an approval request', async () => {
     let resolvePrepare!: (value: { ok: true; result: unknown }) => void;
     let resolveTunnel!: (value: { localPort: number; observedPath: 'direct'; close: () => Promise<void> }) => void;

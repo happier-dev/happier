@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod/mini';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { createEncryptedTransferChunkEnvelope, createFiniteUploadSender } from '@happier-dev/transfers/node';
 import { uploadInChunks, type FiniteCarrierAdmission } from '@happier-dev/transfers';
 import {
@@ -14,7 +15,7 @@ import {
 import { ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { ActionApprovalRequestCreatedResultSchema, projectActionFailureCauseV1, type ActionApprovalRequestCreatedResult, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { MACHINE_CARRIER_UNAVAILABLE_CODE, MachineCarrierError } from '@/daemon/peer/iroh/machineCarrier';
+import { MACHINE_CARRIER_UNAVAILABLE_CODE, MachineCarrierError, machineCarrierUnavailableError } from '@/daemon/peer/iroh/machineCarrier';
 import { logger } from '@/ui/logger';
 import type { FiniteTransferMachineTunnel } from '@/workspaces/sync/workspaceSyncMachineCarrierStream';
 import { requestDirectPeerTransferToFile } from './directPeerTransport';
@@ -154,11 +155,12 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
         receipt = accepted;
         if (receipt.destinationId !== destinationId) throw new Error('Prepared download destination identity does not match');
         if (tunnelOutcome.status === 'rejected') throw tunnelOutcome.reason;
-        const localPort = tunnelOutcome.value.localPort;
+        const { localPort, finiteAdmission } = tunnelOutcome.value;
+        if (pqcWriterActivationEnabled && !finiteAdmission) throw machineCarrierUnavailableError();
         const candidates = receipt.prepared.endpointCandidates.map(candidate => ({ ...candidate, kind: 'http' as const,
           url: carrierUrl(candidate.url, localPort) }));
         const result = await requestDirectPeerTransferToFile({ transferId: receipt.prepared.transferId, endpointCandidates: candidates,
-          ...(tunnelOutcome.value.finiteAdmission ? { finiteAdmission: tunnelOutcome.value.finiteAdmission } : {}),
+          ...(finiteAdmission ? { finiteAdmission } : {}),
           destinationPath: input.destinationPath, expectedSizeBytes: receipt.prepared.sizeBytes,
           expectedManifestHash: receipt.prepared.manifestHash, ...(input.signal ? { signal: input.signal } : {}) });
         destinationClosed = true;
@@ -250,7 +252,8 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
         || `sha256:${input.source.sha256.toLowerCase()}` !== receipt.prepared.manifestHash.toLowerCase()
         || JSON.stringify(input.source.entryTree) !== JSON.stringify(receipt.entryTree))) throw new Error('Prepared entry source identity changed');
       if (sourceTunnelOutcome.status === 'rejected') throw sourceTunnelOutcome.reason;
-      const sourcePort = sourceTunnelOutcome.value.localPort;
+      const { localPort: sourcePort, finiteAdmission } = sourceTunnelOutcome.value;
+      if (pqcWriterActivationEnabled && !finiteAdmission) throw machineCarrierUnavailableError();
       const payloads = [{ transferId: receipt.entryTree.operationId, sizeBytes: receipt.prepared.sizeBytes, manifestHash: receipt.prepared.manifestHash }, ...receipt.entryTree.blobs];
       const sourceFiles = new Map<string, string>();
       for (const payload of payloads) {
@@ -258,7 +261,7 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
         const candidates = receipt.prepared.endpointCandidates.map(candidate => ({ ...candidate, kind: 'http' as const,
           url: payloadEndpoint(carrierUrl(candidate.url, sourcePort), payload.transferId) }));
         await requestDirectPeerTransferToFile({ transferId: payload.transferId, endpointCandidates: candidates, destinationPath,
-          ...(sourceTunnelOutcome.value.finiteAdmission ? { finiteAdmission: sourceTunnelOutcome.value.finiteAdmission } : {}),
+          ...(finiteAdmission ? { finiteAdmission } : {}),
           expectedSizeBytes: payload.sizeBytes, expectedManifestHash: payload.manifestHash, signal: input.signal });
         sourceFiles.set(payload.transferId, destinationPath);
       }
