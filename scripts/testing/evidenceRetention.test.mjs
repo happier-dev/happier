@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -58,6 +58,23 @@ test('expired E2E runs retain databases and agent transcripts', t => {
   assert.deepEqual(sweepE2eRunLogs(root, { now, dryRun: true }).removed, [join(root, 'test-only')]);
   assert.deepEqual(sweepE2eRunLogs(root, { now }).removed, [join(root, 'test-only')]);
   for (const path of protectedPaths) assert.ok(existsSync(join(root, path)), path);
+});
+
+test('expired E2E runs can remove owned read-only tool directories', {
+  skip: process.platform === 'win32' || process.getuid?.() === 0,
+}, t => {
+  const { root, put } = fixture(t);
+  const tools = dirname(put('expired/tools/payload'));
+  const run = dirname(tools);
+  chmodSync(tools, 0o555);
+  utimesSync(tools, old, old);
+  utimesSync(run, old, old);
+  try {
+    assert.deepEqual(sweepE2eRunLogs(root, { now }).removed, [run]);
+  } finally {
+    if (existsSync(tools)) chmodSync(tools, 0o755);
+  }
+  assert.equal(existsSync(run), false);
 });
 
 test('scratch sweep only removes old generated artifacts and preserves records, archives, data and live writes', t => {

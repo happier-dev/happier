@@ -1,6 +1,7 @@
 import { lstatSync, readdirSync, rmSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { removeOwnedDirectorySync } from '../../apps/stack/scripts/utils/fs/fs.mjs';
 
 // Storage audit owner ruling, 2026-12-05: retain generated evidence for 48 hours.
 export const EVIDENCE_RETENTION_MS = 48 * 60 * 60 * 1000;
@@ -33,7 +34,7 @@ export function sweepE2eRunLogs(root, { now = Date.now(), dryRun = false } = {})
     if (!entry.isDirectory() || entry.isSymbolicLink() || isRetainedRunEntry(entry.name)) continue;
     const path = join(root, entry.name);
     if (!isExpiredTree(path, cutoff)) continue;
-    if (!dryRun) rmSync(path, { recursive: true, force: true });
+    if (!dryRun) removeOwnedDirectorySync(path);
     removed.push(path);
   }
   return { removed };
