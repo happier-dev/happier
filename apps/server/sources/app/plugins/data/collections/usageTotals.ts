@@ -244,9 +244,12 @@ export async function applyPluginCollectionUsageDeltaInTx(input: Readonly<{
 }>): Promise<void> {
     const { rows, encodedBytes, collections, contracts } = input.delta;
     const indexUsage = input.indexUsage ?? await readPluginCollectionIndexUsageTransitionInTx(input);
-    if (rows !== 0n || encodedBytes !== 0n) await input.tx.account.update({ where: { id: input.accountId }, data: {
-        pluginCollectionRows: { increment: rows }, pluginCollectionEncodedBytes: { increment: encodedBytes },
-    } });
+    if (rows !== 0n || encodedBytes !== 0n) await input.tx.account.update({
+        where: { id: input.accountId },
+        data: { pluginCollectionRows: { increment: rows }, pluginCollectionEncodedBytes: { increment: encodedBytes } },
+        // Deploy also calls this writer before later Account columns exist.
+        select: { id: true },
+    });
     for (const value of collections.values()) {
         if (value.rows === 0n && value.encodedBytes === 0n) continue;
         const identity = { accountId: input.accountId, pluginId: value.pluginId, collectionId: value.collectionId };
@@ -328,7 +331,12 @@ export async function backfillPluginCollectionUsageTotalsInTx(input: Readonly<{ 
             projections: { select: { fieldId: true, typedEncodedValue: true } } } });
     await input.tx.pluginCollectionUsage.deleteMany({ where: { accountId: input.accountId } });
     await input.tx.pluginCollectionContractUsage.deleteMany({ where: { accountId: input.accountId } });
-    await input.tx.account.update({ where: { id: input.accountId }, data: { pluginCollectionRows: 0n, pluginCollectionEncodedBytes: 0n } });
+    await input.tx.account.update({
+        where: { id: input.accountId },
+        data: { pluginCollectionRows: 0n, pluginCollectionEncodedBytes: 0n },
+        // The current client can describe Account columns that deploy has yet to add.
+        select: { id: true },
+    });
     await applyPluginCollectionUsageDeltaInTx({ ...input, delta: createPluginCollectionUsageDelta({
         before: { rows: [], indexEntries: [] }, after: buildPluginCollectionUsageSnapshot({ rows }),
     }) });
