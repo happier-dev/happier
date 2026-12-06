@@ -12,7 +12,7 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import {
   resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { createCliNotificationChannelStore } from '@/settings/notifications/notificationChannelStore';
+import { hydrateNotificationChannelCatalogForActiveAccount } from '@/settings/notifications/hydrateNotificationChannelCatalog';
 import { createAccountDeliveryPresence, readAccountDeliveryPresence } from './accountDeliveryPresence';
 import { createWorkflowRunCommittedNotificationHandler } from './dispatchWorkflowRunUpdateNotification';
 
@@ -151,17 +151,17 @@ it('reads an observed empty channel catalog without the row GET and resumes row 
     await runWithServerHttpBaseUrl(home, async () => {
       setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1,
         loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
-      const store = createCliNotificationChannelStore({ credentials });
+      const readCatalog = () => hydrateNotificationChannelCatalogForActiveAccount({ credentials, cleanupActiveSource: false });
       await presence.refresh();
       requests.length = 0;
-      expect(await store.readNotificationChannelCatalog(undefined, { cleanupActiveSource: false }))
+      expect(await readCatalog())
         .toMatchObject({ status: 'ready', channels: [], revision: 2 });
       expect(requests).not.toContain('/v1/account/entity-rows/notification-channels');
 
       empty = false;
       await presence.refresh();
       requests.length = 0;
-      expect(await store.readNotificationChannelCatalog(undefined, { cleanupActiveSource: false }))
+      expect(await readCatalog())
         .toMatchObject({ status: 'ready', channels: [channel], revision: 3 });
       expect(requests).toContain('/v1/account/entity-rows/notification-channels');
     });

@@ -4,6 +4,7 @@ import { cliRequestOrigin } from '@/api/client/requestOrigin';
 import { publishDaemonHostEvent } from '@/daemon/events/publishDaemonHostEvent';
 import { registerManagedRepositoryHookFromHome } from './machine/writeManagedRepositoryHookFromHome';
 import { createAccountDeliveryPresence, isAccountDeliveryPresenceEntity } from '@/notifications/activity/accountDeliveryPresence';
+import type { SessionHostDeliveryPresenceFrame } from '@/session/transport/rpc/localSessionRpcChannel';
 import { projectAccountEntitiesInvalidationForHost } from '@/daemon/events/accountEntityInvalidation';
 import { readMachinePresenceAutomationOccurrenceV1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
 import { applyCliActionAutomationUpdateV1, reconnectCliActionAutomationsV1, refreshCliActionAutomationsFromChangesV1 } from './actionAutomations';
@@ -752,6 +753,12 @@ type AutomationWorkInvalidation =
 export class ApiMachineClient {
     private socket: Socket<ServerToDaemonEvents, DaemonToServerEvents> | null = null;
     private accountDeliveryPresence: ReturnType<typeof createAccountDeliveryPresence> | undefined;
+    private readonly deliveryPresenceListeners = new Set<(frame: SessionHostDeliveryPresenceFrame) => void>();
+    private readonly subscribeSessionHostDeliveryPresence = (listener: (frame: SessionHostDeliveryPresenceFrame) => void) => {
+        this.deliveryPresenceListeners.add(listener);
+        listener({ presence: this.accountDeliveryPresence?.read() ?? null });
+        return () => { this.deliveryPresenceListeners.delete(listener); };
+    };
     private keepAliveInterval: NodeJS.Timeout | null = null;
     private rpcHandlerManager: RpcHandlerManager;
     private readonly machineRpcAdmissionBoundary: MachineRpcAdmissionBoundary;
@@ -6673,6 +6680,9 @@ export class ApiMachineClient {
                         this.accountDeliveryPresence?.dispose();
                         this.accountDeliveryPresence = createAccountDeliveryPresence({
                             token: this.token, serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl,
+                        }, presence => {
+                            const frame = { presence: presence ?? null };
+                            for (const listener of this.deliveryPresenceListeners) listener(frame);
                         });
                         void this.accountDeliveryPresence.refresh();
                     }
@@ -7223,6 +7233,7 @@ export class ApiMachineClient {
         return {
             scope: { accountId: account.accountId, credentialEpoch: account.credentialEpoch, serverId: this.machineRuntimeServerId },
             subscribe: observation.subscribeWitness,
+            subscribeDeliveryPresence: this.subscribeSessionHostDeliveryPresence,
         };
     }
 

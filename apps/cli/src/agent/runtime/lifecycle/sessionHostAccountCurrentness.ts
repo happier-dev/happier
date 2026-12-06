@@ -8,7 +8,8 @@ import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/clie
 import { configuration } from '@/configuration';
 import type { StoredCredentials } from '@/persistence';
 import { readAccountE2eeCustody } from '@/persistence';
-import { describeProtectedSessionHostAccountCurrentness, type SessionHostAccountCurrentnessScope } from '@/session/transport/rpc/localSessionRpcChannel';
+import { bindAccountDeliveryPresence } from '@/notifications/activity/accountDeliveryPresence';
+import { describeProtectedSessionHostAccountCurrentness, type SessionHostAccountCurrentnessScope, type SessionHostDeliveryPresenceFrame } from '@/session/transport/rpc/localSessionRpcChannel';
 
 import { readStoredCredentialLaunchIdentity } from './sessionHostCredentialHold';
 
@@ -42,7 +43,8 @@ export function observeProtectedSessionHostAccountCurrentness(credentials: Store
 
 /** The peer-checked daemon connection lends an observation to an exact admitted local bearer. */
 export function createSessionHostAccountCurrentness() {
-  const streams = new Map<string, { scope: Scope; signal: AbortSignal; witness: Witness }>();
+  type Stream = { scope: Scope; signal: AbortSignal; witness: Witness; deliveryPresence?: SessionHostDeliveryPresenceFrame };
+  const streams = new Map<string, Stream>();
   const bindings = new Map<string, Binding>();
   const apply = (held: Binding['held'], witness: Witness) => {
     if (!witness) {
@@ -81,10 +83,17 @@ export function createSessionHostAccountCurrentness() {
         unavailable: () => new AccountEncryptionCurrentnessUnavailableError(),
       });
       apply(held, current.witness);
-      const release = registerConnectedAccountEncryptionCurrentness(
+      const releaseCurrentness = registerConnectedAccountEncryptionCurrentness(
         { accountId: scope.accountId, token: credentials.token, serverBaseUrl }, held, { pushOnly: true },
       );
-      binding = { scope, held, release, sessions: 0 };
+      const releasePresence = 'credentialEpoch' in scope
+        ? bindAccountDeliveryPresence({ token: credentials.token, serverHttpBaseUrl: serverBaseUrl }, () => {
+          const installed = streams.get(streamKey(scope));
+          if (!installed || installed.signal.aborted || configuration.activeServerId !== serverId || !matches(installed.scope, scope)) return;
+          // The authenticated stream's Home id matches; its HTTP carrier may be a different local tunnel.
+          return installed.deliveryPresence?.presence ?? undefined;
+        }) : undefined;
+      binding = { scope, held, release: () => { releasePresence?.(); releaseCurrentness(); }, sessions: 0 };
       bindings.set(key, binding);
     }
     binding.sessions++;
@@ -110,7 +119,7 @@ export function createSessionHostAccountCurrentness() {
     },
     hold(scope: Scope, signal: AbortSignal) {
       const key = streamKey(scope);
-      const current = { scope, signal, witness: null as Witness };
+      const current: Stream = { scope, signal, witness: null };
       streams.set(key, current);
       for (const binding of bindings.values()) if (streamKey(binding.scope) === key) apply(binding.held, null);
       signal.addEventListener('abort', () => {
@@ -118,8 +127,12 @@ export function createSessionHostAccountCurrentness() {
         streams.delete(key);
         for (const binding of bindings.values()) if (streamKey(binding.scope) === key) apply(binding.held, null);
       }, { once: true });
-      return (witness: Witness) => {
+      return (witness: Witness | SessionHostDeliveryPresenceFrame) => {
         if (streams.get(key) !== current || signal.aborted) return;
+        if (witness && 'presence' in witness) {
+          if ('credentialEpoch' in scope) current.deliveryPresence = witness;
+          return;
+        }
         current.witness = witness;
         for (const binding of bindings.values()) if (matches(scope, binding.scope)) apply(binding.held, witness);
       };

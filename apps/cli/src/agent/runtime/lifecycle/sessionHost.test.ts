@@ -15,7 +15,7 @@ const testHome = vi.hoisted(() => {
 
 import { runBackendSessionCliCommand } from '@/cli/runBackendSessionCliCommand';
 
-import { addLocalSessionHostSession, endLocalSessionHostSession, publishLocalSessionHostAccountCurrentness, publishLocalSessionHostHomeFeatures } from '@/session/transport/rpc/localSessionRpcChannel';
+import { addLocalSessionHostSession, endLocalSessionHostSession, publishLocalSessionHostAccountCurrentness, publishLocalSessionHostHomeFeatures, type SessionHostDeliveryPresenceFrame } from '@/session/transport/rpc/localSessionRpcChannel';
 import { FeaturesResponseSchema, PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import { configuration } from '@/configuration';
 import { createRunnerAgentSessionBootstrapAuthorization } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
@@ -32,7 +32,20 @@ import { startSessionHost, type SessionHost } from './sessionHost';
 import { createSessionHostAccountCurrentness } from './sessionHostAccountCurrentness';
 import { createSessionHostHomeFeatures, readSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
 import { readAccountEncryptionCurrentnessForRead, readObservedAccountEncryptionCurrentnessWitness } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { readAccountSessionDeliveryMutedScopes } from '@/api/sessionDeliveryMuteTransport';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { Expo } from 'expo-server-sdk';
+import { PushNotificationClient } from '@/api/pushNotifications';
+import { createAccountRunFollowRoutes } from '@/agent/runtime/session/follow/accountRunFollowRoutes';
+import { dispatchActivityNotificationAsync } from '@/notifications/activity/dispatchActivityNotification';
+import { readAccountDeliveryPresence } from '@/notifications/activity/accountDeliveryPresence';
+import { holdSessionNotificationFacts } from '@/notifications/activity/heldSessionNotificationFacts';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests,
+  setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { writeCredentialsTokenOnly } from '@/persistence';
+import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 
 type Deferred = { promise: Promise<void>; resolve: () => void };
@@ -260,7 +273,7 @@ describe('session host', () => {
     await rm(testHome, { recursive: true, force: true });
   });
 
-  it('borrows the admitted daemon Account witness and retires it when the daemon connection ends', async () => {
+  it('borrows the admitted daemon Account witness and delivery mutes until the daemon connection ends', async () => {
     const held = createSessionHostAccountCurrentness();
     const account = { accountId: 'account-a', credentialEpoch: 0 };
     const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -270,9 +283,18 @@ describe('session host', () => {
       mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
     };
     let getCount = 0;
-    const home = createServer((_request, response) => {
-      getCount++;
+    let muteRequests = 0;
+    const storedScopes = [{ kind: 'sender_session' as const, sessionId: 'muted-session' }];
+    const emptyPresence = { workflowReceivers: false, personalSources: false,
+      pushTokens: false, emptyNotificationChannelCatalogRevision: null, muteScopes: [] };
+    const home = createServer((request, response) => {
       response.setHeader('content-type', 'application/json');
+      if (request.url === '/v2/account/session-delivery-mutes') {
+        muteRequests++;
+        response.end(JSON.stringify({ scopes: storedScopes }));
+        return;
+      }
+      getCount++;
       response.end(JSON.stringify({ ...initial, version: 9 }));
     });
     home.listen(0, '127.0.0.1');
@@ -286,6 +308,7 @@ describe('session host', () => {
       return held.hold(scope, signal);
     });
     let update: ((witness: AccountEncryptionCurrentnessResponse | null) => void) | undefined;
+    let updatePresence: ((frame: SessionHostDeliveryPresenceFrame) => void) | undefined;
     const connection = publishLocalSessionHostAccountCurrentness({
       hostPid: process.pid,
       scope: { ...account, serverId: configuration.activeServerId },
@@ -293,6 +316,11 @@ describe('session host', () => {
         update = listener;
         listener(initial);
         return () => { update = undefined; };
+      },
+      subscribeDeliveryPresence(listener) {
+        updatePresence = listener;
+        listener({ presence: emptyPresence });
+        return () => { updatePresence = undefined; };
       },
     });
     try {
@@ -306,6 +334,13 @@ describe('session host', () => {
           await expect(read()).resolves.toMatchObject({ version: 1 });
           await expect(read()).resolves.toMatchObject({ version: 1 });
           expect(getCount).toBe(0);
+          const readMutes = () => readAccountSessionDeliveryMutedScopes({ token, accountId: account.accountId,
+            serverHttpBaseUrl: origin });
+          await expect(readMutes()).resolves.toEqual([]);
+          expect(muteRequests).toBe(0);
+          updatePresence?.({ presence: { ...emptyPresence, muteScopes: storedScopes } });
+          await expect.poll(readMutes).toEqual(storedScopes);
+          expect(muteRequests).toBe(0);
           const refresh = readObservedAccountEncryptionCurrentnessWitness({ serverBaseUrl: origin, token }, { refresh: true });
           void refresh?.catch(() => {});
           expect(refresh).toBeNull();
@@ -318,12 +353,156 @@ describe('session host', () => {
           await retired.promise;
           await expect(read()).resolves.toMatchObject({ version: 9 });
           expect(getCount).toBeGreaterThan(1);
+          await expect(readMutes()).resolves.toEqual(storedScopes);
+          expect(muteRequests).toBe(1);
         } finally {
           release?.();
         }
       });
     } finally {
       connection.release();
+      const closed = once(home, 'close');
+      home.close();
+      await closed;
+    }
+  });
+
+  it('keeps plain reply delivery reads at zero only while the daemon owns empty presence', async () => {
+    const hostAccount = createSessionHostAccountCurrentness();
+    const account = { accountId: 'reply-account', credentialEpoch: 0 };
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: account.accountId, tokenEpoch: 0, session: 'terminal-sign-in' })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null };
+    const sessionId = 'c1234567890123456789012345';
+    const source = { kind: 'workflow_run', runId: 'reply-workflow' } as const;
+    const follower = { destinationSessionId: sessionId, relation: 'follower', attachedAt: 1,
+      policy: { preset: 'everything' }, expectedRevision: 2 };
+    const witness = { mode: 'plain', version: 1, settingsVersion: 1, updatedAt: 1,
+      signingKeyFingerprint: null, contentKeyFingerprint: null } as const;
+    const channel = { v: 1, kind: 'expo_push', id: 'push', enabled: true, topics: {} };
+    const registration = { id: 'device', token: 'ExpoPushToken[reply-device]', createdAt: 1, updatedAt: 1 };
+    const empty = { workflowReceivers: false, personalSources: false, pushTokens: false,
+      emptyNotificationChannelCatalogRevision: 1, muteScopes: [] };
+    const paths = {
+      mutes: '/v2/account/session-delivery-mutes', catalog: '/v1/account/entity-rows/notification-channels',
+      tokens: '/v1/push-tokens', routes: '/v2/follows/sources/run-occurrence-routes',
+    };
+    const requests: string[] = [];
+    let destination = false;
+    let following = false;
+    const home = createServer((request, response) => {
+      const path = new URL(request.url!, 'http://home.test').pathname;
+      if (Object.values(paths).includes(path)) requests.push(path);
+      response.setHeader('content-type', 'application/json');
+      request.resume();
+      if (path === paths.mutes) response.end(JSON.stringify({ scopes: [] }));
+      else if (path === paths.catalog) response.end(JSON.stringify(destination
+        ? { status: 'present', revision: 2, content: { t: 'plain', v: { v: 1, channels: [channel] } } }
+        : { status: 'deleted', revision: 1 }));
+      else if (path === paths.tokens) response.end(JSON.stringify({ tokens: destination ? [registration] : [] }));
+      else if (path === paths.routes) response.end(JSON.stringify(following
+        ? { ok: true, v: 1, original: { source, revision: 2 }, event: { kind: 'finished' }, routes: [follower] }
+        : { ok: false, v: 1, error: 'source_unavailable' }));
+      else if (path === '/v1/account/encryption/currentness') response.end(JSON.stringify(witness));
+      else {
+        response.statusCode = 404;
+        response.end('{}');
+      }
+    });
+    home.listen(0, '127.0.0.1');
+    await once(home, 'listening');
+    const address = home.address();
+    if (!address || typeof address === 'string') throw new Error('Missing fixture Home');
+    const origin = `http://127.0.0.1:${address.port}`;
+    const retired = deferred();
+    await startHost(async () => {}, process.pid, undefined, (scope, signal) => {
+      signal.addEventListener('abort', retired.resolve, { once: true });
+      return hostAccount.hold(scope, signal);
+    });
+    let publish: ((frame: SessionHostDeliveryPresenceFrame) => void) | undefined;
+    const connection = publishLocalSessionHostAccountCurrentness({
+      hostPid: process.pid,
+      scope: { ...account, serverId: configuration.activeServerId },
+      subscribe(listener) { listener(witness); return () => {}; },
+      subscribeDeliveryPresence(listener) {
+        publish = listener;
+        listener({ presence: empty });
+        return () => { publish = undefined; };
+      },
+    });
+    const expo = vi.spyOn(Expo.prototype, 'sendPushNotificationsAsync').mockResolvedValue([{ status: 'ok', id: 'ticket' }]);
+    const receipts = vi.spyOn(Expo.prototype, 'getPushNotificationReceiptsAsync').mockResolvedValue({});
+    const controller = new AbortController();
+    const routes = createAccountRunFollowRoutes({ credentials, serverHttpBaseUrl: origin, signal: controller.signal });
+    const push = new PushNotificationClient(token, origin);
+    const facts = holdSessionNotificationFacts(token, sessionId);
+    try {
+      await expect(connection.admitted).resolves.toBe(true);
+      await runWithServerHttpBaseUrl(origin, async () => {
+        await writeCredentialsTokenOnly(credentials);
+        const settings = accountSettingsParse({});
+        const setSnapshot = () => setActiveAccountSettingsSnapshot({ source: 'network', settings, rawSettings: {},
+          settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+        const session = createSessionNotificationContextFixture(sessionId);
+        const reply = () => dispatchActivityNotificationAsync({ settings: getActiveAccountSettingsSnapshot()?.settings,
+          event: { topic: 'ready', sessionId, waitingForCommandLabel: 'Ready' }, dedupeWindowMs: 0,
+          fetchSessionNotificationContext: async () => ({ ...session, viewer: { ...session.viewer!,
+            follow: { ...session.viewer!.follow, policy: { preset: 'everything' } } } }),
+          readAccountSessionDeliveryMutedScopes: push.readAccountSessionDeliveryMutedScopes.bind(push),
+          expoPushSender: push, pluginNotifications: null,
+        });
+        const route = () => routes.read({ v: 1, source });
+        setSnapshot();
+        await expect(reply()).resolves.toMatchObject({ deliveredChannels: 0 });
+        await push.fetchPushTokens();
+        await route();
+        expect(requests.splice(0).sort()).toEqual(Object.values(paths).sort());
+
+        resetActiveAccountSettingsSnapshotForTests();
+        setSnapshot();
+        facts.invalidate('account');
+        const release = hostAccount.attach(account, credentials);
+        expect(release).toBeTypeOf('function');
+        try {
+          for (let turn = 0; turn < 2; turn++) {
+            await expect(reply()).resolves.toMatchObject({ deliveredChannels: 0 });
+            await expect(push.fetchPushTokens()).resolves.toEqual([]);
+            await route();
+          }
+          expect(requests).toEqual([]);
+
+          destination = true;
+          // A null frame is sent before the daemon's observation GET completes.
+          publish?.({ presence: null });
+          await expect.poll(() => readAccountDeliveryPresence({ token, serverHttpBaseUrl: origin })).toBeUndefined();
+          await expect(reply()).resolves.toMatchObject({ deliveredChannels: 1 });
+          await route();
+          expect(requests.splice(0).sort()).toEqual(Object.values(paths).sort());
+          expect(expo).toHaveBeenCalledOnce();
+
+          following = true;
+          publish?.({ presence: { ...empty, workflowReceivers: true,
+            pushTokens: true, emptyNotificationChannelCatalogRevision: null } });
+          await expect.poll(() => readAccountDeliveryPresence({ token, serverHttpBaseUrl: origin })?.workflowReceivers).toBe(true);
+          await expect(reply()).resolves.toMatchObject({ deliveredChannels: 1 });
+          await expect(route()).resolves.toMatchObject({ routes: [follower] });
+          expect(requests.splice(0).sort()).toEqual([paths.tokens, paths.routes].sort());
+
+          connection.release();
+          await retired.promise;
+          await expect(reply()).resolves.toMatchObject({ deliveredChannels: 1 });
+          await expect(route()).resolves.toMatchObject({ routes: [follower] });
+          expect(requests.sort()).toEqual([paths.mutes, paths.tokens, paths.routes].sort());
+        } finally {
+          release?.();
+        }
+      });
+    } finally {
+      connection.release();
+      facts.release();
+      routes.dispose();
+      resetActiveAccountSettingsSnapshotForTests();
+      expo.mockRestore();
+      receipts.mockRestore();
       const closed = once(home, 'close');
       home.close();
       await closed;

@@ -8950,6 +8950,13 @@ a Session without an adoptable holder resumes cold or gives up exactly as a cras
 runner does.
 
 Daemon restart: markers of hosted Sessions carry the host's pid, birth and command,
+The daemon lends its push-maintained Account delivery presence to the installed
+Account on the existing local Account-currentness stream. The host can skip
+delivery reads while that observation establishes an empty result. Invalidation
+or stream closure restores Home reads. An independently loaded notification
+catalog keeps its own Account change subscription. Exact Follow policy still
+comes from Home when there is a destination, including explicit Unfollow.
+
 so startup reattach rebuilds them as for runners. The daemon session host then
 adopts every reattached Session whose live process command is `session-host`
 (`adoptReattachedSessions`): it gets its `hostedSession` handle back (Stop goes

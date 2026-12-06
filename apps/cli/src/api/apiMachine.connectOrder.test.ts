@@ -149,6 +149,9 @@ describe('ApiMachineClient connect ordering', () => {
     const http = vi.spyOn(axios, 'get').mockImplementation(async url => {
       const request = new URL(String(url));
       if (request.pathname === '/v1/account/profile') return { status: 200, data: { id: accountId } };
+      if (request.pathname === '/v1/account/encryption/currentness') return { status: 200, data: {
+        mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
+      } };
       if (request.pathname === '/v2/changes') {
         return { status: 200, data: { nextCursor: pushTokens ? 1 : 0,
           changes: pushTokens && Number(request.searchParams.get('after')) < 1
@@ -161,17 +164,28 @@ describe('ApiMachineClient connect ordering', () => {
       return { status: 404 };
     });
     const client = new ApiMachineClient(token, machine, undefined, { loadMachine: async () => machine });
+    let releaseHostObservation: (() => void) | undefined;
     try {
       client.connect();
       await vi.waitFor(() => expect(readAccountDeliveryPresence(scope)?.pushTokens).toBe(false), { timeout: 10_000 });
+      await expect(client.resolveAuthenticatedAccountId()).resolves.toBe(accountId);
+      expect(client.readSessionHostAccountCurrentnessSource({ accountId: 'other-account', credentialEpoch: 0 })).toBeUndefined();
+      const receive = vi.fn();
+      releaseHostObservation = client.readSessionHostAccountCurrentnessSource({ accountId, credentialEpoch: 0 })
+        ?.subscribeDeliveryPresence(receive);
+      expect(receive).toHaveBeenLastCalledWith({ presence: expect.objectContaining({ pushTokens: false }) });
       pushTokens = true;
       socket.trigger('update', { id: 'push-registrations', seq: 1, createdAt: 1,
         body: { t: 'account-change', entityIds: [ACCOUNT_PUSH_REGISTRATIONS_CHANGE_ENTITY_ID] } });
       expect(readAccountDeliveryPresence(scope)).toBeUndefined();
+      expect(receive).toHaveBeenLastCalledWith({ presence: null });
       await vi.waitFor(() => expect(readAccountDeliveryPresence(scope)?.pushTokens).toBe(true));
+      expect(receive).toHaveBeenLastCalledWith({ presence: expect.objectContaining({ pushTokens: true }) });
       socket.disconnect();
       expect(readAccountDeliveryPresence(scope)).toBeUndefined();
+      expect(receive).toHaveBeenLastCalledWith({ presence: null });
     } finally {
+      releaseHostObservation?.();
       await client.shutdown();
       http.mockRestore();
       vi.unstubAllEnvs();

@@ -20,7 +20,7 @@ import type { LiveActivityRemoteUpdateRequestV1 } from '@happier-dev/protocol';
 import { configuration } from '@/configuration'
 import { fetchSessionById, type RawSessionRecord } from '@/session/transport/http/sessionsHttp'
 import { readAccountSessionDeliveryMutedScopes } from './sessionDeliveryMuteTransport';
-import { readAccountDeliveryPresence } from '@/notifications/activity/accountDeliveryPresence';
+import { hasAccountDeliveryPresenceBinding, readAccountDeliveryPresence } from '@/notifications/activity/accountDeliveryPresence';
 import { readHeldAccountDeliveryMutes, readHeldSessionNotificationContext } from '@/notifications/activity/heldSessionNotificationFacts';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { NotificationQuestionAnswerV1Schema } from '@happier-dev/protocol/push/notificationQuestionActions';
@@ -179,8 +179,10 @@ export class PushNotificationClient {
     }
 
     readAccountSessionDeliveryMutedScopes(): ReturnType<typeof readAccountSessionDeliveryMutedScopes> {
-        return readHeldAccountDeliveryMutes(this.token, () => readAccountSessionDeliveryMutedScopes({ token: this.token,
-            serverHttpBaseUrl: this.baseUrl, accountId: readAccountIdFromToken(this.token) ?? '' }));
+        const scope = { token: this.token, serverHttpBaseUrl: this.baseUrl };
+        const read = () => readAccountSessionDeliveryMutedScopes({ ...scope, accountId: readAccountIdFromToken(this.token) ?? '' });
+        // A daemon-bound read already has a push owner. Its withdrawal must reach Home immediately.
+        return hasAccountDeliveryPresenceBinding(scope) ? read() : readHeldAccountDeliveryMutes(this.token, read);
     }
 
     /**

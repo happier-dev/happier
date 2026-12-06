@@ -1,5 +1,6 @@
 import axios from '@/api/client/credentialAxios';
 import { requestOriginHeaders } from '@/api/client/requestOrigin';
+import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID } from '@happier-dev/protocol/sessions/follow/changes';
 import {
@@ -12,10 +13,22 @@ import {
 
 type Scope = Readonly<{ token: string; serverHttpBaseUrl: string }>;
 const connected = new Map<string, () => AccountActivityDeliveryPresenceV1 | undefined>();
-const keyFor = (scope: Scope) => JSON.stringify([scope.token, scope.serverHttpBaseUrl.replace(/\/+$/, '')]);
+const keyFor = (scope: Scope) => JSON.stringify([scope.token, normalizeServerHttpBaseUrl(scope.serverHttpBaseUrl)]);
 
 export function readAccountDeliveryPresence(scope: Scope): AccountActivityDeliveryPresenceV1 | undefined {
   return connected.get(keyFor(scope))?.();
+}
+
+export function hasAccountDeliveryPresenceBinding(scope: Scope): boolean {
+  return connected.has(keyFor(scope));
+}
+
+export function bindAccountDeliveryPresence(scope: Scope, read: () => AccountActivityDeliveryPresenceV1 | undefined): () => void {
+  const key = keyFor(scope);
+  connected.set(key, read);
+  return () => {
+    if (connected.get(key) === read) connected.delete(key);
+  };
 }
 
 export function isAccountDeliveryPresenceEntity(entityId: string): boolean {
@@ -25,18 +38,23 @@ export function isAccountDeliveryPresenceEntity(entityId: string): boolean {
 
 /** One projection for the authenticated daemon transport. An unobserved fact
  * gives callers no basis for skipping the existing live transport. */
-export function createAccountDeliveryPresence(scope: Scope) {
-  const key = keyFor(scope);
+export function createAccountDeliveryPresence(scope: Scope, onChange?: (presence: AccountActivityDeliveryPresenceV1 | undefined) => void) {
   let snapshot: AccountActivityDeliveryPresenceV1 | undefined;
   let pending: AbortController | undefined;
   const read = () => snapshot;
-  connected.set(key, read);
+  const release = bindAccountDeliveryPresence(scope, read);
+  const publish = (next: AccountActivityDeliveryPresenceV1 | undefined) => {
+    if (snapshot === next) return;
+    snapshot = next;
+    onChange?.(next);
+  };
   const invalidate = () => {
     pending?.abort();
     pending = undefined;
-    snapshot = undefined;
+    publish(undefined);
   };
   return {
+    read,
     async refresh() {
       invalidate();
       const request = new AbortController();
@@ -52,7 +70,7 @@ export function createAccountDeliveryPresence(scope: Scope) {
           validateStatus: () => true,
         });
         if (pending === request && response.status === 200) {
-          snapshot = AccountActivityDeliveryPresenceV1Schema.safeParse(response.data).data;
+          publish(AccountActivityDeliveryPresenceV1Schema.safeParse(response.data).data);
         }
       } catch {
         // The incumbent read remains available on older Homes and after a failed observation.
@@ -62,7 +80,7 @@ export function createAccountDeliveryPresence(scope: Scope) {
     },
     dispose() {
       invalidate();
-      if (connected.get(key) === read) connected.delete(key);
+      release();
     },
   };
 }

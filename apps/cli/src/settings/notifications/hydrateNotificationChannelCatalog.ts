@@ -1,5 +1,7 @@
 import type { NotificationChannelCatalogSnapshotV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readAccountDeliveryPresence } from '@/notifications/activity/accountDeliveryPresence';
 import { beginActiveNotificationChannelCatalogRefresh, commitActiveNotificationChannelCatalog,
   getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -7,22 +9,41 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { createCliNotificationChannelStore } from './notificationChannelStore';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 
+function readBorrowedEmptyCatalog(token: string, serverHttpBaseUrl: string): NotificationChannelCatalogSnapshotV1 | undefined {
+  const revision = readAccountDeliveryPresence({ token, serverHttpBaseUrl })?.emptyNotificationChannelCatalogRevision;
+  if (revision != null) return { status: 'ready', revision, channels: [], diagnostics: [] };
+}
+
 /** The invocation holder, not the process-global Account, owns runner delivery. */
 export async function hydrateNotificationChannelCatalogForOperation(input: Readonly<{
   operationContext: SavedSecretOperationContextV1; signal?: AbortSignal; assertCurrent?(): Promise<void>; maintainSource?: false;
   cleanupActiveSource?: false;
 }>): Promise<NotificationChannelCatalogSnapshotV1> {
   const operation = input.operationContext;
-  const commit = async (catalog: NotificationChannelCatalogSnapshotV1) => {
+  const assertCurrent = async () => {
     input.signal?.throwIfAborted();
     await input.assertCurrent?.();
     const snapshot = operation.readSnapshot();
-    if (!snapshot || !await operation.isCurrent(input.signal)
-      || !await operation.commitNotificationChannelCatalog({ expectedSettingsVersion: snapshot.settingsVersion, catalog, signal: input.signal })) {
+    if (!snapshot || !await operation.isCurrent(input.signal)) {
+      throw Object.assign(new Error('Notification Account retired'), { code: 'scope-retired' });
+    }
+    input.signal?.throwIfAborted();
+    return snapshot;
+  };
+  const commit = async (catalog: NotificationChannelCatalogSnapshotV1) => {
+    const snapshot = await assertCurrent();
+    if (!await operation.commitNotificationChannelCatalog({ expectedSettingsVersion: snapshot.settingsVersion, catalog, signal: input.signal })) {
       throw Object.assign(new Error('Notification Account retired'), { code: 'scope-retired' });
     }
     input.signal?.throwIfAborted();
   };
+  const readBorrowed = () => readBorrowedEmptyCatalog(operation.credentials.token, operation.serverHttpBaseUrl);
+  if (input.cleanupActiveSource === false && readBorrowed()) {
+    try { await assertCurrent(); }
+    catch { return { status: 'unavailable', reason: input.signal?.aborted ? 'cancelled' : 'scope-retired' }; }
+    const borrowed = readBorrowed();
+    if (borrowed) return borrowed;
+  }
   const catalog = await createCliNotificationChannelStore({ credentials: operation.credentials,
     operationContext: operation, signal: input.signal }).readNotificationChannelCatalog(commit, { maintainSource: input.maintainSource,
     cleanupActiveSource: input.cleanupActiveSource });
@@ -56,6 +77,13 @@ export async function hydrateNotificationChannelCatalogForActiveAccount(input: R
   const current = () => getActiveAccountSettingsSnapshot()?.scopeKey === scopeKey
     && getActiveAccountSettingsSnapshotLifetimeToken() === lifetimeToken;
   if (!current() || resolveAccountSettingsScopeKey(input.credentials) !== scopeKey) return { status: 'unavailable', reason: 'scope-retired' };
+  if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
+  // The daemon can withdraw this fact independently of the Settings snapshot.
+  // Only an actual catalog read may populate the independently maintained facet.
+  if (input.cleanupActiveSource === false) {
+    const borrowed = readBorrowedEmptyCatalog(input.credentials.token, resolveServerHttpBaseUrl());
+    if (borrowed) return borrowed;
+  }
   const key = `${scopeKey}\0${lifetimeToken}\0${input.maintainSource ?? 'default'}\0${input.cleanupActiveSource ?? 'default'}`;
   const existing = inFlightActiveHydrations.get(key);
   if (existing) return await awaitWithSignal(existing, input.signal);

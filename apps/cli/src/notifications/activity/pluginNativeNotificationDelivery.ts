@@ -64,15 +64,17 @@ export function createPluginNativeNotificationDelivery(params: Readonly<{
     }
     const snapshot = getActiveAccountSettingsSnapshot();
     if (!snapshot || snapshot.scopeKey !== scopeKey) return none;
-    if (!snapshot.notificationChannelCatalog || snapshot.notificationChannelCatalog.status === 'loading') {
-      await hydrateNotificationChannelCatalogForActiveAccount({ credentials: params.credentials, signal, cleanupActiveSource: false });
-    }
+    const existing = snapshot.notificationChannelCatalog;
+    const hydrated = !existing || existing.status === 'loading'
+      ? await hydrateNotificationChannelCatalogForActiveAccount({ credentials: params.credentials, signal, cleanupActiveSource: false })
+      : undefined;
     if (!await isCurrent()) return none;
     const current = getActiveAccountSettingsSnapshot();
     if (!current) return none;
+    const catalog = current.notificationChannelCatalog;
     try {
       return await dispatchActivityNotificationAsync({ settings: current.settings, isCurrent,
-        notificationChannelCatalog: current.notificationChannelCatalog ?? { status: 'loading' },
+        notificationChannelCatalog: (catalog?.status === 'loading' ? hydrated ?? catalog : catalog ?? hydrated) ?? { status: 'loading' },
         event: { topic: 'plugin_notification', title: request.title, eventId: request.eventId, data,
           ...(request.body === undefined ? {} : { body: request.body }), ...(request.type ? { type: request.type } : {}) },
         pluginNotifications: null,

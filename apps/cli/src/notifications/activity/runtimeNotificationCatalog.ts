@@ -51,14 +51,16 @@ export function prepareRuntimeNotificationCatalogRead(params: RuntimeNotificatio
       if (!await observeCurrent(signal => operation.isCurrent(signal), params.signal)) throw new NotificationChannelCatalogUnavailableError('scope-retired');
       params.signal?.throwIfAborted();
       const existing = operation.readSnapshot()?.notificationChannelCatalog;
-      if (!existing || existing.status === 'loading') await hydrateNotificationChannelCatalogForOperation({ operationContext: operation, signal: params.signal,
-        cleanupActiveSource: false });
+      const hydrated = !existing || existing.status === 'loading'
+        ? await hydrateNotificationChannelCatalogForOperation({ operationContext: operation, signal: params.signal, cleanupActiveSource: false })
+        : undefined;
       params.signal?.throwIfAborted();
       const initialSnapshot = operation.readSnapshot();
       if (!initialSnapshot || !await observeCurrent(signal => operation.isCurrent(signal), params.signal)) throw new NotificationChannelCatalogUnavailableError('scope-retired');
       let snapshot = initialSnapshot;
       params.signal?.throwIfAborted();
-      const catalog = snapshot.notificationChannelCatalog;
+      const current = snapshot.notificationChannelCatalog;
+      const catalog = current?.status === 'loading' ? hydrated ?? current : current ?? hydrated;
       if (catalog?.status !== 'ready') throw new NotificationChannelCatalogUnavailableError(
         catalog?.status === 'unavailable' ? catalog.reason : catalog?.status === 'partial' ? 'catalog-incomplete' : 'loading');
       return { settings: snapshot.settings, channels: catalog.channels,
@@ -81,6 +83,7 @@ export function prepareRuntimeNotificationCatalogRead(params: RuntimeNotificatio
           operationContext: operation, signal: params.signal }) };
     }
     const incumbent = !params.notificationChannelCatalog && captured?.scopeKey ? { scopeKey: captured.scopeKey, lifetimeToken } : null;
+    let hydrated: NotificationChannelCatalogSnapshotV1 | undefined;
     if (incumbent && (!captured?.notificationChannelCatalog || captured.notificationChannelCatalog.status === 'loading')) {
       // Retain the Account lifetime across credential read and catalog publication.
       const assertIncumbent = async () => {
@@ -97,11 +100,13 @@ export function prepareRuntimeNotificationCatalogRead(params: RuntimeNotificatio
         throw new NotificationChannelCatalogUnavailableError('scope-retired');
       }
       // Delivery reads channels; source cleanup belongs to the daemon warm and Settings writers.
-      await hydrateNotificationChannelCatalogForActiveAccount({ credentials, ...incumbent, signal: params.signal, cleanupActiveSource: false });
+      hydrated = await hydrateNotificationChannelCatalogForActiveAccount({ credentials, ...incumbent, signal: params.signal, cleanupActiveSource: false });
       await assertIncumbent();
       captured = getActiveAccountSettingsSnapshot();
     }
-    const catalog = params.notificationChannelCatalog ?? captured?.notificationChannelCatalog ?? { status: 'loading' as const };
+    const current = captured?.notificationChannelCatalog;
+    const catalog = params.notificationChannelCatalog
+      ?? (current?.status === 'loading' ? hydrated ?? current : current ?? hydrated) ?? { status: 'loading' as const };
     if (catalog.status !== 'ready') throw new NotificationChannelCatalogUnavailableError(
       catalog.status === 'unavailable' ? catalog.reason : catalog.status === 'partial' ? 'catalog-incomplete' : 'loading');
     return { settings: captured?.settings ?? params.settings, channels: catalog.channels,
