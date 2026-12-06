@@ -284,7 +284,6 @@ const harness = vi.hoisted(() => {
   let requestShutdownRef: ((source: ShutdownSource, errorMessage?: string) => void) | null = null;
   let autoShutdownAfterAutomationStart = true;
   let daemonControlServerParams: unknown = null;
-  let machineSyncClientOverride: unknown = null;
   const axiosGet = vi.fn();
   const readAccountChangesCursor = vi.fn(async () => 0);
   const writeAccountChangesCursor = vi.fn(async () => {});
@@ -337,6 +336,7 @@ const harness = vi.hoisted(() => {
   // A stopped daemon can finish background startup after its mocked process.exit.
   // Give each test its own transport and listeners so that work stays with that client.
   function createMachineFixture() {
+    let machineSyncClientOverride: unknown = null;
     let machineConnectionStateListener: ((state: any) => void) | null = null;
     const machineUpdateListeners: Array<(update: any) => boolean | void> = [];
     const accountSettingsVersionHintListeners: Array<(hint: { settingsVersion: number | null; source: string }) => void> = [];
@@ -398,6 +398,10 @@ const harness = vi.hoisted(() => {
     };
     return {
       apiMachine,
+      // Capture the fixture when ApiClient.create reads this factory, before
+      // background machine registration can outlive a mocked process.exit.
+      machineSyncClient: vi.fn(() => machineSyncClientOverride ?? apiMachine),
+      setMachineSyncClientOverride: (client: unknown) => { machineSyncClientOverride = client; },
       machineUpdateListeners,
       accountSettingsVersionHintListeners,
       connectedServicesProjectionChangeListeners,
@@ -405,7 +409,6 @@ const harness = vi.hoisted(() => {
     };
   }
   let machineFixture = createMachineFixture();
-  const machineSyncClient = vi.fn(() => machineSyncClientOverride ?? machineFixture.apiMachine);
 
   const lockHandle = { release: vi.fn(async () => {}) };
 
@@ -430,9 +433,9 @@ const harness = vi.hoisted(() => {
     automationWorkerPause,
     automationWorkerResume,
     get apiMachine() { return machineFixture.apiMachine; },
-    machineSyncClient,
+    get machineSyncClient() { return machineFixture.machineSyncClient; },
     setMachineSyncClientOverride: (client: unknown) => {
-      machineSyncClientOverride = client;
+      machineFixture.setMachineSyncClientOverride(client);
     },
     axiosGet,
     readAccountChangesCursor,
@@ -1186,6 +1189,29 @@ describe('startDaemon automation wiring (integration)', () => {
     vi.restoreAllMocks();
     harness.setAutoShutdownAfterAutomationStart(true);
     harness.resetDaemonListeners();
+  });
+
+  it('keeps a retired API machine acquisition out of the next fixture connection listeners', async () => {
+    const { ApiClient } = await import('@/api/api');
+    const retiredApi = await ApiClient.create(automationCredentials);
+    harness.resetDaemonListeners();
+    const currentListener = vi.fn();
+    harness.apiMachine.onConnectionStateChange(currentListener);
+    const retiredClient = await retiredApi.machineSyncClient(createRegisteredMachine('machine-automation'));
+    const retiredListener = vi.fn();
+    retiredClient.onConnectionStateChange(retiredListener);
+    const state = {
+      phase: 'online' as const,
+      reason: 'initial_connect' as const,
+      attempt: 0,
+      nextRetryAt: null,
+      lastConnectedAt: Date.now(),
+      lastDisconnectedAt: null,
+      lastErrorMessage: null,
+    };
+    harness.emitMachineConnectionState(state);
+    expect(currentListener).toHaveBeenCalledWith(state);
+    expect(retiredListener).not.toHaveBeenCalled();
   });
 
   it('drains a stranded runtime-auth report through source authorization after publishing daemon state', async () => {
@@ -3917,10 +3943,12 @@ describe('startDaemon automation wiring (integration)', () => {
         ConnectedServiceRefreshCoordinator.prototype,
         'handleExternalCredentialUpdate',
       );
+      const { startConnectedServiceRefreshStartup } = await import('./connectedServices/startup/refreshStartup');
       const { startDaemon } = await import('./startDaemon');
       run = startDaemon();
       await waitForCondition(
-        () => harness.connectedServicesProjectionChangeListeners.length === 2 && runtimeRegistry !== null,
+        () => harness.connectedServicesProjectionChangeListeners.length === 2 && runtimeRegistry !== null
+          && vi.mocked(startConnectedServiceRefreshStartup).mock.results.length === 1,
         'Expected connected-services projection and runtime-registry composition',
       );
       const signal = new AbortController().signal;
