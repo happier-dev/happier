@@ -224,4 +224,120 @@ describe('useMachineDoctorSnapshotCollection', () => {
             source: 'cache',
         }));
     });
+
+    it('preserves state referential equality and avoids extra re-renders on no-op seed', async () => {
+        const { useMachineDoctorSnapshotCollection } = await import('./useMachineDoctorSnapshotCollection');
+        const target = { machineId: 'machine_1', serverId: 'srv_a' } as const;
+
+        let renderCount = 0;
+        const hook = await renderHook(() => {
+            renderCount += 1;
+            return useMachineDoctorSnapshotCollection({
+                machineDoctorSnapshotTargets: [target],
+                enabled: false,
+            });
+        });
+
+        await flushHookEffects({ cycles: 2, turns: 2 });
+
+        const mapBefore = hook.getCurrent().machineDoctorSnapshotByTargetKey;
+        const rendersBefore = renderCount;
+
+        await act(async () => {
+            hook.getCurrent().seedCachedMachineDoctorSnapshots();
+        });
+        await flushHookEffects({ cycles: 1, turns: 2 });
+
+        expect(hook.getCurrent().machineDoctorSnapshotByTargetKey).toBe(mapBefore);
+        expect(renderCount).toBe(rendersBefore);
+
+        writeCachedMachineDoctorSnapshot({
+            serverId: 'srv_a',
+            machineId: 'machine_1',
+            cachedAt: 555,
+            snapshot: {
+                capturedAt: '2026-04-07T10:11:16.000Z',
+                server: {
+                    activeServerId: 'srv_a',
+                    serverUrl: 'https://srv-a.example.test',
+                    publicServerUrl: 'https://srv-a.example.test',
+                    webappUrl: 'https://srv-a.example.test',
+                },
+                accountId: 'acct_1',
+                settings: {
+                    activeServerId: 'srv_a',
+                    servers: [],
+                    knownAccountIds: ['acct_1'],
+                },
+            },
+        });
+
+        await act(async () => {
+            hook.getCurrent().seedCachedMachineDoctorSnapshots();
+        });
+        await flushHookEffects({ cycles: 1, turns: 2 });
+
+        const mapAfterSeed = hook.getCurrent().machineDoctorSnapshotByTargetKey;
+        const rendersAfterSeed = renderCount;
+        expect(mapAfterSeed).not.toBe(mapBefore);
+
+        await act(async () => {
+            hook.getCurrent().seedCachedMachineDoctorSnapshots();
+        });
+        await flushHookEffects({ cycles: 1, turns: 2 });
+
+        expect(hook.getCurrent().machineDoctorSnapshotByTargetKey).toBe(mapAfterSeed);
+        expect(renderCount).toBe(rendersAfterSeed);
+    });
+
+    it('coalesces loading and settled state updates across a batch of targets', async () => {
+        const { useMachineDoctorSnapshotCollection } = await import('./useMachineDoctorSnapshotCollection');
+        const targets = [
+            { machineId: 'machine_1', serverId: 'srv_a' },
+            { machineId: 'machine_2', serverId: 'srv_a' },
+            { machineId: 'machine_3', serverId: 'srv_a' },
+        ] as const;
+
+        const resolvers: Array<(value: unknown) => void> = [];
+        machineCollectBugReportDiagnosticsMock.mockImplementation(() => new Promise((resolve) => {
+            resolvers.push(resolve);
+        }));
+
+        let renderCount = 0;
+        const hook = await renderHook(() => {
+            renderCount += 1;
+            return useMachineDoctorSnapshotCollection({
+                machineDoctorSnapshotTargets: targets,
+                enabled: false,
+            });
+        });
+
+        await flushHookEffects({ cycles: 2, turns: 2 });
+        const rendersBeforeBatch = renderCount;
+
+        let batchPromise: Promise<void> | undefined;
+        await act(async () => {
+            batchPromise = hook.getCurrent().fetchMachineDoctorSnapshots(targets);
+            await Promise.resolve();
+        });
+
+        expect(targets.map((target) => hook.getCurrent().readMachineDoctorSnapshotState(target)?.status))
+            .toEqual(['loading', 'loading', 'loading']);
+        const rendersAfterLoading = renderCount;
+        expect(rendersAfterLoading - rendersBeforeBatch).toBe(1);
+
+        for (const resolve of resolvers) {
+            await act(async () => {
+                resolve(null);
+                await Promise.resolve();
+            });
+        }
+        await act(async () => {
+            await batchPromise;
+        });
+
+        expect(targets.map((target) => hook.getCurrent().readMachineDoctorSnapshotState(target)?.status))
+            .toEqual(['error', 'error', 'error']);
+        expect(renderCount - rendersBeforeBatch).toBe(2);
+    });
 });

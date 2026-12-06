@@ -35,7 +35,7 @@ export type MachineDoctorSnapshotCollection = Readonly<{
 }>;
 
 function mergeSeededMachineDoctorSnapshots(
-    previous: Readonly<Record<string, MachineDoctorSnapshotState>>,
+    previous: Record<string, MachineDoctorSnapshotState>,
     seeded: Readonly<Record<string, MachineDoctorSnapshotState>>,
 ): Record<string, MachineDoctorSnapshotState> {
     let nextState: Record<string, MachineDoctorSnapshotState> | null = null;
@@ -60,7 +60,67 @@ function mergeSeededMachineDoctorSnapshots(
         nextState[targetKey] = seededState;
     }
 
-    return nextState ?? { ...previous };
+    return nextState ?? previous;
+}
+
+function isSameMachineDoctorSnapshotState(
+    left: MachineDoctorSnapshotState | undefined,
+    right: MachineDoctorSnapshotState,
+): boolean {
+    if (!left || left.status !== right.status) {
+        return false;
+    }
+    if (left.status === 'idle' || left.status === 'loading') {
+        return true;
+    }
+    if (left.status === 'error' && right.status === 'error') {
+        return left.detail === right.detail;
+    }
+    if (left.status === 'ready' && right.status === 'ready') {
+        return left.cachedAt === right.cachedAt
+            && left.source === right.source
+            && left.snapshot === right.snapshot;
+    }
+    return false;
+}
+
+function markMachineDoctorSnapshotsLoading(
+    previous: Record<string, MachineDoctorSnapshotState>,
+    targetKeys: readonly string[],
+): Record<string, MachineDoctorSnapshotState> {
+    let nextState: Record<string, MachineDoctorSnapshotState> | null = null;
+
+    for (const targetKey of targetKeys) {
+        const previousState = previous[targetKey];
+        if (previousState?.status === 'ready' || previousState?.status === 'loading') {
+            continue;
+        }
+        if (!nextState) {
+            nextState = { ...previous };
+        }
+        nextState[targetKey] = { status: 'loading' };
+    }
+
+    return nextState ?? previous;
+}
+
+function applyMachineDoctorSnapshotResults(
+    previous: Record<string, MachineDoctorSnapshotState>,
+    results: readonly (readonly [string, MachineDoctorSnapshotState])[],
+): Record<string, MachineDoctorSnapshotState> {
+    let nextState: Record<string, MachineDoctorSnapshotState> | null = null;
+
+    for (const [targetKey, nextStatus] of results) {
+        if (isSameMachineDoctorSnapshotState(previous[targetKey], nextStatus)) {
+            continue;
+        }
+        if (!nextState) {
+            nextState = { ...previous };
+        }
+        nextState[targetKey] = nextStatus;
+    }
+
+    return nextState ?? previous;
 }
 
 export function useMachineDoctorSnapshotCollection(input: UseMachineDoctorSnapshotCollectionInput): MachineDoctorSnapshotCollection {
@@ -107,6 +167,8 @@ export function useMachineDoctorSnapshotCollection(input: UseMachineDoctorSnapsh
     } = useMachineDoctorSnapshot();
 
     const [machineDoctorSnapshotByTargetKey, setMachineDoctorSnapshotByTargetKey] = React.useState<Record<string, MachineDoctorSnapshotState>>(() => ({}));
+    const snapshotByTargetKeyRef = React.useRef(machineDoctorSnapshotByTargetKey);
+    snapshotByTargetKeyRef.current = machineDoctorSnapshotByTargetKey;
     const normalizedMachineRefs = React.useMemo(
         () => resolvedMachineRefs.map((target) => ({
             machineId: target.machineId,
@@ -139,6 +201,9 @@ export function useMachineDoctorSnapshotCollection(input: UseMachineDoctorSnapsh
 
     const seedCachedMachineDoctorSnapshots = React.useCallback(() => {
         const next = seedMachineDoctorSnapshotState(machineTargetsRef.current);
+        if (mergeSeededMachineDoctorSnapshots(snapshotByTargetKeyRef.current, next) === snapshotByTargetKeyRef.current) {
+            return;
+        }
         setMachineDoctorSnapshotByTargetKey((prev) => mergeSeededMachineDoctorSnapshots(prev, next));
     }, [machineDoctorTargetsByKeyValue, seedMachineDoctorSnapshotState]);
 
@@ -153,36 +218,35 @@ export function useMachineDoctorSnapshotCollection(input: UseMachineDoctorSnapsh
         machineDoctorSnapshotByTargetKey[buildMachineDoctorSnapshotTargetKey(target)] ?? null
     ), [machineDoctorSnapshotByTargetKey]);
 
-    const fetchMachineDoctorSnapshotForTarget = React.useCallback(async (target: MachineDoctorSnapshotTarget) => {
-        const targetKey = buildMachineDoctorSnapshotTargetKey(target);
-
-        setMachineDoctorSnapshotByTargetKey((prev) => {
-            const previousState = prev[targetKey];
-            if (previousState?.status === 'ready') {
-                return prev;
-            }
-
-            return {
-                ...prev,
-                [targetKey]: { status: 'loading' },
-            };
-        });
-
-        const nextStatus = await fetchMachineDoctorSnapshot({
-            machineId: target.machineId,
-            serverId: target.serverId,
-            timeoutMs,
-        });
-
-        setMachineDoctorSnapshotByTargetKey((prev) => ({
-            ...prev,
-            [targetKey]: nextStatus,
+    const fetchMachineDoctorSnapshots = React.useCallback(async (targets: readonly MachineDoctorSnapshotTarget[]) => {
+        if (targets.length === 0) {
+            return;
+        }
+        const entries = targets.map((target) => ({
+            target,
+            targetKey: buildMachineDoctorSnapshotTargetKey(target),
         }));
+
+        setMachineDoctorSnapshotByTargetKey((prev) => markMachineDoctorSnapshotsLoading(
+            prev,
+            entries.map((entry) => entry.targetKey),
+        ));
+
+        const results = await Promise.all(entries.map(async ({ target, targetKey }) => [
+            targetKey,
+            await fetchMachineDoctorSnapshot({
+                machineId: target.machineId,
+                serverId: target.serverId,
+                timeoutMs,
+            }),
+        ] as const));
+
+        setMachineDoctorSnapshotByTargetKey((prev) => applyMachineDoctorSnapshotResults(prev, results));
     }, [fetchMachineDoctorSnapshot, timeoutMs]);
 
-    const fetchMachineDoctorSnapshots = React.useCallback(async (targets: readonly MachineDoctorSnapshotTarget[]) => {
-        await Promise.all(targets.map(fetchMachineDoctorSnapshotForTarget));
-    }, [fetchMachineDoctorSnapshotForTarget]);
+    const fetchMachineDoctorSnapshotForTarget = React.useCallback(async (target: MachineDoctorSnapshotTarget) => {
+        await fetchMachineDoctorSnapshots([target]);
+    }, [fetchMachineDoctorSnapshots]);
 
     React.useEffect(() => {
         if (!enabled || normalizedPrefetchMachineRefs.length === 0) return;
