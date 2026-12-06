@@ -563,6 +563,14 @@ Deployment and Sandbox/Machine create. For birth use the registry's `small`
 and `large` fixtures, respectively. A missing capture is reported as
 `not-run`.
 
+Machine creation and enrollment flows are fixture-side and take their capture
+through `--observations`: `machineEnroll` (Add This Computer through daemon
+ready), `managedMachineCreate` (managed cloud Machine through daemon ready),
+`sandboxCreate` (provider Sandbox through inspect, exec and cleanup),
+`teamRunnerLifecycle` (Team Runner enrollment, offer, admission and retirement)
+and `machineEnrollmentVariants` (SSH, hosted, external provider and managed
+wake). Each flow's `steps` name the window to capture.
+
 Derive ceilings with the census `--write-budgets` on at least two comparable
 runs. Use `--budgets FILE` with the suite to check the measured fixture.
 Use exact Home/daemon/session-host measurements as post-commit inputs and
@@ -897,7 +905,10 @@ and `idleHidden` (Home for `--idle-ms`, default 5 min; hidden = the page's own
 visibility override plus `visibilitychange`, because headless Chromium keeps a
 background tab visible), `resume` (hidden for `--away-ms`, then only the return
 is counted), `workflows`, `workflow` (`--workflow=<id>`), `workflowRun`
-(`--workflow-run=<runId>`), `sessionShort` (`--session-short=<id>`) and `stream`
+(`--workflow-run=<runId>`), `machine`, `machineProcesses` and `machineServices`
+(`--machine=<machineId>`; each opens its named tab, because the page otherwise
+reopens the tab the browser last used), `machineUpdates`, `machineActivity`,
+`machineAdd`, `sessionShort` (`--session-short=<id>`) and `stream`
 (sends the fake Claude's `lsl 1 200 30` long-stream prompt, or `--stream-prompt`,
 so bytes per streamed delta are known; `firstTextMs` is send → first streamed
 text). `--throttle=3gslow|3g|4g|slow4g` applies WebPageTest connectivity

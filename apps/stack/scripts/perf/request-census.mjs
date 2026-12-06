@@ -14,7 +14,7 @@ import { deflateRawSync } from 'node:zlib';
 import { randomBytes } from 'node:crypto';
 import { RPC_METHODS } from '../../../../packages/protocol/src/rpc/methods.ts';
 import { compactRequestOriginFrame, encodeRequestOrigin, readRequestOrigin, REQUEST_ORIGIN_HEADER } from '../../../../packages/protocol/src/telemetryRequestOrigin.ts';
-import { browserJourneyNames, controlledIdleWindowMs, journeys, readJourneyDefinition } from './journeys/registry.mjs';
+import { browserJourneyNames, browserJourneyPath, controlledIdleWindowMs, journeys, readJourneyDefinition } from './journeys/registry.mjs';
 import { bindJourneyBrowser, runBrowserJourneyStep } from './journeys/browser-steps.mjs';
 import { networkRouteClass, requestFingerprint, safeUrl, socketFrameClassification } from './analysis.mjs';
 
@@ -681,9 +681,10 @@ async function runAttached(options, cdp) {
   await measure('idle60', async () => { await push(cdp, '/'); await delay(60000); return {}; });
   const measureRoutes = async home => {
     for (const [flow, { browser }] of Object.entries(journeys)) {
-      if (!browser?.path || (browser.path === '/') !== home || (browser.option && !options[browser.option])) continue;
+      const path = browserJourneyPath(browser, options);
+      if (!path || (browser.path === '/') !== home) continue;
       await measure(flow, async () => {
-        await push(cdp, browser.path + (browser.option ? encodeURIComponent(options[browser.option]) : ''));
+        await push(cdp, path);
         const readyMs = browser.readiness && await waitFor(cdp, `[...document.querySelectorAll(${JSON.stringify(browser.readiness)})].some(e => e.getClientRects().length > 0)`, maxMs);
         if (readyMs === null) throw new Error('flow readiness element did not render');
         return { ...(browser.readiness ? { readyMs } : {}), ...(await settle()) };

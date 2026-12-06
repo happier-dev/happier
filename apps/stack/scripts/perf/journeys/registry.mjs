@@ -3,6 +3,10 @@ import { readFile } from 'node:fs/promises';
 const phases = (start, end) => ({ start, end });
 export const controlledIdleWindowMs = 300_000;
 const route = (path, readiness) => ({ path, readiness });
+
+// A Machine page otherwise reopens the tab this browser last remembered, so each flow names its tab.
+const machineTab = tab => ({ path: '/machines/', option: 'machine', query: `?tab=${tab}`,
+  readiness: `[data-testid="machine-page-tab-body.${tab}"]` });
 const machineSubPage = (page, readiness) => ({ path: '/machines/', option: 'machine', query: `/${page}`, readiness });
 
 const surfaceOpen = (metric, browser) => ({
@@ -45,6 +49,13 @@ export const journeys = Object.freeze({
   'A10-open': { browser: { definition: true } },
   A10: { browser: { definition: true, fixtureOverride: true } },
   machines: { core: true, browser: route('/machines', '[data-testid="machines.index.collection:stage"]') },
+  machine: { browser: machineTab('overview') },
+  machineProcesses: { browser: machineTab('processes') },
+  machineServices: { browser: machineTab('services') },
+  machineUpdates: { browser: route('/machines/updates', '[data-testid="machines.updates.list"], [data-testid="machines.updates.empty"]') },
+  machineActivity: { browser: route('/machines/activity',
+    '[data-testid="machines.activity.card"], [data-testid="machines.activity.empty"], [data-testid="machines.activity.partialEmpty"]') },
+  machineAdd: { browser: route('/settings/machines/add', '[data-testid="settings.machines.draft.form"]') },
   machinePresets: { browser: route('/machines/presets', '[data-testid="machine-presets.empty"], [data-testid="machine-presets.table"]') },
   machineDoctor: { browser: machineSubPage('doctor', '[data-testid="machine-runtime-inventory-summary"]') },
   machineDetails: { browser: machineSubPage('details', '[data-testid="machine-detail-remove"]') },
@@ -117,7 +128,16 @@ export const journeys = Object.freeze({
   automationEventTrigger: { steps: ['emit Automation Event trigger', 'observe Automation Run settlement'] },
   channelInboundDelivery: { steps: ['deliver inbound Channel message', 'observe Session delivery receipt'] },
   deploymentCreate: { core: true, steps: ['create Deployment with enrolled Machine', 'observe operational receipt'] },
-  sandboxCreate: { core: true, steps: ['create Sandbox or managed Machine', 'observe availability receipt'] },
+  sandboxCreate: { core: true, steps: ['create a Sandbox through its provider', 'observe the ready receipt and run one inspect and exec on it',
+    'remove the Sandbox and observe cleanup'] },
+  machineEnroll: { steps: ['start Add This Computer from the signed-in app', 'approve the CLI request and install the daemon',
+    'observe the daemon ready and the Machine row usable'] },
+  managedMachineCreate: { steps: ['create a managed cloud Machine through its provider setup', 'observe provisioning and enrollment of that exact Machine',
+    'observe its daemon ready and the Machine usable'] },
+  teamRunnerLifecycle: { steps: ['install and enroll a Team Runner', 'observe its offer and availability count for a Team member',
+    'admit work onto its capacity', 'retire the Runner through its lifecycle'] },
+  machineEnrollmentVariants: { steps: ['enroll an existing host over SSH', 'enroll a hosted allocation and an external provider Machine',
+    'wake a stopped managed Machine', 'observe Machine RPC and a usable runtime for each path'] },
   homeTeamsVisibilityPolicy: { browser: { definition: true, fixtureOverride: true } },
   publicPlansFixtureResponse: { browser: { definition: true, fixtureOverride: true } },
   sessionTerminalFirstOutput: { browser: { definition: true, fixtureOverride: true } },
@@ -165,6 +185,15 @@ export function registeredBudgets(fixture, names) {
 }
 
 export const browserJourneyNames = Object.keys(journeys).filter(name => journeys[name].browser);
+
+/** The route a browser journey opens, or null when its required option was not supplied. */
+export function browserJourneyPath(browser, options) {
+  if (!browser?.path) return null;
+  if (!browser.option) return browser.path;
+  const value = options[browser.option];
+  if (!value) return null;
+  return browser.path + encodeURIComponent(value) + (browser.query ?? '');
+}
 
 export function adeMetric(metric) {
   return Object.values(journeys).find(journey => journey.ade?.metric === metric)?.ade;

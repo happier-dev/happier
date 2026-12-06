@@ -254,3 +254,47 @@ test('M01, M05, and M08 machine subpage and daemon-backed flows are registered w
   assert.equal(res.code, 0, res.stderr);
   assert.equal(JSON.parse(await readFile(out, 'utf8')).flows.machineDoctor.requestDetails[0].endpoint, 'POST /v1/machines/m1/rpc');
 });
+
+test('Machine page flows open their exact tab for --machine and project through perf run', async t => {
+  const { browserJourneyPath, journeys } = await import('./journeys/registry.mjs');
+  // The page otherwise reopens the tab this browser last remembered, so each flow names its tab.
+  assert.equal(browserJourneyPath(journeys.machine.browser, { machine: 'm 1' }), '/machines/m%201?tab=overview');
+  assert.equal(browserJourneyPath(journeys.machineProcesses.browser, { machine: 'm1' }), '/machines/m1?tab=processes');
+  assert.equal(browserJourneyPath(journeys.machineServices.browser, { machine: 'm1' }), '/machines/m1?tab=services');
+  assert.equal(browserJourneyPath(journeys.machine.browser, {}), null, 'a parameterized flow is not run without its option');
+  assert.equal(browserJourneyPath(journeys.machineUpdates.browser, {}), '/machines/updates');
+  assert.equal(browserJourneyPath(journeys.workflowRun.browser, { 'workflow-run': 'r1' }), '/workflows/runs/r1');
+  const temp = await createTempFixture(t, { prefix: 'perf-machine-flows-' });
+  const script = fileURLToPath(new URL('./perf.mjs', import.meta.url));
+  const input = temp.path('capture.json');
+  const out = temp.path('report.json');
+  await writeFile(input, JSON.stringify({ fixture: 'small', flows: { machineProcesses: {
+    requests: [{ method: 'POST', url: '/v1/machines/m1/rpc', process: 'ui', origin: '1;ui;machines;open;MachineProcessesTab.tsx#load;',
+      trigger: 'route-open', phase: 'action', requestBytes: 10, decodedBytes: 20, encodedBytes: 30, sqlStatements: 0, durationMs: 5 }],
+    frames: [], windowMs: 30, readyMs: 12,
+  } } }));
+  const res = await runNodeCapture([script, 'run', '--suite', 'requests', '--flow', 'machineProcesses', '--machine', 'm1', '--observations', input, '--out', out]);
+  assert.equal(res.code, 0, res.stderr);
+  const saved = JSON.parse(await readFile(out, 'utf8')).flows.machineProcesses;
+  assert.deepEqual([saved.status, saved.requests], ['ok', 1]);
+});
+
+test('Machine enrollment, managed creation and Team Runner flows project fixture-side captures through perf run', async t => {
+  const { journeys } = await import('./journeys/registry.mjs');
+  for (const flow of ['machineEnroll', 'managedMachineCreate', 'sandboxCreate', 'teamRunnerLifecycle', 'machineEnrollmentVariants']) {
+    assert.ok(journeys[flow]?.steps?.length >= 3, `${flow} names its whole fixture-side flow`);
+  }
+  const temp = await createTempFixture(t, { prefix: 'perf-machine-enroll-' });
+  const script = fileURLToPath(new URL('./perf.mjs', import.meta.url));
+  const input = temp.path('capture.json');
+  const out = temp.path('report.json');
+  await writeFile(input, JSON.stringify({ fixture: 'small', flows: { machineEnroll: {
+    requests: [{ method: 'POST', url: '/v1/auth/account/request', process: 'cli', origin: '1;cli;machines;enroll;auth.ts#request;',
+      trigger: 'command', phase: 'action', requestBytes: 10, decodedBytes: 20, encodedBytes: 30, sqlStatements: 1, durationMs: 5 }],
+    frames: [], windowMs: 30,
+  } } }));
+  const res = await runNodeCapture([script, 'run', '--suite', 'requests', '--flow', 'machineEnroll', '--observations', input, '--out', out]);
+  assert.equal(res.code, 0, res.stderr);
+  const saved = JSON.parse(await readFile(out, 'utf8')).flows.machineEnroll;
+  assert.deepEqual([saved.status, saved.requests], ['ok', 1]);
+});
