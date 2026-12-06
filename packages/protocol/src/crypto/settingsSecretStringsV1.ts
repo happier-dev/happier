@@ -12,7 +12,7 @@ import {
   type AccountScopedCryptoMaterial,
   type AccountScopedContentCryptoMaterial,
 } from './accountScopedCipher.js';
-import { deriveKey } from './keyDerivation.js';
+import { deriveAccountScopedCipherKeyV2, deriveKey } from './keyDerivation.js';
 import {
   EncryptedStringV1Schema,
   EncryptedStringV2Schema,
