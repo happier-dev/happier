@@ -34,7 +34,6 @@ import {
   readQualifiedConnectedAccountConfigurationV4,
   readQualifiedConnectedAccountCredentialV4,
 } from '@/api/client/qualifiedConnectedAccountApi';
-import { requireAccountEncryptionCredentials } from '@/api/client/encryptionKey';
 import type { AccountEncryptionModeReadOptions, ConnectedServiceAccountEncryptionMode } from '@/api/client/connectedServiceCredentialApi';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type {
@@ -42,6 +41,9 @@ import type {
 } from '@/api/clientCompatibility/sessionSyncPendingInputServerContract';
 import { logger } from '@/ui/logger';
 import type { StoredCredentials } from '@/persistence';
+import { requireConnectedAccountCryptoMaterial as requireCryptoMaterial,
+  resolveConnectedAccountCryptoMaterial as cryptoMaterial,
+  sealConnectedAccountCredentialForWrite } from './accountScopedCryptoMaterial';
 import {
   commitActiveConnectedAccountCatalog,
   getActiveAccountSettingsSnapshot,
@@ -134,26 +136,6 @@ function parsePhysicalConfigurationRecord(input: Readonly<{
     input.content,
     input.revision,
     input.scope,
-  );
-}
-
-function cryptoMaterial(
-  credentials: StoredCredentials,
-): AccountScopedCryptoMaterial | null {
-  if (!credentials.encryption) return null;
-  return credentials.encryption.type === 'legacy'
-    ? { type: 'legacy', secret: credentials.encryption.secret }
-    : { type: 'dataKey', machineKey: credentials.encryption.machineKey };
-}
-
-function requireCryptoMaterial(
-  credentials: StoredCredentials,
-  material: AccountScopedCryptoMaterial | null,
-): AccountScopedCryptoMaterial {
-  if (material) return material;
-  requireAccountEncryptionCredentials(credentials);
-  throw new Error(
-    'Account encryption credentials unexpectedly resolved without crypto material',
   );
 }
 
@@ -778,7 +760,9 @@ export function createQualifiedConnectedAccountDaemonPersistence(
           return 'applied';
         },
         resolveAccountMode: usage => resolveAccountMode(usage ? { usage } : undefined),
-        seal: (kind, accountMode, payload) => sealContent({ kind, accountMode, credentials: params.credentials, material, payload, randomBytes }),
+        seal: (kind, accountMode, payload) => kind === 'credential' && accountMode === 'e2ee'
+          ? sealConnectedAccountCredentialForWrite({ credentials: params.credentials, payload, randomBytes })
+          : sealContent({ kind, accountMode, credentials: params.credentials, material, payload, randomBytes }),
         open: (kind, accountMode, envelope) => openContent({ kind, accountMode, credentials: params.credentials, material, envelope }),
         parseConfigurationContent: (content, revision) => configurationContent(parsePhysicalConfigurationRecord({ content, revision, scope: 'account' })),
         mutateCredential: (mutation, request) => executeNegotiatedOperation({

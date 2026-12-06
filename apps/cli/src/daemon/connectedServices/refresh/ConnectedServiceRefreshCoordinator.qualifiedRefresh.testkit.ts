@@ -23,6 +23,7 @@ import {
   ConnectedServiceCredentialRevisionV1Schema,
   ConnectedServiceBindingsV2IngressSchema,
 } from '@happier-dev/protocol';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import type { ApiClient } from '@/api/api';
 import type { Credentials } from '@/persistence';
 import { createPluginReloadController, type PluginReloadController } from '@/plugins/runtime/reload/controller';
@@ -43,6 +44,7 @@ const now = 1_000_000;
 export async function createBuiltInQualifiedRefreshHarness(input: Readonly<{
   runAccountOperation?: ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]['runAccountOperation'];
   primaryAccountId?: string;
+  accountMode?: 'plain' | 'e2ee';
   controller?: PluginReloadController;
   happyHomeDir?: string;
   runtimeRegistry?: ConnectedServiceRuntimeRegistry;
@@ -66,13 +68,9 @@ export async function createBuiltInQualifiedRefreshHarness(input: Readonly<{
   const ownsHome = input.happyHomeDir === undefined;
   const happyHomeDir = input.happyHomeDir ?? await mkdtemp(join(tmpdir(), 'happier-qualified-refresh-'));
   const controller = input.controller ?? createPluginReloadController({ happyHomeDir });
-  const credentials: Credentials = {
-    token: 'happier-token',
-    encryption: {
-      type: 'legacy',
-      secret: new Uint8Array(32).fill(8),
-    },
-  };
+  const accountMode = input.accountMode ?? 'plain';
+  const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(8) };
+  const credentials: Credentials = { token: 'happier-token', encryption: material };
   let qualifiedAuthenticationModeId = 'oauth';
   let qualifiedRevision = firstRevision;
   let qualifiedHealth: ConnectedServiceCredentialHealthV1 | undefined;
@@ -81,7 +79,8 @@ export async function createBuiltInQualifiedRefreshHarness(input: Readonly<{
   };
   let qualifiedContent = sealQualifiedConnectedAccountContentEnvelope({
     kind: 'credential',
-    accountMode: 'plain',
+    accountMode,
+    material,
     payload: {
       v: 1,
       values: {
@@ -147,7 +146,7 @@ export async function createBuiltInQualifiedRefreshHarness(input: Readonly<{
     if (credential.revisionSemantics !== 'revisioned') throw new Error('Work fixture credential must be revisioned');
     return credential;
   });
-  const getAccountEncryptionMode = vi.fn(async () => 'plain' as const);
+  const getAccountEncryptionMode = vi.fn(async () => accountMode);
   const establishedRuntimeOwner =
     createQualifiedConnectedAccountEstablishedRuntimeOwner({
       reloadController: controller,
@@ -208,7 +207,8 @@ export async function createBuiltInQualifiedRefreshHarness(input: Readonly<{
     }
     const plaintext = openQualifiedConnectedAccountContentEnvelope({
       kind: 'credential',
-      accountMode: 'plain',
+      accountMode,
+      material: { ...material, contentRoot: deriveAccountContentRootV2(material.secret) },
       envelope: mutation.content,
     });
     const opened =

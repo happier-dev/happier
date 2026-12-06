@@ -1,10 +1,14 @@
 import axios from 'axios';
 import { logger } from '@/ui/logger';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import nacl from 'tweetnacl';
 import { z } from 'zod/mini';
 import {
   CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1,
   accountSettingsParse,
+  createAccountScopedCryptoMaterialSnapshotV1,
   ConnectedServiceCredentialRecordV1Schema,
   FeaturesResponseSchema,
   QualifiedConnectedAccountCredentialPayloadV1Schema,
@@ -109,6 +113,8 @@ const ReleasedCredentialRecordSchema = z.discriminatedUnion('kind', [
 ]);
 
 describe('createQualifiedConnectedAccountDaemonPersistence', () => {
+  afterEach(() => vi.restoreAllMocks());
+
   it('preserves the retired Account reason for service configuration reads and writes', async () => {
     const persistence = createQualifiedConnectedAccountDaemonPersistence({
       credentials: { token: 'retired-account-fixture', encryption: null },
@@ -637,6 +643,52 @@ describe('createQualifiedConnectedAccountDaemonPersistence', () => {
     expect(mutateCredential).toHaveBeenCalledTimes(1);
   });
 
+  it('writes a qualified credential in the switched Account format through daemon settlement', async () => {
+    const secret = new Uint8Array(32).fill(8);
+    const material = { type: 'legacy' as const, secret };
+    const snapshot = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material });
+    const contentKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint);
+    vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+      expect(url).toEqual(expect.stringContaining('/v1/account/encryption/currentness'));
+      return { status: 200, data: { mode: 'e2ee', version: 1, updatedAt: 940,
+        signingKeyFingerprint: null, contentKeyFingerprint, accountScopedWriteV2At: 940 } };
+    });
+    const mutateCredential = vi.fn(async (_input: Readonly<{ token: string; mutation: unknown }>) =>
+      ({ success: true as const, credentialRevision: 'credential-1', configurationRevision: null }));
+    const persistence = createQualifiedConnectedAccountDaemonPersistence({
+      credentials: { token: 'token-1', encryption: material },
+      getAccountEncryptionMode: async () => 'e2ee',
+      mutateCredential,
+      readCredential: async () => null,
+      readConfiguration: async () => null,
+      mutateConfiguration: vi.fn(),
+      secrets: { admit: async () => undefined, has: async () => false, read: async () => null },
+      randomBytes: (length) => new Uint8Array(length).fill(7),
+    });
+
+    await expect(persistence.attempts.settlement.settle({
+      intent: 'connect',
+      service,
+      accountId: account.accountId,
+      authenticationModeId: 'manual',
+      directExportContract: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1,
+      contributionContractVersion: 'artifact-acme-1',
+      expectedCredentialRevision: null,
+      expectedCredentialConfigurationRevision: null,
+      expectedConfigurationRevision: 'unconfigured',
+      sourceCustody: managedCustody(),
+      stagedCredentials: { accessToken: 'access-1', refreshToken: 'refresh-1' },
+      displayName: 'Person',
+      scopes: [],
+    })).resolves.toEqual({ status: 'connected', account });
+    const mutation = QualifiedConnectedAccountCredentialMutationV4Schema.parse(mutateCredential.mock.calls[0]?.[0].mutation);
+    expect(mutation.content).toMatchObject({ t: 'encrypted', c: expect.stringMatching(/^pqc2:/) });
+    expect(openQualifiedConnectedAccountContentEnvelope({
+      kind: 'credential', accountMode: 'e2ee', envelope: mutation.content,
+      material: { ...material, contentRoot: deriveAccountContentRootV2(secret) },
+    })).toEqual({ v: 1, values: { accessToken: 'access-1', refreshToken: 'refresh-1' } });
+  });
+
   it('writes a mapped built-in V4 credential with the exact old-CLI plaintext root', async () => {
     const builtInService = Object.freeze({
       pluginId: 'happier.voice.openai',
@@ -808,6 +860,13 @@ describe('createQualifiedConnectedAccountDaemonPersistence', () => {
       stagedCredentials,
     }) => {
       const machineKey = new Uint8Array(32).fill(8);
+      const publicKey = nacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+      vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+        expect(url).toEqual(expect.stringContaining('/v1/account/encryption/currentness'));
+        return { status: 200, data: { mode: 'e2ee', version: 1, updatedAt: 1,
+          signingKeyFingerprint: null, contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(publicKey),
+          accountScopedWriteV2At: null } };
+      });
       const mutateCredential = vi.fn(async (input: Readonly<{
         token: string;
         mutation: unknown;
@@ -839,7 +898,7 @@ describe('createQualifiedConnectedAccountDaemonPersistence', () => {
           token: 'token-1',
           encryption: {
             type: 'dataKey',
-            publicKey: new Uint8Array(32).fill(7),
+            publicKey,
             machineKey,
           },
         },

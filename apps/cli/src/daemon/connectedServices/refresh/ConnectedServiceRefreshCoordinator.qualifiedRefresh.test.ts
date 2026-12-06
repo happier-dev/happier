@@ -1,5 +1,7 @@
 import { mutateQualifiedConnectedAccountCredentialHealthV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import axios from 'axios';
+import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { ConnectedServiceSpawnCredentialRefreshError } from '../resolveConnectedServiceAuthForSpawn';
 import { buildConnectedServiceCredentialRefreshSpawnErrorResult } from '../diagnostics/buildConnectedServiceDiagnosticSpawnErrorResult';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -218,6 +220,29 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
     },
   );
 
+  it('writes V4 credential bytes with the switched Account policy after refresh', async () => {
+    const harness = await createBuiltInQualifiedRefreshHarness({ accountMode: 'e2ee' });
+    createdRegistries.push(harness);
+    const snapshot = createAccountScopedCryptoMaterialSnapshotV1({
+      accountEncryptionMode: 'e2ee', material: harness.credentials.encryption,
+    });
+    const contentKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint);
+    vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+      expect(url).toEqual(expect.stringContaining('/v1/account/encryption/currentness'));
+      return { status: 200, data: { mode: 'e2ee', version: 1, updatedAt: 940,
+        signingKeyFingerprint: null, contentKeyFingerprint, accountScopedWriteV2At: 940 } };
+    });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      access_token: 'access-new', refresh_token: 'refresh-new', expires_in: 3600,
+    }), { status: 200, headers: { 'content-type': 'application/json' } })));
+    await expect(harness.coordinator.refreshQualifiedConnectedAccountCredentialForRequestAuth({
+      account: harness.account, expectedCredentialRevision: harness.firstRevision,
+    })).resolves.toBe(true);
+    expect(await harness.readCredential()).toMatchObject({
+      credentialRevision: harness.secondRevision,
+      content: { t: 'encrypted', c: expect.stringMatching(/^pqc2:/) },
+    });
+  });
   it('publishes successful refresh health when the caller cancels at credential persistence', async () => {
     const harness = await createBuiltInQualifiedRefreshHarness();
     createdRegistries.push(harness);

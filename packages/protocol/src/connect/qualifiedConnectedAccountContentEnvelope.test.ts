@@ -8,6 +8,7 @@ import {
   sealQualifiedConnectedAccountContentEnvelope,
 } from './qualifiedConnectedAccountContentEnvelope.js';
 import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
+import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '../crypto/accountScopedCipherEnvelope.js';
 
 const material = {
   type: 'dataKey' as const,
@@ -15,6 +16,22 @@ const material = {
 };
 
 describe('qualified Connected Account content-envelope codec', () => {
+  it.each(['credential', 'attempt', 'configuration'] as const)(
+    'uses the admitted write policy for %s and keeps both formats readable', kind => {
+      const root = new Uint8Array(32).fill(13);
+      const payload = { v: 1, values: { token: 'fixture-token' } };
+      const prior = { kind, accountMode: 'e2ee' as const,
+        material: { ...material, contentRoot: root }, payload, randomBytes: (length: number) => new Uint8Array(length).fill(11) };
+      const before = sealQualifiedConnectedAccountContentEnvelope(prior);
+      const switched = { ...prior, accountScopedWriteV2At: 940 };
+      const after = sealQualifiedConnectedAccountContentEnvelope(switched);
+      expect(before.t === 'encrypted' && before.c.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)).toBe(false);
+      expect(after.t === 'encrypted' && after.c.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)).toBe(true);
+      expect(openQualifiedConnectedAccountContentEnvelope({ ...prior, envelope: before })).toEqual(payload);
+      const currentOnly = { ...prior, material: { type: 'contentRoot' as const, contentRoot: root } };
+      expect(openQualifiedConnectedAccountContentEnvelope({ ...currentOnly, envelope: after })).toEqual(payload);
+  });
+
   it.each(['plain', 'e2ee'] as const)('distinguishes a decoded null %s draft from failed decoding', accountMode => {
     const envelope = sealQualifiedConnectedAccountContentEnvelope({ kind: 'attempt', accountMode,
       material, payload: null, randomBytes: length => new Uint8Array(length).fill(2) });

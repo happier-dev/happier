@@ -116,6 +116,7 @@ export type SessionServerStartSpawnDraftV1 = {
     allowedTools?: string[] | undefined;
     terminal?: ActionDtoShape_377a87c7d2376dcb;
     directory: ActionDtoShape_57f4261280d9de66;
+    configuration?: ActionDtoShape_a2c66c8c529398c9;
     agentTarget: ActionDtoShape_b219889d3bedadb8;
     executionTarget: {
         serverId: string;
@@ -133,7 +134,6 @@ export type SessionServerStartSpawnDraftV1 = {
     discussionParticipant?: ActionDtoShape_5e01244afb866c77;
     sessionPlacement?: ActionDtoShape_5dcbcb939adbb853;
     organizationPlacement?: ActionDtoShape_beea9a08a1d1e054;
-    configuration?: ActionDtoShape_a2c66c8c529398c9;
     capabilitySelection?: ActionDtoShape_2f4d08f4b1dd834b;
     sourceContext?: ActionDtoShape_b5d1b5f97835a45f;
     placementOrigin?: ActionDtoShape_7422862546408acd;

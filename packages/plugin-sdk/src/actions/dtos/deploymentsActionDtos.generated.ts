@@ -206,6 +206,7 @@ export type DeploymentsActionInputById = {
             profileId?: string | undefined;
             allowedTools?: string[] | undefined;
             terminal?: ActionDtoShape_377a87c7d2376dcb;
+            configuration?: unknown;
             approvalProfileId?: null | string | undefined;
             primaryTeamId?: null | string | undefined;
             modelSelection?: ActionDtoShape_1c6757e3e9cbec0c;
@@ -218,7 +219,6 @@ export type DeploymentsActionInputById = {
             discussionParticipant?: ActionDtoShape_5e01244afb866c77;
             sessionPlacement?: ActionDtoShape_5dcbcb939adbb853;
             organizationPlacement?: ActionDtoShape_beea9a08a1d1e054;
-            configuration?: unknown;
             capabilitySelection?: ActionDtoShape_e069595ef30f6e3e;
             sourceContext?: ActionDtoShape_b5d1b5f97835a45f;
             placementOrigin?: ActionDtoShape_7422862546408acd;

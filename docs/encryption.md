@@ -2384,6 +2384,13 @@ integrated; this section does not claim released availability or certification.
 
 ### Private Agent, Provider and Connected Account catalogs (0.3 development)
 
+The CLI's credential store, daemon settlement and qualified refresh read the
+Account policy before sealing a credential. A switched Account uses the
+current content root and the `pqc2:` envelope. Inactive Accounts use the
+predecessor envelope and current readers also open stored predecessor
+credentials. The CLI withholds an encrypted write when it cannot admit
+currentness from the Home.
+
 The HTTP quota source keeps its optional bearer token in the existing Connected
 Account configuration owner's account-scoped secret field. The owner seals the
 field for E2EE Accounts and uses explicit plain configuration for plain

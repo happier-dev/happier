@@ -438,7 +438,8 @@ export function createConnectedAccountEstablishedRuntimeOwner<
     diagnostic?: Readonly<{ code: string; message?: string }>;
   }>>;
   openContent(input: Readonly<{ kind: 'credential' | 'configuration'; accountMode: 'plain' | 'e2ee'; envelope: QualifiedConnectedAccountCredentialSnapshotV4['content'] }>): unknown;
-  sealCredentialContent(accountMode: 'plain' | 'e2ee', plaintext: unknown): QualifiedConnectedAccountCredentialSnapshotV4['content'];
+  sealCredentialContent(accountMode: 'plain' | 'e2ee', plaintext: unknown, signal?: AbortSignal):
+    QualifiedConnectedAccountCredentialSnapshotV4['content'] | Promise<QualifiedConnectedAccountCredentialSnapshotV4['content']>;
   observePhase?: ConnectedAccountEstablishedPhaseObserver;
 }>): QualifiedConnectedAccountEstablishedRuntimeOwner<TQuota> & Readonly<{
   /** Metadata-only startup/reload publication, independent of credential opening and provider activation. */
@@ -1105,7 +1106,7 @@ export function createConnectedAccountEstablishedRuntimeOwner<
               if (input.operation.kind !== 'refresh' && !isCurrent()) {
                 throw new Error('Connected-account credential mutation basis is no longer current');
               }
-              const content = params.sealCredentialContent(accountMode, plaintext);
+              const content = await params.sealCredentialContent(accountMode, plaintext, signal);
               return Object.freeze({
                 authenticationModeId,
                 content,

@@ -10,16 +10,13 @@ import {
   openAccountScopedBlobCiphertext,
   sealAccountScopedBlobCiphertext,
   type AccountScopedBlobKind,
-  type AccountScopedCryptoMaterial,
+  type AccountScopedContentCryptoMaterial,
+  type AccountScopedWritePolicy,
 } from '../crypto/accountScopedCipher.js';
 import {
   StoredJsonContentEnvelopeSchema,
   type StoredJsonContentEnvelope,
 } from '../storage/storedJsonContentEnvelope.js';
-import {
-  openConnectedServiceCredentialCiphertext,
-  sealConnectedServiceCredentialCiphertext,
-} from './connectedServiceCipher.js';
 import { parseSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 
 export type QualifiedConnectedAccountContentKind =
@@ -145,17 +142,11 @@ export async function resolveQualifiedConnectedAccountCredentialValuesV1(
   return { v: 1, values: QualifiedConnectedAccountCredentialPayloadV1Schema.parse({ v: 1, values }).values };
 }
 
-/**
- * Each non-credential Connected Account content kind owns its own ciphertext domain
- * byte, so an attempt transaction can never be opened as a configuration.
- */
-function accountScopedBlobKindFor(
-  kind: Exclude<QualifiedConnectedAccountContentKind, 'credential'>,
-): AccountScopedBlobKind {
-  return kind === 'attempt'
-    ? 'qualified_connected_account_attempt_transaction'
-    : 'qualified_connected_account_configuration';
-}
+const accountScopedBlobKindByContent = {
+  attempt: 'qualified_connected_account_attempt_transaction',
+  configuration: 'qualified_connected_account_configuration',
+  credential: 'connected_service_credential',
+} as const satisfies Record<QualifiedConnectedAccountContentKind, AccountScopedBlobKind>;
 
 type SealParams =
   | Readonly<{
@@ -164,13 +155,13 @@ type SealParams =
       payload: unknown;
       randomBytes: (length: number) => Uint8Array;
     }>
-  | Readonly<{
+  | (Readonly<{
       kind: QualifiedConnectedAccountContentKind;
       accountMode: 'e2ee';
-      material: AccountScopedCryptoMaterial;
+      material: AccountScopedContentCryptoMaterial;
       payload: unknown;
       randomBytes: (length: number) => Uint8Array;
-    }>;
+    }> & AccountScopedWritePolicy);
 
 type OpenParams =
   | Readonly<{
@@ -181,7 +172,7 @@ type OpenParams =
   | Readonly<{
       kind: QualifiedConnectedAccountContentKind;
       accountMode: 'e2ee';
-      material: AccountScopedCryptoMaterial;
+      material: AccountScopedContentCryptoMaterial;
       envelope: StoredJsonContentEnvelope;
     }>;
 
@@ -194,18 +185,10 @@ export function sealQualifiedConnectedAccountContentEnvelope(
       v: params.payload,
     });
   }
-  const ciphertext = params.kind === 'credential'
-    ? sealConnectedServiceCredentialCiphertext({
-        material: params.material,
-        payload: params.payload,
-        randomBytes: params.randomBytes,
-      })
-    : sealAccountScopedBlobCiphertext({
-        kind: accountScopedBlobKindFor(params.kind),
-        material: params.material,
-        payload: params.payload,
-        randomBytes: params.randomBytes,
-      });
+  const ciphertext = sealAccountScopedBlobCiphertext({
+    ...params,
+    kind: accountScopedBlobKindByContent[params.kind],
+  });
   return StoredJsonContentEnvelopeSchema.parse({
     t: 'encrypted',
     c: ciphertext,
@@ -228,15 +211,10 @@ export function openQualifiedConnectedAccountContentEnvelopeResult(
     return envelope.t === 'plain' ? { status: 'opened', value: envelope.v } : { status: 'unavailable' };
   }
   if (envelope.t !== 'encrypted') return { status: 'unavailable' };
-  const opened = params.kind === 'credential'
-    ? openConnectedServiceCredentialCiphertext({
-        material: params.material,
-        ciphertext: envelope.c,
-      })
-    : openAccountScopedBlobCiphertext({
-        kind: accountScopedBlobKindFor(params.kind),
-        material: params.material,
-        ciphertext: envelope.c,
-      });
+  const opened = openAccountScopedBlobCiphertext({
+    kind: accountScopedBlobKindByContent[params.kind],
+    material: params.material,
+    ciphertext: envelope.c,
+  });
   return opened ? { status: 'opened', value: opened.value } : { status: 'unavailable' };
 }

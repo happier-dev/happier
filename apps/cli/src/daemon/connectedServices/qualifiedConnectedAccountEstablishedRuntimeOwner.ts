@@ -6,7 +6,9 @@ import { openQualifiedConnectedAccountContentEnvelope, sealQualifiedConnectedAcc
 import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol';
 import { createConnectedAccountEstablishedRuntimeOwner, readQualifiedConnectedAccountCredentialMaterial as readCredentialMaterial, type ConnectedAccountEstablishedRuntimeRegistry, type QualifiedConnectedAccountEstablishedRuntimeOwner as PortableEstablishedRuntimeOwner, type QualifiedConnectedAccountScheduledReceipt as PortableScheduledReceipt, type QualifiedConnectedAccountMaterialSnapshot, type QualifiedConnectedAccountScheduledOperationOptions, type QualifiedConnectedAccountEstablishedInvocationBasis, type QualifiedConnectedAccountCredentialMutationPreparationInput, type QualifiedConnectedAccountCredentialReplacementPreparation } from '@happier-dev/cli-common/connectedAccounts';
 import { QualifiedConnectedAccountCredentialConflictError, mutateQualifiedConnectedAccountCredentialHealthV4, readQualifiedConnectedAccountConfigurationV4, readQualifiedConnectedAccountCredentialV4 } from '@/api/client/qualifiedConnectedAccountApi';
-import { requireConnectedAccountCryptoMaterial as requireCryptoMaterial, resolveConnectedAccountCryptoMaterial as resolveCryptoMaterial } from './accountScopedCryptoMaterial';
+import { requireConnectedAccountCryptoMaterial as requireCryptoMaterial,
+  resolveConnectedAccountCryptoMaterial as resolveCryptoMaterial,
+  sealConnectedAccountCredentialForWrite } from './accountScopedCryptoMaterial';
 import type { AccountEncryptionModeReadOptions, ConnectedServiceAccountEncryptionMode } from '@/api/client/connectedServiceCredentialApi';
 import type { StoredCredentials } from '@/persistence';
 import type { ConnectedAccountDaemonPersistence } from './ConnectedAccountDaemonRuntime';
@@ -140,9 +142,9 @@ export function createQualifiedConnectedAccountEstablishedRuntimeOwner<TRegistry
     readCredential: input => (params.readCredential ?? readQualifiedConnectedAccountCredentialV4)({ ...input, token: params.credentials.token }),
     readConfiguration: input => (params.readConfiguration ?? readQualifiedConnectedAccountConfigurationV4)({ ...input, token: params.credentials.token }),
     openContent: input => openEnvelope({ ...input, credentials: params.credentials, material }),
-    sealCredentialContent: (accountMode, payload) => accountMode === 'plain'
+    sealCredentialContent: (accountMode, payload, signal) => accountMode === 'plain'
       ? sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain', payload, randomBytes })
-      : sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', material: requireCryptoMaterial(params.credentials, material), payload, randomBytes }),
+      : sealConnectedAccountCredentialForWrite({ credentials: params.credentials, payload, randomBytes, signal }),
     observePhase: observeMaterializationPhase,
   });
 }

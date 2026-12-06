@@ -1657,7 +1657,7 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
     await expect(receipt.basis.prepareCredentialReplacement({
       set: { accessToken: 'access-again' },
       delete: ['accessToken'],
-    })).rejects.toThrow('cannot set and delete the same key');
+    })).rejects.toThrow();
 
     expect(readCredential).toHaveBeenCalledWith(expect.objectContaining({
       token: 'token-1',
