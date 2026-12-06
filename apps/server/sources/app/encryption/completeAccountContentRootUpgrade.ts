@@ -2,7 +2,6 @@ import type { AccountPqEnrollmentV1 } from "@happier-dev/protocol/crypto/account
 import { isPlainMachineDataKeyMarker } from "@happier-dev/protocol/machines/machineStoredContent";
 
 import { isMachineContentRootUpgradeReady } from "@/app/machines/machineContentRootReadiness";
-import { ownPersistentMachineContentReaderWhere } from "@/app/machines/machinePredecessorInstallations";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import type { Tx } from "@/storage/inTx";
 import { publishAccountEncryptionCurrentnessAfterTx } from "./accountEncryptionCurrentness";
@@ -29,6 +28,7 @@ export async function completeAccountContentRootUpgradeInTx(
         .readAdmittedAccountPqEnrollmentInTx(tx, accountId);
     if (!enrollment || enrollment.binding.accountId !== accountId) return false;
 
+    const { ownPersistentMachineContentReaderWhere } = await import("@/app/machines/machinePredecessorInstallations");
     const readers = await tx.machine.findMany({
         where: { accountId, ...ownPersistentMachineContentReaderWhere },
         select: { id: true, installationId: true, installationPublicKey: true, signInId: true,
