@@ -498,7 +498,10 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
                 serverRole: role,
             });
             onShutdown('hosted-preset-worker', hostedPresetWorker.stop);
-            const enterpriseIdentitySyncWorker = startEnterpriseIdentitySyncWorker({ env: process.env });
+            const enterpriseIdentitySyncWorker = startEnterpriseIdentitySyncWorker({
+                env: process.env,
+                redisEnabled: shouldEnableRedisAdapter,
+            });
             if (enterpriseIdentitySyncWorker) {
                 onShutdown('enterprise-identity-sync-worker', async () => {
                     await enterpriseIdentitySyncWorker.stop();

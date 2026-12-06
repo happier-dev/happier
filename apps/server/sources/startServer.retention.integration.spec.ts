@@ -68,7 +68,10 @@ describe('startServer retention worker wiring', () => {
 
         await startServer('full');
 
-        expect(startEnterpriseIdentitySyncWorkerMock).toHaveBeenCalledWith({ env: process.env });
+        expect(startEnterpriseIdentitySyncWorkerMock).toHaveBeenCalledWith({
+            env: process.env,
+            redisEnabled: false,
+        });
         const registration = onShutdown.mock.calls.find(([name]) => name === 'enterprise-identity-sync-worker');
         expect(registration).toBeDefined();
         await registration?.[1]();

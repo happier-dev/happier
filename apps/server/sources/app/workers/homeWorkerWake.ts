@@ -7,6 +7,7 @@ const channels = {
     monitor: 'happier:home-monitor:changed',
     discord: 'happier:home-discord:bindings-changed',
     deployment: 'happier:home-deployments:changed',
+    directory: 'happier:home-directory:changed',
     growth: 'happier:home-growth:changed',
 } as const;
 type Topic = keyof typeof channels;

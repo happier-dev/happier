@@ -636,4 +636,74 @@ describe("enterprise identity sync worker", () => {
         await expect(db.teamDirectorySource.findUniqueOrThrow({ where: { id: source.id } }))
             .resolves.toMatchObject({ state: "active", activeReconcileRunId: null });
     });
+
+    it("schedules zero idle timers and zero idle DB queries when no directory sources are runnable, and wakes immediately on nudge", async () => {
+        // Pause all sources from prior tests in this shared harness DB so no source is runnable.
+        await db.teamDirectorySource.updateMany({
+            data: { state: "paused", activeReconcileRunId: null, activeReconcileStartedAt: null, manualSyncRequestedAt: null },
+        });
+        const findSource = db.teamDirectorySource.findFirst;
+        const findManySources = db.teamDirectorySource.findMany;
+        let sourceReads = 0;
+        db.teamDirectorySource.findFirst = new Proxy(findSource, { apply(target, receiver, args: unknown[]) {
+            sourceReads++;
+            return Reflect.apply(target, receiver, args);
+        } });
+        db.teamDirectorySource.findMany = new Proxy(findManySources, { apply(target, receiver, args: unknown[]) {
+            sourceReads++;
+            return Reflect.apply(target, receiver, args);
+        } });
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+        const worker = startEnterpriseIdentitySyncWorker({
+            env: { HAPPIER_FEATURE_TEAMS__ENABLED: "1" },
+            scan: async () => ({ ok: true }),
+            catchUp: async () => ({ ok: true }),
+        });
+        try {
+            expect(worker).not.toBeNull();
+            // Let the startup pass settle.
+            await vi.advanceTimersByTimeAsync(0);
+            const readsAfterStartup = sourceReads;
+            expect(readsAfterStartup).toBeGreaterThan(0);
+
+            // Idle cost contract: 5 minutes with no runnable directory sources => 0 timers and 0 additional DB reads.
+            expect(vi.getTimerCount()).toBe(0);
+            await vi.advanceTimersByTimeAsync(5 * 60_000);
+            expect(sourceReads).toBe(readsAfterStartup);
+            expect(vi.getTimerCount()).toBe(0);
+
+            // Real change + nudge wakes the parked worker immediately and runs the newly runnable source.
+            const source = await createRunnableSource("wake-from-park");
+            const { requestEnterpriseIdentitySyncNudge } = await import("./directorySyncWake");
+            requestEnterpriseIdentitySyncNudge();
+            await vi.advanceTimersByTimeAsync(0);
+
+            await expect(db.teamDirectorySource.findUniqueOrThrow({ where: { id: source.id } }))
+                .resolves.toMatchObject({ state: "active", activeReconcileRunId: null });
+            // Active WorkOS source schedules one future deadline (~5 min), not a 60s poll.
+            const readsAfterSync = sourceReads;
+            await vi.advanceTimersByTimeAsync(2 * 60_000);
+            expect(sourceReads).toBe(readsAfterSync);
+
+            // A nudge while a future deadline timer is armed must NOT be dropped: it wakes immediately.
+            await db.teamDirectorySource.update({
+                where: { id: source.id },
+                data: { manualSyncRequestedAt: new Date(Date.now() + 1_000) },
+            });
+            requestEnterpriseIdentitySyncNudge();
+            await vi.advanceTimersByTimeAsync(0);
+            await expect(db.teamDirectorySource.findUniqueOrThrow({ where: { id: source.id } }))
+                .resolves.toMatchObject({ state: "active", manualSyncRequestedAt: null });
+
+            await db.teamDirectorySource.update({
+                where: { id: source.id },
+                data: { state: "paused", activeReconcileRunId: null, activeReconcileStartedAt: null, manualSyncRequestedAt: null },
+            });
+        } finally {
+            await worker?.stop();
+            vi.useRealTimers();
+            db.teamDirectorySource.findFirst = findSource;
+            db.teamDirectorySource.findMany = findManySources;
+        }
+    });
 });

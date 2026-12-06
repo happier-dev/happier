@@ -352,6 +352,78 @@ export async function hasDirectorySourceDueForSync(params: Readonly<{ now?: Date
 }
 
 /**
+ * Returns the earliest timestamp at which any non-paused directory source will
+ * become due for sync, or `null` when no source is scheduled (empty table, all
+ * paused, or all parked on non-retryable errors). The worker parks with zero
+ * timers when this returns `null` and wakes on the next mutation nudge.
+ */
+export async function readNextDirectorySourceDueAt(params: Readonly<{ now?: Date }> = {}): Promise<Date | null> {
+    const now = params.now ?? new Date();
+    const nowMs = now.getTime();
+    const sources = await db.teamDirectorySource.findMany({
+        where: {
+            kind: { in: [...DIRECTORY_SOURCE_KINDS] },
+            state: { not: "paused" },
+        },
+        select: {
+            kind: true,
+            state: true,
+            activeReconcileRunId: true,
+            manualSyncRequestedAt: true,
+            lastAttemptAt: true,
+            lastSuccessAt: true,
+            lastFullReconcileAt: true,
+            lastErrorCode: true,
+            retryNotBefore: true,
+        },
+    });
+    if (sources.length === 0) return null;
+
+    const allowedKinds = new Set(await inReadSnapshot((tx) => readAllowedDirectorySourceKindsInTx(tx, DIRECTORY_SOURCE_KINDS)));
+    if (allowedKinds.size === 0) return null;
+
+    let earliestMs = Number.POSITIVE_INFINITY;
+    for (const source of sources) {
+        if (!allowedKinds.has(source.kind as TeamDirectoryBindingConfigV1["kind"])) continue;
+        const retryable = source.lastErrorCode === null || isDirectoryErrorRetryable(source.lastErrorCode);
+        let baseDueAtMs: number | null = null;
+        if (source.state === "initializing") {
+            baseDueAtMs = nowMs;
+        } else if (source.state === "active" && source.activeReconcileRunId !== null) {
+            baseDueAtMs = nowMs;
+        } else if (
+            (source.state === "active" || source.state === "needs_attention")
+            && source.manualSyncRequestedAt !== null
+            && (retryable || source.lastAttemptAt === null || source.manualSyncRequestedAt.getTime() > source.lastAttemptAt.getTime())
+        ) {
+            baseDueAtMs = nowMs;
+        } else if (!retryable) {
+            baseDueAtMs = null;
+        } else if (source.state === "needs_attention") {
+            baseDueAtMs = nowMs;
+        } else if (source.state === "active" && source.kind === "workos_directory") {
+            const fullDueAtMs = source.lastFullReconcileAt
+                ? source.lastFullReconcileAt.getTime() + DIRECTORY_FULL_RECONCILE_TARGET_MS
+                : nowMs;
+            const incrementalDueAtMs = source.lastSuccessAt
+                ? source.lastSuccessAt.getTime() + WORKOS_DIRECTORY_SYNC_TARGET_MS
+                : nowMs;
+            baseDueAtMs = Math.min(fullDueAtMs, incrementalDueAtMs);
+        } else if (source.state === "active" && source.kind === "github_organization") {
+            baseDueAtMs = source.lastSuccessAt
+                ? source.lastSuccessAt.getTime() + GITHUB_DIRECTORY_SYNC_TARGET_MS
+                : nowMs;
+        }
+        if (baseDueAtMs === null) continue;
+        const effectiveDueAtMs = source.retryNotBefore
+            ? Math.max(baseDueAtMs, source.retryNotBefore.getTime())
+            : baseDueAtMs;
+        if (effectiveDueAtMs < earliestMs) earliestMs = effectiveDueAtMs;
+    }
+    return Number.isFinite(earliestMs) ? new Date(earliestMs) : null;
+}
+
+/**
  * Select the oldest runnable source. The durable manual request is only one
  * way a source becomes due; it does not create a separate in-memory queue or
  * a priority class that can starve scheduled repair work.

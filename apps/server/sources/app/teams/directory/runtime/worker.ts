@@ -15,12 +15,14 @@ import {
     findNextDirectorySourceDueForSync,
     hasDirectorySourceDueForSync,
     markDirectorySourceReconcileFailed,
+    readNextDirectorySourceDueAt,
 } from "../directorySourceService";
-import { registerEnterpriseIdentitySyncNudge } from "./directorySyncWake";
+import { subscribeHomeWorkerWake } from "@/app/workers/homeWorkerWake";
 import { readEnterpriseIdentitySyncLockTtlMs } from "./directorySyncPolicy";
 
 const DIRECTORY_WORKER_LOCK_KEY = "server.enterprise-identity.sync";
 const DIRECTORY_WORKER_INTERVAL_MS = 60_000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
 
 export type EnterpriseIdentitySyncWorkerPassResult =
     | Readonly<{ status: "disabled" | "idle" | "locked" | "stale" }>
@@ -125,6 +127,7 @@ export async function runEnterpriseIdentitySyncWorkerPass(params: Readonly<{
 
 export function startEnterpriseIdentitySyncWorker(params: Readonly<{
     env?: NodeJS.ProcessEnv;
+    redisEnabled?: boolean;
     scan?: DirectoryProjectionScan;
     catchUp?: DirectoryProjectionCatchUp;
 }> = {}): Readonly<{ stop: () => Promise<void>; nudge: () => void }> | null {
@@ -134,31 +137,86 @@ export function startEnterpriseIdentitySyncWorker(params: Readonly<{
 
     const controller = new AbortController();
     let stopped = false;
+    let dirty = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let scheduledAtMs = Number.POSITIVE_INFINITY;
     let active: Promise<void> | null = null;
 
+    const clearTimer = () => {
+        if (timer !== null) clearTimeout(timer);
+        timer = null;
+        scheduledAtMs = Number.POSITIVE_INFINITY;
+    };
+
     const schedule = (delayMs: number) => {
-        if (stopped || timer !== null) return;
+        if (stopped) return;
+        const boundedDelay = Math.max(0, Math.min(MAX_TIMEOUT_MS, Math.trunc(delayMs)));
+        if (active) {
+            if (boundedDelay === 0) dirty = true;
+            return;
+        }
+        const targetAtMs = Date.now() + boundedDelay;
+        if (timer !== null && scheduledAtMs <= targetAtMs) return;
+        clearTimer();
+        scheduledAtMs = targetAtMs;
         timer = setTimeout(() => {
             timer = null;
+            scheduledAtMs = Number.POSITIVE_INFINITY;
             void trigger();
-        }, delayMs);
+        }, boundedDelay);
         timer.unref?.();
     };
     const trigger = async (): Promise<void> => {
         if (stopped || active) return;
-        active = withWebLatencyProducerTrace("producer.team-directory", () => runEnterpriseIdentitySyncWorkerPass({
-            env,
-            signal: controller.signal,
-            scan: params.scan,
-            catchUp: params.catchUp,
-        })).then(() => undefined, () => undefined);
+        clearTimer();
+        let passOutcome: EnterpriseIdentitySyncWorkerPassResult | null = null;
+        active = withWebLatencyProducerTrace("producer.team-directory", async () => {
+            passOutcome = await runEnterpriseIdentitySyncWorkerPass({
+                env,
+                signal: controller.signal,
+                scan: params.scan,
+                catchUp: params.catchUp,
+            });
+        }).then(() => undefined, () => {
+            passOutcome = null;
+        });
         await active;
         active = null;
-        schedule(DIRECTORY_WORKER_INTERVAL_MS);
+        if (stopped) return;
+        if (dirty) {
+            dirty = false;
+            schedule(0);
+            return;
+        }
+        const outcome = passOutcome as EnterpriseIdentitySyncWorkerPassResult | null;
+        if (
+            outcome === null
+            || outcome.status === "locked"
+            || outcome.status === "disabled"
+            || outcome.status === "stale"
+        ) {
+            schedule(DIRECTORY_WORKER_INTERVAL_MS);
+            return;
+        }
+        let nextDueAt: Date | null;
+        try {
+            nextDueAt = await readNextDirectorySourceDueAt();
+        } catch {
+            if (!stopped) schedule(DIRECTORY_WORKER_INTERVAL_MS);
+            return;
+        }
+        if (stopped) return;
+        if (dirty) {
+            dirty = false;
+            schedule(0);
+            return;
+        }
+        if (nextDueAt === null) return;
+        const delayMs = nextDueAt.getTime() - Date.now();
+        schedule(outcome.status === "idle" && delayMs <= 0 ? DIRECTORY_WORKER_INTERVAL_MS : Math.max(0, delayMs));
     };
 
-    const unregisterNudge = registerEnterpriseIdentitySyncNudge(() => schedule(0));
+    const unsubscribeWake = subscribeHomeWorkerWake("directory", () => schedule(0), params.redisEnabled ?? false);
     schedule(0);
     return {
         nudge: () => schedule(0),
@@ -166,10 +224,9 @@ export function startEnterpriseIdentitySyncWorker(params: Readonly<{
             if (stopped) return;
             stopped = true;
             controller.abort();
-            if (timer) clearTimeout(timer);
-            timer = null;
+            clearTimer();
+            unsubscribeWake();
             await active;
-            unregisterNudge();
         },
     };
 }
