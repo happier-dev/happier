@@ -339,6 +339,14 @@ describe('Usage chart models', () => {
     expect(project('busy')).toMatchObject({ steeringCount: 1, busyMs: MINUTE });
   });
 
+  it('preserves the known in-period merge count even before calendar evidence arrives', () => {
+    const query = normalizeUsageQuery({ period: { startMs: START, endMs: START + DAY } });
+    const slice = resolveUsagePageAggregation({ queries: [query] }, bundledUsageModelPriceCatalog).results[0]!;
+    const mergedOutcomes = { period: { startMs: START, endMs: START + DAY }, timeZoneOffsetMinutes: 0,
+      attributionBasis: 'contribution_count' as const, linkedMergedCount: 12,
+      mergedInPeriodCount: 3, outsidePeriodMergedCount: 7, undatedMergedCount: 2, mergeWeeks: [], outcomes: [] };
+    expect(projectUsageRecordFacts({ ...slice, mergedOutcomes }, 'tokens', START + DAY)).toMatchObject({ mergedPrs: 3 });
+  });
   it('does not publish an in-progress personal record from an accounting-only calendar', () => {
     const query = normalizeUsageQuery({ period: { startMs: START, endMs: START + DAY }, includeActivity: true });
     const input = {
@@ -434,6 +442,19 @@ describe('Usage chart models', () => {
     expect(
       projectUsageRunLengthModel(slice)!.rows.map((row) => row.agentId),
     ).toEqual(['claude', null]);
+  });
+  it('keeps cropped-only evidence and a zero-p90 member with recorded positive duration', () => {
+    const query = normalizeUsageQuery({ period: { startMs: START, endMs: START + DAY }, includeActivity: true });
+    const cropped = { workId: 'cropped', agentId: 'claude', status: 'completed' as const, startMs: START - 10, endMs: START + 10 };
+    const slice = (closedTurns: readonly (typeof cropped)[]) => resolveUsagePageAggregation({ queries: [query],
+      howYouWork: [{ query, detail: { status: 'partial', facts: [], closedTurns, acceptedInputs: [] } }] },
+    bundledUsageModelPriceCatalog).results[0]!;
+    expect.soft(projectUsageRunLengthModel(slice([cropped]))).toMatchObject({ rows: [], sampleCount: 0, openCount: 0, croppedCount: 1 });
+    const turns = Array.from({ length: 11 }, (_, i) => ({ ...cropped,
+      workId: String(i), startMs: START + i, endMs: START + i + (i === 10 ? 100 : 0) }));
+    expect(projectUsageRunLengthModel(slice([cropped, ...turns]))).toMatchObject({
+      sampleCount: 11, croppedCount: 1, rows: [{ agentId: 'claude', p90Ms: 0, samples: 11 }],
+    });
   });
   it('omits a Run length member whose every closed turn took no wall time (R8 #5)', () => {
     const query = normalizeUsageQuery({ period: { startMs: START, endMs: START + DAY }, includeActivity: true });

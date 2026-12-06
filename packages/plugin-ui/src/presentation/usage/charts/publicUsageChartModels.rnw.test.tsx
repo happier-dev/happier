@@ -187,6 +187,46 @@ describe('public Usage chart producer', () => {
       expect(values).not.toContain('tokens');
     } finally { await fixture.dispose(); }
   });
+  it('keeps an anonymous full-year calendar keyboard-accessible in its narrow chart viewport', async () => {
+    const start = Date.UTC(2025, 11, 8);
+    const snapshot = projectPublicProfileSnapshot({ ...base,
+      period: { startMs: start, endMs: start + 364 * 86_400_000, timeZoneOffsetMinutes: 0 },
+      facts: { calendar: Array.from({ length: 364 }, (_, index) => ({
+        date: new Date(start + index * 86_400_000).toISOString().slice(0, 10), level: 2,
+      })) },
+    }, { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1, fields: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1.fields, calendar: true } });
+    const fixture = await createPluginUiTestkit({ identity: { instanceId: 'calendar', mountNonce: 'calendar' },
+      surface: defineUiSurface(() => <PublicProfileUsageBody
+        presentation={{ kind: 'usage', widgetId: 'usage_rhythm', inputs: { style: 'heatmap' } }}
+        models={components.projectPublicUsageChartModels(snapshot)} records={null} width={320} testID="public-year"
+        host={{ paint: { accent: '#007aff', paper: '#fff', dark: false },
+          agent: id => ({ id, name: id, color: '#007aff' }),
+          labels: { chartLabel: () => 'Activity', unavailable: 'Unavailable',
+            original: { metrics: { tokens: 'Tokens', activeDays: 'Days', agentTimeMs: 'Time', mergedPrs: 'Merges',
+                currentStreakDays: 'Current streak', bestStreakDays: 'Best streak', peakParallel: 'Peak parallel' },
+              formatMetric: (_kind, value) => String(value), activityLevel: 'Activity level', level: String, date: String,
+              weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], clock: String, showValues: 'Values', hideValues: 'Hide',
+              agentMix: 'Agents', sourceSplit: 'Sources', source: String, percent: String,
+              coverage: { title: 'Coverage', columns: ['Source', 'Status'], status: String, method: String },
+              footprint: { title: 'Footprint', reason: 'Reason', accounted: 'Accounted', tokensUnit: 'Tokens',
+                proxy: 'Proxy', proxyDetail: 'Details', methodTitle: 'Method', methodBody: 'Method details' },
+              period: 'Year' } } }} />),
+      surfaceContext: createSurfaceContextFixture({ locale: 'en-GB' }), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { executeAction: async () => null } });
+    try {
+      const calendar = document.querySelector<HTMLElement>('[data-testid="public-year.calendar"]')!;
+      const first = calendar.querySelector<HTMLElement>('[data-testid="public-year.calendar-cell-2025-12-08"]')!;
+      const lastMonday = calendar.querySelector<HTMLElement>('[data-testid="public-year.calendar-cell-2026-11-30"]')!;
+      const viewports = [...calendar.querySelectorAll('div')].filter(node => getComputedStyle(node).overflowX === 'auto' || getComputedStyle(node).overflowX === 'scroll');
+      expect(viewports.some(viewport => viewport.contains(first) && viewport.contains(lastMonday))).toBe(true);
+      act(() => first.focus());
+      act(() => first.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true })));
+      expect(document.activeElement).toBe(lastMonday);
+      act(() => lastMonday.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true })));
+      expect(document.activeElement).toBe(first);
+    } finally { await fixture.dispose(); }
+  });
+
   it('uses only shared ordinal facts, and does not reconstruct hidden streak or width denominators', () => {
     const models = components.projectPublicUsageChartModels({ ...base, facts: {
       currentStreakDays: 3, calendar: [{ date: '2026-09-01', level: 4 }, { date: '2026-09-02', level: null }, { date: '2026-09-03', level: 0 }],
@@ -252,12 +292,13 @@ describe('public Usage chart producer', () => {
   });
 
   it('formats public Personal records from the independently shared scalars, without private record positions', () => {
-    const records = components.projectPublicUsageRecords({ ...base, facts: { activeDays: 2, currentStreakDays: 1,
+    const records = components.projectPublicUsageRecords({ ...base, facts: { activeDays: 2, currentStreakDays: 1, mergedPrs: 3,
       sessionDurations: [{ agentId: 'codex', durationMs: 20 }, { agentId: 'claude', durationMs: 60 }] } },
     (kind, value) => ({ title: kind, detail: 'Within the shared period', value: String(value) }));
     expect(records).toEqual([
       { id: 'activeDays', title: 'activeDays', detail: 'Within the shared period', value: '2' },
       { id: 'currentStreakDays', title: 'currentStreakDays', detail: 'Within the shared period', value: '1' },
+      { id: 'mergedPrs', title: 'mergedPrs', detail: 'Within the shared period', value: '3' },
       { id: 'longestTurnMs', title: 'longestTurnMs', detail: 'Within the shared period', value: '60' },
     ]);
   });

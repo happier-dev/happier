@@ -18,7 +18,7 @@ import {
 import { formatUsageDuration, usagePlanetLabels } from './usageHowYouWorkPresentation';
 import {
   UsageBodyInsufficient, UsageBodyNothingYet, UsageBodyPageLine, UsageBodyReadFailed, UsageBodyReading, UsageCoverageLine, isUsageReadFailed, isUsageReadOutstanding, usageAdmittedAccountingCoverage, type UsageBodyProps,
-  joinUsageCaption, useUsageCardCaptionFacts, useUsageAnalyticsView, readUsagePageWorkOffline, UsagePageDependencyNoticeContext, type UsagePageDependency,
+  joinUsageCaption, usagePeriodPhrase, useUsageCardCaptionFacts, useUsageAnalyticsView, readUsagePageWorkOffline, UsagePageDependencyNoticeContext, type UsagePageDependency,
 } from './usageBodyKit';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useUsageWidgetPageHasCoverageDetail, useUsageWidgetPageNothingRecorded } from './usageWidgetBatch';
@@ -299,7 +299,7 @@ export function UsageCrewBody(props: UsageChartStyleBodyProps) {
   // The frame already titles the card; the caption keeps only what the rows need: the metric when the lens does not say
   // it, what an active day is, and a coverage word every row shares (design clarity 1203 #8).
   const shownCrew = useUsageCardCaptionFacts(props.query);
-  useWidgetFrameBodyCaption(joinUsageCaption(shownCrew.metric ? usageChartMetricName(metric) : null,
+  useWidgetFrameBodyCaption(joinUsageCaption(shownCrew.period, shownCrew.metric ? usageChartMetricName(metric) : null,
     shares?.length ? usageActiveDayBasis('usage') : null, coverage.header));
   const agents = React.useMemo(() => (shares ?? []).flatMap((share) => share.agentId === null ? [] : [host.agent(share.agentId)]), [shares, host.agent]);
   if (!shares || shares.length === 0) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
@@ -342,8 +342,9 @@ export function UsageShippedStyleBody(props: UsageChartStyleBodyProps) {
   const title = t('usage.board.charts.inputShipped');
   useStyleCaption(title);
   const model = React.useMemo(() => projectUsageShippedModel(props.slice), [props.slice]);
-  const agents = React.useMemo(() => [...new Set(model?.mode === 'weeks' ? model.weeks.flatMap((week) => week.spines.filter((spine) => spine !== 'mixed')) : [])].map(host.agent),
-    [model, host.agent]);
+  const colourBy = props.presentation?.colourBy === 'accent' ? 'accent' : 'agent';
+  const agents = React.useMemo(() => [...new Set(colourBy === 'agent' && model?.mode === 'weeks' ? model.weeks.flatMap((week) => week.spines.filter((spine) => spine !== 'mixed')) : [])].map(host.agent),
+    [model, host.agent, colourBy]);
   const notice = usageWorkLinksNotice(props.slice, pageHasDetail);
   if (!model || model.total === 0) {
     const evidence = readUsageWorkOutcomesEvidence(props.slice, 'mergedOutcomes');
@@ -359,7 +360,7 @@ export function UsageShippedStyleBody(props: UsageChartStyleBodyProps) {
       label={model.total === null
         ? `${title} · ${t('usage.board.page.mergedPrs')} · ${t('usage.board.page.notMeasuredYet')}`
         : t('usage.board.charts.shippedA11y', { count: model.total })}
-      labels={usageShippedLabels(props.query, 'agent')} />
+      labels={usageShippedLabels(props.query, colourBy)} />
     <UsageWorkPendingNotice notice={notice} testID={`${props.testID}.workProgress`} />
     <UsageChartFooter slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />
   </View>;
@@ -437,19 +438,25 @@ export function UsageRunLengthBody(props: UsageChartStyleBodyProps) {
   const model = React.useMemo(() => projectUsageRunLengthModel(props.slice), [props.slice]);
   const agents = React.useMemo(() => (model?.rows ?? []).flatMap((row) => row.agentId ? [host.agent(row.agentId)] : []), [model, host.agent]);
   const ghost = useChartGhost(props.serverId);
-  const openCount = props.slice.howYouWork?.runLengths?.openCount ?? 0;
-  const openTurns = openCount > 0 ? t('usage.board.charts.runOpenTurns', { count: openCount }) : null;
-  if ((!model || model.rows.length === 0) && openTurns) return <View style={{ gap: 12 }}>
-    <UsageBodyInsufficient testID={`${props.testID}.needsData`} title={t('usage.board.charts.runEmptyTitle')} reason={openTurns} />
+  const excludedTurns = model && joinUsageCaption(
+    model.openCount > 0 ? t('usage.board.charts.runOpenTurns', { count: model.openCount }) : null,
+    model.croppedCount > 0 ? t('usage.board.charts.runCroppedTurns', { count: model.croppedCount }) : null,
+  );
+  if (model?.rows.length === 0 && excludedTurns) return <View style={{ gap: 12 }}>
+    <UsageBodyInsufficient testID={`${props.testID}.needsData`} title={t('usage.board.charts.runEmptyTitle')} reason={excludedTurns} />
     <UsageChartFooter slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />
   </View>;
   if (!model || model.rows.length === 0) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.runEmptyTitle')} reason={t('usage.board.charts.runEmptyReason')}
     ghost={props.slice.howYouWork ? ghost('runs', props.testID, { ticks: [t('usage.board.charts.tickMinute'), t('usage.board.charts.tickTenMinutes'), t('usage.board.charts.tickHour'), t('usage.board.charts.tickFourHours')] }) : undefined} />;
+  const runCoverage = joinUsageCaption(
+    `${formatHappierDataValue(model.sampleCount)} ${t('usage.board.charts.closedTurns')}`,
+    excludedTurns,
+  );
   const geometryCaption = t(galaxy ? 'usage.board.charts.galaxyCaption' : 'usage.board.charts.runCaption');
   return <View style={{ gap: 12 }} testID={`${props.testID}.runLength`}>
     <UsageRunLength theme={host.theme} paint={host.paint} agents={agents} model={model} testID={`${props.testID}.runLengthChart`} label={t(galaxy ? 'usage.board.charts.inputGalaxy' : 'usage.board.charts.runA11y')}
       style={galaxy ? 'galaxy' : 'runLength'} renderPlanet={host.renderPlanet}
-      labels={usageRunLengthLabels(openTurns ? `${openTurns} ${geometryCaption}` : geometryCaption)} />
+      labels={usageRunLengthLabels(joinUsageCaption(runCoverage, geometryCaption) || geometryCaption)} />
     <UsageChartFooter slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />
   </View>;
 }
@@ -474,6 +481,8 @@ export function UsageRecordsStyleBody(props: UsageChartStyleBodyProps) {
     facts.peakParallel ? { id: 'peak', title: t('usage.board.charts.recordPeak'), value: t('usage.board.charts.turnsCount', { count: facts.peakParallel.count }), detail: dates.day(facts.peakParallel.date) } : null,
     facts.longestClosedTurn ? { id: 'turn', title: t('usage.board.charts.recordLongestTurn'), value: formatUsageDuration(facts.longestClosedTurn.ms),
       detail: facts.longestClosedTurn.agentId ? host.agent(facts.longestClosedTurn.agentId).name : usageAgentTitle('') } : null,
+    facts.mergedPrs === null ? null : { id: 'merged', title: t('usage.board.page.mergedPrs'), value: formatHappierDataValue(facts.mergedPrs),
+      detail: usagePeriodPhrase(props.query) },
     facts.mostAgents ? { id: 'agents', title: t('usage.board.charts.recordMostAgents'), value: t('usage.board.charts.countOf', { count: facts.mostAgents.count, total: agents.size }),
       detail: dates.day(facts.mostAgents.date) } : null,
   ].filter((record): record is NonNullable<typeof record> => record !== null);

@@ -153,7 +153,7 @@ function usageDependencies(presentation: BuiltinUsagePublicPresentationV1): Usag
     case 'usage_outcomes': return uses('mergedPrs');
     case 'usage_recap': {
       const values = presentation.inputs.style === 'personalRecords'
-        ? uses('activeDays', 'currentStreak', 'bestStreak', 'peakParallel', 'sessionDurations') : uses('activeDays', 'peakParallel', 'mergedPrs');
+        ? uses('activeDays', 'currentStreak', 'bestStreak', 'peakParallel', 'mergedPrs', 'sessionDurations') : uses('activeDays', 'peakParallel', 'mergedPrs');
       return { anyOf: [['highlights'], ...values.anyOf], fields: ['highlights', ...values.fields] };
     }
     case 'usage_footprint': return optional(uses('footprint'), 'tokens');

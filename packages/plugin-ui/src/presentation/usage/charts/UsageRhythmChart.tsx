@@ -1,11 +1,11 @@
-import type { ReactNode } from 'react';
+import { useContext, type ReactNode } from 'react';
 import { View } from 'react-native';
 import { Heatmap, type HeatmapProps } from '../../data/Heatmap.js';
 import { DotGrid, type DotGridProps } from '../../data/DotGrid.js';
 import { StackedSeriesChart, type StackedSeriesChartProps } from '../../data/StackedSeriesChart.js';
 import { ChartDatum, useChartInteractionAvailable } from '../../data/ChartDatum.js';
 import { describeHappierSeriesBucket, formatHappierDataValue } from '../../data/dataModel.js';
-import { UsageChartValues, useUsageChartWidth, type UsageChartValuesLabels } from './chartKit.js';
+import { UsageChartStaticMarkup, UsageChartValues, useUsageChartWidth, type UsageChartValuesLabels } from './chartKit.js';
 
 /** The original form's matrix and two-column breakpoints, also used by its host reading state. */
 export const USAGE_RHYTHM_MATRIX_MIN_WIDTH_PX = 360;
@@ -29,6 +29,7 @@ export type UsageRhythmChartProps = Readonly<{
 export function UsageRhythmChart(props: UsageRhythmChartProps) {
   const [width, onLayout] = useUsageChartWidth(props.width);
   const interactive = useChartInteractionAvailable();
+  const staticMarkup = useContext(UsageChartStaticMarkup);
   const matrix = width === null || width >= USAGE_RHYTHM_MATRIX_MIN_WIDTH_PX;
   const sideBySide = width !== null && width >= USAGE_RHYTHM_SIDE_BY_SIDE_MIN_WIDTH_PX;
   const blockStyle = [{ gap: props.spacing.block, minWidth: 0 }, sideBySide ? { flex: 1 } : null];
@@ -47,16 +48,17 @@ export function UsageRhythmChart(props: UsageRhythmChartProps) {
     return <ChartDatum datum={{ label, value }} renderTrigger={interactive
       ? interaction => renderControl({ interaction, accessibilityLabel: `${label}: ${value}` }) : undefined}>{visual}</ChartDatum>;
   };
+  const renderGridCell = interactive || staticMarkup ? renderCell : undefined;
   return <View style={{ gap: props.spacing.body, minWidth: 0 }} testID={`${props.testID}.rhythm`}
     {...(props.width === undefined ? { onLayout } : {})}>
     <View style={[{ gap: props.spacing.blocks }, sideBySide ? { flexDirection: 'row', alignItems: 'flex-start' } : null]}>
       {props.calendar ? <View style={blockStyle}>
         {props.headings.calendar}
-        <Heatmap showReadout={false} renderCell={renderCell} {...props.calendar} testID={`${props.testID}.calendar`} theme={props.theme} />
+        <Heatmap showReadout={false} renderCell={renderGridCell} {...props.calendar} testID={`${props.testID}.calendar`} theme={props.theme} />
       </View> : null}
       {props.punch || props.hours ? <View style={blockStyle}>
         {matrix ? props.headings.weekdayHour : props.headings.byHour}
-        {matrix && props.punch ? <DotGrid showReadout={false} renderCell={renderCell} {...props.punch} testID={`${props.testID}.punchcard`} theme={props.theme} />
+        {matrix && props.punch ? <DotGrid showReadout={false} renderCell={renderGridCell} {...props.punch} testID={`${props.testID}.punchcard`} theme={props.theme} />
           : props.hours ? <StackedSeriesChart renderBucket={(bucket, visual, _select, renderControl) => {
             const value = describeHappierSeriesBucket(bucket, unknown, { formatValue: props.hours?.valueFormatter });
             return <ChartDatum datum={{ label: props.label, value }} renderTrigger={interactive

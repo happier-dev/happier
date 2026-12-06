@@ -503,13 +503,13 @@ export function usageSteeringRecorded(model: UsageSteeringTideModel): boolean {
   return model.rows.some((row) => (row.steers ?? 0) > 0 || (row.phoneAnswers ?? 0) > 0);
 }
 
-export function projectUsageRunLengthModel(slice: UsageQueryResultSlice): (UsageRunLengthModel & Readonly<{ openCount: number; croppedCount: number }>) | null {
+export function projectUsageRunLengthModel(slice: UsageQueryResultSlice): (UsageRunLengthModel & Readonly<{ sampleCount: number; openCount: number; croppedCount: number }>) | null {
   const runs = slice.howYouWork?.runLengths;
-  if (!runs || runs.sampleCount === 0) return null;
+  if (!runs) return null;
   // A member whose every closed turn took no wall time has no length to draw on the run axis; it is omitted like a
   // member with no closed turn, rather than listed as a column of "0 s".
-  return { rows: unknownAgentLast(runs.byAgent.filter((row) => row.sampleCount > 0 && (row.p90Ms ?? 0) > 0)).map((row) => ({ agentId: row.agentId, samples: row.sampleCount, medianMs: row.medianMs,
-    p90Ms: row.p90Ms, durationsMs: row.durationsMs })), openCount: runs.openCount, croppedCount: runs.croppedCount };
+  return { rows: unknownAgentLast(runs.byAgent.filter((row) => (row.durationsMs.at(-1) ?? 0) > 0)).map((row) => ({ agentId: row.agentId, samples: row.sampleCount, medianMs: row.medianMs,
+    p90Ms: row.p90Ms, durationsMs: row.durationsMs })), sampleCount: runs.sampleCount, openCount: runs.openCount, croppedCount: runs.croppedCount };
 }
 
 export function readUsagePersonalCalendar(slice: UsageQueryResultSlice): UsageAgentCalendar | null {
@@ -524,18 +524,20 @@ export type UsageRecordFacts = Readonly<{
   peakParallel: Readonly<{ date: string; count: number }> | null;
   longestClosedTurn: Readonly<{ agentId: string | null; ms: number }> | null;
   mostAgents: Readonly<{ date: string; count: number }> | null;
+  mergedPrs: number | null;
 }>;
 
 /** In-period observed bests, each read from its owner; a record without an owner fact is omitted, never estimated. */
 export function projectUsageRecordFacts(slice: UsageQueryResultSlice, metric: UsageChartMetric, referenceMs: number): UsageRecordFacts | null {
   const calendar = readUsagePersonalCalendar(slice);
-  if (!calendar) return null;
-  const streaks = readCalendarUsageDayStreaks(calendar, referenceMs, slice.accounting);
-  const streak = readUsageStreak(streaks.longestStreakDays, slice.accounting?.coverage ?? streaks.coverage);
+  const mergedPrs = slice.mergedOutcomes?.mergedInPeriodCount ?? null;
+  if (!calendar && mergedPrs === null) return null;
+  const streaks = calendar ? readCalendarUsageDayStreaks(calendar, referenceMs, slice.accounting) : null;
+  const streak = streaks ? readUsageStreak(streaks.longestStreakDays, slice.accounting?.coverage ?? streaks.coverage) : null;
   let busiest: { date: string; value: number } | null = null;
   let peak: { date: string; count: number } | null = null;
   let most: { date: string; count: number } | null = null;
-  for (const bucket of calendar.days) {
+  for (const bucket of calendar?.days ?? []) {
     const value = readUsageCalendarMetric(bucket.totals, metric);
     if (value !== null && value > (busiest?.value ?? 0) && !isPartialUsageCalendarMetric(bucket.totals, metric)) {
       busiest = { date: bucket.date, value };
@@ -547,7 +549,7 @@ export function projectUsageRecordFacts(slice: UsageQueryResultSlice, metric: Us
   let longest: { agentId: string | null; ms: number } | null = null;
   for (const row of slice.howYouWork?.runLengths?.byAgent ?? []) for (const ms of row.durationsMs) if (ms > (longest?.ms ?? 0)) longest = { agentId: row.agentId, ms };
   return {
-    longestStreak: streak && streaks.longestRange ? { ...streak, ...streaks.longestRange } : null,
-    busiestDay: busiest, peakParallel: peak, longestClosedTurn: longest, mostAgents: most,
+    longestStreak: streak && streaks?.longestRange ? { ...streak, ...streaks.longestRange } : null,
+    busiestDay: busiest, peakParallel: peak, longestClosedTurn: longest, mostAgents: most, mergedPrs,
   };
 }

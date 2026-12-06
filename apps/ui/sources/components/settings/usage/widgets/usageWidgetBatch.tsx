@@ -306,10 +306,12 @@ function readStandaloneClauses(): UsageWidgetQueryOverrides {
 }
 
 type HowYouWork = NonNullable<UsageQueryResultSlice['howYouWork']>;
-/** These inspected chart styles consume accounting and private activity, including their coverage. */
+/** Source state follows the accounting, activity and Work facts admitted for these chart styles. */
 function projectUsageWidgetHowSources(slice: UsageQueryResultSlice, previous: UsageQueryResultSlice | undefined): UsageQueryResultSlice {
   const { quota: _quota, pools: _pools, planInsights: _planInsights, coach: _coach, ...facts } = slice;
-  const sources = retainShallow(previous?.sources, readUsageSourceStates(slice, ['accounting', ...readUsageChartSources(slice)]));
+  const sources = retainShallow(previous?.sources, readUsageSourceStates(slice, [
+    'accounting', ...readUsageChartSources(slice), ...(slice.shownQuery.includeWorkEvidence ? ['work'] : []),
+  ]));
   return retainShallow(previous, { ...facts, sources,
     pending: sources.some(source => source.status === 'pending' || source.status === 'not_loaded') });
 }
@@ -409,7 +411,7 @@ export function resolveUsageWidgetQuery(
       } : {}),
       ...(widgetId === 'usage_parallel' && style === 'timeline' ? { includeActivity: false } : {}),
       ...(widgetId === 'usage_recap' ? style === 'personalRecords'
-        ? { includeInsights: false, includeLeaders: false, includeWorkEvidence: false, includeCoach: false }
+        ? { includeInsights: false, includeLeaders: false, includeCoach: false }
         // The report draws the period by Agent second (the stock Usage flow body, acceptance 78 N4): it reads the series.
         : { breakdown: ['agent'], includeSeries: true, includeEngineTimeline: true } : {}),
       ...(widgetId === 'usage_run_length' && style === 'galaxy' ? { includeActivity: true } : {}),

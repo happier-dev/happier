@@ -27,7 +27,7 @@ export function projectPublicUsageRecords(snapshot: PublicProfileSnapshotV1,
   format: (kind: PublicUsageRecordKind, value: number) => Omit<UsageRecordsModel[number], 'id'>): UsageRecordsModel {
   const { facts } = snapshot;
   const rows: UsageRecordsModel[number][] = [];
-  for (const kind of ['activeDays', 'currentStreakDays', 'bestStreakDays', 'peakParallel'] as const) {
+  for (const kind of ['activeDays', 'currentStreakDays', 'bestStreakDays', 'peakParallel', 'mergedPrs'] as const) {
     const value = facts[kind];
     if (value !== undefined) rows.push({ id: kind, ...format(kind, value) });
   }

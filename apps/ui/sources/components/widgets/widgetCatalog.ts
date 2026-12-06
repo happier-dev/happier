@@ -12,6 +12,8 @@ import { BUILTIN_WIDGET_DESCRIPTORS_V1, readBuiltinWidgetDescriptorV1, readWidge
 import { t } from '@/text';
 import { readUsageBreakdownsInstanceTitle } from '@/components/settings/usage/usageBreakdownTitle';
 import { isUsageBuiltinWidgetId } from '@/components/settings/usage/widgets/usageBuiltinWidgetId';
+import type { WidgetSurfaceContext } from './surface/widgetSurfaceSetup';
+
 import { isUsageCardScopeSaidByPage, isUsageWidgetCaptionNamed, readUsageWidgetCaptionKind, type UsagePageCaptionFacts } from '@/components/settings/usage/widgets/usageWidgetCaption';
 import { localizeBuiltinInputHints, localizeBuiltinInputLabel } from '@/text/builtinInputPrompts';
 import { isAtmosphereMomentOn, readAtmosphereMoments } from '@/components/atmosphere/atmosphereMoments';
@@ -176,7 +178,7 @@ export function readWidgetFrameCaptionNamed(
 export function readWidgetFrameScopeSaidByPage(
     definition: WidgetDefinitionRefV1,
     bindings: WidgetInstanceV1['bindings'],
-    slots: Readonly<Record<string, unknown>> | undefined,
+    slots: WidgetSurfaceContext['slots'],
     page: UsagePageCaptionFacts | null,
 ): boolean {
     return definition.kind === 'builtin' && isUsageBuiltinWidgetId(definition.id) && isUsageCardScopeSaidByPage(bindings, slots, page);

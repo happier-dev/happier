@@ -1,8 +1,7 @@
-import { useRef, useState, type ReactNode } from 'react';
-import { View } from 'react-native';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { View, type NativeScrollEvent, type ScrollView } from 'react-native';
 
 import type { HappierUiTheme } from '../../environment/types.js';
-import { useOptionalHappierUiPlatform } from '../../environment/context.js';
 import { HappierPressable } from '../interaction/Pressable.js';
 import { HappierScrollArea } from '../layout/Layout.js';
 import type { HappierFocusable, HappierLayoutChangeEvent } from '../portableTypes.js';
@@ -87,6 +86,39 @@ export function resolveFittingRunLabels(input: Readonly<{ labels: readonly strin
   return fitting;
 }
 
+export function resolveGridEndAnchor(contentWidth: number, viewportWidth: number, stride: number) {
+  const overflow = viewportWidth > 0 ? Math.max(0, contentWidth - viewportWidth) : 0;
+  const offset = resolveFirstFullyVisibleColumn(overflow, stride) * stride;
+  return { offset, trailingPadding: offset - overflow };
+}
+
+function GridScrollFrame({ frame, label, monthAxis }: Readonly<{
+  frame: HappierGridFrame; label: string; monthAxis: boolean;
+}>) {
+  const scroller = useRef<ScrollView>(null);
+  const [viewportWidth, setViewportWidth] = useState(0);
+  const [visibleColumn, setVisibleColumn] = useState<number | null>(null);
+  const { columnStride, contentWidth } = frame;
+  // A dated calendar opens on its newest complete column. Its labels follow the actual scroll position.
+  const end = resolveGridEndAnchor(contentWidth, viewportWidth, columnStride);
+  useLayoutEffect(() => {
+    if (!monthAxis || viewportWidth <= 0) return;
+    scroller.current?.scrollTo({ x: end.offset, animated: false });
+    setVisibleColumn(null);
+  }, [contentWidth, end.offset, monthAxis, viewportWidth]);
+  return <HappierScrollArea horizontal accessibilityLabel={label} scrollerRef={scroller} style={{ maxWidth: '100%', minWidth: 0 }}
+    clipContentOverflow
+    onLayout={monthAxis ? event => setViewportWidth(event.nativeEvent.layout.width) : undefined}
+    scrollEventThrottle={monthAxis ? 16 : undefined}
+    onScroll={monthAxis ? event => {
+      const { contentOffset } = event.nativeEvent as NativeScrollEvent;
+      setVisibleColumn(resolveFirstFullyVisibleColumn(contentOffset.x, columnStride));
+    } : undefined}
+    contentContainerStyle={{ paddingRight: end.trailingPadding }}>
+    <View style={{ width: contentWidth }}>{frame.renderContent(visibleColumn === null ? end.offset : visibleColumn * columnStride)}</View>
+  </HappierScrollArea>;
+}
+
 export function Heatmap(props: HeatmapProps) {
   return <HappierDataGrid {...props} variant="heatmap" />;
 }
@@ -94,7 +126,6 @@ export function Heatmap(props: HeatmapProps) {
 /** One cell geometry and interaction owner for contribution, sample and dot grids. */
 export function HappierDataGrid(props: HeatmapProps & { variant: 'heatmap' | 'dots'; dotAppearance?: 'dots' | 'cells' }) {
   const text = useHappierDataTextStyles(props.theme);
-  const platform = useOptionalHappierUiPlatform()?.platform;
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [axisWidth, setAxisWidth] = useState<number | null>(null);
   const controls = useRef(new Map<string, HappierFocusable>());
@@ -116,8 +147,7 @@ export function HappierDataGrid(props: HeatmapProps & { variant: 'heatmap' | 'do
   // values stay reachable through focus, the arrow keys and the readout.
   const slotSize = cellSize;
   const cellHitReach = { top: rowGap / 2, bottom: rowGap / 2, left: gap / 2, right: gap / 2 };
-  // A full fixed-cell grid on a native screen scrolls sideways itself when the caller supplies no frame.
-  const ownsOverflow = (platform === 'ios' || platform === 'android') && !strip && !dots && !props.renderCell && !props.decorative;
+  const ownsOverflow = !geometry.flexible && !bars && !props.decorative;
   const positions = new Map(props.cells.map((cell) => [`${cell.row}\u0000${cell.column}`, cell]));
   const firstCell = () => {
     for (const outer of rowMajor ? props.rows : props.columns) {
@@ -172,12 +202,7 @@ export function HappierDataGrid(props: HeatmapProps & { variant: 'heatmap' | 'do
     characterWidth: 11 * HAPPIER_DATA_METRICS.averageCharacterEm });
   const monthLabels = resolveFittingRunLabels({ labels: props.columns.map((column) => column.label), stride,
     characterWidth: MONTH_LABEL_FONT_SIZE_PX * HAPPIER_DATA_METRICS.averageCharacterEm });
-  const content = (visibleLeft: number) => <View style={{ gap: geometry.contentGap }}>
-    {geometry.monthRow ? <View style={{ height: HAPPIER_GRID_MONTH_ROW_PX, flexDirection: 'row', gap }}>
-      {props.columns.map((column, index) => <View key={column.id} style={{ width: slotSize, position: 'relative' }}>
-        {index >= resolveFirstFullyVisibleColumn(visibleLeft, stride) && monthLabels.has(index) ? <HappierText style={{ ...text.caption, position: 'absolute', fontSize: MONTH_LABEL_FONT_SIZE_PX, lineHeight: 12 }}>{column.label}</HappierText> : null}
-      </View>)}
-    </View> : null}
+  const grid = <>
     {rowMajor ? props.rows.map((row) => <View key={row.id} style={{ flexDirection: 'row', gap: dots ? HAPPIER_GRID_ROW_LABEL_GAP_PX : 0, alignItems: 'center' }}>
       {dots ? <HappierText style={{ ...text.caption, width: rowLabelWidth, fontSize: 11, lineHeight: HAPPIER_GRID_AXIS_ROW_PX }} numberOfLines={1}>{row.label}</HappierText> : null}
       <View testID={bars && props.testID ? `${props.testID}-bars` : undefined}
@@ -196,11 +221,23 @@ export function HappierDataGrid(props: HeatmapProps & { variant: 'heatmap' | 'do
         </View>)}
       </View>
     </View> : null}
-  </View>;
+  </>;
+  const content = (visibleLeft: number) => {
+    const firstColumn = resolveFirstFullyVisibleColumn(visibleLeft, stride);
+    return <View style={{ gap: geometry.contentGap }}>
+      {geometry.monthRow ? <View style={{ height: HAPPIER_GRID_MONTH_ROW_PX, flexDirection: 'row', gap }}>
+        {props.columns.map((column, index) => <View key={column.id} style={{ width: slotSize, position: 'relative' }}>
+          {index >= firstColumn && monthLabels.has(index) ? <HappierText style={{ ...text.caption, position: 'absolute', fontSize: MONTH_LABEL_FONT_SIZE_PX, lineHeight: 12 }}>{column.label}</HappierText> : null}
+        </View>)}
+      </View> : null}
+      {grid}
+    </View>;
+  };
+  const frame = { contentWidth, columnStride: stride, axisHeight: geometry.frameAxisHeight, renderContent: content };
   return <View testID={props.testID} accessibilityLabel={props.decorative ? undefined : props.label} aria-hidden={props.decorative} importantForAccessibility={props.decorative ? 'no-hide-descendants' : 'auto'}>
     {props.annotation ? <HappierText style={text.caption}>{props.annotation}</HappierText> : null}
-    {props.renderFrame ? props.renderFrame({ contentWidth, columnStride: stride, axisHeight: geometry.frameAxisHeight, renderContent: content })
-      : ownsOverflow ? <HappierScrollArea horizontal accessibilityLabel={props.label} style={{ maxWidth: '100%' }}>{content(0)}</HappierScrollArea> : content(0)}
+    {props.renderFrame ? props.renderFrame(frame)
+      : ownsOverflow ? <GridScrollFrame frame={frame} label={props.label} monthAxis={geometry.monthRow} /> : content(0)}
     {!props.decorative && selected && (props.showReadout ?? true) ? <View testID={props.testID ? `${props.testID}-readout` : undefined} accessibilityLiveRegion="polite"><HappierText style={text.caption} tabularNumbers>{`${selected.label}: ${visibleValue(selected)}`}</HappierText></View> : null}
   </View>;
 }

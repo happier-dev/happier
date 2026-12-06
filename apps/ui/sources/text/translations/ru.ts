@@ -18871,6 +18871,7 @@ settingsSession: {
             runCaption: "Каждая точка — равная доля завершённых ходов агента.",
             galaxyCaption: "Каждая звезда обозначает завершённый ход. Чем дольше ход, тем крупнее звезда. Цвет обозначает агента.",
             runOpenTurns: ({ count }: { count: string | number }) => `Ещё выполняются и не учтены: ${count}.`,
+            runCroppedTurns: ({ count }: { count: string | number }) => `На границе периода исключено: ${count}.`,
             median: "Медиана",
             p90: "90-й процентиль",
             closedTurns: "Завершённые ходы",

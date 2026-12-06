@@ -17936,6 +17936,7 @@ settingsSession: {
       runCaption: "Każda kropka to równy udział zakończonych tur tego agenta.",
       galaxyCaption: "Każda gwiazda oznacza zakończoną turę. Im dłuższa tura, tym większa gwiazda. Kolor wskazuje agenta.",
       runOpenTurns: ({ count }: { count: string | number }) => `Nadal trwające tury, których nie policzono: ${count}.`,
+      runCroppedTurns: ({ count }: { count: string | number }) => `Liczba tur przekraczających granicę okresu i nieuwzględnionych w wynikach: ${count}.`,
       median: "Mediana",
       p90: "90. percentyl",
       closedTurns: "Zakończone tury",

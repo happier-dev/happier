@@ -19202,6 +19202,7 @@ settingsSession: {
             runCaption: "各点はそのエージェントの完了したターンの等しい割合を表します。",
             galaxyCaption: "星一つは完了したターン一つを表します。ターンが長いほど星が大きくなります。色はエージェントを示します。",
             runOpenTurns: ({ count }: { count: string | number }) => `実行中の${count}件は数えていません。`,
+            runCroppedTurns: ({ count }: { count: string | number }) => `期間の境界をまたぐ${count}件は数えていません。`,
             median: "中央値",
             p90: "90パーセンタイル",
             closedTurns: "完了したターン",

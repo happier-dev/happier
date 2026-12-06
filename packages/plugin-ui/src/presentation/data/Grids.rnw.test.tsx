@@ -1,8 +1,9 @@
 import { act, createElement, type ComponentProps, type ComponentType } from 'react';
 import { describe, expect, it } from 'vitest';
 
+import { Heatmap } from '@happier-dev/plugin-ui/components';
 import * as Presentation from '@happier-dev/plugin-ui/presentation';
-import { resolveVisibleAxisLabels } from './Heatmap.js';
+import { resolveFirstFullyVisibleColumn, resolveGridEndAnchor, resolveVisibleAxisLabels } from './Heatmap.js';
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { createSurfaceContext } from '../../surfaceFixture.testSupport.js';
 
@@ -22,6 +23,30 @@ const props = {
 };
 
 describe('neutral public grids', () => {
+  it('contains an author calendar in its own horizontal viewport with custom focusable cells', () => {
+    const columns = Array.from({ length: 53 }, (_, index) => ({ id: String(index), label: '' }));
+    const mount = mountThroughReactNativeWeb(createElement('div', { style: { width: 320 } },
+      createElement(Heatmap, { ...props, rows: [{ id: 'red', label: '' }], columns,
+        cells: columns.map(({ id }) => ({ id, row: 'red', column: id, label: id, value: Number(id) })),
+        renderCell: (_cell, _visual, _select, renderControl) => renderControl() })));
+    try {
+      const first = mount.container.querySelector<HTMLElement>('[data-testid="samples-cell-0"]')!;
+      const last = mount.container.querySelector<HTMLElement>('[data-testid="samples-cell-52"]')!;
+      const scrollAncestor = (cell: HTMLElement) => {
+        for (let node = cell.parentElement; node; node = node.parentElement) {
+          if (window.getComputedStyle(node).overflowX === 'auto' || window.getComputedStyle(node).overflowX === 'scroll') return node;
+        }
+        return null;
+      };
+      expect(scrollAncestor(first)).not.toBeNull();
+      expect(scrollAncestor(last)).toBe(scrollAncestor(first));
+      act(() => first.focus());
+      act(() => first.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true })));
+      expect(document.activeElement).toBe(last);
+      act(() => last.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true })));
+      expect(document.activeElement).toBe(first);
+    } finally { mount.unmount(); }
+  });
   for (const name of ['Heatmap', 'DotGrid'] as const) {
     it(`${name} reads every exact value and retains the selected cell across size changes`, async () => {
       const candidate: unknown = Reflect.get(Presentation, name);
@@ -131,6 +156,14 @@ describe('the month axis of a contribution grid', () => {
     mounted.unmount();
     return text;
   };
+  it('fits a complete newest column and culls left-partial labels using the actual viewport', () => {
+    const stride = 14;
+    const contentWidth = 53 * stride;
+    expect(resolveGridEndAnchor(contentWidth, 706, stride)).toEqual({ offset: 42, trailingPadding: 6 });
+    expect(resolveGridEndAnchor(contentWidth, 700, stride)).toEqual({ offset: 42, trailingPadding: 0 });
+    expect(resolveGridEndAnchor(contentWidth, 850, stride)).toEqual({ offset: 0, trailingPadding: 0 });
+    expect(resolveFirstFullyVisibleColumn(43, stride)).toBe(4);
+  });
   it('leaves out a month whose run of columns cannot hold its label, keeping the months beside it', () => {
     // Sep 28 – Nov 4: September and November own one column each, October four.
     expect(months(['Sep', 'Oct', '', '', '', 'Nov'])).toBe('Oct');

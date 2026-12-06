@@ -237,12 +237,16 @@ function usageInputs(id: UsageBuiltinWidgetIdV1): WidgetInputDescriptorV1 {
     if (id === 'usage_rhythm') fields.push({ path: 'colourBy', title: 'Colour by', widget: 'select', contextMode: 'own',
         visibleWhen: { op: 'eq', path: 'style', value: 'sky' },
         options: [{ value: 'intensity', label: 'Intensity' }, { value: 'leadingAgent', label: 'Leading Agent' }] });
+    const shippedColours = [{ value: 'accent', label: 'Accent' }, { value: 'agent', label: 'Agent' }] as const;
+    if (id === 'usage_outcomes') fields.push({ path: 'colourBy', title: 'Colour by', widget: 'select', contextMode: 'own',
+        visibleWhen: { op: 'eq', path: 'style', value: 'shipped' }, options: [...shippedColours] });
     if (id === 'usage_parallel' || id === 'usage_score') fields.push({ path: 'day', title: 'Day', widget: 'text', contextMode: 'own' });
     return { inputs: { fields }, inputSchema: lazyDefinition(() => PluginJsonSchemaV2Schema.parse(zodSchemaToJsonSchemaObject(
         z.extend(UsageQuerySchema, {
             ...(id === 'usage_rhythm' ? { metric: z._default(UsageQuerySchema.shape.metric._zod.def.innerType, 'busy'),
                 colourBy: z._default(z.enum(['intensity', 'leadingAgent']), 'intensity') }
                 : { metric: z._default(UsageAccountingMetricSchema, 'tokens') }),
+            ...(id === 'usage_outcomes' ? { colourBy: z._default(z.enum(shippedColours.map(option => option.value)), 'agent') } : {}),
             ...(styles ? { style: z._default(z.enum(styles), styles[0]) } : {}),
             ...(id === 'usage_parallel' || id === 'usage_score' ? { day: z.optional(z.iso.date()) } : {}),
         }), { target: 'draft-7' }))) };

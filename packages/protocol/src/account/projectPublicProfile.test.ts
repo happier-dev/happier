@@ -180,6 +180,13 @@ describe('public-profile disclosure projection', () => {
         .toHaveLength(1);
     }
     expect(projectPublicProfilePreview({ ...input, layout, policy: { ...base, fields: { ...base.fields, highlights: true } } })?.layout.items).toEqual([]);
+    const recorded = { ...input, snapshot: { ...snapshot, facts: { ...snapshot.facts, mergedPrs: 3 } } };
+    const merged = (highlights: boolean, mergedPrs: boolean) => projectPublicProfilePreview({ ...recorded, layout,
+      policy: { ...base, fields: { ...base.fields, highlights, mergedPrs } } });
+    expect(merged(true, true)?.layout.items).toHaveLength(1);
+    expect(merged(true, true)?.snapshot.facts.mergedPrs).toBe(3);
+    expect(merged(true, false)?.layout.items).toEqual([]);
+    expect(merged(false, true)?.layout.items).toEqual([]);
   });
   it('retains reviewed block titles only with their admitted current-policy content', () => {
     const widget = { kind: 'widget', id: 'summary', title: 'Work in this period', size: 'medium', frameStyle: 'card',

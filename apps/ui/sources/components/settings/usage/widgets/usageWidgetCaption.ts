@@ -2,6 +2,8 @@ import * as React from 'react';
 import type { UsageAccountingMetric } from '@happier-dev/protocol/inputs/usageQuery';
 import type { UsageBuiltinWidgetIdV1, WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
 
+import type { WidgetSurfaceContext } from '@/components/widgets/surface/widgetSurfaceSetup';
+
 import { USAGE_CALENDAR_ART_STYLES } from './usageRhythmStyle';
 
 /**
@@ -24,7 +26,7 @@ const USAGE_WIDGET_CAPTION: Readonly<Record<UsageBuiltinWidgetIdV1, UsageWidgetC
   usage_cost_facts: 'scope',
   usage_flow: 'own',
   usage_efficiency: 'scope',
-  usage_breakdowns: 'scope',
+  usage_breakdowns: { kind: 'scope', styles: { crew: 'own' } },
   usage_capacity: 'own',
   usage_projections: 'own',
   usage_resets: 'own',
@@ -43,7 +45,7 @@ const USAGE_WIDGET_CAPTION: Readonly<Record<UsageBuiltinWidgetIdV1, UsageWidgetC
   usage_sources: 'none',
   usage_source_coverage: 'scope',
   usage_unpriced: 'scope',
-  usage_score: 'scope',
+  usage_score: 'own',
   usage_orbit: 'scope',
   usage_constellation: 'own',
   usage_planet: 'own',
@@ -80,14 +82,20 @@ export const UsagePageCaptionFactsContext = React.createContext<UsagePageCaption
  * chip's period slot without pinning a Session of its own. A card pinned to its own period keeps naming it, even
  * when the value happens to match the chip, because it will not move with it.
  */
-export function isUsageCardScopeSaidByPage(bindings: WidgetInstanceV1['bindings'], slots: Readonly<Record<string, unknown>> | undefined,
+export function isUsageCardScopeSaidByPage(bindings: WidgetInstanceV1['bindings'], slots: WidgetSurfaceContext['slots'],
   page: UsagePageCaptionFacts | null): boolean {
-  if (page?.periodKey == null || !slots || !Object.hasOwn(slots, 'period')) return false;
-  const entries = Object.entries(bindings);
-  const followsPeriod = entries.some(([, binding]) => binding.kind === 'context' && binding.slot === 'period');
-  const ownSession = entries.some(([key, binding]) => (key === 'session' || key === 'query.session')
-    && binding.kind === 'value' && binding.value != null);
-  return followsPeriod && !ownSession;
+  if (page?.periodKey == null) return false;
+  const period = bindings.period ?? bindings['query.period'];
+  if (period?.kind !== 'context') return false;
+  const periodSlot = slots?.[period.slot];
+  if (!periodSlot || (periodSlot.group ? periodSlot.groupAlias : period.slot) !== 'period') return false;
+
+  const session = bindings.session ?? bindings['query.session'];
+  if (session?.kind === 'value') return session.value == null;
+  if (session?.kind !== 'context') return true;
+  const sessionSlot = slots?.[session.slot];
+  if (sessionSlot?.value == null) return true;
+  return (sessionSlot.group ? sessionSlot.groupAlias : session.slot) === 'session';
 }
 
 /** What the card's frame decided with `isUsageCardScopeSaidByPage`; a card with no Usage frame names its scope. */

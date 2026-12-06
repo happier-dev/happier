@@ -232,7 +232,7 @@ export function usagePublicChartLabels(query: Pick<UsageQuery, 'timeZoneOffsetMi
   const original = usagePublicOriginalLabels(query, period);
   const recordTitles = { activeDays: original.metrics.activeDays, currentStreakDays: original.metrics.currentStreakDays,
     bestStreakDays: original.metrics.bestStreakDays, peakParallel: t('usage.board.charts.recordPeak'),
-    longestTurnMs: t('usage.board.charts.recordLongestTurn') };
+    longestTurnMs: t('usage.board.charts.recordLongestTurn'), mergedPrs: original.metrics.mergedPrs };
   return {
     chartLabel: widgetId => t(`usage.widgets.${widgetId}`), unavailable: t('publicIdentity.page.blockUnavailable'),
     original,
@@ -257,7 +257,7 @@ export function usagePublicChartLabels(query: Pick<UsageQuery, 'timeZoneOffsetMi
       format: (kind, value) => ({
         title: recordTitles[kind],
         value: kind === 'longestTurnMs' ? formatUsageDuration(value) : kind === 'peakParallel' ? t('usage.board.charts.atOnceCount', { count: value })
-          : t('usage.board.charts.daysCount', { count: value }),
+          : kind === 'mergedPrs' ? value.toLocaleString() : t('usage.board.charts.daysCount', { count: value }),
         detail: period,
       }),
       caption: usageRecordsCaption(),

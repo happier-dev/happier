@@ -19075,6 +19075,7 @@ settingsSession: {
             runCaption: "Jeder Punkt steht für einen gleich großen Teil der abgeschlossenen Durchläufe dieses Agents.",
             galaxyCaption: "Jeder Stern steht für einen abgeschlossenen Durchlauf. Längere Durchläufe ergeben größere Sterne. Die Farbe kennzeichnet den jeweiligen Agent.",
             runOpenTurns: ({ count }: { count: string | number }) => `${count} laufen noch und zählen nicht.`,
+            runCroppedTurns: ({ count }: { count: string | number }) => `${count} überschreiten die Zeitraumgrenze und werden nicht gezählt.`,
             median: "Median",
             p90: "90. Perzentil",
             closedTurns: "Abgeschlossene Durchläufe",

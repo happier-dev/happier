@@ -1,8 +1,8 @@
 import type { ReactNode } from 'react';
-import type { HappierGridCell, HappierGridFrame, HeatmapProps, UsageChartValuesLabels } from '@happier-dev/plugin-ui/presentation';
+import type { HappierGridCell, HeatmapProps, UsageChartValuesLabels } from '@happier-dev/plugin-ui/presentation';
 import { formatHappierDataValue, UsageChartValues } from '@happier-dev/plugin-ui/presentation';
 
-import { ChartTooltip, HorizontalChartFrame, resolveHeatmapColor, useHorizontalChartViewport } from '@/components/ui/charts';
+import { ChartTooltip, resolveHeatmapColor } from '@/components/ui/charts';
 import type { UsagePunchCard, UsageSummaryActivityPoint } from '@/sync/api/account/usageAnalytics';
 import { buildDayStrip, buildHeatmapGrid, type UsageHeatmapMode } from '@/sync/api/account/usageCalendar';
 import { t } from '@/text';
@@ -113,14 +113,4 @@ export function UsageGridValues(props: Readonly<{ theme: HeatmapProps['theme']; 
         table={{ columns: [{ label: t('common.name') }, { label: props.valueColumn }], rows: props.cells.map(cell => [cell.label,
             cell.value === null || !Number.isFinite(cell.value) ? props.labels.unknownLabel ?? t('usage.noData.title')
                 : cell.valueLabel ?? formatHappierDataValue(cell.value)]) }} />;
-}
-
-function GridViewport({ frame }: { frame: HappierGridFrame }) {
-    const viewport = useHorizontalChartViewport();
-    return frame.renderContent(viewport?.visibleLeft ?? 0);
-}
-export function usageGridFrame(frame: HappierGridFrame) {
-    return <HorizontalChartFrame contentWidth={frame.contentWidth} columnStride={frame.columnStride} edgeFadeInsetTop={frame.axisHeight} showEdgeIndicators={false}>
-        <GridViewport frame={frame} />
-    </HorizontalChartFrame>;
 }

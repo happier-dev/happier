@@ -16989,6 +16989,7 @@ settingsSession: {
           runCaption: "Cada punt és una proporció igual dels torns tancats d’aquell agent.",
           galaxyCaption: "Cada estrella representa un torn tancat. Com més llarg és el torn, més gran és l’estrella. El color identifica l’agent.",
           runOpenTurns: ({ count }: { count: string | number }) => `Encara n’hi ha ${count} en execució, sense comptar.`,
+          runCroppedTurns: ({ count }: { count: string | number }) => `${count} travessen el límit del període i no es compten.`,
           median: "Mediana",
           p90: "Percentil 90",
           closedTurns: "Torns tancats",

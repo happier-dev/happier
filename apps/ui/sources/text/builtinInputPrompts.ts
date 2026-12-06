@@ -33,6 +33,7 @@ const BUILTIN_LABEL_KEYS = {
   'Peak parallel': 'usage.board.charts.metric_peakParallel',
   Day: 'usage.board.charts.inputDay',
   'Colour by': 'usage.board.charts.inputColourBy',
+  Accent: 'themeProfiles.seedAccent',
   Intensity: 'usage.board.charts.inputIntensity',
   'Leading Agent': 'usage.board.charts.inputLeadingAgent',
   Calendar: 'usage.board.charts.inputCalendar',

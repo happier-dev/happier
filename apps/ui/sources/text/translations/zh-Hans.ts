@@ -18563,6 +18563,7 @@ settingsSession: {
             runCaption: "每个点代表该智能体已完成回合中相等的一份。",
             galaxyCaption: "每颗星代表一个已完成的回合。回合越长，星就越大。颜色表示对应的智能体。",
             runOpenTurns: ({ count }: { count: string | number }) => `还有 ${count} 个仍在运行，未计入。`,
+            runCroppedTurns: ({ count }: { count: string | number }) => `有 ${count} 个跨越时段边界，未计入。`,
             median: "中位数",
             p90: "第 90 百分位",
             closedTurns: "已完成的回合",

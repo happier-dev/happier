@@ -19295,6 +19295,7 @@ settingsSession: {
             runCaption: "Ogni punto è una quota uguale dei turni conclusi di quell'agente.",
             galaxyCaption: "Ogni stella rappresenta un turno concluso. Più lungo è il turno, più grande è la stella. Il colore identifica l’agente.",
             runOpenTurns: ({ count }: { count: string | number }) => `${count} ancora in corso, non conteggiati.`,
+            runCroppedTurns: ({ count }: { count: string | number }) => `${count} oltrepassano il limite del periodo e non vengono conteggiati.`,
             median: "Mediana",
             p90: "90° percentile",
             closedTurns: "Turni conclusi",

@@ -18794,6 +18794,7 @@ settingsSession: {
             runCaption: "Chaque point représente une part égale des tours terminés de cet agent.",
             galaxyCaption: "Chaque étoile représente un tour terminé. Plus le tour est long, plus l’étoile est grande. La couleur indique l’agent.",
             runOpenTurns: ({ count }: { count: string | number }) => `${count} encore en cours, non comptés.`,
+            runCroppedTurns: ({ count }: { count: string | number }) => `${count} chevauchent la limite de la période et ne sont pas comptés.`,
             median: "Médiane",
             p90: "90e centile",
             closedTurns: "Tours terminés",

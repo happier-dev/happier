@@ -244,7 +244,7 @@ describe('usage chart tooltips (one ChartTooltip owner across all charts)', () =
 
     it('heatmap year grid: in-range cells carry tooltip triggers; pressing one shows the exact day value', async () => {
         const { Heatmap } = await import('@happier-dev/plugin-ui/presentation');
-        const { usageHeatmapPresentation, usageGridTooltip, usageGridFrame } = await import('../usageGridPresentation');
+        const { usageHeatmapPresentation, usageGridTooltip } = await import('../usageGridPresentation');
         const accent = usageSignatureAccent(lightTheme);
         const screen = await renderChart(
             <Heatmap
@@ -253,7 +253,6 @@ describe('usage chart tooltips (one ChartTooltip owner across all charts)', () =
                 {...usageHeatmapPresentation({ calendarDays: [{ date: '2026-07-10', eventCount: 42 }], mode: 'daily', nowMs: NOW,
                     accentColor: accent, emptyColor: lightTheme.colors.surface.inset })}
                 renderCell={usageGridTooltip(accent, 'usage-heatmap-cell-trigger', 'Calendar')}
-                renderFrame={usageGridFrame}
             />,
         );
 

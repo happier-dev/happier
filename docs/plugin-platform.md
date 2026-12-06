@@ -10828,7 +10828,11 @@ hit areas reach into the gaps around them (`HappierSearchFieldBox` and
 size). Heatmap and dot-grid cells keep their drawn slot and stride, interval
 tracks keep the dense bar, and scatter points draw a small ring, each reaching
 only half the gap to its neighbours; focus, arrow keys, the readout and the
-values list remain the exact-value alternative.
+values list remain the exact-value alternative. In 0.3 development, fixed,
+interactive Heatmaps provide their own horizontal scroll viewport on web and
+native, including when a custom cell renders the supplied control. A calendar
+with month labels opens at the newest columns and clips partial labels while
+scrolling. A host-provided `renderFrame` still takes precedence.
 
 ### Cursor native conversation stores (0.3 development)
 

@@ -21740,6 +21740,7 @@ const enUsage = {
       runEmptyTitle: "No closed turns in this period",
       runEmptyReason: "Turns appear here once they finish.",
       runOpenTurns: ({ count }: { count: string | number }) => `${count} still running, not counted.`,
+      runCroppedTurns: ({ count }: { count: string | number }) => `Excluded for crossing the period boundary (${count}).`,
       closedTurns: "Closed turns",
       recordsA11y: "Personal records: the bests within the period shown",
       recordsCaption: "Bests within the period shown.",

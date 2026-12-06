@@ -34,8 +34,8 @@ export type WidgetSurfaceContextSlot = Readonly<{
     /** A runtime scope value can remain admitted without being offered as an editor input. */
     offered?: false;
     group?: true;
-    /** A saved group alias takes precedence over the intrinsic Session offer. */
-    groupAlias?: true;
+    /** The originating surface slot of a group alias, which can override the intrinsic Session offer. */
+    groupAlias?: string;
 }>;
 
 /**
@@ -88,7 +88,7 @@ export function widgetGroupSurfaceContext(
         slots[slot] = {
             label: t('widgetFrame.followingGroup'),
             group: true,
-            ...(alias ? { groupAlias: true } : {}),
+            ...(alias ? { groupAlias: binding.slot } : {}),
             value: value === undefined ? null : { value, label },
         };
     }

@@ -48,7 +48,7 @@ export type UsageAtmosphereModel = Readonly<{
 /** Same anonymous observations/distribution as Run length, without private chronological order. */
 export type UsageGalaxyModel = UsageRunLengthModel;
 
-export type PublicUsageRecordKind = 'activeDays' | 'currentStreakDays' | 'bestStreakDays' | 'peakParallel' | 'longestTurnMs';
+export type PublicUsageRecordKind = 'activeDays' | 'currentStreakDays' | 'bestStreakDays' | 'peakParallel' | 'mergedPrs' | 'longestTurnMs';
 
 export type PublicUsageChartModels = Readonly<{
   /** Null is shared but unavailable evidence; an absent key is not shared. */

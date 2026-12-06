@@ -116,6 +116,20 @@ describe('native widget target contracts', () => {
         expect(resolveEffectiveInputFields({ inputHints: rhythm.inputs }, { style: 'sky' }).map(field => field.path)).toContain('metric');
         expect(rhythm.inputs?.fields.filter(field => ['metric', 'style', 'colourBy'].includes(field.path)).every(field => field.contextMode === 'own')).toBe(true);
     });
+    it('admits both Shipped colour choices through the existing own-input resolver', () => {
+        const definition = { kind: 'builtin' as const, id: 'usage_outcomes' as const };
+        const descriptor = readBuiltinWidgetDescriptorV1(definition)!;
+        expect(resolveEffectiveInputFields({ inputHints: descriptor.inputs }, { style: 'outcomes' }).map(field => field.path)).not.toContain('colourBy');
+        expect(resolveEffectiveInputFields({ inputHints: descriptor.inputs }, { style: 'shipped' }).find(field => field.path === 'colourBy'))
+            .toMatchObject({ contextMode: 'own', options: [{ value: 'accent' }, { value: 'agent' }] });
+        for (const colourBy of ['accent', 'agent']) {
+            const bindings = { ...proposeWidgetInputDefaultBindingsV1(descriptor),
+                style: { kind: 'value' as const, value: 'shipped' }, colourBy: { kind: 'value' as const, value: colourBy } };
+            const instance: WidgetInstanceV1 = { v: 1, id: 'shipped', definition, bindings };
+            expect(resolveConfiguredWidgetInputs({ descriptor, instance, providedContext: {}, viewerValues: {} }))
+                .toMatchObject({ status: 'ready', input: { style: 'shipped', colourBy } });
+        }
+    });
     it('discovers the five distinct chart questions and materializes Agents preset from descriptor defaults', () => {
         for (const id of ['usage_score', 'usage_orbit', 'usage_constellation', 'usage_planet', 'usage_run_length']) {
             expect(readBuiltinWidgetDescriptorV1({ kind: 'builtin', id })).toMatchObject({ target: 'app' });
