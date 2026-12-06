@@ -1520,7 +1520,7 @@ export const fr: TranslationStructure = {
         factAutomationRuns: "exécutions simultanées",
         factMachines: "machines",
         factAgents: "agents simultanés",
-        factAlwaysOnEvents: "événements Always-On",
+        factAlwaysOnEvents: "événements entrants",
         factAnalytics: "analytique",
         ladderServers: "Serveurs gérés",
         ladderMonitors: "Vérifications de disponibilité",
@@ -1843,8 +1843,6 @@ export const fr: TranslationStructure = {
             balancesTitle: 'Soldes prépayés',
             resetsTitle: 'Réinitialisations',
             resetsLine: ({ count, date }: { count: string; date: string }) => `${count} restantes · chacune ajoute une limite complète jusqu’à la fin du mois · celles non utilisées expirent le ${date}`,
-            resetsSub: ({ date }: { date: string }) => `Celles non utilisées expirent le ${date}`,
-            leftShort: "restantes",
         },
         funding: {
             title: 'Comment Happier est financé',

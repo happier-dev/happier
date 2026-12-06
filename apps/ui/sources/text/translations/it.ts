@@ -1570,7 +1570,7 @@ export const it: TranslationStructure = {
         factAutomationRuns: "esecuzioni insieme",
         factMachines: "macchine",
         factAgents: "agenti insieme",
-        factAlwaysOnEvents: "eventi Always-On",
+        factAlwaysOnEvents: "eventi in entrata",
         factAnalytics: "analytics",
         ladderServers: "Server gestiti",
         ladderMonitors: "Controlli di uptime",
@@ -1893,8 +1893,6 @@ export const it: TranslationStructure = {
             balancesTitle: 'Saldi prepagati',
             resetsTitle: 'Reset',
             resetsLine: ({ count, date }: { count: string; date: string }) => `Ne restano ${count} · ognuno aggiunge un limite intero fino a fine mese · quelli non usati scadono il ${date}`,
-            resetsSub: ({ date }: { date: string }) => `Quelli non usati scadono il ${date}`,
-            leftShort: "rimasti",
         },
         funding: {
             title: 'Come si finanzia Happier',

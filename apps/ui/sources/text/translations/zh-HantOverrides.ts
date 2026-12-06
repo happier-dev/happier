@@ -1555,6 +1555,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         chipPlanNumber: ({ plan, number }: { plan: string; number: string }) => `${plan} · 第 ${number} 號`,
         chipSupporterNumber: ({ number }: { number: string }) => `支持者 · 第 ${number} 號`,
         noLimit: '無限制',
+        factAlwaysOnEvents: "傳入事件",
         days: ({ count }: { count: number }) => `${count} 天`,
         daysShort: ({ count }: { count: number }) => `${count} 天`,
         years: ({ count }: { count: number }) => `${count} 年`,
@@ -1792,8 +1793,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             balancesTitle: '預付餘額',
             resetsTitle: '重設',
             resetsLine: ({ count, date }: { count: string; date: string }) => `剩餘 ${count} · 每次增加一個完整額度直至月底 · 未使用的於 ${date} 到期`,
-            resetsSub: ({ date }: { date: string }) => `未使用的於 ${date} 到期`,
-            leftShort: "個剩餘",
         },
         funding: {
             title: 'Happier 如何獲得資金',

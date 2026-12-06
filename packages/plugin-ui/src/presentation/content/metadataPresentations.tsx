@@ -239,13 +239,15 @@ export function HappierMetadataCompare(
         aria-hidden
         importantForAccessibility="no-hide-descendants"
       >
-        <View style={styles.flexFill} />
+        {/* Nothing stands before the first head, so it takes that room: a head longer than its column reads whole,
+            its right edge still on the column's. */}
         <HappierText
           numberOfLines={1}
           style={{
             ...headerText,
             color: colors.mutedText,
-            width: nowWidth,
+            flex: 1,
+            minWidth: nowWidth,
             textAlign: 'right',
           }}
         >
@@ -462,7 +464,6 @@ const styles = StyleSheet.create({
     gap: HAPPIER_METADATA_LEADER_METRICS.gapPx,
     paddingBottom: HAPPIER_METADATA_LEADER_METRICS.compareHeaderGapPx,
   },
-  flexFill: { flex: 1 },
   changedMark: {
     paddingHorizontal: HAPPIER_SPACE_STEPS.s4,
     marginRight: -HAPPIER_SPACE_STEPS.s4,

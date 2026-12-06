@@ -3,22 +3,18 @@ import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { UsageMeterGrid } from '@happier-dev/plugin-ui/presentation';
-import type {
-  AccountPlanQuotaV1,
-  AccountPlanResponseV1,
-} from '@happier-dev/protocol/plans/accountPlanV1';
+import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 
 import { showPlanUpgradeSheet } from '@/components/plans/offer/PlanUpgradeSheet';
 import { PlanLimitCell } from '@/components/plans/PlanLimitCell';
 import {
   buildPlanQuotaGroups,
-  formatQuotaLastDay,
   type PlanLimitRowModel,
 } from '@/components/plans/planQuotaRows';
+import { PlanResetsRow, type PlanReset } from '@/components/plans/PlanResetsRow';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { Icon } from '@/components/ui/icons/Icon';
-import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { Text } from '@/components/ui/text/Text';
@@ -27,7 +23,6 @@ import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAc
 import { redeemPlanReset, type PlanResetRedeemOutcome } from '@/sync/ops/plans/planResetRedeem';
 import { t } from '@/text';
 
-type PlanReset = NonNullable<AccountPlanQuotaV1['resets']>[number];
 const NO_RESETS: readonly PlanReset[] = Object.freeze([]);
 
 /** Uses one reset on the active Home's Account, then reads the plan again so the raised meter shows at once. */
@@ -164,22 +159,15 @@ function PlanQuotaGroup(
   );
 }
 
-/** Prepaid balances › Resets: how many are held, what each does, and when unused ones lapse. */
+/** Prepaid balances › Resets: the resets held, in the one row a Home owner also reads for this person. */
 function PlanResetsBalance(props: Readonly<{ resets: readonly PlanReset[] }>) {
   const { theme } = useUnistyles();
-  // The server lists them by when they lapse, soonest first.
-  const lapses = formatQuotaLastDay(props.resets[0]!.claimExpiresAt);
   return (
     <ItemGroup testID="plan-balances" title={t('planSurface.reset.balancesTitle')}>
-      <Item
+      <PlanResetsRow
         testID="plan-balance-resets"
+        resets={props.resets}
         icon={<Icon name="arrows-clockwise" size={22} color={theme.colors.text.secondary} />}
-        title={t('planSurface.reset.resetsTitle')}
-        subtitle={t('planSurface.reset.resetsLine', {
-          count: String(props.resets.length),
-          date: lapses,
-        })}
-        showChevron={false}
       />
     </ItemGroup>
   );

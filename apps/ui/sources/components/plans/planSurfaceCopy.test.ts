@@ -125,4 +125,31 @@ describe('plan facts', () => {
         expect(planCompareRows(bare).map((row) => row.id)).not.toEqual(expect.arrayContaining(['machines']));
         expect(planCompareRows(bare).some((row) => ['machines', 'agents', 'alwaysOnEvents', 'analytics'].includes(row.id))).toBe(false);
     });
+
+    it('says what changes between two plans: only limits that differ, the printed facts first and the rest behind the disclosure', async () => {
+        const { HAPPIER_CLOUD_PLANS_CATALOG_V1: catalog } = await import('@happier-dev/protocol');
+        const { planChangeRows } = await import('./planSurfaceCopy');
+        const ladder = buildPlanLadder({ baseLimits: catalog.free.limits, plans: catalog.config.plans, currentPlanId: 'pro' });
+        const column = (id: string) => ladder.find((entry) => entry.id === id)!;
+        const ids = (rows: readonly { id: string }[]) => rows.map((row) => row.id);
+
+        // Pro and Plus both keep a year of history and 5 GB of files: neither is a change.
+        const toPlus = planChangeRows(column('pro'), column('plus'));
+        expect(ids(toPlus.atRest)).toEqual(['pins', 'servers', 'voice']);
+        expect(ids(toPlus.more)).toEqual(['subagents', 'toolOutputs', 'machines', 'agents', 'monitors', 'alwaysOnEvents', 'voiceSessions', 'automationRuns', 'analytics']);
+
+        const toFree = planChangeRows(column('pro'), column('free'));
+        expect(ids(toFree.atRest)).toEqual(['history', 'files', 'pins', 'servers', 'voice']);
+
+        // Where none of the printed facts moves, the changes themselves are the list; one more change is not worth a disclosure.
+        const base = column('plus');
+        const moreMachines = { ...base, id: 'custom', limits: { ...base.limits, registeredPersistentMachinesMax: 40, concurrentInteractiveRuns: 200 } };
+        expect(planChangeRows(base, moreMachines)).toMatchObject({ atRest: [{ id: 'machines' }, { id: 'agents' }], more: [] });
+        const onePlus = { ...base, id: 'custom', limits: { ...base.limits, pinnedSessions: 600, registeredPersistentMachinesMax: 40 } };
+        expect(ids(planChangeRows(base, onePlus).atRest)).toEqual(['pins', 'machines']);
+        expect(planChangeRows(base, onePlus).more).toEqual([]);
+
+        // The same limits change nothing.
+        expect(planChangeRows(base, base)).toEqual({ atRest: [], more: [] });
+    });
 });

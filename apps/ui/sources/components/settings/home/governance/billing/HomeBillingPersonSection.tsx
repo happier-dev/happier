@@ -18,9 +18,9 @@ import { PlanLimitCell } from '@/components/plans/PlanLimitCell';
 import {
   buildQuotaBalanceRows,
   buildQuotaMonthRows,
-  buildQuotaResetsRow,
   formatQuotaResetDay,
 } from '@/components/plans/planQuotaRows';
+import { PlanResetsRow, type PlanReset } from '@/components/plans/PlanResetsRow';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -69,6 +69,8 @@ import type { HomeBillingSheetSubject } from './HomeBillingSheetParts';
 
 /** The Billing timeline shows the latest few; the person's Activity holds the rest. */
 const TIMELINE_ROWS = 6;
+
+const NO_RESETS: readonly PlanReset[] = Object.freeze([]);
 
 /**
  * A person's Plan & usage on a Home that sells plans (lab cloud-admin-1205 `abPerson`), for its owners. One read of
@@ -228,17 +230,16 @@ export function HomeBillingPersonView(
     ],
   );
 
-  // This period's meters, then the balances the same read carries (sandbox hours, the Vault's estimate, resets
-  // held): the one set of rows the person's own Plan page draws from it.
+  // This period's meters, then the balances the same read carries (sandbox hours, the Vault's estimate): the rows
+  // the person's own Plan page draws from it. Resets held are a row of the plan, not a limit.
   const quotaRows = React.useMemo(() => {
     const quota = person?.quota ?? null;
-    const resets = buildQuotaResetsRow(quota, locale);
     return [
       ...buildQuotaMonthRows(quota, locale),
       ...buildQuotaBalanceRows(quota, locale),
-      ...(resets ? [resets] : []),
     ];
   }, [locale, person?.quota]);
+  const resets = person?.quota?.resets ?? NO_RESETS;
   const ledger = React.useMemo(
     () =>
       (props.events ?? [])
@@ -363,6 +364,9 @@ export function HomeBillingPersonView(
             accessibilityLabel={t('homeGovernance.loading')}
           />
         )}
+        {resets.length > 0 ? (
+          <PlanResetsRow testID="home-billing-person-resets" resets={resets} />
+        ) : null}
       </ItemGroup>
 
       {subject ? (

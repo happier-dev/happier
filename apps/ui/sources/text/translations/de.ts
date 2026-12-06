@@ -1350,7 +1350,7 @@ export const de: TranslationStructure = {
         factAutomationRuns: "Läufe gleichzeitig",
         factMachines: "Maschinen",
         factAgents: "Agenten gleichzeitig",
-        factAlwaysOnEvents: "Always-On-Ereignisse",
+        factAlwaysOnEvents: "eingehende Ereignisse",
         factAnalytics: "Analytics",
         ladderServers: "Verwaltete Server",
         ladderMonitors: "Uptime-Checks",
@@ -1673,8 +1673,6 @@ export const de: TranslationStructure = {
             balancesTitle: 'Vorausbezahlte Guthaben',
             resetsTitle: 'Resets',
             resetsLine: ({ count, date }: { count: string; date: string }) => `${count} übrig · jeder fügt bis Monatsende ein volles Limit hinzu · unbenutzte verfallen am ${date}`,
-            resetsSub: ({ date }: { date: string }) => `Unbenutzte verfallen am ${date}`,
-            leftShort: "übrig",
         },
         funding: {
             title: 'Wie Happier finanziert wird',

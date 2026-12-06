@@ -40,7 +40,10 @@ async function open(currentPlanId: string | null, onConfirm = vi.fn(async (): Pr
 describe('PlanUpgradeSheet', () => {
     it('compares Now with the plan, states a first plan as due today, and opens checkout from its one primary', async () => {
         const { screen, onConfirm, onClose } = await open(null);
-        expect(screen.findHostByTestId('plan-upgrade-fact-servers')).not.toBeNull();
+        expect(screen.findHostByTestId('plan-upgrade-changes-fact-servers')).not.toBeNull();
+        // Free and Pro keep the same subagent history and pins here: under "What changes" neither is listed.
+        expect(screen.findHostByTestId('plan-upgrade-changes-fact-pins')).toBeNull();
+        expect(screen.findHostByTestId('plan-upgrade-changes-fact-subagents')).toBeNull();
         expect(screen.findHostByTestId('plan-upgrade-custody')).not.toBeNull();
         expect(screen.findHostByTestId('plan-upgrade-due-today')).not.toBeNull();
         expect(screen.findAllByTestId('purchase-legal-terms').length).toBeGreaterThan(0);
@@ -57,6 +60,26 @@ describe('PlanUpgradeSheet', () => {
         await act(async () => { await screen.pressByTestIdAsync('plan-upgrade-confirm'); });
         expect(onClose).not.toHaveBeenCalled();
         expect(screen.getTextContent()).toContain('Couldn’t open the checkout page.');
+    });
+
+    it('keeps the limits beyond the printed facts behind "Compare all features", opened in place', async () => {
+        const columns = buildPlanLadder({
+            baseLimits: limits({ registeredPersistentMachinesMax: 15, concurrentInteractiveRuns: 30 }),
+            plans: [plan('pro', 'Pro · Always-On', 1900, { sessionRetentionDays: 365, includedManagedServers: 3, registeredPersistentMachinesMax: 50, concurrentInteractiveRuns: 250 })],
+            currentPlanId: null,
+        });
+        const screen = await renderScreen(
+            <ModalChromeHost>{(setChrome) => (
+                <PlanUpgradeSheet setChrome={setChrome} onClose={vi.fn()} current={columns[0]!} target={columns[1]!} billedBy={null}
+                    onConfirm={async (): Promise<CheckoutOpenResult> => 'opened'} />
+            )}</ModalChromeHost>,
+        );
+        expect(screen.findHostByTestId('plan-upgrade-changes-fact-history')).not.toBeNull();
+        expect(screen.findHostByTestId('plan-upgrade-changes-fact-machines')).toBeNull();
+        await act(async () => { await screen.pressByTestIdAsync('plan-upgrade-changes-compare-toggle'); });
+        expect(screen.findHostByTestId('plan-upgrade-changes-fact-machines')).not.toBeNull();
+        expect(screen.findHostByTestId('plan-upgrade-changes-fact-agents')).not.toBeNull();
+        expect(screen.findHostByTestId('plan-upgrade-changes-fact-pins')).toBeNull();
     });
 
     describe('Use a reset', () => {

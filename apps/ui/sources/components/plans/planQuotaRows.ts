@@ -322,27 +322,6 @@ export function buildQuotaBalanceRows(
   return rows;
 }
 
-/** The resets held, as one balance: how many are left, what each does, and when unused ones lapse. */
-export function buildQuotaResetsRow(
-  quota: AccountPlanQuotaV1 | null,
-  locale = getPreferredLanguage(),
-): PlanLimitRowModel | null {
-  const resets = quota?.resets ?? [];
-  if (resets.length === 0) return null;
-  return {
-    id: 'resets',
-    label: t('planSurface.reset.resetsTitle'),
-    // The server lists them by when they lapse, soonest first.
-    sub: t('planSurface.reset.resetsSub', {
-      date: formatQuotaLastDay(resets[0]!.claimExpiresAt, locale),
-    }),
-    value: new Intl.NumberFormat(locale).format(resets.length),
-    tail: ` ${t('planSurface.reset.leftShort')}`,
-    fillPct: 0,
-    state: 'ok',
-  };
-}
-
 export function buildPlanQuotaGroups(
   data: AccountPlanResponseV1,
   locale = getPreferredLanguage(),

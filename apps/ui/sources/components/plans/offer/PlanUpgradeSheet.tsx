@@ -26,30 +26,11 @@ import {
 import {
   formatPrice,
   includesHostedCustody,
-  planCompareRows,
   planShortName,
-  type PlanFactId,
   type PlanLadderColumn,
 } from '../planSurfaceCopy';
+import { PlanChanges } from './PlanChanges';
 import { PurchaseLegalFinePrint } from './PurchaseLegalFinePrint';
-
-/** Each plan fact's glyph in a "What changes" comparison; every plan sheet draws the same marks. */
-export const PLAN_FACT_GLYPHS: Readonly<Record<PlanFactId, IconName>> = {
-  history: 'clock-counter-clockwise',
-  subagents: 'robot',
-  toolOutputs: 'wrench',
-  pins: 'push-pin',
-  files: 'file',
-  machines: 'laptop',
-  agents: 'cpu',
-  servers: 'hard-drives',
-  monitors: 'pulse',
-  voice: 'microphone',
-  voiceSessions: 'microphone',
-  automationRuns: 'lightning',
-  alwaysOnEvents: 'plug',
-  analytics: 'chart-line',
-};
 
 type PlanUpgradeInput = Readonly<{
     mode?: 'upgrade';
@@ -80,7 +61,7 @@ type PlanResetInput = Readonly<{
 export type PlanUpgradeSheetProps = CustomModalInjectedProps & (PlanUpgradeInput | PlanResetInput);
 
 /**
- * Upgrade to a plan (plans-system r2/r3): the question head, "What changes" as two aligned columns (Now | With),
+ * Upgrade to a plan (plans-system r2/r3): the question head, "What changes" as two aligned columns (Now | With, through {@link PlanChanges}),
  * the custody line where the plan runs hosted Voice or Always-On, then the price lines: the plan's price (and what
  * it replaces), and Due today above one hairline. The footer carries how it bills, the legal links and one primary.
  */
@@ -166,34 +147,17 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
     target.name,
   ]);
 
-  const rows = planCompareRows([current, target]);
   return (
     <View style={styles.body} testID="plan-upgrade-body">
-      <View style={styles.block}>
-        <Text style={styles.blockTitle}>{t('planSurface.whatChanges')}</Text>
-        <HappierMetadata
-          presentation="compare"
-          theme={pluginTheme}
-          title={t('planSurface.whatChanges')}
-          columns={[
-            t('planSurface.nowColumn', { plan: current.name }),
-            t('planSurface.withColumn', { plan: planShortName(target.name) }),
-          ]}
-          entries={rows.map((row) => ({
-            label: row.key,
-            value: row.value(current.limits),
-            nextValue: row.value(target.limits),
-            glyph: (
-              <Icon
-                name={PLAN_FACT_GLYPHS[row.id]}
-                size={13}
-                color={theme.colors.text.secondary}
-              />
-            ),
-            testID: `plan-upgrade-fact-${row.id}`,
-          }))}
-        />
-      </View>
+      <PlanChanges
+        from={current}
+        to={target}
+        columns={[
+          t('planSurface.nowColumn', { plan: current.name }),
+          t('planSurface.withColumn', { plan: planShortName(target.name) }),
+        ]}
+        testID="plan-upgrade-changes"
+      />
       {includesHostedCustody(target.limits) ? (
         <View style={styles.custody} testID="plan-upgrade-custody">
           <Icon name="lock" size={13} color={theme.colors.text.secondary} />

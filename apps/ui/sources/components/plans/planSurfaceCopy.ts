@@ -152,7 +152,7 @@ export function planPrintFacts(columns: readonly PlanLadderColumn[]): PlanFact[]
     return facts;
 }
 
-/** Every limit the server sends for these plans, for "Compare all features" and an upgrade's "What changes". */
+/** Every limit the server sends for these plans, for "Compare all features" and the rows "What changes" picks from. */
 export function planCompareRows(columns: readonly PlanLadderColumn[]): PlanFact[] {
     const PLAN_FACTS = planFacts();
     const rows: PlanFact[] = [PLAN_FACTS.history, PLAN_FACTS.subagents];
@@ -176,6 +176,24 @@ export function planCompareRows(columns: readonly PlanLadderColumn[]): PlanFact[
         if (anyColumn(columns, (limits) => allowance(read(limits)) > 0)) rows.push(PLAN_FACTS[id]);
     }
     return rows;
+}
+
+/**
+ * "What changes" between two plans: only the limits whose two values differ, so a row under that title is always a
+ * change. `atRest` is the short list a sheet draws: the facts every plan prints (history, files, pins, servers,
+ * voice) that move. `more` is every other limit that moves, opened by "Compare all features". Where none of the
+ * printed facts moves, the changes themselves are the list; a single further change joins it instead of hiding
+ * behind a disclosure.
+ */
+export function planChangeRows(from: PlanLadderColumn, to: PlanLadderColumn): Readonly<{ atRest: PlanFact[]; more: PlanFact[] }> {
+    const columns = [from, to];
+    const moves = (fact: PlanFact) => fact.value(from.limits) !== fact.value(to.limits);
+    const printed = planPrintFacts(columns).filter(moves);
+    const printedIds = new Set(printed.map((fact) => fact.id));
+    const others = planCompareRows(columns).filter((row) => moves(row) && !printedIds.has(row.id));
+    return printed.length === 0 || others.length <= 1
+        ? { atRest: [...printed, ...others], more: [] }
+        : { atRest: printed, more: others };
 }
 
 /** Whether a plan includes hosted Voice or Always-On, the two services that process what the person opts into. */

@@ -1538,7 +1538,7 @@ export const ca: TranslationStructure = {
         factAutomationRuns: "execucions alhora",
         factMachines: "màquines",
         factAgents: "agents alhora",
-        factAlwaysOnEvents: "esdeveniments Always-On",
+        factAlwaysOnEvents: "esdeveniments entrants",
         factAnalytics: "analítica",
         ladderServers: "Servidors gestionats",
         ladderMonitors: "Comprovacions de disponibilitat",
@@ -1861,8 +1861,6 @@ export const ca: TranslationStructure = {
             balancesTitle: 'Saldos de prepagament',
             resetsTitle: 'Reinicis',
             resetsLine: ({ count, date }: { count: string; date: string }) => `En queden ${count} · cadascun afegeix un límit complet fins a final de mes · els no usats caduquen el ${date}`,
-            resetsSub: ({ date }: { date: string }) => `Els no usats caduquen el ${date}`,
-            leftShort: "restants",
         },
         funding: {
             title: 'Com es finança Happier',

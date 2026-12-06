@@ -111,7 +111,7 @@ export function formatHomeBillingDay(epochMs: number, locale?: string): string {
 
 function formatHomeBillingTime(epochMs: number, locale?: string): string {
   return formatWithCachedDateTimeFormatter(epochMs, locale, {
-    hour: '2-digit',
+    hour: 'numeric',
     minute: '2-digit',
   });
 }
@@ -259,12 +259,15 @@ export function homeBillingStaleSince(row: HomeBillingQueueRow): number | null {
   return latest;
 }
 
-/** The row's state word on the right, in the section's tone: what is wrong, and until when where the read says. */
+/**
+ * The row's state word on the right, in the section's tone: what is wrong, and until when where the read says.
+ * Null where the section's title already says all the row knows.
+ */
 export function homeBillingIssueState(
   row: HomeBillingQueueRow,
   issue: HomeBillingQueueIssue,
   locale?: string,
-): string {
+): string | null {
   const day = (value: number | string | null) => {
     const ms = typeof value === 'string' ? Date.parse(value) : value;
     return ms === null || !Number.isFinite(ms)
@@ -282,10 +285,11 @@ export function homeBillingIssueState(
       return t('homeGovernance.billing.queue.liveSubscriptions', { count });
     }
     case 'provider_recovery': {
-      // The banner names the cause; the row says when the provider last answered for it.
+      // The banner and the section name the cause; the row says when the provider last answered for it, where it
+      // ever did.
       const stale = homeBillingStaleSince(row);
       return stale === null
-        ? t('homeGovernance.billing.queue.notAnswered')
+        ? null
         : t('homeGovernance.billing.queue.asOf', {
             time: formatHomeBillingTime(stale, locale),
           });

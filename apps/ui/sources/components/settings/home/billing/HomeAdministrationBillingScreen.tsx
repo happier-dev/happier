@@ -322,13 +322,15 @@ const BillingQueueRow = React.memo(function BillingQueueRow(
     accountId: row.accountId,
     viewerAccountId: props.viewerAccountId,
   });
-  const state = (
-    <IssueState
-      tone={homeBillingIssueTone(issue)}
-      text={homeBillingIssueState(row, issue, props.locale)}
-      testID={`home-billing-state:${row.accountId}`}
-    />
-  );
+  const stateText = homeBillingIssueState(row, issue, props.locale);
+  const state =
+    stateText === null ? null : (
+      <IssueState
+        tone={homeBillingIssueTone(issue)}
+        text={stateText}
+        testID={`home-billing-state:${row.accountId}`}
+      />
+    );
   const resyncs = homeBillingIssueResyncs(issue);
   return (
     <Item
@@ -345,7 +347,9 @@ const BillingQueueRow = React.memo(function BillingQueueRow(
       subtitle={homeBillingQueueSubtitle(row, props.plans, props.locale, issue)}
       subtitleLines={2}
       {...(props.narrow
-        ? { bottomElement: state, bottomElementInset: 'text' as const }
+        ? state
+          ? { bottomElement: state, bottomElementInset: 'text' as const }
+          : {}
         : {
             rightElement: (
               <View style={styles.trailing}>

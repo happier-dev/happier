@@ -25757,7 +25757,7 @@ const enPlanSurface = {
         factAutomationRuns: "runs at once",
         factMachines: "machines",
         factAgents: "agents at once",
-        factAlwaysOnEvents: "Always-On events",
+        factAlwaysOnEvents: "inbound events",
         factAnalytics: "analytics",
         ladderServers: "Managed servers",
         ladderMonitors: "Uptime checks",
@@ -26079,8 +26079,6 @@ const enPlanSurface = {
             balancesTitle: 'Prepaid balances',
             resetsTitle: 'Resets',
             resetsLine: ({ count, date }: { count: string; date: string }) => `${count} left · each adds one full limit until the month ends · unused ones expire ${date}`,
-            resetsSub: ({ date }: { date: string }) => `Unused ones expire ${date}`,
-            leftShort: "left",
         },
         funding: {
             title: 'How Happier is funded',

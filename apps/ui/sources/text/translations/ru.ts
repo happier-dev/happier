@@ -1585,7 +1585,7 @@ export const ru: TranslationStructure = {
         factAutomationRuns: "запуски одновременно",
         factMachines: "машины",
         factAgents: "агенты одновременно",
-        factAlwaysOnEvents: "события Always-On",
+        factAlwaysOnEvents: "входящие события",
         factAnalytics: "аналитика",
         ladderServers: "Управляемые серверы",
         ladderMonitors: "Проверки доступности",
@@ -1912,8 +1912,6 @@ export const ru: TranslationStructure = {
             balancesTitle: 'Предоплаченные остатки',
             resetsTitle: 'Сбросы',
             resetsLine: ({ count, date }: { count: string; date: string }) => `Осталось ${count} · каждый добавляет полный лимит до конца месяца · неиспользованные истекают ${date}`,
-            resetsSub: ({ date }: { date: string }) => `Неиспользованные истекают ${date}`,
-            leftShort: "осталось",
         },
         funding: {
             title: 'Как финансируется Happier',

@@ -1555,7 +1555,7 @@ export const ja: TranslationStructure = {
         factAutomationRuns: "同時実行",
         factMachines: "マシン",
         factAgents: "同時エージェント",
-        factAlwaysOnEvents: "Always-On イベント",
+        factAlwaysOnEvents: "受信イベント",
         factAnalytics: "アナリティクス",
         ladderServers: "管理サーバー",
         ladderMonitors: "稼働チェック",
@@ -1877,8 +1877,6 @@ export const ja: TranslationStructure = {
             balancesTitle: '前払い残高',
             resetsTitle: 'リセット',
             resetsLine: ({ count, date }: { count: string; date: string }) => `残り ${count} · 1つで月末まで上限を1回分追加 · 未使用分は ${date} に失効`,
-            resetsSub: ({ date }: { date: string }) => `未使用分は ${date} に失効`,
-            leftShort: "件残り",
         },
         funding: {
             title: 'Happier の資金のまかない方',

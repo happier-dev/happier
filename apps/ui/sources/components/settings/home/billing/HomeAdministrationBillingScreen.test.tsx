@@ -151,10 +151,23 @@ describe('HomeAdministrationBillingScreen', () => {
         // The banner owns the cause; the row says only when the provider last answered, once.
         const text = screen.getTextContent();
         expect(text.match(/homeGovernance\.billing\.queue\.asOf\(time=/g)).toHaveLength(1);
-        expect(text).not.toContain('homeGovernance.billing.queue.notAnswered');
         const state = screen.tree.root.findAll((node) => node.props.testID === 'home-billing-state:rui'
             && typeof node.props.children === 'string')[0]!;
         expect(state.props.children).toMatch(/asOf\(time=/);
+    });
+
+    it('prints no state for a row the provider has never confirmed: its section says the cause, and Resync stays', async () => {
+        const home = await addHome({ plans: true });
+        harness.answer(home, QUEUE_PATH, { body: { items: [
+            queueRow('rui', 'Rui Costa', ['provider_recovery'], { provider: { state: 'recovery_needed', polar: null, revenueCat: null } }),
+        ], nextCursor: null } });
+        const screen = await renderBilling(home);
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-row:rui'));
+
+        expect(ids(screen)).toContain('home-billing-section:provider_recovery');
+        expect(ids(screen)).not.toContain('home-billing-state:rui');
+        expect(screen.getTextContent()).not.toMatch(/homeGovernance\.billing\.queue\.asOf\(/);
+        expect(ids(screen)).toContain('home-billing-resync:rui');
     });
 
     it('keeps the queue it last read, with when, while the Home cannot answer', async () => {

@@ -787,14 +787,29 @@ describe('a person’s balances and the sheets that change them', () => {
     return screen;
   }
 
-  it('shows the sandbox balance, the Backup Vault estimate and the resets left in Plan & usage', async () => {
+  it('shows the sandbox balance and the Backup Vault estimate among the limits, and the resets held as a row of the plan', async () => {
     const home = await addHome({ person: personWithBalances() });
     const screen = await renderWithBalances(home);
 
     expect(hasTestId(screen, 'plan-quota-row-backupVault')).toBe(true);
-    const resets = screen.tree.root.findAll((node) => node.props.row?.id === 'resets')[0]!;
-    expect(resets.props.row.value).toBe('2');
+    // Resets held are neither a limit nor a use: one row under the plan, the row the person's own Plan page draws.
+    const limitCells = screen.tree.root
+      .findAll((node) => typeof node.props.row?.id === 'string' && typeof node.props.row?.fillPct === 'number')
+      .map((node) => node.props.row.id as string);
+    expect([...new Set(limitCells)]).toEqual(['hosted_ingress_events', 'voice_seconds', 'backupVault', 'sandboxHours']);
+    const plan = screen.tree.root.findByProps({ testID: 'home-billing-person' });
+    const resets = plan.findAll((node) => node.props.testID === 'home-billing-person-resets' && typeof node.props.subtitle === 'string')[0]!;
+    expect(resets.props.title).toBe(t('planSurface.reset.resetsTitle'));
+    expect(resets.props.subtitle).toContain('planSurface.reset.resetsLine(');
+    expect(resets.props.subtitle).toContain('count=2');
     expect(harness.requestsFor(PERSON_PATH)).toHaveLength(1);
+  });
+
+  it('draws no resets row for a person who holds none', async () => {
+    const home = await addHome();
+    const screen = await renderWithBilling(home);
+
+    expect(hasTestId(screen, 'home-billing-person-resets')).toBe(false);
   });
 
   it('gives each credit stepper the person’s current number from the same read', async () => {
@@ -817,6 +832,24 @@ describe('a person’s balances and the sheets that change them', () => {
       ),
     ).toBe(true);
     expect(harness.requestsFor(PERSON_PATH)).toHaveLength(1);
+  });
+
+  it('lists only the limits a plan change moves, the few that matter first and the rest behind one disclosure', async () => {
+    const home = await addHome();
+    const screen = await renderWithBilling(home);
+
+    await openSheet(screen, 'home-billing-person-set-plan', 'home-billing-set-plan-body');
+    await press(screen, 'home-billing-set-plan-plan:plus');
+
+    const fact = (id: string) => hasTestId(screen, `home-billing-set-plan-changes-fact-${id}`);
+    // Pro and Plus both keep a year of history and 5 GB of files: neither is a change.
+    expect([fact('history'), fact('files')]).toEqual([false, false]);
+    expect([fact('pins'), fact('servers'), fact('voice')]).toEqual([true, true, true]);
+    // Every other limit that moves waits behind "Compare all features".
+    expect([fact('machines'), fact('subagents')]).toEqual([false, false]);
+    await press(screen, 'home-billing-set-plan-changes-compare-toggle');
+    expect([fact('machines'), fact('subagents'), fact('pins')]).toEqual([true, true, true]);
+    expect([fact('history'), fact('files')]).toEqual([false, false]);
   });
 
   it('says what changes when a subscription is cancelled, against Cloud Free', async () => {

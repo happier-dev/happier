@@ -1571,7 +1571,7 @@ export const zhHans: TranslationStructure = {
         factAutomationRuns: "同时运行",
         factMachines: "机器",
         factAgents: "同时运行的智能体",
-        factAlwaysOnEvents: "Always-On 事件",
+        factAlwaysOnEvents: "入站事件",
         factAnalytics: "分析",
         ladderServers: "托管服务器",
         ladderMonitors: "在线检查",
@@ -1893,8 +1893,6 @@ export const zhHans: TranslationStructure = {
             balancesTitle: '预付余额',
             resetsTitle: '重置',
             resetsLine: ({ count, date }: { count: string; date: string }) => `剩余 ${count} · 每次增加一个完整限额直至月末 · 未使用的于 ${date} 过期`,
-            resetsSub: ({ date }: { date: string }) => `未使用的于 ${date} 过期`,
-            leftShort: "个剩余",
         },
         funding: {
             title: 'Happier 如何获得资金',
