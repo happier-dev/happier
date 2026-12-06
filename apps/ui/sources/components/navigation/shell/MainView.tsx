@@ -125,6 +125,7 @@ export const MainView = React.memo(({ variant }: MainViewProps) => {
                         <SessionsListPaneContent
                             fallbackGuidanceVariant="sidebar"
                             holdSpaceQuery={Platform.OS === 'web' && pathname === '/' ? launchCurtain !== 'gone' : undefined}
+                            waitForInitialSpaces={Platform.OS === 'web' && pathname.startsWith('/session/') && launchCurtain !== 'gone'}
                             surfaceOwnership={surfaceOwnership}
                             leading={SIDEBAR_COLUMN_ROWS}
                         />

@@ -8,6 +8,8 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useHappierMaterialColorResolver, useHappierTabSelection } from '@happier-dev/plugin-ui/presentation';
 
 import { resolveAppRailBand, useActivateAppDestination, type AppRailBand } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { useLaunchCurtainState } from '@/boot/launchCurtain';
+import { usePathname } from '@/components/appShell/workspace/destinationRoute';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -126,6 +128,10 @@ export const AppRail = React.memo(function AppRail() {
 
     // Deployments, Monitoring and Machines join the rail the first time the person has something there (owner 11-28).
     const scope = useActiveServerAccountScope();
+    const pathname = usePathname();
+    const launching = useLaunchCurtainState() !== 'gone';
+    // Reserve the rail frame while the returning Account's device-local arrivals are still unaddressable.
+    const waitingForPlacement = Platform.OS === 'web' && pathname.startsWith('/session/') && launching && scope === null;
     const arrived = useAppRailArrivals(scope);
     const items = React.useMemo(() => buildAppRailPlacementItems(entries, updatesVisible, arrived), [arrived, entries, updatesVisible]);
     const arrivalTitles = React.useMemo(() => {
@@ -142,7 +148,7 @@ export const AppRail = React.memo(function AppRail() {
     }, [items]);
     return <>
         <AppRailSurface entries={entries} activeId={activeId} onOpen={open} preferences={preferences}
-            placementItems={items} onCustomize={customize} focusBoundary={focusBoundary} />
+            placementItems={items} waitingForPlacement={waitingForPlacement} onCustomize={customize} focusBoundary={focusBoundary} />
         <AppRailArrivals scope={scope} arrived={arrived} preferences={preferences} titles={arrivalTitles} />
     </>;
 });
@@ -155,6 +161,7 @@ export const AppRailSurface = React.memo(function AppRailSurface(props: Readonly
     preferences?: NavigationPlacementPreferences;
     /** The shell also uses placement items for arrival labels and customization. */
     placementItems?: readonly AppRailPlacementItem[];
+    waitingForPlacement?: boolean;
     updatesVisible?: boolean;
     /** The rail arrivals the person already has something in (owner 11-28): they stand on the rail by default. */
     arrived?: ReadonlySet<string>;
@@ -237,7 +244,7 @@ export const AppRailSurface = React.memo(function AppRailSurface(props: Readonly
             {...(Platform.OS === 'web' ? { onContextMenu: (event: { preventDefault: () => void }) => { event.preventDefault(); props.onCustomize?.(); } } : null)}
             >
             <View testID="app-rail-destinations" {...{ dataSet: themeSurfaceDataSet('navigation', 'destinations', 'default') }} style={styles.topArea}>
-                {shownTop.map((item, index) => <React.Fragment key={item.id}>
+                {!props.waitingForPlacement && shownTop.map((item, index) => <React.Fragment key={item.id}>
                     {index > 0 && appRailItemBand(shownTop[index - 1]!) !== appRailItemBand(item)
                         ? <View testID="app-rail-band-separator" style={styles.separator} /> : null}
                     {item.kind === 'botPin'
@@ -250,7 +257,7 @@ export const AppRailSurface = React.memo(function AppRailSurface(props: Readonly
                         : item.kind === 'destination' ? <AppRailItem entry={item.entry} active={activeId === item.id} onOpen={open}
                             onCustomize={props.onCustomize} /> : null}
                 </React.Fragment>)}
-                {overflow.length > 0 || overflowBotSlots.length > 0 || (fitted.shown.length === 0 && items.length > 0 && props.onCustomize) ? (
+                {!props.waitingForPlacement && (overflow.length > 0 || overflowBotSlots.length > 0 || (fitted.shown.length === 0 && items.length > 0 && props.onCustomize)) ? (
                     <AppRailMore
                         entries={overflow}
                         bots={overflowBots}
@@ -264,7 +271,7 @@ export const AppRailSurface = React.memo(function AppRailSurface(props: Readonly
             </View>
             <View testID="app-rail-bottom" dataSet={themeSurfaceDataSet('sidebar', 'footer', 'default')}
                 style={[styles.group, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'sidebar', part: 'footer' } : undefined)]}>
-                {shownBottom.map(item => item.kind === 'destination'
+                {!props.waitingForPlacement && shownBottom.map(item => item.kind === 'destination'
                     ? <AppRailItem key={item.id} entry={item.entry} active={activeId === item.id} onOpen={open} onCustomize={props.onCustomize} />
                     : <React.Fragment key={item.id}>{renderFooter(item)}</React.Fragment>)}
             </View>

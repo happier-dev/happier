@@ -51,6 +51,7 @@ type SessionsListPaneContentProps = Readonly<{
     surfaceRoutePathname?: string;
     sessionListSurfaceDataActive?: boolean;
     holdSpaceQuery?: boolean;
+    waitForInitialSpaces?: boolean;
     surfaceOwnership?: Partial<SessionListSurfaceOwnership>;
     /**
      * The column's own rows (pinned boards, its destinations). The list draws them under its title, which leads the
@@ -96,6 +97,7 @@ type SessionsListPaneContentViewProps = SessionsListPaneContentProps & Readonly<
     sessionListPaneState: VisibleSessionListPaneState;
     surfaceOwnership: SessionListSurfaceOwnership;
     filterController: SessionListViewFilterController;
+    waitingForSpaces: boolean;
 }>;
 
 function getRetainablePaneStateSnapshot(
@@ -181,7 +183,7 @@ const SessionsListPaneContentView = React.memo(function SessionsListPaneContentV
     const presented = useLayoutPresentationActive();
     const presentsPhoneSessions = phoneTabShell && presented;
 
-    if (props.sessionListPaneState.showLoading) {
+    if (props.sessionListPaneState.showLoading || props.waitingForSpaces) {
         // The column's own rows arrive with the list, under its title, rather than standing here and then moving.
         return (
             <>
@@ -316,6 +318,9 @@ export const SessionsListPaneContent = React.memo((props: SessionsListPaneConten
         if (sessionListSurfaceDataActive) handlePaneState(sessionListPaneState);
     }, [handlePaneState, sessionListPaneState, sessionListSurfaceDataActive]);
 
+    // Keep the column in its loading layout until the saved Spaces header can be composed.
+    const waitingForSpaces = props.waitForInitialSpaces === true && !filterController.spacesReady;
+
     // Only the Happier (cloud) source has sessions that leave; the read runs while the pane is data-active.
     return (
         <LeavingSessionsProvider enabled={storageKind === 'persisted' && sessionListSurfaceDataActive}>
@@ -327,9 +332,10 @@ export const SessionsListPaneContent = React.memo((props: SessionsListPaneConten
                     ? sessionListPaneState : retainedPaneState?.paneState ?? EMPTY_SESSIONS_LIST_PANE_STATE}
                 surfaceOwnership={surfaceOwnership}
                 filterController={filterController}
+                waitingForSpaces={waitingForSpaces}
             />
         </SessionListAttentionInteractionContext.Provider>
-        {sessionListSurfaceDataActive && !sessionListPaneState.showLoading
+        {sessionListSurfaceDataActive && !sessionListPaneState.showLoading && !waitingForSpaces
             && <LeavingFoot />}
         </LeavingSessionsProvider>
     );
