@@ -796,6 +796,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
         requester?: PluginAccountStorageRequester,
     ) => {
         const context = requester?.approvalContext;
+        const requesterServerId = context?.serverId ?? undefined;
         const external = requester?.externalActionContext;
         const authorizations = [
             external?.externalActionExecutionAuthorization,
@@ -812,7 +813,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             || context?.authority === 'account_automation' || requester?.authority === 'account_automation';
         const expectedAccountId = requester?.accountId ?? context?.admittedSavedHealthCheck?.accountId
             ?? authorization?.binding.accountId ?? context?.machineAdmission?.actorAccountId
-            ?? projectRpcRequesterWorkAttribution(context, context?.serverId)?.accountId ?? context?.runtimeAccountId;
+            ?? projectRpcRequesterWorkAttribution(context, requesterServerId)?.accountId ?? context?.runtimeAccountId;
         const needsLocalAdmission = expectedAccountId !== undefined || sessionCaller
             || carriesNonLocalRequesterAuthority(context) || external !== undefined;
         const accountBaseUrl = () => transport?.serverHttpBaseUrl ?? resolveBaseUrl();
@@ -847,7 +848,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     current = (!needsLocalAdmission || (!external
                         && (!sessionCaller || expectedAccountId !== undefined)
                         && (!expectedAccountId || expectedAccountId === accountId)
-                        && await canUseLocalRuntimeAccount(localContext, accountId, context?.serverId)))
+                        && await canUseLocalRuntimeAccount(localContext, accountId, requesterServerId)))
                         && await isCurrentAccount(credentials);
                 }
             } catch {

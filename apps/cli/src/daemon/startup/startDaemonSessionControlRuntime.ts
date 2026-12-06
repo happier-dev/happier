@@ -12848,6 +12848,7 @@ export async function startDaemonSessionControlRuntime(
           signal: context.signal,
           readOwner: params.resolveServerFeaturesSnapshot,
         }));
+      const projectProviderModels = params.projectProviderModels;
       const refusal = await readCurrentnessRefusal();
       if (refusal) throw account.refuse(refusal);
       const isCurrent = async () => await readCurrentnessRefusal() === null;
@@ -12866,8 +12867,9 @@ export async function startDaemonSessionControlRuntime(
               readCredentials: async () => await account.isCurrent() ? account.credentials : null,
               readAccountSettingsSnapshot: account.readAccountSettingsSnapshot,
               isCurrent,
-              ...(params.projectProviderModels ? { localAdmittedProjection: {
-                machineId: params.machineId, read: params.projectProviderModels,
+              ...(projectProviderModels ? { localAdmittedProjection: {
+                machineId: params.machineId,
+                read: (projection, signal) => projectProviderModels(projection, signal),
               } } : {}),
             }),
         ...(request.teamCredentialModel ? { prepareTeamCredentialProviderBinding: async () => {

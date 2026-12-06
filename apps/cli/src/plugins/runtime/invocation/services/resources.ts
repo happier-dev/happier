@@ -1620,7 +1620,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
             };
             // Publish custody before invoking plugin code, including synchronous
             // factories. Late asynchronous creation is disposed by the same owner.
-            const runtime = Promise.resolve().then(async () => {
+            const runtime: NonNullable<DynamicResourceContextState['producer']>['runtime'] = Promise.resolve().then(async () => {
                 if (!isCurrent()) return fail('plugin_resource_context_unavailable', 'Resource context is unavailable');
                 const binding = { pluginId: resource.pluginId, resourceId: resource.id,
                     occurrenceId: resource.occurrenceId, context: context.context, signal: controller.signal,
