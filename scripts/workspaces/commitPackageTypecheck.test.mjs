@@ -1246,6 +1246,11 @@ test('dependencies are prepared once per dependency generation, outside the comp
   const manifest = await commit('packages/leaf/package.json', JSON.stringify({ name: '@x/leaf', scripts: { typecheck: 'tsc' }, version: '2.0.0' }));
   assert.equal(prepare(tree(manifest)), true, 'a manifest change is a new generation');
   assert.equal(installs.length, 2);
+
+  const schema = await commit('apps/server/prisma/schema.prisma', 'model BillingRevenueEntry {}\n');
+  assert.equal(prepare(tree(schema)), true, 'a schema-only change refreshes the generated Prisma declarations');
+  assert.equal(prepare(tree(schema)), false, 'the same prepared schema is reused');
+  assert.equal(prepare(tree(manifest)), true, 'moving back restores the predecessor Prisma declarations');
 });
 
 test('dependency preparation recovers an evicted locked rolling worktree', async t => {

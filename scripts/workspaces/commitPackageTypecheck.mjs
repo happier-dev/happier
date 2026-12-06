@@ -373,9 +373,16 @@ const compileScope = (worktree, dir, env) => (isAppScope(dir) ? compileApp : com
 
 // Package rows include declaration emit and exclude failed declaration preparation. Older
 // cached package rows may contain resulting diagnostics, so they cannot be used for attribution.
-const resultCachePath = (state, treeId, dir) => join(state, 'results', treeId, `${dir.replaceAll('/', '__')}${isAppScope(dir) ? '' : '.prepared-declarations'}.json`);
+// The Server and UI programs can both resolve the installed Prisma types.
+// Discard rows recorded before schema-only moves refreshed those inputs.
+const resultCachePath = (state, treeId, dir) => {
+  const suffix = dir === 'apps/server' || dir === 'apps/ui' ? '.prepared-prisma'
+    : isAppScope(dir) ? '' : '.prepared-declarations';
+  return join(state, 'results', treeId, `${dir.replaceAll('/', '__')}${suffix}.json`);
+};
 
-const DEPENDENCY_INPUT = /(?:^|\/)package\.json$|^pnpm-lock\.yaml$|^pnpm-workspace\.yaml$|^patches\//u;
+// Preparation verifies generated outputs even when the dependency installation is current.
+const DEPENDENCY_PREPARATION_INPUT = /(?:^|\/)package\.json$|^pnpm-lock\.yaml$|^pnpm-workspace\.yaml$|^patches\/|^apps\/server\/prisma\/(?:[^/]+\/)?schema\.prisma$/u;
 const compileEnvOf = env => {
   const compileEnv = { ...env };
   delete compileEnv.HAPPIER_TYPECHECK_REPORT_DIR;
@@ -408,8 +415,8 @@ function moveWorktree({ repo, state, log, worktreeRev }, treeId) {
 
 /**
  * The warm worktree's dependencies, installed once per dependency generation (the manifests, lockfile, workspace file
- * and patches of a tree) by the canonical bootstrap owner (the one hstack-exec runs before typecheck payloads). Returns
- * `(treeId) => installed`. The worker runs it as its own step before the compile (P03-GATE-TC 2026-11-18: inside the
+ * and patches), plus the selected Prisma schemas, by the canonical bootstrap owner. Returns
+ * `(treeId) => prepared`. The worker runs it as its own step before the compile (P03-GATE-TC 2026-11-18: inside the
  * admitted compile, a cold install made the gate's compile identity record a 15.26 GiB peak for a 1-6 GiB compile).
  * The caller holds the worktree lock.
  */
@@ -421,7 +428,7 @@ export function treeDependencyPreparer({ repo, state, env = process.env, log = (
   { cwd: worktree, env: compileEnvOf(env), stdio: ['ignore', 'ignore', 'inherit'] }));
   const generationPath = join(state, 'dependencies-generation');
   const generation = treeId => createHash('sha256').update(nulList(git(['ls-tree', '-r', '-z', '--full-tree', treeId]))
-    .filter(entry => DEPENDENCY_INPUT.test(entry.slice(entry.indexOf('\t') + 1))).join('\0')).digest('hex');
+    .filter(entry => DEPENDENCY_PREPARATION_INPUT.test(entry.slice(entry.indexOf('\t') + 1))).join('\0')).digest('hex');
   const prepared = treeId => existsSync(join(worktree, 'node_modules')) && existsSync(generationPath)
     && readFileSync(generationPath, 'utf8').trim() === generation(treeId);
   const prepare = treeId => {
