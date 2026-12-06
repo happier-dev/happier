@@ -1,10 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     accountSettingsParse,
     createPlainSessionOwnerMetadataEnvelopeV1,
     SessionOwnerMetadataV1Schema,
     V2SessionRecordSchema,
 } from '@happier-dev/protocol';
+import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 
 import {
     getActiveAccountSettingsSnapshot,
@@ -17,7 +19,7 @@ const defaultRestoreMocks = vi.hoisted(() => ({
     fetchSessionById: vi.fn(),
     fetchSessionsPage: vi.fn(),
     fetchSessionRecordsBatch: vi.fn(),
-    fetchAccountEncryptionCurrentness: vi.fn(),
+    readCurrentnessHttp: vi.fn(),
     readCredentials: vi.fn(),
     loadLinkedExternalSession: vi.fn(),
     loadLinkedExternalSessionFromRaw: vi.fn(),
@@ -26,10 +28,14 @@ const defaultRestoreMocks = vi.hoisted(() => ({
     resolveOccurrenceBoundExternalSessionFollowSurface: vi.fn(),
 }));
 
-vi.mock('@/api/client/connectedServiceCredentialApi', () => ({
-    fetchAccountEncryptionCurrentness:
-        defaultRestoreMocks.fetchAccountEncryptionCurrentness,
-}));
+const plainCurrentness = {
+    mode: 'plain',
+    version: 1,
+    signingKeyFingerprint: null,
+    contentKeyFingerprint: null,
+    updatedAt: 1,
+} satisfies AccountEncryptionCurrentnessResponse;
+const plainCredentials = { token: 'token', encryption: null };
 
 vi.mock('@/persistence', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/persistence')>(),
@@ -141,6 +147,8 @@ function accountSettingsWithPassiveRestore(enabled: boolean) {
 }
 
 describe('startExternalSessionPassiveObservation', () => {
+    const originalHttpAdapter = axios.defaults.adapter;
+
     it('performs zero restore preference reads for 25 unrelated publications and still observes restore changes and Account rotation', async () => {
         setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: 'passive-first',
             settings: accountSettingsWithPassiveRestore(false), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [] });
@@ -175,13 +183,24 @@ describe('startExternalSessionPassiveObservation', () => {
         for (const mock of Object.values(defaultRestoreMocks)) {
             mock.mockReset();
         }
-        defaultRestoreMocks.fetchAccountEncryptionCurrentness.mockResolvedValue({
-            mode: 'plain',
-            version: 1,
-            signingKeyFingerprint: null,
-            contentKeyFingerprint: null,
-            updatedAt: 1,
-        });
+        defaultRestoreMocks.readCurrentnessHttp.mockResolvedValue(plainCurrentness);
+        // Keep the currentness reader, credential admission and response parsing real.
+        axios.defaults.adapter = async (config) => {
+            if (config.method !== 'get' || !config.url?.endsWith('/v1/account/encryption/currentness')) {
+                throw new Error('Unexpected HTTP request in passive observation fixture');
+            }
+            return {
+                status: 200,
+                statusText: 'OK',
+                data: await defaultRestoreMocks.readCurrentnessHttp(config),
+                headers: {},
+                config,
+            };
+        };
+    });
+
+    afterEach(() => {
+        axios.defaults.adapter = originalHttpAdapter;
     });
 
     it('does not serialize passive-startup failure details into its log sink', async () => {
@@ -245,19 +264,12 @@ describe('startExternalSessionPassiveObservation', () => {
     it.each(['account encryption currentness', 'exact Session documents'] as const)(
         'ends a pending %s read on disconnect and restarts on reconnect',
         async (phase) => {
-            defaultRestoreMocks.readCredentials.mockResolvedValue({ token: 'token' });
-            const currentness = {
-                mode: 'plain',
-                version: 1,
-                signingKeyFingerprint: null,
-                contentKeyFingerprint: null,
-                updatedAt: 1,
-            };
+            defaultRestoreMocks.readCredentials.mockResolvedValue(plainCredentials);
             const missingRows = new Map([['session-one', null]]);
             defaultRestoreMocks.fetchSessionRecordsBatch.mockResolvedValue(missingRows);
             const accountRead = phase === 'account encryption currentness';
             const boundary = accountRead
-                ? defaultRestoreMocks.fetchAccountEncryptionCurrentness
+                ? defaultRestoreMocks.readCurrentnessHttp
                 : defaultRestoreMocks.fetchSessionRecordsBatch;
             const started = Promise.withResolvers<AbortSignal | undefined>();
             const pending = Promise.withResolvers<never>();
@@ -287,7 +299,7 @@ describe('startExternalSessionPassiveObservation', () => {
                 await lifecycle.pause();
                 expect(signal?.aborted).toBe(true);
                 await firstRestore;
-                boundary.mockResolvedValue(accountRead ? currentness : missingRows);
+                boundary.mockResolvedValue(accountRead ? plainCurrentness : missingRows);
                 await lifecycle.resume();
                 expect(boundary).toHaveBeenCalledTimes(2);
                 expect(reconcileLink).not.toHaveBeenCalled();
@@ -389,7 +401,7 @@ describe('startExternalSessionPassiveObservation', () => {
         const links = await listCurrentExternalSessionPassivePolicies({
             machineId: 'machine-1',
             signal: new AbortController().signal,
-            readCredentials: async () => ({ token: 'token' } as never),
+            readCredentials: async () => plainCredentials,
             readFollowedSessionIds: async () => ({
                 sessionIds: [...rows.map((row) => row.id), 'session-deleted'],
                 prune,
@@ -437,7 +449,7 @@ describe('startExternalSessionPassiveObservation', () => {
             fetchExact: fetchExact as never,
             machineId: 'machine-1',
             signal: new AbortController().signal,
-            readCredentials: async () => ({ token: 'token' } as never),
+            readCredentials: async () => plainCredentials,
             decryptOwnerMetadataView,
             resolveLinkInput: async ({ sessionId }) => resolvedInput(sessionId),
         });
@@ -449,7 +461,6 @@ describe('startExternalSessionPassiveObservation', () => {
     });
 
     it('loads a layout-v1 background-follow policy from the owner metadata view', async () => {
-        const secret = new Uint8Array(32).fill(17);
         const externalSessionV1 = {
             v: 1 as const,
             agentId: 'opencode',
@@ -496,10 +507,7 @@ describe('startExternalSessionPassiveObservation', () => {
         const policies = await listCurrentExternalSessionPassivePolicies({
             machineId: 'machine-1',
             signal: new AbortController().signal,
-            readCredentials: async () => ({
-                token: 'token',
-                encryption: { type: 'legacy', secret },
-            }),
+            readCredentials: async () => plainCredentials,
             readFollowedSessionIds: async () => ({ sessionIds: [rawSessions[0]!.id], prune: vi.fn() }),
             fetchExact: async () => new Map(rawSessions.map((row) => [row.id, row])),
             resolveLinkInput: resolveLinkInput as never,
@@ -540,8 +548,8 @@ describe('startExternalSessionPassiveObservation', () => {
             agentStateVersion: 1,
             dataEncryptionKey: null,
         });
-        defaultRestoreMocks.fetchAccountEncryptionCurrentness.mockResolvedValueOnce({
-            mode: 'e2ee', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+        defaultRestoreMocks.readCurrentnessHttp.mockResolvedValueOnce({
+            ...plainCurrentness, mode: 'e2ee',
         });
         const policies = await listCurrentExternalSessionPassivePolicies({
             machineId: 'machine-1',
@@ -563,7 +571,7 @@ describe('startExternalSessionPassiveObservation', () => {
         const policies = await listCurrentExternalSessionPassivePolicies({
             machineId: 'machine-1',
             signal: new AbortController().signal,
-            readCredentials: async () => ({ token: 'token' } as never),
+            readCredentials: async () => plainCredentials,
             readFollowedSessionIds: async () => ({ sessionIds: sessions.map(({ id }) => id), prune: vi.fn() }),
             fetchExact: async () => new Map(sessions.map((row) => [row.id, row as never])),
             decryptOwnerMetadataView: ({ rawSession }) => ({
