@@ -18,8 +18,6 @@ import { projectCaptureEndpointFinding, projectCaptureFindings } from './analysi
  * with the Database catalogue/access owners; operands here have already been admitted. */
 export function createCaptureActionProducers(options: Readonly<{
     runtime: CaptureRuntime;
-    accountStorage?: PluginAccountStorageScope;
-    stopProjectCapture: (project: CaptureProjectScope) => Promise<void>;
 }>) {
     const { runtime } = options;
     const reader = createCaptureReader(runtime.store);
@@ -42,12 +40,17 @@ export function createCaptureActionProducers(options: Readonly<{
         async clear(input: Pick<CaptureListInput, 'worktree'>) {
             await runtime.clear(input.worktree);
         },
-        async configure(input: Readonly<{ project: CaptureProjectScope; enabled: boolean }>) {
-            await configureCapturePreference(options.accountStorage, input.project, input.enabled);
-            if (!input.enabled) await options.stopProjectCapture(input.project);
-            return { enabled: input.enabled };
-        },
     };
+}
+
+export async function configureProjectCapture(
+    { project, enabled }: Readonly<{ project: CaptureProjectScope; enabled: boolean }>,
+    accountStorage: PluginAccountStorageScope | undefined,
+    stopProjectCapture: (project: CaptureProjectScope) => Promise<void>,
+) {
+    await configureCapturePreference(accountStorage, project, enabled);
+    if (!enabled) await stopProjectCapture(project);
+    return { enabled };
 }
 
 /** Public handlers consume already-admitted source/project producers; C6 metadata has one owner. */

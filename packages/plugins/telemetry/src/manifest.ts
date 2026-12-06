@@ -14,7 +14,7 @@ import { productionFindingEventParts } from './telemetry/productionFindingEvent.
 import { telemetryExceptionManifestParts, telemetryExceptionSourceContribution } from './exceptions/contribution.js';
 import { TELEMETRY_ACCOUNT_DEFINITION } from './exceptions/serviceFacts.js';
 import { TELEMETRY_OPEN_ISSUES_FIELD } from './exceptions/serviceFactIds.js';
-import { createCaptureActionProducers, createCaptureActions, createCapturePublicActionProducers, type CaptureSourceAdmission, type CaptureSourceInput } from './actions.js';
+import { configureProjectCapture, createCaptureActions, createCapturePublicActionProducers, type CaptureSourceAdmission, type CaptureSourceInput } from './actions.js';
 import { createCaptureResourceRuntime, TELEMETRY_SERVICE_SUMMARY_FIELDS } from './resources.js';
 import { captureSourcePartition } from './partition.js';
 import { telemetryHealthActions } from './health.js';
@@ -87,12 +87,8 @@ const capture = createCapturePublicActionProducers({
  analyticsStore: localCaptureBackground.analyticsStore,
  async configureCapture({ project, enabled }, context) {
   const ownerAccountId = localCaptureOwner(project.machineId, context);
-  const lease = await localCaptureBackground.acquireRuntime(context);
-  try {
-   const { configure } = createCaptureActionProducers({ runtime: lease.runtime, accountStorage: context.services.storage.account,
-    stopProjectCapture: scope => localCaptureBackground.stopProjectCapture(scope, ownerAccountId) });
-   return { ok: true as const, ...await configure({ project, enabled }) };
-  } finally { await lease.release(); }
+  return { ok: true as const, ...await configureProjectCapture({ project, enabled }, context.services.storage.account,
+   scope => localCaptureBackground.stopProjectCapture(scope, ownerAccountId)) };
  },
 });
 

@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type AccountKvTransaction, type DaemonDatabaseRow, type DaemonDatabaseService,
     type PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
-import { createCaptureActionProducers, createCaptureActions, createCaptureSelectedSourceReaders } from './actions.js';
+import { configureProjectCapture, createCaptureActionProducers, createCaptureActions, createCaptureSelectedSourceReaders } from './actions.js';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import * as database from '@happier-dev/database-protocol';
@@ -50,6 +50,22 @@ function accountStorageFixture() {
 }
 
 describe('capture Action producer bindings', () => {
+    it('sets the Capture preference on a cold daemon without opening Capture SQLite', async () => {
+        const fixture = createCaptureSqliteFixture(), account = accountStorageFixture();
+        for (const migration of captureMigrations) await migration.up(fixture.db);
+        let databaseOpens = 0;
+        const storage = { daemon: { async database() { databaseOpens++; return fixture.db; } }, account: account.storage };
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN, services: { storage } });
+        const caller = { requesterAccount: { accountId: 'account' }, chosenMachine: { machineId: project.machineId, installationId: 'installed' } };
+        try {
+            for (const enabled of [true, false]) {
+                await expect(host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1),
+                    { project, enabled }, caller)).resolves.toMatchObject({ ok: true, enabled });
+            }
+            expect(databaseOpens).toBe(0);
+        } finally { await host.dispose(); fixture.close(); account.close(); }
+    });
+
     it('returns one host-sized page and a usable cursor for wide retained query and trace summaries', async () => {
         const fixture = createCaptureSqliteFixture();
         try {
@@ -158,7 +174,7 @@ describe('capture Action producer bindings', () => {
         try {
             for (const migration of captureMigrations) await migration.up(fixture.db);
             const runtime = await createCaptureRuntime({ database: fixture.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish() {} });
-            const producers = createCaptureActionProducers({ runtime, stopProjectCapture: scope => createCaptureBackgroundOwner().stopProjectCapture(scope, 'account') });
+            const producers = createCaptureActionProducers({ runtime });
             await runtime.store.write([
                 { id: 'query', worktree: 'selected', kind: 'query', source: 'wire', at: 3, shape: 'select ?', detail: { sql: 'select ?', parameters: ['masked'] } },
                 { id: 'request', worktree: 'selected', kind: 'span', source: 'otlp', at: 2, traceId: 'trace', spanId: 'request', spanKind: 2 },
@@ -187,15 +203,13 @@ describe('capture Action producer bindings', () => {
     });
 
     it('keeps the I/O gap visible and resumes real HTTP writes at the next batch', async () => {
-        const fixture = createCaptureSqliteFixture(), account = accountStorageFixture();
+        const fixture = createCaptureSqliteFixture();
         for (const migration of captureMigrations) await migration.up(fixture.db);
         const runtime = await createCaptureRuntime({ database: fixture.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish() {} });
-        const producers = createCaptureActionProducers({ runtime, accountStorage: account.storage, stopProjectCapture: scope => createCaptureBackgroundOwner().stopProjectCapture(scope, 'account') });
         const receiver = await runtime.acquireReceiver({ port: 0, context: { partition: 'selected' } });
         const send = (index: number) => fetch(`${receiver.endpoint}/v1/logs`, { method: 'POST', headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ resourceLogs: [{ scopeLogs: [{ logRecords: [{ timeUnixNano: String(index), body: { stringValue: `log-${index}` } }] }] }] }) });
         try {
-            await producers.configure({ project, enabled: true });
             expect((await send(1)).status).toBe(200);
             await runtime.ingest.settled();
             expect(await runtime.store.list({ worktree: 'selected', kind: 'log', limit: 10 })).toHaveLength(1);
@@ -209,7 +223,7 @@ describe('capture Action producer bindings', () => {
             expect(await (await send(4)).json()).toEqual({});
             await runtime.ingest.settled();
             expect(await runtime.store.list({ worktree: 'selected', kind: 'log', limit: 10 })).toHaveLength(3);
-        } finally { fixture.failWrites(null); await receiver.release(); await runtime.ingest.settled(); fixture.close(); account.close(); }
+        } finally { fixture.failWrites(null); await receiver.release(); await runtime.ingest.settled(); fixture.close(); }
     });
 
     it('persists project capture preference before stopping its real receiver and preserves another project', async () => {
@@ -222,19 +236,17 @@ describe('capture Action producer bindings', () => {
         const running = owner.run({ signal: lifetime.signal, services: { storage: { daemon: storage, account: account.storage }, events: { host: { subscribe: () => ({ dispose() {} }) } } } });
         let lease: Awaited<ReturnType<typeof owner.acquireLocalCapture>> | undefined;
         try {
-            await vi.waitFor(() => expect(owner.readRuntime()).not.toBeNull());
-            const runtime = owner.readRuntime();
-            if (!runtime) throw new Error('Missing running capture runtime');
-            const producers = createCaptureActionProducers({ runtime, accountStorage: account.storage, stopProjectCapture: scope => owner.stopProjectCapture(scope, 'account') });
-            expect(await producers.configure({ project, enabled: true })).toEqual({ enabled: true });
+            const stop = (scope: typeof project) => owner.stopProjectCapture(scope, 'account');
+            const configure = (scope: typeof project, enabled: boolean) => configureProjectCapture({ project: scope, enabled }, account.storage, stop);
+            expect(await configure(project, true)).toEqual({ enabled: true });
             lease = await vi.waitFor(() => owner.acquireLocalCapture({ enabled: true, projectScope: project, ownerAccountId: 'account', physicalRootIdentity: '/physical/selected', partition: 'selected', urls: [], otlpPort: 0, signal: lifetime.signal }));
             expect((await fetch(`${lease.endpoint}/v1/logs`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status).toBe(200);
-            expect(await producers.configure({ project: { ...project, projectId: 'other' }, enabled: false })).toEqual({ enabled: false });
+            expect(await configure({ ...project, projectId: 'other' }, false)).toEqual({ enabled: false });
             expect((await fetch(`${lease.endpoint}/v1/logs`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status).toBe(200);
-            expect(await producers.configure({ project, enabled: false })).toEqual({ enabled: false });
+            expect(await configure(project, false)).toEqual({ enabled: false });
             expect(await owner.readEnabled(project)).toBe(false);
             await expect(fetch(`${lease.endpoint}/v1/logs`, { method: 'POST', body: '{}' })).rejects.toThrow();
-            await expect(createCaptureActionProducers({ runtime, stopProjectCapture: scope => owner.stopProjectCapture(scope, 'account') }).configure({ project, enabled: true }))
+            await expect(configureProjectCapture({ project, enabled: true }, undefined, stop))
                 .rejects.toMatchObject({ code: 'plugin_service_unavailable' });
         } finally { await lease?.release(); lifetime.abort(); await running; fixture.close(); account.close(); }
     });
