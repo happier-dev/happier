@@ -451,4 +451,113 @@ describe('failed deployment migration recovery', () => {
       controller.retire();
     }
   });
+
+  it('offers Deploy again for a settled failed own-server stored Compose receipt and retries its exact stored revision', async () => {
+    const { t } = await import('@/text');
+    const homeId = `srv_${'c'.repeat(32)}`;
+    const serverId = await homes.addHome({ name: 'Stored Retry', serverUrl: 'https://receipt-stored-retry.test',
+      serverIdentityId: homeId, accountId: 'account-owner', currentAccount: true });
+    const storedDefinition = {
+      kind: 'stored' as const,
+      contentRevision: 1,
+      composeDigest: `sha256:${'1'.repeat(64)}`,
+      document: 'services:\n  web:\n    image: nginx:alpine\n',
+      profiles: [],
+      services: ['web'],
+    };
+    const baseEnvironment = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId }) });
+    const environment = {
+      ...baseEnvironment,
+      content: { ...baseEnvironment.content, definition: storedDefinition },
+    };
+    const base = createDeploymentReceiptDetailV1();
+    const receipt = createDeploymentReceiptDetailV1({
+      deployment: createOpenedReceiptHeaderV1({ environmentId: environment.environment.id, state: 'failed', settledAtMs: 2000 }),
+      content: DeploymentOwnServerContentV1Schema.parse({
+        ...base.content,
+        sourceIntent: storedDefinition,
+        failure: { code: 'native_health_check_failed', phase: 'observe' },
+      }),
+    });
+    const controller = createDeploymentReadControllerV1({ scope: { serverId: homeId, accountId: 'account-owner', projectSourceId: 'source-app' }, transport: {
+      listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+      readEnvironment: async () => ({ ok: true, value: environment }),
+      listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+      readReceipt: async () => ({ ok: true, value: receipt }),
+    } });
+    const deploy = vi.fn<NonNullable<React.ComponentProps<typeof DeploymentReceiptDetail>['deploy']>>()
+      .mockResolvedValue({ ok: false, error: 'deployment_conflict' });
+    try {
+      const screen = await renderScreen(<DeploymentReceiptDetail controller={controller} environmentId={environment.environment.id}
+        deploymentId={receipt.deployment.id} environmentName="Production copy" demand={{ mounted: true, visible: true, focused: true }}
+        accountId="account-owner" serverId={serverId} readLogs={null} onBack={() => {}} rollback={null}
+        cancel={null} deploy={deploy} phone={false} linkPath={null} review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} />);
+      const actionId = 'project-deployments.receipt.outcome.failed.action';
+      await act(async () => { await waitForTestEvent(screen.subscribe, () => screen.findByTestId(actionId), value => value !== null); });
+      expect(screen.getTextContent()).toContain(t('projects.deployments.deployAgain'));
+      await screen.pressByTestIdAsync(actionId);
+      expect(deploy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        environmentId: environment.environment.id,
+        targetLinkId: environment.targetLinks[0]!.targetLink.id,
+        sourceIntent: storedDefinition,
+      }));
+      await screen.unmount();
+    } finally {
+      controller.retire();
+    }
+  });
+
+  it('omits Deploy again for a settled failed stored Compose receipt when the viewer lacks deploy capability', async () => {
+    const { t } = await import('@/text');
+    const homeId = `srv_${'d'.repeat(32)}`;
+    const serverId = await homes.addHome({ name: 'Stored No Deploy', serverUrl: 'https://receipt-stored-no-deploy.test',
+      serverIdentityId: homeId, accountId: 'account-owner', currentAccount: true });
+    const storedDefinition = {
+      kind: 'stored' as const,
+      contentRevision: 1,
+      composeDigest: `sha256:${'2'.repeat(64)}`,
+      document: 'services:\n  web:\n    image: nginx:alpine\n',
+      profiles: [],
+      services: ['web'],
+    };
+    const baseEnvironment = createDeploymentEnvironmentDetailV1({
+      environment: createDeploymentEnvironmentHeaderV1({
+        serverId: homeId,
+        capabilities: { role: 'reader', read: true, deploy: false, editData: false, manage: false, manageBindings: false, manageTargets: false, delete: false },
+      }),
+    });
+    const environment = {
+      ...baseEnvironment,
+      content: { ...baseEnvironment.content, definition: storedDefinition },
+    };
+    const base = createDeploymentReceiptDetailV1();
+    const receipt = createDeploymentReceiptDetailV1({
+      deployment: createOpenedReceiptHeaderV1({ environmentId: environment.environment.id, state: 'failed', settledAtMs: 2000 }),
+      content: DeploymentOwnServerContentV1Schema.parse({
+        ...base.content,
+        sourceIntent: storedDefinition,
+        failure: { code: 'native_health_check_failed', phase: 'observe' },
+      }),
+    });
+    const controller = createDeploymentReadControllerV1({ scope: { serverId: homeId, accountId: 'account-owner', projectSourceId: 'source-app' }, transport: {
+      listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+      readEnvironment: async () => ({ ok: true, value: environment }),
+      listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+      readReceipt: async () => ({ ok: true, value: receipt }),
+    } });
+    const deploy = vi.fn<NonNullable<React.ComponentProps<typeof DeploymentReceiptDetail>['deploy']>>();
+    try {
+      const screen = await renderScreen(<DeploymentReceiptDetail controller={controller} environmentId={environment.environment.id}
+        deploymentId={receipt.deployment.id} environmentName="Production copy" demand={{ mounted: true, visible: true, focused: true }}
+        accountId="account-owner" serverId={serverId} readLogs={null} onBack={() => {}} rollback={null}
+        cancel={null} deploy={deploy} phone={false} linkPath={null} review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} />);
+      await act(async () => { await waitForTestEvent(screen.subscribe, () => screen.findByTestId('project-deployments.receipt.outcome.failed'), value => value !== null); });
+      expect(screen.findByTestId('project-deployments.receipt.outcome.failed.action')).toBeNull();
+      expect(screen.findByTestId('project-deployments.receipt.deployAgain')).toBeNull();
+      expect(screen.getTextContent()).not.toContain(t('projects.deployments.deployAgain'));
+      await screen.unmount();
+    } finally {
+      controller.retire();
+    }
+  });
 });

@@ -423,10 +423,13 @@ export const DeploymentReceiptDetail = React.memo(
       void rollbackPress.press(() => rollback({ environmentId, deploymentId,
         ...(hosted ?? (restoreBackupId === undefined ? {} : { restoreBackupId })) }, operation));
     };
-    // Deploy again builds this receipt's own commit through the Environment's runtime link, as "Redeploy" does.
+    // Deploy again builds this receipt's own source through the Environment's runtime link, as "Redeploy" does.
     const availability = environmentValue ? deploymentDeployAvailability(environmentValue) : null;
     const hostedSource = hosted ? readHostedDeploymentSource(content.sourceIntent) : null;
     const againSha = content.sourceIntent?.kind === 'repository' ? content.sourceIntent.sha : null;
+    const againSourceIntent = content.sourceIntent && content.sourceIntent.kind !== 'repository'
+      && content.sourceIntent.kind !== 'repositoryRef'
+      ? content.sourceIntent : null;
     // A kept-for-rollback release restarts as it was (Roll back); one that was cleaned up can only be built again
     // (lab rollback/pruned). Its history must be complete before "not kept" is a fact rather than a gap.
     const releasePruned = isDeploymentRollbackSourceEligibleV1(deployment.state) && activeId !== null
@@ -434,7 +437,8 @@ export const DeploymentReceiptDetail = React.memo(
     const retryTeardown = deployment.operation === 'teardown'
       && (deployment.state === 'failed' || deployment.state === 'outcome_unknown')
       && teardown != null && content.teardown !== undefined;
-    const againTarget = deployment.operation !== 'teardown' && (deployment.state === 'failed' || releasePruned) && deploy !== null && (hosted ? hostedSource !== null : againSha !== null)
+    const againTarget = deployment.operation !== 'teardown' && (deployment.state === 'failed' || releasePruned) && deploy !== null
+      && (hosted ? hostedSource !== null : againSha !== null || againSourceIntent !== null)
       && availability?.kind === 'ready' ? availability.targetLinkId : null;
     const pressAgain = () => {
       if (retryTeardown && teardown && content.teardown) {
@@ -450,6 +454,9 @@ export const DeploymentReceiptDetail = React.memo(
         void againPress.press(() => deploy({ environmentId, ...hosted, ...hostedSource }));
       } else if (againSha) {
         void againPress.press(() => deploy({ environmentId, targetLinkId: againTarget, sha: againSha,
+          ...(content.sourceMethod ? { sourceMethod: content.sourceMethod } : {}) }));
+      } else if (againSourceIntent) {
+        void againPress.press(() => deploy({ environmentId, targetLinkId: againTarget, sourceIntent: againSourceIntent,
           ...(content.sourceMethod ? { sourceMethod: content.sourceMethod } : {}) }));
       }
     };

@@ -10,16 +10,20 @@ import { DeploymentEnvironmentDraft } from './DeploymentEnvironmentDraft';
 import { useDeploymentProjectChoice } from './DeploymentProjectChoice';
 import { createDeploymentActions } from './deploymentActions';
 import { buildDeploymentEnvironmentHref, type DeploymentNewDefinitionKind } from './deploymentNavigation';
+import { useActiveDeploymentAccountLifetime } from './useDeploymentProject';
 
 /** The Store/New app door holds a Project choice; the ordinary create Action commits it with the Environment. */
 export function DeploymentDefinitionDraftPage(props: Readonly<{ serverId: string | null; definitionKind: DeploymentNewDefinitionKind;
   /** The Machine a "Deploy an app here" door chose (route `deployMachine`); the draft starts on it. */
   initialMachineId?: string | null }>) {
-  const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
+  const explicitServerId = props.serverId?.trim() || null;
+  const activeLifetime = useActiveDeploymentAccountLifetime();
+  const { binding } = useServerCredentialAccountScopeBinding(explicitServerId);
+  const lifetime = explicitServerId ? binding : activeLifetime;
   const initialMachineId = props.initialMachineId ?? null;
-  return binding ? <DefinitionDraft
-    key={JSON.stringify([binding.scope.serverId, binding.scope.accountId, props.definitionKind, initialMachineId])}
-    lifetime={binding} definitionKind={props.definitionKind} initialMachineId={initialMachineId} />
+  return lifetime ? <DefinitionDraft
+    key={JSON.stringify([lifetime.scope.serverId, lifetime.scope.accountId, props.definitionKind, initialMachineId])}
+    lifetime={lifetime} definitionKind={props.definitionKind} initialMachineId={initialMachineId} />
     : <PageLoadingRows testID="project-deployments.definition.loading" header />;
 }
 
