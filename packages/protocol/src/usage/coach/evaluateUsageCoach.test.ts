@@ -56,6 +56,7 @@ describe('evidence-bound usage coach', () => {
             detail: { coverage: 'partial', modelRequests } }, 'model_misfit');
         expect(read()).toMatchObject({ status: 'finding', finding: {
             summaryCode: 'comparable_completed_request_cost_difference', coverage: 'partial',
+            classification: 'cost_linked', severity: 'warning',
             evidence: expect.arrayContaining([{ kind: 'accounting', id: 'high', observedAtMs: 90 },
                 { kind: 'model_comparison', id: 'light-request', observedAtMs: 200 }]),
             modelComparison: { basis: 'matched_completed_host_request_v1', sessionId: 's', modelId: 'heavy',
@@ -67,6 +68,9 @@ describe('evidence-bound usage coach', () => {
             { ...accounting.contributions![1]!, modelId: 'unknown' }] }).status).toBe('insufficient_evidence');
         expect(read(requests, { ...accounting, contributions: [accounting.contributions![0]!,
             { ...accounting.contributions![1]!, cost: { reportedUsd: 0, estimatedUsd: 1, currency: 'USD', costSource: 'pricing_estimate' } }] }).status).toBe('insufficient_evidence');
+        expect(read(requests, { ...accounting, contributions: accounting.contributions!.map(row => ({
+            ...row, cost: { ...row.cost, costSource: 'provider_reported_api_equivalent' },
+        })) })).toMatchObject({ status: 'finding', finding: { classification: 'informational', severity: 'info' } });
         const partial = { ...accounting, coverage: { ...accounting.coverage!, status: 'partial' as const },
             contributions: accounting.contributions!.map(row => ({ ...row, providerConnectionId: undefined, providerAttribution: undefined })) };
         expect(read(requests, partial)).toMatchObject({ status: 'finding', finding: { coverage: 'partial',

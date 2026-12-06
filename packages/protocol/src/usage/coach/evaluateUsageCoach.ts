@@ -437,6 +437,7 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCat
                         // Consume the host-captured AMEND-2 identity, never current Session binding
                         // dimensions. Mixed or missing source evidence remains explicitly unknown.
                         return [{ request, contributions,
+                            providerReported: costs.every(cost => cost?.source === 'provider_reported'),
                             cost: { ...basis, kind: basis.kind, amountUsd: costs.reduce((sum, cost) => sum + cost!.amountUsd, 0) } }];
                     });
                     // Keep the original evidence order when choosing the first
@@ -464,7 +465,7 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCat
                             providerAttribution: modelSource && candidateSource ? 'known' : 'unknown',
                             ...(modelSource ? { modelResponseSource: modelSource } : {}),
                             ...(candidateSource ? { candidateResponseSource: candidateSource } : {}),
-                        });
+                        }, model.providerReported && candidate.providerReported ? 'cost_linked' : 'informational');
                     }
                 }
                 // Completion of matched host requests is the sole model trigger. A synthetic
