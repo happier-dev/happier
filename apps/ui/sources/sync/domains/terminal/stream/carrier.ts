@@ -117,12 +117,6 @@ function toProtocolTerminalInputEvent(event: TerminalInputEvent): ProtocolTermin
     }
 }
 
-function isControlCursorCompatibilityRejection(
-    response: Awaited<ReturnType<typeof machineTerminalStreamReadBytes>>,
-): boolean {
-    return !response.ok && response.code === 'terminal_invalid_request';
-}
-
 export function createMachineRpcTerminalStreamCarrier(
     options: MachineTerminalStreamCarrierOptions,
 ): TerminalStreamCarrier {
@@ -163,8 +157,6 @@ export function createMachineRpcTerminalStreamCarrier(
     let inputSendTail: Promise<void> = Promise.resolve();
     let controlCursorTerminalId: string | null = null;
     let controlCursor = 0;
-    let controlCursorCapability: 'unknown' | 'supported' | 'predecessor' = 'unknown';
-    let holdForOutput = true;
     const sendInputNow = async (terminalId: string, event: TerminalInputEvent) => {
         const protocolEvent = toProtocolTerminalInputEvent(event);
         const response = accountBound
@@ -193,12 +185,12 @@ export function createMachineRpcTerminalStreamCarrier(
             // admits positive page sizes only, with credit separately pausing bytes.
             const maxBytes = request.maxBytes ?? (request.creditBytes !== undefined && request.creditBytes > 0
                 ? request.creditBytes : undefined);
-            const readBytes = (includeControlCursor: boolean) => readMachineBytes(
+            const response = await readMachineBytes(
                 {
                     terminalId: request.terminalId,
                     byteOffset: request.cursor.value,
-                    ...(includeControlCursor ? { controlCursor } : {}),
-                    ...(holdForOutput ? { holdForOutput: true } : {}),
+                    controlCursor,
+                    holdForOutput: true,
                     ...(request.ackedByteOffset === undefined ? {} : { ackedByteOffset: request.ackedByteOffset }),
                     ...(request.creditBytes === undefined ? {} : { creditBytes: request.creditBytes }),
                     // Byte replay uses the admitted credit window instead of the
@@ -210,26 +202,6 @@ export function createMachineRpcTerminalStreamCarrier(
                 },
                 readOptions?.signal,
             );
-            let response = await readBytes(controlCursorCapability !== 'predecessor');
-            // A strict peer can support independent control replay while
-            // predating held reads. Remove only the refused extension first.
-            if (holdForOutput && isControlCursorCompatibilityRejection(response)) {
-                holdForOutput = false;
-                response = await readBytes(controlCursorCapability !== 'predecessor');
-            }
-            if (
-                controlCursorCapability === 'unknown'
-                && isControlCursorCompatibilityRejection(response)
-            ) {
-                const predecessorResponse = await readBytes(false);
-                if (!isControlCursorCompatibilityRejection(predecessorResponse)) {
-                    controlCursorCapability = 'predecessor';
-                }
-                response = predecessorResponse;
-            } else if (response.ok && response.nextControlCursor !== undefined) {
-                controlCursorCapability = 'supported';
-            }
-            if (response.ok) holdForOutput = response.holdForOutput === true;
             if (response.ok && response.nextControlCursor !== undefined) {
                 controlCursor = response.nextControlCursor;
             }

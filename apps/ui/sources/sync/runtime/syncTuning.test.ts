@@ -48,9 +48,7 @@ describe('loadSyncTuning', () => {
                     transcriptInitialFillMaxNoProgressLoads: 7,
                     resumeConcurrencyLimit: 5,
                     sessionListBackgroundHydrationConcurrencyLimit: 2,
-                    sessionListAppendEagerHydrationCount: 2,
                     sessionListBackgroundHydrationMaxRows: 11,
-                    sessionViewportHydrationPriorityMaxRows: 6,
                     sessionListBackgroundHydrationYieldDelayMs: 3,
                     sessionListBackgroundHydrationYieldEveryRows: 3,
                     sessionListBackgroundHydrationApplyBatchSize: 4,
@@ -113,9 +111,7 @@ describe('loadSyncTuning', () => {
         expect(tuning.transcriptInitialFillMaxNoProgressLoads).toBe(7);
         expect(tuning.resumeConcurrencyLimit).toBe(5);
         expect(tuning.sessionListBackgroundHydrationConcurrencyLimit).toBe(2);
-        expect(tuning.sessionListAppendEagerHydrationCount).toBe(2);
         expect(tuning).toMatchObject({ sessionListBackgroundHydrationMaxRows: 11 });
-        expect(tuning.sessionViewportHydrationPriorityMaxRows).toBe(6);
         expect(tuning.sessionListBackgroundHydrationYieldDelayMs).toBe(3);
         expect(tuning.sessionListBackgroundHydrationYieldEveryRows).toBe(3);
         expect(tuning.sessionListBackgroundHydrationApplyBatchSize).toBe(4);
@@ -197,9 +193,7 @@ describe('loadSyncTuning', () => {
                     transcriptInitialFillMaxNoProgressLoads: 0,
                     resumeConcurrencyLimit: 0,
                     sessionListBackgroundHydrationConcurrencyLimit: 0,
-                    sessionListAppendEagerHydrationCount: -1,
                     sessionListBackgroundHydrationMaxRows: -1,
-                    sessionViewportHydrationPriorityMaxRows: -1,
                     sessionListBackgroundHydrationYieldDelayMs: -1,
                     sessionListBackgroundHydrationYieldEveryRows: 0,
                     sessionListBackgroundHydrationApplyBatchSize: 0,
@@ -256,10 +250,7 @@ describe('loadSyncTuning', () => {
         expect(tuning.transcriptInitialFillMaxNoProgressLoads).toBeGreaterThan(0);
         expect(tuning.resumeConcurrencyLimit).toBeGreaterThan(0);
         expect(tuning.sessionListBackgroundHydrationConcurrencyLimit).toBeGreaterThan(0);
-        expect(tuning.sessionListAppendEagerHydrationCount).toBe(50);
         expect(tuning).toMatchObject({ sessionListBackgroundHydrationMaxRows: 0 });
-        expect(tuning.sessionViewportHydrationPriorityMaxRows).toBeGreaterThan(0);
-        expect(tuning.sessionViewportHydrationPriorityMaxRows).toBeLessThanOrEqual(8);
         expect(tuning.sessionListBackgroundHydrationYieldDelayMs).toBeGreaterThanOrEqual(8);
         expect(tuning.sessionListBackgroundHydrationYieldEveryRows).toBeGreaterThan(1);
         expect(tuning.sessionListBackgroundHydrationApplyBatchSize).toBeGreaterThan(1);

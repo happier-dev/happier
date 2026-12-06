@@ -52,10 +52,8 @@ export type SyncTuning = Readonly<{
     /** Debounce window for coalescing transcript retention sweeps. */
     sessionTranscriptRetentionSweepDebounceMs: number;
     sessionListEagerHydrationCount: number;
-    sessionListAppendEagerHydrationCount: number;
     sessionListBackgroundHydrationConcurrencyLimit: number;
     sessionListBackgroundHydrationMaxRows: number;
-    sessionViewportHydrationPriorityMaxRows: number;
     sessionListBackgroundHydrationYieldDelayMs: number;
     sessionListBackgroundHydrationYieldEveryRows: number;
     sessionListBackgroundHydrationApplyBatchSize: number;
@@ -82,10 +80,6 @@ export type SyncTuning = Readonly<{
      * (e.g. steering-capable send paths).
      */
     sessionRpcTimeoutMs: number;
-    /**
-     * Timeout for socket emit-with-ack operations (message commits, etc.).
-     */
-    socketAckTimeoutMs: number;
     syncPerformanceTelemetryEnabled: boolean;
     syncPerformanceTelemetrySlowThresholdMs: number;
     syncPerformanceTelemetryFlushIntervalMs: number;
@@ -218,10 +212,8 @@ export function loadSyncTuning(opts?: {
         sessionTranscriptRetentionGraceMs: 3 * 60 * 1000,
         sessionTranscriptRetentionSweepDebounceMs: 1_000,
         sessionListEagerHydrationCount: 4,
-        sessionListAppendEagerHydrationCount: 50,
         sessionListBackgroundHydrationConcurrencyLimit: 1,
         sessionListBackgroundHydrationMaxRows: 0,
-        sessionViewportHydrationPriorityMaxRows: 4,
         sessionListBackgroundHydrationYieldDelayMs: 16,
         sessionListBackgroundHydrationYieldEveryRows: 4,
         sessionListBackgroundHydrationApplyBatchSize: 4,
@@ -244,7 +236,6 @@ export function loadSyncTuning(opts?: {
         invalidateSyncBackoffMinDelayMs: 500,
         invalidateSyncBackoffMaxDelayMs: 30_000,
         sessionRpcTimeoutMs: 7_500,
-        socketAckTimeoutMs: 7_500,
         syncPerformanceTelemetryEnabled: false,
         syncPerformanceTelemetrySlowThresholdMs: 50,
         syncPerformanceTelemetryFlushIntervalMs: 30_000,
@@ -312,10 +303,8 @@ export function loadSyncTuning(opts?: {
         sessionTranscriptRetentionGraceMs: readNumber(merged, 'sessionTranscriptRetentionGraceMs', { min: 0, max: 24 * 60 * 60 * 1000 }) ?? defaults.sessionTranscriptRetentionGraceMs,
         sessionTranscriptRetentionSweepDebounceMs: readNumber(merged, 'sessionTranscriptRetentionSweepDebounceMs', { min: 0, max: 60_000 }) ?? defaults.sessionTranscriptRetentionSweepDebounceMs,
         sessionListEagerHydrationCount: readNumber(merged, 'sessionListEagerHydrationCount', { min: 0, max: 200 }) ?? defaults.sessionListEagerHydrationCount,
-        sessionListAppendEagerHydrationCount: readNumber(merged, 'sessionListAppendEagerHydrationCount', { min: 0, max: 200 }) ?? defaults.sessionListAppendEagerHydrationCount,
         sessionListBackgroundHydrationConcurrencyLimit: readNumber(merged, 'sessionListBackgroundHydrationConcurrencyLimit', { min: 1, max: 20 }) ?? defaults.sessionListBackgroundHydrationConcurrencyLimit,
         sessionListBackgroundHydrationMaxRows: readNumber(merged, 'sessionListBackgroundHydrationMaxRows', { min: 0, max: 200 }) ?? defaults.sessionListBackgroundHydrationMaxRows,
-        sessionViewportHydrationPriorityMaxRows: readNumber(merged, 'sessionViewportHydrationPriorityMaxRows', { min: 0, max: 100 }) ?? defaults.sessionViewportHydrationPriorityMaxRows,
         sessionListBackgroundHydrationYieldDelayMs: readNumber(merged, 'sessionListBackgroundHydrationYieldDelayMs', { min: 0, max: 1_000 }) ?? defaults.sessionListBackgroundHydrationYieldDelayMs,
         sessionListBackgroundHydrationYieldEveryRows: readNumber(merged, 'sessionListBackgroundHydrationYieldEveryRows', { min: 1, max: 20 }) ?? defaults.sessionListBackgroundHydrationYieldEveryRows,
         sessionListBackgroundHydrationApplyBatchSize: readNumber(merged, 'sessionListBackgroundHydrationApplyBatchSize', { min: 1, max: 20 }) ?? defaults.sessionListBackgroundHydrationApplyBatchSize,
@@ -338,7 +327,6 @@ export function loadSyncTuning(opts?: {
         invalidateSyncBackoffMinDelayMs: readNumber(merged, 'invalidateSyncBackoffMinDelayMs', { min: 50, max: 60_000 }) ?? defaults.invalidateSyncBackoffMinDelayMs,
         invalidateSyncBackoffMaxDelayMs: readNumber(merged, 'invalidateSyncBackoffMaxDelayMs', { min: 50, max: 10 * 60_000 }) ?? defaults.invalidateSyncBackoffMaxDelayMs,
         sessionRpcTimeoutMs: readNumber(merged, 'sessionRpcTimeoutMs', { min: 250, max: 10 * 60_000 }) ?? defaults.sessionRpcTimeoutMs,
-        socketAckTimeoutMs: readNumber(merged, 'socketAckTimeoutMs', { min: 250, max: 10 * 60_000 }) ?? defaults.socketAckTimeoutMs,
         syncPerformanceTelemetryEnabled: readBoolean(merged, 'syncPerformanceTelemetryEnabled') ?? defaults.syncPerformanceTelemetryEnabled,
         syncPerformanceTelemetrySlowThresholdMs: readNumber(merged, 'syncPerformanceTelemetrySlowThresholdMs', { min: 1, max: 60_000 }) ?? defaults.syncPerformanceTelemetrySlowThresholdMs,
         syncPerformanceTelemetryFlushIntervalMs: readNumber(merged, 'syncPerformanceTelemetryFlushIntervalMs', { min: 1_000, max: 10 * 60_000 }) ?? defaults.syncPerformanceTelemetryFlushIntervalMs,

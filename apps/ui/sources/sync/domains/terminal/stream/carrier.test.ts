@@ -132,58 +132,31 @@ describe('machine RPC terminal stream carrier', () => {
         expect(machineTerminalStreamReadBytesMock.mock.calls.map((call) => call[1].controlCursor)).toEqual([0, 1, 0]);
     });
 
-    it('retries once without controlCursor and retains strict predecessor-daemon request mode', async () => {
-        machineTerminalStreamReadBytesMock.mockImplementation(async (
-            _machineId: string,
-            request: Readonly<{ terminalId: string; byteOffset: number; controlCursor?: number }>,
-        ) => {
-            if (request.controlCursor !== undefined) {
-                return {
-                    ok: false,
-                    code: 'terminal_invalid_request',
-                    message: 'terminal_invalid_request',
-                };
-            }
-            return {
-                ok: true,
-                terminalId: request.terminalId,
-                frames: [],
-                nextByteOffset: request.byteOffset,
-                availableByteOffset: request.byteOffset,
-                droppedBeforeByteOffset: request.byteOffset,
-                done: false,
-            };
+    it('sends controlCursor and holdForOutput directly and surfaces terminal_invalid_request without retrying', async () => {
+        machineTerminalStreamReadBytesMock.mockResolvedValueOnce({
+            ok: false,
+            code: 'terminal_invalid_request',
+            message: 'terminal_invalid_request',
         });
         const { createMachineRpcTerminalStreamCarrier } = await import('./carrier');
         const carrier = createMachineRpcTerminalStreamCarrier({ machineId: 'machine-1' });
-        const read = (byteOffset: number) => carrier.read({
+
+        await expect(carrier.read({
             terminalId: 'term-1',
-            cursor: { mode: 'byte-offset' as const, value: byteOffset },
+            cursor: { mode: 'byte-offset', value: 0 },
             maxBytes: 64,
             maxFrames: 4,
-        });
-
-        await expect(read(0)).resolves.toEqual(expect.objectContaining({
-            ok: true,
-            mode: 'byte-offset',
-            nextCursor: 0,
-        }));
-        await expect(read(8)).resolves.toEqual(expect.objectContaining({
-            ok: true,
-            mode: 'byte-offset',
-            nextCursor: 8,
+        })).resolves.toEqual(expect.objectContaining({
+            ok: false,
+            code: 'terminal_invalid_request',
         }));
 
-        expect(machineTerminalStreamReadBytesMock).toHaveBeenCalledTimes(4);
-        expect(machineTerminalStreamReadBytesMock.mock.calls[0]?.[1]).toHaveProperty('holdForOutput', true);
-        expect(machineTerminalStreamReadBytesMock.mock.calls[1]?.[1]).not.toHaveProperty('holdForOutput');
+        expect(machineTerminalStreamReadBytesMock).toHaveBeenCalledTimes(1);
         expect(machineTerminalStreamReadBytesMock.mock.calls[0]?.[1]).toEqual(expect.objectContaining({
             terminalId: 'term-1',
             controlCursor: 0,
+            holdForOutput: true,
         }));
-        expect(machineTerminalStreamReadBytesMock.mock.calls[1]?.[1]).toHaveProperty('controlCursor', 0);
-        expect(machineTerminalStreamReadBytesMock.mock.calls[2]?.[1]).not.toHaveProperty('controlCursor');
-        expect(machineTerminalStreamReadBytesMock.mock.calls[3]?.[1]).not.toHaveProperty('controlCursor');
     });
 
     it('routes acknowledgements and input events through TERM-2 stream RPC', async () => {
