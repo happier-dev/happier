@@ -1,5 +1,5 @@
 {
-  "basis": "Both hosted Sessions retain current authorized headers and populated transcripts with no known gaps. Switching renders the target from retained data. Effective demand changes use the existing Session consumption socket event outside the HTTP and outgoing RPC ledger.",
+  "basis": "Both hosted Sessions retain current authorized headers and populated transcripts with no known gaps. Switching renders the target from retained data. The retained target needs no Session roster or attention read. Effective demand changes use the existing Session consumption socket event outside the HTTP and outgoing RPC ledger.",
   "operations": [],
   "responseBytes": "decodedBytes"
 }

@@ -217,6 +217,51 @@ export async function loadDiscussionAttentionForAccountsInTx(tx: Tx, params: Rea
     return await loadDiscussionAttentionRowsForAccountsInTx(tx, { ...params, accountIds, discussions, groupBy: "session" });
 }
 
+/** Existence over the same private cursor and author policy as the unread counts. */
+export function discussionHasUnreadMessageSql(cursor: Readonly<{
+    discussionId: Prisma.Sql;
+    accountId: Prisma.Sql;
+    lastReadSeq: Prisma.Sql;
+}>): Prisma.Sql {
+    return sql.sql`EXISTS (
+        SELECT 1 FROM ${name('DiscussionMessage')} m
+        WHERE m.${name('discussionId')} = ${cursor.discussionId}
+            AND m.${name('seq')} > ${cursor.lastReadSeq}
+            AND ${discussionUnreadMessageAuthorSql(cursor.accountId)}
+    )`;
+}
+
+/**
+ * Candidates for exact badge counts. Read access is resolved by the fact owner
+ * after this bounded page, in the same snapshot.
+ */
+export async function readDiscussionsWithUnreadCursorPageInTx(tx: Tx, input: Readonly<{
+    accountIds: readonly string[];
+    cursor?: string;
+    take: number;
+}>) {
+    if (input.accountIds.length === 0) return [];
+    const rows = await tx.$queryRaw<Array<{ id: string; anchorSessionId: string | null; lastMessageAt: Date | number | bigint }>>(sql.sql`
+        SELECT d.id, d.${name('anchorSessionId')}, d.${name('lastMessageAt')}
+        FROM ${name('Discussion')} d
+        WHERE d.${name('archivedAt')} IS NULL
+            ${input.cursor === undefined ? sql.empty : sql.sql`AND d.id > ${input.cursor}`}
+            AND EXISTS (
+                SELECT 1 FROM ${name('DiscussionReadState')} c
+                WHERE c.${name('discussionId')} = d.id AND c.${name('accountId')} IN (${sql.join(input.accountIds)})
+                    AND ${discussionHasUnreadMessageSql({
+                        discussionId: sql.sql`c.${name('discussionId')}`, accountId: sql.sql`c.${name('accountId')}`,
+                        lastReadSeq: sql.sql`c.${name('lastReadSeq')}`,
+                    })}
+            )
+        ORDER BY d.id ASC LIMIT ${input.take}
+    `);
+    return rows.map(({ lastMessageAt, ...row }) => ({
+        ...row,
+        lastMessageAt: lastMessageAt instanceof Date ? lastMessageAt : new Date(Number(lastMessageAt)),
+    }));
+}
+
 /** First-class private attention, independent of source Session existence/access. */
 export async function loadFirstClassDiscussionAttentionForAccountsInTx(tx: Tx, params: Readonly<{
     accountIds: readonly string[];

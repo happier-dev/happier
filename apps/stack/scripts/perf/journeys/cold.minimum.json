@@ -60,7 +60,7 @@
       "id": "first-roster",
       "consumer": "Home Session list",
       "reason": "feature",
-      "why": "Read the first authorized viewport of Sessions with the ordering and summary fields it renders.",
+      "why": "Read the first authorized viewport of Sessions with the ordering and summary fields it renders. Apply current access before the page limit and continue from the page cursor when more rows are needed.",
       "http": [
         {
           "endpoint": "POST /v2/sessions/query",

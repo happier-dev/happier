@@ -273,6 +273,17 @@ async function resolveSessionCollectiveAccessSnapshotInTx(
         ?? { accountId: input.accountId, memberships: [], qualifiedTeamIds: new Set() };
 }
 
+function groupSnapshotRowsByAccount<Row extends { accountId: string | null }>(rows: readonly Row[]): Map<string, Row[]> {
+    const groups = new Map<string, Row[]>();
+    for (const row of rows) {
+        if (row.accountId === null) continue;
+        const group = groups.get(row.accountId);
+        if (group) group.push(row);
+        else groups.set(row.accountId, [row]);
+    }
+    return groups;
+}
+
 /**
  * One membership and credential view for a set of Accounts sharing one
  * credential context.
@@ -298,11 +309,10 @@ export async function resolveSessionCollectiveAccessSnapshotsInTx(
         }
         return snapshots;
     }
-    const shares = await readDirectShareFactsInTx(tx, accountIds);
-    const sharesOf = (accountId: string) => shares.filter(share => share.accountId === accountId);
+    const sharesByAccount = groupSnapshotRowsByAccount(await readDirectShareFactsInTx(tx, accountIds));
     if (!isSessionCollaborationEnabled()) {
         for (const accountId of accountIds) {
-            snapshots.set(accountId, { accountId, memberships: [], qualifiedTeamIds: new Set(), directShares: sharesOf(accountId) });
+            snapshots.set(accountId, { accountId, memberships: [], qualifiedTeamIds: new Set(), directShares: sharesByAccount.get(accountId) ?? [] });
         }
         return snapshots;
     }
@@ -321,11 +331,12 @@ export async function resolveSessionCollectiveAccessSnapshotsInTx(
         })),
         authentication: input.authentication,
     });
+    const membershipsByAccount = groupSnapshotRowsByAccount(memberships);
     for (const accountId of accountIds) {
-        const own = memberships.filter((membership) => membership.accountId === accountId);
+        const own = membershipsByAccount.get(accountId) ?? [];
         snapshots.set(accountId, {
             accountId,
-            directShares: sharesOf(accountId),
+            directShares: sharesByAccount.get(accountId) ?? [],
             memberships: own,
             // An Account's qualified Teams stay its own memberships' Teams; the
             // batch only shares how the qualification was read.

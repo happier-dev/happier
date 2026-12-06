@@ -9,6 +9,7 @@ import {
     createSessionsWithHumanDiscussionAuthorshipWhere,
     loadDiscussionAttentionForAccountsInTx,
     loadFirstClassDiscussionAttentionForAccountsInTx,
+    readDiscussionsWithUnreadCursorPageInTx,
 } from "@/app/discussions/attentionFacts";
 import {
     loadSessionPersonalDiscussionFactsInTx,
@@ -28,6 +29,7 @@ import {
     createSessionPersonalAttentionCandidateWhere,
     createSessionPersonallyTrackedWhere,
     iterateBoundedSessionPersonalAttentionRows,
+    readSessionAttentionSignalPageInTx,
 } from "./attentionQuery";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 
@@ -125,27 +127,22 @@ export async function countSessionPersonalAttentionRowsInTx(tx: Tx, params: Read
     qualifiedTeamIds?: ReadonlySet<string>;
     now?: number;
 }>): Promise<number> {
-    const query = createSessionPersonalAttentionQueryInTx(tx, params);
+    const now = new Date(params.now ?? Date.now());
+    const query = createSessionPersonalAttentionQueryInTx(tx, { ...params, now: now.getTime() });
     let count = 0;
-    for await (const rows of iterateBoundedSessionPersonalAttentionRows<SessionPersonalAttentionProjectionRow, string>({
-        readCandidates: async ({ cursor, take }) => await tx.session.findMany({
-            // Keep the large access/audience predicate out of PostgreSQL's
-            // lateral projection joins. Prisma batches relations after LIMIT
-            // inside this same transaction, as the Artifact inventory does.
-            ...(getDbProviderFromEnv(process.env, "postgres") === "postgres" ? { relationLoadStrategy: "query" as const } : {}),
-            where: {
-                AND: [
-                    params.where,
-                    query.candidateWhere,
-                    ...(cursor ? [{ id: { gt: cursor } }] : []),
-                ],
-            },
-            orderBy: { id: "asc" },
-            take,
-            select: withSessionContentSelect(createSessionPersonalAttentionProjectionSelect(params.accountId)),
-        }).then(decodeSessionStoredContent),
-        cursorAfter: (rows) => rows[rows.length - 1]?.id ?? "",
-        admitCandidates: query.admitRows,
+    for await (const rows of iterateBoundedSessionPersonalAttentionRows<{ id: string }, string>({
+        readCandidates: ({ cursor, take }) => readSessionAttentionSignalPageInTx(tx, {
+            accountIds: [params.accountId], now, cursor, take,
+        }),
+        cursorAfter: (rows) => rows[rows.length - 1]!.id,
+        admitCandidates: async (candidates) => {
+            const rows = await tx.session.findMany({
+                ...(getDbProviderFromEnv(process.env, "postgres") === "postgres" ? { relationLoadStrategy: "query" as const } : {}),
+                where: { AND: [params.where, query.candidateWhere, { id: { in: candidates.map(row => row.id) } }] },
+                select: withSessionContentSelect(createSessionPersonalAttentionProjectionSelect(params.accountId)),
+            }).then(decodeSessionStoredContent);
+            return query.admitRows(rows);
+        },
     })) {
         count += rows.length;
     }
@@ -195,32 +192,24 @@ export async function countAccountPersonalAttentionRowsForAccountsInTx(
         const accountIds = batch.map(({ accountId }) => accountId);
         const countedSessionIds = new Map(accountIds.map((accountId) => [accountId, new Set<string>()]));
 
-        for await (const rows of iterateBoundedSessionPersonalAttentionRows<SessionPersonalAttentionProjectionRow, string>({
-            readCandidates: async ({ cursor, take }) => await tx.session.findMany({
-                ...(getDbProviderFromEnv(process.env, "postgres") === "postgres" ? { relationLoadStrategy: "query" as const } : {}),
-                where: {
-                    AND: [
-                        { archivedAt: null },
-                        {
-                            OR: batch.map((admission) => ({
-                                AND: [
-                                    admission.accessWhere,
-                                    createSessionPersonalAttentionCandidateWhere({
-                                        accountId: admission.accountId,
-                                        now: new Date(now),
-                                    }),
-                                ],
-                            })),
-                        },
-                        ...(cursor ? [{ id: { gt: cursor } }] : []),
-                    ],
-                },
-                orderBy: { id: "asc" },
-                take,
-                select: withSessionContentSelect(createSessionPersonalAttentionProjectionSelectForAccounts(accountIds)),
-            }).then(decodeSessionStoredContent),
-            cursorAfter: (rows) => rows[rows.length - 1]?.id ?? "",
-            admitCandidates: async (rows) => {
+        const at = new Date(now);
+        const accountCandidateWhere = batch.map(admission => ({
+            AND: [
+                admission.accessWhere,
+                createSessionPersonalAttentionCandidateWhere({ accountId: admission.accountId, now: at }),
+            ],
+        }));
+        for await (const rows of iterateBoundedSessionPersonalAttentionRows<{ id: string }, string>({
+            readCandidates: ({ cursor, take }) => readSessionAttentionSignalPageInTx(tx, {
+                accountIds, now: at, activeOnly: true, cursor, take,
+            }),
+            cursorAfter: (rows) => rows[rows.length - 1]!.id,
+            admitCandidates: async (candidates) => {
+                const rows = await tx.session.findMany({
+                    ...(getDbProviderFromEnv(process.env, "postgres") === "postgres" ? { relationLoadStrategy: "query" as const } : {}),
+                    where: { id: { in: candidates.map(row => row.id) }, OR: accountCandidateWhere },
+                    select: withSessionContentSelect(createSessionPersonalAttentionProjectionSelectForAccounts(accountIds)),
+                }).then(decodeSessionStoredContent);
                 const failureSequences = await loadSessionLatestFailureSequencesInTx(tx, rows);
                 const discussionByAccount = await loadDiscussionAttentionForAccountsInTx(tx, {
                     accountIds,
@@ -265,16 +254,7 @@ export async function countAccountPersonalAttentionRowsForAccountsInTx(
         // including when a source Session is absent, revoked or untracked. An
         // anchor already represented by a counted Session must not count twice.
         for await (const rows of iterateBoundedSessionPersonalAttentionRows<{ id: string; anchorSessionId: string | null; lastMessageAt: Date }, string>({
-            readCandidates: async ({ cursor, take }) => await tx.discussion.findMany({
-                where: {
-                    archivedAt: null,
-                    readStates: { some: { accountId: { in: accountIds } } },
-                    ...(cursor ? { id: { gt: cursor } } : {}),
-                },
-                orderBy: { id: "asc" },
-                take,
-                select: { id: true, anchorSessionId: true, lastMessageAt: true },
-            }),
+            readCandidates: ({ cursor, take }) => readDiscussionsWithUnreadCursorPageInTx(tx, { accountIds, cursor, take }),
             cursorAfter: (rows) => rows[rows.length - 1]?.id ?? "",
             admitCandidates: async (rows) => {
                 const discussionByAccount = await loadFirstClassDiscussionAttentionForAccountsInTx(tx, {
