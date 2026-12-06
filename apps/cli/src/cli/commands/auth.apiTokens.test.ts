@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
@@ -366,7 +367,7 @@ describe('trusted auth api-tokens commands', () => {
       return { status: 'enrolled', enrollment: {
         binding,
         incumbentSignature: encodeBase64(tweetnacl.sign.detached(createAccountPqEnrollmentSigningInput(binding), incumbent.secretKey), 'base64url'),
-        possessionSignature: encodeBase64(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), accountSigningSeed), 'base64url'),
+        possessionSignature: encodeBase64(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), accountSigningSeed, randomBytes), 'base64url'),
       } };
     });
     let captured: { tokenId: string; encryptionAccess: unknown } | undefined;

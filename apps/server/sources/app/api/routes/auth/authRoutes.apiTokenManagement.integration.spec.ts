@@ -1,5 +1,5 @@
 import Fastify, { type InjectOptions } from "fastify";
-import { randomUUID } from "node:crypto";
+import { randomUUID, randomBytes } from "node:crypto";
 import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -688,7 +688,7 @@ describe("authRoutes (API-token management) (integration)", () => {
             mlDsa65Pk: binding.mlDsa65Pk,
             xWingDraft11Pk: binding.xWingDraft11Pk,
             incumbentSignature: encodeBase64(tweetnacl.sign.detached(createAccountPqEnrollmentSigningInput(binding), signing.secretKey), "base64url"),
-            possessionSignature: encodeBase64(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), signingSeed), "base64url"),
+            possessionSignature: encodeBase64(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), signingSeed, randomBytes), "base64url"),
         }))).toMatchObject({ status: "enrolled" });
         const tokenId = randomUUID();
         const context = { serverIdentityId, accountId, tokenId, contentPublicKey: privacyKit.encodeBase64(legacyContent.publicKey), accountXWingPublicKey };

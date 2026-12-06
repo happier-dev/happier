@@ -219,7 +219,7 @@ async function redeemNativePasswordChallenge(input: Readonly<{
       });
       const signature = proofSuite === 'ml-dsa-65'
         ? await (await import('@happier-dev/protocol/crypto/accountMlDsa65')).signInitialAccountMlDsa65Proof(
-            signingInput, input.secret)
+            signingInput, input.secret, randomBytes)
         : tweetnacl.sign.detached(signingInput, keyPair!.secretKey);
       let legacyBinding: Readonly<{ contentPublicKey: string; contentPublicKeySig: string }> | undefined;
       if (keyPair) {

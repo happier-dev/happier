@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { encodeBase64 } from "privacy-kit";
 import { SESSION_DATA_KEY_ENVELOPE_BYTES_V1 } from "@happier-dev/protocol";
@@ -45,7 +46,7 @@ describe("admitDirectSessionRecipientEnvelope", () => {
                 incumbentSignature: encodeProtocolBase64(tweetnacl.sign.detached(
                     createAccountPqEnrollmentSigningInput(binding), signer.secretKey), 'base64url'),
                 possessionSignature: encodeProtocolBase64(await signAccountMlDsa65(
-                    createAccountPqPossessionSigningInput(binding), mlDsaSeed), 'base64url'),
+                    createAccountPqPossessionSigningInput(binding), mlDsaSeed, randomBytes), 'base64url'),
             }, expected);
             if (!admitted) throw new Error('Expected the signed recipient binding to verify');
             return projectVerifiedOtherResourceRecipientV1(admitted.binding).bindingFingerprint;

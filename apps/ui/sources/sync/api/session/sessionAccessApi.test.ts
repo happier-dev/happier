@@ -1,3 +1,4 @@
+import { getRandomBytes } from '@/platform/cryptoRandom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -511,7 +512,7 @@ describe('Session access exact Account transport', () => {
                 createAccountPqEnrollmentSigningInput(binding), signing.secretKey,
             ), 'base64url'),
             possessionSignature: encodeBase64(await signAccountMlDsa65(
-                createAccountPqPossessionSigningInput(binding), mlDsaSeed,
+                createAccountPqPossessionSigningInput(binding), mlDsaSeed, getRandomBytes,
             ), 'base64url'),
         };
         const rotatedBinding = rotatedRecipient ? {
@@ -525,7 +526,7 @@ describe('Session access exact Account transport', () => {
         const rotatedSigningInput = rotatedBinding && createAccountRecoveryRotationPossessionSigningInputV1(rotatedBinding);
         const pqEnrollment = rotatedBinding && rotatedSigningInput ? {
             binding: rotatedBinding,
-            possessionSignature: encodeBase64(await signAccountMlDsa65(rotatedSigningInput, rotatedMlDsaSeed), 'base64url'),
+            possessionSignature: encodeBase64(await signAccountMlDsa65(rotatedSigningInput, rotatedMlDsaSeed, getRandomBytes), 'base64url'),
         } : initialEnrollment;
         env.request.mockImplementation(async (url, init) => {
             const path = new URL(url).pathname;

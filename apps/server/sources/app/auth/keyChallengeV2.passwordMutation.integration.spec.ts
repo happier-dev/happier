@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
@@ -87,7 +88,7 @@ describe("Key Challenge password mutation (real database)", () => {
         const proof = {
             ...prepared.proof,
             proofSuite: "ml-dsa-65" as const,
-            signature: encodePasswordCredentialFieldV1(await signAccountMlDsa65(signingInput, pqSeed)),
+            signature: encodePasswordCredentialFieldV1(await signAccountMlDsa65(signingInput, pqSeed, randomBytes)),
         };
         expect(await prepared.consume({ ...prepared.mutation, expectedCredentialRevision: 2 }, proof)).toBe(false);
         expect(await prepared.consume(prepared.mutation, proof)).toBe(true);

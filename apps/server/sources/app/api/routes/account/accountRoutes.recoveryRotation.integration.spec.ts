@@ -87,7 +87,7 @@ async function createPasswordBackedEnrolledAccount() {
         mlDsa65Pk: toWire(await deriveAccountMlDsa65PublicKey(seed)), xWingDraft11Pk: toWire(recipient.publicKey) };
     const enrollment = { operation: 'enroll_pq' as const, mlDsa65Pk: binding.mlDsa65Pk, xWingDraft11Pk: binding.xWingDraft11Pk,
         incumbentSignature: toWire(tweetnacl.sign.detached(createAccountPqEnrollmentSigningInput(binding), incumbent.secretKey)),
-        possessionSignature: toWire(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), seed)),
+        possessionSignature: toWire(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), seed, randomBytes)),
     };
     const token = await auth.createToken(accountId, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
     return { accountId, accountSigningPublicKey, token, enrollment, recoverySecret, contentRoot, legacySecret, passwordAuthKey, passwordEnvelope, wrappingKey, email, kdf: envelope.kdf };
@@ -144,7 +144,7 @@ describe('Account recovery key rotation', () => {
                 const signature = await signAccountMlDsa65(createKeyChallengeProofSigningInputV3({
                     proofSuite: 'ml-dsa-65', purpose: 'account', credentialKind, locator,
                     challenge: { ...challenge, expectedAccountId: accountId, requireExistingAccount: true },
-                }), deriveAccountSigningSeedV2(secret));
+                }), deriveAccountSigningSeedV2(secret), randomBytes);
                 return app.inject({ method: 'POST', url: '/v1/auth', payload: {
                     challengeId: challenge.challengeId, expectedAccountId: accountId, requireExistingAccount: true,
                     ...(credentialKind === 'terminal' ? { credentialKind } : {}),
@@ -203,8 +203,8 @@ describe('Account recovery key rotation', () => {
                     purpose: operation.kind, credentialKind: 'account', locator, continuation: operation.digest,
                     challenge: { ...challenge, expectedAccountId: accountId } });
                 const commit = { operation: 'commit', binding: facts, challengeId: challenge.challengeId, historyCapsule: toWire(history),
-                    passwordEnvelope, signature: toWire(await signAccountMlDsa65(signingInput, deriveAccountSigningSeedV2(args.currentSecret))),
-                    possessionSignature: toWire(await signAccountMlDsa65(createAccountRecoveryRotationPossessionSigningInputV1(facts), newSeed)) };
+                    passwordEnvelope, signature: toWire(await signAccountMlDsa65(signingInput, deriveAccountSigningSeedV2(args.currentSecret), randomBytes)),
+                    possessionSignature: toWire(await signAccountMlDsa65(createAccountRecoveryRotationPossessionSigningInputV1(facts), newSeed, randomBytes)) };
                 const forged = await postRotation(args.token, { ...commit, possessionSignature: commit.signature });
                 expect(forged.statusCode, forged.body).toBe(403);
                 if (args.beforeCommit) {
@@ -245,7 +245,7 @@ describe('Account recovery key rotation', () => {
                         headers: headers(fixture.token), payload: { v: 1, action: 'change', expectedCredentialRevision: 1,
                             normalizedNativeEmail: fixture.email, newE2eePassword: { authKey: toWire(fixture.passwordAuthKey), envelope: fixture.passwordEnvelope } } });
                     expect(preparePassword.statusCode, preparePassword.body).toBe(200);
-                    const change = await buildE2eeAccountPasswordChangeRequestV1({ action: 'change', accountId,
+                    const change = await buildE2eeAccountPasswordChangeRequestV1({ randomBytes: randomBytes, action: 'change', accountId,
                         normalizedNativeEmail: fixture.email, expectedCredentialRevision: 1, recoverySecret,
                         expectedAudience: { origin: 'https://rotation.example.test', serverIdentityId: homeId },
                         expectedEnvelope: fixture.passwordEnvelope, preparation: preparePassword.json() });
@@ -332,7 +332,7 @@ describe('Account recovery key rotation', () => {
                     op: 'acknowledge', request: { op: 'request', request,
                         installationSignature: signMachineContentRootRequestV1(request, installation.secretKey) },
                     ack, installationSignature: toWire(tweetnacl.sign.detached(ackInput, installation.secretKey)),
-                    accountSignature: toWire(await signAccountMlDsa65(ackInput, deriveAccountSigningSeedV2(signingSecret))),
+                    accountSignature: toWire(await signAccountMlDsa65(ackInput, deriveAccountSigningSeedV2(signingSecret), randomBytes)),
                 },
             });
             const oldAcknowledgement = await acknowledge(nextSecret);
@@ -367,7 +367,7 @@ describe('Account recovery key rotation', () => {
                 headers: headers(currentToken), payload: { v: 1, action: 'recover', expectedCredentialRevision: 4,
                     normalizedNativeEmail: fixture.email, newE2eePassword: replacement } });
             expect(preparedReplacement.statusCode, preparedReplacement.body).toBe(200);
-            const recoverPassword = await buildE2eeAccountPasswordChangeRequestV1({ action: 'recover', accountId,
+            const recoverPassword = await buildE2eeAccountPasswordChangeRequestV1({ randomBytes: randomBytes, action: 'recover', accountId,
                 normalizedNativeEmail: fixture.email, expectedCredentialRevision: 4,
                 recoverySecret: parsed.bytes, recoveryLocator: parsed.locator,
                 expectedAudience: { origin: 'https://rotation.example.test', serverIdentityId: homeId },

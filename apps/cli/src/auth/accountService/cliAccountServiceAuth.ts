@@ -122,7 +122,7 @@ async function signCliRecoveryChallenge(input: Readonly<{
     credentialKind, locator, challenge, continuation: continuation?.digest,
   });
   const signature = proofSuite === 'ml-dsa-65'
-    ? await (await import('@happier-dev/protocol/crypto/accountMlDsa65')).signInitialAccountMlDsa65Proof(transcript, key)
+    ? await (await import('@happier-dev/protocol/crypto/accountMlDsa65')).signInitialAccountMlDsa65Proof(transcript, key, nodeRandomBytes)
     : legacySigningKey ? tweetnacl.sign.detached(transcript, legacySigningKey) : null;
   if (!signature) throw new Error('Legacy recovery signing material is missing');
   return {

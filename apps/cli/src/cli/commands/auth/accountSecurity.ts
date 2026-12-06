@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { ACCOUNT_SECURITY_USAGE } from './accountSecurityHelp';
 export { ACCOUNT_SECURITY_USAGE } from './accountSecurityHelp';
 import axios from '@/api/client/credentialAxios';
@@ -556,6 +557,7 @@ async function handleAuthPasswordChange(args: string[], signal?: AbortSignal): P
           },
         }, signal);
         return buildE2eeAccountPasswordChangeRequestV1({
+          randomBytes: randomBytes,
           action: args.includes('--recover') ? 'recover' : 'change',
           accountId,
           normalizedNativeEmail,
@@ -641,6 +643,7 @@ async function handleAuthPasswordRemove(args: string[], signal?: AbortSignal): P
           normalizedNativeEmail: normalizeSecurityEmail(security.nativeEmail),
         }, signal);
         return buildE2eeAccountPasswordRemoveRequestV1({
+          randomBytes: randomBytes,
           accountId,
           normalizedNativeEmail: normalizeSecurityEmail(security.nativeEmail),
           expectedCredentialRevision,
@@ -730,6 +733,7 @@ async function handleAuthPasswordEnroll(args: string[], signal?: AbortSignal): P
           },
         }, signal);
         return buildE2eeAccountPasswordEnrollRequestV1({
+          randomBytes: randomBytes,
           email: normalizedEmail.normalizedEmail,
           ...(verificationToken ? { verificationToken } : {}),
           accountId,

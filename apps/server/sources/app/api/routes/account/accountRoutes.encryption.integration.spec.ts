@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 import {
@@ -486,7 +487,7 @@ describe("accountRoutes (encryption mode integration)", () => {
                 const signEnrollment = async (signedBinding: typeof binding) => ({
                     operation: "enroll_pq" as const, mlDsa65Pk, xWingDraft11Pk,
                     incumbentSignature: encodeBase64(tweetnacl.sign.detached(createAccountPqEnrollmentSigningInput(signedBinding), incumbent.secretKey), "base64url"),
-                    possessionSignature: encodeBase64(await signAccountMlDsa65(createAccountPqPossessionSigningInput(signedBinding), seed), "base64url"),
+                    possessionSignature: encodeBase64(await signAccountMlDsa65(createAccountPqPossessionSigningInput(signedBinding), seed, randomBytes), "base64url"),
                 });
                 const payload = await signEnrollment(binding);
                 const altered = new Uint8Array(XWING_DRAFT11_PUBLIC_KEY_BYTES).fill(2);

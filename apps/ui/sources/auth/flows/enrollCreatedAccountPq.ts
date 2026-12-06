@@ -15,6 +15,7 @@ import {
 } from '@happier-dev/protocol/crypto/keyDerivation';
 
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { getRandomBytes } from '@/platform/cryptoRandom';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { parseToken } from '@/utils/auth/parseToken';
 
@@ -93,7 +94,7 @@ export async function enrollCreatedAccountPq(home: CreatedAccountHome, token: st
         const submit = async (predecessorInstallations: typeof firstFacts.predecessorInstallations) => {
             const binding = { v: 1 as const, ...expected, predecessorInstallations, mlDsa65Pk, xWingDraft11Pk };
             const incumbentSignature = signEd25519Message(createAccountPqEnrollmentSigningInput(binding), incumbentSecretKey);
-            const possessionSignature = await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), possessionSigningSeed);
+            const possessionSignature = await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), possessionSigningSeed, getRandomBytes);
             if (!await credentialIsCurrent()) return 'retired' as const;
             return await mutate({
                 operation: 'enroll_pq', mlDsa65Pk, xWingDraft11Pk,

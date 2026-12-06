@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { isInitialAccountPqBindingProof, verifyAccountPqCurrentBinding } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import axios from 'axios';
 
@@ -147,7 +148,7 @@ export async function upgradeOwnMachineContentRoot(scope: UpgradeScope & Readonl
             const installationSignature = encodeBase64(signEd25519Message(message, installationSecret), 'base64url');
             const signingSeed = secret ? deriveAccountSigningSeedV2(secret) : undefined;
             try {
-                const accountSignature = signingSeed && encodeBase64(await signAccountMlDsa65(message, signingSeed), 'base64url');
+                const accountSignature = signingSeed && encodeBase64(await signAccountMlDsa65(message, signingSeed, randomBytes), 'base64url');
                 await transport.write({ op: 'acknowledge', request: proposal, ack, installationSignature,
                     ...(accountSignature ? { accountSignature } : {}) });
             } finally {

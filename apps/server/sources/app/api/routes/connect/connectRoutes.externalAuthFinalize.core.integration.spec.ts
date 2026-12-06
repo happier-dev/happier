@@ -4,7 +4,7 @@ import { createKeyChallengeProofSigningInputV3, type KeyChallengeProofSuite } fr
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
 import { issueKeyChallengeV2 } from "@/app/auth/keyChallengeV2";
 import Fastify from "fastify";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import sharp from "sharp";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -339,7 +339,7 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
             const input = createKeyChallengeProofSigningInputV3({
                 proofSuite, purpose: operation.kind, credentialKind: "account", locator, challenge, continuation: operation.digest,
             });
-            const signature = proofSuite === "ml-dsa-65" ? await signAccountMlDsa65(input, pqSeed)
+            const signature = proofSuite === "ml-dsa-65" ? await signAccountMlDsa65(input, pqSeed, randomBytes)
                 : tweetnacl.sign.detached(input, signingKeyPair.secretKey);
             return await app.inject({
                 method: "POST",

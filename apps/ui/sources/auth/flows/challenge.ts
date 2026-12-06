@@ -108,5 +108,5 @@ export async function authChallengeProofV3(
         return { signature: signAccountPayload(secret, signingInput), publicKey };
     }
     const { signInitialAccountMlDsa65Proof } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
-    return { signature: await signInitialAccountMlDsa65Proof(signingInput, secret), publicKey };
+    return { signature: await signInitialAccountMlDsa65Proof(signingInput, secret, getRandomBytes), publicKey };
 }

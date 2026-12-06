@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import tweetnacl from 'tweetnacl';
 import { createExternalOAuthFinalizeContinuationV1, ExternalOAuthFinalizeAuthRequestSchema } from '@happier-dev/protocol/auth/externalOAuth';
@@ -92,7 +93,7 @@ describe('CLI Account Service authentication', () => {
       mlDsa65Pk: encodeBase64(publicKey, 'base64url'), xWingDraft11Pk: encodeBase64(recipient.publicKey, 'base64url'),
       previousBindingDigest: computeAccountRecoveryHistoryDigestV1(predecessorRoot), historyDigest: computeAccountRecoveryHistoryDigestV1(history),
       expectedPasswordRevision: null, passwordEnvelopeDigest: null };
-    const possessionSignature = encodeBase64(await signAccountMlDsa65(createAccountRecoveryRotationPossessionSigningInputV1(binding), seed), 'base64url');
+    const possessionSignature = encodeBase64(await signAccountMlDsa65(createAccountRecoveryRotationPossessionSigningInputV1(binding), seed, randomBytes), 'base64url');
     const jwt = (kind: string) => `e30.${Buffer.from(JSON.stringify({ sub: accountId, extras: { kind } })).toString('base64url')}.signature`;
     const directoryToken = jwt('account_directory');
     const ordinaryToken = jwt('terminal');

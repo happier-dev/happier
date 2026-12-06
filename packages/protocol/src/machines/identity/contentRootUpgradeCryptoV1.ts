@@ -107,7 +107,7 @@ export async function sealMachineContentRootDeliveryV1(input: UpgradePeers & Rea
             accountXWingPk,
             capsuleSha256: computeMachineContentRootCapsuleDigestV1(capsule),
         };
-        const signature = await signAccountMlDsa65(createMachineContentRootDeliveryInputV1(delivery), signingSeed);
+        const signature = await signAccountMlDsa65(createMachineContentRootDeliveryInputV1(delivery), signingSeed, input.randomBytes);
         return { delivery, deliverySignature: encodeCanonicalBase64Url(signature), capsule };
     } finally {
         contentRoot.fill(0);

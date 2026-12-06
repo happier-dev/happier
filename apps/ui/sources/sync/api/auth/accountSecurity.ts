@@ -9,6 +9,7 @@ import type { z } from 'zod/mini';
 
 import type { ServerFetch } from '@/sync/http/client';
 import { createHomeIdentityMismatchFailure } from '@/auth/flows/authenticationFailure';
+import { getRandomBytes } from '@/platform/cryptoRandom';
 import { HappyError } from '@/utils/errors/errors';
 import type { PasswordWrappedRecoverySecret } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { preparePasswordCredentialMaterialV1, type PreparedPasswordCredentialMaterialV1 } from '@/auth/password/preparePasswordCredential';
@@ -278,6 +279,7 @@ export async function prepareE2eeAccountPasswordEnroll(request: ServerFetch, inp
         preparedCredentialMaterial,
     });
     return preparedCredentialOrThrow(() => buildE2eeAccountPasswordEnrollRequestV1({
+        randomBytes: getRandomBytes,
         email: input.email,
         accountId: input.accountId,
         normalizedNativeEmail: input.normalizedNativeEmail,
@@ -317,6 +319,7 @@ export async function prepareE2eeAccountPasswordChange(request: ServerFetch, inp
         preparedCredentialMaterial,
     });
     return preparedCredentialOrThrow(() => buildE2eeAccountPasswordChangeRequestV1({
+        randomBytes: getRandomBytes,
         action,
         expectedCredentialRevision: input.expectedCredentialRevision,
         accountId: input.accountId,
@@ -351,6 +354,7 @@ export async function prepareE2eeAccountPasswordRemove(
         });
     }
     return preparedCredentialOrThrow(() => buildE2eeAccountPasswordRemoveRequestV1({
+        randomBytes: getRandomBytes,
         accountId: input.accountId,
         normalizedNativeEmail: input.normalizedNativeEmail,
         expectedCredentialRevision: input.expectedCredentialRevision,
@@ -447,6 +451,7 @@ export async function prepareAccountEncryptionModePasswordCredential(
                 transitionRequestDigest,
             ),
         },
+        getRandomBytes,
         prepared.proofSuite,
     ));
     assertAccountEncryptionMigrationScopeCurrent(input.scope);

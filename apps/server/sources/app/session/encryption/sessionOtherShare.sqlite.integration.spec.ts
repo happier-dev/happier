@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { computeAccountPqBindingDigestV1, computeAccountRecoveryHistoryDigestV1, createAccountRecoveryRotationPossessionSigningInputV1 } from "@happier-dev/protocol/auth/accountRecoveryRotation";
 import { sealAccountRecoveryHistoryV1 } from "@happier-dev/protocol/auth/recoveryHistoryV1";
 import { verifyAccountPqCurrentBinding } from "@happier-dev/protocol/crypto/accountPqCurrentBinding";
@@ -64,7 +65,7 @@ describe("protected Session share", () => {
             incumbentSignature: encodeBase64(tweetnacl.sign.detached(
                 createAccountPqEnrollmentSigningInput(binding), signer.secretKey), "base64url"),
             possessionSignature: encodeBase64(await signAccountMlDsa65(
-                createAccountPqPossessionSigningInput(binding), mlDsaSeed), "base64url"),
+                createAccountPqPossessionSigningInput(binding), mlDsaSeed, randomBytes), "base64url"),
         }));
         if (admitted.status !== "enrolled") throw new Error("Could not write signed recipient enrollment");
 
@@ -172,7 +173,7 @@ describe("protected Session share", () => {
                 expectedPasswordRevision: null, passwordEnvelopeDigest: null,
             };
             const rotatedProof = { binding: rotatedBinding, possessionSignature: encodeBase64(await signAccountMlDsa65(
-                createAccountRecoveryRotationPossessionSigningInputV1(rotatedBinding), rotatedMlDsaSeed,
+                createAccountRecoveryRotationPossessionSigningInputV1(rotatedBinding), rotatedMlDsaSeed, randomBytes,
             ), "base64url") };
             // Supply the durable output of Account rotation while exercising the real grant HTTP routes.
             await db.account.update({ where: { id: recipient.id }, data: {

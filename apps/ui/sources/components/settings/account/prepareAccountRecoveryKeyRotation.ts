@@ -111,7 +111,7 @@ export async function prepareAccountRecoveryKeyRotation(input: Readonly<{
         const payload = {
             operation: 'commit' as const, binding: facts, challengeId: issued.challenge.challengeId,
             signature: encodeBase64(signature, 'base64url'), historyCapsule: encodeBase64(history, 'base64url'),
-            possessionSignature: encodeBase64(await signAccountMlDsa65(createAccountRecoveryRotationPossessionSigningInputV1(facts), nextSigningSeed), 'base64url'),
+            possessionSignature: encodeBase64(await signAccountMlDsa65(createAccountRecoveryRotationPossessionSigningInputV1(facts), nextSigningSeed, getRandomBytes), 'base64url'),
             passwordEnvelope,
         };
         return {

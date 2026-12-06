@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -169,7 +170,7 @@ describe("native password credential provenance through Key Challenge finalizati
                 locator: enrolled.signing.publicKey,
                 challenge: { ...unlocked.challenge, expectedAccountId: unlocked.expectedAccountId },
             });
-            const signature = await signAccountMlDsa65(input, pqSeed);
+            const signature = await signAccountMlDsa65(input, pqSeed, randomBytes);
             const payload = redeemPayload(enrolled, unlocked.challenge, "terminal");
             expect((await app.inject({ method: "POST", url: "/v1/auth", payload })).statusCode).toBe(401);
             const redeemed = await app.inject({ method: "POST", url: "/v1/auth", payload: {

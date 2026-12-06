@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 import { encodeBase64 } from "privacy-kit";
-import { randomUUID } from "node:crypto";
+import { randomUUID, randomBytes } from "node:crypto";
 import {
     sealEncryptedDataKeyEnvelopeV1,
     signAccountContentKeyBindingV1,
@@ -170,7 +170,7 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
         const enrolled = await inTx(async tx => admitAccountPqEnrollmentInTx(tx, owner.id, {
             operation: "enroll_pq", mlDsa65Pk: binding.mlDsa65Pk, xWingDraft11Pk: binding.xWingDraft11Pk,
             incumbentSignature: encode(tweetnacl.sign.detached(createAccountPqEnrollmentSigningInput(binding), incumbent.secretKey)),
-            possessionSignature: encode(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), signingSeed)),
+            possessionSignature: encode(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), signingSeed, randomBytes)),
         }));
         expect(enrolled.status).toBe("enrolled");
         const installation = tweetnacl.sign.keyPair();
@@ -218,7 +218,7 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
                 installationSignature: signMachineContentRootRequestV1(upgradeRequest, installation.secretKey) },
             ack: acknowledgement,
             installationSignature: encode(tweetnacl.sign.detached(acknowledgementInput, installation.secretKey)),
-            accountSignature: encode(await signAccountMlDsa65(acknowledgementInput, signingSeed)),
+            accountSignature: encode(await signAccountMlDsa65(acknowledgementInput, signingSeed, randomBytes)),
         }));
         expect(acknowledged).toEqual({ status: 200, phase: "ready" });
         // The selected Machine itself is ready, but that cannot authorize a
@@ -310,7 +310,7 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
             pqSigningPublicKey: Buffer.from(rotatedSigningKey), xWingContentPublicKey: Buffer.from(rotatedRecipient.publicKey),
             pqRecoveryHistoryCapsule: Buffer.from(history), pqRecoveryRotationProofV1: {
                 binding: rotatedBinding, possessionSignature: encode(await signAccountMlDsa65(
-                    createAccountRecoveryRotationPossessionSigningInputV1(rotatedBinding), rotatedSigningSeed,
+                    createAccountRecoveryRotationPossessionSigningInputV1(rotatedBinding), rotatedSigningSeed, randomBytes,
                 )),
             },
         } });
@@ -333,7 +333,7 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
             op: "acknowledge", request: { op: "request", request: upgradeRequest,
                 installationSignature: signMachineContentRootRequestV1(upgradeRequest, installation.secretKey) },
             ack: rotatedAck, installationSignature: encode(tweetnacl.sign.detached(rotatedAckInput, installation.secretKey)),
-            accountSignature: encode(await signAccountMlDsa65(rotatedAckInput, rotatedSigningSeed)),
+            accountSignature: encode(await signAccountMlDsa65(rotatedAckInput, rotatedSigningSeed, randomBytes)),
         }))).resolves.toEqual({ status: 200, phase: "ready" });
         await expect(rotatedBirth()).resolves.toMatchObject({ kind: "created" });
     });

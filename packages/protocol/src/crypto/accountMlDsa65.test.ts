@@ -1,5 +1,5 @@
-import { createHash, createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { createHash, createPublicKey, generateKeyPairSync, sign, verify, randomBytes } from 'node:crypto';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   deriveAccountMlDsa65PublicKey,
@@ -19,6 +19,20 @@ describe('Account ML-DSA-65', () => {
     const publicKey = await deriveAccountMlDsa65PublicKey(seed);
     expect(publicKey).toHaveLength(1952);
     expect(createHash('sha256').update(publicKey).digest('hex')).toBe(publicKeyDigest);
+  });
+
+  it('creates a hedged proof with only the platform entropy source', async () => {
+    const publicKey = await deriveAccountMlDsa65PublicKey(seed);
+    vi.stubGlobal('crypto', undefined);
+    try {
+      const first = await signAccountMlDsa65(message, seed, length => new Uint8Array(length).fill(1));
+      const second = await signAccountMlDsa65(message, seed, length => new Uint8Array(length).fill(2));
+      expect(second).not.toEqual(first);
+      await expect(verifyAccountMlDsa65(message, first, publicKey)).resolves.toBe(true);
+      await expect(verifyAccountMlDsa65(message, second, publicKey)).resolves.toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('matches the NIST hedged signature with the supplied test entropy', async () => {
@@ -44,7 +58,7 @@ describe('Account ML-DSA-65', () => {
 
   it('interoperates in both directions with Node native pure ML-DSA', async () => {
     const ours = await deriveAccountMlDsa65PublicKey(seed);
-    const signature = await signAccountMlDsa65(message, seed);
+    const signature = await signAccountMlDsa65(message, seed, randomBytes);
     expect(signature).toHaveLength(3309);
 
     // RFC 9881 SubjectPublicKeyInfo prefix for a 1952-byte ML-DSA-65 key.

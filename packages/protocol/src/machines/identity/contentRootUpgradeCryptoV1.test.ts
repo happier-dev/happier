@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 
@@ -57,7 +58,7 @@ async function fixture(includeInstallation: boolean) {
     const enrollment = {
         binding,
         incumbentSignature: encodeCanonicalBase64Url(signEd25519Message(createAccountPqEnrollmentSigningInput(binding), accountLocatorKeyPair.secretKey)),
-        possessionSignature: encodeCanonicalBase64Url(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), accountSigningSeed)),
+        possessionSignature: encodeCanonicalBase64Url(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), accountSigningSeed, randomBytes)),
     };
     const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(legacySecret).publicKey;
     const legacyBinding = {

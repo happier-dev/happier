@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 
@@ -171,6 +172,7 @@ describe('Account Security request schemas', () => {
       operationDigest: createPasswordCredentialMutationDigestV1(mutation),
     };
     const built = await buildE2eeAccountPasswordChangeRequestV1({
+      randomBytes: randomBytes,
       action: 'recover', expectedCredentialRevision: 4,
       accountId: 'account-1', normalizedNativeEmail: 'person@example.test',
       recoverySecret, expectedEnvelope: envelope,
@@ -186,6 +188,7 @@ describe('Account Security request schemas', () => {
     )).toBe(true);
 
     const enrolled = await buildE2eeAccountPasswordChangeRequestV1({
+      randomBytes: randomBytes,
       action: 'recover', expectedCredentialRevision: 4,
       accountId: 'account-1', normalizedNativeEmail: 'person@example.test',
       recoverySecret, expectedEnvelope: envelope,
@@ -210,6 +213,7 @@ describe('Account Security request schemas', () => {
       newCredentialDigest: createPasswordCredentialTargetDigestV1(targetCredential),
     };
     const enrollment = await buildE2eeAccountPasswordEnrollRequestV1({
+      randomBytes: randomBytes,
       email: 'person@example.test',
       verificationToken: 'A'.repeat(43),
       accountId: 'account-1',
@@ -234,6 +238,7 @@ describe('Account Security request schemas', () => {
     });
 
     await expect(buildE2eeAccountPasswordChangeRequestV1({
+      randomBytes: randomBytes,
       action: 'recover', expectedCredentialRevision: 4,
       accountId: 'account-1', normalizedNativeEmail: 'person@example.test',
       recoverySecret, expectedEnvelope: envelope,
@@ -249,6 +254,7 @@ describe('Account Security request schemas', () => {
 
     // Same Home, reached through another address: the proof is still produced.
     const builtOverLan = await buildE2eeAccountPasswordChangeRequestV1({
+      randomBytes: randomBytes,
       action: 'recover', expectedCredentialRevision: 4,
       accountId: 'account-1', normalizedNativeEmail: 'person@example.test',
       recoverySecret, expectedEnvelope: envelope,
@@ -258,6 +264,7 @@ describe('Account Security request schemas', () => {
     expect(builtOverLan.proof).toEqual(built.proof);
 
     await expect(buildE2eeAccountPasswordChangeRequestV1({
+      randomBytes: randomBytes,
       action: 'recover', expectedCredentialRevision: 4,
       accountId: 'account-1', normalizedNativeEmail: 'person@example.test',
       recoverySecret, expectedEnvelope: envelope,
@@ -266,6 +273,7 @@ describe('Account Security request schemas', () => {
     })).rejects.toThrow('password_credential_challenge_identity_mismatch');
 
     await expect(buildE2eeAccountPasswordChangeRequestV1({
+      randomBytes: randomBytes,
       action: 'recover', expectedCredentialRevision: 4,
       accountId: 'account-1', normalizedNativeEmail: 'person@example.test',
       recoverySecret: new Uint8Array(32), expectedEnvelope: envelope,

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -109,7 +110,7 @@ describe("key-challenge v2 policy and stable audience (integration)", () => {
                 proofSuite, purpose: "account", credentialKind: "account", locator: signing.publicKey,
                 challenge: { ...challenge, expectedAccountId: account.id },
             });
-            const pqSignature = privacyKit.encodeBase64(await signAccountMlDsa65(proofInput, signingSeed));
+            const pqSignature = privacyKit.encodeBase64(await signAccountMlDsa65(proofInput, signingSeed, randomBytes));
             expect(pqSignature).toHaveLength(4412);
             const redeem = () => app.inject({
                 method: "POST", url: "/v1/auth", payload: {
@@ -346,7 +347,7 @@ describe("key-challenge v2 policy and stable audience (integration)", () => {
                     credentialKind: role === "directory" ? "account_directory" : role === "terminal" ? "terminal" : "account",
                     locator: signing.publicKey,
                     challenge: { ...challenge, expectedAccountId: account.id },
-                }), pqSeed);
+                }), pqSeed, randomBytes);
                 const pqPayload = {
                     ...payload,
                     proofSuite: "ml-dsa-65",

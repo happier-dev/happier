@@ -16,22 +16,34 @@ export async function deriveAccountMlDsa65PublicKey(seed: Uint8Array): Promise<U
   return publicKey;
 }
 
-export async function signAccountMlDsa65(message: Uint8Array, seed: Uint8Array): Promise<Uint8Array> {
+export async function signAccountMlDsa65(
+  message: Uint8Array,
+  seed: Uint8Array,
+  randomBytes: (length: number) => Uint8Array,
+): Promise<Uint8Array> {
   const { mlDsa65, secretKey } = await expandAccountSigningSeed(seed);
   try {
-    // The pinned pure interface uses empty context and defaults to CSPRNG hedging.
-    return mlDsa65.sign(message, secretKey);
+    const extraEntropy = randomBytes(32);
+    try {
+      return mlDsa65.sign(message, secretKey, { extraEntropy });
+    } finally {
+      extraEntropy.fill(0);
+    }
   } finally {
     secretKey.fill(0);
   }
 }
 
 /** Signs with the initial Account signing branch without retaining its derived seed. */
-export async function signInitialAccountMlDsa65Proof(message: Uint8Array, recoverySecret: Uint8Array): Promise<Uint8Array> {
+export async function signInitialAccountMlDsa65Proof(
+  message: Uint8Array,
+  recoverySecret: Uint8Array,
+  randomBytes: (length: number) => Uint8Array,
+): Promise<Uint8Array> {
   const { deriveAccountSigningSeedV2 } = await import('./keyDerivation.js');
   const seed = deriveAccountSigningSeedV2(recoverySecret);
   try {
-    return await signAccountMlDsa65(message, seed);
+    return await signAccountMlDsa65(message, seed, randomBytes);
   } finally {
     seed.fill(0);
   }

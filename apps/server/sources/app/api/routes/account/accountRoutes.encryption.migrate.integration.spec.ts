@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
@@ -3765,7 +3766,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             });
             const payload = { ...signedRequest, keyProof: {
                 ...signedRequest.keyProof, proofSuite: "ml-dsa-65" as const,
-                challengeId: challenge.challengeId, signature: privacyKit.encodeBase64(await signAccountMlDsa65(input, pqSeed)),
+                challengeId: challenge.challengeId, signature: privacyKit.encodeBase64(await signAccountMlDsa65(input, pqSeed, randomBytes)),
             } };
             expect((await migrate({ ...payload, connectedServices: { action: "clear" } })).statusCode).toBe(400);
             response = await migrate(payload);
