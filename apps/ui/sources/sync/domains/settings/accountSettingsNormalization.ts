@@ -121,6 +121,7 @@ export function normalizeAccountSettingsForLocalStorage(params: Readonly<{
     raw: Record<string, unknown> | null;
     mode: AccountSettingsStorageMode;
     settingsSecretsKey: Uint8Array | null;
+    contentRoot?: Uint8Array;
     settingsSecretsReadKeys?: ReadonlyArray<Uint8Array | null | undefined>;
     localSettings?: unknown;
     normalizeServerRaw?: (raw: Record<string, unknown>) => Record<string, unknown>;
@@ -135,6 +136,7 @@ export function normalizeAccountSettingsForLocalStorage(params: Readonly<{
             ? resealSecretsDeep(parsed, {
                 readKeys: params.settingsSecretsReadKeys ?? [params.settingsSecretsKey],
                 writeKey: params.settingsSecretsKey,
+                contentRoot: params.contentRoot,
             }).value as Settings
             : sealSecretsDeep(parsed, null);
     const localOnly = parseLocalAccountSettings(params.localSettings);

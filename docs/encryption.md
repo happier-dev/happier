@@ -3200,6 +3200,12 @@ the content fence through their mutation. The selected Settings and connected-se
 re-seal uses the existing revisioned mutation owners after activation. Ordinary
 KV opens preserve the observed revision and perform no write.
 
+The ordinary Settings writer reads the Account policy when it admits its write
+material. With switched policy it uses the held C2 for the outer Settings record
+and authenticated nested secrets. A scoped v2 read keeps the stored ciphertext
+intact and projects nested secrets through the existing device-local settings
+storage format.
+
 The 0.3 Account enrollment mutation admits the original signing locator, the
 ML-DSA-65 verifier, the X-Wing recipient and the exact signed Machine cohort
 under one Account fence. Fresh E2EE Home provisioning queues this mutation

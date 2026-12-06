@@ -1,4 +1,4 @@
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { usesAccountScopedV2Writes, type AccountScopedCryptoMaterial, type AccountScopedWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectAccountEncryptionIdentity, sameAccountEncryptionIdentity, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { fetchAccountEncryptionCurrentness, fetchBorrowedAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -13,6 +13,7 @@ import { readObservedAccountSettingsHeadVersion } from './accountSettingsRawSnap
 
 type AccountSettingsMaterial = Readonly<{
     identity: AccountEncryptionIdentity;
+    writePolicy: AccountScopedWritePolicy;
     settingsVersion: number | undefined;
     material: AccountScopedCryptoMaterial | null;
     assertCurrent: () => void;
@@ -71,8 +72,13 @@ async function readAccountSettingsMaterial(
     assertCurrent();
     if ((params.expectedIdentity && !sameAccountEncryptionIdentity(identity, params.expectedIdentity))
         || (params.expectedMode && identity.mode !== params.expectedMode)) throw unavailable();
-    if (identity.mode === 'plain') return { identity, settingsVersion, material: null, assertCurrent };
-    const snapshot = resolveCurrentAccountScopedCryptoMaterialSnapshot({ credentials: params.credentials, accountCurrentness: identity });
+    const writePolicy = { accountScopedWriteV2At: currentness.accountScopedWriteV2At };
+    if (identity.mode === 'plain') return { identity, writePolicy, settingsVersion, material: null, assertCurrent };
+    const snapshot = resolveCurrentAccountScopedCryptoMaterialSnapshot({
+        credentials: params.credentials,
+        accountCurrentness: identity,
+        includeContentRoot: usesAccountScopedV2Writes(writePolicy),
+    });
     if (!snapshot) throw unavailable();
-    return { identity, settingsVersion, material: snapshot.material, assertCurrent };
+    return { identity, writePolicy, settingsVersion, material: snapshot.material, assertCurrent };
 }

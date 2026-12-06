@@ -60,7 +60,8 @@ import { readAccountSettingsOpeningMaterial, readAccountSettingsWriteMaterial } 
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { applyAccountSettingMutationV1, type AccountSettingMutationV1 } from '@happier-dev/protocol/account/settings/accountSettingMutationV1';
 import { AccountSettingsV2UpdateResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealAccountScopedBlobCiphertext, usesAccountScopedV2Writes } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { resealAccountSettingsSecrets } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import type { AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
 import {
     readAccountSettingsBaseline,
@@ -575,6 +576,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
             mode: params.mode,
             settingsSecretsKey,
             settingsSecretsReadKeys,
+            contentRoot: writeMaterial?.material?.contentRoot,
             localSettings,
             normalizeServerRaw: stripMigratedSessionOrganizationSettingsForImportedScope,
         });
@@ -622,6 +624,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
     function createSettingsContentForWrite(raw: Record<string, unknown>): {
         content: AccountSettingsStoredContentEnvelope;
         v1Settings: string | null;
+        sealedRaw: Record<string, unknown>;
     } {
         writeMaterial.assertCurrent();
         if (accountMode === 'plain') {
@@ -630,17 +633,22 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                 syncedSettings: raw,
                 localSettings: loadSettingsForCapturedScope().settings,
             });
-            return { content: { t: 'plain', v: raw }, v1Settings: null };
+            return { content: { t: 'plain', v: raw }, v1Settings: null, sealedRaw: raw };
         }
         if (!writeMaterial.material) throw new AccountSettingsStoredContentUnavailableError(
             'account_settings_encryption_material_unavailable', 'Account settings encryption material is unavailable');
+        const sealMaterial = { ...writeMaterial.writePolicy, material: writeMaterial.material, randomBytes: getRandomBytes };
+        let sealedRaw = raw;
+        if (usesAccountScopedV2Writes(sealMaterial)) {
+            const sealed = resealAccountSettingsSecrets(raw, sealMaterial);
+            if (!sealed.complete) throw new AccountSettingsStoredContentUnavailableError(
+                'account_settings_content_unreadable', 'Account settings contain an unreadable sealed secret');
+            sealedRaw = sealed.value;
+        }
         const ciphertext = sealAccountScopedBlobCiphertext({
-            kind: 'account_settings',
-            material: writeMaterial.material,
-            payload: raw,
-            randomBytes: getRandomBytes,
+            ...sealMaterial, kind: 'account_settings', payload: sealedRaw,
         });
-        return { content: { t: 'encrypted', c: ciphertext }, v1Settings: ciphertext };
+        return { content: { t: 'encrypted', c: ciphertext }, v1Settings: ciphertext, sealedRaw };
     }
 
     function applyRawSettingsProjection(params: {
@@ -954,7 +962,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                     : undefined;
             }
 
-            const { content, v1Settings } = createSettingsContentForWrite(merged.outgoingRaw);
+            const { content, v1Settings, sealedRaw } = createSettingsContentForWrite(merged.outgoingRaw);
             dbgSettings('syncSettings: POST attempt', {
                 endpoint: settingsEndpointUrl,
                 attempt: retryCount + 1,
@@ -1018,7 +1026,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                     responseVersion: data.version,
                 });
                 applyRawSettingsProjection({
-                    raw: merged.outgoingRaw,
+                    raw: sealedRaw,
                     version: data.version,
                     remoteAlertPolicyStatus: data.remoteAlertPolicyStatus,
                     remainingPendingSettings,

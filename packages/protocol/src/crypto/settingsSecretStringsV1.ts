@@ -8,7 +8,7 @@ import {
   type AccountScopedWritePolicy,
   type AccountScopedCryptoMaterial,
 } from './accountScopedCipher.js';
-import { deriveKey } from './keyDerivation.js';
+import { deriveAccountScopedCipherKeyV2, deriveKey } from './keyDerivation.js';
 import {
   EncryptedStringV1Schema,
   EncryptedStringV2Schema,
@@ -292,12 +292,22 @@ export function resealSecretsDeepV1<T>(
   params: Readonly<{
     readKeys: ReadonlyArray<Uint8Array | null | undefined>;
     writeKey: Uint8Array;
+    contentRoot?: Uint8Array;
     randomBytes: (length: number) => Uint8Array;
   }>,
 ): ResealSecretsDeepV1Result<T> {
+  let scopedKey: Uint8Array | undefined;
   const value = replaceSettingsSecretStrings(input, entry => {
     const { value: plaintext, encryptedValue, ...rest } = entry;
-    if (isPlainObject(encryptedValue) && encryptedValue.t === 'enc-v2') return entry;
+    if (isPlainObject(encryptedValue) && encryptedValue.t === 'enc-v2') {
+      const parsed = EncryptedStringV2Schema.safeParse(encryptedValue);
+      if (!parsed.success || !params.contentRoot) return entry;
+      scopedKey ??= deriveAccountScopedCipherKeyV2(params.contentRoot, 'settings_secret_string');
+      const opened = openSecretString(parsed.data.c, scopedKey);
+      return opened === null ? entry : {
+        ...rest, encryptedValue: encryptSecretStringV1(opened, params.writeKey, params.randomBytes),
+      };
+    }
     if (typeof plaintext === 'string' && plaintext.length > 0) {
       return { ...rest, encryptedValue: encryptSecretStringV1(plaintext, params.writeKey, params.randomBytes) };
     }
@@ -308,6 +318,7 @@ export function resealSecretsDeepV1<T>(
       ...entry, encryptedValue: encryptSecretStringV1(opened, params.writeKey, params.randomBytes),
     };
   });
+  scopedKey?.fill(0);
   return { value, changed: value !== input };
 }
 

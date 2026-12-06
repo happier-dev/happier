@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, deriveDataKeySelfWrappingKeyV1, type EncryptedDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
 import { deriveKey } from "@/encryption/deriveKey";
 import {
@@ -394,12 +395,17 @@ export class Encryption {
     }
 
     openStoredAccountSettings(ciphertext: string) {
-        return openAccountScopedBlobCiphertext({
+        const open = (material: AccountScopedCryptoMaterial) => openAccountScopedBlobCiphertext({
             kind: 'account_settings',
             source: 'trusted_stored_field',
-            material: this.accountScopedCryptoMaterial,
+            material,
             ciphertext,
         });
+        if (ciphertext.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)) {
+            const opened = this.deriveFromContentRoot(contentRoot => open({ ...this.accountScopedCryptoMaterial, contentRoot }));
+            if (opened !== undefined) return opened;
+        }
+        return open(this.accountScopedCryptoMaterial);
     }
 
     openActionOperationSnapshotRaw(ciphertext: string): unknown | null {

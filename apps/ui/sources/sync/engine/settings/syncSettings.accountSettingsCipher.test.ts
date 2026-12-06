@@ -15,6 +15,7 @@ import {
 } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import {
     decryptSecretStringV1,
+    decryptSecretValueForAccount,
     deriveSettingsSecretsKeyV1,
     encryptSecretStringV1} from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import {
@@ -866,7 +867,21 @@ describe('syncSettings account settings ciphertext', () => {
         expect(committed[1]).not.toHaveProperty('voice');
     });
 
-    it('POSTs settings as a canonical account_scoped_v1 ciphertext (no encryptRaw)', async () => {
+    it.each([
+        { policyAt: null, format: 'account_scoped_v1', inner: 'enc-v1' },
+        { policyAt: 123, format: 'account_scoped_v2', inner: 'enc-v2' },
+    ] as const)('POSTs Settings in $format under the published write policy', async ({ policyAt, format, inner }) => {
+        accountCurrentness = { ...accountCurrentness, accountScopedWriteV2At: policyAt };
+        const contentRoot = new Uint8Array(32).fill(81);
+        const writeCredentials: AuthCredentials = {
+            ...credentials,
+            encryption: { ...credentials.encryption, contentRoot: Buffer.from(contentRoot).toString('base64') },
+        };
+        const settingsKey = deriveSettingsSecretsKeyV1(TEST_MACHINE_KEY);
+        const secret = {
+            _isSecretValue: true as const,
+            encryptedValue: encryptSecretStringV1('settings-api-key', settingsKey, mocks.getRandomBytes),
+        };
         const encryptionStub = await createEncryption();
         const serverCiphertext = sealAccountScopedBlobCiphertext({
             kind: 'account_settings',
@@ -874,6 +889,9 @@ describe('syncSettings account settings ciphertext', () => {
             payload: {
                 analyticsOptOut: false,
                 untouchedRawField: { preserved: true },
+                secrets: [{
+                    id: 'secret', name: 'API key', kind: 'apiKey', encryptedValue: secret, createdAt: 1, updatedAt: 1,
+                }],
             },
             randomBytes: mocks.getRandomBytes,
         });
@@ -893,9 +911,10 @@ describe('syncSettings account settings ciphertext', () => {
             );
 
         await syncSettings({
-            credentials,
+            credentials: writeCredentials,
             encryption: encryptionStub,
             pendingSettings: { crashReportsOptOut: true },
+            settingsSecretsKey: settingsKey,
             clearPendingSettings: vi.fn(),
         });
 
@@ -923,16 +942,26 @@ describe('syncSettings account settings ciphertext', () => {
 
         const opened = openAccountScopedBlobCiphertext({
             kind: 'account_settings',
-            material: { type: 'dataKey', machineKey: TEST_MACHINE_KEY },
+            material: { type: 'dataKey', machineKey: TEST_MACHINE_KEY, contentRoot },
             ciphertext: body.content!.c as string,
         });
-        expect(opened?.format).toBe('account_scoped_v1');
+        expect(opened?.format).toBe(format);
         expect(opened?.value).toEqual(
             expect.objectContaining({
                 analyticsOptOut: false,
                 crashReportsOptOut: true,
             }),
         );
+
+        const outgoing = settingsParse(opened?.value);
+        const outgoingSecret = outgoing.secrets[0]?.encryptedValue;
+        expect(outgoingSecret?.encryptedValue?.t).toBe(inner);
+        expect(decryptSecretValueForAccount(outgoingSecret!, { type: 'dataKey', machineKey: TEST_MACHINE_KEY, contentRoot }))
+            .toBe('settings-api-key');
+        const localSecret = storage.getState().settings.secrets[0]?.encryptedValue.encryptedValue;
+        expect(localSecret?.t).toBe('enc-v1');
+        expect(localSecret?.t && localSecret.t === 'enc-v1' && decryptSecretStringV1(localSecret, settingsKey))
+            .toBe('settings-api-key');
 
         expect((encryptionStub.encryptRaw as unknown as ReturnType<typeof vi.fn>)).not.toHaveBeenCalled();
     });

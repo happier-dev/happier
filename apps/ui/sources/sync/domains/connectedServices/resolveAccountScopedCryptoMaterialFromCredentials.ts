@@ -1,5 +1,6 @@
 import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createAccountScopedCryptoMaterialSnapshotV1, type AccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 
@@ -17,18 +18,25 @@ function assert32Bytes(label: string, bytes: Uint8Array): Uint8Array {
 
 export function resolveAccountScopedCryptoMaterialFromCredentials(
   credentials: AuthCredentials,
+  includeContentRoot = false,
 ): AccountScopedCryptoMaterial {
   if (isLegacyAuthCredentials(credentials)) {
+    const secret = assert32Bytes('recovery secret', decodeBase64(credentials.secret, 'base64url'));
     return {
-        type: 'legacy',
-        secret: assert32Bytes('recovery secret', decodeBase64(credentials.secret, 'base64url')),
-      };
+      type: 'legacy',
+      secret,
+      ...(includeContentRoot ? { contentRoot: deriveAccountContentRootV2(secret) } : {}),
+    };
   }
   if (isDataKeyAuthCredentials(credentials)) {
+    const contentRoot = includeContentRoot ? credentials.encryption.contentRoot : undefined;
     return {
-        type: 'dataKey',
-        machineKey: assert32Bytes('machine key', decodeBase64(credentials.encryption.machineKey, 'base64')),
-      };
+      type: 'dataKey',
+      machineKey: assert32Bytes('machine key', decodeBase64(credentials.encryption.machineKey, 'base64')),
+      ...(contentRoot === undefined ? {} : {
+        contentRoot: assert32Bytes('content root', decodeBase64(contentRoot, 'base64')),
+      }),
+    };
   }
   throw new Error('Account encryption material is unavailable for token-only credentials');
 }
@@ -48,9 +56,12 @@ subscribeHomeCredentialChange((_event, { accountLeft }) => {
   if (accountLeft) derivedSnapshots.clear();
 });
 
-function credentialKeyBytesId(credentials: AuthCredentials): string | null {
-  if (isLegacyAuthCredentials(credentials)) return `legacy:${credentials.secret}`;
-  if (isDataKeyAuthCredentials(credentials)) return `dataKey:${credentials.encryption.machineKey}:${credentials.encryption.publicKey}`;
+function credentialKeyBytesId(credentials: AuthCredentials, includeContentRoot: boolean): string | null {
+  if (isLegacyAuthCredentials(credentials)) return `legacy:${credentials.secret}:${includeContentRoot}`;
+  if (isDataKeyAuthCredentials(credentials)) {
+    const { machineKey, publicKey, contentRoot } = credentials.encryption;
+    return `dataKey:${machineKey}:${publicKey}:${includeContentRoot ? contentRoot ?? '' : ''}`;
+  }
   return null;
 }
 
@@ -61,13 +72,14 @@ function credentialKeyBytesId(credentials: AuthCredentials): string | null {
 export function deriveAccountScopedCryptoMaterialSnapshot(
   credentials: AuthCredentials,
   serverId?: string | null,
+  includeContentRoot = false,
 ): AccountScopedCryptoMaterialSnapshotV1 {
-  const id = credentialKeyBytesId(credentials);
+  const id = credentialKeyBytesId(credentials, includeContentRoot);
   const retained = id === null ? undefined : derivedSnapshots.get(id);
   if (retained) return retained;
   const snapshot = createAccountScopedCryptoMaterialSnapshotV1({
     accountEncryptionMode: 'e2ee',
-    material: resolveAccountScopedCryptoMaterialFromCredentials(credentials),
+    material: resolveAccountScopedCryptoMaterialFromCredentials(credentials, includeContentRoot),
     ...(isDataKeyAuthCredentials(credentials) ? {
       dataKeyPublicKey: decodeBase64(credentials.encryption.publicKey, 'base64'),
     } : {}),
@@ -82,10 +94,11 @@ export function resolveCurrentAccountScopedCryptoMaterialSnapshot(params: Readon
   accountCurrentness: Pick<AccountEncryptionIdentity, 'mode' | 'contentKeyFingerprint'>;
   /** The Home the credentials were read from; without it the pair is derived but not retained. */
   serverId?: string | null;
+  includeContentRoot?: boolean;
 }>): AccountScopedCryptoMaterialSnapshotV1 | null {
   if (params.accountCurrentness.mode !== 'e2ee' || !params.accountCurrentness.contentKeyFingerprint) return null;
   try {
-    const snapshot = deriveAccountScopedCryptoMaterialSnapshot(params.credentials, params.serverId);
+    const snapshot = deriveAccountScopedCryptoMaterialSnapshot(params.credentials, params.serverId, params.includeContentRoot);
     return convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
       snapshot.contentPublicKeyFingerprint,
     ) === params.accountCurrentness.contentKeyFingerprint ? snapshot : null;
