@@ -6,10 +6,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import * as databases from '@happier-dev/databases';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import type { DatabaseManualTargetV1 } from '@happier-dev/plugin-sdk/database';
-import { openManualDatabaseConnection, type DatabaseWorkbenchConnection } from './connection.js';
+import { findDatabaseConnectionDescriptor, openManualDatabaseConnection, type DatabaseWorkbenchConnection } from './connection.js';
 
 const target: DatabaseManualTargetV1 = {
     kind: 'manual', accountId: 'account', installationId: 'installation', projectKey: 'project', savedSecretId: 'selected-secret',
@@ -32,6 +33,15 @@ it('describes database endpoints without loading any network driver modules', as
     const loadedNetworkDriverModules = Object.keys(createRequire(import.meta.url).cache)
         .filter(path => /[\\/]node_modules[\\/](pg|mysql2)[\\/]/u.test(path));
     expect(loadedNetworkDriverModules).toHaveLength(0);
+});
+
+it('parses the selected builtin connection once to describe its engine and public endpoint', () => {
+    const parse = vi.spyOn(databases, 'parseDatabaseConnectionUrl');
+    try {
+        expect(findDatabaseConnectionDescriptor('postgresql://alice:private@[::1]:5432/billing?token=private'))
+            .toMatchObject({ engine: 'postgresql', endpointLabel: '[::1]:5432' });
+        expect(parse).toHaveBeenCalledTimes(1);
+    } finally { parse.mockRestore(); }
 });
 
 describe('manual Saved Secret native connection selection', () => {

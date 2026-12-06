@@ -21,8 +21,8 @@ function selectDatabaseConnection(connectionString: string, databaseEngines?: Da
     const contributed = candidates[0];
     if (contributed) return { engine: contributed.engineId, capabilities: contributed.capabilities, contributed: true } as const;
     if (!builtinDatabaseConnectionEngine(connectionString)) return undefined;
-    const { engine } = parseDatabaseConnectionUrl(connectionString);
-    return { engine, capabilities: builtinDatabaseCapabilities(engine), contributed: false } as const;
+    const connection = parseDatabaseConnectionUrl(connectionString);
+    return { engine: connection.engine, capabilities: builtinDatabaseCapabilities(connection.engine), contributed: false, connection } as const;
 }
 
 type DatabaseConnectionDescriptor = Readonly<{
@@ -36,7 +36,7 @@ export function findDatabaseConnectionDescriptor(connectionString: string, datab
     if (!selected) return undefined;
     const { engine, capabilities } = selected;
     if (selected.contributed) return { engine, capabilities };
-    const connection = parseDatabaseConnectionUrl(connectionString);
+    const { connection } = selected;
     const endpointLabel = connection.hostname
         ? `${connection.hostname}${connection.port === undefined ? '' : `:${connection.port}`}` : undefined;
     return { engine, capabilities, ...(endpointLabel ? { endpointLabel } : {}) };
