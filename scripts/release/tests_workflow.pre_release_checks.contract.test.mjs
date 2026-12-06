@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { readFileSync, mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
+import { spawnSync, execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -22,7 +22,7 @@ test('source CI admits the release-only lanes before publication and on the nigh
   const selection = planner.steps.find((step) => step.run?.includes('resolve-source-validation-plan.mjs --pre-release-checks'));
   assert.ok(selection, 'source CI must invoke the source-validation owner');
   assert.equal(selection.env.EVENT_NAME, '${{ github.event_name }}');
-  assert.match(selection.env.CHANGED_PATHS_JSON, /steps\.changes\.outputs\.changed_files/);
+  assert.equal(selection.env.BASE_SHA, '${{ steps.baseline.outputs.base_sha }}');
   for (const [id, output] of [
     ['self-host-schtasks-e2e', 'run_self_host_schtasks'],
     ['pre-release-packaged-cli', 'run_packaged_cli'],
@@ -100,11 +100,40 @@ test('workflow planner command writes the nightly selection through GitHub outpu
   try {
     const result = spawnSync(process.execPath, ['scripts/pipeline/release/resolve-source-validation-plan.mjs', '--pre-release-checks'], {
       cwd: new URL('../../', import.meta.url), encoding: 'utf8',
-      env: { ...process.env, EVENT_NAME: 'schedule', CHANGED_PATHS_JSON: '[]', DEPLOY_TARGETS: '', GITHUB_OUTPUT: output },
+      env: { ...process.env, EVENT_NAME: 'schedule', DEPLOY_TARGETS: '', GITHUB_OUTPUT: output },
     });
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(Object.fromEntries(readFileSync(output, 'utf8').trim().split('\n').map((line) => line.split('='))), {
       run_self_host_schtasks: 'true', run_packaged_cli: 'true', run_mobile_native: 'true',
+    });
+  } finally { rmSync(scratch, { recursive: true, force: true }); }
+});
+
+// Exercise the workflow's real Git-to-planner pipe without relying on the host checkout.
+test('pre-release selection streams only paths changed since the admitted baseline', () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'pre-release-git-'));
+  const git = (...args) => execFileSync('git', args, { cwd: scratch, encoding: 'utf8' }).trim();
+  const output = join(scratch, 'output');
+  try {
+    git('init', '-q');
+    git('config', 'user.name', 'Release Fixture');
+    git('config', 'user.email', 'release-fixture@example.invalid');
+    mkdirSync(join(scratch, 'apps/ui'), { recursive: true });
+    writeFileSync(join(scratch, 'apps/ui/screen.ts'), 'base');
+    git('add', '.'); git('commit', '-qm', 'base');
+    const base = git('rev-parse', 'HEAD');
+    mkdirSync(join(scratch, 'apps/cli'), { recursive: true });
+    writeFileSync(join(scratch, 'apps/cli/index.ts'), 'changed');
+    git('add', '.'); git('commit', '-qm', 'cli change');
+    const selection = workflow.jobs.ci_plan.steps.find((step) => step.id === 'pre_release');
+    const command = selection.run.replace('scripts/pipeline/release/resolve-source-validation-plan.mjs',
+      JSON.stringify(new URL('../pipeline/release/resolve-source-validation-plan.mjs', import.meta.url).pathname));
+    const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', command], {
+      cwd: scratch, encoding: 'utf8', env: { ...process.env, BASE_SHA: base, EVENT_NAME: 'push', GITHUB_OUTPUT: output },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(Object.fromEntries(readFileSync(output, 'utf8').trim().split('\n').map((line) => line.split('='))), {
+      run_self_host_schtasks: 'false', run_packaged_cli: 'true', run_mobile_native: 'false',
     });
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 });
