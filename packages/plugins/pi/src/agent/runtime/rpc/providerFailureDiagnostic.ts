@@ -134,9 +134,10 @@ function parseProviderError(value: string): Readonly<Record<string, unknown>> | 
 }
 
 function readLeadingHttpStatus(value: string): number | null {
-  const match = /^\s*(?:OAuth refresh failed for [^:\r\n]+:\s*)?([1-5]\d{2})\s*:?(?:\s|\{)/u.exec(value);
-  if (!match?.[1]) return null;
-  return Number(match[1]);
+  // Pi's Responses adapter wraps the SDK's HTTP status before emitting the native error.
+  const responses = /^\s*OpenAI API error \(([1-5]\d{2})\):/u.exec(value);
+  const leading = responses ?? /^\s*(?:OAuth refresh failed for [^:\r\n]+:\s*)?([1-5]\d{2})\s*:?(?:\s|\{)/u.exec(value);
+  return leading?.[1] ? Number(leading[1]) : null;
 }
 
 function isRetryablePiProviderFailure(params: Readonly<{
