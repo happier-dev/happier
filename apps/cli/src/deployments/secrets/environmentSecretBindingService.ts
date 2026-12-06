@@ -46,7 +46,6 @@ export async function prepareEnvironmentSecretBindings(input: Destinations & Rea
                 ? await (materializerPromise ??= Promise.resolve().then(() => materializerFactory()))
                 : undefined);
             if (resolvedMaterializer && !materializer) materializer = resolvedMaterializer;
-            await input.assertCurrent();
             if (!resolvedMaterializer) throw new PluginError({ code: 'client_required', message: 'Environment binding custody is unavailable' });
             try {
                 const value = materializeSavedSecretReferenceBinding({ requirementName: binding.ref,

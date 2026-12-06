@@ -32,6 +32,7 @@ describe('prepareEnvironmentSecretBindings single-flight materializer', () => {
                 },
             } as never;
         });
+        const assertCurrent = vi.fn(async () => {});
         const promise = prepareEnvironmentSecretBindings({
             environmentId: 'env-1',
             bindings: [
@@ -43,12 +44,13 @@ describe('prepareEnvironmentSecretBindings single-flight materializer', () => {
             runtimeInstallations: [{ machineId: 'machine-1', installationId: 'inst-1', publicKey: rawEd25519PublicKey }],
             existingGrants: [],
             materializer: materializerFactory,
-            assertCurrent: async () => {},
+            assertCurrent,
         });
         await vi.waitFor(() => expect(materializerFactory).toHaveBeenCalledTimes(1));
         releaseFactory();
         const prepared = await promise;
         expect(materializerFactory).toHaveBeenCalledTimes(1);
+        expect(assertCurrent).toHaveBeenCalledTimes(2);
         expect(prepared.grants).toHaveLength(3);
     });
 });

@@ -64,8 +64,14 @@ function readAcknowledgement(value: string, digest: string) {
 
 /** Current proof is shared with Source custody; disposition additionally requires its supplied receipt ids. */
 export async function hasCompleteTeardownInTx(tx: Tx, link: Link, teardownDeploymentIds: readonly string[] | undefined,
-    runtimeTargetLinkId: string | null, knownLinks?: readonly DeploymentTargetLinkHeaderV1[]) {
-    return (await readDeploymentTargetRemovalInTx(tx, link, teardownDeploymentIds, runtimeTargetLinkId, knownLinks)) !== null;
+    runtimeTargetLinkId: string | null, knownLinks?: readonly DeploymentTargetLinkHeaderV1[],
+    preloaded?: Readonly<{
+        teardown?: Awaited<ReturnType<typeof readLatestDeploymentTeardownInTx>>;
+        hasEarlierNonSkipped?: boolean;
+        readInstallations?: () => ReturnType<typeof readDeploymentTeardownInstallationsInTx>;
+    }>,
+) {
+    return (await readDeploymentTargetRemovalInTx(tx, link, teardownDeploymentIds, runtimeTargetLinkId, knownLinks, preloaded)) !== null;
 }
 
 /** Retained reads use the same disposition proof, with one capture for the whole Environment. */
@@ -91,10 +97,17 @@ export async function readCompleteTeardownTargetLinkIdsInTx(tx: Tx, environmentI
 }
 
 async function readDeploymentTargetRemovalInTx(tx: Tx, link: Link, teardownDeploymentIds: readonly string[] | undefined,
-    runtimeTargetLinkId: string | null, knownLinks?: readonly DeploymentTargetLinkHeaderV1[]) {
+    runtimeTargetLinkId: string | null, knownLinks?: readonly DeploymentTargetLinkHeaderV1[],
+    preloaded?: Readonly<{
+        teardown?: Awaited<ReturnType<typeof readLatestDeploymentTeardownInTx>>;
+        hasEarlierNonSkipped?: boolean;
+        readInstallations?: () => ReturnType<typeof readDeploymentTeardownInstallationsInTx>;
+    }>,
+) {
     if (await hasTransferredDeploymentCustodyInTx(tx, link, runtimeTargetLinkId, knownLinks)) return 'transferred' as const;
     return await hasCompleteTeardownProofInTx(tx, link, teardownDeploymentIds, runtimeTargetLinkId,
-        await readLatestDeploymentTeardownInTx(tx, link), knownLinks) ? 'removed' as const : null;
+        preloaded?.teardown ?? await readLatestDeploymentTeardownInTx(tx, link), knownLinks, undefined,
+        preloaded?.readInstallations, preloaded?.hasEarlierNonSkipped) ? 'removed' as const : null;
 }
 
 async function readDeploymentTargetRemovalsInTx(tx: Tx, environmentId: string, links: readonly Link[],

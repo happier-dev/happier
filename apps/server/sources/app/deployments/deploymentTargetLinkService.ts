@@ -56,9 +56,10 @@ const toMachineDate = (value: Date | string | number | bigint): Date =>
  * optional controller presence, avoiding a second Machine lookup on detail views.
  */
 export async function readDeploymentEnvironmentMachinesInTx(tx: Tx, input: Readonly<{
-    runtimeLink: RuntimePlacement | null | undefined;
+    runtimeLink?: RuntimePlacement | null;
     buildMachineId?: string | null;
     controllerMachineId?: string | null;
+    machineIds?: readonly string[];
 }>): Promise<Readonly<{
     currentMachines: CurrentInstallations;
     controllerMachine: DeploymentControllerMachinePresence | null;
@@ -67,6 +68,7 @@ export async function readDeploymentEnvironmentMachinesInTx(tx: Tx, input: Reado
         ...(input.runtimeLink ? readDeploymentTargetRuntimeInstallations(input.runtimeLink).map(member => member.machineId) : []),
         ...(input.buildMachineId ? [input.buildMachineId] : []),
         ...(input.controllerMachineId ? [input.controllerMachineId] : []),
+        ...(input.machineIds ?? []),
     ])];
     const currentMachines = new Map<string, Readonly<{ installationId: string; canSeal: boolean }>>();
     let controllerMachine: DeploymentControllerMachinePresence | null = null;
@@ -114,6 +116,13 @@ export async function readDeploymentCurrentMachineInstallationsInTx(tx: Tx, link
     buildMachineId?: string | null,
 ): Promise<CurrentInstallations> {
     return (await readDeploymentEnvironmentMachinesInTx(tx, { runtimeLink: link, buildMachineId })).currentMachines;
+}
+
+export async function readDeploymentCurrentMachineInstallationsByIdsInTx(
+    tx: Tx,
+    machineIds: readonly string[],
+): Promise<CurrentInstallations> {
+    return (await readDeploymentEnvironmentMachinesInTx(tx, { machineIds })).currentMachines;
 }
 
 /**

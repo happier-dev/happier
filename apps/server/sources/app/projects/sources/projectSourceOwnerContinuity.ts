@@ -8,10 +8,11 @@ import { readSavedSecretResourcesForPrincipalInTx, validateSavedSecretResourceRe
 import { admitDeploymentMachinesInTx } from '@/app/deployments/deploymentAdmission';
 import { deploymentInProgressStates, readDeploymentAcceptedExecution } from '@/app/deployments/deploymentAcceptedExecution';
 import { hasCompleteTeardownInTx } from '@/app/deployments/deploymentDispositionService';
+import { readDeploymentTeardownInstallationsInTx, selectLatestDeploymentTeardownFromRows } from '@/app/deployments/deploymentTeardownProof';
 import { readDeploymentEnvironmentRequiredSecretUsesInTx } from '@/app/deployments/deploymentEnvironmentService';
-import { readEnvironmentMachineSecretGrantsInTx } from '@/app/deployments/environmentSecretGrantRepository';
+import { readEnvironmentsMachineSecretGrantsInTx } from '@/app/deployments/environmentSecretGrantRepository';
 import { admitDeploymentStoredContentsInTx } from '@/app/deployments/deploymentStoredContent';
-import { readDeploymentTargetLinkState } from '@/app/deployments/deploymentTargetLinkService';
+import { projectDeploymentTargetHeader, readDeploymentCurrentMachineInstallationsByIdsInTx, readDeploymentTargetLinkState, readDeploymentTargetRuntimeInstallations } from '@/app/deployments/deploymentTargetLinkService';
 import type { Tx } from '@/storage/inTx';
 import { resolveProjectSourceAudienceInTx } from './projectSourceService';
 import { readProjectSourceContentReferencesInTx } from './projectSourceContentReferences';
@@ -39,8 +40,9 @@ export async function hasProjectSourceOwnerContinuityInTx(tx: Tx, actorAccountId
         tx.deploymentEnvironment.findMany({ where: { projectSourceId: input.source.id }, select: {
             id: true, deletedAt: true, controllerMachineId: true, buildMachineId: true, edgeMachineId: true, telemetryMachineId: true,
             runtimeTargetLinkId: true, referencedSavedSecretRevisions: true,
-            targetLinks: { include: { machines: true } },
-            deployments: { select: { state: true, acceptedControllerMachineId: true, acceptedControllerInstallationId: true,
+            targetLinks: { include: { machines: { orderBy: { position: 'asc' } } } },
+            deployments: { select: { id: true, targetLinkId: true, operation: true, state: true, startedAt: true, settledAt: true,
+                teardownProof: true, requestedAt: true, acceptedControllerMachineId: true, acceptedControllerInstallationId: true,
                 acceptedBuildMachineId: true, acceptedBuildInstallationId: true } },
         } }),
         readProjectSourceContentReferencesInTx(tx, { sourceIds: [input.source.id] }),
@@ -54,11 +56,41 @@ export async function hasProjectSourceOwnerContinuityInTx(tx: Tx, actorAccountId
     const machines: Parameters<typeof admitDeploymentMachinesInTx>[2][number][] = [];
     const savedSecretRevisions: Array<{ resourceId: string; expectedRevision: number }> = [];
     const active = new Set<string>(deploymentInProgressStates());
+    const linkTeardowns = new Map<string, ReturnType<typeof selectLatestDeploymentTeardownFromRows>>();
+    const teardownMachineIds: string[] = [];
+    const activeSecretMachineIds: string[] = [];
     for (const environment of environments) {
         for (const link of environment.targetLinks) {
             const retained = link.deletedAt !== null || readDeploymentTargetLinkState(link) === 'detached'
                 || environment.deletedAt !== null;
-            if (retained && await hasCompleteTeardownInTx(tx, link, undefined, environment.runtimeTargetLinkId)) continue;
+            if (!retained) continue;
+            const selected = selectLatestDeploymentTeardownFromRows(environment.deployments, link.id);
+            linkTeardowns.set(link.id, selected);
+            if (selected.teardown.proof) {
+                teardownMachineIds.push(...selected.teardown.proof.machines.map(member => member.machineId));
+            }
+        }
+        if (environment.deletedAt === null) {
+            if (environment.runtimeTargetLinkId) {
+                const runtimeLink = environment.targetLinks.find(link => link.id === environment.runtimeTargetLinkId && link.deletedAt === null);
+                if (runtimeLink) {
+                    activeSecretMachineIds.push(...readDeploymentTargetRuntimeInstallations(runtimeLink).map(member => member.machineId));
+                }
+            }
+            if (environment.buildMachineId) activeSecretMachineIds.push(environment.buildMachineId);
+        }
+    }
+    let teardownInstallations: ReturnType<typeof readDeploymentTeardownInstallationsInTx> | undefined;
+    const readInstallations = () => teardownInstallations ??= readDeploymentTeardownInstallationsInTx(tx, teardownMachineIds);
+    const currentMachines = await readDeploymentCurrentMachineInstallationsByIdsInTx(tx, activeSecretMachineIds);
+    const requiredSecretUsesByEnvironment = new Map<string, Awaited<ReturnType<typeof readDeploymentEnvironmentRequiredSecretUsesInTx>>['requiredSecretUses']>();
+    for (const environment of environments) {
+        const knownLinks = environment.targetLinks.map(projectDeploymentTargetHeader);
+        for (const link of environment.targetLinks) {
+            const retained = link.deletedAt !== null || readDeploymentTargetLinkState(link) === 'detached'
+                || environment.deletedAt !== null;
+            if (retained && await hasCompleteTeardownInTx(tx, link, undefined, environment.runtimeTargetLinkId, knownLinks,
+                { ...linkTeardowns.get(link.id), readInstallations })) continue;
             machines.push(...link.machines.map(member => ({ machineId: member.machineId,
                 installationId: member.installationId, role: 'target' as const })));
             if (link.machineId) machines.push({ machineId: link.machineId, role: 'target',
@@ -78,21 +110,30 @@ export async function hasProjectSourceOwnerContinuityInTx(tx: Tx, actorAccountId
         if (environment.buildMachineId) machines.push({ machineId: environment.buildMachineId, role: 'build' });
         if (environment.edgeMachineId) machines.push({ machineId: environment.edgeMachineId, role: 'target' });
         if (environment.telemetryMachineId) machines.push({ machineId: environment.telemetryMachineId, role: 'telemetry' });
-        const required = await readDeploymentEnvironmentRequiredSecretUsesInTx(tx, environment);
+        const required = await readDeploymentEnvironmentRequiredSecretUsesInTx(tx, environment, undefined,
+            environment.targetLinks, currentMachines);
         if (required.status !== 'complete') return false;
         const captures = readDeploymentBindingSavedSecretRevisionsV1(environment.referencedSavedSecretRevisions);
         if (!captures) return false;
         for (const { resourceId, revision } of captures) savedSecretRevisions.push({ resourceId, expectedRevision: revision });
-        if (!required.requiredSecretUses.length) continue;
-        let grants: Awaited<ReturnType<typeof readEnvironmentMachineSecretGrantsInTx>>;
-        try { grants = await readEnvironmentMachineSecretGrantsInTx(tx, { environmentId: environment.id }); }
-        catch (error) {
+        if (required.requiredSecretUses.length) {
+            requiredSecretUsesByEnvironment.set(environment.id, required.requiredSecretUses);
+        }
+    }
+    if (requiredSecretUsesByEnvironment.size > 0) {
+        let grantsByEnvironment: Awaited<ReturnType<typeof readEnvironmentsMachineSecretGrantsInTx>>;
+        try {
+            grantsByEnvironment = await readEnvironmentsMachineSecretGrantsInTx(tx, [...requiredSecretUsesByEnvironment.keys()]);
+        } catch (error) {
             if (error && typeof error === 'object' && 'code' in error && error.code === 'secret_missing') return false;
             throw error;
         }
-        if (required.requiredSecretUses.some(use => !grants.some(grant => grant.kind === 'secret'
-            && grant.resourceId === use.resourceId && grant.resourceRevision === use.resourceRevision
-            && grant.machineId === use.machineId && grant.installationId === use.installationId))) return false;
+        for (const [environmentId, requiredSecretUses] of requiredSecretUsesByEnvironment) {
+            const grants = grantsByEnvironment.get(environmentId) ?? [];
+            if (requiredSecretUses.some(use => !grants.some(grant => grant.kind === 'secret'
+                && grant.resourceId === use.resourceId && grant.resourceRevision === use.resourceRevision
+                && grant.machineId === use.machineId && grant.installationId === use.installationId))) return false;
+        }
     }
     if (savedSecretRevisions.length) {
         const resourceIds = [...new Set(savedSecretRevisions.map(capture => capture.resourceId))];

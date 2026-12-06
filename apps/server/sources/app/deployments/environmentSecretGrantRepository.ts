@@ -10,6 +10,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { DeploymentFailure } from './deploymentAdmission';
 
 type GrantRow = NonNullable<Awaited<ReturnType<Tx['machineSecretGrant']['findUnique']>>>;
+type MachineConnectorSecretGrant = Extract<MachineSecretGrantV1, { kind: 'connectorToken' }>;
 
 function invalidGrant(): never {
     throw Object.assign(new Error('An exact Environment installation grant is unavailable'), { code: 'secret_missing' });
@@ -41,7 +42,7 @@ export async function readEnvironmentSecretGrantCoverageInTx(tx: Tx, input: Read
 export async function setMachineConnectorSecretGrantInTx(tx: Tx, input: Readonly<{
     subject: MachineConnectorSecretGrantSubjectV1;
     grant: MachineSecretGrantV1 | null;
-}>): Promise<MachineSecretGrantV1 | null> {
+}>): Promise<MachineConnectorSecretGrant | null> {
     const subjectKey = storageKey(input.subject);
     const previous = await tx.machineSecretGrant.findUnique({ where: { subjectKey } });
     if (!input.grant) {
@@ -61,9 +62,12 @@ export async function setMachineConnectorSecretGrantInTx(tx: Tx, input: Readonly
 /** Exact Machine/installation/provider/connector demand only, never an inventory or Environment alias. */
 export async function readMachineConnectorSecretGrantInTx(tx: Tx,
     subject: MachineConnectorSecretGrantSubjectV1,
-): Promise<MachineSecretGrantV1 | null> {
+): Promise<MachineConnectorSecretGrant | null> {
     const row = await tx.machineSecretGrant.findUnique({ where: { subjectKey: storageKey(subject) } });
-    return row ? storedGrant(row) : null;
+    if (!row) return null;
+    const grant = storedGrant(row);
+    if (grant.kind !== 'connectorToken') return invalidGrant();
+    return grant;
 }
 
 function storedGrant(row: GrantRow): MachineSecretGrantV1 {
@@ -220,6 +224,26 @@ export async function readEnvironmentMachineSecretGrantsInTx(tx: Tx, input: Read
     const { secret, ...subject } = input;
     return (await tx.machineSecretGrant.findMany({ where: { ...subject, ...(secret ? { kind: 'secret', ...secret } : {}) },
         orderBy: { subjectKey: 'asc' } })).map(storedGrant);
+}
+
+/** Batched read of Environment grants across several Environments in one transaction. */
+export async function readEnvironmentsMachineSecretGrantsInTx(
+    tx: Tx,
+    environmentIds: readonly string[],
+): Promise<Map<string, MachineSecretGrantV1[]>> {
+    const uniqueIds = [...new Set(environmentIds)];
+    const grantsByEnvironment = new Map<string, MachineSecretGrantV1[]>(uniqueIds.map(id => [id, []]));
+    for (const chunk of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1 })) {
+        const rows = await tx.machineSecretGrant.findMany({
+            where: { environmentId: { in: [...chunk] } },
+            orderBy: { subjectKey: 'asc' },
+        });
+        for (const row of rows) {
+            const grant = storedGrant(row);
+            if (row.environmentId) grantsByEnvironment.get(row.environmentId)?.push(grant);
+        }
+    }
+    return grantsByEnvironment;
 }
 
 /** Resource revision changes retire delivery authority, never incumbent memory sanitizers. */
