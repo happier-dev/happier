@@ -1,5 +1,6 @@
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { isDeepStrictEqual } from 'node:util';
+import type { Prisma } from '@prisma/client';
 import { z } from 'zod/mini';
 import { PendingRequestedActionV1StoredSchema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -135,14 +136,18 @@ export async function readPendingActivationHoldReasonsInTx(tx: Tx, input: Readon
     return holds;
 }
 
-const AUTHORIZATION_SELECT = {
+export const PENDING_ACTIVATION_ARMING_SESSION_SELECT = {
     accountId: true,
     lastActiveAt: true,
     pendingActivationRequestId: true,
     pendingActivationRequestedAt: true,
+    pendingActivationManagedTarget: true,
+} as const;
+
+const AUTHORIZATION_SELECT = {
+    ...PENDING_ACTIVATION_ARMING_SESSION_SELECT,
     pendingActivationStatus: true,
     pendingActivationFailureCode: true,
-    pendingActivationManagedTarget: true,
 } as const;
 
 function clearAuthorizationData() { return {
@@ -202,10 +207,13 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
     now?: Date;
     resumeWhenAvailable?: true;
     /** This transaction wrote the row from its own target admission while holding the placement's controller locks. */
-    admittedInTransaction?: true;
+    admittedInTransaction?: Readonly<{
+        pending: Prisma.SessionPendingMessageGetPayload<{ select: typeof ACTIVATION_ELIGIBILITY_SELECT }>;
+        session: Prisma.SessionGetPayload<{ select: typeof PENDING_ACTIVATION_ARMING_SESSION_SELECT }>;
+    }>;
 }>): Promise<(PendingActivationPublicationTarget & Readonly<{ authorization: PendingActivationAuthorizationV1 }>) | undefined> {
     if (params.currentAccess.sessionId !== params.sessionId) return undefined;
-    const eligible = await params.tx.sessionPendingMessage.findUnique({
+    const eligible = params.admittedInTransaction?.pending ?? await params.tx.sessionPendingMessage.findUnique({
         where: { sessionId_localId: { sessionId: params.sessionId, localId: params.requestId }, targetExecutionRunId: null },
         select: ACTIVATION_ELIGIBILITY_SELECT,
     });
@@ -247,10 +255,10 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
             throw new TransactionReplayRequiredError('pending-activation-target-changed');
         }
     }
-    const session = await params.tx.session.findUniqueOrThrow({
+    const session = params.admittedInTransaction?.session ?? await params.tx.session.findUniqueOrThrow({
         where: { id: params.sessionId },
-        select: withSessionContentSelect(AUTHORIZATION_SELECT),
-    }).then(decodeSessionStoredContent);
+        select: PENDING_ACTIVATION_ARMING_SESSION_SELECT,
+    });
     if (params.currentAccess.level === 'owner' && session.accountId !== params.currentAccess.accountId) return undefined;
     const ownerAdmission = readPendingSessionInputAdmission({ sessionId: params.sessionId, accountId: session.accountId, pending: eligible });
     if (!ownerAdmission) return undefined;

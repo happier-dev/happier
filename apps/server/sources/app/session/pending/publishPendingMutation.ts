@@ -9,7 +9,7 @@ import { log } from '@/utils/logging/log';
 import { mapPendingActivationAuthorization, readPendingActivationTargetsInTx, type PendingActivationTarget } from './pendingActivationAuthorization';
 import { SESSION_ACCESS_SESSION_BATCH_SIZE } from '@/app/session/access/sessionAccess';
 import type { ParticipantExecutionRunRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
-import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { readPendingManagedWakeTargetInTx } from '@/app/machines/managed/managedWake';
 import { listQueuedExecutionRunPendingTargetsForSessions } from '@/app/session/pending/queuedExecutionRunPendingTargets';
 import { PendingActivationRequestedEphemeralV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -89,6 +89,7 @@ export async function emitPendingChanged(params: {
     recipientCursors: Array<{ accountId: string; cursor: number }>;
     activationTarget?: PendingActivationTarget;
 }): Promise<void> {
+    if (params.recipientCursors.length === 0 && !params.activationTarget) return;
     const sessionRead = loadSessionTranscriptPublicationRecipientProjection(params.sessionId);
     const [session, activationState, ownerRunTargets] = await Promise.all([
         sessionRead,
@@ -209,9 +210,10 @@ async function publishPendingActivationHint(
             });
         }
     }
-    const managedWakeTargetV1 = await inTx(tx => readPendingManagedWakeTargetInTx(tx, params.sessionId));
     const controllerPublication = params.activationTarget.managedControllerPublication;
-    if (managedWakeTargetV1 && controllerPublication) eventRouter.emitUpdate({
+    if (!controllerPublication) return;
+    const managedWakeTargetV1 = await inReadSnapshot(tx => readPendingManagedWakeTargetInTx(tx, params.sessionId));
+    if (managedWakeTargetV1) eventRouter.emitUpdate({
         userId: controllerPublication.accountId,
         payload: buildPendingChangedUpdate({ sessionId: params.sessionId, pendingCount: params.pendingCount,
             pendingVersion: params.pendingVersion, managedWakeTargetV1 }, controllerPublication.cursor, randomKeyNaked(12)),

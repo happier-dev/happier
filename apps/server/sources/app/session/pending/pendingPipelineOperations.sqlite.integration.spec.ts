@@ -78,8 +78,8 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         expect(count(measured.operations, placementRead)).toBe(7);
         // One read of each retained row for the localId serves reply, suppression and idempotency checks. RED: 4 + 2.
         expect(count(measured.operations, operation => operation === 'SessionMessage.findUnique')).toBe(1);
-        // Pending counters are written from the locked read in one update (no CAS re-read). RED: 13.
-        expect(count(measured.operations, sessionRead)).toBe(8);
+        // Reservation reads the counter inside its update and arming uses the locked Session projection.
+        expect(count(measured.operations, sessionRead)).toBe(6);
     });
 
     it('applies one turn status update from one Session read', async () => {

@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
+import { getActivePrismaRuntime } from "@/storage/db";
 import { inTx, TransactionReplayRequiredError, type ResolvedTransactionResult, type Tx } from "@/storage/inTx";
 import { assertAccountChangePublicationAudienceInTx, beforeAccountChangePublication } from "@/app/changes/markAccountChanged";
 import { acquireSessionAccountCursorLocksInTx, sessionAccountCursorLocksHoldSessionRows } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
@@ -53,14 +54,18 @@ export async function inPendingQueuePositionTx<T>(
 
 export async function reserveNextPendingQueuePosition(tx: Tx, sessionId: string): Promise<number> {
     const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres"));
-    if (dialect === "postgres") {
+    if (dialect === "postgres" || dialect === "sqlite") {
+        const prisma = getActivePrismaRuntime();
+        const greatest = prisma.raw(dialect === "sqlite" ? "MAX" : "GREATEST");
+        const now = new Date();
+        const updatedAt = dialect === "sqlite" ? prisma.sql`${now}` : prisma.sql`CAST(${now.toISOString()} AS timestamp)`;
         const [updated] = await tx.$queryRaw<{ pendingQueueSeq: number }[]>`
             UPDATE "Session"
-            SET "pendingQueueSeq" = GREATEST("pendingQueueSeq", COALESCE((
+            SET "pendingQueueSeq" = ${greatest}("pendingQueueSeq", COALESCE((
                 SELECT MAX("position") FROM "SessionPendingMessage"
                 WHERE "sessionId" = ${sessionId} AND "status" = 'queued'
             ), 0)) + 1,
-                "updatedAt" = CAST(${new Date().toISOString()} AS timestamp)
+                "updatedAt" = ${updatedAt}
             WHERE "id" = ${sessionId}
             RETURNING "pendingQueueSeq"
         `;

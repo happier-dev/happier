@@ -263,10 +263,11 @@ Pending position allocation runs through `inPendingQueuePositionTx`. Its shared
 in Account id order, including the owner and manager Follow projection recipients.
 On PostgreSQL, it then locks the Session row before queue-state reads, so concurrent
 startup metadata or activity writes cannot commit between those reads and the
-queue-counter update. The PostgreSQL reservation advances the larger of the stored
-counter and the highest still-queued position in one statement. Discarded positions
-do not affect it. This Account-before-Session order retains same-Account
-heartbeat protection and avoids owner-first cycles for mutually shared Sessions.
+queue-counter update. PostgreSQL and SQLite reserve the next position in one
+statement by advancing the larger of the stored counter and the highest still-queued
+position. Discarded positions do not affect it. This Account-before-Session order
+retains same-Account heartbeat protection and avoids owner-first cycles for mutually
+shared Sessions.
 SQLite retains its single-writer transaction behavior. Serialization recovery
 belongs to `inTx`; admission adds no separate retry policy.
 

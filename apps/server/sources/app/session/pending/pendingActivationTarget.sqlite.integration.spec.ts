@@ -3,6 +3,7 @@ import type { Socket } from 'socket.io';
 import { afterAll, beforeAll, afterEach, describe, expect, it } from 'vitest';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { db } from '@/storage/db';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
@@ -30,7 +31,7 @@ describe('exact requester pending activation target (real SQLite)', () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-requester-pending-target-', initAuth: false,
-            env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+            env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_SQL_TELEMETRY: '1',
                 HAPPIER_SERVER_IDENTITY_ID: 'srv_01234567890123456789012345678901' } });
     }, 120_000);
     afterAll(async () => { if (harness) await harness.close(); });
@@ -83,7 +84,8 @@ describe('exact requester pending activation target (real SQLite)', () => {
 
     it('retains the selected second tuple and emits only a content-free exact custodian Machine hint without an Account cursor', async () => {
         const f = await fixture();
-        const result = await enqueuePendingMessage(f.input);
+        harness.resetEnv({ HAPPIER_SQL_TELEMETRY_FINGERPRINTS: '1' });
+        const { result, summary: enqueueSql } = await captureSqlTelemetry(() => enqueuePendingMessage(f.input));
         expect(result).toMatchObject({ ok: true, didWrite: true });
         if (!result.ok || !('activationTarget' in result) || !result.activationTarget) throw new Error('Missing accepted activation');
         const receipt = (await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: f.session.id, localId: f.input.localId } } })).inputAdmissionReceipt;
@@ -109,9 +111,12 @@ describe('exact requester pending activation target (real SQLite)', () => {
         const custodianChanges = await db.accountChange.count({ where: { accountId: f.custodian.id } });
         try {
             for (const connection of connections) eventRouter.addConnection(connection.userId, connection);
-            await emitPendingActivationHint({ sessionId: f.session.id, changedByAccountId: f.requester.id,
-                pendingCount: result.pendingCount, pendingVersion: result.pendingVersion, recipientCursors: result.recipientCursors,
-                activationTarget: result.activationTarget });
+            const activationTarget = result.activationTarget;
+            const { summary } = await captureSqlTelemetry(() => emitPendingActivationHint({
+                sessionId: f.session.id, changedByAccountId: f.requester.id,
+                pendingCount: result.pendingCount, pendingVersion: result.pendingVersion,
+                recipientCursors: result.recipientCursors, activationTarget,
+            }));
             expect(selectedSocket.emit).toHaveBeenCalledWith('ephemeral', {
                 type: 'pending-activation-requested', target: f.target, requestId: f.input.localId,
                 requestedAt: expect.any(Number), pendingVersion: result.pendingVersion,
@@ -120,6 +125,11 @@ describe('exact requester pending activation target (real SQLite)', () => {
             expect(browserSocket.emit).not.toHaveBeenCalled();
             expect(requesterSocket.emit).not.toHaveBeenCalled();
             expect(await db.accountChange.count({ where: { accountId: f.custodian.id } })).toBe(custodianChanges);
+            expect(summary?.sqlCount).toBe(17);
+            const reads = (table: string) => enqueueSql?.sqlFingerprints
+                ?.filter(statement => statement.verb === 'SELECT' && statement.table === table)
+                .reduce((sum, statement) => sum + statement.count, 0);
+            expect([reads('Session'), reads('SessionPendingMessage')]).toEqual([7, 1]);
         } finally { for (const connection of connections) eventRouter.removeConnection(connection.userId, connection); }
     });
 

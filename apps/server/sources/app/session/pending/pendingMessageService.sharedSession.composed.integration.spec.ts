@@ -28,6 +28,8 @@ import {
 } from "@happier-dev/protocol";
 
 import { db } from "@/storage/db";
+import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
+import { reserveNextPendingQueuePosition } from "./reserveNextPendingQueuePosition";
 import { createSessionInputReplyProgressInTx } from "@/app/session/messages/sessionMessageReply";
 import { changeDeliveryMute } from '@/app/session/follow/sessionDeliveryMuteService';
 import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
@@ -151,6 +153,48 @@ const updatePendingRequestedAction = (params: WithoutAuthentication<Parameters<t
     updatePendingRequestedActionWithAuthentication(withPresentUserAuthentication(params));
 
 describe("pendingMessageService (shared sessions)", () => {
+    it("replays an identical HTTP Send without publication reads, events, or feed changes", async () => {
+        harness.resetEnv({ HAPPIER_SQL_TELEMETRY: "1", HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" });
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const session = await db.session.create({ data: {
+            accountId: owner.id, tag: randomUUID(), metadata: "{}", encryptionMode: "plain", active: false,
+        } });
+        const token = await auth.createToken(owner.id, undefined, {
+            signIn: { none: "readiness" }, kind: "account", authority: "present_user",
+        });
+        const url = `/v2/sessions/${session.id}/pending`;
+        const headers = { authorization: `Bearer ${token}` };
+        const localId = "replayed-send";
+        await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+            expect((await app.inject({ url, headers })).statusCode).toBe(200);
+            const send = () => app.inject({ method: "POST", url, headers, payload: {
+                localId, requestedAction: { v: 1, kind: "send_now" },
+                content: { t: "plain", v: { role: "user", content: { type: "text", text: "pending input" } } },
+            } });
+            const events = vi.spyOn(eventRouter, "emitUpdate");
+            try {
+                const first = await send();
+                expect(first.statusCode, first.body).toBe(200);
+                expect(first.json()).toMatchObject({ didWrite: true });
+                expect(events).toHaveBeenCalled();
+                const feedBefore = await db.accountChange.findMany({ where: { accountId: owner.id }, orderBy: { cursor: "asc" } });
+                events.mockClear();
+                const queueBefore = await db.session.findUniqueOrThrow({ where: { id: session.id },
+                    select: { pendingQueueSeq: true } });
+
+                const { result: replay, summary } = await captureSqlTelemetry(send);
+                expect(replay.statusCode, replay.body).toBe(200);
+                const { pendingActivationAuthorization, ...accepted } = first.json();
+                expect(pendingActivationAuthorization).toMatchObject({ requestId: localId, status: "waiting" });
+                expect(replay.json()).toEqual({ ...accepted, didWrite: false });
+                expect(events).not.toHaveBeenCalled();
+                expect(await db.accountChange.findMany({ where: { accountId: owner.id }, orderBy: { cursor: "asc" } })).toEqual(feedBefore);
+                expect(await db.session.findUniqueOrThrow({ where: { id: session.id },
+                    select: { pendingQueueSeq: true } })).toEqual(queueBefore);
+                expect(summary?.sqlCount).toBe(12);
+            } finally { events.mockRestore(); }
+        }, { authentication: "real" });
+    });
     it.each([true, false])('retains refused resume cause through the Pending route (reply observer %s)', async (observeReply) => {
         const errorDetail = { kind: 'connected_service_resume_unreachable', uxDiagnostic: { code: 'provider_session_state_unavailable_for_resume', failurePhase: 'continuity', source: 'spawn_resume', retryable: false, suggestedActions: ['start_fresh_under_selected_account', 'resume_current_account', 'open_connected_accounts'] } } as const;
         const owner = await createAccount('resume-refused');
@@ -293,6 +337,7 @@ describe("pendingMessageService (shared sessions)", () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-pending-shared-",
             initAuth: true,
+            env: { HAPPIER_SQL_TELEMETRY: "1" },
         });
         await getOrCreateServerIdentityId();
     }, 120_000);
@@ -5651,6 +5696,31 @@ describe("pendingMessageService (shared sessions)", () => {
 
     });
 
+    it.each([1, 10])("reserves one position with %i queued rows in a single SQLite statement", async depth => {
+        const owner = await createAccount("queue-position-cost");
+        const session = await createSession(owner.id);
+        await db.session.update({ where: { id: session.id }, data: { pendingQueueSeq: 3, updatedAt: new Date(0) } });
+        await db.sessionPendingMessage.createMany({ data: [
+            ...Array.from({ length: depth }, (_, index) => ({
+                sessionId: session.id, localId: `queued-${index}`, status: "queued" as const, position: 11 + index,
+                targetExecutionRunId: index === depth - 1 ? "run-a" : null,
+                content: { t: "encrypted" as const, c: "fixture" }, requestedAction: { v: 1 as const, kind: "enqueue" as const },
+            })),
+            { sessionId: session.id, localId: "discarded", status: "discarded", position: 50,
+                content: { t: "encrypted", c: "fixture" }, requestedAction: { v: 1, kind: "enqueue" } },
+        ] });
+        const [repair, advance] = await inTx(async tx => [
+            await captureSqlTelemetry(() => reserveNextPendingQueuePosition(tx, session.id)),
+            await captureSqlTelemetry(() => reserveNextPendingQueuePosition(tx, session.id)),
+        ]);
+        expect([repair.result, advance.result]).toEqual([11 + depth, 12 + depth]);
+        const updated = await db.session.findUniqueOrThrow({ where: { id: session.id } });
+        expect(updated.pendingQueueSeq).toBe(advance.result);
+        expect(updated.updatedAt.getTime()).toBeGreaterThan(0);
+        await expect(inTx(tx => reserveNextPendingQueuePosition(tx, randomUUID()))).rejects.toMatchObject({ code: "P2025" });
+        expect([repair.summary?.sqlCount, advance.summary?.sqlCount]).toEqual([1, 1]);
+    });
+
     it("keeps newly queued messages after pre-existing queued rows when the queue counter lags behind", async () => {
         const owner = await createAccount("owner");
         const session = await createSession(owner.id);
@@ -8099,7 +8169,14 @@ describe("pendingMessageService (shared sessions)", () => {
                 expect(result.statusCode, result.body).toBe(200);
                 return result.json();
             };
-            const accepted = await send(localId);
+            const events = vi.spyOn(eventRouter, 'emitUpdate');
+            let accepted;
+            let managedUpdates;
+            try {
+                accepted = await send(localId);
+                managedUpdates = events.mock.calls.map(([event]) => event).filter(event =>
+                    event.recipientFilter?.type === 'machine-only' && event.recipientFilter.machineId === controller.id);
+            } finally { events.mockRestore(); }
             expect(accepted).toMatchObject({ didWrite: true, managedActivationLocalId: localId });
             const first = await db.session.findUniqueOrThrow({ where: { id: session.id } });
             expect(first).toMatchObject({ pendingActivationRequestId: localId, pendingActivationStatus: 'waiting' });
@@ -8108,6 +8185,17 @@ describe("pendingMessageService (shared sessions)", () => {
                 enrolledMachineId: guest.id,
             } });
             expect(accepted.pendingActivationAuthorization).toEqual(expectedAuthorization);
+            const managedCursor = await db.accountChange.findUniqueOrThrow({ where: { accountId_kind_entityId: {
+                accountId: owner.id, kind: 'account', entityId: accepted.pendingActivationAuthorization.managedWakeTargetV1.managedId,
+            } }, select: { cursor: true } });
+            expect(managedUpdates).toEqual([expect.objectContaining({
+                userId: owner.id,
+                recipientFilter: { type: 'machine-only', machineId: controller.id },
+                payload: expect.objectContaining({ seq: managedCursor.cursor, body: expect.objectContaining({
+                    t: 'pending-changed', sessionId: session.id,
+                    managedWakeTargetV1: accepted.pendingActivationAuthorization.managedWakeTargetV1,
+                }) }),
+            })]);
             expect(await send(localId)).toMatchObject({ didWrite: false, managedActivationLocalId: localId,
                 pendingActivationAuthorization: expectedAuthorization });
             const replayed = await db.session.findUniqueOrThrow({ where: { id: session.id } });

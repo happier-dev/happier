@@ -115,6 +115,7 @@ import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/act
 import { log, warn } from "@/utils/logging/log";
 import {
     armPendingActivationAuthorizationInTx,
+    PENDING_ACTIVATION_ARMING_SESSION_SELECT,
     markPendingActivationAuthorizationFailedInTx,
     reconcilePendingActivationAuthorizationForRemovedRequestInTx,
     shouldArmPendingActivationAuthorization,
@@ -906,7 +907,6 @@ async function enqueuePendingMessageWithAdmission(
             const session = await tx.session.findUnique({
                 where: { id: sessionId },
                 select: {
-                    accountId: true,
                     tag: true,
                     active: true,
                     archivedAt: true,
@@ -917,9 +917,7 @@ async function enqueuePendingMessageWithAdmission(
                     pendingVersion: true,
                     runtimeMachineTarget: true,
                     pendingActivationStatus: true,
-                    pendingActivationRequestId: true,
-                    pendingActivationRequestedAt: true,
-                    pendingActivationManagedTarget: true,
+                    ...PENDING_ACTIVATION_ARMING_SESSION_SELECT,
                 },
             });
             if (!session) return { ok: false, error: "session-not-found" } as const;
@@ -1747,6 +1745,7 @@ async function enqueuePendingMessageWithAdmission(
                     replyProgress: true,
                     status: true,
                     deliveryState: true,
+                    providerAction: true,
                     deliveryBlockedReason: true,
                     position: true,
                     createdAt: true,
@@ -1775,7 +1774,7 @@ async function enqueuePendingMessageWithAdmission(
                 currentAccess: access.access,
                 ...(inputAdmissionReceipt.admittedTarget === undefined
                     || isDeepStrictEqual(inputAdmissionReceipt.admittedTarget, transactionAdmittedTarget)
-                    ? { admittedInTransaction: true as const } : {}),
+                    ? { admittedInTransaction: { pending: created, session } } : {}),
                 ...(params.resumeWhenAvailable === true || recovery?.kind === 'resume' ? { resumeWhenAvailable: true as const } : {}),
             }) : undefined;
             const { pendingCount, pendingBlockedCount, pendingVersion, recipientCursors, badgeAttentionChanged, meaningfulActivityAt } = await applyPendingSessionStateChange({
