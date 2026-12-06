@@ -9,7 +9,7 @@ function asStatic(s: SelectionListSectionDescriptor): StaticDescriptor {
     return s;
 }
 
-function makeSection(id: string, options: ReadonlyArray<{ id: string; label: string; subtitle?: string }>): SelectionListSectionDescriptor {
+function makeSection(id: string, options: ReadonlyArray<{ id: string; label: string; subtitle?: string }>): StaticDescriptor {
     return {
         kind: 'static',
         id,
