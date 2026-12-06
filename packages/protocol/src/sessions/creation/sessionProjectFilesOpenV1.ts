@@ -9,13 +9,19 @@ import { OpenProjectInputV1Schema, type OpenProjectInputV1 } from '../../project
 import { RPC_METHODS } from '../../rpc/methods.js';
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import type { WorkflowProjectTargetV1 } from '../../workflows/workflowWorkspaceV1.js';
+import { isResolvedSessionProjectFilesV1 } from '../../machines/machineIsolationV1.js';
 
 type ProjectFilesRoot = ExternalActionExecutionAuthorizationV1['binding'];
 
-/** Preserve explicit Project files source, or capture the saved Machine folder. */
+/** An explicit repository is the source; only folder modes capture the saved Machine folder. */
 export function captureManagedWorkflowProjectFilesSourceV1(project: WorkflowProjectTargetV1): WorkflowProjectTargetV1 {
   const placement = project.sessionPlacement;
-  if (placement?.kind !== 'preset' || placement.projectFilesSource) return project;
+  if (placement?.kind !== 'preset') return project;
+  if (placement.projectFiles?.kind === 'git_clone' && isResolvedSessionProjectFilesV1(placement.projectFiles)) {
+    const { projectFilesSource: _unused, ...repositoryPlacement } = placement;
+    return { ...project, sessionPlacement: repositoryPlacement };
+  }
+  if (placement.projectFilesSource) return project;
   return { ...project, sessionPlacement: { ...placement, projectFilesSource: {
     target: { serverId: placement.homeId, machineId: project.machineId }, directory: project.directory,
   } } };
@@ -34,7 +40,10 @@ export function readManagedWorkflowProjectFilesPlacementV1(binding: ProjectFiles
     || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId) return undefined;
   const project = binding.target.project;
   return project?.machineId === binding.machineId && project.directory === '~'
-    && project.sessionPlacement?.kind === 'preset' && project.sessionPlacement.projectFilesSource
+    && project.sessionPlacement?.kind === 'preset'
+    && (project.sessionPlacement.projectFilesSource
+      || project.sessionPlacement.projectFiles?.kind === 'git_clone'
+        && isResolvedSessionProjectFilesV1(project.sessionPlacement.projectFiles))
     ? project.sessionPlacement : undefined;
 }
 

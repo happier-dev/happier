@@ -44,6 +44,27 @@ describe('fixed-controller preset origination', () => {
         });
     });
 
+    it('routes a saved repository and branch without capturing the offline source Machine', async () => {
+        const start = WorkflowRunStartRequestV1Schema.parse({ runId: '4dd2b33b-50f2-4c62-9edf-59a3d6afef29',
+            source: { kind: 'saved', definitionId: 'workflow', revision: { headerVersion: 1, bodyVersion: 1 } } });
+        const projectFiles = { kind: 'git_clone' as const, branch: 'feature/cloud', source: {
+            provider: { id: 'happier.scm.forge.github/github', kind: 'github' as const, displayName: 'GitHub', baseUrl: 'https://github.com' },
+            repository: { nameWithOwner: 'owner/project' }, protocol: 'https' as const,
+        } };
+        const project = { machineId: 'offline-laptop', directory: '/old/local/folder', sessionPlacement: {
+            kind: 'preset' as const, homeId: selection.homeId, presetId: selection.id, projectFiles,
+        } };
+        const prepared = await prepareManagedWorkflowPlacementV1({ start, project, accountId: 'owner',
+            accountEncryptionMode: 'e2ee', authentication: { kind: 'account', tokenEpoch: 0 }, readRetained: async () => null,
+            bindPreset: async () => ({ kind: 'bound', input, controllerAccess }) });
+        if (prepared?.kind !== 'bound') throw new Error('Expected the saved preset to bind');
+        expect(prepared.workflowPreparation.project.sessionPlacement).toEqual(project.sessionPlacement);
+        expect(projectExternalActionWorkflowPreparationTargetV1(prepared.workflowPreparation)).toMatchObject({
+            machineId: controller.machineId,
+            project: { machineId: controller.machineId, sessionPlacement: { projectFiles } },
+        });
+    });
+
     it('binds pool placement and its access carrier without generating private facts', async () => {
         const poolId = '24dc99d8-4809-4ce8-aedb-c9eca0def049';
         const pooled = ManagedMachinePresetV1Schema.parse({ ...preset, controller: undefined, controllerPoolId: poolId });

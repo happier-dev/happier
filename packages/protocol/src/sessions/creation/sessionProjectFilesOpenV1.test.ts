@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { doesExternalActionConsumeRequesterAccountContentV1 } from '../../actions/actionSpecs.js';
 import { SessionSpawnNewInputV2Schema } from './sessionSpawnNewInputV2.js';
-import { needsEnrolledSessionProjectFilesOpenV1, sessionProjectFilesOpenChildrenV1 } from './sessionProjectFilesOpenV1.js';
+import { captureManagedWorkflowProjectFilesSourceV1, needsEnrolledSessionProjectFilesOpenV1, projectManagedWorkflowGuestProjectV1, sessionProjectFilesOpenChildrenV1 } from './sessionProjectFilesOpenV1.js';
 import type { SessionProjectFilesV1 } from './sessionPlacementSelectionV1.js';
 
 const source = { target: { serverId: 'home', machineId: 'original' }, directory: '/chosen/project' };
@@ -13,6 +13,23 @@ const input = SessionSpawnNewInputV2Schema.parse({
 });
 
 describe('Session Project files source admission', () => {
+  it('carries an explicit repository checkout to a managed Workflow without a source Machine folder', () => {
+    const projectFiles: SessionProjectFilesV1 = { kind: 'git_clone', branch: 'feature/cloud', source: {
+      provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+      repository: { nameWithOwner: 'owner/project' }, protocol: 'https',
+    } };
+    const project = { machineId: 'offline-laptop', directory: '/old/local/folder', sessionPlacement: {
+      kind: 'preset' as const, homeId: 'home', presetId: 'cloud', projectFiles,
+    } };
+    expect(captureManagedWorkflowProjectFilesSourceV1(project).sessionPlacement).toEqual(project.sessionPlacement);
+    expect(projectManagedWorkflowGuestProjectV1(project, 'home', 'guest')).toEqual({
+      machineId: 'guest', directory: '~', sessionPlacement: project.sessionPlacement,
+    });
+    expect(sessionProjectFilesOpenChildrenV1({ executionTarget: { serverId: 'home', machineId: 'guest' },
+      sessionPlacement: project.sessionPlacement })).toEqual([
+      { action: 'projects.open', role: 'session_project_files_target', scopeInput: { serverId: 'home', machineId: 'guest' } },
+    ]);
+  });
   it('admits a trusted clone default while keeping an authored choice authoritative', () => {
     const projectFiles: SessionProjectFilesV1 = { kind: 'git_clone', branch: 'main', source: {
       provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
