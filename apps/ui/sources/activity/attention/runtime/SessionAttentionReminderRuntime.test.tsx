@@ -277,6 +277,28 @@ describe('SessionAttentionReminderRuntime', () => {
         }
     });
 
+    it('waits for launch usability before reading secondary Home inventories', async () => {
+        vi.stubGlobal('document', { documentElement: { classList: { contains: () => true, remove: () => {} } } });
+        const { finishLaunchCurtain } = await import('@/boot/launchCurtain');
+        const refreshed: string[] = [];
+        try {
+            await renderHook(() => useSessionAttentionReminderRefresh({
+                catchUpServerId: 'active',
+                connectedByServerId: { active: true, 'secondary-a': false, 'secondary-b': false },
+                invalidateSessionListQueryHome: async () => undefined,
+                refreshReminderInventory: async serverId => { refreshed.push(serverId); return { kind: 'loaded' }; },
+                refreshSession: async address => ({ kind: 'available', ...address }),
+                reminders: [],
+            }));
+            expect(refreshed).toEqual(['active']);
+            await act(async () => finishLaunchCurtain());
+            expect(refreshed).toEqual(['active', 'secondary-a', 'secondary-b']);
+        } finally {
+            finishLaunchCurtain();
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('does not re-read the inventory of the Home whose changes catch-up covers a lost connection', async () => {
         vi.useFakeTimers();
         vi.setSystemTime(2_000);

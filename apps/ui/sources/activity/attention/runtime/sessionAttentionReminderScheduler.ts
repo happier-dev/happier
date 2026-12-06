@@ -2,6 +2,7 @@ import * as React from 'react';
 import { AppState } from 'react-native';
 import type { SessionAttentionStanding } from '@happier-dev/protocol/sessions/organization/standings';
 
+import { useLaunchUsable } from '@/boot/launchCurtain';
 import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { EnsureSessionVisibleForRouteResult } from '@/sync/domains/session/sessionRouteHydrationState';
 
@@ -110,6 +111,7 @@ export function useSessionAttentionReminderRefresh(params: Readonly<{
     refreshSession: (address: SessionAddress) => Promise<EnsureSessionVisibleForRouteResult>;
     reminders: readonly SessionAttentionReminderDeadline[];
 }>): void {
+    const launchUsable = useLaunchUsable();
     const [wakeRevision, setWakeRevision] = React.useState(0);
     const completedTokensRef = React.useRef(new Set<string>());
     const inFlightTokensRef = React.useRef(new Set<string>());
@@ -157,6 +159,7 @@ export function useSessionAttentionReminderRefresh(params: Readonly<{
         // prevents due Session refresh; it must not hide an offscreen Home's
         // persisted deadline from the one shared clock.
         for (const serverId of Object.keys(params.connectedByServerId)) {
+            if (!launchUsable && serverId !== params.catchUpServerId) continue;
             if (refreshedInventoryServerIdsRef.current.has(serverId)
                 || inventoryRefreshInFlightServerIdsRef.current.has(serverId)) {
                 continue;
@@ -206,5 +209,5 @@ export function useSessionAttentionReminderRefresh(params: Readonly<{
             Math.min(MAX_TIMER_DELAY_MS, Math.max(1, plan.nextDeadlineAt - nowMs)),
         );
         return () => clearTimeout(timeout);
-    }, [params.catchUpServerId, params.connectedByServerId, params.invalidateSessionListQueryHome, params.refreshReminderInventory, params.refreshSession, params.reminders, wakeRevision]);
+    }, [launchUsable, params.catchUpServerId, params.connectedByServerId, params.invalidateSessionListQueryHome, params.refreshReminderInventory, params.refreshSession, params.reminders, wakeRevision]);
 }
