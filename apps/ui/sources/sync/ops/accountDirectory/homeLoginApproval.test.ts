@@ -2,7 +2,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi, t
 
 import sodium from '@/encryption/libsodium.lib';
 import { encodeBase64 } from '@/encryption/base64';
-import { encryptBox } from '@/encryption/libsodium';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { sealXWingBoxV1, type XWingDraft11Kem, type XWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { getRandomBytes } from '@/platform/cryptoRandom';
 import { createReactNativeNativeMock } from '@/dev/testkit/mocks/reactNative';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock, type LocalStorageMockHandle } from '@/auth/storage/tokenStorage.web.testHelpers';
@@ -65,28 +67,35 @@ function json(status: number, payload: unknown): Response {
     });
 }
 
-function sealCredentialPayload(
-    token: string,
+let kem: XWingDraft11Kem;
+let keyPair: XWingDraft11Recipient;
+
+function sealRawCredential(
+    plaintext: Uint8Array,
     recipientPublicKey: Uint8Array,
+    approvalId?: string,
 ): string {
-    const payload = { token };
-    return encodeBase64(
-        encryptBox(
-            new TextEncoder().encode(JSON.stringify(payload)),
-            recipientPublicKey,
-        ),
-        'base64url',
-    );
+    return encodeBase64(sealXWingBoxV1({
+        purpose: 'home-directory-approval',
+        plaintext,
+        recipientPublicKey,
+        context: new TextEncoder().encode(JSON.stringify({
+            accountId: 'home-account',
+            admissionId: approvalId ?? ASSERTION.signatureBase64Url,
+            direction: 'home-to-requester',
+            homeId: HOME_B.homeServerIdentityId,
+        })),
+        kem,
+        randomBytes: getRandomBytes,
+    }), 'base64url');
 }
 
-function sealLegacyCredentialPayload(payload: unknown, recipientPublicKey: Uint8Array): string {
-    return encodeBase64(
-        encryptBox(
-            new TextEncoder().encode(JSON.stringify(payload)),
-            recipientPublicKey,
-        ),
-        'base64url',
-    );
+function sealCredentialPayload(token: string, recipientPublicKey: Uint8Array, approvalId?: string): string {
+    return sealRawCredential(new TextEncoder().encode(JSON.stringify({ token })), recipientPublicKey, approvalId);
+}
+
+function sealInvalidCredentialPayload(payload: unknown, recipientPublicKey: Uint8Array): string {
+    return sealRawCredential(new TextEncoder().encode(JSON.stringify(payload)), recipientPublicKey);
 }
 
 const HOME_B: AccountDirectoryHomeEntryV1 = {
@@ -106,14 +115,14 @@ const HOME_B: AccountDirectoryHomeEntryV1 = {
     updatedAtMs: 1_700_000_000_001,
 };
 
-const ASSERTION: HomeLoginAssertionV1 = {
+let ASSERTION: HomeLoginAssertionV1 = {
     v: 1,
     purpose: 'happier.home-login',
     issuerServerIdentityId: 'srv_dir_1',
     issuerSubjectId: 'account-1',
     audienceHomeServerIdentityId: 'srv_home_b',
     credentialDestinationDigestBase64Url: createHomeCredentialDestinationDigestV1(HOME_B.connectionDescriptor),
-    clientBoxPublicKeyBase64: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+    clientBoxPublicKeyBase64: '',
     issuedAtMs: Date.now() - 1_000,
     expiresAtMs: Date.now() + 120_000,
     keyId: 'a'.repeat(64),
@@ -146,6 +155,9 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
 
     beforeAll(async () => {
         await sodium.ready;
+        kem = await loadXWingDraft11();
+        keyPair = await createXWingDraft11Recipient(new Uint8Array(32).fill(69));
+        ASSERTION = { ...ASSERTION, clientBoxPublicKeyBase64: encodeBase64(keyPair.publicKey) };
         localStorageHandle = installLocalStorageMock();
         ({ continueHomeLoginEnrollment } = await import('./homeLoginApproval'));
         ({ TokenStorage } = await import('@/auth/storage/tokenStorage'));
@@ -199,13 +211,13 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     it('preserves the same assertion and approval id in an explicit resume operation', async () => {
-        const keyPair = sodium.crypto_box_keypair();
-        const sealedToken = sealCredentialPayload('home-b-session-token', keyPair.publicKey);
+        const sealedToken = sealCredentialPayload('home-b-session-token', keyPair.publicKey, 'approval-1');
         endpointFetchMock
             .mockResolvedValueOnce(json(202, {
                 v: 1,
                 outcome: 'approval_required',
                 homeServerIdentityId: 'srv_home_b',
+                homeAccountId: 'home-account',
                 approvalId: 'approval-1',
                 deviceLabel: 'Phone',
                 expiresAtMs: Date.now() + 60_000,
@@ -213,6 +225,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
             .mockResolvedValueOnce(json(200, {
                 v: 1,
                 homeServerIdentityId: 'srv_home_b',
+                homeAccountId: 'home-account',
                 sealedHomeTokenBase64Url: sealedToken,
                 issuedAtMs: Date.now() - 500,
                 expiresAtMs: Date.now() + 120_000,
@@ -220,8 +233,9 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
 
         const pending = await continueHomeLoginEnrollment({
             home: HOME_B,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: ASSERTION,
+            approvedHomeAccountId: 'home-account',
             approvalId: 'approval-1',
         });
 
@@ -245,8 +259,59 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
         await expectHomeCredential({ token: 'home-b-session-token' });
     });
 
+    it.each(['valid', 'wrong-home', 'wrong-account', 'wrong-exchange', 'wrong-recipient', 'retargeted-receipt'] as const)(
+        'admits a %s X-Wing token only within the exact Directory approval', async (scenario) => {
+            const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(91));
+            const otherRecipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(92));
+            const kem = await loadXWingDraft11();
+            const assertion = { ...ASSERTION, clientBoxPublicKeyBase64: encodeBase64(recipient.publicKey) };
+            const context = new TextEncoder().encode(JSON.stringify({
+                accountId: scenario === 'wrong-account' || scenario === 'retargeted-receipt' ? 'different-home-account' : 'home-account',
+                admissionId: scenario === 'wrong-exchange' ? 'approval-other' : 'approval-1',
+                direction: 'home-to-requester',
+                homeId: scenario === 'wrong-home' ? 'srv_home_other' : HOME_B.homeServerIdentityId,
+            }));
+            const sealedToken = encodeBase64(sealXWingBoxV1({
+                purpose: 'home-directory-approval',
+                plaintext: new TextEncoder().encode(JSON.stringify({ token: 'home-b-session-token' })),
+                recipientPublicKey: scenario === 'wrong-recipient' ? otherRecipient.publicKey : recipient.publicKey,
+                context,
+                kem,
+                randomBytes: getRandomBytes,
+            }), 'base64url');
+            endpointFetchMock
+                .mockResolvedValueOnce(json(202, {
+                    v: 1,
+                    outcome: 'approval_required',
+                    homeServerIdentityId: HOME_B.homeServerIdentityId,
+                    homeAccountId: 'home-account',
+                    approvalId: 'approval-1',
+                    deviceLabel: 'Phone',
+                    expiresAtMs: Date.now() + 60_000,
+                }))
+                .mockResolvedValueOnce(json(200, {
+                    v: 1,
+                    homeServerIdentityId: HOME_B.homeServerIdentityId,
+                    homeAccountId: scenario === 'retargeted-receipt' ? 'different-home-account' : 'home-account',
+                    sealedHomeTokenBase64Url: sealedToken,
+                    issuedAtMs: Date.now() - 500,
+                    expiresAtMs: Date.now() + 120_000,
+                }));
+            const pending = await continueHomeLoginEnrollment({
+                home: HOME_B, clientSecretKey: recipient.secretKey, assertion,
+            });
+            expect(pending).toMatchObject({ kind: 'approval_required', approvalId: 'approval-1' });
+            if (pending.kind !== 'approval_required') return;
+
+            const result = await pending.resume();
+            expect(result).toEqual(scenario === 'valid'
+                ? { kind: 'enrolled', homeServerIdentityId: HOME_B.homeServerIdentityId }
+                : { kind: 'failed' });
+            await expectHomeCredential(scenario === 'valid' ? { token: 'home-b-session-token' } : null);
+        },
+    );
+
     it('rejects a conflicting authenticated descriptor before credential persistence', async () => {
-        const keyPair = sodium.crypto_box_keypair();
         const advisoryHome = {
             ...HOME_B,
             canonicalServerUrl: 'https://directory-advisory-route.test',
@@ -294,6 +359,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
         endpointFetchMock.mockResolvedValueOnce(json(200, {
             v: 1,
             homeServerIdentityId: 'srv_home_b',
+            homeAccountId: 'home-account',
             sealedHomeTokenBase64Url: sealCredentialPayload(
                 'home-selected-token',
                 keyPair.publicKey,
@@ -303,7 +369,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
         }));
         await expect(continueHomeLoginEnrollment({
             home: advisoryHome,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion,
         })).resolves.toMatchObject({
             kind: 'transport_unavailable',
@@ -323,12 +389,12 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     it('retains an explicit retry after authenticated descriptor reconciliation conflicts', async () => {
-        const keyPair = sodium.crypto_box_keypair();
         const approvalExpiresAtMs = Date.now() + 40_000;
         endpointFetchMock.mockResolvedValueOnce(json(200, {
             v: 1,
             homeServerIdentityId: 'srv_home_b',
-            sealedHomeTokenBase64Url: sealCredentialPayload('home-reconcile-token', keyPair.publicKey),
+            homeAccountId: 'home-account',
+            sealedHomeTokenBase64Url: sealCredentialPayload('home-reconcile-token', keyPair.publicKey, 'approval-reconciliation-conflict'),
             issuedAtMs: Date.now() - 500,
             expiresAtMs: Date.now() + 120_000,
         }));
@@ -340,8 +406,9 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
 
         const result = await continueHomeLoginEnrollment({
             home: HOME_B,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: ASSERTION,
+            approvedHomeAccountId: 'home-account',
             approvalId: 'approval-reconciliation-conflict',
             approvalExpiresAtMs,
         });
@@ -362,11 +429,10 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     it('rejects an assertion whose signed destination does not match the exact Directory entry before transport', async () => {
-        const keyPair = sodium.crypto_box_keypair();
 
         await expect(continueHomeLoginEnrollment({
             home: HOME_B,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: {
                 ...ASSERTION,
                 credentialDestinationDigestBase64Url: createHomeCredentialDestinationDigestV1({
@@ -384,7 +450,6 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     it('preserves Directory authentication and returns an explicit retry when Home observation is unavailable', async () => {
-        const keyPair = sodium.crypto_box_keypair();
         createServerFetchAtEndpointMock.mockImplementation(() => (async (path: string, ...args: unknown[]) => {
             if (path === '/v1/features') return json(503, { error: 'temporarily_unavailable' });
             return await endpointFetchMock(path, ...args);
@@ -392,7 +457,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
 
         const unavailable = await continueHomeLoginEnrollment({
             home: HOME_B,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: ASSERTION,
         });
 
@@ -419,6 +484,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
         endpointFetchMock.mockResolvedValueOnce(json(200, {
             v: 1,
             homeServerIdentityId: 'srv_home_b',
+            homeAccountId: 'home-account',
             sealedHomeTokenBase64Url: sealCredentialPayload('home-b-retried-token', keyPair.publicKey),
             issuedAtMs: Date.now() - 500,
             expiresAtMs: Date.now() + 120_000,
@@ -433,7 +499,6 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     it('retains an unavailable Home observation when the initiating screen unmounts during the probe', async () => {
-        const keyPair = sodium.crypto_box_keypair();
         let initiatingScreenCancelled = false;
         let releaseObservation!: () => void;
         const observationGate = new Promise<void>((resolve) => {
@@ -449,7 +514,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
 
         const enrollment = continueHomeLoginEnrollment({
             home: HOME_B,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: ASSERTION,
             shouldCancel: () => initiatingScreenCancelled,
         });
@@ -468,7 +533,6 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     it('fails closed before redemption when the observed Home identity differs from the selected target', async () => {
-        const keyPair = sodium.crypto_box_keypair();
         createServerFetchAtEndpointMock.mockImplementation(() => (async (path: string, ...args: unknown[]) => {
             if (path === '/v1/features') {
                 return json(200, {
@@ -485,7 +549,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
 
         await expect(continueHomeLoginEnrollment({
             home: HOME_B,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: ASSERTION,
         })).resolves.toEqual({ kind: 'failed' });
 
@@ -496,7 +560,6 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     it('rejects a published descriptor whose credential destination differs from the signed assertion', async () => {
-        const keyPair = sodium.crypto_box_keypair();
         createServerFetchAtEndpointMock.mockImplementation(() => (async (path: string, ...args: unknown[]) => {
             if (path === '/v1/features') {
                 return json(200, {
@@ -514,7 +577,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
 
         await expect(continueHomeLoginEnrollment({
             home: HOME_B,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: ASSERTION,
         })).resolves.toEqual({ kind: 'failed' });
 
@@ -525,7 +588,6 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     it('does not redeem after cancellation arrives while Home observation is pending', async () => {
-        const keyPair = sodium.crypto_box_keypair();
         let cancelled = false;
         let finishObservation!: () => void;
         createServerFetchAtEndpointMock.mockImplementation(() => (async (path: string, ...args: unknown[]) => {
@@ -543,6 +605,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
             v: 1,
             outcome: 'approval_required',
             homeServerIdentityId: 'srv_home_b',
+            homeAccountId: 'home-account',
             approvalId: 'must-not-be-created',
             deviceLabel: null,
             expiresAtMs: Date.now() + 60_000,
@@ -550,7 +613,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
 
         const result = continueHomeLoginEnrollment({
             home: HOME_B,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: ASSERTION,
             shouldCancel: () => cancelled,
         });
@@ -566,13 +629,13 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     it('keeps a Home approval continuation resumable after its initiating screen unmounts', async () => {
-        const keyPair = sodium.crypto_box_keypair();
         let initiatingScreenCancelled = false;
         endpointFetchMock
             .mockResolvedValueOnce(json(202, {
                 v: 1,
                 outcome: 'approval_required',
                 homeServerIdentityId: 'srv_home_b',
+                homeAccountId: 'home-account',
                 approvalId: 'approval-screen-transition',
                 deviceLabel: null,
                 expiresAtMs: Date.now() + 60_000,
@@ -580,14 +643,15 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
             .mockResolvedValueOnce(json(200, {
                 v: 1,
                 homeServerIdentityId: 'srv_home_b',
-                sealedHomeTokenBase64Url: sealCredentialPayload('home-b-screen-transition-token', keyPair.publicKey),
+                homeAccountId: 'home-account',
+                sealedHomeTokenBase64Url: sealCredentialPayload('home-b-screen-transition-token', keyPair.publicKey, 'approval-screen-transition'),
                 issuedAtMs: Date.now() - 500,
                 expiresAtMs: Date.now() + 120_000,
             }));
 
         const pending = await continueHomeLoginEnrollment({
             home: HOME_B,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: ASSERTION,
             shouldCancel: () => initiatingScreenCancelled,
         });
@@ -603,7 +667,6 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     it('publishes the detached approval continuation when initiating cancellation flips after redemption resolves', async () => {
-        const keyPair = sodium.crypto_box_keypair();
         let initiatingScreenCancelled = false;
         endpointFetchMock.mockImplementationOnce(async () => {
             initiatingScreenCancelled = true;
@@ -611,6 +674,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
                 v: 1,
                 outcome: 'approval_required',
                 homeServerIdentityId: 'srv_home_b',
+                homeAccountId: 'home-account',
                 approvalId: 'approval-publication-race',
                 deviceLabel: null,
                 expiresAtMs: Date.now() + 60_000,
@@ -619,7 +683,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
 
         const result = await continueHomeLoginEnrollment({
             home: HOME_B,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: ASSERTION,
             shouldCancel: () => initiatingScreenCancelled,
         });
@@ -633,7 +697,6 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     it('redeems and stores a destination-bound credential through the selected Iroh EndpointId', async () => {
-        const keyPair = sodium.crypto_box_keypair();
         const endpointId = 'a'.repeat(64);
         acquireIrohHomeRuntimeOriginMock.mockResolvedValueOnce({
             leaseId: 'lease-home-b',
@@ -664,6 +727,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
         endpointFetchMock.mockResolvedValueOnce(json(200, {
             v: 1,
             homeServerIdentityId: 'srv_home_b',
+            homeAccountId: 'home-account',
             sealedHomeTokenBase64Url: sealCredentialPayload('home-b-iroh-token', keyPair.publicKey),
             issuedAtMs: Date.now() - 500,
             expiresAtMs: Date.now() + 120_000,
@@ -671,7 +735,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
 
         const result = await continueHomeLoginEnrollment({
             home,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: assertionForHome(home),
         });
 
@@ -694,7 +758,6 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     it('releases a transport acquired after the enrollment attempt was cancelled', async () => {
-        const keyPair = sodium.crypto_box_keypair();
         let cancelled = false;
         const home = {
             ...HOME_B,
@@ -720,7 +783,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
 
         const resultPromise = continueHomeLoginEnrollment({
             home,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: assertionForHome(home),
             shouldCancel: () => cancelled,
         });
@@ -742,20 +805,21 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     it('reports failure without credential-bearing profile adoption when explicit-target storage fails', async () => {
-        const keyPair = sodium.crypto_box_keypair();
         secureStoreWriteError = new Error('secure store unavailable');
         endpointFetchMock.mockResolvedValueOnce(json(200, {
             v: 1,
             homeServerIdentityId: 'srv_home_b',
-            sealedHomeTokenBase64Url: sealCredentialPayload('home-b-session-token', keyPair.publicKey),
+            homeAccountId: 'home-account',
+            sealedHomeTokenBase64Url: sealCredentialPayload('home-b-session-token', keyPair.publicKey, 'approval-storage-failure'),
             issuedAtMs: Date.now() - 500,
             expiresAtMs: Date.now() + 120_000,
         }));
 
         const result = await continueHomeLoginEnrollment({
             home: HOME_B,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: ASSERTION,
+            approvedHomeAccountId: 'home-account',
             approvalId: 'approval-storage-failure',
         });
 
@@ -768,7 +832,6 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     it('does not persist a Home credential when authenticated descriptor observation is unavailable', async () => {
-        const keyPair = sodium.crypto_box_keypair();
         createServerFetchAtEndpointMock.mockImplementation(() => (async (path: string, ...args: unknown[]) => {
             if (path === '/v1/features') {
                 return json(200, {
@@ -783,6 +846,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
         endpointFetchMock.mockResolvedValueOnce(json(200, {
             v: 1,
             homeServerIdentityId: 'srv_home_b',
+            homeAccountId: 'home-account',
             sealedHomeTokenBase64Url: sealCredentialPayload('home-b-stored-token', keyPair.publicKey),
             issuedAtMs: Date.now() - 500,
             expiresAtMs: Date.now() + 120_000,
@@ -790,7 +854,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
 
         const result = await continueHomeLoginEnrollment({
             home: HOME_B,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: ASSERTION,
         });
         expect(result).toMatchObject({
@@ -803,12 +867,12 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     it('preserves target and rollback uncertainty for a partial credential/adoption commit', async () => {
-        const keyPair = sodium.crypto_box_keypair();
         const rollbackError = new Error('secure store rollback failed');
         let cancelled = false;
         endpointFetchMock.mockResolvedValueOnce(json(200, {
             v: 1,
             homeServerIdentityId: 'srv_home_b',
+            homeAccountId: 'home-account',
             sealedHomeTokenBase64Url: sealCredentialPayload('partially-stored-token', keyPair.publicKey),
             issuedAtMs: Date.now() - 500,
             expiresAtMs: Date.now() + 120_000,
@@ -821,7 +885,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
 
         const result = await continueHomeLoginEnrollment({
             home: HOME_B,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: ASSERTION,
             shouldCancel: () => cancelled,
         });
@@ -840,11 +904,11 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
 
     it('finishes a retained profile on explicit retry without redeeming the assertion again', async () => {
         serverProfiles.resetServerProfilesRuntimeForTests();
-        const keyPair = sodium.crypto_box_keypair();
         const retainedToken = 'retained-home-profile-token';
         endpointFetchMock.mockResolvedValueOnce(json(200, {
             v: 1,
             homeServerIdentityId: 'srv_home_b',
+            homeAccountId: 'home-account',
             sealedHomeTokenBase64Url: sealCredentialPayload(retainedToken, keyPair.publicKey),
             issuedAtMs: Date.now() - 500,
             expiresAtMs: Date.now() + 120_000,
@@ -894,7 +958,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
                     removeItem(key);
                 }, async () => {
                     outcome.value = await continueHomeLoginEnrollment({
-                        home: HOME_B, clientSecretKey: keyPair.privateKey, assertion: ASSERTION,
+                        home: HOME_B, clientSecretKey: keyPair.secretKey, assertion: ASSERTION,
                     });
                 });
             });
@@ -912,11 +976,11 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     it('never sends Account Service credentials and never stores a token while approval is still pending', async () => {
-        const keyPair = sodium.crypto_box_keypair();
         endpointFetchMock.mockResolvedValue(json(202, {
             v: 1,
             outcome: 'approval_required',
             homeServerIdentityId: 'srv_home_b',
+            homeAccountId: 'home-account',
             approvalId: 'approval-2',
             deviceLabel: 'Phone',
             expiresAtMs: Date.now() + 40_000,
@@ -924,8 +988,9 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
 
         const result = await continueHomeLoginEnrollment({
             home: HOME_B,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: ASSERTION,
+            approvedHomeAccountId: 'home-account',
             approvalId: 'approval-2',
             approvalExpiresAtMs: Date.now() + 40_000,
         });
@@ -941,19 +1006,20 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     it('fails closed when the sealed token names a different Home than the target descriptor', async () => {
-        const keyPair = sodium.crypto_box_keypair();
         endpointFetchMock.mockResolvedValueOnce(json(200, {
             v: 1,
             homeServerIdentityId: 'srv_home_other',
-            sealedHomeTokenBase64Url: sealCredentialPayload('other-home-token', keyPair.publicKey),
+            homeAccountId: 'home-account',
+            sealedHomeTokenBase64Url: sealCredentialPayload('other-home-token', keyPair.publicKey, 'approval-3'),
             issuedAtMs: Date.now() - 500,
             expiresAtMs: Date.now() + 120_000,
         }));
 
         const result = await continueHomeLoginEnrollment({
             home: HOME_B,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: ASSERTION,
+            approvedHomeAccountId: 'home-account',
             approvalId: 'approval-3',
         });
 
@@ -963,20 +1029,21 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     it('fails closed when the sealed token cannot be opened by this client key', async () => {
-        const keyPair = sodium.crypto_box_keypair();
-        const otherKey = sodium.crypto_box_keypair();
+        const otherKey = await createXWingDraft11Recipient(new Uint8Array(32).fill(70));
         endpointFetchMock.mockResolvedValueOnce(json(200, {
             v: 1,
             homeServerIdentityId: 'srv_home_b',
-            sealedHomeTokenBase64Url: sealCredentialPayload('token-for-someone-else', otherKey.publicKey),
+            homeAccountId: 'home-account',
+            sealedHomeTokenBase64Url: sealCredentialPayload('token-for-someone-else', otherKey.publicKey, 'approval-4'),
             issuedAtMs: Date.now() - 500,
             expiresAtMs: Date.now() + 120_000,
         }));
 
         const result = await continueHomeLoginEnrollment({
             home: HOME_B,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: ASSERTION,
+            approvedHomeAccountId: 'home-account',
             approvalId: 'approval-4',
         });
 
@@ -985,12 +1052,12 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     it('retains assertion and key across an initial transient redemption until one explicit resume', async () => {
-        const keyPair = sodium.crypto_box_keypair();
         endpointFetchMock
             .mockResolvedValueOnce(json(503, { error: 'home_unavailable' }))
             .mockResolvedValueOnce(json(200, {
                 v: 1,
                 homeServerIdentityId: 'srv_home_b',
+                homeAccountId: 'home-account',
                 sealedHomeTokenBase64Url: sealCredentialPayload('home-b-after-initial-retry', keyPair.publicKey),
                 issuedAtMs: Date.now() - 500,
                 expiresAtMs: Date.now() + 120_000,
@@ -998,7 +1065,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
 
         const result = await continueHomeLoginEnrollment({
             home: HOME_B,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: ASSERTION,
         });
 
@@ -1025,7 +1092,6 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     it('single-flights concurrent resume calls for one retained initial attempt', async () => {
-        const keyPair = sodium.crypto_box_keypair();
         const redemption = { release: null as (() => void) | null };
         endpointFetchMock
             .mockResolvedValueOnce(json(503, { error: 'home_unavailable' }))
@@ -1035,6 +1101,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
                     v: 1,
                     outcome: 'approval_required',
                     homeServerIdentityId: 'srv_home_b',
+                    homeAccountId: 'home-account',
                     approvalId: 'approval-single-flight',
                     deviceLabel: 'Phone',
                     expiresAtMs: Date.now() + 60_000,
@@ -1043,7 +1110,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
 
         const result = await continueHomeLoginEnrollment({
             home: HOME_B,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: ASSERTION,
         });
         if (result.kind !== 'transport_unavailable' || !result.resume) {
@@ -1067,13 +1134,13 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     it('keeps an initial transient continuation resumable after its initiating screen unmounts', async () => {
-        const keyPair = sodium.crypto_box_keypair();
         let initiatingScreenCancelled = false;
         endpointFetchMock
             .mockResolvedValueOnce(json(503, { error: 'home_unavailable' }))
             .mockResolvedValueOnce(json(200, {
                 v: 1,
                 homeServerIdentityId: 'srv_home_b',
+                homeAccountId: 'home-account',
                 sealedHomeTokenBase64Url: sealCredentialPayload('home-b-after-unmount', keyPair.publicKey),
                 issuedAtMs: Date.now() - 500,
                 expiresAtMs: Date.now() + 120_000,
@@ -1081,7 +1148,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
 
         const result = await continueHomeLoginEnrollment({
             home: HOME_B,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: ASSERTION,
             shouldCancel: () => initiatingScreenCancelled,
         });
@@ -1097,12 +1164,12 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     it('stops a detached initial transient continuation through its own cancel owner', async () => {
-        const keyPair = sodium.crypto_box_keypair();
         endpointFetchMock
             .mockResolvedValueOnce(json(503, { error: 'home_unavailable' }))
             .mockResolvedValueOnce(json(200, {
                 v: 1,
                 homeServerIdentityId: 'srv_home_b',
+                homeAccountId: 'home-account',
                 sealedHomeTokenBase64Url: sealCredentialPayload('must-not-be-consumed', keyPair.publicKey),
                 issuedAtMs: Date.now() - 500,
                 expiresAtMs: Date.now() + 120_000,
@@ -1110,7 +1177,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
 
         const result = await continueHomeLoginEnrollment({
             home: HOME_B,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: ASSERTION,
         });
         if (result.kind !== 'transport_unavailable' || !result.resume || !result.cancel) {
@@ -1125,7 +1192,6 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     it('does not let retained screen-unmount immunity outlive Account credential custody', async () => {
-        const keyPair = sodium.crypto_box_keypair();
         let initiatingScreenCancelled = false;
         let credentialCustodyIsCurrent = true;
         endpointFetchMock
@@ -1133,6 +1199,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
             .mockResolvedValueOnce(json(200, {
                 v: 1,
                 homeServerIdentityId: 'srv_home_b',
+                homeAccountId: 'home-account',
                 sealedHomeTokenBase64Url: sealCredentialPayload('must-not-be-consumed', keyPair.publicKey),
                 issuedAtMs: Date.now() - 500,
                 expiresAtMs: Date.now() + 120_000,
@@ -1140,7 +1207,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
 
         const result = await continueHomeLoginEnrollment({
             home: HOME_B,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: ASSERTION,
             shouldCancel: () => initiatingScreenCancelled,
             credentialCustodyIsCurrent: () => credentialCustodyIsCurrent,
@@ -1157,12 +1224,12 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     it('retains approval state across a transient resume and retries through a fresh transport', async () => {
-        const keyPair = sodium.crypto_box_keypair();
         endpointFetchMock
             .mockResolvedValueOnce(json(202, {
                 v: 1,
                 outcome: 'approval_required',
                 homeServerIdentityId: 'srv_home_b',
+                homeAccountId: 'home-account',
                 approvalId: 'approval-transient',
                 deviceLabel: 'Phone',
                 expiresAtMs: Date.now() + 60_000,
@@ -1171,14 +1238,15 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
             .mockResolvedValueOnce(json(200, {
                 v: 1,
                 homeServerIdentityId: 'srv_home_b',
-                sealedHomeTokenBase64Url: sealCredentialPayload('home-b-after-retry', keyPair.publicKey),
+                homeAccountId: 'home-account',
+                sealedHomeTokenBase64Url: sealCredentialPayload('home-b-after-retry', keyPair.publicKey, 'approval-transient'),
                 issuedAtMs: Date.now() - 500,
                 expiresAtMs: Date.now() + 120_000,
             }));
 
         const first = await continueHomeLoginEnrollment({
             home: HOME_B,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: ASSERTION,
         });
         expect(first).toMatchObject({ kind: 'approval_required', approvalId: 'approval-transient' });
@@ -1203,12 +1271,12 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     it('does not retry a terminal Home rejection', async () => {
-        const keyPair = sodium.crypto_box_keypair();
         endpointFetchMock
             .mockResolvedValueOnce(json(403, { error: 'approval_rejected' }))
             .mockResolvedValueOnce(json(200, {
                 v: 1,
                 homeServerIdentityId: 'srv_home_b',
+                homeAccountId: 'home-account',
                 sealedHomeTokenBase64Url: sealCredentialPayload('must-not-be-consumed', keyPair.publicKey),
                 issuedAtMs: Date.now() - 500,
                 expiresAtMs: Date.now() + 120_000,
@@ -1216,8 +1284,9 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
 
         const result = await continueHomeLoginEnrollment({
             home: HOME_B,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: ASSERTION,
+            approvedHomeAccountId: 'home-account',
             approvalId: 'approval-terminal',
         });
 
@@ -1232,15 +1301,15 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
         ['approval_invalid', 'failed'],
         ['invalid_audience', 'failed'],
     ] as const)('maps terminal %s without retry or credential mutation', async (error, kind) => {
-        const keyPair = sodium.crypto_box_keypair();
         endpointFetchMock
             .mockResolvedValueOnce(json(401, { error }))
             .mockResolvedValueOnce(json(200, { unexpected: true }));
 
         const result = await continueHomeLoginEnrollment({
             home: HOME_B,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: ASSERTION,
+            approvedHomeAccountId: 'home-account',
             approvalId: 'approval-terminal',
         });
 
@@ -1263,12 +1332,11 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     it('does not classify an arbitrary error containing expired as protocol expiry', async () => {
-        const keyPair = sodium.crypto_box_keypair();
         endpointFetchMock.mockResolvedValueOnce(json(401, { error: 'attacker_controlled_expired' }));
 
         const result = await continueHomeLoginEnrollment({
             home: HOME_B,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: ASSERTION,
         });
 
@@ -1288,7 +1356,6 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
         acquireIrohHomeRuntimeOriginMock.mockRejectedValueOnce(
             Object.assign(new Error('native unavailable'), { name: 'IrohError', code: 'unavailable' }),
         );
-        const keyPair = sodium.crypto_box_keypair();
         const home = {
             ...HOME_B,
             connectionDescriptor: {
@@ -1298,7 +1365,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
         };
         const result = await continueHomeLoginEnrollment({
             home,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: assertionForHome(home),
         });
 
@@ -1317,7 +1384,6 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
         acquireIrohHomeRuntimeOriginMock.mockRejectedValueOnce(
             Object.assign(new Error('identity mismatch'), { name: 'IrohError', code: 'identity_mismatch' }),
         );
-        const keyPair = sodium.crypto_box_keypair();
         const home = {
             ...HOME_B,
             connectionDescriptor: {
@@ -1331,7 +1397,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
 
         const result = await continueHomeLoginEnrollment({
             home,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: assertionForHome(home),
         });
 
@@ -1343,17 +1409,16 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     it('rejects malformed UTF-8 token bytes before persistence', async () => {
-        const keyPair = sodium.crypto_box_keypair();
         endpointFetchMock.mockResolvedValueOnce(json(200, {
             v: 1,
             homeServerIdentityId: 'srv_home_b',
-            sealedHomeTokenBase64Url: encodeBase64(
+            homeAccountId: 'home-account',
+            sealedHomeTokenBase64Url: sealRawCredential(
                 // A non-fatal decoder would replace 0xff and leave valid JSON.
-                encryptBox(new Uint8Array([
+                new Uint8Array([
                     0x7b, 0x22, 0x74, 0x6f, 0x6b, 0x65, 0x6e,
                     0x22, 0x3a, 0x22, 0xff, 0x22, 0x7d,
-                ]), keyPair.publicKey),
-                'base64url',
+                ]), keyPair.publicKey,
             ),
             issuedAtMs: Date.now() - 500,
             expiresAtMs: Date.now() + 120_000,
@@ -1361,7 +1426,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
 
         const result = await continueHomeLoginEnrollment({
             home: HOME_B,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: ASSERTION,
         });
 
@@ -1370,11 +1435,11 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     it('fails closed on a legacy credential wrapper with zero credential write or profile mutation', async () => {
-        const keyPair = sodium.crypto_box_keypair();
         endpointFetchMock.mockResolvedValueOnce(json(200, {
             v: 1,
             homeServerIdentityId: 'srv_home_b',
-            sealedHomeTokenBase64Url: sealLegacyCredentialPayload(
+            homeAccountId: 'home-account',
+            sealedHomeTokenBase64Url: sealInvalidCredentialPayload(
                 { credentials: { token: 'legacy-wrapped-token' } },
                 keyPair.publicKey,
             ),
@@ -1384,7 +1449,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
 
         const result = await continueHomeLoginEnrollment({
             home: HOME_B,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: ASSERTION,
         });
 
@@ -1395,11 +1460,11 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     it('rejects an unbound legacy credential envelope before persistence', async () => {
-        const keyPair = sodium.crypto_box_keypair();
         endpointFetchMock.mockResolvedValueOnce(json(200, {
             v: 1,
             homeServerIdentityId: 'srv_home_b',
-            sealedHomeTokenBase64Url: sealLegacyCredentialPayload(
+            homeAccountId: 'home-account',
+            sealedHomeTokenBase64Url: sealInvalidCredentialPayload(
                 { token: 'legacy-token', secret: 'legacy-secret' },
                 keyPair.publicKey,
             ),
@@ -1409,7 +1474,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
 
         const result = await continueHomeLoginEnrollment({
             home: HOME_B,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: ASSERTION,
         });
 
@@ -1434,18 +1499,18 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
             futureAuthority: true,
         }],
     ])('rejects sealed %s at the coupled redemption boundary', async (_label, payload) => {
-        const keyPair = sodium.crypto_box_keypair();
         endpointFetchMock.mockResolvedValueOnce(json(200, {
             v: 1,
             homeServerIdentityId: 'srv_home_b',
-            sealedHomeTokenBase64Url: sealLegacyCredentialPayload(payload, keyPair.publicKey),
+            homeAccountId: 'home-account',
+            sealedHomeTokenBase64Url: sealInvalidCredentialPayload(payload, keyPair.publicKey),
             issuedAtMs: Date.now() - 500,
             expiresAtMs: Date.now() + 120_000,
         }));
 
         const result = await continueHomeLoginEnrollment({
             home: HOME_B,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: ASSERTION,
         });
 
@@ -1455,10 +1520,10 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     it('keeps the sealed token bounded and fails closed on oversized material', async () => {
-        const keyPair = sodium.crypto_box_keypair();
         endpointFetchMock.mockResolvedValueOnce(json(200, {
             v: 1,
             homeServerIdentityId: 'srv_home_b',
+            homeAccountId: 'home-account',
             sealedHomeTokenBase64Url: encodeBase64(
                 new Uint8Array(ACCOUNT_DIRECTORY_MAX_SEALED_TOKEN_BYTES + 1).fill(1),
                 'base64url',
@@ -1469,8 +1534,9 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
 
         const result = await continueHomeLoginEnrollment({
             home: HOME_B,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: ASSERTION,
+            approvedHomeAccountId: 'home-account',
             approvalId: 'approval-9',
         });
 
@@ -1479,11 +1545,11 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     it('fails closed when decrypted credential plaintext exceeds the protocol bound', async () => {
-        const keyPair = sodium.crypto_box_keypair();
         endpointFetchMock.mockResolvedValueOnce(json(200, {
             v: 1,
             homeServerIdentityId: 'srv_home_b',
-            sealedHomeTokenBase64Url: sealLegacyCredentialPayload(
+            homeAccountId: 'home-account',
+            sealedHomeTokenBase64Url: sealInvalidCredentialPayload(
                 { token: 't'.repeat(ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES) },
                 keyPair.publicKey,
             ),
@@ -1493,7 +1559,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
 
         const result = await continueHomeLoginEnrollment({
             home: HOME_B,
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion: ASSERTION,
         });
 

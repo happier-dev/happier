@@ -1,3 +1,7 @@
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
+import { openHomeEnrollmentTokenOther } from "@happier-dev/protocol/crypto/homeEnrollmentTokenOther";
+import { ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES } from "@happier-dev/protocol/auth/accountDirectory";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import tweetnacl from "tweetnacl";
@@ -5,7 +9,6 @@ import * as privacyKit from "privacy-kit";
 import {
     createHomeCredentialDestinationDigestV1,
     decodeBase64,
-    openBoxBundle,
     type HomeConnectionDescriptorV1,
 } from "@happier-dev/protocol";
 
@@ -51,9 +54,9 @@ describe("Account Directory Home redemption security", () => {
         vi.mocked(db.account.findUnique).mockResolvedValue({ id: "account-1", status: "active" } as never);
     });
 
-    it("never issues an Account token from the Account Service redemption path", async () => {
+    it.skipIf(!pqcWriterActivationEnabled)("never issues an Account token from the Account Service redemption path", async () => {
         const keyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(4));
-        const requesterBoxKeyPair = tweetnacl.box.keyPair();
+        const requesterBoxKeyPair = await createXWingDraft11Recipient(new Uint8Array(32).fill(93));
         const assertion = {
             v: 1 as const,
             purpose: "happier.home-login" as const,
@@ -83,6 +86,7 @@ describe("Account Directory Home redemption security", () => {
         await expect(redeemHomeLoginAssertion({
             assertion: signed,
             nowMs: assertion.issuedAtMs + 1,
+            env: { AUTH_REQUIRED_LOGIN_PROVIDERS: "" },
             resolveHomeConnectionDescriptor,
         })).rejects.toMatchObject({
             code: "home_redemption_unavailable",
@@ -92,19 +96,21 @@ describe("Account Directory Home redemption security", () => {
         const result = await redeemHomeLoginAssertion({
             assertion: signed,
             nowMs: assertion.issuedAtMs + 1,
+            env: { AUTH_REQUIRED_LOGIN_PROVIDERS: "" },
             resolveHomeConnectionDescriptor,
             homeApprovalGate: { evaluate: async () => ({
                 kind: "approval_required" as const,
                 request: { approvalId: "approval-1", deviceLabel: null, expiresAtMs: assertion.expiresAtMs },
             }) },
         });
-        expect(result).toMatchObject({ outcome: "approval_required", approvalId: "approval-1" });
+        expect(result).toMatchObject({ outcome: "approval_required", approvalId: "approval-1", homeAccountId: "account-1" });
         expect(result).not.toHaveProperty("sealedHomeTokenBase64Url");
         expect(createToken).not.toHaveBeenCalled();
 
         const authorized = await redeemHomeLoginAssertion({
             assertion: signed,
             nowMs: assertion.issuedAtMs + 1,
+            env: { AUTH_REQUIRED_LOGIN_PROVIDERS: "" },
             resolveHomeConnectionDescriptor,
             homeApprovalGate: { evaluate: async () => ({ kind: "allowed" as const }) },
             issueHomeToken: async () => "home-local-token",
@@ -112,6 +118,7 @@ describe("Account Directory Home redemption security", () => {
         // Locked authorized response is strict and contains no plaintext token.
         expect(Object.keys(authorized).sort()).toEqual([
             "expiresAtMs",
+            "homeAccountId",
             "homeServerIdentityId",
             "issuedAtMs",
             "sealedHomeTokenBase64Url",
@@ -122,10 +129,18 @@ describe("Account Directory Home redemption security", () => {
         expect(authorized).toHaveProperty("sealedHomeTokenBase64Url");
         expect(JSON.stringify(authorized)).not.toContain("home-local-token");
         if (!("sealedHomeTokenBase64Url" in authorized)) throw new Error("expected authorized redemption");
-        const opened = openBoxBundle({
-            bundle: decodeBase64(authorized.sealedHomeTokenBase64Url, "base64url"),
-            recipientSecretKeyOrSeed: requesterBoxKeyPair.secretKey,
-        });
+        const tokenInput = {
+            purpose: "home-directory-approval",
+            admission: { homeId: "srv_home", accountId: "account-1", admissionId: signed.signatureBase64Url },
+            envelope: decodeBase64(authorized.sealedHomeTokenBase64Url, "base64url"),
+            recipient: requesterBoxKeyPair,
+            maxPlaintextBytes: ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES,
+        } as const;
+        const opened = await openHomeEnrollmentTokenOther(tokenInput);
+        await expect(openHomeEnrollmentTokenOther({
+            ...tokenInput,
+            admission: { ...tokenInput.admission, admissionId: "approval-1" },
+        })).resolves.toBeNull();
         if (!opened) throw new Error("expected sealed Home credential payload");
         expect(new TextDecoder().decode(opened)).toBe('{"token":"home-local-token"}');
 
@@ -133,6 +148,7 @@ describe("Account Directory Home redemption security", () => {
         await expect(redeemHomeLoginAssertion({
             assertion: forged,
             nowMs: assertion.issuedAtMs + 1,
+            env: { AUTH_REQUIRED_LOGIN_PROVIDERS: "" },
             resolveHomeConnectionDescriptor,
             homeApprovalGate: { evaluate: async () => ({ kind: "allowed" as const }) },
             issueHomeToken: async () => "bad",

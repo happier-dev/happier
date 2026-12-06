@@ -1,3 +1,16 @@
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { createHash } from "node:crypto";
+import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
+import { openBoxBundleWithSecretKey } from "@happier-dev/protocol/crypto/boxBundle";
+import { openHomeEnrollmentTokenOther } from "@happier-dev/protocol/crypto/homeEnrollmentTokenOther";
+import { ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_TOKEN_UTF8_BYTES } from "@happier-dev/protocol/auth/accountDirectory";
+import {
+    computeHomeQrBindingProofV2,
+    deriveHomeQrRendezvousSecretV2,
+    deriveHomeQrRendezvousVerifierV2,
+    openHomeQrProvisioningResponseV2,
+    sealHomeQrProvisioningResponseV2,
+} from "@happier-dev/protocol/crypto/qrProvisioningV2";
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
@@ -37,16 +50,13 @@ function createAccountKeypair() {
     };
 }
 
-function decryptTokenEncrypted(params: { tokenEncryptedBase64: string; recipientSecretKey: Uint8Array }): string | null {
-    const bundle = privacyKit.decodeBase64(params.tokenEncryptedBase64);
-    const ephemeralPublicKey = bundle.slice(0, tweetnacl.box.publicKeyLength);
-    const nonce = bundle.slice(tweetnacl.box.publicKeyLength, tweetnacl.box.publicKeyLength + tweetnacl.box.nonceLength);
-    const ciphertext = bundle.slice(tweetnacl.box.publicKeyLength + tweetnacl.box.nonceLength);
-    const opened = tweetnacl.box.open(ciphertext, nonce, ephemeralPublicKey, params.recipientSecretKey);
-    if (!opened) {
-        return null;
-    }
-    return new TextDecoder().decode(opened);
+async function createHomeQrKeypair(seed: number) {
+    const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(seed));
+    return {
+        recipient,
+        publicKeyRaw: recipient.publicKey,
+        publicKeyBase64: privacyKit.encodeBase64(recipient.publicKey),
+    };
 }
 
 const HOME_SERVER_IDENTITY_ID = "srv_account_auth_home";
@@ -129,6 +139,7 @@ describe("authRoutes (account auth request) (integration)", () => {
                 ACCOUNT_AUTH_REQUEST_TTL_SECONDS: "900",
                 HAPPIER_SERVER_IDENTITY_ID: HOME_SERVER_IDENTITY_ID,
                 METRICS_ENABLED: "true",
+                HAPPIER_FEATURE_AUTH_PAIRING__DESKTOP_QR_MOBILE_SCAN_ENABLED: "1",
             },
         });
     }, 120_000);
@@ -139,6 +150,7 @@ describe("authRoutes (account auth request) (integration)", () => {
         vi.unstubAllGlobals();
         await db.authPairingSession.deleteMany();
         await db.accountAuthRequest.deleteMany();
+        await db.artifact.deleteMany();
         await db.account.deleteMany();
     });
 
@@ -525,10 +537,88 @@ describe("authRoutes (account auth request) (integration)", () => {
         await app.close();
     });
 
-    it("returns authorized with encrypted token and no plaintext token from /v2/auth/account/request", async () => {
-        const { publicKeyRaw, secretKeyRaw, publicKeyBase64 } = createAccountKeypair();
+    it.skipIf(pqcWriterActivationEnabled)("keeps the existing Home QR registration active before token-writer activation", async () => {
+        const { publicKeyRaw, publicKeyBase64 } = createAccountKeypair();
+        const app = createTestApp();
+        authRoutes(app as any);
+        await app.ready();
 
+        const response = await app.inject({
+            method: "POST",
+            url: "/v2/auth/account/request",
+            payload: { publicKey: publicKeyBase64 },
+        });
+        expect(response.statusCode).toBe(200);
+        expect(response.json()).toEqual({ state: "requested" });
+        expect(await db.accountAuthRequest.findUnique({
+            where: { publicKey: privacyKit.encodeHex(publicKeyRaw) },
+        })).toMatchObject({ response: null, tokenEncrypted: null });
+
+        const protectedRequester = await createHomeQrKeypair(96);
+        const mismatch = await app.inject({
+            method: "POST",
+            url: "/v2/auth/account/request",
+            payload: { publicKey: protectedRequester.publicKeyBase64 },
+        });
+        expect(mismatch.statusCode).toBe(426);
+        expect(await db.accountAuthRequest.count()).toBe(1);
+    });
+
+    it.skipIf(!pqcWriterActivationEnabled)("continues only an already bound predecessor QR exchange after activation", async () => {
+        const { publicKeyRaw, publicKeyBase64, secretKeyRaw } = createAccountKeypair();
         const account = await db.account.create({
+            data: { publicKey: "qr-predecessor-continuation-account", encryptionMode: "plain" },
+            select: { id: true },
+        });
+        const approver = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
+            kind: "account", authority: "present_user",
+            authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+        });
+        const app = createTestApp();
+        authRoutes(app as any);
+        await app.ready();
+
+        const fresh = await app.inject({
+            method: "POST",
+            url: "/v2/auth/account/request",
+            payload: { publicKey: publicKeyBase64 },
+        });
+        expect(fresh.statusCode).toBe(426);
+        const pairId = await createDirectQrContext({ accountId: account.id, publicKeyBase64 });
+        const approved = await app.inject({
+            method: "POST",
+            url: "/v1/auth/account/response",
+            headers: { authorization: `Bearer ${approver}` },
+            payload: {
+                pairId,
+                publicKey: publicKeyBase64,
+                response: createProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: publicKeyRaw }),
+                homeServerIdentityId: HOME_SERVER_IDENTITY_ID,
+                responseKind: "tokenOnly",
+            },
+        });
+        expect(approved.statusCode, approved.body).toBe(200);
+        const continued = await app.inject({
+            method: "POST",
+            url: "/v2/auth/account/request",
+            payload: { publicKey: publicKeyBase64, pairId, homeServerIdentityId: HOME_SERVER_IDENTITY_ID },
+        });
+        expect(continued.statusCode).toBe(200);
+        const body = continued.json<{ state: string; tokenEncrypted: string }>();
+        expect(body.state).toBe("authorized");
+        expect(body).not.toHaveProperty("homeAccountId");
+        const plaintext = openBoxBundleWithSecretKey({
+            bundle: privacyKit.decodeBase64(body.tokenEncrypted),
+            recipientSecretKey: secretKeyRaw,
+        });
+        expect(plaintext).not.toBeNull();
+        await expect(auth.verifyToken(new TextDecoder().decode(plaintext!))).resolves.toMatchObject({ userId: account.id });
+    });
+
+    it.skipIf(!pqcWriterActivationEnabled).each(["plain", "e2ee"] as const)("returns the X-Wing token only to the exact admitted QR Home, Account and exchange (%s)", async (mode) => {
+        const { publicKeyRaw, recipient, publicKeyBase64 } = await createHomeQrKeypair(47);
+
+        const account = mode === "e2ee" ? await createCurrentE2eeAccount() : await db.account.create({
             data: { publicKey: `pk-${Date.now()}`, encryptionMode: "plain" },
             select: { id: true },
         });
@@ -547,13 +637,59 @@ describe("authRoutes (account auth request) (integration)", () => {
 
         const createRes = await app.inject({
             method: "POST",
-            url: "/v1/auth/account/request",
+            url: "/v2/auth/account/request",
             payload: { publicKey: publicKeyBase64 },
         });
         expect(createRes.statusCode).toBe(200);
 
-        const pairId = await createDirectQrPairing({ accountId: account.id, publicKeyBase64 });
-        const response = createProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: publicKeyRaw });
+        const pairId = Buffer.from(tweetnacl.randomBytes(32)).toString("base64url");
+        const qrSecret = tweetnacl.randomBytes(32);
+        const expiresAtMs = Date.now() + 60_000;
+        const started = await app.inject({
+            method: "POST",
+            url: "/v1/auth/pairing/start",
+            headers: { authorization: `Bearer ${token}` },
+            payload: {
+                direction: "requester_displays",
+                pairId,
+                secretHash: Buffer.from(deriveHomeQrRendezvousVerifierV2(qrSecret)).toString("base64url"),
+                expiresAtMs,
+            },
+        });
+        expect(started.statusCode, started.body).toBe(200);
+        const requested = await app.inject({
+            method: "POST",
+            url: "/v1/auth/pairing/request",
+            payload: {
+                pairId,
+                secret: Buffer.from(deriveHomeQrRendezvousSecretV2(qrSecret)).toString("base64url"),
+                publicKey: publicKeyBase64,
+                bindingProof: computeHomeQrBindingProofV2({
+                    direction: "requester_displays",
+                    pairId,
+                    homeServerIdentityId: HOME_SERVER_IDENTITY_ID,
+                    requesterPublicKey: publicKeyRaw,
+                    qrSecret,
+                    expiresAtMs,
+                }),
+                homeServerIdentityId: HOME_SERVER_IDENTITY_ID,
+                expiresAtMs,
+            },
+        });
+        expect(requested.statusCode, requested.body).toBe(200);
+        const material = mode === "e2ee"
+            ? { type: "dataKey" as const, key: tweetnacl.randomBytes(32), contentRoot: tweetnacl.randomBytes(32) }
+            : { type: "tokenOnly" as const };
+        const provisioningContext = {
+            direction: "requester_displays" as const,
+            pairId,
+            homeServerIdentityId: HOME_SERVER_IDENTITY_ID,
+            requesterPublicKey: publicKeyRaw,
+            qrSecret,
+            issuedAtMs: Date.now() - 1_000,
+            expiresAtMs,
+        };
+        const response = privacyKit.encodeBase64(sealHomeQrProvisioningResponseV2(provisioningContext, material, tweetnacl.randomBytes));
 
         const approveRes = await app.inject({
             method: "POST",
@@ -564,7 +700,7 @@ describe("authRoutes (account auth request) (integration)", () => {
                 publicKey: publicKeyBase64,
                 response,
                 homeServerIdentityId: HOME_SERVER_IDENTITY_ID,
-                responseKind: "tokenOnly",
+                responseKind: material.type,
             },
         });
         expect(approveRes.statusCode).toBe(200);
@@ -572,14 +708,15 @@ describe("authRoutes (account auth request) (integration)", () => {
         const authorizedRes = await app.inject({
             method: "POST",
             url: "/v2/auth/account/request",
-            payload: { publicKey: publicKeyBase64 },
+            payload: { publicKey: publicKeyBase64, pairId, homeServerIdentityId: HOME_SERVER_IDENTITY_ID },
         });
         expect(authorizedRes.statusCode).toBe(200);
         const json = authorizedRes.json() as any;
         expect(json.state).toBe("authorized");
+        expect(json.homeAccountId).toBe(account.id);
         expect(json.token).toBeUndefined();
         expect(typeof json.tokenEncrypted).toBe("string");
-        expect(typeof json.response).toBe("string");
+        expect(openHomeQrProvisioningResponseV2(provisioningContext, privacyKit.decodeBase64(json.response), Date.now())).toEqual(material);
 
         const repeatedPoll = await app.inject({
             method: "POST",
@@ -587,7 +724,7 @@ describe("authRoutes (account auth request) (integration)", () => {
             payload: { publicKey: publicKeyBase64 },
         });
         expect(repeatedPoll.statusCode).toBe(200);
-        expect(repeatedPoll.json()).toEqual(json);
+        expect(repeatedPoll.json()).toEqual({ state: "requested" });
 
         const exactBoundPoll = await app.inject({
             method: "POST",
@@ -602,6 +739,7 @@ describe("authRoutes (account auth request) (integration)", () => {
 
         for (const payload of [
             { publicKey: publicKeyBase64, pairId: "wrong-pair", homeServerIdentityId: HOME_SERVER_IDENTITY_ID },
+            { publicKey: (await createHomeQrKeypair(48)).publicKeyBase64, pairId, homeServerIdentityId: HOME_SERVER_IDENTITY_ID },
             { publicKey: publicKeyBase64, pairId, homeServerIdentityId: "srv_wrong_home" },
         ]) {
             const wrongBoundPoll = await app.inject({ method: "POST", url: "/v2/auth/account/request", payload });
@@ -611,7 +749,7 @@ describe("authRoutes (account auth request) (integration)", () => {
         }
 
         const persisted = await db.accountAuthRequest.findUnique({
-            where: { publicKey: privacyKit.encodeHex(publicKeyRaw) },
+            where: { publicKey: createHash("sha256").update(publicKeyRaw).digest("hex") },
             select: { response: true, responseAccountId: true, tokenEncrypted: true },
         });
         expect(persisted).toEqual({
@@ -620,8 +758,18 @@ describe("authRoutes (account auth request) (integration)", () => {
             tokenEncrypted: json.tokenEncrypted,
         });
 
-        const decryptedToken = decryptTokenEncrypted({ tokenEncryptedBase64: json.tokenEncrypted, recipientSecretKey: secretKeyRaw });
-        expect(decryptedToken).toBeTruthy();
+        const input = {
+            purpose: "qr-token",
+            admission: { homeId: HOME_SERVER_IDENTITY_ID, accountId: account.id, admissionId: pairId },
+            envelope: privacyKit.decodeBase64(json.tokenEncrypted),
+            maxPlaintextBytes: ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_TOKEN_UTF8_BYTES,
+            recipient,
+        } as const;
+        const plaintext = await openHomeEnrollmentTokenOther(input);
+        if (!plaintext) throw new Error("Expected token for the verified QR exchange");
+        const decryptedToken = new TextDecoder().decode(plaintext);
+        await expect(openHomeEnrollmentTokenOther({ ...input, admission: { ...input.admission, accountId: "wrong-account" } }))
+            .resolves.toBeNull();
         expect((await auth.verifyToken(decryptedToken!))?.authenticationEvidence).toBeUndefined();
 
         const whoamiRes = await app.inject({

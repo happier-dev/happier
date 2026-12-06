@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -39,7 +40,7 @@ function features(boundQrV2: unknown): FeaturesResponse {
 }
 
 function requested(overrides: Partial<Extract<DirectHomeQrPairingStatus, { state: 'requested' }>> = {}) {
-  const requesterPublicKey = new Uint8Array(32).fill(8);
+  const requesterPublicKey = new Uint8Array(1216).fill(8);
   return {
     state: 'requested' as const,
     pairId: 'pair-1',
@@ -370,7 +371,7 @@ describe('direct Home QR lifecycle', () => {
 
   it.each([
     ['malformed status', { ...requested(), extra: true }],
-    ['noncanonical requester key', requested({ requestedPublicKey: encodeBase64(new Uint8Array(32).fill(8)).replace(/={1,2}$/u, '') })],
+    ['noncanonical requester key', requested({ requestedPublicKey: encodeBase64(new Uint8Array(1216).fill(8)).replace(/={1,2}$/u, '') })],
     ['wrong pair', requested({ pairId: 'pair-other' })],
     ['wrong Home', requested({ homeServerIdentityId: 'srv_other' })],
     ['wrong expiry', requested({ expiresAt: new Date(NOW + 59_999).toISOString() })],
@@ -386,7 +387,7 @@ describe('direct Home QR lifecycle', () => {
 });
 
 describe('runDirectHomeQrCompletion (approver completion for a requester-displayed QR)', () => {
-  const requesterPublicKey = new Uint8Array(32).fill(8);
+  const requesterPublicKey = new Uint8Array(1216).fill(8);
   function approverRun(h: ReturnType<typeof harness>) {
     return runDirectHomeQrCompletion({
       direction: 'requester_displays',
@@ -395,7 +396,7 @@ describe('runDirectHomeQrCompletion (approver completion for a requester-display
       qrSecret: new Uint8Array(32).fill(7),
       issuedAtMs: NOW,
       expiresAtMs: NOW + 60_000,
-      expectedRequesterPublicKey: requesterPublicKey,
+      expectedRequesterKeyCommitment: new Uint8Array(createHash('sha256').update(requesterPublicKey).digest()),
       adapters: h.adapters,
       signal: new AbortController().signal,
     });

@@ -1,12 +1,10 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import type { IModal } from '@/modal';
 import type { AuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
-import { deriveHomeQrBindingKeyV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
-import { sealTerminalProvisioningV3TokenOnlyPayload } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
+import { makeAuthorizedHomeQrResponseForTests } from '@/auth/flows/homeQrTokenResponse.testkit';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { installTokenStorageWebPlatformMocks, installTokenStorageTestIsolation } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
@@ -17,7 +15,6 @@ import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRunt
 import { createAccountTokenForTests, createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 import { waitForNetworkResponseForTests } from '@/dev/testkit/mocks/runtimeFetch';
-import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { t } from '@/text';
 
 installTokenStorageWebPlatformMocks();
@@ -55,7 +52,6 @@ const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
 const { parseHomeQrInviteDeepLink } = await import('@/auth/pairing/pairingUrl');
-const { encryptBox } = await import('@/encryption/libsodium');
 const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { RestoreQrView } = await import('./RestoreQrView');
 
@@ -106,19 +102,11 @@ function readRenderedQrLink(screen: Awaited<ReturnType<typeof renderScreen>>): s
     return screen.findByTestId('restore-requester-qr')?.findAll(node => typeof node.props.link === 'string')[0]?.props.link;
 }
 
-function authorized(token = enrolledToken) {
+let registeredPublicKey = '';
+async function authorized(token = enrolledToken) {
     const parsed = parseHomeQrInviteDeepLink(link);
     if (!parsed || parsed.invite.direction !== 'requester_displays') throw new Error('Expected generated requester QR');
-    const invite = parsed.invite;
-    const publicKey = decodeBase64(invite.requesterPublicKeyBase64Url, 'base64url');
-    return Response.json({ state: 'authorized',
-        tokenEncrypted: encodeBase64(encryptBox(new TextEncoder().encode(token), publicKey)),
-        response: encodeBase64(sealTerminalProvisioningV3TokenOnlyPayload({
-            terminalEphemeralPublicKey: publicKey,
-            pairingSecret: deriveHomeQrBindingKeyV2(decodeBase64(invite.qrSecretBase64Url, 'base64url')),
-            createdAtMs: invite.issuedAtMs, expiresAtMs: invite.expiresAtMs, randomBytes: tweetnacl.randomBytes,
-        })),
-    });
+    return Response.json(await makeAuthorizedHomeQrResponseForTests(parsed.invite, registeredPublicKey, token));
 }
 
 beforeEach(async () => {
@@ -135,7 +123,7 @@ beforeEach(async () => {
     focusedProfileId = await homes.addHome({ name: 'Focused Home', serverUrl: 'https://focused-home.test' });
     await seedHome();
     poll = createDeferred<Response>(); heldResponses.push(poll);
-    link = ''; registerCount = 0; registered = true; pendingCodeStart = null; approvalPollSignal = null;
+    link = ''; registeredPublicKey = ''; registerCount = 0; registered = true; pendingCodeStart = null; approvalPollSignal = null;
     setRuntimeFetch(async (input, init) => {
         const url = new URL(input instanceof Request ? input.url : String(input));
         if (url.origin !== descriptor.canonicalServerUrl) return homes.request(input, init);
@@ -149,6 +137,9 @@ beforeEach(async () => {
             if (body && typeof body === 'object' && 'pairId' in body) {
                 approvalPollSignal = init?.signal ?? null;
                 return waitForNetworkResponseForTests(poll.promise, init?.signal);
+            }
+            if (body && typeof body === 'object' && 'publicKey' in body && typeof body.publicKey === 'string') {
+                registeredPublicKey = body.publicKey;
             }
             if (pendingCodeStart) return waitForNetworkResponseForTests(pendingCodeStart, init?.signal);
             return Response.json({ state: 'requested' });
@@ -200,7 +191,7 @@ describe('RestoreQrView known-target requester QR', () => {
         expect(details?.props.accessibilityState).toMatchObject({ expanded: false });
         await act(async () => details?.props.onPress());
         expect(screen.getTextContent()).toContain(t('connect.pairingLinkSecurityWarning'));
-        expect(screen.findByTestId('restore-requester-link-value')?.props.children).toBe(link);
+        expect(screen.findByTestId('restore-requester-link-value')?.props.value).toBe(link);
         await screen.pressByTestIdAsync('restore-requester-link-copy');
         expect(boundary.copy).toHaveBeenCalledWith(link);
     });
@@ -214,12 +205,12 @@ describe('RestoreQrView known-target requester QR', () => {
         expect(readRenderedQrLink(screen)).toBeUndefined();
         expect(screen.getTextContent()).toContain(t('connect.pairingQrTooLargeBody'));
         await screen.pressByTestIdAsync('restore-requester-link-details');
-        const disclosed = screen.findByTestId('restore-requester-link-value')?.props.children;
+        const disclosed = screen.findByTestId('restore-requester-link-value')?.props.value;
         expect(parseHomeQrInviteDeepLink(disclosed)?.invite.home.endpoints).toHaveLength(16);
     });
     it('removes the secret-bearing disclosure after terminal success', async () => {
         const screen = await mount({ entryIntent: 'add_home' });
-        await act(async () => poll.resolve(authorized()));
+        await act(async () => poll.resolve(await authorized()));
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('connect.homeAddedPreservedFocusBody')));
         expect(screen.findByTestId('restore-requester-link-details')).toBeNull();
         expect(screen.findByTestId('restore-requester-link')).toBeNull();
@@ -227,7 +218,7 @@ describe('RestoreQrView known-target requester QR', () => {
     it('keeps Approved visible until its entrance settles before navigating Home', async () => {
         const screen = await mount();
         boundary.holdTiming = true;
-        await act(async () => poll.resolve(authorized()));
+        await act(async () => poll.resolve(await authorized()));
         await vi.waitFor(() => expect(screen.findByTestId('restore-requester-approved')).not.toBeNull());
         expect(boundary.replace).not.toHaveBeenCalled();
         expect(boundary.heldTiming).toHaveLength(1);
@@ -273,7 +264,7 @@ describe('RestoreQrView known-target requester QR', () => {
             return requestLock(...args);
         });
         try {
-            await act(async () => poll.resolve(authorized()));
+            await act(async () => poll.resolve(await authorized()));
             await vi.waitFor(() => expect(boundary.preventRemove).toHaveBeenLastCalledWith(true));
             expect(wayIds()).toEqual(approvedWays);
             await act(async () => reloadCatalog());
@@ -293,7 +284,7 @@ describe('RestoreQrView known-target requester QR', () => {
             return requestLock(...args);
         });
         try {
-            await act(async () => poll.resolve(authorized()));
+            await act(async () => poll.resolve(await authorized()));
             await vi.waitFor(() => expect(boundary.preventRemove).toHaveBeenLastCalledWith(true));
             expect(onNavigationLockChange).toHaveBeenCalledWith(true);
             expect(screen.findByTestId('restore-requester-cancel')).toBeNull();
@@ -369,7 +360,7 @@ describe('RestoreQrView known-target requester QR', () => {
     });
     it('opens the exact adopted Home and enters the shell for enter_home', async () => {
         await mount();
-        await act(async () => poll.resolve(authorized()));
+        await act(async () => poll.resolve(await authorized()));
         await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith('/'));
         expect(profiles.getActiveServerSnapshot().serverId).toBe(profiles.resolveServerProfileScopeIdForIdentifier(profileId));
         expect(await TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl,
@@ -389,7 +380,7 @@ describe('RestoreQrView known-target requester QR', () => {
         boundary.alertAsync.mockImplementationOnce(async (_title, _message, buttons) => {
             buttons?.find(button => button.style !== 'cancel')?.onPress?.();
         });
-        await act(async () => poll.resolve(authorized()));
+        await act(async () => poll.resolve(await authorized()));
         await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith('/'));
         expect(refused).toBe(true);
         expect(boundary.alertAsync).toHaveBeenCalledOnce();
@@ -397,7 +388,7 @@ describe('RestoreQrView known-target requester QR', () => {
     });
     it('returns to the shell without switching focus for add_home', async () => {
         const screen = await mount({ entryIntent: 'add_home' });
-        await act(async () => poll.resolve(authorized()));
+        await act(async () => poll.resolve(await authorized()));
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('connect.homeAddedPreservedFocusBody')));
         expect(profiles.getActiveServerSnapshot().serverId).toBe(focusedProfileId);
         expect(boundary.replace).not.toHaveBeenCalled();

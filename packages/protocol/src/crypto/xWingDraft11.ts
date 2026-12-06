@@ -1,4 +1,6 @@
-import { XWING_DRAFT11_SEED_BYTES } from './encryptedDataKeyEnvelopeFormatV1.js';
+import { decodeBase64, encodeBase64 } from './base64.js';
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES, XWING_DRAFT11_SEED_BYTES } from './encryptedDataKeyEnvelopeFormatV1.js';
+import { isValidBoxBundlePublicKey } from './boxPublicKeyValidation.js';
 import type { XWingDraft11Kem, XWingDraft11Recipient } from './xWingBoxV1.js';
 
 async function loadKem() {
@@ -14,4 +16,16 @@ export async function loadXWingDraft11(): Promise<XWingDraft11Kem> {
 export async function createXWingDraft11Recipient(seed: Uint8Array): Promise<XWingDraft11Recipient> {
   if (seed.length !== XWING_DRAFT11_SEED_BYTES) throw new Error('Invalid X-Wing recipient seed length');
   return (await loadKem()).keygen(seed);
+}
+
+export function readXWingDraft11PublicKeyBase64(value: string): Uint8Array | null {
+  if (value.length !== 4 * Math.ceil(XWING_DRAFT11_PUBLIC_KEY_BYTES / 3)) return null;
+  try {
+    const bytes = decodeBase64(value, 'base64');
+    if (bytes.length !== XWING_DRAFT11_PUBLIC_KEY_BYTES || encodeBase64(bytes, 'base64') !== value) return null;
+    // Draft-11 places the X25519 component after the ML-KEM public key.
+    return isValidBoxBundlePublicKey(bytes.subarray(bytes.length - 32)) ? bytes : null;
+  } catch {
+    return null;
+  }
 }

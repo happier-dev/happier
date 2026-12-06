@@ -1,8 +1,7 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
-import { deriveHomeQrBindingKeyV2} from '@happier-dev/protocol/crypto/qrProvisioningV2';
-import { sealTerminalProvisioningV3TokenOnlyPayload} from '@happier-dev/protocol/crypto/terminalProvisioningV2';
+import { makeAuthorizedHomeQrResponseForTests } from '@/auth/flows/homeQrTokenResponse.testkit';
 import { encodeTerminalConnectLinkV4Payload } from '@happier-dev/protocol/auth/terminalConnectLinkV4';
 import { renderScreen } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -10,8 +9,7 @@ import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { buildHomeQrInviteDeepLink } from '@/auth/pairing/pairingUrl';
-import { decodeBase64, encodeBase64 } from '@/encryption/base64';
-import { encryptBox } from '@/encryption/libsodium';
+import { encodeBase64 } from '@/encryption/base64';
 import { adoptHomeProfile, getActiveServerId, setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { AccountDirectorySession } from '@/sync/domains/accountDirectory/accountDirectorySession';
 import { resumeAccountServicePostAuth, type AccountPostAuthResult } from '@/sync/ops/accountDirectory/completeAccountServicePostAuth';
@@ -119,14 +117,7 @@ it('resumes no-Homes recovery only after exact QR credentials commit, without en
         if (path === '/v2/auth/account/request') {
             const body = JSON.parse(String(init?.body));
             if (!body.pairId) return json({});
-            const publicKey = decodeBase64(body.publicKey);
-            return json({ state: 'authorized',
-                tokenEncrypted: encodeBase64(encryptBox(new TextEncoder().encode(fixture.token), publicKey)),
-                response: encodeBase64(sealTerminalProvisioningV3TokenOnlyPayload({
-                    terminalEphemeralPublicKey: publicKey, pairingSecret: deriveHomeQrBindingKeyV2(secret),
-                    createdAtMs: issuedAtMs, expiresAtMs, randomBytes: tweetnacl.randomBytes,
-                })),
-            });
+            return json(await makeAuthorizedHomeQrResponseForTests(invite, body.publicKey, fixture.token));
         }
         return fixture.request(endpoint, path, init);
     });

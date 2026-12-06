@@ -1,6 +1,7 @@
 import { z } from "zod/mini";
 import { sanitizeDeviceLabel } from '@happier-dev/protocol/auth/deviceLabel';
-import tweetnacl from "tweetnacl";
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { getHomeEnrollmentTokenRecipientProfile, readHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import * as privacyKit from "privacy-kit";
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { HOME_QR_CONSUME_INTENTS, HomeQrPairingStatusV2Schema, verifyHomeQrRendezvousSecretV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
@@ -146,7 +147,7 @@ export function registerPairingAuthRoutes(app: Fastify): void {
     const requestBody = z.strictObject({
         pairId: z.string().check(z.minLength(1), z.maxLength(128)),
         secret: canonicalBase64Url32,
-        publicKey: z.string().check(z.minLength(1), z.maxLength(256)),
+        publicKey: z.string().check(z.maxLength(4 * Math.ceil(XWING_DRAFT11_PUBLIC_KEY_BYTES / 3))),
         bindingProof: canonicalBase64Url32,
         homeServerIdentityId: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
         expiresAtMs: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),
@@ -170,6 +171,7 @@ export function registerPairingAuthRoutes(app: Fastify): void {
                     403: z.union([wrongHome, wrongExpiry]),
                     404: notFound,
                     409: alreadyRequested,
+                    426: clientUpdateRequired,
                     503: serverIdentityUnavailable,
                 },
             },
@@ -184,16 +186,8 @@ export function registerPairingAuthRoutes(app: Fastify): void {
             }
 
             const publicKeyRaw = String(request.body.publicKey);
-            let publicKeyBytes: Uint8Array<ArrayBuffer>;
-            try {
-                publicKeyBytes = privacyKit.decodeBase64(publicKeyRaw);
-            } catch {
-                return reply.code(401).send({ error: "Invalid public key" });
-            }
-            if (
-                publicKeyBytes.length !== tweetnacl.box.publicKeyLength
-                || privacyKit.encodeBase64(publicKeyBytes) !== publicKeyRaw
-            ) {
+            const recipient = readHomeEnrollmentTokenRecipient(publicKeyRaw);
+            if (!recipient) {
                 return reply.code(401).send({ error: "Invalid public key" });
             }
 
@@ -223,6 +217,11 @@ export function registerPairingAuthRoutes(app: Fastify): void {
             }
 
             const bindingProof = String(request.body.bindingProof);
+            if (recipient.profile !== getHomeEnrollmentTokenRecipientProfile()) {
+                return session.requestedPublicKey === publicKeyRaw && session.requestedBindingProof === bindingProof
+                    ? reply.send({ state: "requested" })
+                    : reply.code(426).send({ error: "client_update_required" });
+            }
             const deviceLabel = sanitizeDeviceLabel(request.body.deviceLabel);
             const updated = await db.authPairingSession.updateMany({
                 where: {
@@ -287,7 +286,11 @@ export function registerPairingAuthRoutes(app: Fastify): void {
             if (!session.requestedPublicKey && !session.requestedBindingProof) {
                 return reply.send({ state: "pending", pairId: session.id, expiresAt: session.expiresAt.toISOString() });
             }
-            if (!session.requestedPublicKey || !session.requestedBindingProof) {
+            if (
+                !session.requestedPublicKey
+                || !readHomeEnrollmentTokenRecipient(session.requestedPublicKey)
+                || !session.requestedBindingProof
+            ) {
                 return reply.code(404).send({ error: "not_found" });
             }
 

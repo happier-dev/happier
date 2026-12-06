@@ -4,17 +4,23 @@ import { join } from 'node:path';
 
 import {
   createHomeCredentialDestinationDigestV1,
-  decodeBase64,
   encodeBase64,
   type AccountDirectoryHomeEntryV1,
 } from '@happier-dev/protocol';
+import {
+  ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES,
+  getHomeLoginAdmissionId,
+  type HomeLoginAssertionV1,
+} from '@happier-dev/protocol/auth/accountDirectory';
+import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import { sealHomeEnrollmentTokenOther } from '@happier-dev/protocol/crypto/homeEnrollmentTokenOther';
+import { readHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { libsodiumEncryptForPublicKey } from '@/api/encryption';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { updateSettings, type StoredCredentials } from '@/persistence';
 import { captureConsoleText } from '@/testkit/logger/captureOutput';
@@ -483,26 +489,44 @@ async function configureProductionJourney(options: Readonly<{
     }
     if (url.endsWith('/v1/auth/home-login')) {
       redemptions += 1;
-      redeemedAssertions.push((JSON.parse(String(init?.body)) as { assertion: unknown }).assertion);
+      const redemption = JSON.parse(String(init?.body)) as { assertion: HomeLoginAssertionV1; approvalId?: string };
+      redeemedAssertions.push(redemption.assertion);
+      const recipient = readHomeEnrollmentTokenRecipient(requesterPublicKeyBase64);
+      if (!recipient) throw new Error('Invalid CLI Home-login test requester key');
+      const homeAccountId = 'account-1';
+      const account = recipient.profile === 'xwing-other' ? { homeAccountId } : {};
       if (redemptions === 1 && !options.immediateRedemption) {
         resolveApproval();
         return Response.json({
           v: 1,
           outcome: 'approval_required',
           homeServerIdentityId: home.homeServerIdentityId,
+          ...account,
           approvalId: 'approval-1',
           deviceLabel: null,
           expiresAtMs: nowMs + 60_000,
-        });
+        }, { status: 202 });
       }
       const plaintext = new TextEncoder().encode(JSON.stringify({ token: options.homeToken ?? 'home-token' }));
+      const envelope = recipient.profile === 'xwing-other'
+        ? await sealHomeEnrollmentTokenOther({
+            purpose: 'home-directory-approval',
+            admission: {
+              homeId: home.homeServerIdentityId,
+              accountId: homeAccountId,
+              admissionId: getHomeLoginAdmissionId(redemption.assertion, redemption.approvalId),
+            },
+            plaintext,
+            maxPlaintextBytes: ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES,
+            recipientPublicKey: recipient.publicKey,
+            randomBytes: tweetnacl.randomBytes,
+          })
+        : sealBoxBundle({ plaintext, recipientPublicKey: recipient.publicKey, randomBytes: tweetnacl.randomBytes });
       return Response.json({
         v: 1,
         homeServerIdentityId: home.homeServerIdentityId,
-        sealedHomeTokenBase64Url: encodeBase64(
-          libsodiumEncryptForPublicKey(plaintext, decodeBase64(requesterPublicKeyBase64, 'base64')),
-          'base64url',
-        ),
+        ...account,
+        sealedHomeTokenBase64Url: encodeBase64(envelope, 'base64url'),
         issuedAtMs: nowMs + 1_000,
         expiresAtMs: nowMs + 30_000,
       });

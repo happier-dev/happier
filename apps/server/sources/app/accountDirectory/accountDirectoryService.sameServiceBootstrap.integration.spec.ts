@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import tweetnacl from "tweetnacl";
 
 import { encodeBase64 } from "@happier-dev/protocol";
+import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from "@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
@@ -132,9 +133,17 @@ describe("Account Directory same-service Home bootstrap (integration)", () => {
             Buffer.from(resolveAccountDirectorySigningKeyPair(process.env).publicKey),
         );
 
-        // The unchanged assertion corridor is immediately usable: the existing
-        // mint owner accepts the bootstrapped entry and signs with the pinned key.
-        const clientBox = tweetnacl.box.keyPair();
+        const profile = getHomeEnrollmentTokenRecipientProfile();
+        const clientBox = await createHomeEnrollmentTokenRecipient(profile, tweetnacl.randomBytes);
+        const wrongProfile = await createHomeEnrollmentTokenRecipient(
+            profile === "xwing-other" ? "box-bundle" : "xwing-other",
+            tweetnacl.randomBytes,
+        );
+        await expect(mintAccountHomeLoginAssertion({
+            accountId: account.id,
+            homeServerIdentityId: serverIdentityId,
+            clientBoxPublicKeyBase64: encodeBase64(wrongProfile.publicKey, "base64"),
+        })).rejects.toMatchObject({ code: "invalid_client_key" });
         const assertion = await mintAccountHomeLoginAssertion({
             accountId: account.id,
             homeServerIdentityId: serverIdentityId,

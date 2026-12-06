@@ -1,3 +1,4 @@
+import { makeAuthorizedHomeQrResponseForTests } from '@/auth/flows/homeQrTokenResponse.testkit';
 import { randomFillSync } from 'node:crypto';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -5,7 +6,6 @@ import tweetnacl from 'tweetnacl';
 import {
     computeHomeQrBindingProofV2,
     deriveHomeQrRendezvousSecretV2,
-    sealHomeQrProvisioningResponseV2,
     type HomeQrInviteV2,
 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 import { HomeConnectionDescriptorV1Schema, type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
@@ -28,7 +28,6 @@ const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { buildHomeQrInviteDeepLink, parseHomeQrInviteDeepLink } = await import('@/auth/pairing/pairingUrl');
-const { encryptBox } = await import('@/encryption/libsodium');
 const { useReversePairingSession } = await import('./useReversePairingSession');
 
 const descriptor = HomeConnectionDescriptorV1Schema.parse({
@@ -136,26 +135,20 @@ function readyInvite(hook: Awaited<ReturnType<typeof mount>>): HomeQrInviteV2 {
     return parsed.invite;
 }
 
-function authorized(
+function registeredRequesterKey(invite: HomeQrInviteV2): string {
+    const registration = requestsFor('/v1/auth/pairing/request').find(({ body }) => body.pairId === invite.pairId)
+        ?? requestsFor('/v2/auth/account/request').find(({ body }) => !('pairId' in body));
+    const publicKey = registration?.body.publicKey;
+    if (typeof publicKey !== 'string') throw new Error('Expected the registered requester key');
+    return publicKey;
+}
+
+async function authorized(
     invite: HomeQrInviteV2,
     token: string,
-    material: Parameters<typeof sealHomeQrProvisioningResponseV2>[1] = { type: 'tokenOnly' },
-): Response {
-    if (invite.direction !== 'requester_displays') throw new Error('Expected requester-displayed invite');
-    const publicKey = decodeBase64(invite.requesterPublicKeyBase64Url, 'base64url');
-    return json(200, {
-        state: 'authorized',
-        tokenEncrypted: encodeBase64(encryptBox(new TextEncoder().encode(token), publicKey)),
-        response: encodeBase64(sealHomeQrProvisioningResponseV2({
-            direction: invite.direction,
-            pairId: invite.pairId,
-            homeServerIdentityId: invite.home.homeServerIdentityId,
-            requesterPublicKey: publicKey,
-            qrSecret: decodeBase64(invite.qrSecretBase64Url, 'base64url'),
-            issuedAtMs: invite.issuedAtMs,
-            expiresAtMs: invite.expiresAtMs,
-        }, material, tweetnacl.randomBytes)),
-    });
+    material: Parameters<typeof makeAuthorizedHomeQrResponseForTests>[3] = { type: 'tokenOnly' },
+): Promise<Response> {
+    return json(200, await makeAuthorizedHomeQrResponseForTests(invite, registeredRequesterKey(invite), token, material));
 }
 
 beforeEach(async () => {
@@ -213,7 +206,7 @@ describe('useReversePairingSession', () => {
         }));
         await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('ready'));
         const newToken = tokenForAccount(responseAccountId, 'current');
-        heldResponses[0]!.resolve(authorized(readyInvite(hook), newToken, { type: 'dataKey', key, contentRoot }));
+        heldResponses[0]!.resolve(await authorized(readyInvite(hook), newToken, { type: 'dataKey', key, contentRoot }));
 
         await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe(phase));
         expect(await TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, scope)).toEqual(
@@ -278,7 +271,7 @@ describe('useReversePairingSession', () => {
             await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('ready'));
             const invite = readyInvite(hook);
             if (invite.direction !== 'requester_displays') throw new Error('Expected a requester-displayed code');
-            const publicKey = encodeBase64(decodeBase64(invite.requesterPublicKeyBase64Url, 'base64url'));
+            const publicKey = registeredRequesterKey(invite);
             const registrations = requestsFor('/v2/auth/account/request').filter(request => !('pairId' in request.body));
             expect(registrations).toEqual([
                 expect.objectContaining({ body: { publicKey }, token: null }),
@@ -370,7 +363,7 @@ describe('useReversePairingSession', () => {
         const hook = await mount();
         await vi.waitFor(() => expect(http.poll).toHaveBeenCalledOnce());
         const invite = readyInvite(hook);
-        const response = await authorized(invite, 'unclaimed-home-token').json();
+        const response = await (await authorized(invite, 'unclaimed-home-token')).json();
         await act(async () => heldResponses[0]!.resolve(json(200, { ...response, response: 'AA==' })));
         await vi.waitFor(() => expect(hook.getCurrent().presentation).toEqual({
             phase: 'invalid', descriptor, reason: 'unknown_pairing_envelope',
@@ -393,11 +386,11 @@ describe('useReversePairingSession', () => {
         const focused = await profiles.upsertServerProfile({ serverUrl: 'https://another-home.example.test', source: 'manual' });
         await profiles.setActiveServerId(focused.id);
         const focusBefore = profiles.getActiveServerSnapshot();
-        await act(async () => heldResponses[0]!.resolve(authorized(invite, 'known-home-token')));
+        await act(async () => heldResponses[0]!.resolve(await authorized(invite, 'known-home-token')));
         await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('succeeded'));
         const qrSecret = decodeBase64(invite.qrSecretBase64Url, 'base64url');
         if (invite.direction !== 'requester_displays') throw new Error('Expected reverse invite');
-        const publicKey = decodeBase64(invite.requesterPublicKeyBase64Url, 'base64url');
+        const publicKey = decodeBase64(registeredRequesterKey(invite));
         expect(requestsFor('/v1/auth/pairing/request')[0]).toMatchObject({
             origin: descriptor.canonicalServerUrl, token: null,
             body: {
@@ -426,7 +419,7 @@ describe('useReversePairingSession', () => {
         const hook = await mount(() => painted);
         await vi.waitFor(() => expect(http.poll).toHaveBeenCalledOnce());
         const invite = readyInvite(hook);
-        await act(async () => heldResponses[0]!.resolve(authorized(invite, 'known-home-token')));
+        await act(async () => heldResponses[0]!.resolve(await authorized(invite, 'known-home-token')));
         await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('adding'));
         const readCredentials = () => TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, { serverId: descriptor.homeServerIdentityId });
         await expect(readCredentials()).resolves.toBeNull();
@@ -443,7 +436,7 @@ describe('useReversePairingSession', () => {
         const signal = requestsFor('/v2/auth/account/request')[1]?.signal;
         await hook.unmount();
         expect(signal?.aborted).toBe(false);
-        await act(async () => heldResponses[0]!.resolve(authorized(invite, 'immutable-home-token')));
+        await act(async () => heldResponses[0]!.resolve(await authorized(invite, 'immutable-home-token')));
         await vi.waitFor(async () => expect(await TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, {
             serverId: descriptor.homeServerIdentityId,
         })).toEqual({ token: 'immutable-home-token' }));
@@ -552,7 +545,7 @@ describe('useReversePairingSession', () => {
             storage.store.set(key, JSON.stringify(concurrentWinner));
             ownershipChanged = true;
         });
-        await act(async () => heldResponses[0]!.resolve(authorized(invite, credential.token)));
+        await act(async () => heldResponses[0]!.resolve(await authorized(invite, credential.token)));
         await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('retryable_error'));
         expect(ownershipChanged).toBe(true);
         expect(hook.getCurrent().presentation).toMatchObject({

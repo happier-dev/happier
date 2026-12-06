@@ -1,7 +1,9 @@
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
-import { HOME_LOGIN_APPROVAL_DECISION_HTTP_PATH_V1, HOME_LOGIN_APPROVALS_HTTP_PATH_V1 } from "@happier-dev/protocol";
+import { HOME_LOGIN_APPROVAL_DECISION_HTTP_PATH_V1, HOME_LOGIN_APPROVALS_HTTP_PATH_V1, encodeBase64 } from "@happier-dev/protocol";
+
+import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
 
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { db } from "@/storage/db";
@@ -32,7 +34,7 @@ function createTestApp() {
 const APPROVAL_ENV = { HAPPIER_HOME_DEVICE_APPROVAL_REQUIRED: "1" } as const;
 
 const baseRowFacts = {
-    requesterBoxPublicKeyBase64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    requesterBoxPublicKeyBase64: encodeBase64((await createXWingDraft11Recipient(new Uint8Array(32).fill(5))).publicKey),
     approvalBindingProof: "approval-binding-proof-1",
     issuerServerIdentityId: "srv_issuer",
     issuerSubjectId: "issuer-subject-1",

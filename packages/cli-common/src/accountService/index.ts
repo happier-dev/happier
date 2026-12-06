@@ -1,6 +1,26 @@
 import { OpenedAccountDirectoryHomeEntryV1Schema, type OpenedAccountDirectoryHomeEntryV1 } from '@happier-dev/protocol/auth/openedAccountDirectoryHome';
 import type { HomeSignInServicePolicyV1 } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
-import { createHomeCredentialDestinationDigestV1, createHomeCredentialDestinationV1, isHomeCredentialDestinationAllowedV1, type AccountDirectoryMeResponseV1, type HomeConnectionDescriptorV1, type HomeCredentialDestinationSelectionV1, type HomeLoginAssertionV1, type HomeLoginRedemptionResultV1 } from '@happier-dev/protocol/auth/accountDirectory';
+import {
+  ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES,
+  createHomeCredentialDestinationDigestV1,
+  createHomeCredentialDestinationV1,
+  getHomeLoginAdmissionId,
+  HomeLoginCredentialPayloadV1Schema,
+  isHomeCredentialDestinationAllowedV1,
+  type AccountDirectoryMeResponseV1,
+  type HomeConnectionDescriptorV1,
+  type HomeCredentialDestinationSelectionV1,
+  type HomeLoginAssertionV1,
+  type HomeLoginRedemptionResultV1,
+} from '@happier-dev/protocol/auth/accountDirectory';
+import {
+  decodeHomeEnrollmentTokenOtherEnvelope,
+  openHomeEnrollmentTokenOther,
+  type HomeEnrollmentTokenAdmission,
+} from '@happier-dev/protocol/crypto/homeEnrollmentTokenOther';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { openBoxBundleWithSecretKey } from '@happier-dev/protocol/crypto/boxBundle';
+import { readHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import type { HomeTargetInput } from '../homeTarget/homeTarget.js';
 import { CredentialRequestRedirectError } from '../homeTarget/credentialRequestRedirectPolicy.js';
 
@@ -326,6 +346,44 @@ export function verifyAccountServiceAuthenticatedHomeObservation(input: Readonly
   return { kind: 'verified' };
 }
 
+export async function openDirectoryHomeLoginToken(input: Readonly<{
+  redemption: Exclude<HomeLoginRedemptionResultV1, { outcome: 'approval_required' }>;
+  assertion: HomeLoginAssertionV1;
+  admission?: HomeEnrollmentTokenAdmission;
+  secretKey: Uint8Array;
+}>) {
+  const recipient = readHomeEnrollmentTokenRecipient(input.assertion.clientBoxPublicKeyBase64);
+  if (!recipient) return null;
+  try {
+    const maxPlaintextBytes = ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES;
+    const encodedToken = input.redemption.sealedHomeTokenBase64Url;
+    let plaintext: Uint8Array | null;
+    if (recipient.profile === 'xwing-other') {
+      if (!input.admission) return null;
+      const envelope = decodeHomeEnrollmentTokenOtherEnvelope(encodedToken, 'base64url', maxPlaintextBytes);
+      if (!envelope) return null;
+      plaintext = await openHomeEnrollmentTokenOther({
+        purpose: 'home-directory-approval',
+        admission: input.admission,
+        recipient: { publicKey: recipient.publicKey, secretKey: input.secretKey },
+        envelope,
+        maxPlaintextBytes,
+      });
+    } else {
+      plaintext = openBoxBundleWithSecretKey({
+        bundle: decodeBase64(encodedToken, 'base64url'),
+        recipientSecretKey: input.secretKey,
+      });
+    }
+    if (!plaintext || plaintext.byteLength === 0 || plaintext.byteLength > maxPlaintextBytes) return null;
+    const payload: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plaintext));
+    const parsed = HomeLoginCredentialPayloadV1Schema.safeParse(payload);
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
 export type AccountServiceHomeEnrollmentAdapters<SecretKey, Transport, HomeCredential, Commit> = Readonly<{
   createRequesterKeyPair: () => Promise<Readonly<{
     publicKeyBase64: string;
@@ -350,6 +408,8 @@ export type AccountServiceHomeEnrollmentAdapters<SecretKey, Transport, HomeCrede
   }>) => Promise<HomeLoginRedemptionResultV1>;
   decodeHomeCredential: (input: Readonly<{
     redemption: Exclude<HomeLoginRedemptionResultV1, { outcome: 'approval_required' }>;
+    assertion: HomeLoginAssertionV1;
+    admission?: HomeEnrollmentTokenAdmission;
     secretKey: SecretKey;
   }>) => Promise<HomeCredential | null>;
   observeAuthenticatedHome: (input: Readonly<{
@@ -374,6 +434,7 @@ export type AccountServiceHomeEnrollmentAdapters<SecretKey, Transport, HomeCrede
 
 export type AccountServiceHomeApproval<SecretKey> = Readonly<{
   approvalId: string;
+  homeAccountId?: string;
   homeServerIdentityId: string;
   expiresAtMs: number;
   home: OpenedAccountDirectoryHomeEntryV1;
@@ -405,11 +466,18 @@ export async function continueAccountServiceHomeEnrollment<SecretKey, Transport,
   assertion: HomeLoginAssertionV1;
   requesterSecretKey: SecretKey;
   approvalId?: string;
+  approvedHomeAccountId?: string;
   adapters: AccountServiceHomeEnrollmentAdapters<SecretKey, Transport, HomeCredential, Commit>;
   nowMs: number;
   shouldCancel?: () => boolean;
 }>): Promise<AccountServiceHomeEnrollmentResult<SecretKey, Commit>> {
   if (input.shouldCancel?.()) return { kind: 'cancelled' };
+  const recipient = readHomeEnrollmentTokenRecipient(input.assertion.clientBoxPublicKeyBase64);
+  if (!recipient) return { kind: 'verification_failed', reason: 'credential_invalid' };
+  const protectedToken = recipient.profile === 'xwing-other';
+  if (protectedToken && Boolean(input.approvalId) !== Boolean(input.approvedHomeAccountId)) {
+    return { kind: 'verification_failed', reason: 'approval_mismatch' };
+  }
   if (input.assertion.expiresAtMs <= input.nowMs) {
     return { kind: 'verification_failed', reason: 'redemption_expired' };
   }
@@ -459,6 +527,11 @@ export async function continueAccountServiceHomeEnrollment<SecretKey, Transport,
       assertion: input.assertion,
       ...(input.approvalId ? { approvalId: input.approvalId } : {}),
     });
+    const admittedAccountId = 'homeAccountId' in redemption ? redemption.homeAccountId : undefined;
+    if (protectedToken !== (admittedAccountId !== undefined)
+      || (input.approvedHomeAccountId && admittedAccountId !== input.approvedHomeAccountId)) {
+      return { kind: 'verification_failed', reason: 'approval_mismatch' };
+    }
     if ('outcome' in redemption) {
       if (redemption.homeServerIdentityId !== input.home.homeServerIdentityId) {
         return { kind: 'verification_failed', reason: 'redemption_identity_mismatch' };
@@ -473,6 +546,7 @@ export async function continueAccountServiceHomeEnrollment<SecretKey, Transport,
         kind: 'approval_required',
         approval: Object.freeze({
           approvalId: redemption.approvalId,
+          ...(admittedAccountId ? { homeAccountId: admittedAccountId } : {}),
           homeServerIdentityId: redemption.homeServerIdentityId,
           expiresAtMs: redemption.expiresAtMs,
           home: input.home,
@@ -489,6 +563,14 @@ export async function continueAccountServiceHomeEnrollment<SecretKey, Transport,
     }
     const credential = await input.adapters.decodeHomeCredential({
       redemption,
+      assertion: input.assertion,
+      ...(admittedAccountId ? {
+        admission: {
+          homeId: input.home.homeServerIdentityId,
+          accountId: admittedAccountId,
+          admissionId: getHomeLoginAdmissionId(input.assertion, input.approvalId),
+        },
+      } : {}),
       secretKey: input.requesterSecretKey,
     });
     if (credential === null) return { kind: 'verification_failed', reason: 'credential_invalid' };
@@ -620,6 +702,7 @@ export async function observeAccountServiceHomeApproval<SecretKey, Transport, Ho
       assertion: input.approval.assertion,
       requesterSecretKey: input.approval.requesterSecretKey,
       approvalId: input.approval.approvalId,
+      approvedHomeAccountId: input.approval.homeAccountId,
       adapters: input.adapters,
       nowMs,
       shouldCancel,

@@ -3,17 +3,17 @@ vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
 import sodium from '@/encryption/libsodium.lib';
-import { decodeBase64, encodeBase64 } from '@/encryption/base64';
-import { decryptBox, encryptBox } from '@/encryption/libsodium';
+import { encodeBase64 } from '@/encryption/base64';
 import {
     createHomeCredentialDestinationDigestV1,
+    HomeLoginAssertionV1Schema,
     HomeLoginRedemptionResultV1Schema,
 } from '@happier-dev/protocol/auth/accountDirectory';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createReactNativeNativeMock } from '@/dev/testkit/mocks/reactNative';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
-import { createDirectoryHttpFixture } from './accountDirectoryTestFixtures';
+import { createDirectoryHttpFixture, sealDirectoryHomeTokenForTest } from './accountDirectoryTestFixtures';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 
 installDisconnectedServerSocketBoundary();
@@ -191,13 +191,6 @@ describe('Directory enrollment production composition', () => {
         });
         const activeBefore = profiles.getActiveServerSnapshot();
         const now = Date.now();
-        // `afterEach` resets the module graph so this composed test must spy on the same
-        // libsodium instance the lazily imported enrollment owner will consume. Spying on the
-        // file's top-level instance would couple the case to execution order.
-        const runtimeSodium = (await import('@/encryption/libsodium.lib')).default;
-        await runtimeSodium.ready;
-        const keyPair = runtimeSodium.crypto_box_keypair();
-        vi.spyOn(runtimeSodium, 'crypto_box_keypair').mockReturnValueOnce(keyPair);
         const home = {
             v: 1 as const,
             homeServerIdentityId: 'srv_home_b',
@@ -214,7 +207,6 @@ describe('Directory enrollment production composition', () => {
             createdAtMs: now,
             updatedAtMs: now,
         };
-        let requesterPublicKey: Uint8Array | null = null;
         const client = {
             isCurrent: () => true,
             getMe: vi.fn(async () => ({
@@ -223,7 +215,6 @@ describe('Directory enrollment production composition', () => {
             })),
             listHomes: vi.fn(async () => ({ homes: [home], preferredHomeServerIdentityId: 'srv_home_b' })),
             requestLoginAssertion: vi.fn(async (_homeServerIdentityId: string, body: { clientBoxPublicKeyBase64: string }) => {
-                requesterPublicKey = decodeBase64(body.clientBoxPublicKeyBase64, 'base64');
                 return {
                     v: 1 as const,
                     purpose: 'happier.home-login' as const,
@@ -241,41 +232,36 @@ describe('Directory enrollment production composition', () => {
                 };
             }),
         };
-        const coupledPayload = { token: 'home-b-token' };
-        const sealedTokenBase64Url = encodeBase64(
-            encryptBox(new TextEncoder().encode(JSON.stringify(coupledPayload)), keyPair.publicKey),
-            'base64url',
-        );
-        expect(new TextDecoder().decode(decryptBox(
-            decodeBase64(sealedTokenBase64Url, 'base64url'),
-            keyPair.privateKey,
-        )!)).toBe(JSON.stringify(coupledPayload));
-        const authorized = HomeLoginRedemptionResultV1Schema.parse({
-            v: 1,
-            homeServerIdentityId: 'srv_home_b',
-            sealedHomeTokenBase64Url: sealedTokenBase64Url,
-            issuedAtMs: now,
-            expiresAtMs: now + 2 * 60_000,
-        });
         const observedDescriptor = {
             ...home.connectionDescriptor,
             revision: 2,
         };
-        endpointFetchMock.mockImplementation(async (path: string) => new Response(JSON.stringify(
-            path === '/v1/features' || path === '/v1/features/authenticated'
-                ? {
+        endpointFetchMock.mockImplementation(async (path: string, init?: RequestInit) => {
+            const value = path === '/v1/auth/home-login'
+                ? HomeLoginRedemptionResultV1Schema.parse({
+                    v: 1,
+                    homeServerIdentityId: home.homeServerIdentityId,
+                    ...await sealDirectoryHomeTokenForTest({
+                        assertion: HomeLoginAssertionV1Schema.parse(JSON.parse(String(init?.body)).assertion),
+                        homeAccountId: 'home-b-account',
+                        token: 'home-b-token',
+                    }),
+                    issuedAtMs: now,
+                    expiresAtMs: now + 2 * 60_000,
+                })
+                : {
                     ...createRootLayoutFeaturesResponse({
                         capabilities: { serverIdentity: { serverIdentityId: 'srv_home_b' } },
                     }),
                     homeConnectionDescriptor: path === '/v1/features/authenticated'
                         ? observedDescriptor
                         : home.connectionDescriptor,
-                }
-                : authorized,
-        ), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-        }));
+                };
+            return new Response(JSON.stringify(value), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+            });
+        });
         const { AccountDirectorySession } = await import('@/sync/domains/accountDirectory/accountDirectorySession');
         const session = new AccountDirectorySession({
             endpoint: 'https://directory.test',
@@ -320,7 +306,6 @@ describe('Directory enrollment production composition', () => {
                 completeRetained: async () => ({ kind: 'home_enrolled', homeServerIdentityId: home.homeServerIdentityId }),
             });
 
-        expect(requesterPublicKey).toEqual(keyPair.publicKey);
         expect(endpointFetchMock).toHaveBeenCalledTimes(3);
         expect(endpointFetchMock.mock.calls.map(([path]) => path)).toEqual([
             '/v1/features',

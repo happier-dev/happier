@@ -3,12 +3,14 @@ import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernance
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import type { AccountDirectoryMeResponseV1 } from '@happier-dev/protocol/auth/accountDirectory';
-import { createHomeCredentialDestinationDigestV1, type AccountDirectoryHomeEntryV1 as WireAccountDirectoryHomeEntryV1 } from '@happier-dev/protocol/auth/accountDirectory';
+import { ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES, createHomeCredentialDestinationDigestV1, getHomeLoginAdmissionId, HomeLoginAssertionV1Schema, type HomeLoginAssertionV1, type AccountDirectoryHomeEntryV1 as WireAccountDirectoryHomeEntryV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import type { OpenedAccountDirectoryHomeEntryV1 as AccountDirectoryHomeEntryV1 } from '@happier-dev/protocol/auth/openedAccountDirectoryHome';
 import type { AuthEntryProjectionV1 } from '@happier-dev/protocol/auth/entry';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { decodeBase64, encodeBase64 } from '@/encryption/base64';
-import { encryptBox } from '@/encryption/libsodium';
+import { encodeBase64 } from '@/encryption/base64';
+import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import { readHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
+import { sealHomeEnrollmentTokenOther } from '@happier-dev/protocol/crypto/homeEnrollmentTokenOther';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
@@ -21,6 +23,33 @@ export function toAccountDirectoryHomeWire(home: AccountDirectoryHomeEntryV1): W
     return {
         ...home,
         label: { content: { t: 'plain', v: home.label }, recipientEnvelope: null },
+    };
+}
+
+export async function sealDirectoryHomeTokenForTest(params: Readonly<{
+    assertion: HomeLoginAssertionV1;
+    approvalId?: string;
+    homeAccountId: string;
+    token: string;
+}>) {
+    const { assertion, approvalId, homeAccountId, token } = params;
+    const recipient = readHomeEnrollmentTokenRecipient(assertion.clientBoxPublicKeyBase64);
+    if (!recipient) throw new Error('Invalid Home login test requester key');
+    const plaintext = new TextEncoder().encode(JSON.stringify({ token }));
+    const envelope = recipient.profile === 'xwing-other'
+        ? await sealHomeEnrollmentTokenOther({
+            purpose: 'home-directory-approval',
+            admission: { homeId: assertion.audienceHomeServerIdentityId, accountId: homeAccountId,
+                admissionId: getHomeLoginAdmissionId(assertion, approvalId) },
+            plaintext,
+            maxPlaintextBytes: ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES,
+            recipientPublicKey: recipient.publicKey,
+            randomBytes: tweetnacl.randomBytes,
+        })
+        : sealBoxBundle({ plaintext, recipientPublicKey: recipient.publicKey, randomBytes: tweetnacl.randomBytes });
+    return {
+        ...(recipient.profile === 'xwing-other' ? { homeAccountId } : {}),
+        sealedHomeTokenBase64Url: encodeBase64(envelope, 'base64url'),
     };
 }
 
@@ -81,7 +110,8 @@ export function createDirectoryHttpFixture(options: Readonly<{
             }),
         }) };
     };
-    const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: options.sameServiceHome ? 'account-directory' : 'account-home' })), 'base64')}.signature`;
+    const homeAccountId = options.sameServiceHome ? 'account-directory' : 'account-home';
+    const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: homeAccountId })), 'base64')}.signature`;
     const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
     const request = async (requestEndpoint: string, path: string, init?: RequestInit): Promise<Response> => {
         state.calls.push({ endpoint: requestEndpoint, path, init });
@@ -125,13 +155,18 @@ export function createDirectoryHttpFixture(options: Readonly<{
                 keyId: capability.homeLoginAssertion.keyId, signatureBase64Url: 'A'.repeat(86) });
         }
         if (path === '/v1/auth/home-login') {
-            if (state.approval === 'required') return json({ v: 1, outcome: 'approval_required',
-                homeServerIdentityId: home.homeServerIdentityId, approvalId: 'approval-b', deviceLabel: null, expiresAtMs: Date.now() + 180_000 });
-            if (state.approval !== 'approved') return json({ error: state.approval === 'expired' ? 'approval_expired' : 'approval_rejected' }, 403);
             const body = JSON.parse(String(init?.body));
-            return json({ v: 1, homeServerIdentityId: currentHome.homeServerIdentityId,
-                sealedHomeTokenBase64Url: encodeBase64(encryptBox(new TextEncoder().encode(JSON.stringify({ token })),
-                    decodeBase64(body.assertion.clientBoxPublicKeyBase64, 'base64')), 'base64url'),
+            const recipient = readHomeEnrollmentTokenRecipient(body.assertion.clientBoxPublicKeyBase64);
+            if (!recipient) throw new Error('Invalid Home login test requester key');
+            const protectedToken = recipient.profile === 'xwing-other';
+            const account = protectedToken ? { homeAccountId } : {};
+            if (state.approval === 'required') return json({ v: 1, outcome: 'approval_required', ...account,
+                homeServerIdentityId: home.homeServerIdentityId, approvalId: 'approval-b', deviceLabel: null, expiresAtMs: Date.now() + 180_000 }, 202);
+            if (state.approval !== 'approved') return json({ error: state.approval === 'expired' ? 'approval_expired' : 'approval_rejected' }, 403);
+            const sealed = await sealDirectoryHomeTokenForTest({
+                assertion: HomeLoginAssertionV1Schema.parse(body.assertion), approvalId: body.approvalId, homeAccountId, token,
+            });
+            return json({ v: 1, homeServerIdentityId: currentHome.homeServerIdentityId, ...sealed,
                 issuedAtMs: Date.now(), expiresAtMs: Date.now() + 180_000 });
         }
         if (path === '/v1/features/authenticated') return json({

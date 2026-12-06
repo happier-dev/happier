@@ -230,7 +230,7 @@ describe('auth approve request pairing context', () => {
         v: 1 as const, homeServerIdentityId: 'srv_fixture_home', canonicalServerUrl: origin,
         revision: 1, endpoints: [{ kind: 'https' as const, url: origin }],
       };
-      const reverse = createHomeQrReverseInviteV2({
+      const reverse = await createHomeQrReverseInviteV2({
         home: scenario === 'wrong Home' ? { ...home, homeServerIdentityId: 'srv_other_home' } : home,
         nowMs: Date.now(),
         ...(scenario === 'fallback label' ? {} : { requestedDeviceLabel: 'Fixture Browser' }),

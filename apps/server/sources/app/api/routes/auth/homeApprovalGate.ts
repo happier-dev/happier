@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { HOME_LOGIN_APPROVALS_HTTP_PATH_V1, HOME_LOGIN_APPROVAL_DECISION_HTTP_PATH_V1, HomeDeviceApprovalDecisionRequestV1Schema, HomeDeviceApprovalDecisionResponseV1Schema, HomeDeviceApprovalListV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { resolveHomeDeviceApprovalRequiredFromEnv } from "@happier-dev/cli-common/firstPartyRuntime/personalHome/configuration";
 import { z } from "zod/mini";
+import { readHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
@@ -187,6 +188,7 @@ export function registerHomeLoginApprovalRoutes(app: Fastify): void {
         return reply.send(rows.flatMap((row) => {
             if (
                 typeof row.requestedPublicKey !== "string"
+                || !readHomeEnrollmentTokenRecipient(row.requestedPublicKey)
                 || typeof row.requesterIssuerServerIdentityId !== "string"
                 || typeof row.requesterIssuerSubjectId !== "string"
             ) return [];

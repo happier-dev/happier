@@ -1,3 +1,4 @@
+import { sealHomeQrTokenForTest } from '@/auth/flows/homeQrTokenResponse.testkit';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -170,15 +171,10 @@ describe('trusted-Home-displayed QR two-client composition', () => {
                 if (!pairRow.current?.request || body.pairId !== pairRow.current.pairId) return json(404, { error: 'not_found' });
                 pairRow.current.authorized = {
                     state: 'authorized',
-                    tokenEncrypted: body.publicKey === pairRow.current.request.publicKey
-                        ? await (async () => {
-                            const { encryptBox } = await import('@/encryption/libsodium');
-                            return encodeBase64(encryptBox(
-                                new TextEncoder().encode('requester-home-token'),
-                                decodeBase64(String(pairRow.current!.request!.publicKey)),
-                            ));
-                        })()
-                        : '',
+                    ...(body.publicKey === pairRow.current.request.publicKey
+                        ? await sealHomeQrTokenForTest(descriptor.homeServerIdentityId, pairRow.current.pairId,
+                            String(body.publicKey), 'requester-home-token', 'trusted-account')
+                        : { tokenEncrypted: '' }),
                     response: body.response,
                 };
                 return json(200, { success: true });
@@ -216,7 +212,7 @@ describe('trusted-Home-displayed QR two-client composition', () => {
 
         const requesterTransport = await resolveHomeEnrollmentTransport(descriptor);
         if (!requesterTransport.ok) throw new Error('Expected HTTPS enrollment transport');
-        const requesterKeypair = generateAuthKeyPair();
+        const requesterKeypair = await generateAuthKeyPair();
         const qrSecret = decodeBase64(parsed.invite.qrSecretBase64Url, 'base64url');
         const bindingProof = computeHomeQrBindingProofV2({
             direction: parsed.invite.direction,

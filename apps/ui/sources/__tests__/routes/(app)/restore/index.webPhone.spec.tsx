@@ -169,7 +169,7 @@ describe('/restore (web phone)', () => {
                 intent: 'home_device',
                 direction: 'requester_displays',
                 pairId: 'pair-route-reverse',
-                requesterPublicKeyBase64Url: encodeBase64(new Uint8Array(32).fill(8), 'base64url'),
+                requesterKeyCommitmentBase64Url: encodeBase64(new Uint8Array(32).fill(8), 'base64url'),
                 home: {
                     v: 1,
                     homeServerIdentityId: 'srv_route_reverse',

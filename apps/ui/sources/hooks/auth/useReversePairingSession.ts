@@ -1,3 +1,4 @@
+import { getHomeEnrollmentTokenRecipientProfile } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import * as React from 'react';
 
 import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
@@ -214,15 +215,16 @@ export function useReversePairingSession(params: Readonly<{
                 return;
             }
 
-            let material: ReturnType<typeof createHomeQrReverseInviteV2>;
+            let material: Awaited<ReturnType<typeof createHomeQrReverseInviteV2>>;
             try {
-                material = createHomeQrReverseInviteV2({
-                    home: descriptor, nowMs: Date.now(), randomBytes: getRandomBytes,
+                material = await createHomeQrReverseInviteV2({
+                    home: descriptor, recipientProfile: getHomeEnrollmentTokenRecipientProfile(), nowMs: Date.now(), randomBytes: getRandomBytes,
                 });
             } catch {
                 publish(attempt, { phase: 'code_generation_failed', descriptor });
                 return;
             }
+            if (!isCurrent(attempt)) return;
             const keypair: QRAuthKeyPair = {
                 publicKey: material.requesterPublicKey,
                 secretKey: material.requesterSecretKey,

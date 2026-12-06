@@ -13,10 +13,13 @@ import {
     createHomeCredentialDestinationDigestV1,
     decodeBase64,
     encodeBase64,
-    openBoxBundle,
     type HomeLoginAssertionV1,
     type KeyChallengeV2IssueResponse,
 } from "@happier-dev/protocol";
+import { ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES, getHomeLoginAdmissionId } from "@happier-dev/protocol/auth/accountDirectory";
+import { openHomeEnrollmentTokenOther } from "@happier-dev/protocol/crypto/homeEnrollmentTokenOther";
+import { openBoxBundleWithSecretKey } from "@happier-dev/protocol/crypto/boxBundle";
+import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from "@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 // The GitHub endpoints and avatar host are faked through the global fetch stub below.
@@ -123,6 +126,8 @@ describe("API auth-token composition (integration)", () => {
         await db.repeatKey.deleteMany();
         await db.accountIdentity.deleteMany();
         await db.accountDirectoryLink.deleteMany();
+        await db.artifact.deleteMany();
+        await db.authPairingSession.deleteMany();
         await db.account.deleteMany();
         await db.simpleCache.deleteMany({ where: { key: HOME_CONNECTION_DESCRIPTOR_CONTINUITY_CACHE_KEY } });
     });
@@ -428,12 +433,16 @@ describe("API auth-token composition (integration)", () => {
         }
     });
 
-    it.each(["default", "file", "database"] as const)("redeems an Account Service assertion with %s continuity on single-connection SQLite", async (continuity) => {
+    it.each([
+        ["default", false, "plain"], ["file", false, "e2ee"], ["database", false, "e2ee"],
+        ["database", true, "plain"], ["database", true, "e2ee"],
+    ] as const)("redeems the selected Home token profile with %s continuity and interactive approval %s (%s)", async (continuity, requiresApproval, mode) => {
+        const profile = getHomeEnrollmentTokenRecipientProfile();
         const canonicalServerUrl = "https://home-assertion-credential.example.test";
         harness.resetEnv({
             HAPPIER_CANONICAL_SERVER_URL: canonicalServerUrl,
             HAPPIER_PUBLIC_SERVER_URL: canonicalServerUrl,
-            HAPPIER_HOME_DEVICE_APPROVAL_REQUIRED: "0",
+            HAPPIER_HOME_DEVICE_APPROVAL_REQUIRED: requiresApproval ? "1" : "0",
         });
         resetHomeConnectionDescriptorRevisionOwnerForTests();
 
@@ -447,9 +456,9 @@ describe("API auth-token composition (integration)", () => {
             endpoints: [{ kind: "https" as const, url: canonicalServerUrl }],
         };
         const issuerKeyPair = tweetnacl.sign.keyPair();
-        const clientKeyPair = tweetnacl.box.keyPair();
+        const clientKeyPair = await createHomeEnrollmentTokenRecipient(getHomeEnrollmentTokenRecipientProfile(), tweetnacl.randomBytes);
         const account = await db.account.create({
-            data: { publicKey: "api-home-assertion-credential-account" },
+            data: { publicKey: "api-home-assertion-credential-account", encryptionMode: mode },
             select: { id: true },
         });
         const issuerServerIdentityId = "srv_home_assertion_credential_issuer";
@@ -498,18 +507,60 @@ describe("API auth-token composition (integration)", () => {
 
         try {
             await app.ready();
+            let approvalId: string | undefined;
+            if (requiresApproval) {
+                const pending = await app.inject({
+                    method: "POST",
+                    url: "/v1/auth/home-login",
+                    payload: { v: 1, assertion },
+                });
+                expect(pending.statusCode, pending.body).toBe(202);
+                expect(pending.json()).toMatchObject({ outcome: "approval_required" });
+                if (profile === "xwing-other") expect(pending.json()).toHaveProperty("homeAccountId", account.id);
+                else expect(pending.json()).not.toHaveProperty("homeAccountId");
+                expect(pending.json()).not.toHaveProperty("sealedHomeTokenBase64Url");
+                approvalId = pending.json<{ approvalId: string }>().approvalId;
+                const approver = await auth.createToken(account.id, undefined, {
+                    signIn: { none: "readiness" }, kind: "account", authority: "present_user",
+                });
+                const decision = await app.inject({
+                    method: "POST",
+                    url: `/v1/auth/home-login/approvals/${approvalId}/decision`,
+                    headers: { authorization: `Bearer ${approver}` },
+                    payload: { decision: "approve" },
+                });
+                expect(decision.statusCode, decision.body).toBe(200);
+            }
             const response = await app.inject({
                 method: "POST",
                 url: "/v1/auth/home-login",
-                payload: { v: 1, assertion },
+                payload: { v: 1, assertion, ...(approvalId ? { approvalId } : {}) },
             });
 
             expect(response.statusCode, response.body).toBe(200);
-            const body = response.json() as { sealedHomeTokenBase64Url: string };
-            const opened = openBoxBundle({
-                bundle: decodeBase64(body.sealedHomeTokenBase64Url, "base64url"),
-                recipientSecretKeyOrSeed: clientKeyPair.secretKey,
-            });
+            const body = response.json<{ sealedHomeTokenBase64Url: string; homeAccountId?: string }>();
+            const envelope = decodeBase64(body.sealedHomeTokenBase64Url, "base64url");
+            let opened: Uint8Array | null;
+            if (profile === "xwing-other") {
+                expect(body.homeAccountId).toBe(account.id);
+                const carrier = {
+                    purpose: "home-directory-approval",
+                    admission: { homeId: homeServerIdentityId, accountId: account.id, admissionId: getHomeLoginAdmissionId(assertion, approvalId) },
+                    envelope,
+                    recipient: clientKeyPair,
+                    maxPlaintextBytes: ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES,
+                } as const;
+                opened = await openHomeEnrollmentTokenOther(carrier);
+                if (requiresApproval) {
+                    await expect(openHomeEnrollmentTokenOther({
+                        ...carrier,
+                        admission: { ...carrier.admission, admissionId: assertion.signatureBase64Url },
+                    })).resolves.toBeNull();
+                }
+            } else {
+                expect(body).not.toHaveProperty("homeAccountId");
+                opened = openBoxBundleWithSecretKey({ bundle: envelope, recipientSecretKey: clientKeyPair.secretKey });
+            }
             expect(opened).not.toBeNull();
             const credential = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(opened!)) as { token: string };
             const verified = await auth.verifyToken(credential.token);
@@ -573,7 +624,7 @@ describe("API auth-token composition (integration)", () => {
             endpoints: [{ kind: "https" as const, url: canonicalServerUrl }],
         };
         const issuerKeyPair = tweetnacl.sign.keyPair();
-        const clientKeyPair = tweetnacl.box.keyPair();
+        const clientKeyPair = await createHomeEnrollmentTokenRecipient(getHomeEnrollmentTokenRecipientProfile(), tweetnacl.randomBytes);
         const account = await db.account.create({
             data: { publicKey: "api-descriptor-owner-account" },
             select: { id: true },

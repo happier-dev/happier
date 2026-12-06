@@ -240,8 +240,7 @@ export async function startDirectHomeQrLifecycle(input: Readonly<{
  * Home, and settle on exactly one outcome. It owns cancellation (a `cancel`
  * consume, or adopting a completion that already won) and closes the adapters.
  *
- * `expectedRequesterPublicKey` pins the requester when the approver scanned the
- * requester's own QR (`requester_displays`); a mismatched proof is rejected.
+ * The scanned requester key or commitment pins requester-displayed QR approval.
  */
 export function runDirectHomeQrCompletion(input: Readonly<{
   direction: HomeQrInviteV2['direction'];
@@ -250,6 +249,7 @@ export function runDirectHomeQrCompletion(input: Readonly<{
   qrSecret: Uint8Array;
   issuedAtMs: number;
   expiresAtMs: number;
+  expectedRequesterKeyCommitment?: Uint8Array;
   expectedRequesterPublicKey?: Uint8Array;
   adapters: DirectHomeQrCompletionAdapters;
   signal?: AbortSignal;
@@ -352,7 +352,8 @@ export function runDirectHomeQrCompletion(input: Readonly<{
               issuedAtMs,
               nowMs: adapters.now(),
               status: parsedStatus,
-              ...(input.expectedRequesterPublicKey ? { expectedRequesterPublicKey: input.expectedRequesterPublicKey } : {}),
+              expectedRequesterKeyCommitment: input.expectedRequesterKeyCommitment,
+              expectedRequesterPublicKey: input.expectedRequesterPublicKey,
             });
             if (!requesterPublicKey) {
               await reject();

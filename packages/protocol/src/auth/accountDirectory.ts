@@ -7,7 +7,9 @@ import {
   computeCanonicalDomainSeparatedDigest,
   encodeCanonicalLengthDelimited,
 } from '../crypto/canonicalDigest.js';
-import { BOX_BUNDLE_MIN_BYTES } from '../crypto/boxBundleFormat.js';
+import { BOX_BUNDLE_MIN_BYTES, BOX_BUNDLE_PUBLIC_KEY_BYTES } from '../crypto/boxBundleFormat.js';
+import { XWING_BOX_V1_OVERHEAD_BYTES, XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
+import { decodeHomeEnrollmentTokenOtherEnvelope } from '../crypto/homeEnrollmentTokenOther.js';
 import {
   normalizeServerIdentityIdCapability,
   SERVER_IDENTITY_ID_PATTERN,
@@ -103,7 +105,7 @@ export const ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES =
  * encoded base64url length is derived by `strictEncodedBytes`, not a second limit.
  */
 export const ACCOUNT_DIRECTORY_MAX_SEALED_TOKEN_BYTES =
-  ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES + BOX_BUNDLE_MIN_BYTES;
+  ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES + XWING_BOX_V1_OVERHEAD_BYTES;
 
 const HEX_SHA256_PATTERN = /^[0-9a-f]{64}$/u;
 const ServerIdentityIdSchema = lazyZodSchema(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform(normalizeServerIdentityIdCapability), z.string().check(z.trim(), z.minLength(1), z.maxLength(64), z.regex(SERVER_IDENTITY_ID_PATTERN))));
@@ -142,15 +144,22 @@ function strictEncodedBytes(
   }, `must be canonical ${variant} and contain a valid bounded byte payload`));
 }
 
-const ClientBoxPublicKeyBase64Schema = strictEncodedBytes('base64', 32, 32);
+const ClientBoxPublicKeyBase64Schema = lazyZodSchema(() => z.union([
+  strictEncodedBytes('base64', BOX_BUNDLE_PUBLIC_KEY_BYTES, BOX_BUNDLE_PUBLIC_KEY_BYTES),
+  strictEncodedBytes('base64', XWING_DRAFT11_PUBLIC_KEY_BYTES, XWING_DRAFT11_PUBLIC_KEY_BYTES),
+]));
 const PublicKeyBase64UrlSchema = strictEncodedBytes('base64url', 32, 32);
 const SignatureBase64UrlSchema = strictEncodedBytes('base64url', 64, 64);
 const Sha256DigestBase64UrlSchema = strictEncodedBytes('base64url', 32, 32);
-const SealedHomeTokenBase64UrlSchema = strictEncodedBytes(
+const SealedBoxBundleHomeTokenBase64UrlSchema = strictEncodedBytes(
   'base64url',
   undefined,
-  ACCOUNT_DIRECTORY_MAX_SEALED_TOKEN_BYTES,
+  ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES + BOX_BUNDLE_MIN_BYTES,
 );
+const SealedOtherHomeTokenBase64UrlSchema = lazyZodSchema(() => z.string().check(z.refine(
+  (value) => decodeHomeEnrollmentTokenOtherEnvelope(value, 'base64url', ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES) !== null,
+  'Expected a canonical X-Wing Home token envelope',
+)));
 
 const PositiveRevisionSchema = lazyZodSchema(() => z.number().check(z.int(), z.positive(), z.maximum(Number.MAX_SAFE_INTEGER)));
 const TimestampMsSchema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)));
@@ -516,6 +525,10 @@ export function createHomeLoginRequesterFingerprintV1(
   return digest.match(/.{1,4}/gu)!.join('-');
 }
 
+export function getHomeLoginAdmissionId(assertion: HomeLoginAssertionV1, approvalId?: string): string {
+  return approvalId ?? assertion.signatureBase64Url;
+}
+
 export const HomeLoginRedemptionRequestV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   assertion: HomeLoginAssertionV1Schema,
@@ -524,31 +537,46 @@ export const HomeLoginRedemptionRequestV1Schema = lazyZodSchema(() => z.strictOb
 export type HomeLoginRedemptionRequestV1 = z.infer<typeof HomeLoginRedemptionRequestV1Schema>;
 
 /**
- * Locked five-field V1 success shape. `expiresAtMs` bounds assertion redemption;
+ * The exact Home reports the admitted Account separately from the token.
+ * `expiresAtMs` bounds assertion redemption;
  * it is not the expiry of the durable ordinary Home token inside the sealed envelope.
  * The sealed plaintext is exactly `HomeLoginCredentialPayloadV1`: `{ token }`.
  */
-export const HomeLoginRedemptionResponseV1Schema = lazyZodSchema(() => z.strictObject({
+const HomeLoginRedemptionResponseV1CommonShape = {
   v: z.literal(1),
   homeServerIdentityId: ServerIdentityIdSchema,
-  sealedHomeTokenBase64Url: SealedHomeTokenBase64UrlSchema,
   issuedAtMs: TimestampMsSchema,
   expiresAtMs: TimestampMsSchema,
-}).check(z.superRefine((value, context) => {
+} as const;
+export const HomeLoginRedemptionResponseV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({
+    ...HomeLoginRedemptionResponseV1CommonShape,
+    sealedHomeTokenBase64Url: SealedBoxBundleHomeTokenBase64UrlSchema,
+  }),
+  z.strictObject({
+    ...HomeLoginRedemptionResponseV1CommonShape,
+    homeAccountId: BoundedIdentifierSchema,
+    sealedHomeTokenBase64Url: SealedOtherHomeTokenBase64UrlSchema,
+  }),
+]).check(z.superRefine((value, context) => {
   if (value.expiresAtMs <= value.issuedAtMs) {
     context.addIssue({ code: "custom", path: ['expiresAtMs'], message: 'Redemption validity expiry must be after issuance' });
   }
 })));
 export type HomeLoginRedemptionResponseV1 = z.infer<typeof HomeLoginRedemptionResponseV1Schema>;
 
-export const HomeLoginRedemptionApprovalRequiredV1Schema = lazyZodSchema(() => z.strictObject({
+const HomeLoginRedemptionApprovalV1CommonShape = {
   v: z.literal(1),
   outcome: z.literal('approval_required'),
   homeServerIdentityId: ServerIdentityIdSchema,
   approvalId: BoundedIdentifierSchema,
   deviceLabel: z.nullable(LabelSchema),
   expiresAtMs: TimestampMsSchema,
-}));
+} as const;
+export const HomeLoginRedemptionApprovalRequiredV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject(HomeLoginRedemptionApprovalV1CommonShape),
+  z.strictObject({ ...HomeLoginRedemptionApprovalV1CommonShape, homeAccountId: BoundedIdentifierSchema }),
+]));
 export type HomeLoginRedemptionApprovalRequiredV1 = z.infer<typeof HomeLoginRedemptionApprovalRequiredV1Schema>;
 
 export const HomeLoginRedemptionResultV1Schema = lazyZodSchema(() => z.union([

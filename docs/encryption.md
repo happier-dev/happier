@@ -8855,9 +8855,38 @@ Happier app or sign the CLI in with the recovery key before requesting a fresh p
 `auth request --json` persists the terminal's complete private pairing context for `auth wait`.
 An in-flight request using the retired format needs a fresh pairing link.
 
-The bearer-token box issued by the Home server and the account-directory Home login handoff
-each use an X25519 recipient box. Their sealers lack the private out-of-band pairing secret,
-so this content-material protection does not extend to those tokens.
+The 0.3 Home QR and Account Directory X-Wing token writers are prepared
+behind the shared Account Activation selector. The existing X25519 token box
+remains the fresh writer while that selector is off. Activation selects the
+variable-length X-Wing draft-11 OTHER envelope (tag `0x02`) for ordinary Home
+bearer tokens. Both Plain and E2EE Accounts use a fresh requester key per
+exchange. The existing out-of-band provisioning envelope keeps its 32-byte
+X25519 recipient and its existing content material.
+
+Home QR binds the full requester key into the existing pairing proof and uses
+its SHA-256 commitment in requester-displayed invites. The Home only returns an
+authorized response after checking the exact Home, pair ID and requester key.
+That response carries the Home Account ID independently of the ciphertext.
+The `qr-token` envelope contains the raw UTF-8 token and binds the Home,
+Account, pair ID and Home-to-requester direction.
+
+The Account Service signs the requester's full key in its Home login assertion.
+The destination Home returns the linked Home Account ID with the approval
+receipt and redemption result. A resumed requester checks that both agree.
+The `home-directory-approval` envelope contains only the JSON `{ token }`
+payload and binds the Home, Account and direction to the approval ID. An
+exchange that the Home admits without interactive approval binds the signed
+assertion signature as its exchange ID. QR `tokenEncrypted` uses padded base64.
+Directory `sealedHomeTokenBase64Url` uses unpadded base64url. The pairing row
+stores the full requester key, and MySQL widens that field to `TEXT`. The
+Account auth request lookup keeps its 64-character index width by indexing the
+full requester key's SHA-256 digest.
+
+The authenticated pairing record or Directory approval binds the recipient
+profile for an admitted exchange. When the activation selector changes,
+requests that lack that admission use the fresh profile. The release claim
+requires composed QR and Directory exchanges over the loaded public Home
+transport.
 
 The development UI preserves a terminal request across sign-in before an Account scope exists,
 then binds it to the matching hydrated Account without renewing its expiry. Web pre-auth custody

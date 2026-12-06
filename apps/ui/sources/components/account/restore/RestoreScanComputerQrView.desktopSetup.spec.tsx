@@ -1,9 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
-import { deriveHomeQrBindingKeyV2} from '@happier-dev/protocol/crypto/qrProvisioningV2';
-import { sealTerminalProvisioningV3TokenOnlyPayload} from '@happier-dev/protocol/crypto/terminalProvisioningV2';
+import { makeAuthorizedHomeQrResponseForTests } from '@/auth/flows/homeQrTokenResponse.testkit';
 import { type SystemTaskSpec } from '@happier-dev/protocol/system/tasks/spec';
 
 import { renderScreen } from '@/dev/testkit';
@@ -12,8 +10,7 @@ import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { buildHomeQrInviteDeepLink, parseHomeQrInviteDeepLink } from '@/auth/pairing/pairingUrl';
-import { decodeBase64, encodeBase64 } from '@/encryption/base64';
-import { encryptBox } from '@/encryption/libsodium';
+import { encodeBase64 } from '@/encryption/base64';
 import { adoptHomeProfile, getActiveServerId, setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -130,14 +127,7 @@ it('a desktop link joins the enrolled Home as a machine before completing, with 
         if (path === '/v2/auth/account/request') {
             const body = JSON.parse(String(init?.body));
             if (!body.pairId) return json({});
-            const publicKey = decodeBase64(body.publicKey);
-            return json({ state: 'authorized',
-                tokenEncrypted: encodeBase64(encryptBox(new TextEncoder().encode(token), publicKey)),
-                response: encodeBase64(sealTerminalProvisioningV3TokenOnlyPayload({
-                    terminalEphemeralPublicKey: publicKey, pairingSecret: deriveHomeQrBindingKeyV2(secret),
-                    createdAtMs: issuedAtMs, expiresAtMs, randomBytes: tweetnacl.randomBytes,
-                })),
-            });
+            return json(await makeAuthorizedHomeQrResponseForTests(invite, body.publicKey, token));
         }
         throw new Error(`Unexpected request: ${path}`);
     });
@@ -223,15 +213,7 @@ it('requester-displayed desktop QR also completes the exact Home setup and cance
             // The trusted scanner cannot answer until the requester has displayed its invite.
             await invitePresented;
             if (!invite) throw new Error('Requester invite not presented');
-            const publicKey = decodeBase64(body.publicKey);
-            return json({ state: 'authorized',
-                tokenEncrypted: encodeBase64(encryptBox(new TextEncoder().encode(token), publicKey)),
-                response: encodeBase64(sealTerminalProvisioningV3TokenOnlyPayload({
-                    terminalEphemeralPublicKey: publicKey,
-                    pairingSecret: deriveHomeQrBindingKeyV2(decodeBase64(invite.invite.qrSecretBase64Url, 'base64url')),
-                    createdAtMs: invite.invite.issuedAtMs, expiresAtMs: invite.invite.expiresAtMs, randomBytes: tweetnacl.randomBytes,
-                })),
-            });
+            return json(await makeAuthorizedHomeQrResponseForTests(invite.invite, body.publicKey, token));
         }
         throw new Error(`Unexpected request: ${path}`);
     });
@@ -251,7 +233,7 @@ it('requester-displayed desktop QR also completes the exact Home setup and cance
     screen = await renderScreen(<InjectedAuthProvider credentials={null}><RestoreQrView embedded entryIntent="add_home" targetProfileId={profile.id} /></InjectedAuthProvider>);
     await vi.waitFor(() => expect(screen?.findByTestId('restore-requester-link-details')).toBeTruthy());
     await act(async () => screen?.pressByTestId('restore-requester-link-details'));
-    invite = parseHomeQrInviteDeepLink(String(screen.findByTestId('restore-requester-link-value')?.props.children));
+    invite = parseHomeQrInviteDeepLink(String(screen.findByTestId('restore-requester-link-value')?.props.value));
     expect(invite?.invite.direction).toBe('requester_displays');
     resolveInvitePresented();
     await act(async () => { releasePairing?.(); });

@@ -42,11 +42,18 @@ import {
     mintHomeLoginAssertion,
     verifyHomeLoginAssertionSignature,
 } from "./accountDirectorySigner";
-import { ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES, createHomeCredentialDestinationDigestV1, createHomeLoginAssertionSigningBytesV1 } from '@happier-dev/protocol/auth/accountDirectory';
+import {
+    ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES,
+    createHomeCredentialDestinationDigestV1,
+    createHomeLoginAssertionSigningBytesV1,
+    getHomeLoginAdmissionId,
+} from '@happier-dev/protocol/auth/accountDirectory';
 import { serializePrivateLabelStoredV1, type PrivateLabelStoredV1 } from '@happier-dev/protocol';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { isValidBoxBundlePublicKey, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import { sealHomeEnrollmentTokenOther } from '@happier-dev/protocol/crypto/homeEnrollmentTokenOther';
+import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import { getHomeEnrollmentTokenRecipientProfile, readHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { admitAccountPrivateLabelWriteInTx, projectAccountPrivateLabelForRecipientV1 } from '@/app/encryption/accountPrivateLabelContent';
 
 const HOME_DIRECTORY_ENTRY_SELECT = {
@@ -640,20 +647,8 @@ export async function mintAccountHomeLoginAssertion(params: Readonly<{
     clientBoxPublicKeyBase64: string;
     env?: NodeJS.ProcessEnv;
 }>): Promise<HomeLoginAssertionV1> {
-    let clientKey: Uint8Array;
-    try {
-        clientKey = decodeBase64(params.clientBoxPublicKeyBase64, "base64");
-    } catch {
-        throw new AccountDirectoryError("invalid_request", "Invalid client public key");
-    }
-    if (
-        clientKey.length !== tweetnacl.box.publicKeyLength
-        || encodeBase64(clientKey, "base64") !== params.clientBoxPublicKeyBase64
-    ) throw new AccountDirectoryError("invalid_request", "Invalid client public key");
-    // A syntactically canonical low-order key would seal the assertion to a
-    // shared secret unrelated private scalars can derive; reject it before
-    // any directory work or signing.
-    if (!isValidBoxBundlePublicKey(clientKey)) {
+    const recipient = readHomeEnrollmentTokenRecipient(params.clientBoxPublicKeyBase64);
+    if (!recipient || recipient.profile !== getHomeEnrollmentTokenRecipientProfile()) {
         throw new AccountDirectoryError("invalid_client_key", "Invalid client public key", 400);
     }
     const entry = await db.accountHomeDirectoryEntry.findUnique({
@@ -789,12 +784,11 @@ export async function redeemHomeLoginAssertion(params: Readonly<{
         throw new AccountDirectoryError(issuerLink ? "invalid_subject" : "directory_link_not_found");
     }
     validateAssertionAgainstLink(assertion, link, params.nowMs);
-    let clientPublicKey: Uint8Array;
-    try { clientPublicKey = decodeBase64(assertion.clientBoxPublicKeyBase64, "base64"); } catch { throw new AccountDirectoryError("invalid_client_key"); }
-    // The sealed token must be bound to this exact high-order client key;
-    // low-order keys defeat that binding and are rejected before the approval
-    // gate or any token issuance.
-    if (!isValidBoxBundlePublicKey(clientPublicKey)) throw new AccountDirectoryError("invalid_client_key");
+    const recipient = readHomeEnrollmentTokenRecipient(assertion.clientBoxPublicKeyBase64);
+    if (!recipient || (!params.approvalId && recipient.profile !== getHomeEnrollmentTokenRecipientProfile())) {
+        throw new AccountDirectoryError("invalid_client_key");
+    }
+    const protectedToken = recipient.profile === "xwing-other";
     const resolveHomeConnectionDescriptor = params.resolveHomeConnectionDescriptor
         ?? createCurrentHomeConnectionDescriptorResolver(params.env ?? process.env);
     const preparedHomeConnectionDescriptor = await validateCredentialDestination(assertion, resolveHomeConnectionDescriptor);
@@ -827,6 +821,7 @@ export async function redeemHomeLoginAssertion(params: Readonly<{
             v: 1,
             outcome: "approval_required",
             homeServerIdentityId: currentServerIdentityId,
+            ...(protectedToken ? { homeAccountId: link.accountId } : {}),
             approvalId: decision.request.approvalId,
             deviceLabel: decision.request.deviceLabel,
             expiresAtMs: Math.min(decision.request.expiresAtMs, assertion.expiresAtMs),
@@ -840,10 +835,11 @@ export async function redeemHomeLoginAssertion(params: Readonly<{
                 : "approval_invalid";
         throw new AccountDirectoryError(code);
     }
+    if (params.approvalId && !decision.approvedRequest) throw new AccountDirectoryError("approval_invalid");
     const issueHomeToken = params.issueHomeToken;
     if (!issueHomeToken) throw new AccountDirectoryError("home_redemption_unavailable", "Home token issuer is unavailable");
     const issuedAtMs = params.nowMs ?? Date.now();
-    const token = await inTx(async (tx) => {
+    return await inTx(async (tx) => {
         const currentLink: AccountDirectoryLinkRow | null = await tx.accountDirectoryLink.findUnique({
             where: { issuerServerIdentityId_issuerSubjectId: { issuerServerIdentityId: assertion.issuerServerIdentityId, issuerSubjectId: assertion.issuerSubjectId } },
             select: ACCOUNT_DIRECTORY_LINK_SELECT,
@@ -916,7 +912,44 @@ export async function redeemHomeLoginAssertion(params: Readonly<{
         const account = await tx.account.findUniqueOrThrow({ where: { id: currentLink.accountId }, select: { status: true } });
         try {
             assertAccountActive(account.status);
-            return await issueHomeToken(tx, currentLink.accountId);
+            const token = await issueHomeToken(tx, currentLink.accountId);
+            const credentialPayload = HomeLoginCredentialPayloadV1Schema.safeParse({ token });
+            if (!credentialPayload.success) {
+                throw new AccountDirectoryError("home_redemption_unavailable", "Home token issuer returned invalid credentials");
+            }
+            const credentialPlaintext = new TextEncoder().encode(JSON.stringify(credentialPayload.data));
+            if (credentialPlaintext.byteLength > ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES) {
+                throw new AccountDirectoryError("home_redemption_unavailable", "Home credential payload exceeds its plaintext bound");
+            }
+            const produceRandomBytes = (length: number) => new Uint8Array(randomBytes(length));
+            const tokenEnvelope = protectedToken
+                ? await sealHomeEnrollmentTokenOther({
+                    purpose: "home-directory-approval",
+                    admission: {
+                        homeId: currentServerIdentityId,
+                        accountId: currentLink.accountId,
+                        admissionId: getHomeLoginAdmissionId(assertion, decision.approvedRequest?.approvalId),
+                    },
+                    plaintext: credentialPlaintext,
+                    maxPlaintextBytes: ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES,
+                    recipientPublicKey: recipient.publicKey,
+                    randomBytes: produceRandomBytes,
+                }).catch(() => {
+                    throw new AccountDirectoryError("home_redemption_unavailable", "Home token protection failed");
+                })
+                : sealBoxBundle({
+                    plaintext: credentialPlaintext,
+                    recipientPublicKey: recipient.publicKey,
+                    randomBytes: produceRandomBytes,
+                });
+            return HomeLoginRedemptionResponseV1Schema.parse({
+                v: 1,
+                homeServerIdentityId: currentServerIdentityId,
+                ...(protectedToken ? { homeAccountId: currentLink.accountId } : {}),
+                sealedHomeTokenBase64Url: encodeBase64(tokenEnvelope, "base64url"),
+                issuedAtMs,
+                expiresAtMs: assertion.expiresAtMs,
+            });
         } catch (error) {
             // This path has validated the fresh assertion, destination and
             // approval. Only this proof-complete boundary may reveal status.
@@ -924,25 +957,4 @@ export async function redeemHomeLoginAssertion(params: Readonly<{
             throw error;
         }
     }, { isolationLevel: "Serializable" });
-    const credentialPayload = HomeLoginCredentialPayloadV1Schema.safeParse({ token });
-    if (!credentialPayload.success) {
-        throw new AccountDirectoryError("home_redemption_unavailable", "Home token issuer returned invalid credentials");
-    }
-    const credentialPlaintext = new TextEncoder().encode(JSON.stringify(credentialPayload.data));
-    if (credentialPlaintext.byteLength > ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES) {
-        throw new AccountDirectoryError("home_redemption_unavailable", "Home credential payload exceeds its plaintext bound");
-    }
-    return HomeLoginRedemptionResponseV1Schema.parse({
-        v: 1,
-        homeServerIdentityId: currentServerIdentityId,
-        sealedHomeTokenBase64Url: encodeBase64(sealBoxBundle({
-            plaintext: credentialPlaintext,
-            recipientPublicKey: clientPublicKey,
-            randomBytes: (length) => new Uint8Array(randomBytes(length)),
-        }), "base64url"),
-        issuedAtMs,
-        // The wire name is locked. This is the assertion/redemption validity
-        // window; the ordinary Home credential itself remains durable.
-        expiresAtMs: assertion.expiresAtMs,
-    });
 }

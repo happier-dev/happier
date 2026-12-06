@@ -1,12 +1,14 @@
-import tweetnacl from 'tweetnacl';
+import { randomBytes } from 'node:crypto';
+import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1, ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, AccountDirectoryHomesResponseV1Schema, AccountDirectoryMeResponseV1Schema, HomeLoginAssertionResponseV1Schema, HomeLoginCredentialPayloadV1Schema, HomeLoginRedemptionResultV1Schema, HOME_LOGIN_HTTP_PATH_V1, buildAccountDirectoryHomeLoginAssertionHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { AccountDirectoryCapabilitiesSchema } from '@happier-dev/protocol/features/payload/capabilities/accountDirectoryCapabilities';
-import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { OpenedAccountDirectoryHomeEntryV1Schema, type AccountDirectoryHomeEntryV1, type HomeSignInServicePolicyV1, type OpenedAccountDirectoryHomeEntryV1 } from '@happier-dev/protocol';
 import {
   observeAccountServiceHomeApproval,
+  openDirectoryHomeLoginToken,
   resolveEffectiveSignInService,
   runAccountServiceDirectoryJourney,
   selectAccountServiceAuthenticationMethod,
@@ -25,7 +27,6 @@ import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal, typ
 import { resolveHappyHomeDirFromEnvironment } from '@happier-dev/cli-common/agents';
 import { createStepPrinter } from '@happier-dev/cli-common/output';
 
-import { libsodiumDecryptForSecretKey } from '@/api/encryption';
 import { openCliPrivateLabel } from '@/api/privateLabels';
 import { registerMachineWithAuthenticatedHomeRuntime } from '@/ui/auth';
 import { promptInput, promptSecretInput } from '@/terminal/prompts/promptInput';
@@ -813,7 +814,7 @@ export async function runCliAccountServiceSetupEntry(
           operationSignal?: AbortSignal,
         ): CliHomeEnrollmentAdapters => ({
             createRequesterKeyPair: async () => {
-              const pair = tweetnacl.box.keyPair();
+              const pair = await createHomeEnrollmentTokenRecipient(getHomeEnrollmentTokenRecipientProfile(), randomBytes);
               return { publicKeyBase64: encodeBase64(pair.publicKey), secretKey: pair.secretKey };
             },
             requestAssertion: async ({ homeServerIdentityId, clientBoxPublicKeyBase64 }) => HomeLoginAssertionResponseV1Schema.parse(await jsonRequest(
@@ -842,11 +843,7 @@ export async function runCliAccountServiceSetupEntry(
               endpointUrl(transport.runtime.runtimeOrigin, HOME_LOGIN_HTTP_PATH_V1),
               { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ v: 1, assertion, ...(approvalId ? { approvalId } : {}) }), signal: operationSignal },
             )),
-            decodeHomeCredential: async ({ redemption, secretKey }) => {
-              const opened = libsodiumDecryptForSecretKey(decodeBase64(redemption.sealedHomeTokenBase64Url, 'base64url'), secretKey);
-              if (!opened) return null;
-              try { return HomeLoginCredentialPayloadV1Schema.parse(JSON.parse(new TextDecoder().decode(opened))); } catch { return null; }
-            },
+            decodeHomeCredential: openDirectoryHomeLoginToken,
             observeAuthenticatedHome: async ({ transport, credential }) => {
               const observed = await fetchServerFeaturesSnapshot({ serverUrl: transport.runtime.runtimeOrigin, token: credential.token, signal: operationSignal });
               if (observed.status !== 'ready' || !observed.features.homeConnectionDescriptor) throw new Error('Authenticated Home observation unavailable');

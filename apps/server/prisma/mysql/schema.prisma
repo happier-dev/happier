@@ -1750,7 +1750,7 @@ model AuthPairingSession {
     accountId           String
     account             Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
     secretHash          String
-    requestedPublicKey  String?
+    requestedPublicKey  String? @db.Text
     requestedBindingProof String?
     requestedDeviceLabel String?
     requestedAt         DateTime?

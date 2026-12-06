@@ -690,7 +690,9 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                             qrSecret,
                             issuedAtMs: link.invite.issuedAtMs,
                             expiresAtMs: link.invite.expiresAtMs,
-                            expectedRequesterPublicKey: decodeBase64(link.invite.requesterPublicKeyBase64Url, 'base64url'),
+                            ...('requesterKeyCommitmentBase64Url' in link.invite
+                                ? { expectedRequesterKeyCommitment: decodeBase64(link.invite.requesterKeyCommitmentBase64Url, 'base64url') }
+                                : { expectedRequesterPublicKey: decodeBase64(link.invite.requesterPublicKeyBase64Url, 'base64url') }),
                             adapters: {
                                 ...createTrustedHomeQrCompletionAdapters({
                                     target: approvalTarget,
@@ -838,7 +840,8 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                     break;
                 }
 
-                const keypair = generateAuthKeyPair();
+                const keypair = await generateAuthKeyPair();
+                if (!isCurrentAttempt(attempt.id)) return;
                 const qrSecret = decodeBase64(link.invite.qrSecretBase64Url, 'base64url');
                 const bindingProof = computeHomeQrBindingProofV2({
                     direction: link.invite.direction,

@@ -9,6 +9,7 @@ export const XWING_DRAFT11_SEED_BYTES = 32;
 export const XWING_DRAFT11_PUBLIC_KEY_BYTES = 1216;
 export const XWING_DRAFT11_CIPHERTEXT_BYTES = 1120;
 export const XWING_DRAFT11_SHARED_SECRET_BYTES = 32;
+export const XWING_BOX_V1_OVERHEAD_BYTES = 1 + XWING_DRAFT11_CIPHERTEXT_BYTES + 16;
 
 /** Raw tag and length allocations shared by wire schemas and the envelope codec. */
 export const ENCRYPTED_DATA_KEY_ENVELOPE_SUITES = {
@@ -21,7 +22,7 @@ export const ENCRYPTED_DATA_KEY_ENVELOPE_SUITES = {
     writable: true,
   },
   [ENCRYPTED_DATA_KEY_OTHER_TAG]: {
-    bytes: 1 + XWING_DRAFT11_CIPHERTEXT_BYTES + 16 + ENCRYPTED_DATA_KEY_V1_BYTES,
+    bytes: XWING_BOX_V1_OVERHEAD_BYTES + ENCRYPTED_DATA_KEY_V1_BYTES,
     writable: true,
   },
 } as const;
