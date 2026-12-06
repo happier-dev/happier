@@ -29,6 +29,7 @@ import {
     guardAccountEncryptionFirstKeyCredentialMutation,
 } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import { parseToken } from '@/utils/auth/parseToken';
 
 export type SecretKeyLoginTarget = Readonly<Pick<AuthGetTokenAtEndpointParams,
     'endpointUrl' | 'serverId' | 'runtimeOrigin' | 'homeCarrier' | 'signal' | 'requireKeyChallengeV2' | 'expectedAccountId' | 'admission'
@@ -139,18 +140,37 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
             if (!allowed || !isCurrent()) return { kind: 'cancelled' };
 
             let incumbentHomeId: string | undefined;
+            let rotatedHomeId: string | undefined;
             const authenticated = await authGetTokenAtEndpoint({
                 ...target, secret: input.secret, locator: input.locator, proofSuite: 'discover', signal: cancellation.signal, isCurrent,
-                onRedeemedKeyProof: proof => { if (proof.suite === 'ed25519') incumbentHomeId = proof.homeId; },
+                onRedeemedKeyProof: proof => {
+                    if (proof.suite === 'ed25519') incumbentHomeId = proof.homeId;
+                    if (input.locator && proof.suite === 'ml-dsa-65') rotatedHomeId = proof.homeId;
+                },
             });
             if (!isCurrent()) return { kind: 'cancelled' };
             const request = createServerFetchAtEndpoint({ ...target, credentials: authenticated });
             const { mode } = await fetchAccountEncryptionMode(authenticated, {
                 request: (path, init) => request(path, { ...init, signal: cancellation.signal }, { includeAuth: false, retry: 'none' }),
             });
+            let legacyContentKey: string | undefined;
+            if (input.locator && mode === 'e2ee') {
+                if (!rotatedHomeId) throw new Error('Authenticated Home is unavailable');
+                const { readOriginalRecoveryContentKey } = await import('@/auth/encryption/readOriginalRecoveryContentKey');
+                const assertCurrent = () => {
+                    cancellation.signal.throwIfAborted();
+                    if (!isCurrent()) throw Object.assign(new Error('Authentication cancelled'), { name: 'AbortError' });
+                };
+                legacyContentKey = await readOriginalRecoveryContentKey({
+                    request: createServerFetchAtEndpoint({ ...target, credentials: authenticated, signal: cancellation.signal }),
+                    homeId: rotatedHomeId, accountId: parseToken(authenticated.token),
+                    locator: input.locator, secret: input.secret, assertCurrent,
+                });
+            }
             const credentials = withAccountE2eeCustody(
                 { token: authenticated.token, secret: input.normalizedKey,
-                    ...(input.locator ? { recoveryLocator: encodeBase64(input.locator, 'base64url') } : {}) },
+                    ...(input.locator ? { recoveryLocator: encodeBase64(input.locator, 'base64url') } : {}),
+                    ...(legacyContentKey ? { legacyContentKey } : {}) },
                 mode === 'plain' ? 'historical' : 'active',
             );
             if (mode === 'e2ee') await createEncryptionFromAuthCredentials(credentials);

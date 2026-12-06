@@ -32,7 +32,7 @@ export {
 export type { AccountScopedBlobKind } from './accountScopedCipherEnvelope.js';
 
 export type AccountScopedCryptoMaterial = Readonly<{ contentRoot?: Uint8Array }> & (
-  | Readonly<{ type: 'legacy'; secret: Uint8Array }>
+  | Readonly<{ type: 'legacy'; secret: Uint8Array; legacyContentKey?: Uint8Array }>
   | Readonly<{ type: 'dataKey'; machineKey: Uint8Array }>
 );
 
@@ -140,11 +140,13 @@ export function createAccountScopedCryptoMaterialSnapshotV1(params: Readonly<{
       throw new Error('Legacy Account material cannot carry a data-key public key');
     }
     const secret = clone32ByteKey('Account recovery secret', params.material.secret);
-    const machineKey = deriveAccountMachineKeyFromRecoverySecret(secret);
-    material = { type: 'legacy', secret, ...contentRoot };
-    contentPublicKey = new Uint8Array(
-      tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
-    );
+    const legacyContentKey = params.material.legacyContentKey === undefined
+      ? undefined : clone32ByteKey('Original Account content key', params.material.legacyContentKey);
+    material = { type: 'legacy', secret, ...contentRoot, ...(legacyContentKey ? { legacyContentKey } : {}) };
+    const machineKey = resolveAccountContentSecretKey(material);
+    try {
+      contentPublicKey = new Uint8Array(tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey);
+    } finally { machineKey.fill(0); }
   } else {
     const machineKey = clone32ByteKey(
       'Account data-key private machine key',
@@ -191,6 +193,7 @@ export function resolveAccountContentSecretKey(material: AccountScopedCryptoMate
 
 function resolveSharedAccountContentSecretKey(material: AccountScopedCryptoMaterial): Uint8Array {
   if (material.type === 'dataKey') return material.machineKey;
+  if (material.legacyContentKey) return material.legacyContentKey;
   const secret = material.secret;
   const retained = derivedMachineKeyByMaterial.get(material);
   if (retained && retained.secret.length === secret.length

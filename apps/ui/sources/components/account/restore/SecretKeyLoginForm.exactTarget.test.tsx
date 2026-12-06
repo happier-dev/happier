@@ -15,6 +15,16 @@ import { SecretKeyLoginEmbedded } from '@/components/onboarding/restore/SecretKe
 import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
 import { SecretKeyLoginForm } from './SecretKeyLoginForm';
 import { t } from '@/text';
+import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1, createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
+
 
 installTokenStorageWebPlatformMocks();
 // The network boundary: every request the real HTTP client issues, keyed by observed origin and path.
@@ -181,6 +191,61 @@ it.each(['plain', 'e2ee'] as const)('commits exact Home B %s credentials before 
         }
     }
     expect(homeBPaths).toEqual(expect.arrayContaining(['/v1/auth/challenge', '/v1/auth']));
+});
+
+it('reopens the original content key after redeeming a tagged backup on the selected Home', async () => {
+    const fixture = createDirectoryHttpFixture();
+    const home = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor,
+        source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
+    const homeId = fixture.home.homeServerIdentityId;
+    const accountId = 'account-home';
+    const previous = fixture.homeRecoverySecret;
+    const current = new Uint8Array(32).fill(17);
+    const locator = deriveAccountSigningPublicKey(previous);
+    const legacyContentKey = deriveAccountMachineKeyFromRecoverySecret(previous);
+    const signingSeed = deriveAccountSigningSeedV2(current);
+    const randomBytes = (size: number) => crypto.getRandomValues(new Uint8Array(size));
+    const encode = (bytes: Uint8Array) => encodeBase64(bytes, 'base64url');
+    const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(current)));
+    const capsule = sealAccountRecoveryHistoryV1({ scope: { homeId, accountId, locator }, recoverySecret: current,
+        legacyContentKey, legacySecretboxKey: previous, predecessorContentRoots: [deriveAccountContentRootV2(previous)], randomBytes });
+    const binding = { v: 2 as const, homeId, accountId, ed25519Pk: encode(locator),
+        mlDsa65Pk: encode(await deriveAccountMlDsa65PublicKey(signingSeed)), xWingDraft11Pk: encode(recipient.publicKey),
+        previousBindingDigest: encode(new Uint8Array(32).fill(8)), historyDigest: computeAccountRecoveryHistoryDigestV1(capsule),
+        expectedPasswordRevision: 1, passwordEnvelopeDigest: encode(new Uint8Array(32).fill(9)) };
+    const possessionSignature = encode(await signAccountMlDsa65(
+        createAccountRecoveryRotationPossessionSigningInputV1(binding), signingSeed, randomBytes));
+    const features = createRootLayoutFeaturesResponse({ capabilities: { auth: { keyChallenge: { v2: true } },
+        serverIdentity: { serverIdentityId: homeId }, server: { canonicalServerUrl: home.serverUrl } } });
+    boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+        if (path === '/v1/auth/ping') return Response.json({});
+        expect(endpoint).toBe(home.serverUrl);
+        if (path === '/v1/features') return Response.json(features);
+        if (path === '/v1/auth/challenge') return Response.json({ challengeId: 'rotated-challenge', nonce: 'rotated-nonce',
+            issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            audience: { origin: home.serverUrl, serverIdentityId: homeId } });
+        if (path === '/v1/auth') {
+            expect(JSON.parse(String(init?.body))).toMatchObject({ challengeId: 'rotated-challenge', requireExistingAccount: true });
+            return Response.json({ token: fixture.token });
+        }
+        if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 0 });
+        if (path === ACCOUNT_RECOVERY_HISTORY_PATH_V1) {
+            expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${fixture.token}`);
+            expect(JSON.parse(String(init?.body))).toEqual({ homeId, accountId, locator: binding.ed25519Pk });
+            return Response.json({ binding, possessionSignature, historyCapsule: encode(capsule) });
+        }
+        throw new Error(`Unexpected request: ${path}`);
+    });
+    const onAuthenticated = vi.fn();
+    screen = await renderScreen(<AuthProvider initialCredentials={null}>
+        <SecretKeyLoginForm target={{ endpointUrl: home.serverUrl, canonicalServerUrl: home.serverUrl,
+            serverId: home.id, serverIdentityId: homeId, requireKeyChallengeV2: true }} onAuthenticated={onAuthenticated} />
+    </AuthProvider>);
+    await act(async () => { screen!.changeTextByTestId('restore-manual-secret-input', formatRecoveryKey(current, locator)); });
+    await screen.pressByTestIdAsync('restore-manual-submit');
+    await vi.waitFor(() => expect(onAuthenticated).toHaveBeenCalledWith({ token: fixture.token, secret: encode(current),
+        recoveryLocator: binding.ed25519Pk, legacyContentKey: encode(legacyContentKey) }));
+    expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual(onAuthenticated.mock.calls[0]?.[0]);
 });
 
 it.each([

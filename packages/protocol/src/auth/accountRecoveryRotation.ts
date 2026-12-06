@@ -133,3 +133,16 @@ export async function verifyAccountRecoveryRotationBindingV1(value: unknown, exp
         decodeBase64(facts.mlDsa65Pk, 'base64url'),
     ) ? parsed.data : null;
 }
+
+/** Admit the exact signed history before its key material can leave the capsule. */
+export async function readVerifiedAccountRecoveryHistoryCapsuleV1(value: unknown, scope: Readonly<{ homeId: string; accountId: string; locator: Uint8Array }>) {
+  const parsed = AccountRecoveryHistoryReadResponseV1Schema.safeParse(value);
+  if (!parsed.success) return null;
+  const { historyCapsule, ...proof } = parsed.data;
+  const ed25519Pk = encodeBase64(scope.locator, 'base64url');
+  if (!await verifyAccountRecoveryRotationBindingV1(proof, { homeId: scope.homeId, accountId: scope.accountId, ed25519Pk })) return null;
+  const capsule = decodeBase64(historyCapsule, 'base64url');
+  return computeAccountRecoveryHistoryDigestV1(capsule) === proof.binding.historyDigest
+    ? { scope, capsule, binding: proof.binding }
+    : null;
+}

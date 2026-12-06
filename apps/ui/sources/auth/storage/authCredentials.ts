@@ -15,6 +15,8 @@ export type LegacyAuthCredentials = Readonly<{
     token: string;
     secret: string;
     recoveryLocator?: string;
+    /** Original content key recovered from the signed history of a tagged sign-in. */
+    legacyContentKey?: string;
 }> & AccountE2eeMaterialCustody;
 
 export type DataKeyAuthCredentials = Readonly<{

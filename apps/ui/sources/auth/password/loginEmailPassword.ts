@@ -126,8 +126,30 @@ export async function loginEmailPassword(input: EmailPasswordLoginInput): Promis
                 : { issuedChallenge: unlocked.challenge }),
         });
         assertCurrent();
-        return { token: authenticated.token, secret: encodePasswordCredentialFieldV1(secret),
-            ...(envelope.v === 2 ? { recoveryLocator: envelope.accountSigningPublicKey } : {}) };
+        if (envelope.v === 2 && locator) {
+            // History uses the Home credential minted from this exact password unlock.
+            const homeCredentials = input.credentialTarget === 'account_directory'
+                ? await authGetTokenAtEndpoint({
+                    ...input.target, secret, locator,
+                    issuedChallenge: unlocked.challenge,
+                    expectedAccountId: unlocked.expectedAccountId,
+                    requireKeyChallengeV2: true,
+                    signal: input.signal,
+                    isCurrent: input.isCurrent,
+                })
+                : authenticated;
+            const { readOriginalRecoveryContentKey } = await import('@/auth/encryption/readOriginalRecoveryContentKey');
+            assertCurrent();
+            const legacyContentKey = await readOriginalRecoveryContentKey({
+                request: createServerFetchAtEndpoint({
+                    ...input.target, credentials: homeCredentials, signal: input.signal,
+                }),
+                homeId: envelope.homeId, accountId: envelope.accountId, locator, secret, assertCurrent,
+            });
+            return { token: authenticated.token, secret: encodePasswordCredentialFieldV1(secret),
+                recoveryLocator: envelope.accountSigningPublicKey, legacyContentKey };
+        }
+        return { token: authenticated.token, secret: encodePasswordCredentialFieldV1(secret) };
     } finally {
         keys.authKey.fill(0);
         keys.wrapKey.fill(0);

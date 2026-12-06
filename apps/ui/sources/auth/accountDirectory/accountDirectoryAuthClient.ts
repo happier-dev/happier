@@ -31,6 +31,7 @@ import { AccountDirectoryRouteErrorResponseV1Schema } from '@happier-dev/protoco
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
 import { loginEmailPassword } from '@/auth/password/loginEmailPassword';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import tweetnacl from 'tweetnacl';
 import { isServerFeaturesProbeRetryable, probeServerFeaturesAtUrl, type ServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { AccountDirectoryCapabilitiesSchema, type AccountDirectoryCapabilities } from '@happier-dev/protocol/features/payload/capabilities/accountDirectoryCapabilities';
 import {
@@ -462,6 +463,16 @@ async function deriveAccountDirectoryCredentialRetention(
     credentials: AuthCredentials,
 ): Promise<AccountDirectoryCredentialRetention | undefined> {
     if (!isLegacyAuthCredentials(credentials) && !isDataKeyAuthCredentials(credentials)) return undefined;
+    if (isLegacyAuthCredentials(credentials) && credentials.recoveryLocator) {
+        if (!credentials.legacyContentKey) throw new Error('Account recovery history is unavailable');
+        const machineKey = decodeBase64(credentials.legacyContentKey, 'base64url');
+        try {
+            return { retainedContentKey: {
+                publicKey: encodeBase64(tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey, 'base64'),
+                machineKey: encodeBase64(machineKey, 'base64'),
+            } };
+        } finally { machineKey.fill(0); }
+    }
     const encryption = await createEncryptionFromAuthCredentials(credentials);
     return {
         retainedContentKey: {

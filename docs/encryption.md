@@ -4191,6 +4191,11 @@ fence. A request authenticated before rotation cannot commit under its retired
 epoch, even when the Settings version still matches. Composed Settings writes
 use the same check.
 
+After rotation, explicit browser password and recovery-key sign-in use the
+ordinary Home token to verify and open the signed recovery history. The client
+retains its original Account content key for existing identifiers and Directory
+labels. The successor X-Wing binding remains current for protected writes.
+
 Historical content uses the on-demand Account encryption history reader for its
 exact Home and Account. An explicitly opened historical Session borrows its
 predecessor keys for the exact envelope or transcript read. Recovery-bearing UI
@@ -4203,6 +4208,10 @@ backup recovery to open original Directory label material. The Account Directory
 credential keeps its existing authority, and pre-existing labels retain their
 ciphertext. This development writer remains behind the coordinated Account PQ
 activation until the corresponding reader and write-policy gates pass.
+
+Explicit CLI password and tagged recovery-key sign-in obtain the original
+content key from the signed history using the ordinary Home bearer. Identifiers
+keep the original content-key derivation after the signing secret advances.
 
 ### Optional API credential content material (development)
 

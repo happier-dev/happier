@@ -13,6 +13,9 @@ import { parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { KeyChallengeV2AuthRequestSchema, KeyChallengeV2IssueResponseSchema, canonicalizeKeyChallengeV2AudienceOrigin, createKeyChallengeProofSigningInputV3 } from '@happier-dev/protocol/auth/keyChallenge';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { readCliAccountRecoveryContentHistory } from '@/auth/readCliAccountRecoveryContentHistory';
 import { decodePasswordCredentialFieldV1, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { redactBugReportSensitiveText, registerSensitiveDiagnosticValues, type SensitiveDiagnosticValuesLease } from '@happier-dev/protocol/bugs/reports/redaction';
@@ -60,6 +63,7 @@ class NativeEmailCommandError extends Error {
       'not-eligible': 'This operation is no longer eligible. Return to the selected Home and try again.',
       password_hash_overloaded: 'The Home is temporarily unable to process passwords. Try again shortly.',
       challenge_unavailable: 'The Home could not issue the required key challenge. Try again.',
+      history_unavailable: 'This Home could not verify the Account recovery history. Retry with your current recovery key.',
       invalid_reset: 'This password reset link is invalid, expired, or already used. Request a new one.',
       verification_invalid: 'This email verification link is invalid, expired, or already used. Request a new one.',
     };
@@ -172,13 +176,52 @@ async function postNative(params: Readonly<{
   body: unknown;
   serverApiUrl: string;
   signal?: AbortSignal;
+  token?: string;
 }>): Promise<{ status: number; data: unknown }> {
   const response = await axios.post<unknown>(`${params.serverApiUrl}${params.path}`, params.body, {
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...(params.token ? { Authorization: `Bearer ${params.token}` } : {}) },
     ...(params.signal ? { signal: params.signal } : {}),
     validateStatus: () => true,
   });
   return { status: response.status, data: response.data };
+}
+
+async function recoverNativeOriginalContentKey(input: Readonly<{
+  captured: CapturedNativeAttempt;
+  accountId: string;
+  token: string;
+  secret: Uint8Array;
+  locator: Uint8Array;
+  signal?: AbortSignal;
+}>): Promise<Uint8Array> {
+  const { captured, accountId, token, secret, locator, signal } = input;
+  const contentRoot = deriveAccountContentRootV2(secret);
+  const xWingSeed = deriveAccountXWingSeedV1(contentRoot);
+  try {
+    const recipient = await createXWingDraft11Recipient(xWingSeed);
+    recipient.secretKey.fill(0);
+    const history = await readCliAccountRecoveryContentHistory({
+      homeId: captured.serverIdentityId, accountId, locator, contentRoot,
+      read: async (path, body) => {
+        const response = await postNative({ path, body, serverApiUrl: captured.serverApiUrl, token, signal });
+        if (response.status !== 200) throw new NativeEmailCommandError('history_unavailable');
+        return response.data;
+      },
+    });
+    if (!history) throw new NativeEmailCommandError('history_unavailable');
+    if (history.accountXWingPublicKey !== encodeBase64(recipient.publicKey, 'base64url')) {
+      history.legacyContentKey.fill(0);
+      throw new NativeEmailCommandError('history_unavailable');
+    }
+    return history.legacyContentKey;
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error instanceof NativeEmailCommandError) throw error;
+    throw new NativeEmailCommandError('history_unavailable');
+  } finally {
+    xWingSeed.fill(0);
+    contentRoot.fill(0);
+  }
 }
 
 class InvalidNativeAccountProof extends NativeEmailCommandError {
@@ -388,6 +431,7 @@ async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<
         ...(signal ? { signal } : {}),
       });
       let secret: Uint8Array | undefined;
+      let legacyContentKey: Uint8Array | undefined;
       try {
         const unlockRequest = NativeEmailPasswordUnlockRequestV1Schema.parse({
           v: 1,
@@ -426,9 +470,11 @@ async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<
           locator: recoveryLocator,
           ...(signal ? { signal } : {}),
         });
+        if (recoveryLocator) legacyContentKey = await recoverNativeOriginalContentKey({
+          captured, accountId: unlocked.expectedAccountId, token, secret, locator: recoveryLocator, signal,
+        });
         assertStillCaptured(captured);
-        const credentials = { token, encryption: { type: 'legacy' as const, secret,
-          ...(recoveryLocator ? { recoveryLocator } : {}) } };
+        const credentials = { token, encryption: { type: 'legacy' as const, secret, recoveryLocator, legacyContentKey } };
         const { registerMachineWithAuthenticatedHomeRuntime } = await import('@/ui/auth');
         const registration = await registerMachineWithAuthenticatedHomeRuntime({
           credentials,
@@ -437,7 +483,7 @@ async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<
         });
         signal?.throwIfAborted();
         assertStillCaptured(captured);
-        await writeCredentialsLegacy({ token, secret, ...(recoveryLocator ? { recoveryLocator } : {}) });
+        await writeCredentialsLegacy({ token, secret, recoveryLocator, legacyContentKey });
         const data = {
           accountId: unlocked.expectedAccountId,
           serverId: captured.serverId,
@@ -453,6 +499,7 @@ async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<
       } finally {
         keys.authKey.fill(0);
         keys.wrapKey.fill(0);
+        legacyContentKey?.fill(0);
         secret?.fill(0);
       }
     }
@@ -934,6 +981,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         Buffer.from(parsed.bytes).toString('base64url'),
         Buffer.from(parsed.bytes).toString('hex'),
       ]));
+      let legacyContentKey: Uint8Array | undefined;
       try {
         signal?.throwIfAborted();
         const serverApiUrl = resolveServerHttpBaseUrl();
@@ -954,16 +1002,36 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
           invitationToken: null,
         };
         phase = 'challenge_redemption';
-        const token = await authenticateExistingAccountWithLegacySecret({
-          secret: parsed.bytes,
-          locator: parsed.locator,
-          serverApiUrl,
-          serverIdentityId,
-          ...(signal ? { signal } : {}),
-        });
+        let token: string;
+        try {
+          token = await authenticateExistingAccountWithLegacySecret({
+            secret: parsed.bytes,
+            locator: parsed.locator,
+            serverApiUrl,
+            serverIdentityId,
+            ...(signal ? { signal } : {}),
+          });
+        } catch (error) {
+          if (!parsed.locator || !(error instanceof InvalidNativeAccountProof)) throw error;
+          if (jsonRequested) {
+            await printJsonEnvelope({ ok: true, kind, data: { ok: false, reason: 'requires_enrolled_account' } }, { exitCode: 1 });
+          } else {
+            console.error('Use the current recovery key for an enrolled Account on the selected Home.');
+            process.exitCode = 1;
+          }
+          return;
+        }
         diagnosticLeases.push(registerSensitiveDiagnosticValues([token]));
+        const accountId = readAccountIdFromToken(token);
+        if (parsed.locator) {
+          if (!accountId) throw new NativeEmailCommandError('authentication_failed');
+          legacyContentKey = await recoverNativeOriginalContentKey({
+            captured, accountId, token, secret: parsed.bytes, locator: parsed.locator, signal,
+          });
+        }
+        assertStillCaptured(captured);
         const credentials = { token, encryption: { type: 'legacy' as const, secret: parsed.bytes,
-          ...(parsed.locator ? { recoveryLocator: parsed.locator } : {}) } };
+          recoveryLocator: parsed.locator, legacyContentKey } };
         phase = 'machine_registration';
         const { registerMachineWithAuthenticatedHomeRuntime } = await import('@/ui/auth');
         const registration = await registerMachineWithAuthenticatedHomeRuntime({
@@ -974,14 +1042,13 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         signal?.throwIfAborted();
         assertStillCaptured(captured);
         phase = 'credential_persistence';
-        await writeCredentialsLegacy({ token, secret: parsed.bytes,
-          ...(parsed.locator ? { recoveryLocator: parsed.locator } : {}) });
-        const accountId = readAccountIdFromToken(token);
+        await writeCredentialsLegacy({ token, secret: parsed.bytes, recoveryLocator: parsed.locator, legacyContentKey });
         const data = { accountId, serverId, machineId: registration.machineId };
         if (wantsJson(args)) await printJsonEnvelope({ ok: true, kind, data });
         else console.log('Recovery-key authentication successful.');
         return;
       } finally {
+        legacyContentKey?.fill(0);
         parsed.bytes.fill(0);
       }
     }

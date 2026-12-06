@@ -1,10 +1,10 @@
 import {
   ACCOUNT_RECOVERY_HISTORY_PATH_V1, AccountRecoveryHistoryReadResponseV1Schema,
-  computeAccountRecoveryHistoryDigestV1, verifyAccountRecoveryRotationBindingV1,
+  readVerifiedAccountRecoveryHistoryCapsuleV1,
   type AccountRecoveryHistoryReadRequestV1,
 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { openAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
-import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
 export async function readCliAccountRecoveryContentHistory(input: Readonly<{
   homeId: string;
@@ -15,14 +15,13 @@ export async function readCliAccountRecoveryContentHistory(input: Readonly<{
 }>): Promise<Readonly<{ legacyContentKey: Uint8Array; accountXWingPublicKey: string }> | null> {
   const { homeId, accountId, locator } = input;
   const ed25519Pk = encodeBase64(locator, 'base64url');
-  const { historyCapsule, ...proof } = AccountRecoveryHistoryReadResponseV1Schema.parse(await input.read(
+  const response = AccountRecoveryHistoryReadResponseV1Schema.parse(await input.read(
     ACCOUNT_RECOVERY_HISTORY_PATH_V1, { homeId, accountId, locator: ed25519Pk },
   ));
-  if (!await verifyAccountRecoveryRotationBindingV1(proof, { homeId, accountId, ed25519Pk })) return null;
-  const capsule = decodeBase64(historyCapsule, 'base64url');
-  if (computeAccountRecoveryHistoryDigestV1(capsule) !== proof.binding.historyDigest) return null;
-  const history = openAccountRecoveryHistoryV1({ scope: { homeId, accountId, locator }, contentRoot: input.contentRoot, capsule });
+  const verified = await readVerifiedAccountRecoveryHistoryCapsuleV1(response, { homeId, accountId, locator });
+  if (!verified) return null;
+  const history = openAccountRecoveryHistoryV1({ scope: verified.scope, contentRoot: input.contentRoot, capsule: verified.capsule });
   if (!history) return null;
   for (const root of history.predecessorContentRoots) root.fill(0);
-  return { legacyContentKey: history.legacyContentKey, accountXWingPublicKey: proof.binding.xWingDraft11Pk };
+  return { legacyContentKey: history.legacyContentKey, accountXWingPublicKey: response.binding.xWingDraft11Pk };
 }

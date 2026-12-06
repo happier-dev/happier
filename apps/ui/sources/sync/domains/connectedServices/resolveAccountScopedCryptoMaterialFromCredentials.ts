@@ -1,3 +1,4 @@
+import tweetnacl from 'tweetnacl';
 import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createAccountScopedCryptoMaterialSnapshotV1, type AccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -22,6 +23,16 @@ export function resolveAccountScopedCryptoMaterialFromCredentials(
 ): AccountScopedCryptoMaterial {
   if (isLegacyAuthCredentials(credentials)) {
     const secret = assert32Bytes('recovery secret', decodeBase64(credentials.secret, 'base64url'));
+    if (credentials.recoveryLocator) {
+      try {
+        if (!credentials.legacyContentKey) throw new Error('Account recovery history is unavailable');
+        return {
+          type: 'dataKey',
+          machineKey: assert32Bytes('original content key', decodeBase64(credentials.legacyContentKey, 'base64url')),
+          ...(includeContentRoot ? { contentRoot: deriveAccountContentRootV2(secret) } : {}),
+        };
+      } finally { secret.fill(0); }
+    }
     return {
       type: 'legacy',
       secret,
@@ -57,7 +68,7 @@ subscribeHomeCredentialChange((_event, { accountLeft }) => {
 });
 
 function credentialKeyBytesId(credentials: AuthCredentials, includeContentRoot: boolean): string | null {
-  if (isLegacyAuthCredentials(credentials)) return `legacy:${credentials.secret}:${includeContentRoot}`;
+  if (isLegacyAuthCredentials(credentials)) return `legacy:${credentials.secret}:${credentials.recoveryLocator ?? ''}:${credentials.legacyContentKey ?? ''}:${includeContentRoot}`;
   if (isDataKeyAuthCredentials(credentials)) {
     const { machineKey, publicKey, contentRoot } = credentials.encryption;
     return `dataKey:${machineKey}:${publicKey}:${includeContentRoot ? contentRoot ?? '' : ''}`;
@@ -77,11 +88,14 @@ export function deriveAccountScopedCryptoMaterialSnapshot(
   const id = credentialKeyBytesId(credentials, includeContentRoot);
   const retained = id === null ? undefined : derivedSnapshots.get(id);
   if (retained) return retained;
+  const material = resolveAccountScopedCryptoMaterialFromCredentials(credentials, includeContentRoot);
   const snapshot = createAccountScopedCryptoMaterialSnapshotV1({
     accountEncryptionMode: 'e2ee',
-    material: resolveAccountScopedCryptoMaterialFromCredentials(credentials, includeContentRoot),
+    material,
     ...(isDataKeyAuthCredentials(credentials) ? {
       dataKeyPublicKey: decodeBase64(credentials.encryption.publicKey, 'base64'),
+    } : material.type === 'dataKey' ? {
+      dataKeyPublicKey: tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey,
     } : {}),
   });
   if (id !== null && serverId && isHomeCredentialCurrent(serverId, credentials)) derivedSnapshots.set(id, snapshot);

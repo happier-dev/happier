@@ -12,9 +12,20 @@ import {
   machineStoredContentMatchesAccountMode,
   verifyAccountContentKeyBindingV1,
 } from '@happier-dev/protocol';
+import {
+  deriveAutomationTriggerEvidenceEqualityKeyV1, deriveDeploymentEnvironmentCreateCommitmentV1,
+  derivePluginCollectionIdentityTagV1, deriveReviewCommentMutationCommitmentV1,
+  deriveReviewCommentPublicationIdentityV1, type AccountScopedCryptoMaterial,
+} from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createKeyChallengeProofSigningInputV3 } from '@happier-dev/protocol/auth/keyChallenge';
-import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { deriveAccountMlDsa65PublicKey, verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65, verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { randomBytes } from 'node:crypto';
+import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1, createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+
 
 // Load the Ink auth UI eagerly so module-readiness errors surface instead of
 // the command's secret-safe projection.
@@ -101,8 +112,25 @@ describe('native email and recovery CLI commands', () => {
     await removeTempDir(home);
   });
 
-  it('validates tagged backups without allowing legacy login to bootstrap from the new secret', async () => {
-    const backup = 'HAP-RK1:BUKBW-IRJGA-3T4RK-MKNNG-C2DPO-Z6YJC-4STGQ-KPLVV-XTB4V-UOY37-TA:AAAQE-AYEAU-DAOCA-JBIFQ-YDIOB-4IBCE-QTCQK-RMFYY-DENBW-HA5DY-PQ';
+  it('validates tagged backups and refuses sign-in when the locator has no enrolled Account', async () => {
+    const secret = new Uint8Array(32).fill(71);
+    const locator = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23)).publicKey;
+    const backup = formatRecoveryKey(secret, locator);
+    const app = fastify();
+    app.post('/v1/auth/challenge', async () => ({
+      challengeId: 'missing-account-challenge', nonce: 'one-missing-account-nonce',
+      issuedAt: '2026-09-10T10:00:00.000Z', expiresAt: '2026-09-10T18:00:00.000Z',
+      audience: { origin: 'http://account.test', serverIdentityId: 'srv_home' },
+    }));
+    let proofRequests = 0;
+    app.post('/v1/auth', async (request, reply) => {
+      proofRequests++;
+      expect(request.body).toMatchObject({ requireExistingAccount: true, proofSuite: 'ml-dsa-65' });
+      const body = request.body as { publicKey: string };
+      expect(decodeBase64(body.publicKey)).toEqual(locator);
+      return reply.code(401).send({ error: 'Invalid signature' });
+    });
+    const restore = installNativeAuthTransport(app, 'e2ee');
     const output = captureConsoleJsonOutput<unknown>();
     try {
       await handleAuthCommand(['recovery-key', 'validate', '--key', backup, '--json']);
@@ -111,11 +139,95 @@ describe('native email and recovery CLI commands', () => {
       expect(output.json()).toMatchObject({
         kind: 'auth_recovery_key_login', data: { ok: false, reason: 'requires_enrolled_account' },
       });
+      expect(proofRequests).toBe(1);
       expect(output.logs.join('\n')).not.toContain(backup);
-      expect(vi.mocked(globalThis.fetch)).not.toHaveBeenCalled();
       expect(await readStoredCredentials()).toBeNull();
     } finally {
       output.restore();
+      restore();
+      await app.close();
+    }
+  });
+
+  it('recovers the original content key during tagged Home sign-in', async () => {
+    const app = fastify();
+    const homeId = 'srv_home';
+    const accountId = 'account-1';
+    const predecessor = new Uint8Array(32).fill(7);
+    const secret = new Uint8Array(32).fill(9);
+    const locator = tweetnacl.sign.keyPair.fromSeed(predecessor).publicKey;
+    const legacyContentKey = deriveAccountMachineKeyFromRecoverySecret(predecessor);
+    const contentRoot = deriveAccountContentRootV2(secret);
+    const signingSeed = deriveAccountSigningSeedV2(secret);
+    const signingPublic = await deriveAccountMlDsa65PublicKey(signingSeed);
+    const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+    const history = sealAccountRecoveryHistoryV1({
+      scope: { homeId, accountId, locator },
+      recoverySecret: secret,
+      legacyContentKey,
+      legacySecretboxKey: predecessor,
+      predecessorContentRoots: [deriveAccountContentRootV2(predecessor)],
+      randomBytes,
+    });
+    const field = (value: Uint8Array) => encodeBase64(value, 'base64url');
+    const binding = {
+      v: 2 as const, homeId, accountId, ed25519Pk: field(locator),
+      mlDsa65Pk: field(signingPublic), xWingDraft11Pk: field(recipient.publicKey),
+      previousBindingDigest: field(new Uint8Array(32).fill(1)),
+      historyDigest: computeAccountRecoveryHistoryDigestV1(history),
+      expectedPasswordRevision: null, passwordEnvelopeDigest: null,
+    };
+    const possessionSignature = field(await signAccountMlDsa65(
+      createAccountRecoveryRotationPossessionSigningInputV1(binding), signingSeed, randomBytes,
+    ));
+    const challenge = {
+      challengeId: 'rotated-home-challenge', nonce: 'one-rotated-home-nonce',
+      issuedAt: '2026-09-10T10:00:00.000Z', expiresAt: '2026-09-10T18:00:00.000Z',
+      audience: { origin: 'http://account.test', serverIdentityId: homeId },
+    };
+    app.post('/v1/auth/challenge', async () => challenge);
+    app.post('/v1/auth', async request => {
+      const body = request.body as { publicKey: string; signature: string; proofSuite: string };
+      expect(body.proofSuite).toBe('ml-dsa-65');
+      expect(decodeBase64(body.publicKey)).toEqual(locator);
+      const proof = createKeyChallengeProofSigningInputV3({
+        proofSuite: 'ml-dsa-65', purpose: 'account', credentialKind: 'terminal', locator,
+        challenge: { ...challenge, requireExistingAccount: true },
+      });
+      expect(await verifyAccountMlDsa65(proof, decodeBase64(body.signature), signingPublic)).toBe(true);
+      return { success: true, token: terminalBearer };
+    });
+    app.post(ACCOUNT_RECOVERY_HISTORY_PATH_V1, async request => {
+      expect(request.headers.authorization).toBe(`Bearer ${terminalBearer}`);
+      expect(request.body).toEqual({ homeId, accountId, locator: binding.ed25519Pk });
+      return { binding, possessionSignature, historyCapsule: field(history) };
+    });
+    const restore = installNativeAuthTransport(app, 'e2ee');
+    const output = captureConsoleJsonOutput<unknown>();
+    try {
+      await handleAuthCommand(['recovery-key', 'login', '--key', formatRecoveryKey(secret, locator), '--json']);
+      expect(output.json()).toMatchObject({ ok: true, data: { accountId } });
+      const stored = await readStoredCredentials();
+      expect(stored).toMatchObject({
+        token: terminalBearer, encryption: { type: 'legacy', secret, recoveryLocator: locator, legacyContentKey },
+      });
+      const identifiers = (material: AccountScopedCryptoMaterial) => {
+        const input = { accountId, material, mode: 'e2ee' as const, components: ['owner', 'é'] };
+        return [
+          deriveReviewCommentPublicationIdentityV1({ ...input, purpose: 'target' }),
+          deriveReviewCommentMutationCommitmentV1({ ...input, purpose: 'effect' }),
+          deriveDeploymentEnvironmentCreateCommitmentV1({ ...input, intent: { name: 'replay' } }),
+          deriveAutomationTriggerEvidenceEqualityKeyV1(input),
+          derivePluginCollectionIdentityTagV1({ accountEncryptionMode: 'e2ee', material,
+            pluginId: 'owner', collectionId: 'items', field: 'name', components: input.components }),
+        ];
+      };
+      expect(identifiers(stored!.encryption!)).toEqual(identifiers({ type: 'legacy', secret: predecessor }));
+      expect(identifiers(stored!.encryption!)).not.toEqual(identifiers({ type: 'legacy', secret }));
+    } finally {
+      output.restore();
+      restore();
+      await app.close();
     }
   });
 
