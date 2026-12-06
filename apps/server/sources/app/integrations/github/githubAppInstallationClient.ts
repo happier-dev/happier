@@ -17,7 +17,7 @@ function githubApiBaseUrl(githubHost: string): string {
     return githubHost === "https://github.com" ? "https://api.github.com" : `${githubHost}/api/v3`;
 }
 
-function toSafeInstallationId(value: bigint | number): number | null {
+function toSafeGitHubId(value: bigint | number): number | null {
     if (typeof value === "number") {
         return Number.isSafeInteger(value) && value > 0 ? value : null;
     }
@@ -37,7 +37,7 @@ function readPositiveBigInt(value: unknown): bigint | null {
     return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? BigInt(value) : null;
 }
 
-function readHttpStatus(error: unknown): number | null {
+export function readGitHubHttpStatus(error: unknown): number | null {
     return isRecord(error) && typeof error.status === "number" ? error.status : null;
 }
 
@@ -49,7 +49,7 @@ export async function readGitHubAppInstallationEvidence(params: Readonly<{
     networkPolicy: OutboundIdentityNetworkPolicy;
     signal?: AbortSignal;
 }>): Promise<GitHubAppInstallationEvidenceV1 | null> {
-    const installationId = toSafeInstallationId(params.githubInstallationId);
+    const installationId = toSafeGitHubId(params.githubInstallationId);
     if (installationId === null) return null;
     const timeoutSignal = AbortSignal.timeout(30_000);
     const signal = params.signal ? AbortSignal.any([params.signal, timeoutSignal]) : timeoutSignal;
@@ -116,18 +116,42 @@ export type PurposeNarrowedGitHubInstallationClient = Readonly<{
     close: () => Promise<void>;
 }>;
 
-export async function createPurposeNarrowedGitHubInstallationOctokit(params: Readonly<{
+type InstallationClientInput = Readonly<{
     githubHost: string;
     githubAppId: bigint | string;
     privateKey: string;
     githubInstallationId: bigint | number;
-    permissions: Readonly<Record<string, "read" | "write">>;
     networkPolicy: OutboundIdentityNetworkPolicy;
     signal: AbortSignal;
-}>): Promise<PurposeNarrowedGitHubInstallationClient | null> {
-    const installationId = toSafeInstallationId(params.githubInstallationId);
+}>;
+type RepositoryInstallationClientInput = InstallationClientInput & Readonly<{ repositoryId: bigint | number }>;
+type PermissionsInstallationClientInput = InstallationClientInput & Readonly<{
+    permissions: Readonly<Record<string, "read" | "write">>;
+}>;
+type RepositoryInstallationClient = PurposeNarrowedGitHubInstallationClient & Readonly<{
+    token: string;
+    expiresAtMs: number;
+}>;
+
+const CHANNELS_REPOSITORY_PERMISSIONS = { issues: "write", pull_requests: "write", metadata: "read" } as const;
+const GITHUB_INSTALLATION_TOKEN_LIFETIME_MS = 60 * 60 * 1_000;
+
+export function createPurposeNarrowedGitHubInstallationOctokit(
+    params: RepositoryInstallationClientInput,
+): Promise<RepositoryInstallationClient | null>;
+export function createPurposeNarrowedGitHubInstallationOctokit(
+    params: PermissionsInstallationClientInput,
+): Promise<PurposeNarrowedGitHubInstallationClient | null>;
+export async function createPurposeNarrowedGitHubInstallationOctokit(
+    params: RepositoryInstallationClientInput | PermissionsInstallationClientInput,
+): Promise<PurposeNarrowedGitHubInstallationClient | RepositoryInstallationClient | null> {
+    const installationId = toSafeGitHubId(params.githubInstallationId);
     if (installationId === null) return null;
+    const repositoryMode = "repositoryId" in params;
+    const repositoryId = repositoryMode ? toSafeGitHubId(params.repositoryId) : null;
+    if (repositoryMode && repositoryId === null) return null;
     const outbound = createOutboundIdentityFetch({ policy: params.networkPolicy });
+    let result: PurposeNarrowedGitHubInstallationClient | RepositoryInstallationClient | null = null;
     try {
         const ApiOctokit = Octokit.defaults({
             baseUrl: githubApiBaseUrl(params.githubHost),
@@ -142,20 +166,27 @@ export async function createPurposeNarrowedGitHubInstallationOctokit(params: Rea
             "POST /app/installations/{installation_id}/access_tokens",
             {
                 installation_id: installationId,
-                permissions: params.permissions,
+                ...(repositoryId === null ? {} : { repository_ids: [repositoryId] }),
+                permissions: repositoryMode ? CHANNELS_REPOSITORY_PERMISSIONS : params.permissions,
                 headers: GITHUB_REQUEST_HEADERS,
                 request: { signal: params.signal },
             },
         );
         const token = readToken(response.data);
-        if (!token) {
-            await outbound.close();
-            return null;
+        if (!token) return null;
+        const client = { octokit: new ApiOctokit({ auth: token }), close: outbound.close };
+        if (repositoryMode) {
+            const expiresAtMs = typeof response.data.expires_at === "string" ? Date.parse(response.data.expires_at) : NaN;
+            const now = Date.now();
+            if (!Number.isFinite(expiresAtMs) || expiresAtMs <= now
+                || expiresAtMs > now + GITHUB_INSTALLATION_TOKEN_LIFETIME_MS) return null;
+            result = { ...client, token, expiresAtMs };
+        } else {
+            result = client;
         }
-        return { octokit: new ApiOctokit({ auth: token }), close: outbound.close };
-    } catch (error) {
-        await outbound.close();
-        throw error;
+        return result;
+    } finally {
+        if (result === null) await outbound.close().catch(() => undefined);
     }
 }
 
@@ -213,7 +244,7 @@ export async function verifyGitHubOrganizationMember(
         if (observedUserId !== params.githubUserId) return { status: "identity_mismatch" };
         return data.state === "active" ? { status: "active" } : { status: "not_member" };
     } catch (error) {
-        return readHttpStatus(error) === 404 ? { status: "not_member" } : { status: "unavailable" };
+        return readGitHubHttpStatus(error) === 404 ? { status: "not_member" } : { status: "unavailable" };
     } finally {
         await client.close();
     }
@@ -283,7 +314,7 @@ export async function readGitHubTeamMembershipObservation(
                 }
                 if (response.data.state === "active") activeTeamIds.push(teamIds[index]!);
             } catch (error) {
-                if (readHttpStatus(error) !== 404) return { status: "incomplete" };
+                if (readGitHubHttpStatus(error) !== 404) return { status: "incomplete" };
             }
         }
         return { status: "complete", activeTeamIds: Object.freeze(activeTeamIds) };
@@ -343,7 +374,7 @@ export async function verifyGitHubOrganizationAdministrator(params: Readonly<{
             ? { ok: true }
             : { ok: false, code: "github_administrator_mismatch" };
     } catch (error) {
-        return readHttpStatus(error) === 404
+        return readGitHubHttpStatus(error) === 404
             ? { ok: false, code: "github_administrator_mismatch" }
             : { ok: false, code: "github_administrator_evidence_unavailable" };
     } finally {
