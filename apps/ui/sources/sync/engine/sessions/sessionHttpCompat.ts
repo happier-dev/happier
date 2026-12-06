@@ -298,6 +298,7 @@ export type SessionListPageCompat = {
     metadataUpgradeRequiredCount: number;
     membershipUnavailableReason?: SessionListQueryResponseV1['membershipUnavailableReason'];
     observationCursor?: number;
+    includedActive?: true;
     source: 'v2' | 'v1';
     /** The ordinary first page a query page carried (`ordinaryPage`), parsed exactly as `GET /v2/sessions`. */
     ordinary?: SessionListPageCompat;
@@ -310,6 +311,7 @@ function readOrdinarySessionListPageBody(v2Body: unknown, fields: SyncPerformanc
         return {
             sessions: parsed.sessions,
             ...(typeof parsed.observationCursor === 'number' ? { observationCursor: parsed.observationCursor } : {}),
+            ...(parsed.includedActive === true ? { includedActive: true } : {}),
             nextCursor: typeof parsed.nextCursor === 'string' ? parsed.nextCursor : null,
             hasNext: parsed.hasNext === true,
             attentionNextCursor: typeof parsed.attentionNextCursor === 'string'
@@ -390,7 +392,7 @@ export async function fetchSessionListPageCompat(params: Readonly<{
     attentionCursor?: string | null;
     limit: number;
     /** Query page one only: also read the ordinary first page in the same response. */
-    ordinaryPage?: Readonly<{ limit: number; includeAttention: boolean }>;
+    ordinaryPage?: SessionListQueryV1['ordinaryPage'];
     allowLegacyV1Fallback?: boolean;
     telemetryFields?: SyncPerformanceTelemetryFields;
 }>): Promise<SessionListPageCompat> {

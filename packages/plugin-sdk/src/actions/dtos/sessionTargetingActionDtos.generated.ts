@@ -38,6 +38,7 @@ export type SessionTargetingActionInputById = {
             ordinaryPage?: undefined | {
                 limit?: number | undefined;
                 includeAttention?: boolean | undefined;
+                includeActive?: true | undefined;
             };
             coordinator?: 'coordinator' | undefined;
             folderIds?: string[] | undefined;

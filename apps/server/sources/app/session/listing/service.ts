@@ -752,6 +752,7 @@ async function listFilteredSessionsForAccount(params: Readonly<{
         // same observation, wall clock and private rule facts.
         const ordinary = await listLegacySessionsForAccount({ ...params, source: {
             kind: "legacy", storage: "active", limit: ordinaryPage.limit, includeAttention: ordinaryPage.includeAttention,
+            includeActive: ordinaryPage.includeActive,
         } }, { tx, now, ruleRows, ruleReceiverCounts });
         return ordinary && { ...response, ordinary: projectOrdinarySessionListPage(ordinary, response.sessions) };
     }));

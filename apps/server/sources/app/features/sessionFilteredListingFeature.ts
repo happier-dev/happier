@@ -12,6 +12,7 @@ export function resolveSessionFilteredListingFeature(env: NodeJS.ProcessEnv): Fe
                     projectSelectorVersion: 1,
                     membershipSelectorVersion: 1,
                     ordinaryPageVersion: 1,
+                    ordinaryPageIncludesActive: true,
                     accountFollowCandidatesVersion: 1,
                 },
             },

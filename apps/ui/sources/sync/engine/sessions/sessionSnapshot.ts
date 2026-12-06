@@ -1631,7 +1631,11 @@ export async function fetchAndApplySessions(params: {
         })
         : undefined;
 
-    if (!isQuerySource && params.includeActiveSessionRows === true && !cursor && !params.sessionListPath) {
+    const needsActiveSessionRows = !isQuerySource && params.includeActiveSessionRows === true && !cursor && !params.sessionListPath;
+    const carriedPage = needsActiveSessionRows && params.firstPage
+        ? await awaitUnlessAborted(params.firstPage, params.signal)
+        : undefined;
+    if (needsActiveSessionRows && carriedPage?.includedActive !== true) {
         const activePageFields = {
             loadedSessions: sessions.length,
             limit: 500,
@@ -1667,7 +1671,7 @@ export async function fetchAndApplySessions(params: {
             listPage: 1,
         };
         const firstPage = fetchedPages === 0 ? params.firstPage : undefined;
-        const page = firstPage ? await awaitUnlessAborted(firstPage, params.signal) : await syncPerformanceTelemetry.measureAsync(
+        const page = (fetchedPages === 0 ? carriedPage : undefined) ?? (firstPage ? await awaitUnlessAborted(firstPage, params.signal) : await syncPerformanceTelemetry.measureAsync(
             'sync.sessions.snapshot.fetchPage',
             fetchPageFields,
             async () => fetchSessionListPageCompat({
@@ -1681,7 +1685,7 @@ export async function fetchAndApplySessions(params: {
                 allowLegacyV1Fallback: (params.sessionListPath ?? initialSessionListPath) ? false : undefined,
                 telemetryFields: fetchPageFields,
             }),
-        );
+        ));
 
         let shouldStopAfterPage = false;
         let nextCursor: string | null = cursor;

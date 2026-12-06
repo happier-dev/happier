@@ -260,7 +260,7 @@ describe('fetchSessionListPageCompat query source', () => {
                 cursor: 'next-page',
                 limit: 37,
             }),
-        });
+        }, expect.objectContaining({ requestOrigin: expect.any(Object) }));
     });
 
     it.each([

@@ -89,6 +89,7 @@ export type SessionListMembershipV1 = Readonly<{ mode: 'filter_or_manual' | 'man
 export const SessionListOrdinaryPageRequestV1Schema = lazyZodSchema(() => z.strictObject({
   limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(SESSION_LIST_PAGE_MAX_LIMIT))),
   includeAttention: z.optional(z.boolean()),
+  includeActive: z.optional(z.literal(true)),
 }));
 
 /** V1 is a closed Home-local selection contract, independent of package SemVer. */
@@ -150,6 +151,11 @@ export function supportsSessionListMembershipSelectionV1(payload: Pick<FeaturesR
 export function supportsSessionListOrdinaryPageV1(payload: Pick<FeaturesResponse, 'features'>): boolean {
   return readServerEnabledBit(payload, 'sessions.filteredListing') === true
     && payload.features.sessions.filteredListing.ordinaryPageVersion === 1;
+}
+
+export function supportsSessionListOrdinaryActiveRows(payload: Pick<FeaturesResponse, 'features'>): boolean {
+  return supportsSessionListOrdinaryPageV1(payload)
+    && payload.features.sessions.filteredListing.ordinaryPageIncludesActive === true;
 }
 
 export function supportsSessionListAccountFollowCandidatesV1(payload: Pick<FeaturesResponse, 'features'>): boolean {

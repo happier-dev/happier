@@ -7,7 +7,6 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Socket } from 'socket.io-client';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
-import { V2SessionListResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { projectSessionAccessCapabilitiesV1, type SessionEffectiveAccessV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
 import { SESSION_ORGANIZATION_SNAPSHOT_VERSION } from '@happier-dev/protocol/sessions/organization/constants';
@@ -79,6 +78,7 @@ const bothQuery = row('direct-and-team', 198_000, { effectiveAccess: recipientAc
 const teamFollowed = row('team-followed', 200_000, { effectiveAccess: recipientAccess('view', [{ kind: 'team', teamId: 'team-1', requiredByTeamPolicy: false }]) });
 const teamMentioned = row('team-mentioned', 199_000, { effectiveAccess: recipientAccess('view', [{ kind: 'team', teamId: 'team-1', requiredByTeamPolicy: false }]) });
 const pinnedOld = owned[54]!;
+const activeOld = { ...owned[53]!, active: true };
 
 // Page one of each reader, including the pinned row each initial page adds.
 const ORDINARY_PAGE = {
@@ -98,7 +98,9 @@ const spaceRow = row('space-only', 200_500);
 const retainedSpaceSessionId = OWNED[0];
 let savedSpaceSettings: Record<string, unknown> | null = null;
 let heldSpacePage: ReturnType<typeof createDeferred<void>> | null = null;
-let advertiseOrdinaryPage = false;
+let advertiseOrdinaryPage: boolean | 'active' = false;
+let standaloneActiveReads = 0;
+let changesCursorReads = 0;
 const listReads: string[] = [];
 let heldBoot: Readonly<{
     cursor: ReturnType<typeof createDeferred<void>>;
@@ -107,10 +109,12 @@ let heldBoot: Readonly<{
 }> | null = null;
 
 /** The server's rule: an ordinary row identical to the query row of the same Session is sent once. */
-function carryOrdinaryPage() {
+function carryOrdinaryPage(includeActive: boolean) {
     const queryRows = new Map(QUERY_PAGE.sessions.map(session => [session.id, JSON.stringify(session)]));
-    const { sessions, ...members } = ORDINARY_PAGE;
-    return { ...QUERY_PAGE, ordinary: { ...members, sessionIds: sessions.map(session => session.id),
+    const { sessions: ordinaryRows, ...members } = ORDINARY_PAGE;
+    const sessions = includeActive ? [activeOld, ...ordinaryRows] : ordinaryRows;
+    return { ...QUERY_PAGE, ordinary: { ...members, ...(includeActive ? { includedActive: true } : {}),
+        sessionIds: sessions.map(session => session.id),
         sessions: sessions.filter(session => queryRows.get(session.id) !== JSON.stringify(session)) } };
 }
 
@@ -121,7 +125,8 @@ async function respond(url: Parameters<typeof fetch>[0], init?: RequestInit) {
     if (target.pathname === '/health' || target.pathname === '/v1/auth/ping') return Response.json({});
     if (target.pathname === '/v1/features' || target.pathname === '/v1/features/authenticated') return Response.json({
         ...features, features: { ...features.features, sessions: { ...features.features.sessions,
-            filteredListing: { enabled: true, membershipSelectorVersion: 1,
+            filteredListing: { ...(advertiseOrdinaryPage === 'active' ? { ordinaryPageIncludesActive: true } : {}),
+                enabled: true, membershipSelectorVersion: 1,
                 ...(advertiseOrdinaryPage ? { ordinaryPageVersion: 1 } : {}) } } },
     });
     if (target.pathname === '/v1/account/profile') return Response.json({ id: accountId });
@@ -131,6 +136,7 @@ async function respond(url: Parameters<typeof fetch>[0], init?: RequestInit) {
         content: { t: 'plain', v: savedSpaceSettings ?? {} }, version: 1,
     }));
     if (target.pathname === '/v2/cursor') {
+        changesCursorReads++;
         await heldBoot?.cursor.promise;
         return Response.json({ cursor: 0, changesFloor: 0 });
     }
@@ -147,11 +153,14 @@ async function respond(url: Parameters<typeof fetch>[0], init?: RequestInit) {
             orderEntries: [], labels: [] },
     }));
     if (target.pathname === '/v1/machines') return Response.json([]);
-    if (target.pathname === '/v2/sessions/active') return Response.json(V2SessionListResponseSchema.parse({
-        sessions: [], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
-    }));
+    if (target.pathname === '/v2/sessions/active') {
+        standaloneActiveReads++;
+        return Response.json({
+            sessions: [activeOld], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+        });
+    }
     if (target.pathname === '/v2/sessions/query') {
-        const body = JSON.parse(String(init?.body)) as { cursor?: string; ordinaryPage?: unknown; membership?: unknown };
+        const body = JSON.parse(String(init?.body)) as { cursor?: string; ordinaryPage?: { includeActive?: true }; membership?: unknown };
         if (body.cursor) throw new Error('Cold load must not page the query');
         if (body.membership) {
             listReads.push('POST /v2/sessions/query+membership');
@@ -162,18 +171,20 @@ async function respond(url: Parameters<typeof fetch>[0], init?: RequestInit) {
         }
         listReads.push(body.ordinaryPage ? 'POST /v2/sessions/query+ordinary' : 'POST /v2/sessions/query');
         if (heldBoot) await (listReads.length === 1 ? heldBoot.firstPage : heldBoot.replacement).promise;
-        return Response.json(body.ordinaryPage ? carryOrdinaryPage() : QUERY_PAGE);
+        return Response.json(body.ordinaryPage ? carryOrdinaryPage(body.ordinaryPage.includeActive === true) : QUERY_PAGE);
     }
     if (target.pathname === '/v2/sessions') {
         if (target.searchParams.get('cursor')) throw new Error('Cold load must not page the ordinary list');
         listReads.push('GET /v2/sessions');
         return Response.json(ORDINARY_PAGE);
     }
-    return new Response('{}', { status: 404 });
+    return createEmptyAccountBootstrapHttpResponse(target.pathname, init) ?? new Response('{}', { status: 404 });
 }
 
 type ColdLoadResult = Readonly<{
     listReads: readonly string[];
+    standaloneActiveReads: number;
+    changesCursorReads: number;
     ordinaryMembership: readonly string[] | undefined;
     activityMembership: readonly string[] | undefined;
     frontier: unknown;
@@ -187,13 +198,15 @@ type ColdLoadResult = Readonly<{
 let dispose: (() => Promise<void>) | null = null;
 
 /** The app's cold load on one Home: Sync's restore plus the personal list a mounted Activity surface reads. */
-async function coldLoad(advertise: boolean, holdResponses = false, withSavedSpace = false): Promise<ColdLoadResult> {
+async function coldLoad(advertise: boolean | 'active', holdResponses = false, withSavedSpace = false): Promise<ColdLoadResult> {
     const boot = holdResponses ? { cursor: createDeferred<void>(), firstPage: createDeferred<void>(),
         replacement: createDeferred<void>() } : null;
     heldBoot = boot;
     advertiseOrdinaryPage = advertise;
     homeUrl = `https://cold-page-one-${++coldLoads}.test`;
     listReads.length = 0;
+    standaloneActiveReads = 0;
+    changesCursorReads = 0;
     storage.setState(storage.getInitialState(), true);
     const connected = new Promise<void>((resolve) => {
         installDisconnectedServerSocketBoundary((socket) => {
@@ -332,10 +345,12 @@ async function coldLoad(advertise: boolean, holdResponses = false, withSavedSpac
             expect(readSpaceRows()).toEqual([spaceRow.id]);
         });
     }
-    const ids = new Set([...ORDINARY_PAGE.sessions, ...QUERY_PAGE.sessions].map(session => session.id));
+    const ids = new Set([activeOld, ...ORDINARY_PAGE.sessions, ...QUERY_PAGE.sessions].map(session => session.id));
     const rows = storage.getState().sessionListRowsByServerId[serverId] ?? {};
     const result: ColdLoadResult = {
         listReads: [...listReads],
+        standaloneActiveReads,
+        changesCursorReads,
         visibleQueryPageCommits,
         readsBeforeUsableHome,
         spacePhase,
@@ -472,8 +487,21 @@ describe('cold Session-list page one', () => {
         expect(after.listReads).toEqual(['POST /v2/sessions/query+ordinary']);
     });
 
+    it('uses the carried active roster without a second HTTP request', async () => {
+        const previous = await coldLoad(true);
+        expect(previous.standaloneActiveReads).toBe(1);
+        const current = await coldLoad('active');
+        expect(current.listReads).toEqual(['POST /v2/sessions/query+ordinary']);
+        expect(current.standaloneActiveReads).toBe(0);
+        expect(current.ordinaryMembership).toContain(activeOld.id);
+        expect(current.ordinaryMembership).toContain(pinnedOld.id);
+        expect(current.ordinaryMembership?.slice().sort()).toEqual(previous.ordinaryMembership?.slice().sort());
+        expect(current.rows).toEqual(previous.rows);
+    });
+
     it('shows the first page without a replacement when cold cursor capture overlaps query admission', async () => {
         const observed = await coldLoad(true, true);
+        expect.soft(observed.changesCursorReads).toBe(1);
         expect({
             reads: observed.listReads,
             firstVisiblePhase: observed.visibleQueryPageCommits[0],

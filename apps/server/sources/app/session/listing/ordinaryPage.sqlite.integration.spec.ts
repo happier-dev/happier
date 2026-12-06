@@ -38,6 +38,7 @@ describe("Session list query carrying the ordinary first page (SQLite, routes)",
         const owned = [];
         for (let index = 0; index < 55; index++) owned.push(await create(viewer.id, 100_000 - index));
         await db.sessionPin.create({ data: { accountId: viewer.id, sessionId: owned[54]!.id } });
+        await db.session.update({ where: { id: owned[53]!.id }, data: { active: true, lastActiveAt: new Date() } });
         await create(viewer.id, 300_000, { archivedAt: new Date(300_000) });
         // Team-shared rows newer than every owned row: they occupy the query page only.
         const teamPinned = await create(other.id, 200_000);
@@ -59,13 +60,13 @@ describe("Session list query carrying the ordinary first page (SQLite, routes)",
         return { viewer, owned, teamPinned, teamResponsible, both, direct };
     }
 
-    it("returns the exact GET page one beside an unchanged query page, sending identical rows once", async () => {
+    it.each([false, true])("carries the exact ordinary page including requested active rows (%s)", async includeActive => {
         const f = await fixture();
         // The listing registrar owns both `GET /v2/sessions` and `POST /v2/sessions/query`.
         await withAuthenticatedTestApp(registerSessionListingRoutes, async app => {
             const headers = { "x-test-user-id": f.viewer.id,
                 ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) };
-            const ordinary = await app.inject({ method: "GET", url: "/v2/sessions?includeAttention=true&limit=50", headers });
+            const ordinary = await app.inject({ method: "GET", url: `/v2/sessions?includeAttention=true&limit=50${includeActive ? "&includeActive=true" : ""}`, headers });
             expect(ordinary.statusCode, ordinary.body).toBe(200);
             const query = await app.inject({ method: "POST", url: "/v2/sessions/query", headers, payload: QUERY });
             expect(query.statusCode, query.body).toBe(200);
@@ -74,7 +75,7 @@ describe("Session list query carrying the ordinary first page (SQLite, routes)",
                 if (request.model === "Session" && request.transactionId) snapshots.add(request.transactionId);
             } });
             const combined = await app.inject({ method: "POST", url: "/v2/sessions/query", headers,
-                payload: { ...QUERY, ordinaryPage: { limit: 50, includeAttention: true } } }).finally(stop);
+                payload: { ...QUERY, ordinaryPage: { limit: 50, includeAttention: true, ...(includeActive ? { includeActive: true } : {}) } } }).finally(stop);
             expect(combined.statusCode, combined.body).toBe(200);
 
             const { ordinary: carried, ...queryPage } = SessionListQueryResponseV1Schema.parse(combined.json());
@@ -93,11 +94,12 @@ describe("Session list query carrying the ordinary first page (SQLite, routes)",
             // Team-shared rows displace owned rows from the query's first page only (list.md 2.1).
             expect(ordinaryIds).toEqual(expect.arrayContaining([f.owned[47]!.id, f.owned[54]!.id, f.both.id, f.direct.id]));
             expect(ordinaryIds).not.toContain(f.teamPinned.id);
+            expect(ordinaryIds.includes(f.owned[53]!.id)).toBe(includeActive);
             expect(queryIds).toEqual(expect.arrayContaining([f.teamPinned.id, f.teamResponsible.id, f.both.id, f.owned[54]!.id]));
             expect(queryIds).not.toContain(f.owned[47]!.id);
             // Identical rows travel once. The doubly shared row keeps its own ordinary access facts,
             // and the displaced owned rows travel in full.
-            expect(new Set(differing.map(row => row.id))).toEqual(new Set([f.both.id, f.owned[46]!.id, f.owned[47]!.id]));
+            expect(new Set(differing.map(row => row.id))).toEqual(new Set([f.both.id, f.owned[46]!.id, f.owned[47]!.id, ...(includeActive ? [f.owned[53]!.id] : [])]));
             expect(differing.find(row => row.id === f.both.id)).toEqual(
                 (ordinary.json().sessions as { id: string }[]).find(row => row.id === f.both.id));
             expect(differing.find(row => row.id === f.both.id))

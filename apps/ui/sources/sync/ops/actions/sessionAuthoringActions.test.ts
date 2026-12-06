@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as React from 'react';
 import { storage } from '@/sync/domains/state/storage';
 import {
@@ -11,6 +11,7 @@ import {
   installHomeGovernanceBoundaries,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import {
   captureActiveServerAccountScopeLifetime,
   retireActiveServerAccountScopeLifetime,
@@ -42,6 +43,7 @@ installHomeGovernanceBoundaries({
   request: createSessionReadBatchFetchBoundary(homes.request),
 });
 let serverId = '';
+beforeAll(async () => { await loadSyncSingletonForTests(); });
 beforeEach(async () => {
   await homes.reset();
   serverId = await homes.addHome({

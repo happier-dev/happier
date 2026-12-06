@@ -774,7 +774,7 @@ import { fetchAndApplySessionById, isSessionTeamAuthenticationRefusalCode } from
 import { buildSessionListQueryRequestBody, fetchSessionListPageCompat, looksLikeCurrentV2SessionNotFound404 } from './engine/sessions/sessionHttpCompat';
 import { HOME_PERSONAL_SESSION_LIST_QUERY, readOrdinaryPart, SessionListPageOneRead } from './engine/sessions/sessionListPageOneRead';
 import { readSessionListQueryReadEpoch } from './domains/session/listing/sessionListQueryInvalidation';
-import { SESSION_LIST_PAGE_DEFAULT_LIMIT, supportsSessionListOrdinaryPageV1, type SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
+import { SESSION_LIST_PAGE_DEFAULT_LIMIT, supportsSessionListOrdinaryActiveRows, supportsSessionListOrdinaryPageV1, type SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
 import { getForkedTranscriptSnapshotCached, readForkedTranscriptLineage } from './domains/sessionFork/forkedTranscriptSnapshot';
 import {
     computeForkedTranscriptHasMoreOlder,
@@ -8247,11 +8247,13 @@ class Sync {
         source: Extract<SessionListQueryPageRequest['source'], { kind: 'query' }>;
         limit: number;
         takenBy: 'ordinary' | 'query';
+        includeActive: boolean;
     }>) {
         // The ordinary first page is the cold Sync snapshot's `GET /v2/sessions` page one.
         const read = fetchSessionListPageCompat({ request: input.request, token: input.credentials.token,
             source: input.source, limit: input.limit,
-            ordinaryPage: { limit: SESSION_LIST_PAGE_DEFAULT_LIMIT, includeAttention: true } });
+            ordinaryPage: { limit: SESSION_LIST_PAGE_DEFAULT_LIMIT, includeAttention: true,
+                ...(input.includeActive ? { includeActive: true } : {}) } });
         return this.sessionListPageOne.start({ read, takenBy: input.takenBy,
             ordinaryScope: this.readSessionListPageOneScope(input.target),
             queryKey: JSON.stringify(buildSessionListQueryRequestBody({ body: input.source.body, limit: input.limit })),
@@ -8275,6 +8277,7 @@ class Sync {
         if (features?.status !== 'ready' || !supportsSessionListOrdinaryPageV1(features.features)) return undefined;
         return { firstPage: readOrdinaryPart(this.startSessionListPageOneRead({
             target, credentials, request, takenBy: 'ordinary', limit: SESSION_LIST_PAGE_DEFAULT_LIMIT,
+            includeActive: supportsSessionListOrdinaryActiveRows(features.features),
             source: { kind: 'query', body: HOME_PERSONAL_SESSION_LIST_QUERY, allowV1Fallback: false },
         })) };
     };
@@ -8299,7 +8302,7 @@ class Sync {
             || this.sessionListPageOne.hasOrdinaryReader(this.readSessionListPageOneScope(target))
             || features?.status !== 'ready' || !supportsSessionListOrdinaryPageV1(features.features)) return undefined;
         return this.startSessionListPageOneRead({ target, credentials, request, takenBy: 'query', limit,
-            source: page.source });
+            includeActive: supportsSessionListOrdinaryActiveRows(features.features), source: page.source });
     }
 
     public openCompleteSessionListQueryCoverage = async (
