@@ -63,6 +63,9 @@ export function useGitPullRequestFormState(sessionId: string, serverId?: string 
         set.add(listener);
         return () => {
             set?.delete(listener);
+            if (set && set.size === 0) {
+                listeners.delete(key);
+            }
         };
     }, [key]);
     const read = React.useCallback(() => states.get(key) ?? CLOSED, [key]);

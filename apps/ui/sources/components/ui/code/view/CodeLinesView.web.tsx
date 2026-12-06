@@ -107,14 +107,16 @@ export function CodeLinesView(props: CodeLinesViewProps) {
     // A ready set changes only with the lines, language or theme, which reach the core's rows by themselves.
     const advancedTokensByLine = readyAdvancedTokensByLine ?? loadedAdvancedTokensByLine;
 
+    const getAdvancedTokens = React.useCallback((idx: number) => {
+        const line = props.lines[idx];
+        return line ? advancedTokensByLine?.get(line) ?? null : null;
+    }, [advancedTokensByLine, props.lines]);
+
     return (
         <CodeLinesViewCore
             {...props}
             advancedTokensRevision={advancedTokensRevision}
-            getAdvancedTokens={(idx) => {
-                const line = props.lines[idx];
-                return line ? advancedTokensByLine?.get(line) ?? null : null;
-            }}
+            getAdvancedTokens={getAdvancedTokens}
         />
     );
 }

@@ -163,8 +163,13 @@ export function PierreScrollRootVirtualizerProvider(props: Readonly<{
             typeof globalThis.requestAnimationFrame === 'function'
                 ? globalThis.requestAnimationFrame.bind(globalThis)
                 : (cb) => window.setTimeout(() => cb(Date.now()), 0);
+        const cancelRaf: (handle: number) => void =
+            typeof globalThis.cancelAnimationFrame === 'function'
+                ? globalThis.cancelAnimationFrame.bind(globalThis)
+                : (handle) => window.clearTimeout(handle);
 
         let cancelled = false;
+        let rafHandle: number | null = null;
         let attempts = 0;
         const maxAttempts = 30;
         let lastRoot: HTMLElement | Document | null = null;
@@ -242,11 +247,18 @@ export function PierreScrollRootVirtualizerProvider(props: Readonly<{
                 watchGrowth(waiting);
                 return;
             }
-            raf(() => bindToCurrentRoot());
+            rafHandle = raf(() => {
+                rafHandle = null;
+                bindToCurrentRoot();
+            });
         };
 
         cleanupRef.current = () => {
             cancelled = true;
+            if (rafHandle !== null) {
+                cancelRaf(rafHandle);
+                rafHandle = null;
+            }
             growthObserver?.disconnect();
             growthObserver = null;
             try {
@@ -272,6 +284,8 @@ export function PierreScrollRootVirtualizerProvider(props: Readonly<{
     React.useEffect(() => () => {
         cleanupRef.current?.();
         cleanupRef.current = undefined;
+        connectedRef.current.clear();
+        instanceRef.current = undefined;
     }, []);
 
     const rootStyle = React.useMemo<React.CSSProperties>(() => {

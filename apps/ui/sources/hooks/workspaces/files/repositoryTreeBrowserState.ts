@@ -20,8 +20,31 @@ type BrowserState = Readonly<{
 
 const INITIAL_STATE = Object.freeze<BrowserState>({ visibilityMode: 'project', revealedPaths: [], searchQuery: '', changedOnly: false, detailsMode: false, location: { path: '', kind: 'folder' }, view: 'list', galleryPath: '' });
 // Transient presentation state, shared only by hosts addressing this exact workspace.
+// Bound retained inactive workspace entries so long desktop/web sessions across many workspaces do not grow unboundedly.
+const MAX_RETAINED_INACTIVE_BROWSER_STATES = 64;
 const states = new Map<string, BrowserState>();
 const listeners = new Map<string, Set<() => void>>();
+
+function pruneInactiveStates(): void {
+    if (states.size <= MAX_RETAINED_INACTIVE_BROWSER_STATES) return;
+    let inactiveCount = 0;
+    for (const key of states.keys()) {
+        if (!listeners.has(key)) inactiveCount += 1;
+    }
+    if (inactiveCount <= MAX_RETAINED_INACTIVE_BROWSER_STATES) return;
+    for (const key of states.keys()) {
+        if (inactiveCount <= MAX_RETAINED_INACTIVE_BROWSER_STATES) break;
+        if (listeners.has(key)) continue;
+        states.delete(key);
+        inactiveCount -= 1;
+    }
+}
+
+function touchState(scopeKey: string, value: BrowserState): void {
+    states.delete(scopeKey);
+    states.set(scopeKey, value);
+    pruneInactiveStates();
+}
 
 function read(scopeKey: string): BrowserState {
     return states.get(scopeKey) ?? INITIAL_STATE;
@@ -32,7 +55,7 @@ function update(scopeKey: string, transform: (state: BrowserState) => BrowserSta
     const previous = read(scopeKey);
     const next = transform(previous);
     if (next === previous) return;
-    states.set(scopeKey, next);
+    touchState(scopeKey, next);
     listeners.get(scopeKey)?.forEach(listener => listener());
 }
 
@@ -41,7 +64,18 @@ export function useRepositoryTreeBrowserState(scopeKey: string) {
         const scopedListeners = listeners.get(scopeKey) ?? new Set<() => void>();
         listeners.set(scopeKey, scopedListeners);
         scopedListeners.add(listener);
-        return () => { scopedListeners.delete(listener); if (scopedListeners.size === 0) listeners.delete(scopeKey); };
+        const existing = states.get(scopeKey);
+        if (existing) {
+            states.delete(scopeKey);
+            states.set(scopeKey, existing);
+        }
+        return () => {
+            scopedListeners.delete(listener);
+            if (scopedListeners.size === 0) {
+                listeners.delete(scopeKey);
+                pruneInactiveStates();
+            }
+        };
     }, [scopeKey]);
     const getSnapshot = React.useCallback(() => read(scopeKey), [scopeKey]);
     const state = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);

@@ -177,14 +177,20 @@ type PreventableEvent = Readonly<{
 }>;
 
 const EMPTY_LINE_ID_SET: ReadonlySet<string> = new Set();
+const CODE_LINE_KEY_EXTRACTOR = (item: CodeLine) => item.id;
+const CODE_LINE_DOM_DATA_SET_CACHE = new WeakMap<CodeLine, Readonly<Record<string, string>>>();
 
 /** `data-code-line-kind/-old/-new` on each row: the one DOM fact selection readers use (`diffTextSelection`). */
 function codeLineDomDataSet(line: CodeLine): Readonly<Record<string, string>> {
-    return {
+    const cached = CODE_LINE_DOM_DATA_SET_CACHE.get(line);
+    if (cached) return cached;
+    const next: Readonly<Record<string, string>> = {
         codeLineKind: line.kind,
         ...(line.oldLine !== null ? { codeLineOld: String(line.oldLine) } : {}),
         ...(line.newLine !== null ? { codeLineNew: String(line.newLine) } : {}),
     };
+    CODE_LINE_DOM_DATA_SET_CACHE.set(line, next);
+    return next;
 }
 const VIRTUALIZED_LIST_STYLE = { flex: 1, minHeight: 0 } as const;
 const LIST_FOOTER_STYLE = { height: 16 } as const;
@@ -230,6 +236,22 @@ export function CodeLinesViewCore(
     useCodeTextSelectionPaint(resolveCodeSelectionColor(theme.colors.accent.blue));
     const agentPresence = useCodeLinesAgentPresence(props.agentPresence, resolveAgentWashColor(theme));
     const lineRefs = React.useRef(new Map<string, View>());
+    const lineRefCallbacks = React.useRef(new Map<string, (node: View | null) => void>());
+    const getLineRefCallback = React.useCallback((id: string) => {
+        let cb = lineRefCallbacks.current.get(id);
+        if (!cb) {
+            cb = (node: View | null) => {
+                if (node) {
+                    lineRefs.current.set(id, node);
+                } else {
+                    lineRefs.current.delete(id);
+                    lineRefCallbacks.current.delete(id);
+                }
+            };
+            lineRefCallbacks.current.set(id, cb);
+        }
+        return cb;
+    }, []);
     const externalRowLayouts = React.useRef(new Map<string, { y: number; height: number }>());
     const refreshExternalSemanticViewport = useEventCallback(() => {
         if (!props.intelligence?.semantic?.enabled) return;
@@ -525,10 +547,7 @@ export function CodeLinesViewCore(
                 measureExternalRow(item.id);
                 if (item.id === props.scrollToLineId) pendingTargetLanding.current?.();
             } : undefined}
-            ref={(node) => {
-                if (node) lineRefs.current.set(item.id, node);
-                else lineRefs.current.delete(item.id);
-            }}
+            ref={getLineRefCallback(item.id)}
         >
             {/* A blanked header (a review separator with no hidden lines) keeps only its slot below. */}
             {item.renderIsHeaderLine && item.renderCodeText === '' ? null : <MemoizedCodeLineRow
@@ -567,6 +586,7 @@ export function CodeLinesViewCore(
         lineNumberDigits,
         reviewLaneWidth,
         lineNativeIdPrefix,
+        getLineRefCallback,
         measureExternalRow,
         props.externalScrollView,
         props.scrollToLineId,
@@ -909,6 +929,12 @@ export function CodeLinesViewCore(
         </CodeLinesReadingAnchor>
     );
 
+    const onListScroll = useEventCallback((event: any) => {
+        nativeScrollOffset.current = event.nativeEvent.contentOffset.y;
+        measureNativeReadingAnchor();
+        props.onScroll?.(event);
+    });
+
     if (!virtualized) {
         return preserveReadingAnchor(
             <>
@@ -930,7 +956,7 @@ export function CodeLinesViewCore(
             webScrollHandlers={intelligenceEvents}
             ref={listRef}
             data={props.lines}
-            keyExtractor={(item) => item.id}
+            keyExtractor={CODE_LINE_KEY_EXTRACTOR}
             renderItem={renderItem}
             extraData={listExtraData}
             testID={props.testID}
@@ -946,11 +972,7 @@ export function CodeLinesViewCore(
             onLoad={onListLoad}
             onContentSizeChange={onListContentSizeChange}
             onViewableItemsChanged={onViewableItemsChanged}
-            onScroll={(event) => {
-                nativeScrollOffset.current = event.nativeEvent.contentOffset.y;
-                measureNativeReadingAnchor();
-                props.onScroll?.(event);
-            }}
+            onScroll={onListScroll}
             scrollEventThrottle={props.scrollEventThrottle}
         />
     );

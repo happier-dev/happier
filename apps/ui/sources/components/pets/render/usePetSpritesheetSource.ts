@@ -18,8 +18,10 @@ import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { parseToken } from '@/utils/auth/parseToken';
+import { LruMap } from '@/utils/cache/lruMap';
 
-const daemonPreviewAssetCache = new Map<string, ImageProps['source']>();
+const MAX_DAEMON_PREVIEW_ASSET_CACHE_ENTRIES = 32;
+const daemonPreviewAssetCache = new LruMap<string, ImageProps['source']>({ maxEntries: MAX_DAEMON_PREVIEW_ASSET_CACHE_ENTRIES });
 const spritesheetReads = createScopedResolutionSingleFlight<ImageProps['source'] | null>();
 
 type PetSpritesheetSourceOptions = Readonly<{

@@ -752,6 +752,8 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
             oldText: props.oldText,
             newText: props.newText,
             contextLines: props.contextLines ?? 3,
+            // Pierre computes intra-line word diffs in its worker; codeLines here supplies line coordinates/IDs only.
+            intraLineDiff: { enabled: false, maxLines: 0, maxLineLength: 0 },
         });
         return buildCodeLinesFromUnifiedDiff({
             unifiedDiff: sanitizedPatch,
@@ -1268,7 +1270,13 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
     const agentMarkId = props.agentPresence?.agentId ?? null;
     const agentMarkUri = React.useMemo(() => agentMarkId
         ? resolveAgentIconSvgDataUri(agentMarkId, theme, theme.colors.surface.base) : null, [agentMarkId, theme]);
+    const didPaintReviewedOrPresenceRef = React.useRef(false);
     const paintReviewedLines = React.useCallback((paint: PierrePaint) => {
+        const hasReviewedMarks = Boolean(props.reviewedLineIds && props.reviewedLineIds.size > 0);
+        const hasAgentPresence = props.agentPresence != null;
+        if (!hasReviewedMarks && !hasAgentPresence && !didPaintReviewedOrPresenceRef.current) {
+            return;
+        }
         const root = paint.node.shadowRoot ?? paint.node;
         for (const node of root.querySelectorAll<HTMLElement>('[data-line], [data-column-number]')) {
             const position = readPierreDomLine(node);
@@ -1293,6 +1301,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
                 node.style.removeProperty('--happier-agent-mark');
             }
         }
+        didPaintReviewedOrPresenceRef.current = hasReviewedMarks || hasAgentPresence;
     }, [agentMarkUri, codeLinesByAdditionLine, codeLinesByDeletionLine, props.agentPresence, props.reviewedLineIds]);
 
     // The leading lane (blame, caption letters): cells at the rows Pierre mounted, in the room reserved before each line.
@@ -1326,17 +1335,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
         return () => observer.disconnect();
     }, [hasLeadingLane, paintLeadingLane]);
 
-    const onPaint = React.useCallback((paint: PierrePaint) => {
-        if (paintRef.current?.node !== paint.node) {
-            tokenTouchGesture.current.pointer = null;
-            tokenTouchGesture.current.cancelled = false;
-        }
-        paintRef.current = paint;
-        localizePierreSeparatorText(paint.node.shadowRoot ?? paint.node);
-        paintReviewedLines(paint);
-        paintLeadingLane(paint);
-        revealScrollTarget(paint);
-        refreshFind(paint);
+    const bindIntelligence = React.useCallback((paint: PierrePaint) => {
         stopIntelligenceRef.current();
         const binding = props.intelligence
             ? bindPierreIntelligence(paint.node.shadowRoot ?? paint.node, intelligenceLines, props.intelligence, tokenTouchGesture.current, props.rangeSelectionActive === true)
@@ -1346,21 +1345,63 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
             intelligenceClickRef.current = null;
             binding?.dispose();
         };
-    }, [paintReviewedLines, paintLeadingLane, refreshFind, revealScrollTarget, props.intelligence, props.rangeSelectionActive, intelligenceLines]);
+    }, [intelligenceLines, props.intelligence, props.rangeSelectionActive]);
+
+    const onPaint = useEventCallback((paint: PierrePaint) => {
+        if (paintRef.current?.node !== paint.node) {
+            tokenTouchGesture.current.pointer = null;
+            tokenTouchGesture.current.cancelled = false;
+            didPaintReviewedOrPresenceRef.current = false;
+        }
+        paintRef.current = paint;
+        localizePierreSeparatorText(paint.node.shadowRoot ?? paint.node);
+        paintReviewedLines(paint);
+        paintLeadingLane(paint);
+        revealScrollTarget(paint);
+        refreshFind(paint);
+        bindIntelligence(paint);
+    });
+
+    const pierreActive = !useHappierRenderer && !initialPresentationForceFallback;
 
     React.useEffect(() => {
-        if (useHappierRenderer || initialPresentationForceFallback) {
-            paintRef.current = null;
-            stopFindRef.current();
-            stopIntelligenceRef.current();
-            return;
-        }
-        if (paintRef.current) onPaint(paintRef.current);
+        if (pierreActive) return;
+        paintRef.current = null;
+        didPaintReviewedOrPresenceRef.current = false;
+        stopFindRef.current();
+        stopIntelligenceRef.current();
+    }, [pierreActive]);
+
+    React.useEffect(() => {
+        if (!pierreActive || !paintRef.current) return;
+        paintReviewedLines(paintRef.current);
+    }, [paintReviewedLines, pierreActive]);
+
+    React.useEffect(() => {
+        if (!pierreActive || !paintRef.current) return;
+        paintLeadingLane(paintRef.current);
+    }, [paintLeadingLane, pierreActive]);
+
+    React.useEffect(() => {
+        if (!pierreActive || !paintRef.current) return;
+        revealScrollTarget(paintRef.current);
+    }, [pierreActive, revealScrollTarget]);
+
+    React.useEffect(() => {
+        if (!pierreActive) return;
+        if (paintRef.current) refreshFind(paintRef.current);
         return () => {
             stopFindRef.current();
+        };
+    }, [pierreActive, refreshFind]);
+
+    React.useEffect(() => {
+        if (!pierreActive) return;
+        if (paintRef.current) bindIntelligence(paintRef.current);
+        return () => {
             stopIntelligenceRef.current();
         };
-    }, [initialPresentationForceFallback, onPaint, useHappierRenderer]);
+    }, [bindIntelligence, pierreActive]);
 
     if (!parsedPatch) {
         if (props.errorFallback !== undefined) return <>{props.errorFallback}</>;

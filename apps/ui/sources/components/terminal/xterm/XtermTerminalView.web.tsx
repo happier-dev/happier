@@ -22,6 +22,7 @@ import {
     loadXtermSearchAddon,
     loadXtermWebLinksAddon,
     tryLoadXtermWebglAddon,
+    type XtermWebglAttachment,
 } from './addons';
 import { resolveXtermFindColors } from './findColors';
 import {
@@ -263,6 +264,7 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
             schedule: () => scheduleFlushWrites(),
             maxPendingBytes: maxPendingWriteBytesRef.current,
             onReject: (event) => onWriteRejectedRef.current?.(event),
+            coalesce: true,
         });
         return writeQueueRef.current;
     }, [scheduleFlushWrites]);
@@ -374,10 +376,32 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
         }
     }, [reportSize]);
 
+    type XtermAppearanceKey = Readonly<{
+        backgroundColor: string;
+        selectionBackgroundColor: string;
+        fontSize: number;
+        lineHeight: number;
+        readOnly: boolean;
+        foreground: string;
+        find: typeof theme.colors.find;
+        surfaceBase: string;
+    }>;
+    const currentAppearance: XtermAppearanceKey = {
+        backgroundColor,
+        selectionBackgroundColor,
+        fontSize: Math.max(8, Math.round(props.fontSize)),
+        lineHeight: props.lineHeight ?? 1.35,
+        readOnly: props.readOnly === true,
+        foreground: theme.colors.text.primary,
+        find: theme.colors.find,
+        surfaceBase: theme.colors.surface.base,
+    };
+    const lastAppliedAppearanceRef = React.useRef<XtermAppearanceKey | null>(null);
     const applyAppearanceRef = React.useRef<() => void>(() => {});
     applyAppearanceRef.current = () => {
         const term = terminalRef.current;
         if (!term) return;
+        lastAppliedAppearanceRef.current = currentAppearance;
         try {
             const cursor = resolveXtermCursorAppearance(props.readOnly === true, theme.colors.text.primary);
             // Application cursor commands remain authoritative while writable. Only a change
@@ -520,7 +544,7 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
         fitAddonRef.current = fitAddon;
         term.loadAddon(fitAddon);
         loadXtermWebLinksAddon(term, (uri) => onLinkRef.current?.(uri));
-        tryLoadXtermWebglAddon(term);
+        let webglAttachment: XtermWebglAttachment | null = tryLoadXtermWebglAddon(term);
 
         replayWritesInFlightRef.current = 0;
         term.open(container);
@@ -528,6 +552,18 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
         const find = loadXtermSearchAddon(term, resolveXtermFindColors(theme.colors.find, theme.colors.surface.base));
         findRef.current = find;
         onFindEngineRef.current?.(find);
+        // The freshly constructed terminal and find addon already hold the initial appearance;
+        // skip the redundant mount-time appearance effect (and duplicate fitAddon.fit()).
+        lastAppliedAppearanceRef.current = {
+            backgroundColor: backgroundColorRef.current,
+            selectionBackgroundColor: selectionBackgroundColorRef.current,
+            fontSize: Math.max(8, Math.round(props.fontSize)),
+            lineHeight: props.lineHeight ?? 1.35,
+            readOnly: props.readOnly === true,
+            foreground: theme.colors.text.primary,
+            find: theme.colors.find,
+            surfaceBase: theme.colors.surface.base,
+        };
 
         const reportCursorRow = () => {
             if (!onCursorRowChangeRef.current) return;
@@ -720,6 +756,9 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
 
             resizeObserver?.disconnect();
 
+            webglAttachment?.dispose();
+            webglAttachment = null;
+
             resetWriteState();
             suppressQueuedXtermViewportSync(term);
             // xterm queues internal viewport sync work during open(); suppress stale callbacks before renderer teardown.
@@ -773,6 +812,9 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
                 container.addEventListener('paste', handlePaste, true);
                 container.addEventListener('pointerdown', focusFromPointer, true);
                 resizeObserver?.observe(container);
+                if (!webglAttachment) {
+                    webglAttachment = tryLoadXtermWebglAddon(term);
+                }
                 onFindEngineRef.current?.(find);
                 term.focus();
                 fitTerminal('ready');
@@ -788,6 +830,13 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
                 if (readyFitRetryTimeoutRef.current !== null) window.clearTimeout(readyFitRetryTimeoutRef.current);
                 resizeTimeoutRef.current = null;
                 readyFitRetryTimeoutRef.current = null;
+                if (writeRafRef.current !== null && typeof window !== 'undefined') {
+                    window.cancelAnimationFrame(writeRafRef.current);
+                    writeRafRef.current = null;
+                }
+                // Release the GPU WebGL context while this terminal is retained dormant in cache.
+                webglAttachment?.dispose();
+                webglAttachment = null;
                 onFindEngineRef.current?.(null);
                 onInputRef.current = () => {};
                 onPasteRef.current = undefined;
@@ -819,6 +868,20 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
     });
 
     React.useEffect(() => {
+        const previous = lastAppliedAppearanceRef.current;
+        if (
+            previous
+            && previous.backgroundColor === currentAppearance.backgroundColor
+            && previous.selectionBackgroundColor === currentAppearance.selectionBackgroundColor
+            && previous.fontSize === currentAppearance.fontSize
+            && previous.lineHeight === currentAppearance.lineHeight
+            && previous.readOnly === currentAppearance.readOnly
+            && previous.foreground === currentAppearance.foreground
+            && previous.find === currentAppearance.find
+            && previous.surfaceBase === currentAppearance.surfaceBase
+        ) {
+            return;
+        }
         applyAppearanceRef.current();
     }, [backgroundColor, selectionBackgroundColor, fitTerminal, props.fontSize, props.lineHeight, props.readOnly, theme.colors.text.primary, theme.colors.find, theme.colors.surface.base]);
 

@@ -4,6 +4,7 @@ import { StyleSheet, View } from 'react-native';
 import { buildCodeLinesFromTextDiff } from '@/components/ui/code/model/buildCodeLinesFromTextDiff';
 import { CodeLinesView } from '@/components/ui/code/view/CodeLinesView';
 import { useCodeLinesSyntaxHighlighting } from '@/components/ui/code/highlighting/useCodeLinesSyntaxHighlighting';
+import { useIntraLineWordDiffConfig } from '@/components/ui/code/diff/useIntraLineWordDiffConfig';
 import { DiffHorizontalScroll } from './DiffHorizontalScroll';
 import { DiffLeadingContent } from './DiffLeadingContent';
 import type { TextDiffViewerProps } from '../diffViewerTypes';
@@ -28,7 +29,14 @@ function applyTextHunkSeparators(lines: readonly CodeLine[], keepAnchors: boolea
             out.push(line);
             continue;
         }
-        const first = lines.slice(index + 1).find(next => next.kind !== 'header' && (next.oldLine !== null || next.newLine !== null));
+        let first: CodeLine | undefined;
+        for (let nextIndex = index + 1; nextIndex < lines.length; nextIndex += 1) {
+            const candidate = lines[nextIndex]!;
+            if (candidate.kind !== 'header' && (candidate.oldLine !== null || candidate.newLine !== null)) {
+                first = candidate;
+                break;
+            }
+        }
         const hidden = first?.oldLine != null ? first.oldLine - previousOld - 1
             : first?.newLine != null ? first.newLine - previousNew - 1 : 0;
         if (hidden <= 0 && !keepAnchors) continue;
@@ -41,13 +49,15 @@ export const HappierTextDiffViewer = React.memo<TextDiffViewerProps>((props) => 
     const wrapLines = props.wrapLines ?? true;
     const contextLines = props.contextLines ?? 3;
     const syntaxHighlighting = useCodeLinesSyntaxHighlighting(props.filePath ?? null);
+    const intraLineDiff = useIntraLineWordDiffConfig();
 
     const keepAnchors = props.hunks !== undefined;
     const lines = React.useMemo(() => applyTextHunkSeparators(buildCodeLinesFromTextDiff({
         oldText: props.oldText,
         newText: props.newText,
         contextLines,
-    }), keepAnchors), [contextLines, keepAnchors, props.newText, props.oldText]);
+        intraLineDiff,
+    }), keepAnchors), [contextLines, intraLineDiff, keepAnchors, props.newText, props.oldText]);
 
     const view = (
         <View style={props.virtualized ? styles.virtualizedBody : undefined}>
