@@ -7029,6 +7029,15 @@ const de: typeof en = {
             description: "Nutzungsdaten zusammen mit den Daten zur Kostenberechnung übertragen.",
         },
     },
+    plans: {
+        title: "Tarife",
+        description: "Tariflimits, Nutzung und Angebote anzeigen.",
+        group: "Tarife",
+        paid: {
+            title: "Bezahlte Tarife",
+            description: "Bezahlte Tarife oder Team-Plätze über dieses Home verkaufen.",
+        },
+    },
     teams: {
         title: 'Teams',
         description: 'Gruppen mit geteilten Sessions, Rechner und Zugriff.',
@@ -8485,6 +8494,8 @@ const de: typeof en = {
             periodEnd: 'Zum Zeitraumende',
             periodEndOn: ({ date }: { date: string }) => `Zum Zeitraumende · ${date}`,
             periodEndSub: ({ plan }: { plan: string }) => `Behält ${plan} bis dahin. Es wird nichts erstattet.`,
+            fromToday: "Ab heute",
+            fromDate: ({ date }: { date: string }) => `Ab ${date}`,
             cancelNowSub: ({ plan }: { plan: string }) => `Beendet ${plan} heute.`,
             refund: 'Letzte Bestellung erstatten',
             refundSub: 'Polar erstattet ihre letzte bezahlte Bestellung und behält die Gebühr.',
@@ -17534,6 +17545,11 @@ const german: TeamsTranslationRoot = {
             suspendedSeatSub: 'Der Platz wurde bei der Sperrung freigegeben. Beim Reaktivieren kommt er wieder dazu.',
             thisMonth: 'Diesen Monat',
             thisMonthSub: 'Nutzung des Team-Tarifs, nach Mitglied',
+            roleSeatDescription: "Inhaber, Admin und Mitglied belegen einen Platz. Gast ist kostenlos.",
+            footnoteGuest: "Einen Gast zu entfernen beendet den Zugriff; es wird nichts berechnet.",
+            footnoteSeat: "Sperren oder Entfernen gibt den Platz frei. Was die Person geschrieben hat, bleibt, und ein erneuter Beitritt beginnt eine neue Mitgliedschaft.",
+            memberUsageNone: "Diesen Monat keine Nutzung des Team-Tarifs",
+            memberMeter: ({ label, value }: { label: string; value: string }) => `${label} ${value}`,
         },
         usage: {
             title: 'Nutzung',

@@ -6974,6 +6974,15 @@ const ja: typeof en = {
             description: "使用状況の更新と料金計算に使うデータをまとめて配信します。",
         },
     },
+    plans: {
+        title: "プラン",
+        description: "プランの上限、使用状況、オファーを表示します。",
+        group: "プラン",
+        paid: {
+            title: "有料プラン",
+            description: "このホームで有料プランまたはチームのシートを販売します。",
+        },
+    },
     teams: {
         title: 'チーム',
         description: 'セッション、マシン、アクセスを共有するグループ。',
@@ -8430,6 +8439,8 @@ const ja: typeof en = {
             periodEnd: '期間の終了時',
             periodEndOn: ({ date }: { date: string }) => `期間の終了時 · ${date}`,
             periodEndSub: ({ plan }: { plan: string }) => `それまで ${plan} を維持します。返金はありません。`,
+            fromToday: "今日から",
+            fromDate: ({ date }: { date: string }) => `${date} から`,
             cancelNowSub: ({ plan }: { plan: string }) => `${plan} を本日終了します。`,
             refund: '直近の注文を返金',
             refundSub: 'Polar が直近の支払い済み注文を返金し、手数料は保持します。',
@@ -17660,6 +17671,11 @@ const japanese: TeamsTranslationRoot = {
             suspendedSeatSub: '停止したときにシートは空きました。再開すると、また追加されます。',
             thisMonth: '今月',
             thisMonthSub: 'チームのプランの利用状況（メンバー別）',
+            roleSeatDescription: "オーナー、管理者、メンバーは席を使います。ゲストは無料です。",
+            footnoteGuest: "ゲストを削除するとアクセスが終了します。請求は発生しません。",
+            footnoteSeat: "一時停止または削除すると席が空きます。書いた内容は残り、再参加すると新しいメンバーシップになります。",
+            memberUsageNone: "今月はチームのプランを使っていません",
+            memberMeter: ({ label, value }: { label: string; value: string }) => `${label} ${value}`,
         },
         usage: {
             title: '利用状況',

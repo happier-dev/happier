@@ -59,9 +59,11 @@ const queueRow = (accountId: string, name: string, issueReasons: Reason[], overr
     ...overrides,
 });
 
-async function addHome(options: Readonly<{ plans: boolean; owner?: boolean }>): Promise<string> {
+async function addHome(options: Readonly<{ plans: boolean; paid?: boolean; owner?: boolean }>): Promise<string> {
     const home = await harness.addHome({
         name: 'Happier Cloud', serverUrl: 'https://cloud.example', accountId: 'account-ada', plansEnabled: options.plans,
+        // A Home that sells plans unless the case says it only has limits to show.
+        paidPlansEnabled: options.paid ?? options.plans,
     });
     const projection = homeGovernanceProjectionFixture();
     harness.answer(home, GOVERNANCE_PATH, {
@@ -143,7 +145,13 @@ describe('HomeAdministrationBillingScreen', () => {
         await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-row:rui'));
 
         expect(ids(screen)).toContain('home-billing-stale');
-        expect(screen.getTextContent()).toMatch(/homeGovernance\.billing\.queue\.asOf\(time=/);
+        // The banner owns the cause; the row says only when the provider last answered, once.
+        const text = screen.getTextContent();
+        expect(text.match(/homeGovernance\.billing\.queue\.asOf\(time=/g)).toHaveLength(1);
+        expect(text).not.toContain('homeGovernance.billing.queue.notAnswered');
+        const state = screen.tree.root.findAll((node) => node.props.testID === 'home-billing-state:rui'
+            && typeof node.props.children === 'string')[0]!;
+        expect(state.props.children).toMatch(/asOf\(time=/);
     });
 
     it('keeps the queue it last read, with when, while the Home cannot answer', async () => {
@@ -181,6 +189,7 @@ describe('HomeAdministrationBillingScreen', () => {
     it.each([
         ['an admin who does not own the Home', { plans: true, owner: false }, 'home-billing-forbidden'],
         ['a Home that sells no plans', { plans: false }, 'home-billing-unavailable'],
+        ['a Self-Hosted Home with limits to show and nothing to sell', { plans: true, paid: false }, 'home-billing-unavailable'],
     ] as const)('asks nothing about billing for %s', async (_label, options, state) => {
         const home = await addHome(options);
         const screen = await renderBilling(home);
@@ -223,6 +232,9 @@ describe('Distribute resets', () => {
         await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-bulk-message'));
         await pressApply();
         await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-bulk-result'));
+        // The result is a receipt of what everyone got, in the sheet.
+        expect(ids(screen)).toContain('home-billing-bulk-result-facts');
+        expect(screen.getTextContent()).toContain('+2');
 
         const sent = harness.requestsFor(APPLY_PATH).map((request) => request.input as { batchId: string; filter: unknown; grant: unknown });
         expect(sent).toHaveLength(2);

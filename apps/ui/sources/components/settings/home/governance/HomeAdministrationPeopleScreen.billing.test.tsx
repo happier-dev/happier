@@ -84,13 +84,15 @@ const billingPerson = (
 });
 
 async function addHome(
-  options: Readonly<{ plans: boolean; owner?: boolean }>,
+  options: Readonly<{ plans: boolean; paid?: boolean; owner?: boolean }>,
 ): Promise<string> {
   const home = await harness.addHome({
     name: 'Happier Cloud',
     serverUrl: 'https://cloud.example',
     accountId: 'account-ada',
     plansEnabled: options.plans,
+    // A Home that sells plans unless the case says it only has limits to show.
+    paidPlansEnabled: options.paid ?? options.plans,
   });
   const projection = homeGovernanceProjectionFixture();
   harness.answer(home, GOVERNANCE_PATH, {
@@ -229,6 +231,7 @@ describe('HomeAdministrationPeopleScreen on a Home that sells plans', () => {
   it.each([
     ['an admin who does not own the Home', { plans: true, owner: false }],
     ['a Home that sells no plans', { plans: false }],
+    ['a Self-Hosted Home with limits to show and nothing to sell', { plans: true, paid: false }],
   ] as const)('asks nothing about billing for %s', async (_label, options) => {
     const home = await addHome(options);
     const screen = await renderPeople(home);

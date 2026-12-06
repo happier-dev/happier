@@ -7012,6 +7012,15 @@ const pt: typeof en = {
             description: "Envia atualizações de utilização com os dados usados para calcular o custo.",
         },
     },
+    plans: {
+        title: "Planos",
+        description: "Mostra os limites, a utilização e as ofertas dos planos.",
+        group: "Planos",
+        paid: {
+            title: "Planos pagos",
+            description: "Vende planos pagos ou lugares de equipa neste Home.",
+        },
+    },
     teams: {
         title: 'Equipas',
         description: 'Grupos com sessões, máquinas e acessos partilhados.',
@@ -8468,6 +8477,8 @@ const pt: typeof en = {
             periodEnd: 'No fim do período',
             periodEndOn: ({ date }: { date: string }) => `No fim do período · ${date}`,
             periodEndSub: ({ plan }: { plan: string }) => `Mantém ${plan} até lá. Não há reembolso.`,
+            fromToday: "A partir de hoje",
+            fromDate: ({ date }: { date: string }) => `A partir de ${date}`,
             cancelNowSub: ({ plan }: { plan: string }) => `Termina ${plan} hoje.`,
             refund: 'Reembolsar a última encomenda',
             refundSub: 'A Polar reembolsa a última encomenda paga da pessoa e fica com a comissão.',
@@ -17710,6 +17721,11 @@ const portuguese: TeamsTranslationRoot = {
             suspendedSeatSub: 'O lugar foi libertado quando a pessoa foi suspensa. Ao reativá-la, volta a ser adicionado.',
             thisMonth: 'Este mês',
             thisMonthSub: 'Utilização do plano da equipa, por membro',
+            roleSeatDescription: "Proprietário, Administrador e Membro ocupam um lugar. Convidado é gratuito.",
+            footnoteGuest: "Remover um convidado termina o acesso; nada é cobrado.",
+            footnoteSeat: "Suspender ou remover liberta o lugar. O que escreveu fica, e voltar a entrar inicia uma nova adesão.",
+            memberUsageNone: "Sem utilização do plano da equipa este mês",
+            memberMeter: ({ label, value }: { label: string; value: string }) => `${label} ${value}`,
         },
         usage: {
             title: 'Utilização',

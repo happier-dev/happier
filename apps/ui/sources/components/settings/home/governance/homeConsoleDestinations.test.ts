@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { NO_HOME_CAPABILITIES_V1 } from '@happier-dev/protocol/home/governance';
 
-import { resolveHomeConsoleViewer } from './homeConsoleDestinations';
+import { isHomeConsoleDestinationAvailable, resolveHomeConsoleViewer } from './homeConsoleDestinations';
 
 const owner = {
   viewer: {
@@ -81,17 +81,19 @@ describe('the Home console viewer', () => {
     expect(ids(viewer)).toEqual(['overview']);
   });
 
-  it.each(['billing', 'economics'] as const)('offers %s only to an owner of a Home that sells Cloud plans', (page) => {
+  it.each(['billing', 'economics'] as const)('offers %s only to an owner of a Home that sells a plan or Team seats', (page) => {
     const answered = { answered: true, setupRequired: false } as const;
     const homeOwner = { ...owner, capabilities: { ...owner.capabilities, manageHomeSettings: true } };
     const admin = { ...owner, viewer: { ...owner.viewer, homeRole: 'admin' as const } };
-    const withPlans = { plans: true };
-    expect(ids(resolveHomeConsoleViewer({ ...answered, access: homeOwner, features: withPlans }))).toContain(page);
-    // A self-hosted Home sells no plans; an administrator who is not an owner never reads the money.
+    const selling = { paidPlans: true };
+    expect(ids(resolveHomeConsoleViewer({ ...answered, access: homeOwner, features: selling }))).toContain(page);
+    // A Home that sells nothing has no money to read; an administrator who is not an owner never reads it.
     expect(
-      ids(resolveHomeConsoleViewer({ ...answered, access: homeOwner, features: { ...withPlans, plans: false } })),
+      ids(resolveHomeConsoleViewer({ ...answered, access: homeOwner, features: { ...selling, paidPlans: false } })),
     ).not.toContain(page);
     expect(ids(resolveHomeConsoleViewer({ ...answered, access: homeOwner }))).not.toContain(page);
-    expect(ids(resolveHomeConsoleViewer({ ...answered, access: admin, features: withPlans }))).not.toContain(page);
+    expect(ids(resolveHomeConsoleViewer({ ...answered, access: admin, features: selling }))).not.toContain(page);
+    expect(isHomeConsoleDestinationAvailable(page, homeOwner, selling)).toBe(true);
+    expect(isHomeConsoleDestinationAvailable(page, homeOwner, { ...selling, paidPlans: false })).toBe(false);
   });
 });

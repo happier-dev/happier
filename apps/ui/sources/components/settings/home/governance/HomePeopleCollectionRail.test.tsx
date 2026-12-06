@@ -120,3 +120,29 @@ describe('People rail status slot', () => {
         expect(new Set(quiet.map(node => node.props.accessibilityLabel))).toEqual(new Set(['homeGovernance.statusDisabled']));
     });
 });
+
+describe('People rail plan read', () => {
+    const BILLING_PEOPLE_PATH = '/v1/home/billing/people/list';
+    const addHome = async (paidPlansEnabled: boolean) => {
+        const serverId = await home.addHome({ name: 'Studio', serverUrl: 'https://rail-plans.example', accountId: 'account-ada',
+            plansEnabled: true, paidPlansEnabled });
+        home.answer(serverId, '/v1/home/governance/get', { body: homeGovernanceProjectionFixture() });
+        home.answer(serverId, '/v1/home/accounts/list', { body: { items: [homeAccountRowFixture('ada')], nextCursor: null } });
+        home.answer(serverId, BILLING_PEOPLE_PATH, { body: { items: [], nextCursor: null } });
+        return serverId;
+    };
+
+    it('asks nothing about billing on a Self-Hosted Home with limits to show and nothing to sell', async () => {
+        const serverId = await addHome(false);
+        const screen = await renderScreen(<HomePeopleCollectionRail serverId={serverId} selectedAccountId={null} />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('home-people-rail-row:ada')).toBeTruthy());
+        expect(home.requestsFor(BILLING_PEOPLE_PATH)).toHaveLength(0);
+    });
+
+    it("reads each person's plan for an owner of a Home that sells one", async () => {
+        const serverId = await addHome(true);
+        const screen = await renderScreen(<HomePeopleCollectionRail serverId={serverId} selectedAccountId={null} />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('home-people-rail-row:ada')).toBeTruthy());
+        await waitForHomeGovernance(() => expect(home.requestsFor(BILLING_PEOPLE_PATH)).toHaveLength(1));
+    });
+});

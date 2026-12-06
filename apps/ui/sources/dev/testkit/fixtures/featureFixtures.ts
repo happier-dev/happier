@@ -39,6 +39,7 @@ type RootLayoutFeaturesOverrides = Omit<Partial<RootLayoutFeatures>, 'features' 
         | 'pets'
         | 'providers'
         | 'teams'
+        | 'plans'
     > &
         Readonly<{
             attachments?: Partial<RootLayoutFeatures['features']['attachments']>;
@@ -61,6 +62,7 @@ type RootLayoutFeaturesOverrides = Omit<Partial<RootLayoutFeatures>, 'features' 
             pets?: Partial<RootLayoutFeatures['features']['pets']>;
             providers?: Partial<RootLayoutFeatures['features']['providers']>;
             teams?: Partial<RootLayoutFeatures['features']['teams']>;
+            plans?: Partial<RootLayoutFeatures['features']['plans']>;
         }>;
     capabilities?: Omit<
         Partial<RootLayoutFeatures['capabilities']>,
@@ -388,6 +390,10 @@ export function createRootLayoutFeaturesResponse(overrides?: RootLayoutFeaturesO
             teams: {
                 ...BASE_ROOT_LAYOUT_FEATURES.features.teams,
                 ...nextFeatures.teams,
+            },
+            plans: {
+                ...BASE_ROOT_LAYOUT_FEATURES.features.plans,
+                ...nextFeatures.plans,
             },
             e2ee: {
                 ...BASE_ROOT_LAYOUT_FEATURES.features.e2ee,

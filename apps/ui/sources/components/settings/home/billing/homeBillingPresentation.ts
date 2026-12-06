@@ -147,14 +147,16 @@ export const HOME_BILLING_QUEUE_ORDER: readonly HomeBillingQueueIssue[] = [
   'quota_unavailable',
 ];
 
-/** Rose only for money taken twice; amber for what needs the owner; the rest stays quiet. */
+/**
+ * Rose only for money taken twice; amber for what needs the owner; the rest stays quiet. A provider that didn't answer
+ * is said once, by the page's banner: its rows stay quiet.
+ */
 export function homeBillingIssueTone(
   issue: HomeBillingQueueIssue,
 ): 'danger' | 'warning' | 'quiet' {
   switch (issue) {
     case 'duplicate_subscriptions':
       return 'danger';
-    case 'provider_recovery':
     case 'past_due':
     case 'vault_lapsed':
     case 'near_limit':
@@ -259,8 +261,15 @@ export function homeBillingIssueState(
       );
       return t('homeGovernance.billing.queue.liveSubscriptions', { count });
     }
-    case 'provider_recovery':
-      return t('homeGovernance.billing.queue.notAnswered');
+    case 'provider_recovery': {
+      // The banner names the cause; the row says when the provider last answered for it.
+      const stale = homeBillingStaleSince(row);
+      return stale === null
+        ? t('homeGovernance.billing.queue.notAnswered')
+        : t('homeGovernance.billing.queue.asOf', {
+            time: formatHomeBillingTime(stale, locale),
+          });
+    }
     case 'past_due':
       return t('homeGovernance.billing.queue.pastDueState');
     case 'vault_lapsed': {
@@ -292,12 +301,17 @@ export function homeBillingIssueState(
   }
 }
 
-/** "Pro · Polar", and "as of 06:00" when the provider has not answered since. */
+/**
+ * "Pro · Polar", and "as of 06:00" when the provider has not answered since; a row in the provider's own section
+ * says the time once, as its state.
+ */
 export function homeBillingQueueSubtitle(
   row: HomeBillingQueueRow,
   locale?: string,
+  issue?: HomeBillingQueueIssue,
 ): string {
-  const stale = homeBillingStaleSince(row);
+  const stale =
+    issue === 'provider_recovery' ? null : homeBillingStaleSince(row);
   return [
     homeBillingPlanName(row.planId),
     homeBillingSourceLabel(row.source),

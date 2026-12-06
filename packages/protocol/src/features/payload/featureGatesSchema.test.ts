@@ -15,6 +15,20 @@ describe('FeatureGatesSchema', () => {
     }
   });
 
+  it('reads paid plans only on an explicit valid Home bit, apart from plans itself', () => {
+    const parse = (features: unknown) => FeaturesResponseSchema.parse({ features, capabilities: {} });
+    const selling = parse({ plans: { enabled: true, paid: { enabled: true } } });
+    expect(readServerEnabledBit(selling, 'plans')).toBe(true);
+    expect(readServerEnabledBit(selling, 'plans.paid')).toBe(true);
+    // A Home with limits to show and nothing to sell, an older Home, and a malformed child bit.
+    for (const features of [{ plans: { enabled: true } }, { plans: { enabled: true, paid: { enabled: false } } },
+      { plans: { enabled: true, paid: { enabled: 'yes' } } }]) {
+      expect(readServerEnabledBit(parse(features), 'plans')).toBe(true);
+      expect(readServerEnabledBit(parse(features), 'plans.paid')).toBe(false);
+    }
+    expect(readServerEnabledBit(parse({}), 'plans.paid')).toBe(false);
+  });
+
   it('negotiates Code Mode only on an explicit valid support bit', () => {
     const parse = (features: unknown) => FeaturesResponseSchema.parse({ features, capabilities: {} });
     expect(readServerEnabledBit(parse({ sessions: { enabled: true, codeMode: { enabled: true } } }), 'sessions.codeMode')).toBe(true);

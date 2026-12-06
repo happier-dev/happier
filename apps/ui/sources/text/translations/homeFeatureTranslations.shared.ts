@@ -27,6 +27,15 @@ export const en = {
             description: "Deliver usage updates together with the data used to calculate cost.",
         },
     },
+    plans: {
+        title: "Plans",
+        description: "Show plan limits, usage and offers.",
+        group: "Plans",
+        paid: {
+            title: "Paid plans",
+            description: "Sell paid plans or Team seats on this Home.",
+        },
+    },
     teams: {
         title: 'Teams',
         description: 'Groups with shared sessions, machines and access.',

@@ -57,7 +57,7 @@ import {
 } from '../teamLabels';
 import { teamDirectorySourcePath, teamGroupDetailPath, teamIdentityConnectionPath } from '../teamsRoutes';
 import { useDirectoryAdministration } from '../identity/useDirectoryAdministration';
-import { TeamMemberSeatSection } from '../plan/TeamMemberSeatSection';
+import { TeamMemberSeatSection, useTeamMemberSeatShown } from '../plan/TeamMemberSeatSection';
 import type { TeamMemberSectionRenderer } from './teamMemberSectionContext';
 import { Icon } from '@/components/ui/icons/Icon';
 import {
@@ -349,6 +349,7 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
         membershipId,
         enabled: context.team.capabilities.viewRoster,
     });
+    const seatShown = useTeamMemberSeatShown(context);
 
     const reload = React.useCallback(() => {
         const currentGeneration = (generation.current += 1);
@@ -636,9 +637,12 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
                 who changes it. A directory-managed membership says where its role is set. */}
             <ItemGroup
                 title={t('teams.members.roleLabel')}
+                // Where seats are sold, the section says which roles hold one (lab `ts2Member-A`).
                 description={managedBy
                     ? t('teams.members.managedReadOnly')
-                    : ownerWithheld ? t('teams.members.ownerOnlyAction') : undefined}
+                    : ownerWithheld
+                        ? t('teams.members.ownerOnlyAction')
+                        : seatShown ? t('teams.billing.roleSeatDescription') : undefined}
             >
                 {assignableRoles.length > 0 ? (
                     <SegmentedChoiceItem<TeamRoleV1>
@@ -739,9 +743,14 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
                 <ItemGroup surface="none">
                     <SectionButtonRow
                         // The footnote explains the operations this row offers: a suspended member is reactivated, not suspended.
+                        // Where seats are sold it also says what leaving does to the seat: a guest holds none.
                         footnote={membership.status === 'suspended'
                             ? t('teams.members.lifecycleFootnoteSuspended')
-                            : t('teams.members.lifecycleFootnote')}
+                            : !seatShown
+                                ? t('teams.members.lifecycleFootnote')
+                                : membership.role === 'guest'
+                                    ? t('teams.billing.footnoteGuest')
+                                    : t('teams.billing.footnoteSeat')}
                         trailing={membership.capabilities.remove ? (
                             <RoundButton
                                 testID="team-member-remove"

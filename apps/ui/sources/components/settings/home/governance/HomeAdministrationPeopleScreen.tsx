@@ -39,6 +39,7 @@ import { Text } from '@/components/ui/text/Text';
 import { useCollectionConditionHeader } from '@/components/ui/lists/collection/useCollectionConditionHeader';
 import { listHomeBillingPeople } from '@/sync/ops/home/homeBillingOperations';
 import { useHomeConsoleFeatures } from './HomeConsoleNavigation';
+import { isHomeConsoleDestinationAvailable } from './homeConsoleDestinations';
 import { homeAdministrationActivityPath } from './homeAdministrationRoutes';
 import { showHomeBillingDistributeResets } from '../billing/HomeBillingDistributeResetsSheet';
 import { HomeBillingPlanCells, homeBillingPhoneSubtitle } from '../billing/HomeBillingPlanCells';
@@ -541,10 +542,11 @@ export const HomeAdministrationPeopleScreen = React.memo(function HomeAdministra
     props: Readonly<{ serverId: string }>,
 ) {
     const router = useRouter();
-    const plans = useHomeConsoleFeatures(props.serverId).plans;
+    const features = useHomeConsoleFeatures(props.serverId);
     // The billing filter is the page's: the list reads it, and Distribute resets sends to whoever it names.
     const [filter, setFilter] = React.useState<HomeBillingPeopleFilter>(NO_HOME_BILLING_PEOPLE_FILTER);
-    const billingOn = (context: HomeAdministrationContext) => plans && context.projection.capabilities.manageHomeSettings;
+    // People's plans are the Billing page's data: they show by that page's rule.
+    const billingOn = (context: HomeAdministrationContext) => isHomeConsoleDestinationAvailable('billing', context.projection, features);
     return (
         <HomeAdministrationSection
             serverId={props.serverId}

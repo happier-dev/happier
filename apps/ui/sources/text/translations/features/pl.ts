@@ -7041,6 +7041,15 @@ const pl: typeof en = {
             description: "Przesyła aktualizacje użycia wraz z danymi do obliczania kosztów.",
         },
     },
+    plans: {
+        title: "Plany",
+        description: "Pokazuje limity, użycie i oferty planów.",
+        group: "Plany",
+        paid: {
+            title: "Płatne plany",
+            description: "Sprzedaje płatne plany lub miejsca w zespole w tym Home.",
+        },
+    },
     teams: {
         title: 'Zespoły',
         description: 'Grupy ze wspólnymi sesjami, maszynami i dostępem.',
@@ -8501,6 +8510,8 @@ const pl: typeof en = {
             periodEnd: 'Na koniec okresu',
             periodEndOn: ({ date }: { date: string }) => `Na koniec okresu · ${date}`,
             periodEndSub: ({ plan }: { plan: string }) => `Zachowuje ${plan} do tego czasu. Nic nie jest zwracane.`,
+            fromToday: "Od dziś",
+            fromDate: ({ date }: { date: string }) => `Od ${date}`,
             cancelNowSub: ({ plan }: { plan: string }) => `Kończy ${plan} dzisiaj.`,
             refund: 'Zwróć ostatnie zamówienie',
             refundSub: 'Polar zwraca jej ostatnie opłacone zamówienie i zatrzymuje swoją prowizję.',
@@ -17752,6 +17763,11 @@ const polish: TeamsTranslationRoot = {
             suspendedSeatSub: 'Miejsce zostało zwolnione przy zawieszeniu. Po ponownej aktywacji wróci.',
             thisMonth: 'Ten miesiąc',
             thisMonthSub: 'Wykorzystanie planu zespołu, według członków',
+            roleSeatDescription: "Właściciel, Administrator i Członek zajmują miejsce. Gość jest bezpłatny.",
+            footnoteGuest: "Usunięcie gościa kończy jego dostęp; nic nie jest naliczane.",
+            footnoteSeat: "Zawieszenie lub usunięcie zwalnia miejsce. To, co napisał, zostaje, a ponowne dołączenie zaczyna nowe członkostwo.",
+            memberUsageNone: "Brak wykorzystania planu zespołu w tym miesiącu",
+            memberMeter: ({ label, value }: { label: string; value: string }) => `${label} ${value}`,
         },
         usage: {
             title: 'Wykorzystanie',

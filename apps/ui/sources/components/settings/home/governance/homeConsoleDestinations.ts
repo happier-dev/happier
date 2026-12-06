@@ -43,10 +43,12 @@ export type HomeConsoleViewerAccess = Pick<HomeGovernanceProjectionV1, 'viewer' 
 
 /**
  * The Home's server features a console page exists for, from the canonical feature decision. A page
- * whose feature is off is not offered at all; nothing is known means off.
+ * whose feature is off is not offered at all; nothing is known means off. `paidPlans` is the Home's
+ * `plans.paid` decision (it sells a plan or Team seats), not `plans`, which a Home with only base
+ * limits to show also has.
  */
-export type HomeConsoleFeatures = Readonly<{ plans: boolean }>;
-export const NO_HOME_CONSOLE_FEATURES: HomeConsoleFeatures = Object.freeze({ plans: false });
+export type HomeConsoleFeatures = Readonly<{ paidPlans: boolean }>;
+export const NO_HOME_CONSOLE_FEATURES: HomeConsoleFeatures = Object.freeze({ paidPlans: false });
 
 export type HomeConsoleDestination = Readonly<{
     id: HomeConsoleDestinationId;
@@ -76,9 +78,9 @@ export const HOME_CONSOLE_DESTINATION_GROUPS: readonly (readonly HomeConsoleDest
         { id: 'sign-in-providers', titleKey: 'homeGovernance.signInProviders.title', icon: 'key', path: homeAdministrationSignInProvidersPath, available: viewsAdministration },
     ],
     [
-        // Happier Cloud's money: only a Home that sells plans has any, and only its owners read it (the route's own check).
-        { id: 'billing', titleKey: 'homeGovernance.billing.title', icon: 'credit-card', path: homeAdministrationBillingPath, available: (p, features) => features.plans && p.capabilities.manageHomeSettings },
-        { id: 'economics', titleKey: 'homeGovernance.economics.title', icon: 'chart-line', path: homeAdministrationEconomicsPath, available: (p, features) => features.plans && p.capabilities.manageHomeSettings },
+        // A Home's money: only a Home that sells a plan or Team seats has any, and only its owners read it (the route's own check).
+        { id: 'billing', titleKey: 'homeGovernance.billing.title', icon: 'credit-card', path: homeAdministrationBillingPath, available: (p, features) => features.paidPlans && p.capabilities.manageHomeSettings },
+        { id: 'economics', titleKey: 'homeGovernance.economics.title', icon: 'chart-line', path: homeAdministrationEconomicsPath, available: (p, features) => features.paidPlans && p.capabilities.manageHomeSettings },
     ],
     [
         // Owners change these; admins read them.

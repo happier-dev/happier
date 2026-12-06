@@ -126,6 +126,7 @@ function freePerson() {
 async function addHome(
   options?: Readonly<{
     plansEnabled?: boolean;
+    paidPlansEnabled?: boolean;
     projection?: Parameters<typeof homeGovernanceProjectionFixture>[0];
     person?: unknown;
   }>,
@@ -136,6 +137,7 @@ async function addHome(
     accountId: 'account-admin',
     currentAccount: true,
     plansEnabled: options?.plansEnabled ?? true,
+    paidPlansEnabled: options?.paidPlansEnabled ?? options?.plansEnabled ?? true,
   });
   harness.answer(home, GOVERNANCE_PATH, {
     body: homeGovernanceProjectionFixture(options?.projection),
@@ -264,6 +266,15 @@ describe('a person’s Plan & usage', () => {
 
   it('fires no billing request on a self-hosted Home that sells no plans', async () => {
     const home = await addHome({ plansEnabled: false });
+
+    const screen = await renderAccount(home);
+
+    expect(hasTestId(screen, 'home-billing-person')).toBe(false);
+    expect(billingRequests()).toBe(0);
+  });
+
+  it('fires no billing request on a Self-Hosted Home with limits to show and nothing to sell', async () => {
+    const home = await addHome({ plansEnabled: true, paidPlansEnabled: false });
 
     const screen = await renderAccount(home);
 
@@ -606,5 +617,82 @@ describe('the Billing timeline', () => {
     expect(row.props.amount).toBe(
       `+${t('homeGovernance.billing.timeline.minutes', { count: '100' })}`,
     );
+  });
+});
+
+describe('a person’s balances and the sheets that change them', () => {
+  /** The same Polar payer, whose read also carries the balances people.get holds beside the month meters. */
+  function personWithBalances() {
+    const person = polarPerson();
+    return {
+      ...person,
+      quota: {
+        ...person.quota,
+        resets: [
+          { grantId: 'r1', meter: 'hosted_ingress_events', amount: 25_000, claimExpiresAt: '2027-01-01T00:00:00.000Z' },
+          { grantId: 'r2', meter: 'voice_seconds', amount: 3_600, claimExpiresAt: '2027-01-01T00:00:00.000Z' },
+        ],
+        live: {
+          connectedMachines: 4, concurrentAgents: 1, workflowRuns: 0, activeVoiceSessions: 0,
+          sandboxAvailableMillicredits: 6_500,
+          backupVaultBytesEstimate: 41_200_000_000, backupVaultMeasuredDay: '2026-12-05',
+        },
+      },
+    };
+  }
+
+  /** The page once this read's balances are on it (a person read last time is shown until then). */
+  async function renderWithBalances(home: string) {
+    const screen = await renderWithBilling(home);
+    await waitForHomeGovernance(() =>
+      expect(hasTestId(screen, 'plan-quota-row-sandboxHours')).toBe(true),
+    );
+    return screen;
+  }
+
+  it('shows the sandbox balance, the Backup Vault estimate and the resets left in Plan & usage', async () => {
+    const home = await addHome({ person: personWithBalances() });
+    const screen = await renderWithBalances(home);
+
+    expect(hasTestId(screen, 'plan-quota-row-backupVault')).toBe(true);
+    const resets = screen.tree.root.findAll((node) => node.props.row?.id === 'resets')[0]!;
+    expect(resets.props.row.value).toBe('2');
+    expect(harness.requestsFor(PERSON_PATH)).toHaveLength(1);
+  });
+
+  it('gives each credit stepper the person’s current number from the same read', async () => {
+    const home = await addHome({ person: personWithBalances() });
+    const screen = await renderWithBalances(home);
+
+    await openSheet(screen, 'home-billing-person-credits', 'home-billing-credits-body');
+
+    // The modal boundary keeps sheets earlier cases opened, so read this sheet's rows by what they say.
+    const says = (testID: string) =>
+      screen.tree.root
+        .findAllByProps({ testID })
+        .map((node) => node.props.subtitle)
+        .filter((subtitle): subtitle is string => typeof subtitle === 'string');
+    const voice = says('home-billing-credits-row:voice_seconds');
+    expect(voice.some((line) => line.includes('38') && line.includes('planSurface.quota.of'))).toBe(true);
+    expect(
+      says('home-billing-credits-row:sandbox_credits').some((line) =>
+        line.includes('planSurface.quotaLive.hoursLeft'),
+      ),
+    ).toBe(true);
+    expect(harness.requestsFor(PERSON_PATH)).toHaveLength(1);
+  });
+
+  it('says what changes when a subscription is cancelled, against Cloud Free', async () => {
+    const home = await addHome();
+    const screen = await renderWithBilling(home);
+
+    await openSheet(screen, 'home-billing-person-cancel', 'home-billing-cancel-body');
+
+    expect(hasTestId(screen, 'home-billing-cancel-changes')).toBe(true);
+    const text = JSON.stringify(screen.tree.toJSON());
+    // At period end by default: the plan they keep until then, against what they get from that day.
+    expect(text).toContain('homeGovernance.billing.sheets.fromDate(');
+    await press(screen, 'home-billing-cancel-timing:now');
+    expect(JSON.stringify(screen.tree.toJSON())).toContain(t('homeGovernance.billing.sheets.fromToday'));
   });
 });

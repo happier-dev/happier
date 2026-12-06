@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { SESSION_ORGANIZATION_MAX_PINNED_SESSIONS } from "@happier-dev/protocol";
+import { SESSION_ORGANIZATION_MAX_PINNED_SESSIONS, readServerEnabledBit } from "@happier-dev/protocol";
 
 import { resolveAccountAllowances, resolveAccountPlan, resolveLimitTable } from "./accountLimits";
 import { defaultSupporterOffer, readPlansConfig } from "./plansConfig";
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol";
 import { resolvePlansFeature } from "@/app/features/plansFeature";
+import { resolveServerFeaturePayload } from "@/app/features/catalog/resolveServerFeaturePayload";
+import { serverFeatureRegistry } from "@/app/features/catalog/serverFeatureRegistry";
 
 it("offers public Supporter checkout only with explicit opt-in", () => {
     expect(defaultSupporterOffer().checkoutUrls).toEqual({ monthly: null, once: null });
@@ -38,6 +40,8 @@ const PLUS = {
     limits: { sessionRetentionDays: 365, subagentRetentionDays: 30, toolOutputRetentionDays: 90, pinnedSessions: 500, artifactStorageBytes: null, includedManagedServers: 3, includedServerMonitors: 25 },
     prices: [{ interval: "month", amountMinor: 699, currency: "usd" }],
 } as const;
+
+const TEAM_SEATS = { freeSeats: 3, limitsFromPlanId: "pro", seatPrices: [{ interval: "month", amountMinor: 2400, currency: "usd" }] } as const;
 
 const CLOUD_ENV: NodeJS.ProcessEnv = {
     HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 90, plans: [LITE, PLUS], teams: null, supporter: null }),
@@ -198,15 +202,29 @@ describe("resolveAccountPlan truth table", () => {
 });
 
 describe("plans and supporter gates", () => {
+    // `paid`: the Home sells something (a paid plan or Team seats), not merely has limits to show.
     it.each([
-        { name: "default server", env: {}, plans: false, supporter: true },
-        { name: "configured cloud", env: CLOUD_ENV, plans: true, supporter: true },
-        { name: "base limit only", env: { HAPPIER_SESSION_PINS__MAX: "20" }, plans: true, supporter: true },
-        { name: "operator hides both", env: { ...CLOUD_ENV, HAPPIER_FEATURE_PLANS__ENABLED: "0", HAPPIER_FEATURE_SUPPORTER__ENABLED: "0" }, plans: false, supporter: false },
-        { name: "malformed config", env: { ...CLOUD_ENV, HAPPIER_PLANS__CONFIG: "{not json" }, plans: false, supporter: true },
-    ])("$name", ({ env, plans, supporter }) => {
+        { name: "default server", env: {}, plans: false, paid: false, supporter: true },
+        { name: "configured cloud", env: CLOUD_ENV, plans: true, paid: true, supporter: true },
+        { name: "the Cloud catalog", env: { HAPPIER_PLANS__CONFIG: "cloud" }, plans: true, paid: true, supporter: true },
+        { name: "base limit only", env: { HAPPIER_SESSION_PINS__MAX: "20" }, plans: true, paid: false, supporter: true },
+        { name: "base limits and an empty catalog", env: { HAPPIER_SESSION_PINS__MAX: "20", HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 0, plans: [], teams: null, supporter: null }) }, plans: true, paid: false, supporter: true },
+        { name: "Team seats only", env: { HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 0, plans: [], teams: TEAM_SEATS, supporter: null }) }, plans: true, paid: true, supporter: true },
+        { name: "operator hides both", env: { ...CLOUD_ENV, HAPPIER_FEATURE_PLANS__ENABLED: "0", HAPPIER_FEATURE_SUPPORTER__ENABLED: "0" }, plans: false, paid: false, supporter: false },
+        { name: "malformed config", env: { ...CLOUD_ENV, HAPPIER_PLANS__CONFIG: "{not json" }, plans: false, paid: false, supporter: true },
+    ])("$name", ({ env, plans, paid, supporter }) => {
         const delta = resolvePlansFeature(env as NodeJS.ProcessEnv);
         expect(delta.features?.plans?.enabled).toBe(plans);
+        expect(delta.features?.plans?.paid?.enabled).toBe(paid);
         expect(delta.features?.supporter?.enabled).toBe(supporter);
+    });
+
+    it("publishes both bits through the Home feature registry", () => {
+        const selfHosted = resolveServerFeaturePayload({ HAPPIER_SESSION_PINS__MAX: "20" }, serverFeatureRegistry);
+        expect(readServerEnabledBit(selfHosted, "plans")).toBe(true);
+        expect(readServerEnabledBit(selfHosted, "plans.paid")).toBe(false);
+        const cloud = resolveServerFeaturePayload({ HAPPIER_PLANS__CONFIG: "cloud" }, serverFeatureRegistry);
+        expect(readServerEnabledBit(cloud, "plans")).toBe(true);
+        expect(readServerEnabledBit(cloud, "plans.paid")).toBe(true);
     });
 });

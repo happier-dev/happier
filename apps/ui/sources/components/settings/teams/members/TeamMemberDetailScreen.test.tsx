@@ -85,12 +85,16 @@ async function renderDetail(serverId: string) {
     );
 }
 
-async function addHome(team: ReturnType<typeof teamSummaryFixture>): Promise<string> {
+async function addHome(
+    team: ReturnType<typeof teamSummaryFixture>,
+    options: Readonly<{ plansEnabled?: boolean }> = {},
+): Promise<string> {
     const serverId = await harness.addHome({
         name: 'Home A',
         serverUrl: 'https://home-a.example',
         accountId: 'account-ada',
         teamsEnabled: true,
+        ...(options.plansEnabled ? { plansEnabled: true } : {}),
     });
     await harness.selectHomes([serverId]);
     harness.answer(serverId, TEAM_GET_PATH, { body: team });
@@ -803,5 +807,64 @@ describe('Team member administration HTTP refusals', () => {
         }
         expect(screen.getTextContent()).not.toContain('teams.unavailable.retry');
         expect(harness.requestsFor(path)).toHaveLength(1);
+    });
+});
+
+describe('TeamMemberDetailScreen seats, where the Home sells plans', () => {
+    const USAGE_PATH = '/v1/teams/usage';
+    const usage = {
+        quota: { period: '2026-12', expiresAt: '2027-01-01T00:00:00.000Z', meters: [
+            { metric: 'hosted_ingress_events', used: 3_900, baseLimit: 25_000, granted: 0, limit: 25_000, remaining: 21_100 },
+        ] },
+        members: [{ accountId: 'account-chloe', meters: [{ metric: 'hosted_ingress_events', reserved: 0, settled: 3_900 }] }],
+    };
+    const lifecycle = { ...NO_MEMBER_CAPABILITIES, suspend: true, remove: true };
+    const adminTeam = () => teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageMembers: true }) });
+
+    it('says which roles hold a seat, this member’s own use this month, and that leaving frees the seat', async () => {
+        const serverId = await addHome(adminTeam(), { plansEnabled: true });
+        harness.answer(serverId, USAGE_PATH, { body: usage });
+        harness.answer(serverId, MEMBER_GET_PATH, {
+            body: teamMembershipFixture({ role: 'member', accountId: 'account-chloe', capabilities: lifecycle }),
+        });
+
+        const screen = await renderDetail(serverId);
+        await waitForTestId(screen, 'team-member-seat-usage');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('teams.billing.memberMeter('));
+
+        const text = screen.getTextContent();
+        expect(text).toContain('teams.billing.roleSeatDescription');
+        expect(text).toContain('teams.billing.footnoteSeat');
+        expect(text).not.toContain('teams.members.lifecycleFootnote');
+        expect(harness.requestsFor(USAGE_PATH)).toHaveLength(1);
+    });
+
+    it('tells a guest’s admin that removing them bills nothing, and reads no Team use for them', async () => {
+        const serverId = await addHome(adminTeam(), { plansEnabled: true });
+        harness.answer(serverId, MEMBER_GET_PATH, {
+            body: teamMembershipFixture({ role: 'guest', accountId: 'account-eva', capabilities: lifecycle }),
+        });
+
+        const screen = await renderDetail(serverId);
+        await waitForTestId(screen, 'team-member-seat-none');
+
+        expect(screen.getTextContent()).toContain('teams.billing.footnoteGuest');
+        expect(harness.requestsFor(USAGE_PATH)).toHaveLength(0);
+    });
+
+    it('keeps the page as it was on a Home that sells no plans', async () => {
+        const serverId = await addHome(adminTeam());
+        harness.answer(serverId, MEMBER_GET_PATH, {
+            body: teamMembershipFixture({ role: 'member', accountId: 'account-chloe', capabilities: lifecycle }),
+        });
+
+        const screen = await renderDetail(serverId);
+        await waitForTestId(screen, 'team-member-remove');
+
+        const text = screen.getTextContent();
+        expect(text).toContain('teams.members.lifecycleFootnote');
+        expect(text).not.toContain('teams.billing.roleSeatDescription');
+        expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-member-seat');
+        expect(harness.requestsFor(USAGE_PATH)).toHaveLength(0);
     });
 });

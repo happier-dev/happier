@@ -227,6 +227,23 @@ not a Usage-owned probe, cache, timer or retry. Remove the old-shape path when n
 supported or development server lacks the bit. Both request shapes remain at the
 same accounting owner during that transition.
 
+### Paid plans feature id (0.3 development)
+
+`plans` says a Home has plan limits or use to show. `plans.paid` is its child and says
+the Home sells something: a paid plan or Team seats in its plans configuration. It is a
+fact of that configuration, not an operator switch or an Account preference, so it has
+no environment key of its own. `resolvePlansFeature` decides both bits from the one limit
+table and the existing `HAPPIER_FEATURE_PLANS__ENABLED` opt-out; the catalog dependency
+keeps `plans.paid` off whenever `plans` is off. A Home that only shows base limits (a
+Self-Hosted server with a pin or retention limit) publishes `plans` on and `plans.paid`
+off, and a Home that omits the child bit reads as not selling.
+
+The Home console offers Billing and Economics, and a person's Plan & usage on People,
+only when the captured Home's `plans.paid` decision is enabled and the viewer can manage
+Home settings. `homeConsoleDestinations.ts` owns that rule; the rail, the phone index,
+People and the two pages consume it. The bit decides what the console offers. Each
+billing and economics request is still authorized by the Home.
+
 ### Public Account profiles feature id
 
 `account.publicProfiles` is server-represented, fail-closed and independent of

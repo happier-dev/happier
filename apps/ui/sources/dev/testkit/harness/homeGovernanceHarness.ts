@@ -265,8 +265,10 @@ export type AddHomeOptions = Readonly<{
     machinePoolsEnabled?: boolean;
     /** Seeds the canonical Bot template admission decision for that Home. */
     botsEnabled?: boolean;
-    /** Seeds the canonical `plans` decision (a Home that sells plans: Team seats and use) for that Home. */
+    /** Seeds the canonical `plans` decision (a Home with plan limits and use to show) for that Home. */
     plansEnabled?: boolean;
+    /** Seeds the canonical `plans.paid` decision (a Home that sells a paid plan or Team seats) for that Home. */
+    paidPlansEnabled?: boolean;
     /** Seeds the canonical `localServices` decision for that Home (the fixture default is off). */
     localServicesEnabled?: boolean;
     /** Whether this Home becomes the active one. Defaults to true. */
@@ -514,6 +516,7 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
                 || options.machinePoolsEnabled !== undefined
                 || options.botsEnabled !== undefined
                 || options.plansEnabled !== undefined
+                || options.paidPlansEnabled !== undefined
                 || options.localServicesEnabled !== undefined) {
                 if (options.hostedVoiceEnabled !== undefined
                     && (!tryWriteServerEnabledBitInPlace(features, 'voice', true)
@@ -531,6 +534,10 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
                 if (options.plansEnabled !== undefined
                     && !tryWriteServerEnabledBitInPlace(features, 'plans', options.plansEnabled)) {
                     throw new Error('The plans feature bit could not be written by its own writer');
+                }
+                if (options.paidPlansEnabled !== undefined
+                    && !tryWriteServerEnabledBitInPlace(features, 'plans.paid', options.paidPlansEnabled)) {
+                    throw new Error('The plans.paid feature bit could not be written by its own writer');
                 }
                 if (options.teamsEnabled !== undefined
                     && !tryWriteServerEnabledBitInPlace(features, 'teams', options.teamsEnabled)) {

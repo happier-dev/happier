@@ -26,6 +26,7 @@ import {
 } from './homeBillingPresentation';
 import {
   HomeBillingNoteField,
+  HomeBillingPlanChanges,
   HomeBillingSheetBody,
   HomeBillingSheetFooter,
   HomeBillingSheetMessage,
@@ -113,6 +114,18 @@ export function HomeBillingCancelSheet(
   }> | null>(null);
   const write = useHomeBillingWrite(subject, onClose);
   const refunds = target === 'polar' && timing === 'now' && refund;
+  // What they lose against Cloud Free, from the day it starts: today, or the day the paid period ends.
+  const plans = React.useMemo(() => homeBillingCatalogPlans(locale), [locale]);
+  const currentPlan = plans.find(
+    (entry) => entry.id !== null && entry.id === person.effective.planId,
+  );
+  const cloudFree = plans.find((entry) => entry.id === null) ?? null;
+  const changesFrom =
+    timing === 'period_end' && polar?.endsAt
+      ? t('homeGovernance.billing.sheets.fromDate', {
+          date: formatHomeBillingDay(polar.endsAt, locale),
+        })
+      : t('homeGovernance.billing.sheets.fromToday');
 
   const submit = React.useCallback(async () => {
     const value = await write.run(() =>
@@ -266,6 +279,14 @@ export function HomeBillingCancelSheet(
             ]}
           />
         </HappierField>
+      ) : null}
+      {currentPlan && cloudFree ? (
+        <HomeBillingPlanChanges
+          from={currentPlan}
+          to={cloudFree}
+          toColumn={changesFrom}
+          testID="home-billing-cancel-changes"
+        />
       ) : null}
       <HomeBillingNoteField
         value={note}

@@ -5,6 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
 import type { SupportedLanguage } from '@/text';
 
 import {
@@ -15,9 +16,9 @@ import {
 } from './homeBillingPresentation';
 
 /**
- * The People list's Plan and Billing columns (lab `abPeople-L`, 148 and 136 px wide, never wrapping): the plan as a
- * chip with its billing source under it (Cloud Free is plain words), then the one billing fact that matters, amber
- * only where it needs the owner. Until the page's plan read answers, both columns hold their place empty.
+ * The People list's Plan and Billing columns (lab `abPeople-L`, 148 and 136 px wide, never wrapping): the plan leads
+ * as an ink chip with its billing source quiet under it (Cloud Free is plain words), then the one billing fact that
+ * matters, amber only where it needs the owner. Until the page's plan read answers, both columns hold their place empty.
  */
 export const HOME_BILLING_PLAN_COLUMN_PX = 148;
 export const HOME_BILLING_STATE_COLUMN_PX = 136;
@@ -59,6 +60,9 @@ export const HomeBillingPlanCells = React.memo(function HomeBillingPlanCells(
                 variant="neutral"
                 hideDot
                 label={homeBillingPlanName(person.planId)}
+                labelVariant="phrase"
+                labelStyle={styles.planLabel}
+                foregroundColor={theme.colors.text.primary}
                 size="compact"
                 testID={`${props.testID}:plan`}
               />
@@ -120,6 +124,8 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: 'center',
     gap: theme.space.s6,
   },
+  // The plan leads the cell: the meta role at its heavier weight, in ink.
+  planLabel: Typography.variant('meta', 'semiBold'),
   quiet: { color: theme.colors.text.secondary },
   warning: { color: theme.colors.state.warning.foreground },
 }));

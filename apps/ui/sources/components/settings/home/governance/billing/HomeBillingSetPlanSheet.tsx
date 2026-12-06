@@ -11,19 +11,13 @@ import {
 } from '@happier-dev/plugin-ui/presentation';
 import type { HomeBillingPersonGetResultV1 } from '@happier-dev/protocol/home/governance';
 
-import { PLAN_FACT_GLYPHS } from '@/components/plans/offer/PlanUpgradeSheet';
 import {
   formatMinorAmount,
-  planCompareRows,
   planShortName,
-  type PlanLadderColumn,
 } from '@/components/plans/planSurfaceCopy';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { LocalDateTimeEditor } from '@/components/ui/dateTime/LocalDateTimeEditor';
-import { Icon } from '@/components/ui/icons/Icon';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
-import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
 import type { CustomModalInjectedProps } from '@/modal';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import { setHomeBillingPlan } from '@/sync/ops/home/homeBillingOperations';
@@ -34,7 +28,6 @@ import {
   homeBillingSourceLabel,
 } from '../../billing/homeBillingPresentation';
 import {
-  type HomeBillingCatalogPlan,
   homeBillingCancelTarget,
   homeBillingCatalogPlans,
   homeBillingPlanRank,
@@ -42,6 +35,7 @@ import {
 } from './homeBillingPresentation';
 import {
   HomeBillingNoteField,
+  HomeBillingPlanChanges,
   HomeBillingSheetBody,
   HomeBillingSheetFooter,
   HomeBillingSheetMessage,
@@ -97,19 +91,6 @@ function setPlanMode(person: HomeBillingPersonGetResultV1): SetPlanMode {
 type Ends =
   | Readonly<{ kind: 'none' }>
   | Readonly<{ kind: 'date'; nowMs: number; time: HappierLocalDateTimeDraft }>;
-
-function column(
-  plan: HomeBillingCatalogPlan,
-  current: boolean,
-): PlanLadderColumn {
-  return {
-    id: plan.id ?? 'free',
-    name: plan.name,
-    price: plan.monthly,
-    limits: plan.limits,
-    current,
-  };
-}
 
 /**
  * Set plan (lab `abSheets-SP/SG/SA`): the catalog's plans, what changes against what they're on, and what it costs
@@ -269,9 +250,6 @@ export function HomeBillingSetPlanSheet(
       },
     ];
   });
-  const rows = target
-    ? planCompareRows([column(currentPlan, true), column(target, false)])
-    : [];
   return (
     <HomeBillingSheetBody gutter={gutter} testID="home-billing-set-plan-body">
       <HomeBillingSheetWho subject={subject} />
@@ -369,33 +347,14 @@ export function HomeBillingSetPlanSheet(
         </HappierField>
       )}
       {target ? (
-        <View style={styles.block} testID="home-billing-set-plan-changes">
-          <Text style={styles.blockTitle}>{t('planSurface.whatChanges')}</Text>
-          <HappierMetadata
-            presentation="compare"
-            theme={pluginTheme}
-            title={t('planSurface.whatChanges')}
-            columns={[
-              t('planSurface.nowColumn', {
-                plan: planShortName(currentPlan.name),
-              }),
-              t('planSurface.withColumn', { plan: planShortName(target.name) }),
-            ]}
-            entries={rows.map((row) => ({
-              label: row.key,
-              value: row.value(currentPlan.limits),
-              nextValue: row.value(target.limits),
-              glyph: (
-                <Icon
-                  name={PLAN_FACT_GLYPHS[row.id]}
-                  size={13}
-                  color={theme.colors.text.secondary}
-                />
-              ),
-              testID: `home-billing-set-plan-fact-${row.id}`,
-            }))}
-          />
-        </View>
+        <HomeBillingPlanChanges
+          from={currentPlan}
+          to={target}
+          toColumn={t('planSurface.withColumn', {
+            plan: planShortName(target.name),
+          })}
+          testID="home-billing-set-plan-changes"
+        />
       ) : null}
       {target ? (
         <HappierMetadata
@@ -471,12 +430,5 @@ export function showHomeBillingSetPlanSheet(
 const styles = StyleSheet.create((theme) => ({
   ends: {
     gap: theme.space.s12,
-  },
-  block: {
-    gap: theme.space.s6,
-  },
-  blockTitle: {
-    ...Typography.variant('label'),
-    color: theme.colors.text.primary,
   },
 }));

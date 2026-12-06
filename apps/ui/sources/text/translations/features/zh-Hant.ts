@@ -6914,6 +6914,15 @@ const zhHant: typeof en = {
             description: "將用量更新與計算費用所需的資料一起傳送。",
         },
     },
+    plans: {
+        title: "方案",
+        description: "顯示方案限額、用量和優惠。",
+        group: "方案",
+        paid: {
+            title: "付費方案",
+            description: "在此 Home 販售付費方案或團隊席位。",
+        },
+    },
     teams: {
         title: '團隊',
         description: '共享工作階段、機器和存取權限的群組。',
@@ -8370,6 +8379,8 @@ const zhHant: typeof en = {
             periodEnd: '期間結束時',
             periodEndOn: ({ date }: { date: string }) => `期間結束時 · ${date}`,
             periodEndSub: ({ plan }: { plan: string }) => `在此之前保留 ${plan}。不會退款。`,
+            fromToday: "從今天起",
+            fromDate: ({ date }: { date: string }) => `自 ${date} 起`,
             cancelNowSub: ({ plan }: { plan: string }) => `今天結束 ${plan}。`,
             refund: '退還最近一筆訂單',
             refundSub: 'Polar 會退還對方最近一筆已付款訂單，並保留其手續費。',
@@ -17600,6 +17611,11 @@ const traditionalChinese: TeamsTranslationRoot = {
             suspendedSeatSub: '暫停時席位已釋出。重新啟用後會再次新增。',
             thisMonth: '本月',
             thisMonthSub: '團隊方案的使用情況，依成員統計',
+            roleSeatDescription: "擁有者、管理員和成員佔用席位。訪客免費。",
+            footnoteGuest: "移除訪客會結束其存取；不產生任何費用。",
+            footnoteSeat: "停權或移除會釋出席位。其寫下的內容會保留，重新加入將開始新的成員身分。",
+            memberUsageNone: "本月未使用團隊方案",
+            memberMeter: ({ label, value }: { label: string; value: string }) => `${label} ${value}`,
         },
         usage: {
             title: '用量',

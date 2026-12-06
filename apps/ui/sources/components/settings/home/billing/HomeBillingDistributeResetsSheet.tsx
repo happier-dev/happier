@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   HappierField,
+  HappierMetadata,
   HappierRadioChoiceList,
   HappierTextField,
 } from '@happier-dev/plugin-ui/presentation';
@@ -27,7 +28,7 @@ import {
   applyHomeBillingBulk,
   previewHomeBillingBulk,
 } from '@/sync/ops/home/homeBillingOperations';
-import { t } from '@/text';
+import { getPreferredLanguage, t } from '@/text';
 
 import { homeGovernanceFailureNotice } from '../governance/homeGovernanceLabels';
 import {
@@ -255,14 +256,46 @@ export function HomeBillingDistributeResetsSheet(
     title,
   ]);
 
-  if (done) return <View testID="home-billing-bulk-result" />;
+  if (done) {
+    // The receipt of what every match got; the head says until when and where to see who.
+    const added = `+${new Intl.NumberFormat(getPreferredLanguage()).format(
+      Number(amount.trim()),
+    )}${metric === 'voice_seconds' ? ` ${t('planSurface.quota.minutesUnit')}` : ''}`;
+    return (
+      <CorePluginUiPresentationScope>
+        <View
+          style={[styles.result, { paddingHorizontal: gutter }]}
+          testID="home-billing-bulk-result"
+        >
+          <HappierMetadata
+            presentation="leaders"
+            theme={pluginTheme}
+            testID="home-billing-bulk-result-facts"
+            entries={[{ label: metricCopy(metric).label, value: added }]}
+          />
+        </View>
+      </CorePluginUiPresentationScope>
+    );
+  }
 
+  // Who, as the People filter reads it: each condition under its field's own label ("Plan · Pro").
   const who = [
-    filter.planId ? homeBillingPlanName(filter.planId) : null,
-    filter.source
-      ? (homeBillingSourceLabel(filter.source) ?? filter.source)
+    filter.planId
+      ? {
+          label: t('homeGovernance.billing.filters.plan'),
+          value: homeBillingPlanName(filter.planId),
+        }
       : null,
-  ].filter((part): part is string => part !== null);
+    filter.source
+      ? {
+          label: t('homeGovernance.billing.filters.source'),
+          value: homeBillingSourceLabel(filter.source) ?? filter.source,
+        }
+      : null,
+  ].filter(
+    (part): part is Readonly<{ label: string; value: string }> =>
+      part !== null,
+  );
   const busy = phase.kind === 'applying';
   return (
     <CorePluginUiPresentationScope>
@@ -284,12 +317,20 @@ export function HomeBillingDistributeResetsSheet(
               testID="home-billing-bulk-who"
             >
               {who.length > 0
-                ? who.join(' · ')
+                ? who.map((part, index) => (
+                    <React.Fragment key={part.label}>
+                      {index > 0 ? ', ' : ''}
+                      <Text variant="body" style={styles.secondary}>
+                        {`${part.label} · `}
+                      </Text>
+                      {part.value}
+                    </React.Fragment>
+                  ))
                 : t('homeGovernance.billing.bulk.everyone')}
             </Text>
             <Text
               variant="body"
-              emphasis="medium"
+              style={styles.secondary}
               testID="home-billing-bulk-count"
             >
               {count.kind === 'counted'
@@ -389,7 +430,8 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space.s12,
     flexWrap: 'wrap',
   },
-  whoText: { flexShrink: 1 },
+  whoText: { flexShrink: 1, color: theme.colors.text.primary },
   secondary: { color: theme.colors.text.secondary },
+  result: { paddingBottom: theme.space.s16 },
   error: { color: theme.colors.state.danger.foreground },
 }));

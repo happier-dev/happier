@@ -6914,6 +6914,15 @@ const zhHans: typeof en = {
             description: "将用量更新与计算费用所需的数据一起传送。",
         },
     },
+    plans: {
+        title: "套餐",
+        description: "显示套餐限额、用量和优惠。",
+        group: "套餐",
+        paid: {
+            title: "付费套餐",
+            description: "在此 Home 销售付费套餐或团队席位。",
+        },
+    },
     teams: {
         title: '团队',
         description: '共享会话、机器和访问权限的群组。',
@@ -8370,6 +8379,8 @@ const zhHans: typeof en = {
             periodEnd: '周期结束时',
             periodEndOn: ({ date }: { date: string }) => `周期结束时 · ${date}`,
             periodEndSub: ({ plan }: { plan: string }) => `在此之前保留 ${plan}。不会退款。`,
+            fromToday: "从今天起",
+            fromDate: ({ date }: { date: string }) => `自 ${date} 起`,
             cancelNowSub: ({ plan }: { plan: string }) => `今天结束 ${plan}。`,
             refund: '退还最近一笔订单',
             refundSub: 'Polar 会退还对方最近一笔已付款订单，并保留其手续费。',
@@ -17600,6 +17611,11 @@ const simplifiedChinese: TeamsTranslationRoot = {
             suspendedSeatSub: '暂停时席位已释放。重新启用后会再次添加。',
             thisMonth: '本月',
             thisMonthSub: '团队套餐的使用情况，按成员统计',
+            roleSeatDescription: "所有者、管理员和成员占用席位。访客免费。",
+            footnoteGuest: "移除访客会结束其访问；不产生任何费用。",
+            footnoteSeat: "暂停或移除会释放席位。其写下的内容会保留，重新加入将开始新的成员身份。",
+            memberUsageNone: "本月未使用团队套餐",
+            memberMeter: ({ label, value }: { label: string; value: string }) => `${label} ${value}`,
         },
         usage: {
             title: '用量',

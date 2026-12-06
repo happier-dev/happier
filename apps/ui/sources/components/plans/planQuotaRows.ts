@@ -278,6 +278,71 @@ export function buildQuotaMonthRows(
   });
 }
 
+/**
+ * The balances a quota read carries beside its month meters, in one place for the person's Plan page and a Home
+ * owner's view of that person: the Backup Vault's last measured size (an estimate, never a live balance) and the
+ * prepaid sandbox hours left. A balance the read does not carry is left out.
+ */
+export function buildQuotaBalanceRows(
+  quota: AccountPlanQuotaV1 | null,
+  locale = getPreferredLanguage(),
+): PlanLimitRowModel[] {
+  const live = quota?.live;
+  const rows: PlanLimitRowModel[] = [];
+  if (
+    live?.backupVaultBytesEstimate !== undefined &&
+    live.backupVaultMeasuredDay !== undefined
+  ) {
+    rows.push({
+      id: 'backupVault',
+      label: t('planSurface.quotaLive.backupVault'),
+      sub: t('planSurface.quotaLive.backupVaultSub', {
+        // The measured UTC day, as the month's reset day reads.
+        date: formatQuotaResetDay(`${live.backupVaultMeasuredDay}T00:00:00.000Z`, locale),
+      }),
+      value: formatStorageBytes(live.backupVaultBytesEstimate, locale),
+      tail: '',
+      fillPct: 0,
+      state: 'ok',
+    });
+  }
+  if (live && live.sandboxAvailableMillicredits > 0) {
+    rows.push({
+      id: 'sandboxHours',
+      label: t('planSurface.quotaLive.sandbox'),
+      sub: t('planSurface.quotaLive.sandboxSub'),
+      value: new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(
+        live.sandboxAvailableMillicredits / SANDBOX_MILLICREDITS_PER_STANDARD_HOUR,
+      ),
+      tail: ` ${t('planSurface.quotaLive.hoursLeft')}`,
+      fillPct: 0,
+      state: 'ok',
+    });
+  }
+  return rows;
+}
+
+/** The resets held, as one balance: how many are left, what each does, and when unused ones lapse. */
+export function buildQuotaResetsRow(
+  quota: AccountPlanQuotaV1 | null,
+  locale = getPreferredLanguage(),
+): PlanLimitRowModel | null {
+  const resets = quota?.resets ?? [];
+  if (resets.length === 0) return null;
+  return {
+    id: 'resets',
+    label: t('planSurface.reset.resetsTitle'),
+    // The server lists them by when they lapse, soonest first.
+    sub: t('planSurface.reset.resetsSub', {
+      date: formatQuotaLastDay(resets[0]!.claimExpiresAt, locale),
+    }),
+    value: new Intl.NumberFormat(locale).format(resets.length),
+    tail: ` ${t('planSurface.reset.leftShort')}`,
+    fillPct: 0,
+    state: 'ok',
+  };
+}
+
 export function buildPlanQuotaGroups(
   data: AccountPlanResponseV1,
   locale = getPreferredLanguage(),
@@ -402,24 +467,6 @@ export function buildPlanQuotaGroups(
   });
   // Rows after these are add-ons the person bought or was credited, which the group's title then names.
   const includedStorageRows = storage.length;
-  // The Backup Vault is measured once a day, so it reads as that day's estimate, never as a live balance.
-  if (
-    live?.backupVaultBytesEstimate !== undefined &&
-    live.backupVaultMeasuredDay !== undefined
-  ) {
-    storage.push({
-      id: 'backupVault',
-      label: t('planSurface.quotaLive.backupVault'),
-      sub: t('planSurface.quotaLive.backupVaultSub', {
-        // The measured UTC day, as the month's reset day reads.
-        date: formatQuotaResetDay(`${live.backupVaultMeasuredDay}T00:00:00.000Z`, locale),
-      }),
-      value: formatStorageBytes(live.backupVaultBytesEstimate, locale),
-      tail: '',
-      fillPct: 0,
-      state: 'ok',
-    });
-  }
   if (live?.extraAlwaysOnServers) {
     storage.push({
       id: 'extraManagedServers',
@@ -438,19 +485,7 @@ export function buildPlanQuotaGroups(
       state: 'ok',
     });
   }
-  if (live && live.sandboxAvailableMillicredits > 0) {
-    storage.push({
-      id: 'sandboxHours',
-      label: t('planSurface.quotaLive.sandbox'),
-      sub: t('planSurface.quotaLive.sandboxSub'),
-      value: new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(
-        live.sandboxAvailableMillicredits / SANDBOX_MILLICREDITS_PER_STANDARD_HOUR,
-      ),
-      tail: ` ${t('planSurface.quotaLive.hoursLeft')}`,
-      fillPct: 0,
-      state: 'ok',
-    });
-  }
+  storage.push(...buildQuotaBalanceRows(quota ?? null, locale));
   return [
     ...(running.length
       ? [

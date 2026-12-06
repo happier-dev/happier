@@ -41,6 +41,8 @@ import type { TeamMembershipV1, TeamSeatsV1, TeamSummaryV1 } from '@happier-dev/
 import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { Text } from '@/components/ui/text/Text';
+import { StatusDot } from '@/components/ui/status/StatusDot';
+import { useItemSubtitleTextStyle } from '@/components/ui/lists/ItemSubtitleText';
 import { useTeamsDirectoryRow } from '@/hooks/teams/useTeamsDirectoryRow';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { TeamOwnerRequiredNotice } from './members/TeamOwnerRequiredNotice';
@@ -551,12 +553,12 @@ const TeamOverviewBody = React.memo(function TeamOverviewBody(
             title={t('teams.usage.title')}
             subtitle={usageSummary ? (
               usageSummary.warn ? (
-                <>
-                  <Text variant="meta" style={{ color: theme.colors.state.warning.foreground }}>{usageSummary.warn}</Text>
-                  {` · ${usageSummary.resets}`}
-                </>
+                <TeamUsageWarnLine warn={usageSummary.warn} resets={usageSummary.resets} />
               ) : usageSummary.resets
             ) : undefined}
+            {...(usageSummary?.warn
+              ? { subtitleLeading: <StatusDot size={6} color={theme.colors.state.warning.foreground} /> }
+              : {})}
             onPress={() => router.push(teamUsagePath(address))}
           />
         ) : null}
@@ -622,6 +624,18 @@ const TeamOverviewBody = React.memo(function TeamOverviewBody(
  * bar before the Home so the Home stands where it lands. Which sections follow is the Team's answer, so one quiet line
  * waits where they begin and nothing below the header is guessed.
  */
+/** The Usage row's line when a pooled meter runs near its limit: the amber words and the reset day, one sentence. */
+function TeamUsageWarnLine(props: Readonly<{ warn: string; resets: string }>) {
+  const { theme } = useUnistyles();
+  const lineStyle = useItemSubtitleTextStyle();
+  return (
+    <Text style={lineStyle}>
+      <Text style={{ color: theme.colors.state.warning.foreground }}>{props.warn}</Text>
+      {` · ${props.resets}`}
+    </Text>
+  );
+}
+
 const TeamOverviewLoadingHeader = React.memo(function TeamOverviewLoadingHeader(props: Readonly<{
   address: TeamAddress | null;
   homeName: string | undefined;

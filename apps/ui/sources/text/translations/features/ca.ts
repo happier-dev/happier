@@ -7018,6 +7018,15 @@ const ca: typeof en = {
             description: "Envia les actualitzacions d’ús amb les dades per calcular-ne el cost.",
         },
     },
+    plans: {
+        title: "Plans",
+        description: "Mostra els límits, l’ús i les ofertes dels plans.",
+        group: "Plans",
+        paid: {
+            title: "Plans de pagament",
+            description: "Ven plans de pagament o places d’equip en aquesta Home.",
+        },
+    },
     teams: {
         title: 'Equips',
         description: 'Grups amb sessions, màquines i accés compartits.',
@@ -8474,6 +8483,8 @@ const ca: typeof en = {
             periodEnd: 'Al final del període',
             periodEndOn: ({ date }: { date: string }) => `Al final del període · ${date}`,
             periodEndSub: ({ plan }: { plan: string }) => `Manté ${plan} fins llavors. No es reemborsa res.`,
+            fromToday: "Des d’avui",
+            fromDate: ({ date }: { date: string }) => `Des del ${date}`,
             cancelNowSub: ({ plan }: { plan: string }) => `Acaba ${plan} avui.`,
             refund: 'Reemborsa l’última comanda',
             refundSub: 'Polar reemborsa la seva última comanda pagada i es queda la comissió.',
@@ -17738,6 +17749,11 @@ const catalan: TeamsTranslationRoot = {
             suspendedSeatSub: 'La plaça es va alliberar en suspendre la persona. En reactivar-la, es torna a afegir.',
             thisMonth: 'Aquest mes',
             thisMonthSub: 'Ús del pla de l’equip, per membre',
+            roleSeatDescription: "Propietari, Administrador i Membre ocupen una plaça. Convidat és gratuït.",
+            footnoteGuest: "Treure un convidat n’acaba l’accés; no es factura res.",
+            footnoteSeat: "Suspendre o treure allibera la plaça. El que va escriure es manté, i tornar a unir-se comença una membresia nova.",
+            memberUsageNone: "Cap ús del pla de l’equip aquest mes",
+            memberMeter: ({ label, value }: { label: string; value: string }) => `${label} ${value}`,
         },
         usage: {
             title: 'Ús',

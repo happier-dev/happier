@@ -112,11 +112,10 @@ function planFacts(): Readonly<Record<PlanFactId, PlanFact>> {
     toolOutputs: { id: 'toolOutputs', key: t('planSurface.factToolOutputs'), title: t('planSurface.ladderToolOutputs'), value: (limits) => formatRetentionPeriod(limits.toolOutputRetentionDays) },
     pins: { id: 'pins', key: t('planSurface.factPins'), title: t('planSurface.ladderPins'), value: (limits) => formatPinLimit(limits.pinnedSessions) },
     files: { id: 'files', key: t('planSurface.factFiles'), title: t('planSurface.ladderFiles'), value: (limits) => formatStorageLimit(limits.artifactStorageBytes) },
-    // Compare-only rows: their key is their title, since the plan cards never print them.
-    machines: { id: 'machines', key: t('planSurface.ladderMachines'), title: t('planSurface.ladderMachines'), value: (limits) => formatCapacity(limits.registeredPersistentMachinesMax) },
-    agents: { id: 'agents', key: t('planSurface.ladderAgentsAtOnce'), title: t('planSurface.ladderAgentsAtOnce'), value: (limits) => formatCapacity(limits.concurrentInteractiveRuns) },
-    alwaysOnEvents: { id: 'alwaysOnEvents', key: t('planSurface.ladderAlwaysOnEvents'), title: t('planSurface.ladderAlwaysOnEvents'), value: (limits) => formatMonthlyAllowance(limits.hostedIngressEventsPerMonth) },
-    analytics: { id: 'analytics', key: t('planSurface.ladderAnalytics'), title: t('planSurface.ladderAnalytics'), value: (limits) => formatMonthlyAllowance(limits.hostedAnalyticsEventsPerMonth) },
+    machines: { id: 'machines', key: t('planSurface.factMachines'), title: t('planSurface.ladderMachines'), value: (limits) => formatCapacity(limits.registeredPersistentMachinesMax) },
+    agents: { id: 'agents', key: t('planSurface.factAgents'), title: t('planSurface.ladderAgentsAtOnce'), value: (limits) => formatCapacity(limits.concurrentInteractiveRuns) },
+    alwaysOnEvents: { id: 'alwaysOnEvents', key: t('planSurface.factAlwaysOnEvents'), title: t('planSurface.ladderAlwaysOnEvents'), value: (limits) => formatMonthlyAllowance(limits.hostedIngressEventsPerMonth) },
+    analytics: { id: 'analytics', key: t('planSurface.factAnalytics'), title: t('planSurface.ladderAnalytics'), value: (limits) => formatMonthlyAllowance(limits.hostedAnalyticsEventsPerMonth) },
     servers: { id: 'servers', key: t('planSurface.factServers'), title: t('planSurface.ladderServers'), value: (limits) => formatAllowance(limits.includedManagedServers) },
     monitors: { id: 'monitors', key: t('planSurface.factMonitors'), title: t('planSurface.ladderMonitors'), value: (limits) => formatAllowance(limits.includedServerMonitors) },
     voice: {

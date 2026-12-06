@@ -204,7 +204,7 @@ export interface ItemProps {
      * whose snippet runs beneath it and whose mark and status belong to the title).
      */
     contentAlign?: 'center' | 'start';
-    /** An inline mark before a string subtitle, such as a status dot that flags trouble. */
+    /** An inline mark before the subtitle (a string or a composed line), such as a status dot that flags trouble. */
     subtitleLeading?: React.ReactNode;
     /** Override the primitive title allowance; page labels grow, grouped labels keep their compact allowance. */
     titleLines?: number;
@@ -2104,11 +2104,22 @@ function ItemRow(props: ItemProps & Readonly<{
 
                         const normalized = normalizeNode(subtitle);
 
-                        return (
+                        const nodeSubtitle = (
                             <View style={pageRowStyles?.nodeSubtitle ?? NODE_SUBTITLE_STYLE}>
                                 <ItemSubtitleTextStyleProvider value={composedSubtitleTextStyle}>
                                     {normalized}
                                 </ItemSubtitleTextStyleProvider>
+                            </View>
+                        );
+                        if (!subtitleLeading) return nodeSubtitle;
+                        // A composed line (words in more than one ink) takes the same status mark as a string one.
+                        const nodeMarkSlotHeight = pageRowMetrics?.subtitle.lineHeight ?? ITEM_SUBTITLE_TEXT_METRICS[resolvedIconDensity].lineHeight;
+                        return (
+                            <View style={styles.subtitleMarkRow}>
+                                <View style={[styles.subtitleMarkSlot, { minHeight: nodeMarkSlotHeight }]}>
+                                    {subtitleLeading}
+                                </View>
+                                <View style={styles.inlineMarkText}>{nodeSubtitle}</View>
                             </View>
                         );
                     }

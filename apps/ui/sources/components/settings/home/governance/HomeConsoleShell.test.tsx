@@ -70,12 +70,15 @@ const LIST_PATH = '/v1/home/accounts/list';
 /** The page beside the rail and a 280px column at a 1100 window. */
 const MID_PANE_PX = 764;
 
-// Every page an owner reaches on a Home that sells no plans (this fixture's Home).
+// Every page an owner reaches on a Home that sells nothing (this fixture's Home).
 const OWNER_RAIL = HOME_CONSOLE_DESTINATION_GROUPS.flatMap((group) => group.map((destination) => destination.id))
-    .filter((id) => id !== 'economics');
+    .filter((id) => id !== 'billing' && id !== 'economics');
 
-async function addHome(projection: HomeGovernanceProjectionV1 = homeGovernanceProjectionFixture()): Promise<string> {
-    const home = await harness.addHome({ name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'account-ada' });
+async function addHome(
+    projection: HomeGovernanceProjectionV1 = homeGovernanceProjectionFixture(),
+    features: Readonly<{ plansEnabled?: boolean; paidPlansEnabled?: boolean }> = {},
+): Promise<string> {
+    const home = await harness.addHome({ name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'account-ada', ...features });
     harness.answer(home, GOVERNANCE_PATH, { body: projection });
     harness.answer(home, LIST_PATH, { body: { items: [homeAccountRowFixture('account-ada')], nextCursor: null } });
     return home;
@@ -159,6 +162,20 @@ describe('Home console shell', () => {
         ));
         expect(ofType(CollectionNavigationRow)).toHaveLength(OWNER_RAIL.length);
         expect(ofType(ItemGroup)).toHaveLength(0);
+    });
+
+    it('offers Billing and Economics to an owner only where the Home sells a plan or Team seats', async () => {
+        // Self-Hosted with a base limit: there are plan limits to show (`plans`), and nothing is sold.
+        const selfHosted = await addHome(undefined, { plansEnabled: true, paidPlansEnabled: false });
+        const selfHostedColumn = await renderColumn(`/settings/home/${selfHosted}`, selfHosted);
+        await waitForHomeGovernance(() => expect(railRows(selfHostedColumn)).toEqual(OWNER_RAIL));
+        act(() => selfHostedColumn.tree.unmount());
+
+        await harness.reset();
+        resetServerFeaturesClientForTests();
+        const selling = await addHome(undefined, { plansEnabled: true, paidPlansEnabled: true });
+        const sellingColumn = await renderColumn(`/settings/home/${selling}`, selling);
+        await waitForHomeGovernance(() => expect(railRows(sellingColumn)).toEqual(expect.arrayContaining(['billing', 'economics'])));
     });
 
     it('offers admin-readable Sign-in providers, and only Overview on a Home without an owner', async () => {

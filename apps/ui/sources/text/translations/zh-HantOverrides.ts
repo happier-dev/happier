@@ -1792,6 +1792,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             balancesTitle: '預付餘額',
             resetsTitle: '重設',
             resetsLine: ({ count, date }: { count: string; date: string }) => `剩餘 ${count} · 每次增加一個完整額度直至月底 · 未使用的於 ${date} 到期`,
+            resetsSub: ({ date }: { date: string }) => `未使用的於 ${date} 到期`,
+            leftShort: "個剩餘",
         },
         funding: {
             title: 'Happier 如何獲得資金',

@@ -3,16 +3,25 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   HappierField,
+  HappierMetadata,
   HappierTextField,
 } from '@happier-dev/plugin-ui/presentation';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { HomeBillingPersonGetResultV1 } from '@happier-dev/protocol/home/governance';
 
+import { PLAN_FACT_GLYPHS } from '@/components/plans/offer/PlanUpgradeSheet';
+import {
+  planCompareRows,
+  planShortName,
+  type PlanLadderColumn,
+} from '@/components/plans/planSurfaceCopy';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Avatar } from '@/components/ui/avatar/Avatar';
+import { Icon } from '@/components/ui/icons/Icon';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -25,6 +34,7 @@ import {
 } from '../../billing/homeBillingPresentation';
 import {
   homeBillingFacts,
+  type HomeBillingCatalogPlan,
 } from './homeBillingPresentation';
 
 /** Who an owner's billing sheet acts on, and what the page re-reads once it has. */
@@ -120,6 +130,65 @@ export function HomeBillingSheetWho(
           {line}
         </Text>
       </View>
+    </View>
+  );
+}
+
+function compareColumn(
+  plan: HomeBillingCatalogPlan,
+  current: boolean,
+): PlanLadderColumn {
+  return {
+    id: plan.id ?? 'free',
+    name: plan.name,
+    price: plan.monthly,
+    limits: plan.limits,
+    current,
+  };
+}
+
+/**
+ * "What changes": the catalog's limits for the plan they're on beside the plan they'd have, through the one compare
+ * the user's own upgrade sheet uses. Set plan names the new plan's column; Cancel names when Cloud Free starts.
+ */
+export function HomeBillingPlanChanges(
+  props: Readonly<{
+    from: HomeBillingCatalogPlan;
+    to: HomeBillingCatalogPlan;
+    /** The second column's head: "With Plus", "From today". */
+    toColumn: string;
+    testID: string;
+  }>,
+) {
+  const { from, to } = props;
+  const { theme } = useUnistyles();
+  const pluginTheme = usePluginUiTheme(theme);
+  const rows = planCompareRows([compareColumn(from, true), compareColumn(to, false)]);
+  return (
+    <View style={styles.block} testID={props.testID}>
+      <Text style={styles.blockTitle}>{t('planSurface.whatChanges')}</Text>
+      <HappierMetadata
+        presentation="compare"
+        theme={pluginTheme}
+        title={t('planSurface.whatChanges')}
+        columns={[
+          t('planSurface.nowColumn', { plan: planShortName(from.name) }),
+          props.toColumn,
+        ]}
+        entries={rows.map((row) => ({
+          label: row.key,
+          value: row.value(from.limits),
+          nextValue: row.value(to.limits),
+          glyph: (
+            <Icon
+              name={PLAN_FACT_GLYPHS[row.id]}
+              size={13}
+              color={theme.colors.text.secondary}
+            />
+          ),
+          testID: `${props.testID}-fact-${row.id}`,
+        }))}
+      />
     </View>
   );
 }
@@ -280,5 +349,12 @@ const styles = StyleSheet.create((theme) => ({
   },
   secondary: {
     color: theme.colors.text.secondary,
+  },
+  block: {
+    gap: theme.space.s6,
+  },
+  blockTitle: {
+    ...Typography.variant('label'),
+    color: theme.colors.text.primary,
   },
 }));

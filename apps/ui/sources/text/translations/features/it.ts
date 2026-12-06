@@ -7025,6 +7025,15 @@ const it: typeof en = {
             description: "Invia gli aggiornamenti di utilizzo con i dati per calcolarne il costo.",
         },
     },
+    plans: {
+        title: "Piani",
+        description: "Mostra limiti, utilizzo e offerte dei piani.",
+        group: "Piani",
+        paid: {
+            title: "Piani a pagamento",
+            description: "Vende piani a pagamento o posti per i team su questa Home.",
+        },
+    },
     teams: {
         title: 'Team',
         description: 'Gruppi con sessioni, macchine e accessi condivisi.',
@@ -8481,6 +8490,8 @@ const it: typeof en = {
             periodEnd: 'Alla fine del periodo',
             periodEndOn: ({ date }: { date: string }) => `Alla fine del periodo · ${date}`,
             periodEndSub: ({ plan }: { plan: string }) => `Mantiene ${plan} fino ad allora. Non viene rimborsato nulla.`,
+            fromToday: "Da oggi",
+            fromDate: ({ date }: { date: string }) => `Dal ${date}`,
             cancelNowSub: ({ plan }: { plan: string }) => `Termina ${plan} oggi.`,
             refund: 'Rimborsa l’ultimo ordine',
             refundSub: 'Polar rimborsa il suo ultimo ordine pagato e trattiene la commissione.',
@@ -17724,6 +17735,11 @@ const italian: TeamsTranslationRoot = {
             suspendedSeatSub: 'Il posto è stato liberato con la sospensione. Riattivando la persona viene aggiunto di nuovo.',
             thisMonth: 'Questo mese',
             thisMonthSub: 'Uso del piano del team, per membro',
+            roleSeatDescription: "Proprietario, Admin e Membro occupano un posto. Ospite è gratuito.",
+            footnoteGuest: "Rimuovere un ospite ne termina l’accesso; non viene addebitato nulla.",
+            footnoteSeat: "Sospendere o rimuovere libera il posto. Ciò che ha scritto resta, e rientrare avvia una nuova adesione.",
+            memberUsageNone: "Nessun uso del piano del team questo mese",
+            memberMeter: ({ label, value }: { label: string; value: string }) => `${label} ${value}`,
         },
         usage: {
             title: 'Utilizzo',

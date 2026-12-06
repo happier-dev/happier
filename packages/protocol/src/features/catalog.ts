@@ -771,6 +771,12 @@ const FEATURE_CATALOG_DEFINITION = {
     dependencies: [],
     representation: 'server',
   },
+  'plans.paid': {
+    description: 'Paid plans or Team seats are sold on this server (Home console Billing and Economics).',
+    defaultFailMode: 'fail_closed',
+    dependencies: ['plans'],
+    representation: 'server',
+  },
   supporter: {
     description: 'Supporter offer, avatar ring, credits, the GitHub star ask and the supporter prompt.',
     defaultFailMode: 'fail_closed',

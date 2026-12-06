@@ -104,6 +104,11 @@ export const english = {
             suspendedSeatSub: 'The seat was freed when they were suspended. Reactivating adds it back.',
             thisMonth: 'This month',
             thisMonthSub: 'Plan use for the Team, by member',
+            roleSeatDescription: "Owner, Admin and Member hold a seat. Guest is free.",
+            footnoteGuest: "Removing a guest ends their access; nothing is billed.",
+            footnoteSeat: "Suspending or removing frees the seat. What they wrote stays, and rejoining starts a new membership.",
+            memberUsageNone: "No use of the Team plan this month",
+            memberMeter: ({ label, value }: { label: string; value: string }) => `${label} ${value}`,
         },
         usage: {
             title: 'Usage',

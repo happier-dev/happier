@@ -58,7 +58,7 @@ export const HomeAdministrationBillingScreen = React.memo(
   function HomeAdministrationBillingScreen(
     props: Readonly<{ serverId: string }>,
   ) {
-    const plans = useHomeConsoleFeatures(props.serverId).plans;
+    const plans = useHomeConsoleFeatures(props.serverId).paidPlans;
     return (
       <HomeAdministrationSection
         serverId={props.serverId}
@@ -336,7 +336,7 @@ const BillingQueueRow = React.memo(function BillingQueueRow(
           monogram={person.named ? person.name : null}
         />
       }
-      subtitle={homeBillingQueueSubtitle(row, props.locale)}
+      subtitle={homeBillingQueueSubtitle(row, props.locale, issue)}
       subtitleLines={2}
       {...(props.narrow
         ? { bottomElement: state, bottomElementInset: 'text' as const }

@@ -7034,6 +7034,15 @@ const fr: typeof en = {
             description: "Transmet les mises à jour d’utilisation avec les données de calcul du coût.",
         },
     },
+    plans: {
+        title: "Forfaits",
+        description: "Affiche les limites, l’utilisation et les offres des forfaits.",
+        group: "Forfaits",
+        paid: {
+            title: "Forfaits payants",
+            description: "Vend des forfaits payants ou des sièges d’équipe sur ce Home.",
+        },
+    },
     teams: {
         title: 'Équipes',
         description: 'Des groupes qui partagent sessions, machines et accès.',
@@ -8490,6 +8499,8 @@ const fr: typeof en = {
             periodEnd: 'En fin de période',
             periodEndOn: ({ date }: { date: string }) => `En fin de période · ${date}`,
             periodEndSub: ({ plan }: { plan: string }) => `Garde ${plan} jusque-là. Rien n’est remboursé.`,
+            fromToday: "Dès aujourd’hui",
+            fromDate: ({ date }: { date: string }) => `À partir du ${date}`,
             cancelNowSub: ({ plan }: { plan: string }) => `Met fin à ${plan} aujourd’hui.`,
             refund: 'Rembourser la dernière commande',
             refundSub: 'Polar rembourse sa dernière commande payée et garde ses frais.',
@@ -17781,6 +17792,11 @@ const french: TeamsTranslationRoot = {
             suspendedSeatSub: 'Le siège a été libéré à la suspension. La réactivation le rajoute.',
             thisMonth: 'Ce mois-ci',
             thisMonthSub: 'Utilisation de l’offre de l’équipe, par membre',
+            roleSeatDescription: "Propriétaire, Admin et Membre occupent une place. Invité est gratuit.",
+            footnoteGuest: "Retirer un invité met fin à son accès ; rien n’est facturé.",
+            footnoteSeat: "Suspendre ou retirer libère la place. Ce qu’il a écrit reste, et revenir crée une nouvelle adhésion.",
+            memberUsageNone: "Aucune utilisation de l’offre de l’équipe ce mois-ci",
+            memberMeter: ({ label, value }: { label: string; value: string }) => `${label} ${value}`,
         },
         usage: {
             title: 'Utilisation',

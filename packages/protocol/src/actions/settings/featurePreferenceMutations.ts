@@ -494,6 +494,8 @@ export const UI_FEATURE_REGISTRY = {
         },
     },
     plans: { settingsToggle: undefined },
+    // The Home's own fact (it sells a plan or Team seats): never a person-controlled preference.
+    'plans.paid': { settingsToggle: undefined },
     supporter: { settingsToggle: undefined },
     bugReports: {
         settingsToggle: undefined,

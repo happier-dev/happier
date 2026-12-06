@@ -9,20 +9,30 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
-import { readTeamSeats } from '@/sync/ops/teams/teamSeatOperations';
+import { readTeamSeats, readTeamUsage } from '@/sync/ops/teams/teamSeatOperations';
 import { getPreferredLanguage, t } from '@/text';
 
 import { teamRoleLabel } from '../teamLabels';
 import { teamUsagePath } from '../teamsRoutes';
 import type { TeamSectionContext } from '../teamSectionContext';
 import { showTeamSeatReview } from './TeamSeatReviewSheet';
-import { shownTeamSeatPrice } from './teamPlanOverviewSummary';
+import { shownTeamSeatPrice, teamMemberUsageLine } from './teamPlanOverviewSummary';
 import { useTeamPlanRead } from './useTeamPlanRead';
 
 /**
+ * Whether a member's page speaks of seats: to Team admins, on a Home that sells plans. The Seat section, the Role
+ * section's seat sentence and the closing footnote all follow this one answer.
+ */
+export function useTeamMemberSeatShown(context: TeamSectionContext): boolean {
+  const plans = useFeatureEnabled('plans', { scopeKind: 'spawn', serverId: context.address.serverId });
+  return plans && context.team.capabilities.manageMembers;
+}
+
+/**
  * Member detail › Seat (lab `ts2Member-A/B`): the seat follows the role. A guest holds none and the billing owner
- * can give one; a member or admin holds one, and an admin opens the Team's use from here. Shown to Team admins on a
- * Home that sells plans; a self-hosted Home has no seats (lab `ts2SelfHosted-B`).
+ * can give one; a member or admin holds one, with their own use of the Team's plan this month, and an admin opens the
+ * Team's use from here. Shown to Team admins on a Home that sells plans; a self-hosted Home has no seats (lab
+ * `ts2SelfHosted-B`).
  */
 export const TeamMemberSeatSection = React.memo(function TeamMemberSeatSection(props: Readonly<{
   context: TeamSectionContext;
@@ -32,11 +42,12 @@ export const TeamMemberSeatSection = React.memo(function TeamMemberSeatSection(p
   const { context, membership } = props;
   const router = useRouter();
   const capabilities = context.team.capabilities;
-  const plans = useFeatureEnabled('plans', { scopeKind: 'spawn', serverId: context.address.serverId });
-  const shown = plans && capabilities.manageMembers;
+  const shown = useTeamMemberSeatShown(context);
   const guest = membership.role === 'guest';
   // The seat's price is the billing owner's read; nobody else is answered it.
   const seats = useTeamPlanRead(context, readTeamSeats, shown && capabilities.manageOwners);
+  // This member's slice of the pool, from the read the Team's Usage page shows by member; a guest uses their own plan.
+  const usage = useTeamPlanRead(context, readTeamUsage, shown && !guest);
   if (!shown) return null;
   const price = shownTeamSeatPrice(seats.value);
   const seatPrice = price ? formatMinorAmount(price.amountMinor, price.currency, getPreferredLanguage()) : null;
@@ -93,7 +104,10 @@ export const TeamMemberSeatSection = React.memo(function TeamMemberSeatSection(p
         testID="team-member-seat-usage"
         icon={<Icon name="speedometer" />}
         title={t('teams.billing.thisMonth')}
-        subtitle={t('teams.billing.thisMonthSub')}
+        subtitle={usage.value
+          ? teamMemberUsageLine(usage.value, membership.accountId, getPreferredLanguage())
+          : t('teams.billing.thisMonthSub')}
+        subtitleLines={0}
         onPress={() => router.push(teamUsagePath(context.address))}
       />
     </ItemGroup>

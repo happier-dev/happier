@@ -14,7 +14,6 @@ import {
   buildQuotaMonthRows,
   formatQuotaResetDay,
   metricCopy,
-  toDisplayUnits,
   type PlanQuotaMetric,
 } from '@/components/plans/planQuotaRows';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -32,6 +31,7 @@ import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFo
 import { TeamSection } from '../TeamSection';
 import { teamReadFailureLabel } from '../teamMutationPresentation';
 import type { TeamSectionContext } from '../teamSectionContext';
+import { teamMemberMeterUse, teamUsageMemberMetrics } from './teamPlanOverviewSummary';
 import { useTeamPlanRead } from './useTeamPlanRead';
 
 const AVATAR = 22;
@@ -148,13 +148,10 @@ function MemberUsageTable(
   const locale = getPreferredLanguage();
   const { usage, roster, viewerAccountId } = props;
   // One column per pooled meter someone used this month, in the pool's order; the name keeps the rest of the width.
-  const metrics = React.useMemo<readonly PlanQuotaMetric[]>(() => {
-    if (!usage) return [];
-    const used = new Set(usage.members.flatMap((member) => member.meters.map((meter) => meter.metric)));
-    return buildQuotaMonthRows(usage.quota, locale).flatMap((row) =>
-      row.metric && used.has(row.metric) ? [row.metric] : [],
-    );
-  }, [usage, locale]);
+  const metrics = React.useMemo<readonly PlanQuotaMetric[]>(
+    () => (usage ? teamUsageMemberMetrics(usage, locale) : []),
+    [usage, locale],
+  );
   const model = React.useMemo(() => {
     const byAccount = new Map(
       roster.map((membership) => [membership.accountId, membership]),
@@ -197,10 +194,7 @@ function MemberUsageTable(
       rows.push([
         who.name,
         t('teams.usage.seat'),
-        ...metrics.map((metric) => {
-          const meter = member.meters.find((entry) => entry.metric === metric);
-          return meter ? toDisplayUnits(metric, meter.reserved + meter.settled) : 0;
-        }),
+        ...metrics.map((metric) => teamMemberMeterUse(member, metric)),
       ]);
     }
     // Guests join once the figures have: until then the table keeps its placeholder rows.

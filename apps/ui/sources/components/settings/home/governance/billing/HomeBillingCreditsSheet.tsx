@@ -2,7 +2,11 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import type { AccountPlanQuotaV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+
 import {
+  buildQuotaBalanceRows,
+  buildQuotaMonthRows,
   prepaidCreditFromDisplay,
   type PrepaidCreditMeter,
 } from '@/components/plans/planQuotaRows';
@@ -58,6 +62,28 @@ function meterAmount(
     : t('homeGovernance.billing.sheets.sandboxAmount', { count: words });
 }
 
+/**
+ * Each stepper's number as it stands, from the rows Plan & usage draws from the same read: voice against this
+ * month's included minutes ("38 of 60 min"), sandbox as the hours left. A balance the read does not carry says nothing.
+ */
+function currentNumbers(
+  quota: AccountPlanQuotaV1 | null,
+  locale: string,
+): Readonly<Partial<Record<PrepaidCreditMeter, string>>> {
+  const rows = [
+    ...buildQuotaMonthRows(quota, locale),
+    ...buildQuotaBalanceRows(quota, locale),
+  ];
+  const line = (id: string) => {
+    const row = rows.find((candidate) => candidate.id === id);
+    return row?.value ? `${row.value}${row.tail}` : undefined;
+  };
+  return {
+    voice_seconds: line('voice_seconds'),
+    sandbox_credits: line('sandboxHours'),
+  };
+}
+
 function draftCount(text: string): number {
   const value = Number(text);
   return Number.isFinite(value) ? value : 0;
@@ -87,6 +113,10 @@ export function HomeBillingCreditsSheet(
   >({});
   const [note, setNote] = React.useState('');
   const write = useHomeBillingWrite(subject, onClose);
+  const current = React.useMemo(
+    () => currentNumbers(subject.person.quota, locale),
+    [locale, subject.person.quota],
+  );
   const changes = METERS.flatMap((meter) => {
     const count = draftCount(drafts[meter]);
     const amount = prepaidCreditFromDisplay(meter, count);
@@ -196,6 +226,7 @@ export function HomeBillingCreditsSheet(
               testID={`home-billing-credits-row:${meter}`}
               fieldTestID={`home-billing-credits:${meter}`}
               title={meterTitle(meter)}
+              {...(current[meter] ? { subtitle: current[meter] } : {})}
               kind="decimal"
               signed
               value={drafts[meter]}

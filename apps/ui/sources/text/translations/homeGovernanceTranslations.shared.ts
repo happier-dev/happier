@@ -760,6 +760,8 @@ export const en = {
             periodEnd: 'At period end',
             periodEndOn: ({ date }: { date: string }) => `At period end · ${date}`,
             periodEndSub: ({ plan }: { plan: string }) => `Keeps ${plan} until then. Nothing is refunded.`,
+            fromToday: "From today",
+            fromDate: ({ date }: { date: string }) => `From ${date}`,
             cancelNowSub: ({ plan }: { plan: string }) => `Ends ${plan} today.`,
             refund: 'Refund the last order',
             refundSub: 'Polar refunds their last paid order and keeps its fee.',

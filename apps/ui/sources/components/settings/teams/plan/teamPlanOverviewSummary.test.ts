@@ -3,7 +3,14 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AccountPlanQuotaV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import type { TeamSeatsV1 } from '@happier-dev/protocol/teams';
 
-import { teamSeatsOverviewSummary, teamUsageOverviewSummary } from './teamPlanOverviewSummary';
+import type { TeamUsageResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+
+import {
+  teamMemberUsageLine,
+  teamSeatsOverviewSummary,
+  teamUsageMemberMetrics,
+  teamUsageOverviewSummary,
+} from './teamPlanOverviewSummary';
 
 const seats = (paidSeats: number, members: number): TeamSeatsV1 => ({
   freeSeats: 3,
@@ -47,5 +54,33 @@ describe('Team plan overview summaries', () => {
     expect(teamUsageOverviewSummary(hot, 'en')).toEqual({ warn: 'Voice minutes at 87%', resets: 'Resets Jan 1' });
     const calm = quota([{ metric: 'analytics_events', used: 10, baseLimit: null, granted: 0, limit: null, remaining: null }]);
     expect(teamUsageOverviewSummary(calm, 'en')).toEqual({ warn: null, resets: 'Resets Jan 1' });
+  });
+});
+
+describe('Team use by member', () => {
+  const pool = (metric: AccountPlanQuotaV1['meters'][number]['metric'], used: number, limit: number) =>
+    ({ metric, used, baseLimit: limit, granted: 0, limit, remaining: limit - used });
+  const usage: TeamUsageResponseV1 = {
+    quota: quota([pool('voice_seconds', 1800, 3600), pool('hosted_ingress_events', 3900, 25000), pool('analytics_events', 0, 250000)]),
+    members: [
+      { accountId: 'chloe', meters: [
+        { metric: 'voice_seconds', reserved: 0, settled: 1800 },
+        { metric: 'hosted_ingress_events', reserved: 100, settled: 3800 },
+      ] },
+      { accountId: 'omar', meters: [] },
+    ],
+  };
+
+  it('lists the pooled meters someone used, in the pool’s order', () => {
+    expect(teamUsageMemberMetrics(usage, 'en')).toEqual(['hosted_ingress_events', 'voice_seconds']);
+  });
+
+  it('says one member’s month in the same figures the by-member table shows', () => {
+    expect(teamMemberUsageLine(usage, 'chloe', 'en')).toBe('Inbound events 3,900 · Voice minutes 30');
+  });
+
+  it('says so when a member used none of the pool', () => {
+    expect(teamMemberUsageLine(usage, 'omar', 'en')).toBe('No use of the Team plan this month');
+    expect(teamMemberUsageLine(usage, 'nobody', 'en')).toBe('No use of the Team plan this month');
   });
 });

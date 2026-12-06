@@ -26,6 +26,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { HomeAccountStatusGlyph } from './HomeAccountStatusPill';
 import { useHomeConsoleFeatures } from './HomeConsoleNavigation';
+import { isHomeConsoleDestinationAvailable } from './homeConsoleDestinations';
 import { homeBillingPlanName, type HomeBillingPerson } from '../billing/homeBillingPresentation';
 import { useHomeBillingPlanFacts } from '../billing/useHomeBillingReads';
 import { homeAdministrationAccountPath } from './homeAdministrationRoutes';
@@ -92,10 +93,10 @@ export const HomePeopleCollectionRail = React.memo(function HomePeopleCollection
     const [query, setQuery] = React.useState('');
     const roster = useHomeAccountRoster(scope, canList);
     const search = useHomeAccountSearch(scope, query, canList);
-    // On a Home that sells plans, its owner sees each person's plan: one plan read per loaded page.
-    const plans = useHomeConsoleFeatures(props.serverId).plans;
-    const billingOn = canList && plans && binding.kind === 'bound' && binding.state.kind === 'ready'
-        && binding.state.projection.capabilities.manageHomeSettings;
+    // On a Home that sells plans, its owner sees each person's plan (the Billing page's rule): one plan read per loaded page.
+    const features = useHomeConsoleFeatures(props.serverId);
+    const billingOn = canList && binding.kind === 'bound' && binding.state.kind === 'ready'
+        && isHomeConsoleDestinationAvailable('billing', binding.state.projection, features);
     const rosterIds = React.useMemo(() => roster.rows.map((row) => row.accountId), [roster.rows]);
     const planFacts = useHomeBillingPlanFacts(scope, rosterIds, billingOn);
     const searching = query.trim().length > 0;

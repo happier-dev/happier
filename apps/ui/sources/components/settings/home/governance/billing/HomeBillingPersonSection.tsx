@@ -16,7 +16,9 @@ import type {
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { PlanLimitCell } from '@/components/plans/PlanLimitCell';
 import {
+  buildQuotaBalanceRows,
   buildQuotaMonthRows,
+  buildQuotaResetsRow,
   formatQuotaResetDay,
 } from '@/components/plans/planQuotaRows';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -202,10 +204,17 @@ export function HomeBillingPersonView(
     ],
   );
 
-  const quotaRows = React.useMemo(
-    () => buildQuotaMonthRows(person?.quota ?? null, locale),
-    [locale, person?.quota],
-  );
+  // This period's meters, then the balances the same read carries (sandbox hours, the Vault's estimate, resets
+  // held): the one set of rows the person's own Plan page draws from it.
+  const quotaRows = React.useMemo(() => {
+    const quota = person?.quota ?? null;
+    const resets = buildQuotaResetsRow(quota, locale);
+    return [
+      ...buildQuotaMonthRows(quota, locale),
+      ...buildQuotaBalanceRows(quota, locale),
+      ...(resets ? [resets] : []),
+    ];
+  }, [locale, person?.quota]);
   const ledger = React.useMemo(
     () =>
       (props.events ?? [])

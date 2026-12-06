@@ -129,8 +129,8 @@ type HomeConsoleIdentity = Readonly<{
 
 /** This Home's features that decide which console pages exist, from the canonical feature decision. */
 export function useHomeConsoleFeatures(serverId: string): HomeConsoleFeatures {
-    const plans = useFeatureEnabled('plans', { scopeKind: 'spawn', serverId });
-    return React.useMemo(() => ({ plans }), [plans]);
+    const paidPlans = useFeatureEnabled('plans.paid', { scopeKind: 'spawn', serverId });
+    return React.useMemo(() => ({ paidPlans }), [paidPlans]);
 }
 
 /** Which Home this is and as whom, as the rail header and the header menu name it. */
