@@ -279,6 +279,28 @@ describe('Work and Coach widget bodies', () => {
     await hook.unmount();
     expect(reader.resolveCurrentUiCommand(command!.id)).toBeNull();
   });
+  it('publishes each Session command once when Work value embeds the autopsy', async () => {
+    const reader = React.createRef<ReturnType<typeof useOptionalCurrentUiContextReader>>();
+    function Value() {
+      reader.current = useOptionalCurrentUiContextReader();
+      return <UsageSessionValueWidget {...props} id="usage_session_value" testID="value" />;
+    }
+    const screen = await renderScreen(<Value />);
+    try {
+      const commands = reader.current!.readCurrentUiContext()!.commands.filter(row => row.title.startsWith(`${t('common.open')}: `));
+      const routes: string[] = [];
+      for (const command of commands) {
+        await act(async () => {
+          expect(await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke', input: { commandId: command.id },
+            context: { surface: 'agent' } })).toMatchObject({ ok: true });
+        });
+        routes.push(new URL(String(vi.mocked(router.push).mock.calls.at(-1)?.[0]), 'https://usage.test').pathname);
+      }
+      expect(routes).toEqual([...new Set(routes)]);
+      expect(routes).toContain('/session/s1/usage');
+    } finally { await screen.unmount(); }
+  });
+
   it.each(USAGE_ANALYTICS_COST_MODES)('keeps the %s cost and amount from each Work Session link', async (costBasis) => {
     const workQuery = normalizeUsageQuery({ ...query, costBasis });
     // The Session occurred entirely inside the Work period. Each explicit basis has a different amount.

@@ -32,7 +32,7 @@ import {
 import { useUsageWork } from './useUsageWork';
 import { partitionUsageWorkMoneyRows, projectUsageSessionValuePlots, type UsageWorkSessionRow } from './usageWorkPresentation';
 import { UsageOutsideSessions } from './UsageExternalSessionCandidates';
-import { UsageWorkAutopsy } from './UsageWorkAutopsy';
+import { UsageWorkAutopsyBody } from './UsageWorkAutopsy';
 import {
   UsageWorkMarks,
   UsageWorkSectionTitle,
@@ -60,11 +60,8 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
   const sessionPage = useUsageSessionPageHost() !== null;
   const viewerOwn = useUsageSessionRecipient(usageQuerySingleSession(props.query), props.serverId);
   const outside = <UsageOutsideSessions serverId={props.serverId} query={props.query} testID={`${props.testID}.outside`} />;
-  const { summary, format, datum, basisLabel, captioned, sessionLabel, openSession } = useUsageWork(
-    props.slice,
-    props.query,
-    props.serverId,
-  );
+  const workPresentation = useUsageWork(props.slice, props.query, props.serverId);
+  const { summary, format, datum, basisLabel, captioned, sessionLabel, openSession } = workPresentation;
   // On a Session's own page the hero already reads "This session": the frame adds no caption ("1 session" says nothing)
   // and holds no line for one (fix 19).
   const { period } = useUsageCardCaptionFacts(props.query);
@@ -95,7 +92,7 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
         />
         {outside}
         {/* The body has already said Work is unavailable; the autopsy keeps only its phases. */}
-        <UsageWorkAutopsy {...props} unavailableSaid testID={`${props.testID}.autopsy`} />
+        <UsageWorkAutopsyBody {...props} workPresentation={workPresentation} unavailableSaid testID={`${props.testID}.autopsy`} />
       </View>
     );
   }
@@ -108,7 +105,7 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
         replacesContent={false}
         title={t('usage.board.work.emptyTitle')}
         reason={t('usage.board.work.emptyReason')}
-      />}{outside}<UsageWorkAutopsy {...props} testID={`${props.testID}.autopsy`} /></View>
+      />}{outside}<UsageWorkAutopsyBody {...props} workPresentation={workPresentation} testID={`${props.testID}.autopsy`} /></View>
     );
   const merged = (row: UsageWorkSessionRow) =>
     row.outcomes.filter((outcome) => outcome.pullRequest.state === 'merged')
@@ -157,14 +154,14 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
   // One Session's page is its autopsy: no ranking of a list of one, no scatter of one point.
   if (props.query.session) return (
     <View style={styles.body} testID={`${props.testID}.value`}>
-      <UsageWorkAutopsy {...props} testID={`${props.testID}.autopsy`} />
+      <UsageWorkAutopsyBody {...props} workPresentation={workPresentation} testID={`${props.testID}.autopsy`} />
       <UsageCoverageLine slice={props.slice} sources={['work']} onRetry={props.model.refresh} testID={`${props.testID}.coverage`} />
     </View>
   );
   return (
     <View style={styles.body} testID={`${props.testID}.value`}>
       {/* The card starts with its rows; its promise is the gallery's description (design clarity 1203 #30). */}
-      <UsageWorkAutopsy {...props} testID={`${props.testID}.autopsy`} />
+      <UsageWorkAutopsyBody {...props} workPresentation={workPresentation} testID={`${props.testID}.autopsy`} />
       {showScatter ? projectUsageSessionValuePlots(summary.sessions, props.query.metric).map(plot => {
         const usedSlots = slots.filter(agentId => plot.rows.some(row => slotOf(row) === agentId));
         const costliest = plot.rows[0];

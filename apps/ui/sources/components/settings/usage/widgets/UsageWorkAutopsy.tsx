@@ -68,19 +68,29 @@ const PHASE_LABELS = {
   delegate: 'usage.board.work.phase_delegate', compaction: 'usage.board.work.phase_compaction', unknown: 'usage.board.work.phase_unknown',
 } as const;
 
+type UsageWorkAutopsyProps = UsageBodyProps & Readonly<{
+  /** The host body already said Work is unavailable. */
+  unavailableSaid?: boolean;
+}>;
+
+export function UsageWorkAutopsy(props: UsageWorkAutopsyProps) {
+  const workPresentation = useUsageWork(props.slice, props.query, props.serverId);
+  return <UsageWorkAutopsyBody {...props} workPresentation={workPresentation} />;
+}
+
 /**
  * One Session, read back: what it cost and what that is linked to, its witnessed working and waiting
  * phases with the checkpoints that fell in them, then every turn with its own exact amount and
  * evidence. Shared by Work and Recap; only the admitted usage.query slice supplies any of it.
  */
-export function UsageWorkAutopsy(
-  props: UsageBodyProps & Readonly<{ /** The host body already said Work is unavailable. */ unavailableSaid?: boolean }>,
-) {
+export function UsageWorkAutopsyBody(props: UsageWorkAutopsyProps & Readonly<{
+  workPresentation: Pick<ReturnType<typeof useUsageWork>, 'summary' | 'format' | 'cell' | 'datum' | 'machineNames'>;
+}>) {
   const theme = useUsagePluginTheme();
   const { theme: appTheme } = useUnistyles();
   const presentation = useWidgetPresentation();
   const rowMetrics = usePageRowMetrics('list');
-  const { summary, format, cell, datum, machineNames } = useUsageWork(props.slice, props.query, props.serverId);
+  const { summary, format, cell, datum, machineNames } = props.workPresentation;
   const accounting = useUsageAnalyticsView(props.slice, props.query);
   const recapTotals = accounting ? readUsageRecapTotals(accounting) : null;
   const cost = accounting?.pageCost;
