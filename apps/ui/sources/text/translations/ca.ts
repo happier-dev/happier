@@ -13751,6 +13751,8 @@ settingsSession: {
               layoutPickerTitle: 'Disseny de transcripció',
               messageTimestampsTitle: 'Mostra hora i data sota els missatges',
               showTurnDurationTitle: "Mostra la durada del torn",
+              hideSuggestedRepliesTitle: "Amaga les respostes suggerides quan responguis",
+              hideSuggestedRepliesSubtitle: "Treu els botons de resposta d’un agent quan hi envies un missatge després. Desactiva-ho per mantenir-los tots visibles.",
               linkAgentNamesTitle: 'Enllaça els noms dels agents als missatges',
               showTurnDurationSubtitle: "«Ha treballat 1m 12s» al final de cada torn acabat",
               messageTimestampsSubtitle: 'Mostra la marca de temps de cada missatge d’usuari i assistent sota el missatge.',

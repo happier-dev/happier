@@ -33,6 +33,7 @@ function signatureFor(pendingMessages: PendingMessage[]) {
         forkMessageMetadataById: null, getMessageById: () => null, getMessageRevisionById: () => null,
         groupingMode: 'linear', latestCommittedActivityKey: null, 
         resolveThinkingExpanded: () => false, sessionActive: true,
+        resolveSuggestedRepliesAnswered: () => false,
         widthBucket: 'w:400', fontScaleKey: 'fs:1',
     });
 }

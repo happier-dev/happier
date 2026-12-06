@@ -89,6 +89,7 @@ function messageDisplayCommon(thinking: ThinkingDisplay): TranscriptMessageDispl
         transcriptStreamingPartialOutputEnabled: true,
         transcriptStreamingSettleDelayMs: 0,
         transcriptStreamingSmoothingEnabled: false,
+        transcriptHideSuggestedRepliesAfterReply: true,
         workspacePath: null,
         debugInformationEnabled: false,
     };

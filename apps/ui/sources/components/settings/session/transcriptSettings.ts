@@ -21,6 +21,7 @@ export const TRANSCRIPT_SETTINGS = defineSettingsPage({
                 messageTimestamps: {},
                 showTurnDuration: {},
                 linkAgentNames: {},
+                hideSuggestedReplies: {},
                 chatLinkOpenLocation: {},
             },
         },

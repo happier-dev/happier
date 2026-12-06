@@ -14386,6 +14386,8 @@ settingsSession: {
         layoutPickerTitle: "Макет стенограммы",
         messageTimestampsTitle: "Показывать время и дату под сообщениями",
         showTurnDurationTitle: "Показывать длительность хода",
+        hideSuggestedRepliesTitle: "Скрывать предложенные ответы после ответа",
+        hideSuggestedRepliesSubtitle: "Убирает кнопки ответа агента, когда вы отправляете сообщение после него. Выключите, чтобы все оставались видимыми.",
         linkAgentNamesTitle: 'Добавлять ссылки на имена агентов в сообщениях',
         showTurnDurationSubtitle: "«Работал 1m 12s» в конце каждого завершённого хода",
         messageTimestampsSubtitle:

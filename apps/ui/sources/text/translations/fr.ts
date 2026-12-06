@@ -14368,6 +14368,8 @@ settingsSession: {
         layoutPickerTitle: "Mise en page du transcript",
         messageTimestampsTitle: "Afficher l’heure et la date sous les messages",
         showTurnDurationTitle: "Afficher la durée du tour",
+        hideSuggestedRepliesTitle: "Masquer les réponses suggérées après votre réponse",
+        hideSuggestedRepliesSubtitle: "Retire les boutons de réponse d’un agent dès que vous envoyez un message après. Désactivez pour tous les garder visibles.",
         linkAgentNamesTitle: 'Lier les noms des agents dans les messages',
         showTurnDurationSubtitle: "« A travaillé 1m 12s » à la fin de chaque tour terminé",
         messageTimestampsSubtitle:

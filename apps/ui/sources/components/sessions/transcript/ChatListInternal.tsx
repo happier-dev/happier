@@ -1,4 +1,5 @@
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { useSuggestedRepliesAnsweredResolver } from '@/components/sessions/transcript/suggestedReplies';
 import * as React from 'react';
 import {
     getStorage,
@@ -1022,6 +1023,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         () => resolveToolCallsGroupChromeVariant(props.toolChromeCommon),
         [props.toolChromeCommon],
     );
+    const resolveSuggestedRepliesAnswered = useSuggestedRepliesAnsweredResolver(props.sessionId);
     const itemsPipeline = useTranscriptItemsPipeline({
         showToolCalls: props.toolChromeCommon.showToolCalls,
         toolRowsAreRuns: toolCallsGroupChromeVariant !== 'cards',
@@ -1042,6 +1044,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         messagesById: props.messagesById,
         preDecompositionItemsRef,
         renderWindowIndexMapRef,
+        resolveSuggestedRepliesAnswered,
         resolveThinkingExpanded,
         resolveThinkingFolded,
         rowFontScaleKey: resolveFontScaleKey(),

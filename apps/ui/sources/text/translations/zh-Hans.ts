@@ -14156,6 +14156,8 @@ settingsSession: {
       layoutPickerTitle: "会话记录布局",
       messageTimestampsTitle: "在消息下方显示时间和日期",
       showTurnDurationTitle: "显示轮次用时",
+      hideSuggestedRepliesTitle: "回复后隐藏建议回复",
+      hideSuggestedRepliesSubtitle: "在代理消息之后发送消息时，移除其回复按钮。关闭后将保留所有按钮。",
       linkAgentNamesTitle: '将消息中的智能体名称显示为链接',
       showTurnDurationSubtitle: "在每个已完成轮次末尾显示“用时 1m 12s”",
       messageTimestampsSubtitle: "在每条用户和助手消息下方显示时间戳。",

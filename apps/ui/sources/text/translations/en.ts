@@ -16209,6 +16209,8 @@ const enSettingsSession = {
     messageTimestampsTitle: 'Show time and date below messages',
     showTurnDurationTitle: "Show turn duration",
     showTurnDurationSubtitle: "“Worked for 1m 12s” at the end of each finished turn",
+    hideSuggestedRepliesTitle: "Hide suggested replies after you reply",
+    hideSuggestedRepliesSubtitle: "Remove an agent's reply buttons once you send a message after it. Turn off to keep every set visible.",
     linkAgentNamesTitle: 'Link agent names in messages',
     messageTimestampsSubtitle:
       'Display each user and assistant message timestamp under the message.',

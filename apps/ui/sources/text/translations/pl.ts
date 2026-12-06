@@ -14364,6 +14364,8 @@ settingsSession: {
         layoutPickerTitle: "Układ transkryptu",
         messageTimestampsTitle: "Pokaż godzinę i datę pod wiadomościami",
         showTurnDurationTitle: "Pokaż czas trwania tury",
+        hideSuggestedRepliesTitle: "Ukryj sugerowane odpowiedzi po odpowiedzi",
+        hideSuggestedRepliesSubtitle: "Usuwa przyciski odpowiedzi agenta, gdy wyślesz po nich wiadomość. Wyłącz, aby wszystkie pozostały widoczne.",
         linkAgentNamesTitle: 'Linkuj nazwy agentów w wiadomościach',
         showTurnDurationSubtitle: "„Praca: 1m 12s” na końcu każdej zakończonej tury",
         messageTimestampsSubtitle:

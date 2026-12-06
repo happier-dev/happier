@@ -14757,6 +14757,8 @@ settingsSession: {
         layoutPickerTitle: "Layout trascrizione",
         messageTimestampsTitle: "Mostra ora e data sotto i messaggi",
         showTurnDurationTitle: "Mostra durata del turno",
+        hideSuggestedRepliesTitle: "Nascondi le risposte suggerite dopo aver risposto",
+        hideSuggestedRepliesSubtitle: "Rimuove i pulsanti di risposta di un agente quando invii un messaggio successivo. Disattiva per mantenerli tutti visibili.",
         linkAgentNamesTitle: 'Collega i nomi degli agenti nei messaggi',
         showTurnDurationSubtitle: "“Ha lavorato per 1m 12s” alla fine di ogni turno concluso",
         messageTimestampsSubtitle:

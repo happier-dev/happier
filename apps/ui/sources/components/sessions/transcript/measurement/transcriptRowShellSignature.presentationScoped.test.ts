@@ -20,6 +20,7 @@ function signatureFor(item: TranscriptRowShellItem) {
         item,
         latestCommittedActivityKey: null, 
         resolveThinkingExpanded: () => false,
+        resolveSuggestedRepliesAnswered: () => false,
         sessionActive: true,
         widthBucket: 'w:400',
         fontScaleKey: 'fs:1',

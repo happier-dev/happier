@@ -379,6 +379,8 @@ export function createStorageModuleStub<TOverrides extends object>(
         useSessionCatchingUpNewer: () => false,
         useHasUnreadMessages: () => false,
         useSessionLatestThinkingMessageActivity: <T,>(_sessionId: string, select: (activityAtMs: number | null) => T) => select(null),
+        useSessionLatestUserTextMessageId: () => null,
+        useIsFollowedByUserTextMessage: () => false,
         readSessionLatestThinkingMessageActivityAtMs: () => null,
         useSessionListMeaningfulActivityAt: () => null,
         useSessionPendingMessages: () => ({ messages: [], discarded: [], isLoaded: true } as const),

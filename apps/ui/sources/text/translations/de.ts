@@ -14436,6 +14436,8 @@ settingsSession: {
             layoutPickerTitle: 'Transkript-Layout',
             messageTimestampsTitle: 'Uhrzeit und Datum unter Nachrichten zeigen',
             showTurnDurationTitle: "Dauer des Durchgangs zeigen",
+            hideSuggestedRepliesTitle: "Antwortvorschläge nach deiner Antwort ausblenden",
+            hideSuggestedRepliesSubtitle: "Entfernt die Antwortknöpfe eines Agenten, sobald du danach eine Nachricht sendest. Deaktivieren, um alle sichtbar zu lassen.",
             linkAgentNamesTitle: 'Agentennamen in Nachrichten verlinken',
             showTurnDurationSubtitle: "„Gearbeitet: 1m 12s“ am Ende jedes beendeten Durchgangs",
             messageTimestampsSubtitle: 'Den Zeitstempel jeder Nutzer- und Assistenznachricht unter der Nachricht anzeigen.',

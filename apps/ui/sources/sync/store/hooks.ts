@@ -97,6 +97,7 @@ import {
     type SessionMobileSurfacePersistenceKeys,
 } from '../domains/settings/mobileSurfacePersistence';
 import type { AgentTextMessage, Message } from "@happier-dev/session-core/messages";
+import { findLatestUserTextMessage, isFollowedByUserTextMessage } from '../domains/messages/latestUserTextMessage';
 import { messageAttentionImpact } from "@happier-dev/session-core/messages";
 import { projectSidechainMessages } from "@happier-dev/session-core/reducer";
 import type {
@@ -2057,6 +2058,32 @@ function useSessionMessagesReducerSnapshot(sessionId: string, options?: Readonly
           : session?.reducerVersion ?? 0,
       };
     }), { sessionMessages: [normalizedSessionId] }
+  );
+}
+
+function selectSessionLatestUserTextMessage(state: StorageState, sessionId: string): Message | null {
+  const session = state.sessionMessages[sessionId];
+  return session ? findLatestUserTextMessage(session.messageIdsOldestFirst, session.messagesById) : null;
+}
+
+/** Id of the session's newest committed user message; `null` when disabled or none exists. */
+export function useSessionLatestUserTextMessageId(sessionId: string, enabled: boolean): string | null {
+  const normalizedSessionId = normalizeSessionId(sessionId);
+  return getStorage()(
+    (state) => (enabled ? selectSessionLatestUserTextMessage(state, normalizedSessionId)?.id ?? null : null),
+    { sessionMessages: [normalizedSessionId] },
+  );
+}
+
+/**
+ * Whether the user has sent a message after `message`. Selects a boolean so only the row whose answer
+ * flips re-renders when a new user message commits.
+ */
+export function useIsFollowedByUserTextMessage(sessionId: string, message: Message, enabled: boolean): boolean {
+  const normalizedSessionId = normalizeSessionId(sessionId);
+  return getStorage()(
+    (state) => enabled && isFollowedByUserTextMessage(message, selectSessionLatestUserTextMessage(state, normalizedSessionId)),
+    { sessionMessages: [normalizedSessionId] },
   );
 }
 

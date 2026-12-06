@@ -111,7 +111,7 @@ Object.defineProperty(captured, 'markdownProps', { get: () => {
 function applyTranscriptSettings() {
     getStorage().setState({ settings: { ...settingsDefaults,
         sessionThinkingDisplayMode: 'inline', sessionThinkingInlinePresentation: 'full', sessionThinkingInlineChrome: 'plain',
-        transcriptStreamingSmoothingEnabled: captured.streamingSmoothingEnabled, transcriptStreamingSettleDelayMs: 200,
+        transcriptStreamingSmoothingEnabled: captured.streamingSmoothingEnabled, transcriptHideSuggestedRepliesAfterReply: true, transcriptStreamingSettleDelayMs: 200,
         transcriptStreamingPartialOutputEnabled: captured.streamingPartialEnabled,
         transcriptStreamingMarkdownRenderingEnabled: captured.streamingMarkdownEnabled } });
 }

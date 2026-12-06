@@ -48,6 +48,7 @@ export type TranscriptSessionCommonSettings = Pick<Settings,
     | 'transcriptStreamingPartialOutputEnabled'
     | 'transcriptStreamingSettleDelayMs'
     | 'transcriptStreamingSmoothingEnabled'
+    | 'transcriptHideSuggestedRepliesAfterReply'
     | 'transcriptToolCallsCollapsedPreviewCount'
     | 'transcriptToolCallsGroupShowBackground'
 >;
@@ -70,6 +71,7 @@ export type TranscriptMessageDisplayCommon = Pick<TranscriptSessionCommonSetting
     | 'transcriptStreamingPartialOutputEnabled'
     | 'transcriptStreamingSettleDelayMs'
     | 'transcriptStreamingSmoothingEnabled'
+    | 'transcriptHideSuggestedRepliesAfterReply'
 > & Readonly<{
     /** This device's transcript density (`density/useTranscriptDensity.ts`); absent reads as Full. */
     transcriptDensity?: TranscriptDensity;
@@ -263,6 +265,7 @@ export function useTranscriptSessionCommon(): TranscriptSessionCommon {
     const transcriptStreamingPartialOutputEnabled = useSetting('transcriptStreamingPartialOutputEnabled');
     const transcriptStreamingSettleDelayMs = useSetting('transcriptStreamingSettleDelayMs');
     const transcriptStreamingSmoothingEnabled = useSetting('transcriptStreamingSmoothingEnabled');
+    const transcriptHideSuggestedRepliesAfterReply = useSetting('transcriptHideSuggestedRepliesAfterReply');
     const transcriptToolCallsCollapsedPreviewCount = useTranscriptSetting('transcriptToolCallsCollapsedPreviewCount');
     const transcriptDensity = useTranscriptDensity();
     const transcriptToolCallsGroupShowBackground = useSetting('transcriptToolCallsGroupShowBackground');
@@ -308,6 +311,7 @@ export function useTranscriptSessionCommon(): TranscriptSessionCommon {
         transcriptStreamingPartialOutputEnabled,
         transcriptStreamingSettleDelayMs,
         transcriptStreamingSmoothingEnabled,
+        transcriptHideSuggestedRepliesAfterReply,
         transcriptDensity,
         workspacePath,
     }), [
@@ -330,6 +334,7 @@ export function useTranscriptSessionCommon(): TranscriptSessionCommon {
         transcriptStreamingPartialOutputEnabled,
         transcriptStreamingSettleDelayMs,
         transcriptStreamingSmoothingEnabled,
+        transcriptHideSuggestedRepliesAfterReply,
         transcriptDensity,
         debugInformationEnabled,
         workspacePath,

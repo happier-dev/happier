@@ -104,6 +104,11 @@ export type TranscriptItemsPipelineDeps = Readonly<{
     messagesById: Readonly<Record<string, Message>>;
     preDecompositionItemsRef: Ref<ChatTranscriptListItem[]>;
     renderWindowIndexMapRef: Ref<TranscriptRenderWindowProjection<ChatTranscriptListItem>['indexMap'] | null>;
+    /**
+     * Host-supplied from `useSuggestedRepliesAnsweredResolver`: answered suggested replies collapse
+     * without a content write, so offscreen rows need it in their height signature.
+     */
+    resolveSuggestedRepliesAnswered: (message: Message) => boolean;
     resolveThinkingExpanded: (messageId: string) => boolean;
     /** An inline thought folded to its one line joins its run (`transcriptRowRhythm.ts`). */
     resolveThinkingFolded?: (messageId: string) => boolean;
@@ -147,6 +152,7 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
         messagesById,
         preDecompositionItemsRef,
         renderWindowIndexMapRef,
+        resolveSuggestedRepliesAnswered,
         resolveThinkingExpanded,
         resolveThinkingFolded,
         rowFontScaleKey,
@@ -455,6 +461,7 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
             groupingMode,
             item,
             latestCommittedActivityKey,
+            resolveSuggestedRepliesAnswered,
             resolveThinkingExpanded,
             sessionActive,
             widthBucket: rowWidthBucket,
@@ -470,6 +477,7 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
         getTurnMessageRevisionById,
         groupingMode,
         latestCommittedActivityKey,
+        resolveSuggestedRepliesAnswered,
         resolveThinkingExpanded,
         rowFontScaleKey,
         rowWidthBucket,

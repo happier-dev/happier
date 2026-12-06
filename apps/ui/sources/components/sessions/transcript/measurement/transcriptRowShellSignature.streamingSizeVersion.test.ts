@@ -87,6 +87,7 @@ function signatureFor(params: SizeVersionParams): TranscriptItemHeightValiditySi
         item: messageRow(),
         latestCommittedActivityKey: (params.isLatestCommittedActivity ?? true) ? STREAMED_MESSAGE_ID : null, 
         resolveThinkingExpanded: () => params.thinkingExpanded ?? false,
+        resolveSuggestedRepliesAnswered: () => false,
         sessionActive: params.sessionActive ?? true,
         widthBucket: params.widthBucket ?? 'w:400',
         fontScaleKey: 'fs:1',

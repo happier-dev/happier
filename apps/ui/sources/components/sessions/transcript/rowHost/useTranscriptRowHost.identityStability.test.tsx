@@ -211,7 +211,7 @@ function createRendererDeps(props: TranscriptItemRendererDeps['props']): Transcr
         buildRowShellSignature: (item) => buildTranscriptRowShellSignature({
             item, activeThinkingMessageId: null, expandedToolCallsAnchorMessageIds: new Set(),
             forkMessageMetadataById: props.forkMessageMetadataById, getMessageById: () => null,
-            getMessageRevisionById: () => 1, groupingMode: 'linear', latestCommittedActivityKey: null, resolveThinkingExpanded: () => false,
+            getMessageRevisionById: () => 1, groupingMode: 'linear', latestCommittedActivityKey: null, resolveThinkingExpanded: () => false, resolveSuggestedRepliesAnswered: () => false,
             sessionActive: props.sessionActive, widthBucket: 'w', fontScaleKey: 'default',
         }),
         expandedToolCallsAnchorMessageIds: new Set<string>(),
@@ -545,7 +545,7 @@ describe('useTranscriptItemRenderer identity stability', () => {
                 sessionId: child.id, messagesById: fork.combinedMessagesById,
                 forkedTranscriptEnabled: true,
                 messageDisplayCommon: { ...settingsDefaults, workspacePath: null, debugInformationEnabled: false,
-                    transcriptStreamingSmoothingEnabled: false, transcriptStreamingPartialOutputEnabled: true,
+                    transcriptStreamingSmoothingEnabled: false, transcriptStreamingPartialOutputEnabled: true, transcriptHideSuggestedRepliesAfterReply: true,
                     transcriptStreamingMarkdownRenderingEnabled: true },
             });
             const deps = { ...createRendererDeps(props), listData: items, itemsRef: createRef(items),

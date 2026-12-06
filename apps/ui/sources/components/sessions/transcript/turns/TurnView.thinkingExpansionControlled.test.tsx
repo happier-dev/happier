@@ -129,6 +129,7 @@ describe('TurnView (thinking expansion controlled)', () => {
       transcriptStreamingPartialOutputEnabled: true,
       transcriptStreamingSettleDelayMs: 0,
       transcriptStreamingSmoothingEnabled: false,
+      transcriptHideSuggestedRepliesAfterReply: true,
       transcriptMessageSelectionEnabled: true,
       transcriptMessageCopyActionEnabled: true,
       transcriptMessageForkActionEnabled: true,

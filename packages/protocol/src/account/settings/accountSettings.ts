@@ -2187,6 +2187,7 @@ const ACCOUNT_TRANSCRIPT_AND_TOOL_CATALOG_DEFINITIONS = {
     transcriptStreamingSettleDelayMs: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 250, 'transcript presentation'), {
         trackCurrentState: true,
         trackChanges: true,
+    transcriptHideSuggestedRepliesAfterReply: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'transcript presentation'), trackAccountBoolean),
         valueKind: 'bucket',
         privacy: 'bucketed',
         identityScope: 'person',

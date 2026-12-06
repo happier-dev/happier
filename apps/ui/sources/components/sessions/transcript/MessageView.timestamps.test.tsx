@@ -399,6 +399,7 @@ describe('MessageView timestamps', () => {
                     transcriptStreamingPartialOutputEnabled: true,
                     transcriptStreamingSettleDelayMs: 0,
                     transcriptStreamingSmoothingEnabled: false,
+                    transcriptHideSuggestedRepliesAfterReply: true,
                     debugInformationEnabled: false,
                     workspacePath: null,
                 }}

@@ -75,6 +75,7 @@ export const TranscriptSettingsView = React.memo(function TranscriptSettingsView
     const [transcriptMessageTimestampDisplayMode, setTranscriptMessageTimestampDisplayMode] = useSettingMutable('transcriptMessageTimestampDisplayMode');
     const transcriptShowTurnDuration = useSetting('transcriptShowTurnDuration');
     const [transcriptLinkAgentNames, setTranscriptLinkAgentNames] = useSettingMutable('transcriptLinkAgentNames');
+    const [transcriptHideSuggestedRepliesAfterReply, setTranscriptHideSuggestedRepliesAfterReply] = useSettingMutable('transcriptHideSuggestedRepliesAfterReply');
     const [transcriptMessageSelectionEnabled, setTranscriptMessageSelectionEnabled] = useSettingMutable('transcriptMessageSelectionEnabled');
     const [transcriptMessageCopyActionEnabled, setTranscriptMessageCopyActionEnabled] = useSettingMutable('transcriptMessageCopyActionEnabled');
     const [transcriptMessageForkActionEnabled, setTranscriptMessageForkActionEnabled] = useSettingMutable('transcriptMessageForkActionEnabled');
@@ -317,6 +318,13 @@ export const TranscriptSettingsView = React.memo(function TranscriptSettingsView
                     rightElement={<Switch value={transcriptLinkAgentNames} onValueChange={setTranscriptLinkAgentNames} />}
                     showChevron={false}
                     onPress={() => setTranscriptLinkAgentNames(!transcriptLinkAgentNames)}
+                />
+                <SettingRow
+                    setting={TRANSCRIPT_SETTINGS.settings.hideSuggestedReplies}
+                    testID="settings-session-transcript-hide-suggested-replies"
+                    rightElement={<Switch value={transcriptHideSuggestedRepliesAfterReply !== false} onValueChange={setTranscriptHideSuggestedRepliesAfterReply} />}
+                    showChevron={false}
+                    onPress={() => setTranscriptHideSuggestedRepliesAfterReply(transcriptHideSuggestedRepliesAfterReply === false)}
                 />
             </ItemGroup>
 

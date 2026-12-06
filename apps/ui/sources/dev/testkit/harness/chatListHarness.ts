@@ -441,6 +441,8 @@ export async function createChatListHarnessStorageMock(
             useForkedTranscriptSnapshot: () => null,
             useSessionPendingMessages: () => chatListHarnessState.sessionPendingState,
             useSessionLatestThinkingMessageId: () => null,
+            useSessionLatestUserTextMessageId: () => null,
+            useIsFollowedByUserTextMessage: () => false,
             useSessionLatestThinkingMessageActivity: <T,>(_sessionId: string, select: (activityAtMs: number | null) => T) => select(null),
             readSessionLatestThinkingMessageActivityAtMs: () => null,
             useMessage: (_sessionId: string, messageId: string) =>
