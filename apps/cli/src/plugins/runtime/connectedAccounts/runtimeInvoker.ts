@@ -399,7 +399,21 @@ export function createConnectedAccountHostRuntimeInvoker(params: Readonly<{
                     return value;
                 },
             });
-            const configuration = guardConfiguration(input.context.configuration, assertCurrent,
+            const openGitHubChannelRepositoryCredential = !('realm' in lease && lease.realm === 'account')
+                && input.operation.kind === 'materialize' ? input.operation.openGitHubChannelRepositoryCredential : undefined;
+            const sourceConfiguration = openGitHubChannelRepositoryCredential ? {
+                ...input.context.configuration,
+                async openGitHubChannelRepositoryCredential(
+                    ...args: Parameters<NonNullable<PluginConnectedAccountRuntimeConfiguration['openGitHubChannelRepositoryCredential']>>
+                ) {
+                    await assertCurrent();
+                    const value = await openGitHubChannelRepositoryCredential(...args);
+                    if (value.ok) params.registerRawForRedaction(seed, value.credential.token);
+                    await assertCurrent();
+                    return value;
+                },
+            } : input.context.configuration;
+            const configuration = guardConfiguration(sourceConfiguration, assertCurrent,
                 value => params.registerRawForRedaction(seed, value));
             if ('realm' in lease && lease.realm === 'account') {
                 const context: ConnectedAccountPortableReadContext = Object.freeze({

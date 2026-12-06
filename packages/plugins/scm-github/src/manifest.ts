@@ -201,6 +201,7 @@ import {
   type GithubWebhookActionHandlerV1,
 } from './webhookAction.js';
 import { GITHUB_WEBHOOK_ACTION_ID, GITHUB_WEBHOOK_COMMENT_PERMISSION_ACTION_ID } from './observations/githubProviderContracts.js';
+import { GITHUB_CHANNEL_ACTION_IDS, GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID } from '@happier-dev/protocol/identity/githubApps';
 
 export const GITHUB_BRAND_RESOURCE_ID = 'brand-icon';
 
@@ -272,14 +273,6 @@ const sources = TriageSourcesContributionProtocolV1;
 
 const CHANNELS_PLUGIN_ID = 'happier.channels';
 const GITHUB_CHANNEL_PROVIDER_CONTRIBUTION_ID = 'github-repository';
-const GITHUB_CHANNEL_ACTION_IDS = Object.freeze({
-  setup: 'github/prepare-repository',
-  connectionTest: 'github/inspect-connection',
-  endpointResolve: 'github/choose-thread',
-  principalResolve: 'github/inspect-principal',
-  observationsPoll: 'github/read-comments',
-  messageDeliver: 'github/create-comment',
-});
 
 const providers = ConversationProvidersContributionProtocolV1;
 
@@ -2646,6 +2639,27 @@ function createGithubPlugin(): GithubPlugin {
               schema: { type: 'string', minLength: 1 },
               secret: true,
             }],
+          }, {
+            id: GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID,
+            kind: 'manual',
+            title: 'GitHub App installation',
+            outcomeReconciliation: 'none',
+            fields: [{
+              id: 'installationId', title: 'Team installation ID', secret: false,
+              description: 'Get the installation record ID from your Happier Team administrator.',
+              schema: { type: 'string', minLength: 1 },
+            }, {
+              id: 'repositoryId', title: 'GitHub repository ID', secret: false,
+              description: 'Enter the numeric GitHub ID for the repository this Channel will use.',
+              schema: { type: 'string', pattern: '^[1-9][0-9]*$' },
+            }],
+            configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [{
+              id: 'installationId', title: 'Team installation ID', secret: false, required: false,
+              schema: { type: 'string', minLength: 1 },
+            }, {
+              id: 'repositoryId', title: 'GitHub repository ID', secret: false, required: false,
+              schema: { type: 'integer', minimum: 1 },
+            }] },
           }, {
             id: 'native-import',
             kind: 'manual',

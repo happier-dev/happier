@@ -1,6 +1,6 @@
 import { DeploymentPreviewTemplateRefV1Schema } from '../deployments/deploymentEnvironmentRefV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
-import { ExternalActionRequestIdV1Schema } from '../actions/externalActionHttpError.js';
+import { PluginInstallationPublisherRequesterOperationV1Schema } from '../plugins/installations/manifests.js';
 import { MachineTargetV1Schema } from '../machines/machineAccessV1.js';
 import { PluginSubjectKindContributionV1Schema } from '../plugins/contributions/subjectKinds.js';
 import { PluginSubjectProjectionV1Schema } from '../plugins/actions/v2.js';
@@ -1568,10 +1568,7 @@ export const AutomationEventActionHttpCallerV1Schema = lazyZodSchema(() => z.str
   materialization: PluginMachineMaterializationRefV1Schema,
   // Existing Home admission carried only by the installed finite host. The
   // signed publisher body binds it; public plugin Action input cannot set it.
-  requesterOperation: z.optional(z.strictObject({
-    authorizationToken: z.string().check(z.minLength(1)),
-    requestId: ExternalActionRequestIdV1Schema,
-  })),
+  requesterOperation: z.optional(PluginInstallationPublisherRequesterOperationV1Schema),
   // The host derives this from the admitted process-local plugin occurrence;
   // plugin Action input never supplies caller provenance.
   occurrenceId: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),

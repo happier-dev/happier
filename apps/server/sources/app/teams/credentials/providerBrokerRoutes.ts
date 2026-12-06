@@ -49,8 +49,10 @@ import { reportBrokerAdmissionFailure } from '@/app/providers/brokerRefusalDiagn
 import { PluginInstallationPublisherProofError, verifyPluginInstallationPublisherHeader } from '@/app/plugins/installations/publisherProof';
 import { openTeamCredentialWatcherBroker, refreshTeamCredentialWatcherBroker } from './providerBrokerWatcherOpen';
 import { projectTeamCredentialSourceCatalogQuery } from './providerModelProjection';
+import { registerGitHubChannelRepositoryCredentialRoute } from './githubChannelRepositoryCredentialRoute';
 
-export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, personalApp: Fastify = app): void {
+export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, personalApp: Fastify = app, env: NodeJS.ProcessEnv = process.env): void {
+    registerGitHubChannelRepositoryCredentialRoute(personalApp, env);
     const resolveExecutionRunCurrentness = createExecutionRunBrokerCurrentnessResolver({
         app,
         resolveServerIdentityId: () => getOrCreateServerIdentityId(process.env),

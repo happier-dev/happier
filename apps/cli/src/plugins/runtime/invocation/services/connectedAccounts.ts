@@ -31,6 +31,8 @@ import type {
 } from '@happier-dev/plugin-sdk';
 import { isPluginError, PluginError, type Disposable } from '@happier-dev/plugin-sdk';
 import { runTracedExternalActionInnerStage } from '@/daemon/externalActions/externalActionPhase';
+import { bindGitHubChannelRepositoryCredential } from '@/providers/broker/githubChannelRepositoryCredential';
+import type { OpenGitHubChannelRepositoryCredential } from '@happier-dev/protocol/identity/githubApps';
 import { runConnectedAccountBindingStage, withConnectedAccountBindingDiagnostic } from '@/daemon/connectedServices/purposeBindings/bindingDiagnostics';
 import type {
     PluginConnectedAccountBindingScope,
@@ -110,6 +112,7 @@ export type StablePluginConnectedAccountsOwner = Readonly<{
             observeMaterializationPublicValues?: (values: readonly string[]) => void;
             /** Host-only: the secret values this materialization could write, for Session transcript redaction. */
             observeMaterializationSecretValues?: (values: readonly string[]) => void;
+            openGitHubChannelRepositoryCredential?: OpenGitHubChannelRepositoryCredential;
             request: ConnectedAccountMaterializationRequest;
             /** Host-only native-home snapshot; never supplied by SDK service callers. */
             existingFiles?: Readonly<Record<string, Uint8Array>>;
@@ -723,6 +726,7 @@ export function createStablePluginConnectedAccountsHost(
             const exactPurposeBindingSubjectId =
                 bindOptions?.exactPurposeBindingSubjectId?.trim() || null;
             const resolveSelection = owner.resolveSelection;
+            const openGitHubChannelRepositoryCredential = bindGitHubChannelRepositoryCredential(seed);
             return Object.freeze<ConnectedAccountsService>({
                 ...(resolveSelection ? {
                     async resolveSelection(purpose: string, options: Readonly<{ signal?: AbortSignal }> = {}) {
@@ -839,6 +843,7 @@ export function createStablePluginConnectedAccountsHost(
                                 ? { nativeService: optionSnapshot.nativeService }
                                 : {}),
                             request: requestSnapshot,
+                            ...(openGitHubChannelRepositoryCredential ? { openGitHubChannelRepositoryCredential } : {}),
                             observeMaterializationPublicValues(values) { publicValues = values; },
                             signal: signals.signal,
                         }));

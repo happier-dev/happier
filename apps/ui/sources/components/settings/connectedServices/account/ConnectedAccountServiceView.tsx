@@ -1,4 +1,6 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID } from '@happier-dev/protocol/identity/githubApps';
+import { GITHUB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
 import { resolveConnectedAccountPublicOAuthClient } from '@happier-dev/cli-common/connectedAccounts';
 import { resolveConnectedAccountAccessMode } from '@/components/settings/connectedServices/model/resolveConnectedAccountAccessMode';
 import * as React from 'react';
@@ -431,7 +433,19 @@ const ConnectedAccountServiceController = React.memo(
     // its save, its sign-in and a failure, so a retry never asks them to type it again.
     const [combinedDraftSubmitted, setCombinedDraftSubmitted] = React.useState(false);
     const [activeModeId, setActiveModeId] = React.useState<string | null>(controllerProps.panel?.modeId ?? null);
-    const declaredAuthentication = service ? getConnectedAccountAuthentication(service, connectedServicesRegistry) : null;
+    const githubService = service?.pluginId === GITHUB_CONNECTED_ACCOUNT_SERVICE.pluginId
+        && service.localId === GITHUB_CONNECTED_ACCOUNT_SERVICE.localId;
+    const githubAppEnabled = useFeatureEnabled(githubService ? 'plugins.githubChannelsApp' : null, {
+        scopeKind: 'spawn', serverId,
+    });
+    const offersMode = React.useCallback((mode: PluginConnectedAccountAuthenticationModeV2) => (
+        !githubService || githubAppEnabled || mode.id !== GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID
+    ), [githubService, githubAppEnabled]);
+    const declaredAuthentication = React.useMemo(() => {
+        const declaration = service ? getConnectedAccountAuthentication(service, connectedServicesRegistry) : null;
+        return declaration && githubService && !githubAppEnabled
+            ? { ...declaration, modes: declaration.modes.filter(offersMode) } : declaration;
+    }, [service, connectedServicesRegistry, githubService, githubAppEnabled, offersMode]);
     const leadModeId = controllerProps.panel?.methodOrder === 'declaredDefault' ? declaredAuthentication?.defaultModeId ?? null : null;
     const selectedSetupMode = resolveConnectedAccountSetupMode(declaredAuthentication?.modes ?? [], activeModeId, leadModeId);
     const panelIntent = controllerProps.panel?.intent ?? null;
@@ -1285,8 +1299,9 @@ const ConnectedAccountServiceController = React.memo(
     }, [acceptAttemptResponse, accountLifetime, assertCapturedAccountCurrent, attempt, beginIntent, cancelDiscardedAttempt, errorPhase, executeAction, expectedActiveServer, isControllerCurrent, getLifecycleSignal,
         pendingIntent, refreshDescription, retryingDescription, serverId]);
 
-    const descriptorModes =
-        description?.descriptor.authentication.modes ?? declaredAuthentication?.modes ?? registryEntry?.authenticationModes ?? [];
+    const descriptorModes = React.useMemo(() => (
+        description?.descriptor.authentication.modes ?? declaredAuthentication?.modes ?? registryEntry?.authenticationModes ?? []
+    ).filter(offersMode), [description, declaredAuthentication, registryEntry?.authenticationModes, offersMode]);
     const canReadActiveMode = description !== null || selectedModeIsPortable && pendingIntent?.kind === 'reconnect';
     const activeMode: PluginConnectedAccountAuthenticationModeV2 | null =
         configuration?.mode ?? (canReadActiveMode ? descriptorModes.find(candidate => candidate.id === activeModeId) : null)
@@ -2080,7 +2095,7 @@ const ConnectedAccountServiceController = React.memo(
     if (controllerProps.panel) {
         const panelIntent = controllerProps.panel.intent;
         const ranked = panelIntent.kind === 'add'
-            ? rankConnectedAccountSetupModes(description?.descriptor.authentication.modes ?? declaredAuthentication?.modes ?? [], leadModeId)
+            ? rankConnectedAccountSetupModes(descriptorModes, leadModeId)
             : reconnectOAuthMode && savedManualMode ? rankConnectedAccountSetupModes([reconnectOAuthMode, savedManualMode]) : [];
         const switchLabels = resolveConnectedAccountSetupMethodSwitchLabels(ranked.map((entry) => entry.mode), brand, localizeServiceText);
         // Declared methods can be chosen before an execution host is requested.

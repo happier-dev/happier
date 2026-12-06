@@ -5,15 +5,15 @@ import {
     CONVERSATION_PROVIDER_FAILURE_REASONS_V1,
     CONVERSATION_DELIVERY_RETRY_KINDS_V1,
     CONVERSATION_DELIVERY_ARCHIVE_RECOVERY_KINDS_V1,
+    CONVERSATION_CORE_PLUGIN_ID_V1,
 } from '@happier-dev/plugin-sdk/protocol';
+export { CONVERSATION_CORE_PLUGIN_ID_V1, CONVERSATION_MANAGEMENT_ACTION_IDS_V1 } from '@happier-dev/plugin-sdk/protocol';
 
 /** Stable identity of the one target-owned Channels provider point. */
 export const CONVERSATION_PROVIDERS_CONTRIBUTION_POINT_ID_V1 = 'providers';
 export const CONVERSATION_PROVIDERS_CONTRIBUTION_PROTOCOL_ID_V1 = 'happier.channels/providers';
 export const CONVERSATION_PROVIDERS_CONTRIBUTION_PROTOCOL_VERSION_V1 = 1;
 
-/** Canonical Channels plugin identity for its own qualified contribution refs. */
-export const CONVERSATION_CORE_PLUGIN_ID_V1 = 'happier.channels';
 export const CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1 = 'connections-invalidated-v1';
 
 /** Content-free reasons retained by ingress and exposed by terminal attention reads. */
@@ -55,38 +55,6 @@ export const CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1 = Object.freeze({
 export const CONVERSATION_AUTOMATION_RESULT_DELIVERY_ACTION_REF_V1 = Object.freeze({
     pluginId: CONVERSATION_CORE_PLUGIN_ID_V1,
     localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.automationResultDeliver,
-});
-
-/** Stable present-user/core management Action ids. */
-export const CONVERSATION_MANAGEMENT_ACTION_IDS_V1 = Object.freeze({
-    connectionList: 'connection/list-v1',
-    bindingList: 'binding/list-v1',
-    ingressAttention: 'ingress/attention-v1',
-    deliveryAttention: 'delivery/attention-v1',
-    deliveryRead: 'delivery/read-v1',
-    conversationStart: 'conversation/start-v1',
-    connectionCreate: 'connection/create-v1',
-    connectionTransfer: 'connection/transfer-v1',
-    connectionUpdate: 'connection/update-v1',
-    connectionDelete: 'connection/delete-v1',
-    connectionPrepare: 'connection/prepare-v1',
-    connectionSetupRemediate: 'connection/setup-remediate-v1',
-    connectionRetest: 'connection/retest-v1',
-    connectionPairingCreate: 'connection/pairing-create-v1',
-    connectionPairingRead: 'connection/pairing-read-v1',
-    connectionPairingFinalize: 'connection/pairing-finalize-v1',
-    connectionPairingCancel: 'connection/pairing-cancel-v1',
-    bindingRead: 'binding/read-v1',
-    bindingResolve: 'binding/resolve-v1',
-    bindingCreate: 'binding/create-v1',
-    bindingUpdate: 'binding/update-v1',
-    bindingSetEnabled: 'binding/set-enabled-v1',
-    bindingDelete: 'binding/delete-v1',
-    sessionProjectionNoticeDismiss: 'binding/session-projection-notice-dismiss-v1',
-    streamNoticeDismiss: 'stream/notice-dismiss-v1',
-    deliveryResolve: 'delivery/resolve-v1',
-    ingressRetry: 'ingress/retry-v1',
-    connectionPollRetry: 'connection/poll-retry-v1',
 });
 
 export const MAX_CONVERSATION_PROVIDER_CONNECTION_KEY_UTF8_BYTES = 512;

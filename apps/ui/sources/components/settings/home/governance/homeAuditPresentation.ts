@@ -324,6 +324,12 @@ function describe(event: HomeAdministrationEventV1, viewer: string | null, names
                 area: t('homeGovernance.signInProviders.title'),
                 changes: [],
             };
+        case 'github_app.installation.token_issue':
+            return {
+                verb: t('homeGovernance.signInProviders.activity.issuedGitHubAppToken', { name: event.summary.name, repositoryId: event.summary.repositoryId }),
+                area: t('homeGovernance.signInProviders.title'),
+                changes: [],
+            };
     }
 }
 

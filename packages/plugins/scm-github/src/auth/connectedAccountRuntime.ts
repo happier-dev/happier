@@ -6,16 +6,50 @@ import type {
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { resolveGhNativeToken } from '@happier-dev/plugin-sdk/exec';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import {
+  GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID,
+  GitHubChannelRepositoryCredentialSelectionV1Schema,
+} from '@happier-dev/protocol/identity/githubApps';
+import { GITHUB_API_ORIGIN } from '../observations/githubProviderContracts.js';
 
 import { refreshGithubCopilotCredential } from './copilot.js';
 import { confirmGithubIdentity, diagnostic, githubPortableAuthentication } from './authentication.js';
 
 type GithubConnectedAccountReadContext = Parameters<PluginConnectedAccountRuntime['status']>[0];
 
+const materializeGithubAppCredential: PluginConnectedAccountRuntime['materialize'] = async (request, context, options) => {
+  if (request.kind !== 'httpHeaders' || request.origin !== GITHUB_API_ORIGIN) {
+    throw new PluginError({ code: 'plugin_connected_account_binding_out_of_scope', message: 'GitHub App credentials require the GitHub API origin.' });
+  }
+  if (!request.headerNames.some(name => name.toLowerCase() === 'authorization')) return { kind: 'httpHeaders', headers: {} };
+  const { openGitHubChannelRepositoryCredential, values } = context.configuration;
+  if (!openGitHubChannelRepositoryCredential) {
+    throw new PluginError({ code: 'publisher_unavailable', message: 'GitHub App credentials require the Channel owner’s daemon.' });
+  }
+  const selection = GitHubChannelRepositoryCredentialSelectionV1Schema.safeParse(values);
+  if (!selection.success) {
+    throw new PluginError({ code: 'github_app_selection_invalid', message: 'The GitHub App installation and repository must be selected again.' });
+  }
+  const signal = options?.signal ?? context.signal;
+  const result = await openGitHubChannelRepositoryCredential(selection.data, signal);
+  if (!result.ok) throw new PluginError({ code: result.code, message: 'GitHub App credential issuance was refused.' });
+  const { token, expiresAtMs, githubInstallationId, botLogin } = result.credential;
+  return {
+    kind: 'httpHeaders', headers: { Authorization: `Bearer ${token}` }, expiresAt: expiresAtMs,
+    facts: { githubInstallationId, githubRepositoryId: String(selection.data.repositoryId), githubBotLogin: botLogin },
+  };
+};
+
 async function readHealth(
   context: GithubConnectedAccountReadContext,
   options?: Readonly<{ signal?: AbortSignal }>,
 ): Promise<PluginConnectedAccountHealthResult> {
+  if (context.configuration?.target.modeId === GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID) {
+    const selection = GitHubChannelRepositoryCredentialSelectionV1Schema.safeParse(context.configuration.values);
+    return selection.success ? { status: 'connected' } : { status: 'reconnectRequired', diagnostic: diagnostic(
+      'github_app_selection_invalid', 'The GitHub App installation and repository must be selected again.',
+    ) };
+  }
   const token = (await context.credentials.get(TOKEN_CREDENTIAL_KEY, options))?.trim() ?? '';
   if (!token) {
     return {
@@ -103,6 +137,7 @@ const githubConnectedAccountRuntimeDefinition: PluginConnectedAccountRuntime = {
     },
   },
   async refresh(context, options) {
+    if (context.configuration?.target.modeId === GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID) return readHealth(context, options);
     return await refreshGithubCopilotCredential(context, options) ?? readHealth(context, options);
   },
   async revoke() {
@@ -111,7 +146,11 @@ const githubConnectedAccountRuntimeDefinition: PluginConnectedAccountRuntime = {
   async status(context, options) {
     return readHealth(context, options);
   },
-  materialize: materializeGithubCredential,
+  materialize(request, context, options) {
+    return context.configuration?.target.modeId === GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID
+      ? materializeGithubAppCredential(request, context, options)
+      : materializeGithubCredential(request, context, options);
+  },
   async materializeNative(request, context, options): Promise<ConnectedAccountMaterialization> {
     if (request.kind !== 'httpHeaders') throw new PluginError({
       code: 'plugin_connected_account_binding_out_of_scope',

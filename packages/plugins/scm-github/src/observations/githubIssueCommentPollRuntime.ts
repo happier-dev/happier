@@ -868,14 +868,20 @@ async function pollGithubIssueComments(input: GithubChannelPollInput, writeAcces
     maxTerminalItems: input.limit,
   });
   const commentsById = new Map(windowComments.map((comment) => [comment.id, comment]));
+  const commentsToProject = classification.classifications.flatMap((entry) => {
+    if (entry.kind === 'alreadyClassified') return [];
+    const comment = commentsById.get(entry.commentId);
+    if (!comment) throw new RangeError('GitHub issue-comment cursor lost its classified comment');
+    if (input.config.githubAppInstallationId !== undefined && comment.actor.id === input.config.integrationPrincipal.id) {
+      return [];
+    }
+    return [{ comment, unsupportedEdit: entry.kind === 'unsupportedEdit' }];
+  });
   const issuesByNumber = new Map<number, GithubIssueRecordV1>();
   // Pre-fetch unique issue metadata concurrently before projecting observations in deterministic order.
   const uniqueIssueNumbers: number[] = [];
   const seenIssueNumbers = new Set<number>();
-  for (const entry of classification.classifications) {
-    if (entry.kind === 'alreadyClassified') continue;
-    const comment = commentsById.get(entry.commentId);
-    if (!comment) throw new RangeError('GitHub issue-comment cursor lost its classified comment');
+  for (const { comment } of commentsToProject) {
     if (!seenIssueNumbers.has(comment.issueNumber)) {
       seenIssueNumbers.add(comment.issueNumber);
       uniqueIssueNumbers.push(comment.issueNumber);
@@ -899,9 +905,7 @@ async function pollGithubIssueComments(input: GithubChannelPollInput, writeAcces
   // Pre-fetch unique PR commenter repository write-access checks concurrently.
   const pendingActors: Array<{ key: string; actor: GithubIssueCommentRecordV1['actor'] }> = [];
   const seenActorKeys = new Set<string>(writeAccessByActor.keys());
-  for (const entry of classification.classifications) {
-    if (entry.kind === 'alreadyClassified') continue;
-    const comment = commentsById.get(entry.commentId)!;
+  for (const { comment } of commentsToProject) {
     const issue = issuesByNumber.get(comment.issueNumber)!;
     if (issue.kind !== 'githubPullRequest' || comment.body === null) continue;
     const actorKey = `${comment.actor.id}:${comment.actor.label}`;
@@ -925,10 +929,7 @@ async function pollGithubIssueComments(input: GithubChannelPollInput, writeAcces
   // across polls, so the next poll observes revocations with the same credential.
   const observations: ConversationNormalizedIngressV1[] = [];
 
-  for (const entry of classification.classifications) {
-    if (entry.kind === 'alreadyClassified') continue;
-    const comment = commentsById.get(entry.commentId);
-    if (!comment) throw new RangeError('GitHub issue-comment cursor lost its classified comment');
+  for (const { comment, unsupportedEdit } of commentsToProject) {
     const issue = issuesByNumber.get(comment.issueNumber)!;
     let repositoryWriteAccess: boolean | null | undefined;
     if (issue.kind === 'githubPullRequest') {
@@ -942,7 +943,7 @@ async function pollGithubIssueComments(input: GithubChannelPollInput, writeAcces
     }
     observations.push(projectGithubIssueCommentIngress({
       config: input.config, issue, comment, transport: { kind: 'poll' },
-      unsupportedEdit: entry.kind === 'unsupportedEdit', repositoryWriteAccess,
+      unsupportedEdit, repositoryWriteAccess,
     }));
   }
 

@@ -2792,9 +2792,11 @@
 | `./protocol` | `ActionOperationGetV1Response` | type | any |
 | `./protocol` | `ActionOperationGetV1ResponseProtocolSchema` | value | any |
 | `./protocol` | `CONVERSATION_CHANNEL_RELATION_ID_PRINTABLE_ASCII_PATTERN_V1` | value | any |
+| `./protocol` | `CONVERSATION_CORE_PLUGIN_ID_V1` | value | any |
 | `./protocol` | `CONVERSATION_DELIVERY_ARCHIVE_RECOVERY_KINDS_V1` | value | any |
 | `./protocol` | `CONVERSATION_DELIVERY_RETRY_KINDS_V1` | value | any |
 | `./protocol` | `CONVERSATION_ENDPOINT_AUDIENCES_V1` | value | any |
+| `./protocol` | `CONVERSATION_MANAGEMENT_ACTION_IDS_V1` | value | any |
 | `./protocol` | `CONVERSATION_PROVIDER_FAILURE_REASONS_V1` | value | any |
 | `./protocol` | `CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1` | value | any |
 | `./protocol` | `ConversationChannelRelationIdV1ProtocolSchema` | value | any |

@@ -186,6 +186,7 @@ export type PluginsFeatureEnv = Readonly<{
   enabled: boolean;
   // Public ingress is security-sensitive and remains disabled until the operator completes rollout.
   webhooksEnabled: boolean;
+  githubChannelsAppEnabled: boolean;
   webhookIngressPolicy: WebhookIngressPolicyV1;
   uiEnabled: boolean;
   // Plugin UI tier kill-switches (server-represented + default-ALLOW per §4.1/§13.5.3). These are
@@ -880,6 +881,7 @@ export function readPluginsFeatureEnv(env: NodeJS.ProcessEnv): PluginsFeatureEnv
   return {
     enabled: readFeatureConfig(env, 'pluginsEnabled'),
     webhooksEnabled: readFeatureConfig(env, 'pluginsWebhooksEnabled'),
+    githubChannelsAppEnabled: readFeatureConfig(env, 'pluginsGithubChannelsAppEnabled'),
     webhookIngressPolicy: readWebhookIngressPolicyV1(env),
     uiEnabled: readFeatureConfig(env, 'pluginsUiEnabled'),
     uiHostedWebEnabled: readFeatureConfig(env, 'pluginsUiHostedWebEnabled'),

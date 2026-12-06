@@ -127,8 +127,8 @@ export type FilesystemActionInputById = {
                 v: 2;
                 serverId: string;
                 rootPath: string;
-                managedId: string;
                 controller: ActionDtoShape_76daaff9e5f83ee9;
+                managedId: string;
             };
             directory: string;
         };

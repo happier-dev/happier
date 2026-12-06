@@ -1,4 +1,5 @@
 export { AUTOMATION_CONVERSATION_ADMIT_REFUSAL_REASONS_V1 } from './conversationDelivery.js';
+export { CONVERSATION_CORE_PLUGIN_ID_V1, CONVERSATION_MANAGEMENT_ACTION_IDS_V1 } from './conversationDelivery.js';
 export type { AccountNoticeActivityV1 } from './reviews.js';
 export { AccountNoticeActivityV1ProtocolSchema } from './reviews.js';
 export type { ActionOperationGetV1Response } from './projectExecution.js';

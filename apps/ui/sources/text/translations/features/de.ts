@@ -8199,6 +8199,7 @@ const de: typeof en = {
             replacedGitHubAppSecrets: ({ name }: { name: string }) => `hat die Secrets der GitHub App ${name} ersetzt`,
             verifiedGitHubApp: ({ name, organization }: { name: string; organization: string }) => `hat ${name} für ${organization} bestätigt`,
             removedGitHubAppInstallation: ({ name, organization }: { name: string; organization: string }) => `hat ${name} aus ${organization} entfernt`,
+            issuedGitHubAppToken: ({ name, repositoryId }: { name: string; repositoryId: string }) => `hat ein Installationstoken für ${name} und Repository ${repositoryId} ausgestellt`,
         },
     },
     reach: {

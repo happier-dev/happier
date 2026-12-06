@@ -351,6 +351,9 @@ export const UI_FEATURE_REGISTRY = {
     'plugins.webhooks': {
         settingsToggle: undefined,
     },
+    'plugins.githubChannelsApp': {
+        settingsToggle: undefined,
+    },
     'plugins.ui': {
         settingsToggle: undefined,
     },

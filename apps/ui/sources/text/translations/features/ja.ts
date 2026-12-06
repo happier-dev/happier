@@ -8144,6 +8144,7 @@ const ja: typeof en = {
             replacedGitHubAppSecrets: ({ name }: { name: string }) => `GitHub App ${name} のシークレットを置き換えました`,
             verifiedGitHubApp: ({ organization, name }: { organization: string; name: string }) => `${organization} で ${name} を確認しました`,
             removedGitHubAppInstallation: ({ organization, name }: { organization: string; name: string }) => `${organization} から ${name} を削除しました`,
+            issuedGitHubAppToken: ({ name, repositoryId }: { name: string; repositoryId: string }) => `リポジトリ ${repositoryId} 用に ${name} のインストールトークンを発行しました`,
         },
     },
     reach: {

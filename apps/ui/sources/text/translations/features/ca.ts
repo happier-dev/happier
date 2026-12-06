@@ -8188,6 +8188,7 @@ const ca: typeof en = {
             replacedGitHubAppSecrets: ({ name }: { name: string }) => `ha substituït els secrets de la GitHub App ${name}`,
             verifiedGitHubApp: ({ name, organization }: { name: string; organization: string }) => `ha verificat ${name} a ${organization}`,
             removedGitHubAppInstallation: ({ name, organization }: { name: string; organization: string }) => `ha tret ${name} de ${organization}`,
+            issuedGitHubAppToken: ({ name, repositoryId }: { name: string; repositoryId: string }) => `ha emès un testimoni d’instal·lació de ${name} per al repositori ${repositoryId}`,
         },
     },
     reach: {

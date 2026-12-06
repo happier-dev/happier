@@ -213,7 +213,7 @@ channel at it.
 | --- | --- | --- |
 | Discord | `discord-bot-credential` | Discord REST plus a persistent gateway worker |
 | Telegram | `telegram-bot-credential` | The Telegram bot API |
-| GitHub | `github-connected-account` | The GitHub REST API over checkpointed polling |
+| GitHub | `github-connected-account` | Checkpointed REST polling, or a signed webhook for a Team GitHub App on a Home where App mode is enabled |
 | Email | `email-mailbox` | IMAP over TLS and SMTP submission through an Email IMAP + SMTP Connected Account |
 
 Each provider also checks provider-side permissions at setup, so a credential
@@ -349,9 +349,25 @@ and recommended freshness. Retest also upgrades older GitHub connections that
 lack the declared limit, while preserving the freshness value you selected.
 The provider replaces `@` with `＠` to suppress notification mentions without
 growing a chunk beyond that limit. GitHub's API still decides whether to accept
-each comment. GitHub has no webhook delivery in this preview: inbound
-messages arrive through checkpointed polling, so a connected machine needs to
-wake up for the poll to advance.
+each comment. The default Connected Account mode uses a personal access token
+and checkpointed polling. The connected machine needs to wake up for the poll
+to advance.
+
+**GitHub App installation** is a development option for GitHub.com on Homes with
+`HAPPIER_FEATURE_PLUGINS_GITHUB_CHANNELS_APP__ENABLED` enabled. The switch is
+off by default. A Team administrator registers and verifies the App, installs
+it on the selected repository, and shares the installation record `id` from
+Happier's `identity.githubApps.list` Action. In Connected Accounts, select
+**GitHub App installation** and enter that record ID and the numeric GitHub
+repository ID. The App needs write permission for Issues and Pull requests
+and read permission for Metadata. A seated member of the registering Team can
+use the connection. A Team guest receives `team_seat_required`.
+
+For durable push, point the GitHub App's `issue_comment` webhook at the
+Channel's Webhook endpoint using that endpoint's signing secret. It carries
+issue comments and top-level pull request comments. The Channel owner’s
+machine obtains a short-lived credential scoped to the selected repository.
+Replies use the App's bot account and Channels drops the App's own comments.
 
 In 0.3 development, you can explicitly attach a previously unlinked pull
 request from another Machine when it has access to the repository. If a

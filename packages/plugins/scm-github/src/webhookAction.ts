@@ -52,12 +52,13 @@ export async function inspectGithubWebhookCommentPermission(
     throw new PluginError({ code: 'github_webhook_caller_invalid', message: 'A verified GitHub delivery is required.' });
   }
   if (connection.credentialRef === null) return { repositoryWriteAccess: null };
-  const [{ createGithubApiClient }, { readCommenterRepositoryWriteAccess }] = await Promise.all([
-    import('./observations/githubApiClient.js'), import('./observations/githubIssueCommentPermission.js'),
+  const [{ createGithubApiClient }, { readCommenterRepositoryWriteAccess }, { assertGithubChannelClientMatchesConfig }] = await Promise.all([
+    import('./observations/githubApiClient.js'), import('./observations/githubIssueCommentPermission.js'), import('./githubChannelActions.js'),
   ]);
   const { repository } = parseGithubChannelProviderConfig(connection.providerConfig);
   const client = await createGithubApiClient(context, connection.credentialRef);
-  return { repositoryWriteAccess: await readCommenterRepositoryWriteAccess(client, repository, actor) };
+  assertGithubChannelClientMatchesConfig(client, config);
+  return { repositoryWriteAccess: await readCommenterRepositoryWriteAccess(client, config.repository, actor) };
 }
 
 type GithubAutomationWebhookSourceListResultV1 = PluginActionResultById['automation.event.sources.list'];

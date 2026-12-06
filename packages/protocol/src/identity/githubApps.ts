@@ -1,7 +1,12 @@
 import { MANAGED_GITHUB_APP_ACTION_IDS_V1 } from './githubAppsActionIdsV1.js';
-export { MANAGED_GITHUB_APP_ACTION_IDS_V1 } from './githubAppsActionIdsV1.js';
+export {
+  GITHUB_CHANNEL_ACTION_IDS, GITHUB_WEBHOOK_ACTION_ID, GITHUB_WEBHOOK_COMMENT_PERMISSION_ACTION_ID,
+  MANAGED_GITHUB_APP_ACTION_IDS_V1,
+} from './githubAppsActionIdsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { PluginMachineMaterializationRefV1Schema } from '../plugins/availability/materializationRefV1.js';
+import { PluginInstallationPublisherRequesterOperationV1Schema } from '../plugins/installations/manifests.js';
 
 export const ManagedGitHubAppOwnerV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('home') }),
@@ -11,6 +16,47 @@ export type ManagedGitHubAppOwnerV1 = z.infer<typeof ManagedGitHubAppOwnerV1Sche
 
 const PositiveDecimalIdSchema = lazyZodSchema(() => z.string().check(z.regex(/^[1-9][0-9]*$/u)));
 const GitHubTextSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(256)));
+
+export const GITHUB_CHANNEL_REPOSITORY_CREDENTIAL_PATH_V1 = '/v1/teams/credentials/github-channel-app/issue';
+export const GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID = 'github-app-installation';
+
+export const GitHubChannelRepositoryCredentialSelectionV1Schema = lazyZodSchema(() => z.strictObject({
+  installationId: GitHubTextSchema,
+  repositoryId: z.number().check(z.int(), z.positive()),
+}));
+export type GitHubChannelRepositoryCredentialSelectionV1 = z.infer<typeof GitHubChannelRepositoryCredentialSelectionV1Schema>;
+
+export const GitHubChannelRepositoryCredentialRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  selection: GitHubChannelRepositoryCredentialSelectionV1Schema,
+  materialization: PluginMachineMaterializationRefV1Schema,
+  requesterOperation: z.optional(PluginInstallationPublisherRequesterOperationV1Schema),
+}));
+
+export const GitHubChannelRepositoryCredentialRefusalV1Schema = lazyZodSchema(() => z.enum([
+  'github_channels_app_disabled', 'github_installation_unavailable', 'github_installation_suspended',
+  'github_repository_unavailable', 'github_credential_unavailable', 'team_seat_required',
+  'invalid_request', 'publisher_unavailable',
+]));
+export type GitHubChannelRepositoryCredentialRefusalV1 = z.infer<typeof GitHubChannelRepositoryCredentialRefusalV1Schema>;
+
+export const GitHubChannelRepositoryCredentialResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
+  z.strictObject({ ok: z.literal(true), sealedCredential: z.string().check(z.minLength(1), z.base64()) }),
+  z.strictObject({ ok: z.literal(false), code: GitHubChannelRepositoryCredentialRefusalV1Schema }),
+]));
+
+/** Clear credential contents exist only inside Home and the selected daemon. */
+export const GitHubChannelRepositoryCredentialV1Schema = lazyZodSchema(() => z.strictObject({
+  token: z.string().check(z.minLength(1)),
+  expiresAtMs: z.number().check(z.int(), z.positive()),
+  githubInstallationId: PositiveDecimalIdSchema,
+  botLogin: GitHubTextSchema,
+}));
+export type GitHubChannelRepositoryCredentialV1 = z.infer<typeof GitHubChannelRepositoryCredentialV1Schema>;
+export type OpenGitHubChannelRepositoryCredential = (
+  selection: GitHubChannelRepositoryCredentialSelectionV1,
+  signal: AbortSignal,
+) => Promise<Readonly<{ ok: true; credential: GitHubChannelRepositoryCredentialV1 }>
+  | Readonly<{ ok: false; code: GitHubChannelRepositoryCredentialRefusalV1 }>>;
 export const CanonicalGitHubHostV1Schema = lazyZodSchema(() => z.string().check(z.maxLength(512), z.url(), z.superRefine((value, ctx) => {
   try {
     const parsed = new URL(value);

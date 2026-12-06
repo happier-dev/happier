@@ -251,6 +251,8 @@ const FEATURE_PROTOCOL_PROTOCOL_IMPORT_ALLOWLIST = new Set([
     'ForgeCiStepRefV1JsonSchema',
     'ForgeCiStepRefV1Schema',
     'AUTOMATION_CONVERSATION_ADMIT_REFUSAL_REASONS_V1',
+    'CONVERSATION_CORE_PLUGIN_ID_V1',
+    'CONVERSATION_MANAGEMENT_ACTION_IDS_V1',
     'MAX_CONVERSATION_CHANNEL_RELATION_ID_ASCII_BYTES',
     'SessionPullRequestBindingMetadataFieldsV1',
     'SessionPullRequestFixAttemptLimitV1Schema',

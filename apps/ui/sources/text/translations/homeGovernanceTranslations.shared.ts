@@ -471,6 +471,7 @@ export const en = {
             replacedGitHubAppSecrets: ({ name }: { name: string }) => `replaced the secrets of the GitHub App ${name}`,
             verifiedGitHubApp: ({ name, organization }: { name: string; organization: string }) => `verified ${name} on ${organization}`,
             removedGitHubAppInstallation: ({ name, organization }: { name: string; organization: string }) => `removed ${name} from ${organization}`,
+            issuedGitHubAppToken: ({ name, repositoryId }: { name: string; repositoryId: string }) => `issued an installation token for ${name} on repository ${repositoryId}`,
         },
     },
     reach: {

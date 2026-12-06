@@ -4,6 +4,10 @@ import type {
   ConnectedAccountPortableRuntime,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { readTriageResponseHeaderV1 } from '@happier-dev/triage-protocol/v1';
+import {
+  GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID,
+  GitHubChannelRepositoryCredentialSelectionV1Schema,
+} from '@happier-dev/protocol/identity/githubApps';
 import { createGithubRequestHeaders } from '../observations/githubRequestHeaders.js';
 import { getGithubAccountRequestOwnerV1 } from '../observations/githubApiClient.js';
 import { GITHUB_API_ORIGIN } from '../observations/githubProviderContracts.js';
@@ -161,6 +165,23 @@ function manualTokenMode(copilot: boolean): Extract<NonNullable<ConnectedAccount
 export const githubPortableAuthentication = {
   modes: {
     'fine-grained-pat': manualTokenMode(false),
+    [GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID]: {
+      kind: 'manual',
+      async complete(input, context) {
+        const selection = GitHubChannelRepositoryCredentialSelectionV1Schema.safeParse({
+          installationId: input.fields.installationId,
+          repositoryId: /^[1-9][0-9]*$/u.test(input.fields.repositoryId ?? '') ? Number(input.fields.repositoryId) : undefined,
+        });
+        if (!selection.success) return { status: 'rejected', diagnostic: diagnostic(
+          'github_app_selection_invalid', 'Select a GitHub App installation and enter its numeric repository ID.',
+        ) };
+        if (!context.stageAccountConfiguration) return { status: 'unavailable', diagnostic: diagnostic(
+          'github_app_configuration_unavailable', 'GitHub App installation configuration is unavailable.',
+        ) };
+        await context.stageAccountConfiguration({ values: selection.data });
+        return { status: 'connected', displayName: `GitHub App · repository ${selection.data.repositoryId}`, scopes: [] };
+      },
+    },
     'copilot-token': manualTokenMode(true),
     'copilot-device': createGithubCopilotAuthentication(confirmGithubIdentity),
   },

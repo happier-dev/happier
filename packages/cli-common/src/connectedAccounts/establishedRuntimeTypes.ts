@@ -10,6 +10,7 @@ import type { PluginDiagnosticData } from '../plugins/errors.js';
 import type { JsonValue } from '../plugins/registration/contracts.js';
 import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { ConnectedAccountCredentialStore, ConnectedAccountProviderIdentity, ConnectedAccountRuntimeConfiguration } from './authenticationTypes.js';
+import type { OpenGitHubChannelRepositoryCredential } from '@happier-dev/protocol/identity/githubApps';
 
 /** Realm-neutral output; the provider runtime owns credential formatting. */
 export type ConnectedAccountMaterialization = Readonly<{
@@ -88,7 +89,11 @@ export type ConnectedAccountRuntimeEstablishedOperation =
         /** Private to the admitted host. Preserve the debit result after the operation stops waiting. */
         onLateResult?: (status: ConnectedAccountRecoveryCreditConsumeStatus) => void;
     }>
-    | Readonly<{ kind: 'materialize'; request: ConnectedAccountMaterializationRequest; existingFiles?: Readonly<Record<string, Uint8Array>> }>;
+    | Readonly<{
+        kind: 'materialize'; request: ConnectedAccountMaterializationRequest;
+        existingFiles?: Readonly<Record<string, Uint8Array>>;
+        openGitHubChannelRepositoryCredential?: OpenGitHubChannelRepositoryCredential;
+    }>;
 export type ConnectedAccountRuntimeEstablishedTarget = Readonly<{
     account: QualifiedConnectedAccountRef; expectedCredentialRevision: string; expectedRuntimeConfigurationRevision: string;
 }>;

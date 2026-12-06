@@ -5,6 +5,7 @@ import type { ConnectedAccountRuntime as PluginConnectedAccountRuntime } from '@
 import { activate } from '../activate.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 import { PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID } from '@happier-dev/protocol/identity/githubApps';
 import { githubConnectedAccountRuntime } from './connectedAccountRuntime.js';
 import { beginGithubAccountRequestOccurrenceV1, getGithubAccountRequestOwnerV1 } from '../observations/githubApiClient.js';
 import * as processBoundary from '@happier-dev/cli-common/process';
@@ -13,6 +14,62 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const encodeJson = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+
+describe('Team GitHub App installation mode', () => {
+  it('declares public installation and repository fields while keeping PAT as the default', () => {
+    const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse(
+      PLUGIN_MANIFEST.contributes.connectedAccountDescriptors?.[0],
+    );
+    expect(descriptor.authentication.defaultModeId).toBe('fine-grained-pat');
+    const mode = descriptor.authentication.modes.find(candidate => candidate.id === GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID);
+    expect(mode).toMatchObject({ kind: 'manual', title: 'GitHub App installation', configuration: { scope: 'account' } });
+    if (mode?.kind !== 'manual') throw new Error('GitHub App installation mode is unavailable');
+    expect(mode.fields.map(({ id, secret }) => ({ id, secret }))).toEqual([
+      { id: 'installationId', secret: false }, { id: 'repositoryId', secret: false },
+    ]);
+    expect(mode.directExport).toBeUndefined();
+  });
+
+  it('stores the public selection and materializes a fresh bearer only with the daemon broker', async () => {
+    const runtime = githubConnectedAccountRuntime;
+    const mode = runtime.authentication.modes['github-app-installation'];
+    if (mode?.kind !== 'manual') throw new Error('GitHub App installation mode is unavailable');
+    const stageAccountConfiguration = vi.fn(async () => {});
+    const credentials = { get: vi.fn(async () => null), set: vi.fn(), delete: vi.fn() };
+    const signal = new AbortController().signal;
+    const selection = { installationId: 'managed-installation-fixture', repositoryId: 77 };
+    await expect(mode.complete({ fields: { ...selection, repositoryId: '77' } },
+      { stageAccountConfiguration, attemptCredentials: credentials, signal } as unknown as Parameters<typeof mode.complete>[1]))
+      .resolves.toMatchObject({ status: 'connected' });
+    expect(stageAccountConfiguration).toHaveBeenCalledExactlyOnceWith({ values: selection });
+    expect(credentials.set).not.toHaveBeenCalled();
+
+    const expiresAt = Date.now() + 60_000;
+    const open = vi.fn(async () => ({ ok: true as const, credential: {
+      token: 'fixture-installation-token', expiresAtMs: expiresAt, githubInstallationId: '44', botLogin: 'acme[bot]',
+    } }));
+    const request = vi.fn();
+    const context = {
+      signal, credentials, services: { http: { request } },
+      configuration: { target: { modeId: 'github-app-installation' }, values: selection,
+        openGitHubChannelRepositoryCredential: open },
+    } as unknown as Parameters<NonNullable<typeof runtime.materialize>>[1];
+    const destination = { kind: 'httpHeaders', origin: 'https://api.github.com', headerNames: ['authorization'] } as const;
+    await expect(runtime.materialize!(destination, context)).resolves.toEqual({
+      kind: 'httpHeaders', headers: { Authorization: 'Bearer fixture-installation-token' }, expiresAt,
+      facts: { githubInstallationId: '44', githubRepositoryId: '77', githubBotLogin: 'acme[bot]' },
+    });
+    expect(open).toHaveBeenCalledExactlyOnceWith(selection, signal);
+    expect(request).not.toHaveBeenCalled();
+    expect(credentials.get).not.toHaveBeenCalled();
+    await expect(runtime.materialize!(destination, {
+      ...context, configuration: { ...context.configuration, openGitHubChannelRepositoryCredential: undefined },
+    })).rejects.toMatchObject({ code: 'publisher_unavailable' });
+    await expect(runtime.materialize!({ ...destination, origin: 'https://github.com' }, context))
+      .rejects.toMatchObject({ code: 'plugin_connected_account_binding_out_of_scope' });
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('GitHub CLI login import', () => {
   it.each([

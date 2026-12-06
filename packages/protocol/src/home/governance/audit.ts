@@ -118,6 +118,13 @@ const DETAIL_SHAPES = {
   'github_app.update': lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(GitHubAppSummarySchema, { secretsReplaced: z.boolean() }))),
   'github_app.installation.verify': lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(GitHubAppSummarySchema, { organization: z.string().check(z.minLength(1)) }))),
   'github_app.installation.remove': lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(GitHubAppSummarySchema, { organization: z.string().check(z.minLength(1)) }))),
+  'github_app.installation.token_issue': z.strictObject({
+    name: z.string().check(z.minLength(1)),
+    teamId: z.string().check(z.minLength(1)),
+    installationId: z.string().check(z.minLength(1)),
+    repositoryId: z.string().check(z.regex(/^[1-9][0-9]*$/u)),
+    machineId: z.string().check(z.minLength(1)),
+  }),
 } as const;
 
 type DetailShapes = typeof DETAIL_SHAPES;
@@ -159,6 +166,7 @@ export const HomeAdministrationEventV1Schema = lazyZodSchema(() => z.discriminat
   eventOption('github_app.update'),
   eventOption('github_app.installation.verify'),
   eventOption('github_app.installation.remove'),
+  eventOption('github_app.installation.token_issue'),
 ]));
 
 export type HomeAdministrationEventV1 = z.infer<typeof HomeAdministrationEventV1Schema>;

@@ -118,6 +118,7 @@ export async function verifyPluginInstallationPublisherHeaderBeforeBody(params: 
     expectedMachineId?: string;
     onResolvedMachineAccountId?: (accountId: string) => void;
     onResolvedVerifiedMachine?: (machine: VerifiedPluginInstallationPublisherMachine) => void;
+    onVerifiedInstallationPublicKey?: (publicKey: Uint8Array) => void;
     request: Readonly<{
         method?: string;
         headers?: Record<string, string | string[] | undefined>;
@@ -215,6 +216,7 @@ export async function verifyPluginInstallationPublisherHeaderBeforeBody(params: 
             "Plugin installation publisher proof signature is invalid",
         );
     }
+    params.onVerifiedInstallationPublicKey?.(publicKey);
     if (params.onResolvedMachineAccountId) {
         params.onResolvedMachineAccountId((machine as Readonly<{ accountId: string }>).accountId);
     }
@@ -309,7 +311,9 @@ export async function verifyPluginInstallationPublisherHeader(params: Readonly<{
     expectedMachineId?: string;
     onResolvedMachineAccountId?: (accountId: string) => void;
     onResolvedVerifiedMachine?: (machine: VerifiedPluginInstallationPublisherMachine) => void;
+    onVerifiedInstallationPublicKey?: (publicKey: Uint8Array) => void;
     requesterOperation?: AutomationEventActionHttpCallerV1['requesterOperation'];
+    allowsRequesterAdmittedAction?: (actionId: string) => boolean;
     settlement?: PluginInstallationPublisherSettlementCaller;
     request: Readonly<{
         method?: string;
@@ -349,6 +353,7 @@ export async function verifyPluginInstallationPublisherHeader(params: Readonly<{
     }
     return await verifyPluginInstallationPublisherRequesterOperation({
         publisher, accountId: effectiveAccountId, requesterOperation: params.requesterOperation,
+        ...(params.allowsRequesterAdmittedAction ? { allowsAdmittedAction: params.allowsRequesterAdmittedAction } : {}),
         ...(params.settlement ? { settlement: params.settlement } : {}),
     });
 }
@@ -368,6 +373,7 @@ export async function verifyPluginInstallationPublisherRequesterOperation(params
     publisher: VerifiedPluginInstallationPublisher;
     accountId: string;
     requesterOperation?: AutomationEventActionHttpCallerV1['requesterOperation'];
+    allowsAdmittedAction?: (actionId: string) => boolean;
     settlement?: PluginInstallationPublisherSettlementCaller;
 }>): Promise<VerifiedPluginInstallationPublisher> {
     if (!params.requesterOperation) return params.publisher;
@@ -381,6 +387,7 @@ export async function verifyPluginInstallationPublisherRequesterOperation(params
         custodianAccountId: params.accountId,
         machineId: params.publisher.machineId,
         installationId: params.publisher.installationId,
+        ...(params.allowsAdmittedAction ? { allowsAdmittedAction: params.allowsAdmittedAction } : {}),
         ...(settlement ? { completesAdmittedAction: async (actionId: string) => {
             const [{ doesCurrentAutomationEventCallerCompleteActionTx }, { getOrCreateServerIdentityId }] = await Promise.all([
                 import('@/app/automations/automationEventCurrentness'), import('@/app/serverIdentity/serverIdentity')]);

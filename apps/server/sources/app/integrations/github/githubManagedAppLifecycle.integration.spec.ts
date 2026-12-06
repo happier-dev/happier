@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import tweetnacl from "tweetnacl";
 
 const githubMocks = vi.hoisted(() => ({
     app: vi.fn(),
@@ -19,7 +21,20 @@ import { serializerCompiler, validatorCompiler } from "fastify-type-provider-zod
 import type { Fastify as AppFastify } from "@/app/api/types";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { auth } from "@/app/auth/auth";
-import { ManagedGitHubAppsListOutputV1Schema } from "@happier-dev/protocol/identity/githubApps";
+import { GITHUB_CHANNEL_REPOSITORY_CREDENTIAL_PATH_V1, GitHubChannelRepositoryCredentialResponseV1Schema, ManagedGitHubAppsListOutputV1Schema } from "@happier-dev/protocol/identity/githubApps";
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { CONVERSATION_CORE_PLUGIN_ID_V1, CONVERSATION_MANAGEMENT_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
+import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
+import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
+import { deriveBoxSecretKeyFromSeed, openBoxBundleWithSecretKey } from '@happier-dev/protocol/crypto/boxBundle';
+import { createPluginAvailabilityOperations } from '@/app/plugins/availability/operations';
+import { registerTeamCredentialProviderBrokerRoutes } from '@/app/teams/credentials/providerBrokerRoutes';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { createSignedPluginInstallationPublisherHeader, createTrustedMachineInstallation } from '@/testkit/pluginInstallationPublisherTestkit';
+import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { resolveMachineAdmission } from '@/app/machines/machineAccess';
+import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { registerManagedGitHubAppRoutes } from "./githubManagedAppRoutes";
 import * as githubAppCrypto from "./githubManagedApp";
 
@@ -41,6 +56,7 @@ import {
     createGitHubAppRegistration,
     createHomeGitHubAppRegistration,
     listGitHubAppRegistrations,
+    issueGitHubChannelRepositoryCredential,
     removeHomeGitHubAppInstallation,
     readGitHubAppRegistrationRuntime,
     updateGitHubAppRegistration,
@@ -91,6 +107,173 @@ beforeAll(async () => {
         initFiles: false,
     });
 });
+
+it("issues only to seated requesters of the Team App and audits the exact repository", async () => {
+    const installer = await createAccount("member");
+    const requester = await createAccount("member");
+    const guest = await createAccount("member");
+    const foreign = await createAccount("member");
+    const team = await db.team.create({ data: { name: "Channels App Team" } });
+    await db.teamMembership.createMany({ data: [
+        { teamId: team.id, accountId: installer, role: "admin" },
+        { teamId: team.id, accountId: requester, role: "member" },
+        { teamId: team.id, accountId: guest, role: "guest" },
+    ] });
+    const registrationId = "channels-app-test-registration";
+    const secrets = { v: 1 as const, privateKey: "fixture-channels-private-key" };
+    await db.gitHubAppRegistration.create({ data: {
+        id: registrationId, ownerTeamId: team.id, createdByAccountId: installer, state: "verified",
+        githubHost: "https://github.com", githubAppId: 844n, githubClientId: "Iv1.channels", githubAppSlug: "channels-team",
+        config: githubAppCrypto.createGitHubAppRegistrationConfigV1(secrets),
+        encryptedSecrets: githubAppCrypto.encryptGitHubAppRegistrationSecretsV1({ registrationId, secrets }),
+    } });
+    const installation = await db.gitHubAppInstallation.create({ data: {
+        registrationId, githubInstallationId: 845n, githubOrganizationId: 846n,
+        githubOrganizationLogin: "Acme", repositorySelection: "selected", state: "verified",
+    } });
+    const issuer = (requesterAccountId: string, repositoryId = 99n) => issueGitHubChannelRepositoryCredential({
+        requesterAccountId, machineId: "channel-owner-daemon", installationId: installation.id,
+        repositoryId, signal: new AbortController().signal,
+    });
+    const before = githubMocks.appRequest.mock.calls.length;
+    await expect(issuer(guest)).resolves.toEqual({ ok: false, code: "team_seat_required" });
+    await expect(issuer(foreign)).resolves.toEqual({ ok: false, code: "github_installation_unavailable" });
+    await db.gitHubAppInstallation.update({ where: { id: installation.id }, data: { suspendedAt: new Date() } });
+    await expect(issuer(requester)).resolves.toEqual({ ok: false, code: "github_installation_suspended" });
+    await db.gitHubAppInstallation.update({ where: { id: installation.id }, data: { suspendedAt: null } });
+    expect(githubMocks.appRequest).toHaveBeenCalledTimes(before);
+
+    githubMocks.appRequest.mockRejectedValueOnce(Object.assign(new Error("Validation failed"), { status: 422 }));
+    await expect(issuer(requester, 100n)).resolves.toEqual({ ok: false, code: "github_repository_unavailable" });
+    const expiresAt = new Date(Date.now() + 3_590_000).toISOString();
+    githubMocks.appRequest.mockResolvedValueOnce({ data: { token: "fixture-channels-token", expires_at: expiresAt } });
+    await expect(issuer(requester)).resolves.toMatchObject({ ok: true, credential: {
+        token: "fixture-channels-token", expiresAtMs: Date.parse(expiresAt),
+        githubInstallationId: "845", botLogin: "channels-team[bot]",
+    } });
+    expect(githubMocks.appRequest).toHaveBeenLastCalledWith("POST /app/installations/{installation_id}/access_tokens",
+        expect.objectContaining({ installation_id: 845, repository_ids: [99] }));
+    const events = await db.homeAdministrationEvent.findMany({ where: { targetId: registrationId } });
+    expect(events).toMatchObject([{ actorAccountId: requester, action: "github_app.installation.token_issue",
+        summary: { installationId: installation.id, teamId: team.id, repositoryId: "99", machineId: "channel-owner-daemon" } }]);
+    expect(JSON.stringify(events)).not.toContain("fixture-channels-token");
+});
+
+it('hands a Team repository credential only to the proved daemon for the admitted requester', async () => {
+    const installer = await createAccount('member');
+    const requester = (await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } })).id;
+    const foreign = (await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } })).id;
+    const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+    const team = await db.team.create({ data: { name: 'Channels App broker Team' } });
+    await db.teamMembership.createMany({ data: [
+        { teamId: team.id, accountId: installer, role: 'admin' },
+        { teamId: team.id, accountId: requester, role: 'member' },
+    ] });
+    const registrationId = randomUUID();
+    const secrets = { v: 1 as const, privateKey: 'fixture-channels-broker-private-key' };
+    await db.gitHubAppRegistration.create({ data: {
+        id: registrationId, ownerTeamId: team.id, createdByAccountId: installer, state: 'verified',
+        githubHost: 'https://github.com', githubAppId: 1844n, githubClientId: 'Iv1.channels-broker', githubAppSlug: 'channels-broker',
+        config: githubAppCrypto.createGitHubAppRegistrationConfigV1(secrets),
+        encryptedSecrets: githubAppCrypto.encryptGitHubAppRegistrationSecretsV1({ registrationId, secrets }),
+    } });
+    const installation = await db.gitHubAppInstallation.create({ data: {
+        registrationId, githubInstallationId: 1845n, githubOrganizationId: 1846n,
+        githubOrganizationLogin: 'Acme', repositorySelection: 'selected', state: 'verified',
+    } });
+    const machineId = randomUUID();
+    const installationId = randomUUID();
+    const keyPair = tweetnacl.sign.keyPair();
+    await createTrustedMachineInstallation({ accountId: custodian.id, machineId, installationId, keyPair });
+    await db.machine.update({ where: { id: machineId }, data: {
+        metadata: encodePlainMachineStoredContent({ host: 'channels', platform: 'linux', happyCliVersion: 'test',
+            homeDir: '/home/custodian', happyHomeDir: '/home/custodian/.happier' }),
+        daemonState: encodePlainMachineStoredContent({ status: 'running' }),
+        dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
+    } });
+    const serverIdentityId = await getOrCreateServerIdentityId();
+    const pluginId = GITHUB_APP_WEBHOOK_CONTRIBUTION_V1.pluginId;
+    const materializationId = randomUUID();
+    const availability = createPluginAvailabilityOperations();
+    await availability.claimCollectionWriters({ accountId: custodian.id, input: { manifest: {
+        schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'GitHub fixture',
+        engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 }, entrypoints: { daemon: './dist/index.js' },
+        contributes: {},
+    } } });
+    await availability.reportMaterializations({ accountId: custodian.id, publisherMachineId: machineId, input: {
+        expectedRevision: null, snapshot: { serverIdentityId, machineId, materializations: [{ serverIdentityId,
+            machineId, pluginId, materializationId, version: '1.0.0', sourceClass: 'bundledFirstParty',
+            portableRelease: false, uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: Date.now() }] },
+    } });
+    const admittedOperation = async (accountId: string, operation: 'channel' | 'worktree' = 'channel') => {
+        const grant = await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id,
+            machineId, principal: { kind: 'account', accountId }, level: 'admin' }));
+        expect(grant.kind).toBe('saved');
+        const admission = await resolveMachineAdmission({ actorAccountId: accountId, machineId, requiredRole: 'use' });
+        if (admission.kind !== 'admitted') throw new Error(admission.code);
+        const account = await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { tokenEpoch: true } });
+        const requestId = randomUUID();
+        const target = { kind: 'machine' as const, machineId };
+        const action = { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionCreate };
+        const input = operation === 'channel' ? { action, input: {} } : {};
+        const authorization = await auth.mintExternalActionExecutionAuthorization({
+            serverIdentityId, accountId, authentication: { kind: 'account', tokenEpoch: account.tokenEpoch },
+            machineId, admittedMachineRole: admission.role, requestId, target,
+            actionId: operation === 'channel' ? ACTION_INVOKE_ACTION_ID_V1 : 'scm.worktree.remove',
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input }),
+        }, { input });
+        return { authorizationToken: authorization.token, requestId };
+    };
+    const app = Fastify();
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    const typed = app as unknown as AppFastify;
+    enableAuthentication(typed);
+    const path = GITHUB_CHANNEL_REPOSITORY_CREDENTIAL_PATH_V1;
+    const env = { HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: '1', HAPPIER_FEATURE_TEAMS__ENABLED: '1',
+        HAPPIER_FEATURE_PLUGINS_GITHUB_CHANNELS_APP__ENABLED: '1' };
+    registerTeamCredentialProviderBrokerRoutes(typed, typed, env);
+    try {
+        const token = await auth.createToken(custodian.id, undefined, { signIn: { none: 'readiness' },
+            kind: 'account', authority: 'present_user' });
+        const issue = async (requesterOperation: Awaited<ReturnType<typeof admittedOperation>>, signingKey = keyPair) => {
+            const body = { selection: { installationId: installation.id, repositoryId: 99 },
+                materialization: { machineId, pluginId, materializationId }, requesterOperation };
+            return await app.inject({ method: 'POST', url: path, payload: body, headers: {
+                authorization: `Bearer ${token}`,
+                [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                    keyPair: signingKey, machineId, installationId, path, body,
+                }),
+            } });
+        };
+        const authorized = await admittedOperation(requester);
+        const unrelated = await issue(await admittedOperation(requester, 'worktree'));
+        expect(unrelated.json()).toMatchObject({ ok: false, code: 'publisher_unavailable' });
+        const refused = await issue(await admittedOperation(foreign));
+        expect(refused.json()).toMatchObject({ ok: false, code: 'github_installation_unavailable' });
+        const wrongDaemon = await issue(authorized, tweetnacl.sign.keyPair());
+        expect(wrongDaemon.json()).toMatchObject({ ok: false, code: 'publisher_unavailable' });
+        githubMocks.appRequest.mockResolvedValueOnce({ data: { token: 'fixture-channels-broker-token',
+            expires_at: new Date(Date.now() + 3_590_000).toISOString() } });
+        const issued = await issue(authorized);
+        expect(issued.statusCode, issued.body).toBe(200);
+        expect(issued.headers['cache-control']).toBe('no-store');
+        expect(issued.body).not.toContain('fixture-channels-broker-token');
+        const result = GitHubChannelRepositoryCredentialResponseV1Schema.parse(issued.json());
+        if (!result.ok) throw new Error(result.code);
+        const bundle = Buffer.from(result.sealedCredential, 'base64');
+        const opened = openBoxBundleWithSecretKey({ bundle,
+            recipientSecretKey: deriveBoxSecretKeyFromSeed(keyPair.secretKey.subarray(0, 32)) });
+        expect(JSON.parse(new TextDecoder().decode(opened!))).toMatchObject({ token: 'fixture-channels-broker-token',
+            githubInstallationId: '1845', botLogin: 'channels-broker[bot]' });
+        const events = await db.homeAdministrationEvent.findMany({ where: { targetId: registrationId } });
+        expect(events).toMatchObject([{ actorAccountId: requester, action: 'github_app.installation.token_issue', summary: { machineId } }]);
+    } finally {
+        await app.close();
+        await db.machine.delete({ where: { id: machineId } });
+    }
+});
+
 it("reads and decrypts only the selected registration through the authenticated App list route", async () => {
     const actorAccountId = await createAccount();
     const memberId = await createAccount("member");

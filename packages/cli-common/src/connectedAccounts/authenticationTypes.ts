@@ -7,6 +7,7 @@ import type { PluginConnectedAccountConfigurationFieldV2 } from '@happier-dev/pr
 import type { ConnectedServiceCredentialKind } from '@happier-dev/protocol/connect/connectedServiceCredentialKind';
 import type { ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol/connect/account-usage-primitives';
 import type { ConnectedAccountAccessModeV1, QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import type { OpenGitHubChannelRepositoryCredential } from '@happier-dev/protocol/identity/githubApps';
 
 export type ConnectedAccountRuntimeConfigurationTarget =
     | Readonly<{
@@ -29,6 +30,8 @@ export type ConnectedAccountRuntimeConfiguration = Readonly<{
     target: ConnectedAccountRuntimeConfigurationTarget;
     revision: string;
     values: Readonly<Record<string, JsonValue>>;
+    /** Issuance port supplied by the Channel owner's daemon for admitted GitHub Channel work. */
+    openGitHubChannelRepositoryCredential?: OpenGitHubChannelRepositoryCredential;
     /**
      * Public OAuth client delivered by this Home operator for the exact service
      * and authentication mode. Null/absence means use the plugin's BYO/token

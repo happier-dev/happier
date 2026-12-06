@@ -186,6 +186,38 @@ function coreContext(
 }
 
 describe('GitHub Channel Actions', () => {
+  it('uses the materialized App bot for setup and refuses a different repository', async () => {
+    const materialize = async () => ({
+      kind: 'httpHeaders' as const,
+      headers: { Authorization: 'Bearer fixture-installation-token' },
+      facts: { githubInstallationId: '606', githubRepositoryId: '77', githubBotLogin: 'acme[bot]' },
+    });
+    const paths: string[] = [];
+    const context = coreContext({ connectedAccounts: { materialize }, http: { request: async request => {
+      const path = new URL(request.url).pathname;
+      paths.push(path);
+      if (path === '/repos/acme/widgets') return jsonResponse({ id: 77, name: 'widgets', full_name: 'acme/widgets', owner: { login: 'acme' } });
+      if (path === '/repos/acme/other') return jsonResponse({ id: 78, name: 'other', full_name: 'acme/other', owner: { login: 'acme' } });
+      if (path === '/users/acme%5Bbot%5D') return jsonResponse({ id: 230, login: 'acme[bot]', type: 'Bot' });
+      if (path === '/repos/acme/widgets/issues/comments') return jsonResponse([]);
+      return jsonResponse({ message: 'A GitHub installation token cannot authenticate as a user.' }, 403);
+    } } });
+    const setup = await setupGithubChannels({ repository: 'acme/widgets', credentialRef: GITHUB_ACCOUNT }, context);
+    expect(setup).toMatchObject({
+      integrationPrincipal: { id: '230', label: 'acme[bot]' },
+      providerConfig: { githubAppInstallationId: '606' },
+      supportedTransports: ['checkpointedPull', 'durablePush'],
+    });
+    await expect(setupGithubChannels({ repository: 'acme/other', credentialRef: GITHUB_ACCOUNT }, context))
+      .rejects.toMatchObject({ code: 'github_repository_unavailable' });
+    await expect(testGithubChannelConnection({
+      v: 1, connectionId: 'fixture-connection', selectedTransport: 'durablePush',
+      credentialRef: setup.credentialRef, providerConnectionKey: setup.providerConnectionKey,
+      providerConfigVersion: setup.providerConfigVersion, providerConfig: setup.providerConfig,
+    }, context)).resolves.toMatchObject({ kind: 'ready', integrationPrincipal: { id: '230', label: 'acme[bot]' } });
+    expect(paths).toEqual(['/repos/acme/widgets', '/users/acme%5Bbot%5D', '/repos/acme/other', '/repos/acme/widgets/issues/comments']);
+  });
+
   it('refuses unsupported new threads before any GitHub request', async () => {
     const request = vi.fn(async () => { throw new Error('Unsupported starts must not call GitHub'); });
     await expect(deliverGithubChannelMessage({

@@ -8084,6 +8084,7 @@ const zhHans: typeof en = {
             replacedGitHubAppSecrets: ({ name }: { name: string }) => `替换了 GitHub App ${name} 的密钥`,
             verifiedGitHubApp: ({ organization, name }: { organization: string; name: string }) => `在 ${organization} 验证了 ${name}`,
             removedGitHubAppInstallation: ({ organization, name }: { organization: string; name: string }) => `从 ${organization} 移除了 ${name}`,
+            issuedGitHubAppToken: ({ name, repositoryId }: { name: string; repositoryId: string }) => `为仓库 ${repositoryId} 签发了 ${name} 的安装令牌`,
         },
     },
     reach: {

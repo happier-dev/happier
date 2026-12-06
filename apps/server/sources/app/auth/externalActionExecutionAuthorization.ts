@@ -5903,13 +5903,15 @@ function matchesExternalActionAuthorizationBinding(binding: ExternalActionExecut
     return sameManagedInput(binding, supplied);
 }
 
-/** Publication spends the original admission; the installed publisher cannot choose another recipient. */
+/** The installed publisher cannot choose another requester or spend a carrier-only proof. */
 export async function verifyExternalActionMachinePublicationRequester(input: Readonly<{
     authorizationToken: string;
     custodianAccountId: string;
     machineId: string;
     installationId: string;
     requestId?: string;
+    /** A purpose-specific publisher consumes only a signed effect it can serve. */
+    allowsAdmittedAction?: (actionId: string) => boolean;
     /** AM3: the Event source owner's proof that the caller's Event completes this admitted root Action. */
     completesAdmittedAction?: (actionId: string) => Promise<boolean>;
 }>): Promise<string | null> {
@@ -5927,6 +5929,7 @@ export async function verifyExternalActionMachinePublicationRequester(input: Rea
     // admitted effect identity, never the opaque wrapper `action.invoke`.
     const admittedEffectActionId = binding.actionId === ACTION_INVOKE_ACTION_ID_V1
         ? binding.contributedActionId ?? null : binding.actionId;
+    if (input.allowsAdmittedAction && (admittedEffectActionId === null || !input.allowsAdmittedAction(admittedEffectActionId))) return null;
     if (input.completesAdmittedAction && admittedEffectActionId !== null
         && await input.completesAdmittedAction(admittedEffectActionId)) return binding.accountId;
     return await resolveEffectiveMachineRoleInTx(db, { machineId: input.machineId, actorAccountId: binding.accountId })

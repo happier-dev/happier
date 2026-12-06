@@ -2,6 +2,7 @@ import type { ConnectedServiceCredentialRevisionV1 } from '@happier-dev/protocol
 import type { ConnectedAccountMaterializationRequest } from '@happier-dev/protocol/connect/connected-account-purposes';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { ConnectedAccountConfiguredOriginAssertion } from './configuredOrigins.js';
+import type { OpenGitHubChannelRepositoryCredential } from '@happier-dev/protocol/identity/githubApps';
 
 export type ConnectedAccountPurposeMaterializationInput = Readonly<{
   account: QualifiedConnectedAccountRef;
@@ -13,6 +14,7 @@ export type ConnectedAccountPurposeMaterializationInput = Readonly<{
   request: ConnectedAccountMaterializationRequest;
   /** Listed-account authority applied to the same snapshot as credential acquisition. */
   assertConfiguredOrigin?: ConnectedAccountConfiguredOriginAssertion;
+  openGitHubChannelRepositoryCredential?: OpenGitHubChannelRepositoryCredential;
   /** Host-private redaction classification, never a plugin materialization option. */
   observeMaterializationPublicValues?: (values: readonly string[]) => void;
   /** Host-private: the secret values this materialization could write, for Session transcript redaction. */
@@ -29,7 +31,8 @@ export type ConnectedAccountPurposeMaterializationOwner<TMaterial> = Readonly<{
     expectedConfigurationRevision?: string | null;
     expectedCredentialRevision?: ConnectedServiceCredentialRevisionV1;
     operation: Readonly<{ kind: 'materialize'; request: ConnectedAccountMaterializationRequest;
-      existingFiles?: Readonly<Record<string, Uint8Array>> }>;
+      existingFiles?: Readonly<Record<string, Uint8Array>>;
+      openGitHubChannelRepositoryCredential?: OpenGitHubChannelRepositoryCredential }>;
     signal: AbortSignal;
   }>): Promise<Readonly<{ result: TMaterial; basis: Readonly<{
     credentialRevision: ConnectedServiceCredentialRevisionV1;
@@ -47,6 +50,7 @@ export function createConnectedAccountPurposeMaterializer<TMaterial>(owner: Conn
       ...(input.assertConfiguredOrigin ? { assertConfiguredOrigin: input.assertConfiguredOrigin } : {}),
       ...(input.expectedConfigurationRevision !== undefined ? { expectedConfigurationRevision: input.expectedConfigurationRevision } : {}),
       operation: Object.freeze({ kind: 'materialize', request: input.request,
+        ...(input.openGitHubChannelRepositoryCredential ? { openGitHubChannelRepositoryCredential: input.openGitHubChannelRepositoryCredential } : {}),
         ...(input.existingFiles ? { existingFiles: input.existingFiles } : {}) }),
       ...(input.credentialRevisionBasis?.expectedCredentialRevision
         ? { expectedCredentialRevision: input.credentialRevisionBasis.expectedCredentialRevision } : {}),

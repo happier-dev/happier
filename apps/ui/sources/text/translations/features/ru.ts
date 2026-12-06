@@ -8217,6 +8217,7 @@ const ru: typeof en = {
             replacedGitHubAppSecrets: ({ name }: { name: string }) => `заменил(а) секреты GitHub App ${name}`,
             verifiedGitHubApp: ({ name, organization }: { name: string; organization: string }) => `подтвердил(а) ${name} в ${organization}`,
             removedGitHubAppInstallation: ({ name, organization }: { name: string; organization: string }) => `удалил(а) ${name} из ${organization}`,
+            issuedGitHubAppToken: ({ name, repositoryId }: { name: string; repositoryId: string }) => `выпустил(а) токен установки ${name} для репозитория ${repositoryId}`,
         },
     },
     reach: {

@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { readConnectedAccountPurposeProfileLabel, type ConnectedAccountPurposeResolvedTarget,
   type ConnectedAccountInvocationPurposeBinding, type ConnectedAccountConfiguredOriginAssertion } from '@happier-dev/cli-common/connectedAccounts';
 import type { ActionOperationCredentialUseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { OpenGitHubChannelRepositoryCredential } from '@happier-dev/protocol/identity/githubApps';
 import { isPluginError, PluginError, type Disposable } from '@happier-dev/plugin-sdk';
 import type { QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountGroupV4 } from '@happier-dev/protocol';
 import type {
@@ -138,6 +139,7 @@ export type ConnectedAccountPurposeBindingOwnerDependencies = Readonly<{
     credentialRevisionBasis?: ConnectedAccountMaterializationCredentialRevisionBasis;
     observeMaterializationPublicValues?: (values: readonly string[]) => void;
     observeMaterializationSecretValues?: (values: readonly string[]) => void;
+    openGitHubChannelRepositoryCredential?: OpenGitHubChannelRepositoryCredential;
     request: ConnectedAccountMaterializationRequest;
     existingFiles?: Readonly<Record<string, Uint8Array>>;
     signal: AbortSignal;
@@ -1598,6 +1600,7 @@ export function createConnectedAccountPurposeBindingOwner(
       : await dependencies.materializeAccount({
           account: resolved.resolved.account,
           ...readAdmittedConfigurationBasis(input.exactPurposeBindingSubjectId, resolved.resolved.account),
+          ...(input.openGitHubChannelRepositoryCredential ? { openGitHubChannelRepositoryCredential: input.openGitHubChannelRepositoryCredential } : {}),
           ...(input.observeMaterializationPublicValues ? { observeMaterializationPublicValues: input.observeMaterializationPublicValues } : {}),
           ...(input.observeMaterializationSecretValues ? { observeMaterializationSecretValues: input.observeMaterializationSecretValues } : {}),
           ...(credentialRevisionBasis ? { credentialRevisionBasis } : {}),

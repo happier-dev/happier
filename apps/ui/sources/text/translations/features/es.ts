@@ -8083,6 +8083,7 @@ const es: typeof en = {
             replacedGitHubAppSecrets: ({ name }: { name: string }) => `reemplazó los secretos de la GitHub App ${name}`,
             verifiedGitHubApp: ({ name, organization }: { name: string; organization: string }) => `verificó ${name} en ${organization}`,
             removedGitHubAppInstallation: ({ name, organization }: { name: string; organization: string }) => `quitó ${name} de ${organization}`,
+            issuedGitHubAppToken: ({ name, repositoryId }: { name: string; repositoryId: string }) => `emitió un token de instalación de ${name} para el repositorio ${repositoryId}`,
         },
     },
     reach: {

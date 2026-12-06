@@ -12131,6 +12131,23 @@ selection. Triage's shared settings and administration Action persist only the
 native service identity. Source and review metadata retain that identity rather
 than inventing an account id. See [Triage source ownership](triage-sources.md).
 
+### GitHub App credentials for Channels (0.3 development)
+
+`plugins.githubChannelsApp` defaults to off. A GitHub App Connected Account
+stores the Home installation record ID and the GitHub repository ID. The
+Channel owner's daemon carries the admitted requester to the existing Team
+credential broker. The Home issuer admits a seated member of the Team that owns
+a verified, unsuspended installation. GitHub enforces repository membership by
+minting for exactly one `repository_ids` entry with Issues and Pull requests
+write access and Metadata read access.
+
+Home audits issuance and seals the token to the current daemon installation
+key. The token expires within one hour and exists only in the credential handoff
+and invocation. Channel setup retains the App bot's immutable GitHub user ID.
+Signed webhook and polling ingress use that identity to drop the bot's own
+comments. Webhook ingress also matches the Channel's endpoint, installation
+and repository before passing the observation to Channels.
+
 ### Shared provider reads (0.3 development)
 
 The required `HttpService.prepareRead` method admits and snapshots one GET

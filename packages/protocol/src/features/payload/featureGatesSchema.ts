@@ -250,6 +250,7 @@ export const FeatureGatesSchema = lazyZodSchema(() => z.object({
     .object({
       enabled: z.boolean(),
       webhooks: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
+      githubChannelsApp: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
       ui: z._default(z.optional(z
         .object({
           enabled: z.boolean(),
@@ -266,6 +267,7 @@ export const FeatureGatesSchema = lazyZodSchema(() => z.object({
     })), {
       enabled: false,
       webhooks: DEFAULT_GATE_DISABLED,
+      githubChannelsApp: DEFAULT_GATE_DISABLED,
       ui: {
         enabled: false,
         hostedWeb: DEFAULT_GATE_DISABLED,

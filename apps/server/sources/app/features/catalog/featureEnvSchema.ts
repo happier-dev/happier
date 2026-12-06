@@ -136,6 +136,7 @@ export const FEATURE_ENV_KEYS = Object.freeze({
   // install/enable/trust/runtime derivation (5.1/5.2) governs actual availability.
   pluginsEnabled: 'HAPPIER_FEATURE_PLUGINS__ENABLED',
   pluginsWebhooksEnabled: 'HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED',
+  pluginsGithubChannelsAppEnabled: 'HAPPIER_FEATURE_PLUGINS_GITHUB_CHANNELS_APP__ENABLED',
   pluginsWebhooksProcessMaxRequests: 'HAPPIER_FEATURE_PLUGINS_WEBHOOKS__PROCESS_MAX_REQUESTS',
   pluginsWebhooksProcessMaxWorkingBytes: 'HAPPIER_FEATURE_PLUGINS_WEBHOOKS__PROCESS_MAX_WORKING_BYTES',
   pluginsWebhooksRouteRatePerMinute: 'HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ROUTE_RATE_PER_MINUTE',

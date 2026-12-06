@@ -491,7 +491,7 @@ export function registerTeamCredentialResourceRoutes(
     );
     // Personal Provider connections use their own feature and Account admission;
     // only the Team source arm consumes the Team-resource gate.
-    registerTeamCredentialProviderBrokerRoutes(routes, app);
+    registerTeamCredentialProviderBrokerRoutes(routes, app, env);
     const resolveExecutionRunCurrentness = createExecutionRunBrokerCurrentnessResolver({
         app,
         resolveServerIdentityId: () => getOrCreateServerIdentityId(env),

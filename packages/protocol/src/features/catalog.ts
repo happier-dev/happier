@@ -516,6 +516,12 @@ const FEATURE_CATALOG_DEFINITION = {
     dependencies: ['plugins'],
     representation: 'server',
   },
+  'plugins.githubChannelsApp': {
+    description: 'GitHub Channels backed by a Team-registered GitHub App installation.',
+    defaultFailMode: 'fail_closed',
+    dependencies: ['plugins.webhooks', 'teams'],
+    representation: 'server',
+  },
   'plugins.ui': {
     description: 'Plugin UI descriptor and executable UI tier projection.',
     defaultFailMode: 'fail_closed',

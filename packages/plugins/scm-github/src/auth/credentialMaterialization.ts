@@ -1,5 +1,6 @@
 import type { ConnectedAccountPortableRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID } from '@happier-dev/protocol/identity/githubApps';
 import { GITHUB_TOKEN_CREDENTIAL_KEY, isGithubCopilotCompatibleToken } from './tokenKinds.js';
 import { githubPortableAuthentication } from './authentication.js';
 
@@ -18,6 +19,9 @@ function isAllowedGithubOrigin(origin: string): boolean {
 
 /** Stored credentials use the host's existing mode-aware custody in either realm. */
 export const materializeGithubCredential: NonNullable<ConnectedAccountPortableRuntime['materialize']> = async (request, context, options) => {
+  if (context.configuration?.target.modeId === GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID) {
+    throw new PluginError({ code: 'publisher_unavailable', message: 'GitHub App credentials require the Channel owner’s daemon.' });
+  }
   if (request.kind === 'environment') {
     const key = request.keys[0];
     if (request.keys.length !== 1 || (key !== 'COPILOT_GITHUB_TOKEN' && key !== 'GH_TOKEN')) {

@@ -1,7 +1,15 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { ExternalActionRequestIdV1Schema } from '../../actions/externalActionRequestId.js';
 
 export const PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 = 'x-happier-plugin-installation-manifest-publisher' as const;
+
+/** The admitted requester carried in the signed installed-daemon request body. */
+export const PluginInstallationPublisherRequesterOperationV1Schema = lazyZodSchema(() => z.strictObject({
+  authorizationToken: z.string().check(z.minLength(1)),
+  requestId: ExternalActionRequestIdV1Schema,
+}));
+export type PluginInstallationPublisherRequesterOperationV1 = z.infer<typeof PluginInstallationPublisherRequesterOperationV1Schema>;
 
 export const PluginInstallationManifestPublisherProofV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),

@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { indexedDB, IDBKeyRange } from 'fake-indexeddb';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
+import { GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID } from '@happier-dev/protocol/identity/githubApps';
 
 import { invokeTestInstanceHandler, renderScreen } from '@/dev/testkit/render/renderScreen';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
@@ -2828,6 +2829,35 @@ describe('ConnectedAccountSetupController real ownership', () => {
         await screen.pressByTestIdAsync('connected-account-manual:submit');
         await vi.waitFor(() => expect(onConnected).toHaveBeenCalledWith({ service: compatibility.service, accountId: 'new-account' }));
         expect(authenticationCommands).toContainEqual({ operation: 'beginConnect', service: compatibility.service, modeId });
+    });
+
+    it('offers the GitHub App authentication mode only when the selected Home enables it', async () => {
+        const { service: github } = BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID.github;
+        const modeId = 'fine-grained-pat';
+        const appMode = GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID;
+        const pat = { ...authentication.modes[0], id: modeId };
+        installDescription({ ...described, service: github,
+            descriptor: { id: github.localId, title: 'GitHub', authentication: { defaultModeId: modeId, modes: [pat, {
+                ...pat, id: appMode, title: 'GitHub App installation',
+            }] } },
+            operationTransport: { kind: 'legacy', peerClass: 'revisioned_v2_v3', serviceId: 'github' },
+        }, 'github');
+        await installNativeConfigurationAttemptBoundary();
+        const featureResponse = (enabled: boolean) => createRootLayoutFeaturesResponse({ features: {
+            connectedServices: { enabled: true }, teams: { enabled: true }, plugins: {
+                enabled: true, webhooks: { enabled: true }, githubChannelsApp: { enabled },
+            },
+        }, capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } } });
+        const publishAppFeature = (enabled: boolean) => {
+            primeServerFeaturesSnapshot({ serverId: account.home.id, snapshot: { status: 'ready', features: featureResponse(enabled) } });
+        };
+        publishAppFeature(false);
+        const screen = await renderScreen(element(selection, github));
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:token')).not.toBeNull());
+        expect(screen.findHostByTestId(`connected-service-setup:method:${appMode}`)).toBeNull();
+        await act(async () => publishAppFeature(true));
+        await vi.waitFor(() => expect(screen.findHostByTestId(`connected-service-setup:method:${appMode}`)).not.toBeNull());
+        expect(screen.findHostByTestId(`connected-service-setup:method:${modeId}`)?.props.accessibilityState?.checked).toBe(true);
     });
 
     it('cancels locally without waiting and ignores a late submission reply after its host closes', async () => {

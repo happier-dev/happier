@@ -390,6 +390,7 @@ export const FEATURE_READER_DEFAULTS = {
 
     pluginsEnabled: { ...ON, ...HOME },
     pluginsWebhooksEnabled: { ...OFF, ...HOME },
+    pluginsGithubChannelsAppEnabled: { ...OFF, ...HOME },
     pluginsWebhooksProcessMaxRequests: {
         type: 'int',
         default: 4,

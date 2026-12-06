@@ -21,6 +21,7 @@ import {
   GITHUB_CONNECTED_ACCOUNT_PURPOSE,
   GITHUB_CONNECTED_ACCOUNT_SERVICE,
   isGithubConnectedAccountRef,
+  tryReadGithubPositiveDecimal,
 } from './githubProviderContracts.js';
 import { createGithubRequestHeaders } from './githubRequestHeaders.js';
 import { clearGithubConditionalReads } from './githubConditionalRead.js';
@@ -269,6 +270,11 @@ export function getGithubAccountRequestOwnerV1(scope: Readonly<{
 }
 
 export type GithubApiClientV1 = Readonly<{
+  installation?: Readonly<{
+    id: string;
+    repositoryId: string;
+    botLogin: string;
+  }>;
   /** Originating host-issued operation identity, distinct from provider request headers. */
   requestId?: string;
   /** Provider representations share this admitted account/materialization lifetime. */
@@ -560,7 +566,16 @@ async function createGithubApiClientFromMaterialization(
   if (!authorization.ok) {
     throw new PluginError(LISTED_ACCOUNT_AUTHORIZATION_REFUSALS[authorization.reason]);
   }
-  return createGithubApiClientWithAuthorization(context, authorization.authorization, credentialRef);
+  const client = createGithubApiClientWithAuthorization(context, authorization.authorization, credentialRef);
+  if (materialized.kind !== 'httpHeaders' || materialized.facts?.githubInstallationId === undefined) return client;
+  const { githubInstallationId, githubRepositoryId, githubBotLogin } = materialized.facts;
+  const id = tryReadGithubPositiveDecimal(githubInstallationId);
+  const repositoryId = tryReadGithubPositiveDecimal(githubRepositoryId);
+  if (id === null || repositoryId === null
+    || typeof githubBotLogin !== 'string' || !/^[a-z0-9-]+\[bot\]$/iu.test(githubBotLogin)) {
+    throw new PluginError({ code: 'github_channel_credential_unavailable', message: 'GitHub App installation identity is unavailable.' });
+  }
+  return Object.freeze({ ...client, installation: { id, repositoryId, botLogin: githubBotLogin } });
 }
 
 /** An explicit service pins native login; omission retains the host's selected-account/native path. */
@@ -568,6 +583,14 @@ export async function createGithubNativeApiClient(
   context: GithubHttpInvocationContextV1,
   service?: PluginContributionRef,
 ): Promise<GithubApiMediaClientV1> {
+  return (await resolveGithubBoundApiClient(context, service)).client;
+}
+
+/** Keep the source beside the exact credential used for this invocation. */
+export async function resolveGithubBoundApiClient(
+  context: GithubHttpInvocationContextV1,
+  service?: PluginContributionRef,
+): Promise<Readonly<{ client: GithubApiMediaClientV1; source: 'gh' | 'github' }>> {
   const nativeService = service ?? GITHUB_CONNECTED_ACCOUNT_SERVICE;
   if (nativeService.pluginId !== context.plugin.id || nativeService.localId !== GITHUB_CONNECTED_ACCOUNT_ID) {
     throw new PluginError({
@@ -584,7 +607,10 @@ export async function createGithubNativeApiClient(
     { kind: 'httpHeaders', origin: GITHUB_API_ORIGIN, headerNames: ['authorization'] },
     { signal: context.signal, ...(binding ? { expectedAccount: binding.account } : { nativeService }) },
   );
-  return createGithubApiClientFromMaterialization(context, materialized, binding?.account);
+  return {
+    client: await createGithubApiClientFromMaterialization(context, materialized, binding?.account),
+    source: binding ? 'github' : 'gh',
+  };
 }
 
 /**

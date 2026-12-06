@@ -1,6 +1,6 @@
 import { z } from "zod/mini";
 import type { HomeAdministrationEventDetailV1 } from '@happier-dev/protocol/home/governance';
-import type { ManagedGitHubAppTeamConsumerV1 } from '@happier-dev/protocol/identity/githubApps';
+import type { GitHubChannelRepositoryCredentialRefusalV1, GitHubChannelRepositoryCredentialV1, ManagedGitHubAppTeamConsumerV1 } from '@happier-dev/protocol/identity/githubApps';
 import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import { randomUUID } from "node:crypto";
 
@@ -19,7 +19,8 @@ import type { TeamIdentityErrorCodeV1 } from "@happier-dev/protocol/teams";
 import { resolveManagedIdentityNetworkPolicyInTx } from "@/app/auth/providers/managed/managedIdentityNetworkPolicy";
 import { readHomeGovernancePolicyInTx } from "@/app/home/governance/governancePolicy";
 import { db } from "@/storage/db";
-import { inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
+import { isSeatedTeamRole, resolveTeamMembershipContextsInTx } from '@/app/teams/memberships/effectiveMembership';
 import type { TeamDirectorySourceState } from "@/storage/enums.generated";
 import { getActivePrismaRuntime } from "@/storage/prisma";
 import {
@@ -39,7 +40,9 @@ import {
     type GitHubAppSecretHealthV1,
 } from "./githubManagedApp";
 import {
+    createPurposeNarrowedGitHubInstallationOctokit,
     readGitHubAppInstallationEvidence,
+    readGitHubHttpStatus,
     verifyGitHubOrganizationAdministrator,
 } from "./githubAppInstallationClient";
 import {
@@ -675,6 +678,75 @@ export interface GitHubAppInstallationView {
     verifiedEvents: unknown;
     suspendedAt: Date | null;
     lastVerifiedAt: Date | null;
+}
+
+/** Decides Team and installation access at issuance for the proved Channel daemon. */
+export async function issueGitHubChannelRepositoryCredential(params: Readonly<{
+    requesterAccountId: string;
+    machineId: string;
+    installationId: string;
+    repositoryId: bigint | number;
+    signal: AbortSignal;
+}>): Promise<Readonly<{ ok: true; credential: GitHubChannelRepositoryCredentialV1 }>
+    | Readonly<{ ok: false; code: GitHubChannelRepositoryCredentialRefusalV1 }>> {
+    params.signal.throwIfAborted();
+    const admission = await inReadSnapshot(async tx => {
+        const installation = await tx.gitHubAppInstallation.findUnique({
+            where: { id: params.installationId },
+            select: { githubInstallationId: true, state: true, suspendedAt: true, registration: { select: registrationSelect } },
+        });
+        const registration = installation?.registration;
+        const teamId = registration?.ownerTeamId;
+        if (!installation || !registration || !teamId) return { ok: false, code: 'github_installation_unavailable' } as const;
+        const members = await resolveTeamMembershipContextsInTx(tx, { where: { teamId, accountId: params.requesterAccountId } });
+        const member = members.find(candidate => candidate.effective);
+        if (!member) return { ok: false, code: 'github_installation_unavailable' } as const;
+        if (!isSeatedTeamRole(member.role)) return { ok: false, code: 'team_seat_required' } as const;
+        if (installation.suspendedAt || installation.state === 'suspended') {
+            return { ok: false, code: 'github_installation_suspended' } as const;
+        }
+        // The scm-github Channels HTTP grant is fixed to github.com.
+        if (installation.state !== 'verified' || registration.state !== 'verified'
+            || registration.githubHost !== 'https://github.com' || !registration.githubAppSlug) {
+            return { ok: false, code: 'github_installation_unavailable' } as const;
+        }
+        const { privateKey } = decryptRegistrationSecrets(registration);
+        if (!privateKey) return { ok: false, code: 'github_installation_unavailable' } as const;
+        const { policy } = await resolveManagedIdentityNetworkPolicyInTx(tx, { env: process.env, timeoutSeconds: 30 });
+        return { ok: true, installation, registration, teamId, privateKey, policy, botLogin: `${registration.githubAppSlug}[bot]` } as const;
+    });
+    if (!admission.ok) return admission;
+    const { installation, registration, teamId, privateKey, policy, botLogin } = admission;
+    params.signal.throwIfAborted();
+    let client;
+    try {
+        // GitHub checks repository membership as part of this restricted mint.
+        client = await createPurposeNarrowedGitHubInstallationOctokit({
+            githubHost: registration.githubHost, githubAppId: registration.githubAppId,
+            githubInstallationId: installation.githubInstallationId, repositoryId: params.repositoryId,
+            privateKey, networkPolicy: policy, signal: params.signal,
+        });
+    } catch (error) {
+        params.signal.throwIfAborted();
+        return { ok: false, code: readGitHubHttpStatus(error) === 422 ? 'github_repository_unavailable' : 'github_credential_unavailable' };
+    }
+    if (!client) return { ok: false, code: 'github_credential_unavailable' };
+    try {
+        await inTx(tx => recordHomeAdministrationEventInTx(tx, {
+            actor: { kind: 'account', accountId: params.requesterAccountId },
+            target: { kind: 'github_app', id: registration.id },
+            detail: {
+                action: 'github_app.installation.token_issue',
+                summary: { name: gitHubAppAuditName(registration), teamId, installationId: params.installationId,
+                    repositoryId: String(params.repositoryId), machineId: params.machineId },
+            },
+        }));
+        params.signal.throwIfAborted();
+        return { ok: true, credential: { token: client.token, expiresAtMs: client.expiresAtMs, botLogin,
+            githubInstallationId: String(installation.githubInstallationId) } };
+    } finally {
+        await client.close().catch(() => undefined);
+    }
 }
 
 export interface GitHubAppInstallationAdministrationView extends GitHubAppInstallationView {
