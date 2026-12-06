@@ -160,12 +160,12 @@ describe('signed template parent HTTP purposes', () => {
             expect(planned.statusCode, planned.body).toBe(plan ? 200 : 403);
             if (plan) expect(ExternalActionExecutionAuthorizationV1Schema.parse(planned.json()).binding)
                 .toMatchObject({ actionId: 'machines.setup.plan', machineId: f.machine.id, admittedMachineRole: 'manage' });
-            else expect(planned.json()).toEqual({ error: 'credential_scope_denied' });
+            else expect(planned.json()).toEqual({ error: 'credential_scope_denied', requestId: expect.any(String) });
             const applied = await mint('machines.setup.apply', applyInput);
             expect(applied.statusCode, applied.body).toBe(apply ? 200 : 403);
             if (apply) expect(ExternalActionExecutionAuthorizationV1Schema.parse(applied.json()).binding)
                 .toMatchObject({ actionId: 'machines.setup.apply', machineId: f.machine.id, admittedMachineRole: 'manage' });
-            else expect(applied.json()).toEqual({ error: 'credential_scope_denied' });
+            else expect(applied.json()).toEqual({ error: 'credential_scope_denied', requestId: expect.any(String) });
         } finally { await f.app.close(); }
     });
 
