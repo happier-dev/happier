@@ -1,4 +1,4 @@
-import { db } from "@/storage/db";
+import { inReadSnapshot } from "@/storage/inTx";
 import * as privacyKit from "privacy-kit";
 
 import {
@@ -48,13 +48,21 @@ export async function kvList(
         } : {}),
     };
 
-    const results = await db.userKVStore.findMany({
-        where,
-        orderBy: {
-            key: 'asc'
-        },
-        take: options?.limit
-    });
+    const results = await inReadSnapshot(
+        tx => tx.userKVStore.findMany({
+            where,
+            orderBy: {
+                key: 'asc',
+            },
+            take: options?.limit,
+            select: {
+                key: true,
+                value: true,
+                version: true,
+            },
+        }),
+        { singleStatementRead: true },
+    );
 
     return {
         items: results

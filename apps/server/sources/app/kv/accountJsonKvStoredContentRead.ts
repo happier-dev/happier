@@ -1,7 +1,7 @@
 import * as privacyKit from "privacy-kit";
 
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
-import { db } from "@/storage/db";
+import { inReadSnapshot } from "@/storage/inTx";
 import {
     assertAccountJsonKvMutationStoredContent,
     isAccountJsonKvKey,
@@ -17,15 +17,18 @@ export async function assertAccountJsonKvReadStoredContentMatchesAccount(
     const accountJsonItems = items.filter((item) => isAccountJsonKvKey(item.key));
     if (accountJsonItems.length === 0) return;
 
-    const account = await db.account.findUnique({
-        where: { id: accountId },
-        select: {
-            encryptionMode: true,
-            publicKey: true,
-            contentPublicKey: true,
-            contentPublicKeySig: true,
-        },
-    });
+    const account = await inReadSnapshot(
+        tx => tx.account.findUnique({
+            where: { id: accountId },
+            select: {
+                encryptionMode: true,
+                publicKey: true,
+                contentPublicKey: true,
+                contentPublicKeySig: true,
+            },
+        }),
+        { singleStatementRead: true },
+    );
     const currentness = account ? deriveAccountEncryptionCurrentnessFromRow(account) : null;
     if (!currentness || currentness.status !== "ready") {
         throw new AccountJsonKvStoredContentModeMismatchError();

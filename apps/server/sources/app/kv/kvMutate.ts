@@ -68,7 +68,11 @@ type UserKvStoreRow = Awaited<ReturnType<Tx["userKVStore"]["findUnique"]>>;
 
 /** A late CAS refusal must escape inTx so an earlier batch write rolls back. */
 export class UserKvMutationConflictError extends Error {
-    constructor(readonly accountId: string, readonly key: string) {
+    constructor(
+        readonly accountId: string,
+        readonly key: string,
+        readonly candidateKeys?: readonly string[],
+    ) {
         super("UserKVStore mutation lost its expected revision");
         this.name = "UserKvMutationConflictError";
     }
@@ -79,6 +83,17 @@ export async function readUserKvMutationConflict(error: unknown,
     validateCurrent?: (current: Readonly<{ key: string; value: Uint8Array | null; version: number }>) => Promise<void> | void,
 ): Promise<NonNullable<KVMutateResult["errors"]>[number] | null> {
     if (!(error instanceof UserKvMutationConflictError)) return null;
+    if (error.candidateKeys && error.candidateKeys.length > 1) {
+        const current = await db.userKVStore.findFirst({
+            where: { accountId: error.accountId, key: { in: [...error.candidateKeys] } },
+            orderBy: { key: "asc" },
+            select: { key: true, version: true, value: true },
+        });
+        const conflictKey = current?.key ?? error.key;
+        if (current) await validateCurrent?.({ key: conflictKey, version: current.version, value: current.value });
+        return { key: conflictKey, error: "version-mismatch", version: current?.version ?? -1,
+            value: current?.value ? privacyKit.encodeBase64(current.value) : null };
+    }
     const current = await db.userKVStore.findUnique({ where: { accountId_key: {
         accountId: error.accountId, key: error.key,
     } }, select: { version: true, value: true } });
@@ -160,8 +175,65 @@ export async function applyUserKvMutationsInTx(
     // the result below. Independent Accounts/keys remain independent writers.
     const writeOrder = mutations.map((mutation, index) => ({ mutation, index }))
         .sort(({ mutation: left }, { mutation: right }) => left.key < right.key ? -1 : left.key > right.key ? 1 : 0);
+    const keyCounts = new Map<string, number>();
+    for (const { mutation } of writeOrder) {
+        keyCounts.set(mutation.key, (keyCounts.get(mutation.key) ?? 0) + 1);
+    }
     const appliedVersionsByKey = new Map<string, number>();
-    for (const { mutation, index } of writeOrder) {
+    for (let cursor = 0; cursor < writeOrder.length; cursor++) {
+        const { mutation, index } = writeOrder[cursor]!;
+        if (mutation.version === -1 && keyCounts.get(mutation.key) === 1) {
+            let runEnd = cursor + 1;
+            while (
+                runEnd < writeOrder.length
+                && writeOrder[runEnd]!.mutation.version === -1
+                && keyCounts.get(writeOrder[runEnd]!.mutation.key) === 1
+            ) {
+                runEnd++;
+            }
+            if (runEnd - cursor >= 2) {
+                // Batch contiguous runs of distinct new-key inserts into O(1) SQL statements
+                // while preserving strict writeOrder lock ordering across mixed batches.
+                // Each UserKVStore insert binds at most 7 columns (id, accountId, key, value, version, createdAt, updatedAt).
+                for (const chunk of portableQueryChunks({
+                    values: writeOrder.slice(cursor, runEnd),
+                    bindingsPerValue: 7,
+                    fixedBindings: 0,
+                })) {
+                    await tx.userKVStore.createMany({
+                        data: chunk.map(({ mutation: item }) => ({
+                            accountId: ctx.uid,
+                            key: item.key,
+                            value: item.value
+                                ? privacyKit.decodeBase64(item.value)
+                                : null,
+                            version: item.initialVersion ?? 0,
+                        })),
+                    }).catch((error: unknown) => {
+                        if (isPrismaErrorCode(error, "P2002")) {
+                            throw new UserKvMutationConflictError(
+                                ctx.uid,
+                                chunk[0]!.mutation.key,
+                                chunk.map(({ mutation: item }) => item.key),
+                            );
+                        }
+                        throw error;
+                    });
+                    for (const { mutation: item, index: itemIndex } of chunk) {
+                        const version = item.initialVersion ?? 0;
+                        appliedVersionsByKey.set(item.key, version);
+                        results[itemIndex] = { key: item.key, version };
+                        changes[itemIndex] = {
+                            key: item.key,
+                            value: item.value,
+                            version,
+                        };
+                    }
+                }
+                cursor = runEnd - 1;
+                continue;
+            }
+        }
         if (mutation.version === -1) {
             const result = await tx.userKVStore.create({
                 data: {
@@ -316,11 +388,17 @@ async function kvMutateWithStoredContentPolicyInTx(
     mutations: KVMutation[],
     storedContentPolicy: KVMutationStoredContentPolicy,
 ): Promise<KVMutateResult> {
+        const existingMutationKeys = Array.from(new Set(
+            mutations.filter((mutation) => mutation.version !== -1).map((mutation) => mutation.key),
+        ));
         if (storedContentPolicy.kind === "regular") {
             for (const mutation of mutations) {
                 assertPublicGenericKvKey(mutation.key);
             }
-            const audience = await readTaskKvMutationAudienceInTx(tx, ctx.uid, mutations.map(mutation => mutation.key));
+            // Newly created keys (version === -1) have no grants yet; skip grant queries when absent.
+            const audience = existingMutationKeys.length > 0
+                ? await readTaskKvMutationAudienceInTx(tx, ctx.uid, existingMutationKeys)
+                : [];
             // Account admission stabilizes mode and declares the complete task
             // publication cohort; row CAS still owns every key revision.
             await acquireAccountChangePublicationLocksInTx(tx, [ctx.uid, ...audience], { includeSingleAccount: true });
@@ -397,8 +475,8 @@ async function kvMutateWithStoredContentPolicyInTx(
         }
 
         const uniqueKeys = Array.from(new Set(mutations.map((m) => m.key)));
-        if (storedContentPolicy.kind === "regular") {
-            await publishTaskKvMutationChangesInTx(tx, ctx.uid, uniqueKeys);
+        if (storedContentPolicy.kind === "regular" && existingMutationKeys.length > 0) {
+            await publishTaskKvMutationChangesInTx(tx, ctx.uid, existingMutationKeys);
         }
         const cursor = await markAccountChanged(tx, {
             accountId: ctx.uid, kind: 'kv', entityId: 'self', hint: { keys: uniqueKeys },

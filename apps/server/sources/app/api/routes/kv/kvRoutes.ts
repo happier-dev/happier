@@ -78,9 +78,9 @@ export function kvRoutes(app: Fastify) {
                 return reply.code(404).send({ error: 'Key not found' });
             }
             if (
-                containsCurrentAccountJsonKvStoredContent([result])
-                && !readAccountStoredContentCompatibilityForHttpRequest(request)
+                !readAccountStoredContentCompatibilityForHttpRequest(request)
                     .supportsCurrentProtocol
+                && containsCurrentAccountJsonKvStoredContent([result])
             ) {
                 await enforceCurrentAccountStoredContentCompatibilityForHttpRequest(
                     request,
@@ -142,9 +142,9 @@ export function kvRoutes(app: Fastify) {
         try {
             const result = await kvList({ uid: userId }, { prefix, limit, afterKey });
             if (
-                containsCurrentAccountJsonKvStoredContent(result.items)
-                && !readAccountStoredContentCompatibilityForHttpRequest(request)
+                !readAccountStoredContentCompatibilityForHttpRequest(request)
                     .supportsCurrentProtocol
+                && containsCurrentAccountJsonKvStoredContent(result.items)
             ) {
                 await enforceCurrentAccountStoredContentCompatibilityForHttpRequest(
                     request,
@@ -200,9 +200,9 @@ export function kvRoutes(app: Fastify) {
         try {
             const result = await kvBulkGet({ uid: userId }, keys);
             if (
-                containsCurrentAccountJsonKvStoredContent(result.values)
-                && !readAccountStoredContentCompatibilityForHttpRequest(request)
+                !readAccountStoredContentCompatibilityForHttpRequest(request)
                     .supportsCurrentProtocol
+                && containsCurrentAccountJsonKvStoredContent(result.values)
             ) {
                 await enforceCurrentAccountStoredContentCompatibilityForHttpRequest(
                     request,
