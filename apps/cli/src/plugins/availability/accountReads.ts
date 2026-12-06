@@ -2,7 +2,7 @@ import axios from '@/api/client/credentialAxios';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import type { StoredCredentials } from '@/persistence';
 import {
-    PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentsListActionOutputV1Schema,
+    PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadActionOutputV1Schema, PluginAvailabilityIntentsListActionOutputV1Schema,
     PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE, snapshotPluginReleaseFactsV1,
     type PluginAvailabilityIntentReadActionOutputV1,
 } from '@happier-dev/protocol/plugins/availability';
@@ -37,6 +37,13 @@ export function snapshotIntentRead(pluginId: string, response: PluginAvailabilit
     return Object.freeze({ ...response,
         release: response.release ? snapshotPluginReleaseFactsV1(response.release) : null,
     });
+}
+
+export async function readCurrentAccountPluginIntent(input: AccountReadBinding & Readonly<{ pluginId: string; omitDeclarations?: true }>) {
+    const response = PluginAvailabilityIntentReadActionOutputV1Schema.parse(await postAvailability(input,
+        PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'], { pluginId: input.pluginId,
+            ...(input.omitDeclarations ? { omitDeclarations: true } : {}) }));
+    return snapshotIntentRead(input.pluginId, response);
 }
 
 /** Exact named intent reads: one request per Availability page of the named set, never the Account census. */

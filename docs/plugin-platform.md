@@ -4072,6 +4072,12 @@ CAS and creates revision 1. The acknowledgement, subsequent reads, and change
 hint carry the same persisted revision. Earlier rows already at revision 0
 retain it and advance on their next write.
 
+The shared Account release selector supplies the selected declaration for
+Settings even while the release is disabled. Execution requires enablement.
+CLI Account Settings administration reads the selection and binds the Settings
+record with the admitted requester's Home and credentials. A selected portable
+release supplies its Settings declaration without a Machine installation.
+
 Portable artifacts use the SDK's existing universal CommonJS compiler (including
 its Node-builtin rejection), the UI's existing client executable module host,
 and the CLI's existing plugin module loader. Hermes compiles the app evaluator's

@@ -29,6 +29,10 @@ import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ArtifactHeaderMetadataV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { PluginAccountSettingsStorageUnavailableV1Schema } from '@happier-dev/protocol/plugins/settings/accountSettingsV1';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { requesterActionContext, type RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { createCliPluginAdministrationActionDeps } from '@/session/actions/cliActionDeps/pluginAdministration';
 
 const {
   daemonReply,
@@ -104,6 +108,24 @@ const credentials: Credentials = {
   token: 'account-token',
   encryption: { type: 'legacy', secret: new Uint8Array([1]) },
 };
+const localAccount = {
+  credentials: { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`, encryption: null },
+  serverUrl: 'https://api.example.test',
+};
+const emptyIntent = { status: 200, data: {
+  availabilityCursor: 42, hostingCapability: { enabled: false },
+  intent: null, release: null, packageAssets: [], uiArtifacts: [],
+} };
+function emptyAvailabilityRead(url: string, body: { pluginIds?: readonly string[] }) {
+  const path = new URL(url).pathname;
+  if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read']) return emptyIntent;
+  if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
+    const pluginIds = body.pluginIds ?? [];
+    return { status: 200, data: { availabilityCursor: 42, pluginIds, failedPluginIds: [],
+      intentReads: pluginIds.map(pluginId => ({ pluginId, response: emptyIntent.data })) } };
+  }
+  return undefined;
+}
 
 const target = {
   kind: 'daemon' as const,
@@ -156,6 +178,12 @@ beforeEach(() => {
   axiosGet.mockResolvedValue({ data: { machine: {
     id: target.machineId, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
   } } });
+  axiosPost.mockReset();
+  axiosPost.mockImplementation(async (url: string, body: { pluginIds?: readonly string[] }) => {
+    const reply = emptyAvailabilityRead(url, body);
+    if (reply) return reply;
+    throw new Error(`Unexpected Account POST ${new URL(url).pathname}`);
+  });
   vi.stubGlobal('fetch', async () => Response.json({ features: {}, capabilities: {
     serverIdentity: { serverIdentityId: target.serverIdentityId },
   } }));
@@ -511,12 +539,89 @@ describe('Plugin Settings administration declaration defaults', () => {
   });
 });
 
+it('gets and sets a disabled Account-only release with the admitted requester, refusing another person', async () => {
+  const pluginId = 'acme.account-only-settings';
+  const requester = { token: `header.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.signature`, encryption: null };
+  const custodian = { token: `header.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`, encryption: null };
+  readStoredCredentials.mockResolvedValue(custodian);
+  const serverUrl = 'https://requester.example.test';
+  const path = `/v1/account/plugin-settings/${pluginId}`;
+  const intentPath = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'];
+  const manifest = createPluginManifestV2Fixture({ id: pluginId, entrypoints: {}, contributes: { settings: [{
+    id: 'preferences', title: 'Preferences', scope: 'account', target: { kind: 'plugin' },
+    fields: [{ id: 'enabled', title: 'Enabled', schema: { type: 'boolean' } }],
+  }] } });
+  let value = false;
+  let revision = 7;
+  const checkRequester = (url: string, config: { headers: { Authorization: string } }) => {
+    expect(new URL(url).origin).toBe(serverUrl);
+    expect(config.headers.Authorization).toBe(`Bearer ${requester.token}`);
+  };
+  axiosGet.mockImplementation(async (url: string, config: { headers: { Authorization: string } }) => {
+    checkRequester(url, config);
+    if (new URL(url).pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+    expect(new URL(url).pathname).toBe(path);
+    return { status: 200, data: { status: 'present', revision, content: { t: 'plain', v: { v: 1, values: { enabled: value } } } } };
+  });
+  axiosPost.mockReset();
+  axiosPost.mockImplementation(async (url: string, body: unknown, config: { headers: { Authorization: string } }) => {
+    checkRequester(url, config);
+    if (new URL(url).pathname === intentPath) return { status: 200, data: {
+      availabilityCursor: 42, hostingCapability: { enabled: true, maxArtifactBytes: 1024, maxAccountBytes: 2048 },
+      intent: { pluginId, desiredVersion: '1.0.0', enabled: false, offlineUiHosting: 'disabled', writableCollections: [], revision: 'intent-1' },
+      release: { ref: { pluginId, version: '1.0.0' }, archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
+        normalizedManifest: manifest, collectionContracts: [], uiSlots: [],
+        packageAssetArchive: { archiveDigestSha256: `sha256:${'b'.repeat(64)}`, resources: [] } },
+      packageAssets: [], uiArtifacts: [],
+    } };
+    expect(new URL(url).pathname).toBe(path);
+    expect(body).toMatchObject({ expectedRevision: revision, content: { t: 'plain', v: { values: { enabled: true } } } });
+    value = true;
+    return { status: 200, data: { status: 'updated', revision: ++revision } };
+  });
+  const cli = createCliPluginAdministrationActionDeps({ credentials: custodian, serverHttpBaseUrl: 'https://custodian.example.test' }, {
+    approvalsStore: null, notSupported: () => { throw new Error('Unsupported'); },
+    readRecord: () => ({}), resolveCurrentSessionValue: async () => null,
+  });
+  const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...cli });
+  const input = { pluginId, scope: { kind: 'account' }, target: { kind: 'account' }, localId: 'enabled' };
+  const actionCaller = { kind: 'session' as const, sessionId: 'requester-session', starterDepth: 0, turnDepth: 0 };
+  function admittedContext(actionId: 'plugins.settings.get' | 'plugins.settings.set', accountId: string) {
+    const requestId = `settings-${actionId}`;
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: requestId, binding: {
+      accountId, custodianAccountId: 'custodian', serverIdentityId: 'requester-home', machineId: 'custodian-machine',
+      installationId: 'custodian-installation', admittedMachineRole: 'use', authentication: { kind: 'account', tokenEpoch: 0 },
+      accountEncryptionMode: 'plain', actionId, requestId, requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: 'custodian-machine' },
+    } });
+    if (accountId === 'requester') {
+      // Supply the private Account transport retained by ingress at the test boundary.
+      Object.defineProperty(authorization, 'requesterAccountProjection', { value: {
+        [requesterActionContext]: { authorization, credentials: requester, serverHttpBaseUrl: serverUrl,
+          isCurrent: async () => true, resolveEncryption: async () => null } satisfies RequesterAccountActionTransportContext,
+      } });
+    }
+    return { surface: 'mcp' as const, runtimeAccountId: accountId, actionCaller,
+      externalActionExecutionAuthorization: authorization, externalActionContinuation: true as const };
+  }
+  const read = await executor.execute('plugins.settings.get', input, admittedContext('plugins.settings.get', 'requester'));
+  expect(read, JSON.stringify(read)).toMatchObject({ ok: true, result: { data: { value: false, revision: '7' } } });
+  const write = await executor.execute('plugins.settings.set', { ...input, value: true, expectedRevision: '7' }, {
+    ...admittedContext('plugins.settings.set', 'requester'), bypassApprovals: true,
+  });
+  expect(write, JSON.stringify(write)).toMatchObject({ ok: true, result: { data: { revision: '8' } } });
+  const requests = axiosGet.mock.calls.length + axiosPost.mock.calls.length;
+  await expect(executor.execute('plugins.settings.get', input, admittedContext('plugins.settings.get', 'someone-else')))
+    .resolves.toMatchObject({ ok: false, errorCode: 'permission_denied' });
+  expect(axiosGet.mock.calls.length + axiosPost.mock.calls.length).toBe(requests);
+  expect(value).toBe(true);
+});
+
 it('reads a required Account setting from a committed plugin with no executable entrypoint', async () => {
   const happyHomeDir = await installDeclaredPlugin({ entrypoints: {}, contributes: { settings: [{
     id: 'general', version: 1, title: 'General', scope: 'account', target: { kind: 'plugin' },
     fields: [{ id: 'workspaceName', title: 'QA Workspace Name', schema: { type: 'string' }, required: true }],
   }] } });
-  readStoredCredentials.mockResolvedValue({ token: 'plain-settings-token', encryption: null });
   axiosGet.mockImplementation(async (url: string) => {
     const path = new URL(url).pathname;
     if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
@@ -531,9 +636,10 @@ it('reads a required Account setting from a committed plugin with no executable 
   Object.assign(configuration, { activeServerDir: happyHomeDir });
   resetInMemoryAccountSettingsContextForTests();
   try {
-    await expect(executePluginSettingsAdministrationAction({ actionId: 'plugins.settings.get', happyHomeDir, input: {
+    const result = await executePluginSettingsAdministrationAction({ actionId: 'plugins.settings.get', account: localAccount, happyHomeDir, input: {
       pluginId: 'acme.settings', scope: { kind: 'account' }, target: { kind: 'account' }, localId: 'workspaceName',
-    } })).resolves.toMatchObject({ ok: true, data: { localId: 'workspaceName', revision: '7', value: 'QA workspace' } });
+    } });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, data: { localId: 'workspaceName', revision: '7', value: 'QA workspace' } });
   } finally {
     Object.assign(configuration, { activeServerDir: originalActiveServerDir });
     resetInMemoryAccountSettingsContextForTests();
@@ -577,7 +683,9 @@ describe('Plugin Settings Account administration explicit binding', () => {
       throw new Error(`Unexpected Account request ${path}`);
     });
     axiosPost.mockReset();
-    axiosPost.mockImplementation(async (_url: string, body: { expectedRevision: number; content: { t: 'plain'; v: { values: Record<string, JsonValue> } } }) => {
+    axiosPost.mockImplementation(async (url: string, body: { pluginIds?: readonly string[]; expectedRevision: number; content: { t: 'plain'; v: { values: Record<string, JsonValue> } } }) => {
+      const available = emptyAvailabilityRead(url, body);
+      if (available) return available;
       if (body.expectedRevision !== revision) return { status: 200, data: { status: 'conflict', revision } };
       values = body.content.v.values;
       revision += 1;
@@ -591,12 +699,16 @@ describe('Plugin Settings Account administration explicit binding', () => {
   });
 
   function actionPort(): NonNullable<ActionExecutorDeps['pluginSettingsAdministrationAction']> {
-    const owner = executePluginSettingsAdministrationAction;
-    return Object.assign(async ({ actionId, input, context }: Parameters<NonNullable<ActionExecutorDeps['pluginSettingsAdministrationAction']>>[0]) =>
-      await owner({ actionId, input, happyHomeDir, signal: context.signal }), {
-      admitInput: async ({ actionId, input, context }: Parameters<NonNullable<ActionExecutorDeps['pluginSettingsAdministrationAction']>>[0]) =>
-        await owner.admitInput({ actionId, input, happyHomeDir, signal: context.signal }),
+    const { pluginSettingsAdministrationAction } = createCliPluginAdministrationActionDeps({ credentials: localAccount.credentials, happyHomeDir, serverHttpBaseUrl: localAccount.serverUrl }, {
+      approvalsStore: null, notSupported: () => { throw new Error('Unsupported'); },
+      readRecord: () => ({}), resolveCurrentSessionValue: async () => null,
     });
+    if (!pluginSettingsAdministrationAction) throw new Error('Settings action is unavailable');
+    return pluginSettingsAdministrationAction;
+  }
+
+  function executeAccountSettings(params: Parameters<typeof executePluginSettingsAdministrationAction>[0]) {
+    return executePluginSettingsAdministrationAction({ ...params, account: localAccount });
   }
 
   function settingsRecordWrites() {
@@ -716,7 +828,7 @@ describe('Plugin Settings Account administration explicit binding', () => {
       }
       return originalGet(url, ...args);
     });
-    const result = await executePluginSettingsAdministrationAction({
+    const result = await executeAccountSettings({
       actionId: 'plugins.settings.get', happyHomeDir, input,
     });
     expect(recordRead).toBe(true);
@@ -728,7 +840,7 @@ describe('Plugin Settings Account administration explicit binding', () => {
     ['lists the declared default when the same snapshot has no own value', false, 'https://declared.example'],
   ] as const)('%s', async (_contract, hasOwnEndpoint, endpoint) => {
     if (!hasOwnEndpoint) values = Object.fromEntries(Object.entries(values).filter(([key]) => key !== 'endpoint'));
-    const listed = await executePluginSettingsAdministrationAction({ actionId: 'plugins.settings.list', happyHomeDir,
+    const listed = await executeAccountSettings({ actionId: 'plugins.settings.list', happyHomeDir,
       input: { pluginId: input.pluginId, scope: input.scope, target: input.target } });
 
     expect(listed).toMatchObject({ ok: true, kind: 'plugins.settings.list', data: { revision: '7' } });
@@ -745,19 +857,19 @@ describe('Plugin Settings Account administration explicit binding', () => {
       [{ bindingServerIdentityId: null }, 'https://fallback.example'],
       [{}, 'https://fallback.example'],
     ] as const) {
-      await expect(executePluginSettingsAdministrationAction({ actionId: 'plugins.settings.get', happyHomeDir,
+      await expect(executeAccountSettings({ actionId: 'plugins.settings.get', happyHomeDir,
         input: { ...input, ...routing } })).resolves.toMatchObject({ ok: true, data: { value } });
     }
   });
 
   it('sets and resets only the requested server entry while preserving fallback and neighboring values', async () => {
-    await expect(executePluginSettingsAdministrationAction({ actionId: 'plugins.settings.set', happyHomeDir,
+    await expect(executeAccountSettings({ actionId: 'plugins.settings.set', happyHomeDir,
       input: { ...input, bindingServerIdentityId: 'srv_selected_1', value: 'https://changed.example', expectedRevision: '7' } }))
       .resolves.toMatchObject({ ok: true, data: { revision: '8' } });
     expect(values).toEqual({ endpoint: 'https://fallback.example', endpointByServer: {
       srv_selected_1: 'https://changed.example', srv_neighbor_1: 'https://neighbor.example',
     }, other: true });
-    await expect(executePluginSettingsAdministrationAction({ actionId: 'plugins.settings.reset', happyHomeDir,
+    await expect(executeAccountSettings({ actionId: 'plugins.settings.reset', happyHomeDir,
       input: { ...input, bindingServerIdentityId: 'srv_selected_1', expectedRevision: '8' } }))
       .resolves.toMatchObject({ ok: true, data: { revision: '9' } });
     expect(values).toEqual({ endpoint: 'https://fallback.example', endpointByServer: {
@@ -766,7 +878,7 @@ describe('Plugin Settings Account administration explicit binding', () => {
   });
 
   it('refuses a stale bound mutation instead of replacing a newer map', async () => {
-    await expect(executePluginSettingsAdministrationAction({ actionId: 'plugins.settings.set', happyHomeDir,
+    await expect(executeAccountSettings({ actionId: 'plugins.settings.set', happyHomeDir,
       input: { ...input, bindingServerIdentityId: 'srv_selected_1', value: 'https://changed.example', expectedRevision: '6' } }))
       .resolves.toMatchObject({ ok: false, errorCode: 'plugin_settings_revision_conflict' });
     expect(settingsRecordWrites()).toEqual([]);
@@ -774,11 +886,11 @@ describe('Plugin Settings Account administration explicit binding', () => {
   });
 
   it('sets and resets explicit fallback without removing server overrides', async () => {
-    await expect(executePluginSettingsAdministrationAction({ actionId: 'plugins.settings.set', happyHomeDir,
+    await expect(executeAccountSettings({ actionId: 'plugins.settings.set', happyHomeDir,
       input: { ...input, bindingServerIdentityId: null, value: 'https://changed-fallback.example' } }))
       .resolves.toMatchObject({ ok: true });
     expect(values.endpoint).toBe('https://changed-fallback.example');
-    await expect(executePluginSettingsAdministrationAction({ actionId: 'plugins.settings.reset', happyHomeDir,
+    await expect(executeAccountSettings({ actionId: 'plugins.settings.reset', happyHomeDir,
       input: { ...input, bindingServerIdentityId: null } })).resolves.toMatchObject({ ok: true });
     expect(values).toEqual({ endpointByServer: {
       srv_selected_1: 'https://selected.example', srv_neighbor_1: 'https://neighbor.example',
@@ -795,7 +907,7 @@ describe('Plugin Settings Account administration explicit binding', () => {
       }
       return await get(url, config);
     });
-    await expect(executePluginSettingsAdministrationAction({ actionId: 'plugins.settings.set', happyHomeDir,
+    await expect(executeAccountSettings({ actionId: 'plugins.settings.set', happyHomeDir,
       input: { ...input, bindingServerIdentityId: 'srv_selected_1', value: 'https://changed.example' } }))
       .resolves.toMatchObject({ ok: false, errorCode: 'plugin_settings_revision_conflict' });
     expect(settingsRecordWrites()).toEqual([]);
@@ -803,13 +915,13 @@ describe('Plugin Settings Account administration explicit binding', () => {
   });
 
   it('validates the visible field before writing its backing map', async () => {
-    await expect(executePluginSettingsAdministrationAction({ actionId: 'plugins.settings.set', happyHomeDir,
+    await expect(executeAccountSettings({ actionId: 'plugins.settings.set', happyHomeDir,
       input: { ...input, bindingServerIdentityId: 'srv_selected_1', value: '' } })).resolves.toMatchObject({ ok: false });
     expect(settingsRecordWrites()).toEqual([]);
   });
 
   it.each(['srv_selected_1', null])('refuses explicit server binding %s on an ordinary field without writing', async (bindingServerIdentityId) => {
-    await expect(executePluginSettingsAdministrationAction({ actionId: 'plugins.settings.set', happyHomeDir,
+    await expect(executeAccountSettings({ actionId: 'plugins.settings.set', happyHomeDir,
       input: { ...input, localId: 'other', bindingServerIdentityId, value: false } }))
       .resolves.toMatchObject({ ok: false });
     expect(settingsRecordWrites()).toEqual([]);

@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadActionOutputV1Schema,
+import { PluginAvailabilityActionHttpPathsV1,
     PluginAvailabilityUiArtifactReadActionInputV1Schema, PluginAvailabilityUiArtifactReadActionOutputV1Schema,
     PluginAvailabilityIntentsListActionOutputV1Schema, PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE,
     PluginAvailabilityIntentSetActionInputV1Schema, PluginAvailabilityIntentSetActionOutputV1Schema,
@@ -14,7 +14,7 @@ import type { PluginUiArtifactsManifestEntryV2 } from '@happier-dev/protocol/plu
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import {
-    assertIntentPage, postAvailability, readNamedAccountPluginIntentReads, snapshotIntentRead,
+    assertIntentPage, postAvailability, readCurrentAccountPluginIntent, readNamedAccountPluginIntentReads,
     type AccountReadBinding, type AccountPluginDeclarationCensus,
 } from '@/plugins/availability/accountReads';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -51,19 +51,12 @@ function missingHostedAccountArtifact(read: PluginAvailabilityIntentReadActionOu
     return accountArtifactUnavailable('Connect a Machine with the selected plugin version installed and trusted. Wait for artifact hosting to finish, then try again.');
 }
 
-async function readIntent(input: AccountReadBinding & Readonly<{ pluginId: string; omitDeclarations?: true }>) {
-    const response = PluginAvailabilityIntentReadActionOutputV1Schema.parse(await postAvailability(input,
-        PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'], { pluginId: input.pluginId,
-            ...(input.omitDeclarations ? { omitDeclarations: true } : {}) }));
-    return snapshotIntentRead(input.pluginId, response);
-}
-
 /** Preserves the Account selection and hosting contract while changing only enablement. */
 export async function setCurrentAccountPluginEnabled(input: AccountReadBinding & Readonly<{
     pluginId: string; enabled: boolean;
     managedResourceDispositions?: import('@happier-dev/protocol/machines/managed/managedDependencyV1').ManagedResourceDispositionV1[];
 }>) {
-    const { intent } = await readIntent({ ...input, omitDeclarations: true });
+    const { intent } = await readCurrentAccountPluginIntent({ ...input, omitDeclarations: true });
     const body = PluginAvailabilityIntentSetActionInputV1Schema.parse({
         pluginId: input.pluginId, enabled: input.enabled,
         desiredVersion: intent?.desiredVersion ?? null,
@@ -128,7 +121,7 @@ export async function readCurrentAccountPluginEnablementIntents(input: AccountRe
 export async function readCurrentAccountPluginExecutionSelection(input: AccountReadBinding & Readonly<{
     pluginId: string; bundled?: AccountBundledSelection;
 }>): Promise<PluginAccountExecutionSelectionV1> {
-    const intentRead = await readIntent({ ...input, omitDeclarations: true });
+    const intentRead = await readCurrentAccountPluginIntent({ ...input, omitDeclarations: true });
     const selection = resolvePluginAccountExecutionSelectionV1({ pluginId: input.pluginId, intentRead,
         ...(input.bundled ? { bundled: input.bundled } : {}) });
     // Only the policy owner's no-selection result needs host bundled facts.
@@ -227,7 +220,7 @@ export async function resolveAccountPluginActivationSources(input: AccountPlugin
                 retired.add(pluginId);
                 return false;
             }
-            const read = await readIntent({ ...input, pluginId, omitDeclarations: true, ...(signal ? { signal } : {}) });
+            const read = await readCurrentAccountPluginIntent({ ...input, pluginId, omitDeclarations: true, ...(signal ? { signal } : {}) });
             const next = resolvePluginAccountExecutionSelectionV1({ pluginId, intentRead: read,
                 ...(admitted.bundled ? { bundled: admitted.bundled } : {}) });
             if (await input.isCredentialCurrent?.() === false || !isCurrent(pluginId) || next.kind !== 'available'

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { DaemonContributionRegistryProjectionDescribeRequestSchema, DaemonContributionRegistryProjectionDescribeResponseSchema, DaemonPluginSettingsGetRequestSchema, DaemonPluginSettingsGetResponseSchema, DaemonPluginSettingsSetRequestSchema, DaemonPluginSettingsSetResponseSchema, DaemonPluginSecretDeleteRequestSchema, DaemonPluginSecretDeleteResponseSchema, DaemonPluginSecretStatusRequestSchema, DaemonPluginSecretStatusResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { PluginSettingsAdministrationActionInputSchemasV1, PluginSettingsAdministrationActionOutputV1Schema } from '@happier-dev/protocol/plugins/settingsAdministration';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { selectPluginAccountReleaseV1 } from '@happier-dev/protocol/plugins/availability';
 import { readPluginSettingBoundValueV1, resolvePluginSettingBoundSetV1, resolvePluginSettingBoundResetV1 } from '@happier-dev/protocol/plugins/contributions/settings';
 import type { PluginProjectedSettingsFieldV2, PluginProjectedSettingsV2, PluginSettingFieldV2, PluginSettingsAdministrationActionIdV1, PluginSettingsAdministrationActionOutputV1, PluginSettingsAdministrationDaemonTargetV1, PluginSettingsAdministrationTargetV1, ActionExecutorContext, ActionExecuteFailure } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -13,14 +14,13 @@ import type { ScopedSettingsService, SettingsSnapshot } from '@happier-dev/plugi
 import { resolvePluginInvocationLogTarget } from '@/cli/commands/pluginInvocationLogsMachine';
 import { readStoredCredentials } from '@/persistence';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readCurrentAccountPluginIntent, type AccountReadBinding } from '@/plugins/availability/accountReads';
 import { createAccountPluginSecretCustodyRouter } from '@/plugins/runtime/context/accountPluginSecretCustody';
 import { collectDeclaredPluginSecrets } from '@/plugins/runtime/context/declaredPluginSecrets';
 import { createAccountPluginSettingsRecordStorage } from '@/plugins/runtime/context/accountPluginSettingsRecordStorage';
-import {
-  createAccountSettingsBackedSettingsRecordStore,
-  createRoutedPluginSettingsRecordStore,
-  createStablePluginSettingsHost,
-} from '@/plugins/runtime/invocation/services/settings';
+import { createProductionPluginSettingsHostFactory } from '@/plugins/runtime/invocation/services/settingsHost';
 import { createStablePluginEventsBroker } from '@/plugins/runtime/invocation/services/events';
 import { resolveMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { resolveNotificationChannelSettingsContributions } from '@/plugins/settings/notificationChannelSettings';
@@ -49,10 +49,16 @@ type PluginSettingsAdministrationActionParams = Readonly<{
   actionId: PluginSettingsAdministrationActionIdV1;
   input: unknown;
   happyHomeDir?: string;
-  /** Canonical host-stamped Action provenance; never derived from Action input. */
-  actionCaller?: ActionExecutorContext['actionCaller'];
+  account?: AccountSettingsBinding;
+  context?: SettingsRequesterContext;
   signal?: AbortSignal;
 }>;
+
+type AccountSettingsBinding = Omit<AccountReadBinding, 'signal'> & Readonly<{
+  isCurrent?: () => boolean | Promise<boolean>;
+}>;
+type SettingsRequesterContext = Pick<ActionExecutorContext,
+  'externalActionExecutionAuthorization' | 'externalActionCredential' | 'runtimeAccountId'>;
 
 export type ExecutePluginSettingsAdministrationAction = (
   (params: PluginSettingsAdministrationActionParams) => Promise<PluginSettingsAdministrationActionOutputV1>
@@ -117,6 +123,8 @@ async function normalizeFailure(error: unknown): Promise<Readonly<{ code: string
       return { code, message: 'Plugin Settings action input is invalid.' };
     case 'not_authenticated':
       return { code, message: 'Sign in before administering Plugin Settings.' };
+    case 'permission_denied':
+      return { code, message: 'Plugin Settings require the requesting Account.' };
     case 'plugin_settings_revision_conflict':
       return { code, message: 'Plugin Settings changed before this mutation could be applied.' };
     case 'plugin_secret_revision_conflict':
@@ -127,7 +135,7 @@ async function normalizeFailure(error: unknown): Promise<Readonly<{ code: string
     case 'plugin_settings_daemon_unsupported':
       return { code, message: 'The selected daemon does not support Plugin Settings administration.' };
     case 'plugin_settings_target_not_current':
-      return { code, message: 'The selected daemon is no longer the current exact target.' };
+      return { code, message: 'The selected Plugin Settings target is no longer current.' };
     case 'plugin_settings_unknown_key':
       return { code, message: 'That Plugin Setting is not declared for the selected scope.' };
     case 'plugin_secret_undeclared':
@@ -467,6 +475,8 @@ function projectAccountSettingsAdministrationSnapshot(params: Readonly<{
 
 async function accountSettingsService(params: Readonly<{
   pluginId: string;
+  account?: AccountSettingsBinding;
+  context?: SettingsRequesterContext;
   happyHomeDir?: string;
   signal?: AbortSignal;
 }>): Promise<Readonly<{
@@ -475,18 +485,37 @@ async function accountSettingsService(params: Readonly<{
   fieldsById: ReadonlyMap<string, PluginSettingFieldV2>;
 }>> {
   assertCurrent(params.signal);
-  const registry = await resolveMergedContributionRegistry({
-    ...(params.happyHomeDir ? { happyHomeDir: params.happyHomeDir } : {}),
-  });
-  assertCurrent(params.signal);
-  const declaration = registry.pluginDeclarations?.find((candidate) => candidate.pluginId === params.pluginId);
-  if (!declaration) {
-    administrationError('plugin_settings_unavailable', 'The requested plugin is not installed.');
+  const authorization = params.context?.externalActionExecutionAuthorization;
+  const requester = readRequesterAccountActionTransportContext(authorization);
+  const account = requester ? {
+    credentials: requester.credentials, serverUrl: requester.serverHttpBaseUrl, isCurrent: () => requester.isCurrent(),
+  } : params.account;
+  if (!account) administrationError('not_authenticated', 'Authentication is required.');
+  const requesterId = authorization?.binding.accountId ?? params.context?.externalActionCredential?.accountId
+    ?? params.context?.runtimeAccountId;
+  if (requesterId && requesterId !== (requester?.authorization.binding.accountId ?? readAccountIdFromToken(account.credentials.token))) {
+    administrationError('permission_denied', 'Account credentials do not belong to the requester.');
   }
-  const admission = admitLocalSettingsDeclarations({ settings: [
-    ...(registry.settings ?? []),
-    ...resolveNotificationChannelSettingsContributions(registry.notificationChannels ?? []),
-  ], pluginId: params.pluginId });
+  if (await account.isCurrent?.() === false) {
+    administrationError('plugin_settings_target_not_current', 'The requesting Account is no longer current.');
+  }
+  const intentRead = await readCurrentAccountPluginIntent({ ...account, pluginId: params.pluginId,
+    omitDeclarations: true, ...(params.signal ? { signal: params.signal } : {}) });
+  const release = selectPluginAccountReleaseV1({ pluginId: params.pluginId, intentRead, purpose: 'declaration' });
+  if (typeof release === 'string') {
+    administrationError('plugin_settings_unavailable', 'The selected plugin declaration is unavailable.');
+  }
+  const accountStorageDependencies = {
+    readCredentials: async () => account.credentials,
+    resolveBaseUrl: () => account.serverUrl,
+  };
+  const source = release ? {
+    version: release.normalizedManifest.version,
+    settings: (release.normalizedManifest.contributes.settings ?? [])
+      .map(definition => ({ pluginId: params.pluginId, definition })),
+  } : await readLocalAccountSettingsDeclaration(params, accountStorageDependencies);
+  assertCurrent(params.signal);
+  const admission = admitLocalSettingsDeclarations({ settings: source.settings, pluginId: params.pluginId });
   if (admission.declarations.length === 0 && admission.errors[0]) throw admission.errors[0];
   const declarations = admission.declarations.map(declaration => Object.freeze({
     pluginId: declaration.pluginId, contribution: declaration.definition,
@@ -498,18 +527,17 @@ async function accountSettingsService(params: Readonly<{
         : []
     ))
   )));
-  const host = createStablePluginSettingsHost({
-    declarations,
-    recordStore: createRoutedPluginSettingsRecordStore([
-      createAccountSettingsBackedSettingsRecordStore(
-        createAccountPluginSettingsRecordStorage(),
-      ),
-    ]),
+  const host = createProductionPluginSettingsHostFactory({
+    accountScoped: true,
+    accountSettingsRecordAdapter: createAccountPluginSettingsRecordStorage({
+      ...accountStorageDependencies,
+      isCurrentAccount: () => account.isCurrent?.() ?? true,
+    }),
     broker: createStablePluginEventsBroker(),
-  });
+  })(declarations);
   const signal = signalFor(params.signal);
   const service = host.bind({
-    plugin: { id: params.pluginId, version: declaration.manifest.version },
+    plugin: { id: params.pluginId, version: source.version },
     contribution: { id: 'settings-administration', qualifiedId: `${params.pluginId}/settings-administration` },
     occurrenceId: randomUUID(),
     correlationId: randomUUID(),
@@ -528,16 +556,22 @@ async function accountSettingsService(params: Readonly<{
   });
 }
 
-async function initializeAccountSettings(signal?: AbortSignal): Promise<void> {
-  const credentials = await currentCredentials(signal);
-  await bootstrapAccountSettingsContext({
-    credentials,
-    mode: 'blocking',
-    refresh: 'force',
-    honorAccountSettingsModeEnv: false,
-    shouldCommit: () => !signal?.aborted,
+async function readLocalAccountSettingsDeclaration(
+  params: Readonly<{ pluginId: string; happyHomeDir?: string; signal?: AbortSignal }>,
+  accountStorageDependencies: Readonly<{ readCredentials: () => Promise<StoredCredentials>; resolveBaseUrl: () => string }>,
+) {
+  const registry = await resolveMergedContributionRegistry({
+    ...(params.happyHomeDir ? { happyHomeDir: params.happyHomeDir } : {}),
+    accountStorageDependencies,
+    ...(params.signal ? { signal: params.signal } : {}),
   });
-  assertCurrent(signal);
+  const declaration = registry.pluginDeclarations?.find(candidate => candidate.pluginId === params.pluginId);
+  if (!declaration) administrationError('plugin_settings_unavailable', 'The requested plugin is not installed.');
+  return {
+    version: declaration.manifest.version,
+    settings: [...(registry.settings ?? []),
+      ...resolveNotificationChannelSettingsContributions(registry.notificationChannels ?? [])],
+  };
 }
 
 async function currentSecretDeclaration(params: Readonly<{
@@ -665,6 +699,8 @@ function requireDaemonSecretTarget(input: ParsedActionInput): PluginSettingsAdmi
 
 async function resolveSettingsOwner(params: Readonly<{
   input: ParsedActionInput;
+  account?: AccountSettingsBinding;
+  context?: SettingsRequesterContext;
   happyHomeDir?: string;
   signal?: AbortSignal;
 }>) {
@@ -683,6 +719,8 @@ async function resolveSettingsOwner(params: Readonly<{
   }
   const account = await accountSettingsService({
     pluginId: params.input.pluginId,
+    ...(params.account ? { account: params.account } : {}),
+    ...(params.context ? { context: params.context } : {}),
     ...(params.happyHomeDir ? { happyHomeDir: params.happyHomeDir } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
   });
@@ -719,6 +757,8 @@ function requireNonSecretAccountField(
 async function executeSettingsAction(params: Readonly<{
   actionId: PluginSettingsAdministrationActionIdV1;
   input: ParsedActionInput;
+  account?: AccountSettingsBinding;
+  context?: SettingsRequesterContext;
   happyHomeDir?: string;
   signal?: AbortSignal;
 }>): Promise<PluginSettingsAdministrationActionOutputV1> {
@@ -786,7 +826,6 @@ async function executeSettingsAction(params: Readonly<{
   const { account, scoped } = owner;
   const { service } = account;
   if (params.actionId === 'plugins.settings.list') {
-    await initializeAccountSettings(params.signal);
     const snapshot = await service.snapshot({ ...(params.signal ? { signal: params.signal } : {}) });
     const projection = projectAccountSettingsAdministrationSnapshot({
       descriptors: service.describe(),
@@ -800,7 +839,6 @@ async function executeSettingsAction(params: Readonly<{
   }
   const localId = requireLocalId(params.input);
   const { descriptor, binding } = requireNonSecretAccountField(account, params.input);
-  await initializeAccountSettings(params.signal);
   if (params.input.bindingServerIdentityId !== undefined) {
     const snapshot = await service.snapshot({ ...(params.signal ? { signal: params.signal } : {}) });
     const bound = { values: snapshot.values, field: { key: localId, binding },
@@ -987,6 +1025,8 @@ export const executePluginSettingsAdministrationAction: ExecutePluginSettingsAdm
     return await (isSecretAction ? executeSecretAction : executeSettingsAction)({
       actionId: params.actionId,
       input,
+      ...(params.account ? { account: params.account } : {}),
+      ...(params.context ? { context: params.context } : {}),
       ...(params.happyHomeDir ? { happyHomeDir: params.happyHomeDir } : {}),
       ...(params.signal ? { signal: params.signal } : {}),
     });

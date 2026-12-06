@@ -38,11 +38,29 @@ export type PluginAccountExecutionSelectionV1 =
       code: 'plugin_disabled' | 'plugin_release_unavailable' | 'plugin_account_execution_unavailable';
     }>;
 
-/**
- * One Account selection policy for invoking hosts. Acquisition validates and
- * snapshots canonical release facts; callers prove the captured Account read is
- * loaded. This policy runs afresh without repeating that immutable acquisition.
+/** Resolve the selected release from a validated, requester-scoped Account read.
+ * A disabled selection still supplies its declaration for Settings recovery.
  */
+export function selectPluginAccountReleaseV1(input: Readonly<{
+  pluginId: string;
+  intentRead: PluginAccountAvailabilityIntentReadResponseV1 | null;
+  purpose?: 'declaration';
+}>): PluginReleaseFactsV1 | 'plugin_disabled' | 'plugin_release_unavailable' | null {
+  const intent = input.intentRead?.intent;
+  if (intent && intent.pluginId !== input.pluginId) {
+    return 'plugin_release_unavailable';
+  }
+  if (intent?.enabled === false && (input.purpose !== 'declaration' || !intent.desiredVersion)) {
+    return 'plugin_disabled';
+  }
+  if (!intent?.desiredVersion) return null;
+  const release = input.intentRead?.release;
+  if (!release || release.ref.pluginId !== input.pluginId || release.ref.version !== intent.desiredVersion) {
+    return 'plugin_release_unavailable';
+  }
+  return release;
+}
+
 export function resolvePluginAccountExecutionSelectionV1(input: Readonly<{
   pluginId: string;
   intentRead: PluginAccountAvailabilityIntentReadResponseV1 | null;
@@ -52,16 +70,9 @@ export function resolvePluginAccountExecutionSelectionV1(input: Readonly<{
     custodyId: string;
   }>;
 }>): PluginAccountExecutionSelectionV1 {
-  const intent = input.intentRead?.intent;
-  if (intent && intent.pluginId !== input.pluginId) {
-    return { kind: 'unavailable', code: 'plugin_release_unavailable' };
-  }
-  if (intent?.enabled === false) return { kind: 'unavailable', code: 'plugin_disabled' };
-  if (intent?.desiredVersion) {
-    const release = input.intentRead?.release;
-    if (!release || release.ref.pluginId !== input.pluginId || release.ref.version !== intent.desiredVersion) {
-      return { kind: 'unavailable', code: 'plugin_release_unavailable' };
-    }
+  const release = selectPluginAccountReleaseV1(input);
+  if (typeof release === 'string') return { kind: 'unavailable', code: release };
+  if (release) {
     const sourceCustody: PluginSourceCustodyV1 = Object.freeze({
       kind: 'account_release', pluginId: release.ref.pluginId,
       version: release.ref.version, archiveDigestSha256: release.archiveDigestSha256,

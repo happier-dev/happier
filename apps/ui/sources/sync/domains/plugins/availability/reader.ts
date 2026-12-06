@@ -16,7 +16,7 @@ import {
     isExactPluginMachineMaterializationReleaseCorrespondenceV1,
     isPluginUiReleaseSlotCompatibleWithArtifactLinkV1,
     snapshotPluginReleaseFactsV1,
-    resolvePluginAccountExecutionSelectionV1,
+    resolvePluginAccountExecutionSelectionV1, selectPluginAccountReleaseV1,
     createPluginAccountBundledSelectionV1,
     type PluginAccountExecutionSelectionV1,
 } from '@happier-dev/protocol/plugins/availability';
@@ -1238,15 +1238,8 @@ function readCurrentReleaseAdmission(
     }
     const response = projections[0]!.response;
     const intent = response.intent;
-    const release = response.release;
-    if (
-        !intent
-        || !intent.desiredVersion
-        || intent.pluginId !== pluginId
-        || !release
-        || release.ref.pluginId !== pluginId
-        || release.ref.version !== intent.desiredVersion
-    ) {
+    const release = selectPluginAccountReleaseV1({ pluginId, intentRead: response, purpose: 'declaration' });
+    if (!intent || !release || typeof release === 'string') {
         return Object.freeze({ kind: 'unavailable', code: 'artifact_not_current' });
     }
     return Object.freeze({

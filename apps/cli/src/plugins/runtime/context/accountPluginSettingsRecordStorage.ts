@@ -360,7 +360,9 @@ export function createAccountPluginSettingsRecordStorage(params: Readonly<{
 
     return Object.freeze({
         isAvailable() {
-            return getActiveAccountSettingsSnapshot() !== null;
+            // A captured Account has its own readiness and does not need the process's Settings publication.
+            return (params.readCredentials !== undefined && params.isCurrentAccount !== undefined)
+                || getActiveAccountSettingsSnapshot() !== null;
         },
         bindOperation,
         watchRecord(model: StablePluginSettingsModel, listener: (hint: Readonly<{ revision?: number }>) => void) {

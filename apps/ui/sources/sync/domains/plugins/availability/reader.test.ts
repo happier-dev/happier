@@ -2647,6 +2647,10 @@ describe('Plugin Account Availability reader', () => {
             availabilityCursor: 42,
             declaration: response.release.normalizedManifest,
         });
+        expect(reader.readCurrentAccountExecution('com.acme.fixture')).toMatchObject({
+            kind: 'unavailable',
+            code: 'plugin_disabled',
+        });
     });
 
     it('admits the current Account release selection with its CAS revision even while the release is disabled', () => {

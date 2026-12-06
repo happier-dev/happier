@@ -24,7 +24,7 @@ export type CliPluginAdministrationActionDeps = Pick<ActionExecutorDeps, 'plugin
   >;
 }>;
 export function createCliPluginAdministrationActionDeps(
-  params: Pick<CliActionDepsParams, 'credentials' | 'externalSessionPluginAdmissionOwner' | 'happyHomeDir' | 'pluginChangeService' | 'revalidatePluginActionCallerMaterialization' | 'savedSecretOperationContext' | 'serverHttpBaseUrl'>,
+  params: Pick<CliActionDepsParams, 'credentials' | 'externalSessionPluginAdmissionOwner' | 'happyHomeDir' | 'isCredentialCurrent' | 'pluginChangeService' | 'revalidatePluginActionCallerMaterialization' | 'savedSecretOperationContext' | 'serverHttpBaseUrl'>,
   { approvalsStore, notSupported, readRecord, resolveCurrentSessionValue }: Readonly<{
     approvalsStore: ReturnType<typeof createCliApprovalsArtifactStore> | null;
     notSupported: () => never;
@@ -33,6 +33,13 @@ export function createCliPluginAdministrationActionDeps(
   }>,
 ): CliPluginAdministrationActionDeps {
   const pluginChangeService = params.pluginChangeService;
+  const settingsRequest = ({ actionId, input, context }: Parameters<NonNullable<ActionExecutorDeps['pluginSettingsAdministrationAction']>>[0]) => ({
+    actionId, input, context, happyHomeDir: params.happyHomeDir, signal: context.signal,
+    ...(params.credentials ? { account: { credentials: params.credentials,
+      serverUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
+      ...(params.isCredentialCurrent ? { isCurrent: params.isCredentialCurrent } : {}),
+    } } : {}),
+  });
   const decideChange: NonNullable<NonNullable<Parameters<typeof decideUserPluginChange>[1]>['decideChange']> | undefined =
     pluginChangeService ? (decision, options) => pluginChangeService.decidePluginChange(decision, options?.signal) : undefined;
   const pluginChangeServices = pluginChangeService ? {
@@ -157,29 +164,13 @@ pluginsDevLoopAction: async ({ actionId, input, context }) => {
       };
       return params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, operation) : operation();
     },
-pluginSettingsAdministrationAction: Object.assign(async ({ actionId, input, context }: Parameters<NonNullable<ActionExecutorDeps['pluginSettingsAdministrationAction']>>[0]) => {
+    pluginSettingsAdministrationAction: Object.assign(async (request: Parameters<NonNullable<ActionExecutorDeps['pluginSettingsAdministrationAction']>>[0]) => {
       const { executePluginSettingsAdministrationAction } = await import("@/plugins/settings/administration");
-      return (
-      await executePluginSettingsAdministrationAction({
-        actionId,
-        input,
-        happyHomeDir: params.happyHomeDir,
-        ...(context.actionCaller ? { actionCaller: context.actionCaller } : {}),
-        ...(context.signal ? { signal: context.signal } : {}),
-      })
-    );
+      return await executePluginSettingsAdministrationAction(settingsRequest(request));
     }, {
-      admitInput: async ({ actionId, input, context }: Parameters<NonNullable<ActionExecutorDeps['pluginSettingsAdministrationAction']>>[0]) => {
+      admitInput: async (request: Parameters<NonNullable<ActionExecutorDeps['pluginSettingsAdministrationAction']>>[0]) => {
         const { executePluginSettingsAdministrationAction } = await import("@/plugins/settings/administration");
-        return (
-        await executePluginSettingsAdministrationAction.admitInput({
-          actionId,
-          input,
-          happyHomeDir: params.happyHomeDir,
-          ...(context.actionCaller ? { actionCaller: context.actionCaller } : {}),
-          ...(context.signal ? { signal: context.signal } : {}),
-        })
-      );
+        return await executePluginSettingsAdministrationAction.admitInput(settingsRequest(request));
       },
     }),
 pluginPermissionGrantAction: async (args) => pluginPermissionGrantAction
