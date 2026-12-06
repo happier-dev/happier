@@ -9265,13 +9265,20 @@ Erasing the Account that owns a settled Receipt’s Artifact also clears
 recorded outcome, with details unavailable. Reload the Protocol, SDK, CLI and UI
 Receipt readers with the server. The actor filter still takes an Account ID.
 A typed database failure in the final deletion transaction preserves that partial
-result after the retirement transaction committed. Revocation is immediate. An
-active Home owner resumes cleanup through `home.accounts.delete` for the same
-Account; repeating completed deletion returns `deleted`. Recovery-key sign-in
-does not reactivate a disabled Account. No worker, timer or automatic retry is added.
-If a managed resource is reported after retirement, the same partial result
-preserves its custody. The next Home-owner request reviews its current resource
-identity before erasure can continue; preflight review retains its full resource list.
+result after the retirement transaction committed. Revocation is immediate.
+Self-erasure records its admitted intent and reviewed managed-resource dispositions
+in the retirement transaction. The existing retention worker retries the same
+erasure owner at startup and on its regular sweep. It needs no signed-in device
+or recovery key. Blob locators stay available for retry, and physical deletion
+clears the intent in the same commit as the Account. The Home's age-based
+retention settings do not govern this already admitted deletion.
+
+An active Home owner can still resume cleanup through `home.accounts.delete`.
+This is the recovery path for Accounts retired by earlier builds and for
+administrative erasures that stop after retirement. Repeating completed
+administrative deletion returns `deleted`. If a managed resource changes after
+retirement, its custody is preserved until an authorized Home owner reviews the
+current resource and explicitly accepts responsibility.
 The existing status-only retirement receipt admits these results for
 `account.delete` and `home.accounts.delete`, so a Home owner deleting their own
 Account can receive the acknowledgement without disclosing old Account data.
@@ -9280,8 +9287,10 @@ This is an unreleased development-contract cut: matching Server, Protocol and UI
 readers reload together. The prior strict self-erasure response rejects the partial
 status; the scoped-clean `../0.2` frontier at
 `afd83d1e5bc594c624f6caa9546028b74a75de54` has no corresponding self-erasure
-endpoint or result schema. No persisted format, migration, wire epoch or adapter
-is introduced.
+endpoint or result schema. Pending self-erasure uses a versioned key in the
+existing server metadata table. A disabled Account without that key is never
+eligible for unattended deletion. There is no schema migration, API shape change,
+wire epoch or client adapter.
 
 The development Account-erasure transaction preserves direct grants that the erased
 Account authored on somebody else's Session. The canonical grant service reassigns

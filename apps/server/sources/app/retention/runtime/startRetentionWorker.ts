@@ -5,6 +5,7 @@ import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetention
 import { hasRetentionRulesThatRunWhenGlobalPolicyIsDisabled } from '@/app/retention/config/retentionDomains';
 import { resolveEffectiveRetentionEnabled } from '@/app/retention/config/retentionPolicyState';
 import { eraseExpiredBackupVaults } from '@/app/backupVault/lifecycle';
+import { finishPendingSelfAccountErasures } from '@/app/plugins/data/accountDataErase';
 import { materializeDailyAccountCosts } from '@/app/economics/operatorCosts';
 
 import { runRetentionSweep } from './runRetentionSweep';
@@ -44,8 +45,6 @@ export function startRetentionWorker(params: Readonly<{
             }
             const policy = readRetentionPolicyFromEnv(env);
             intervalMs = policy.intervalMs;
-            if (!resolveEffectiveRetentionEnabled(policy) && !hasRetentionRulesThatRunWhenGlobalPolicyIsDisabled()) return;
-
             lock = await acquireRetentionSweepLock({ ttlMs: retentionSweepLockTtlMs(policy) });
             if (!lock) return;
             await maybeCaptureSentryMonitorCheckIn({
@@ -53,6 +52,9 @@ export function startRetentionWorker(params: Readonly<{
                 monitorSlug: 'server.retentionWorker',
                 intervalMs: policy.intervalMs,
                 run: async () => {
+                    // A committed erasure request has its own deletion authority.
+                    await finishPendingSelfAccountErasures();
+                    if (!resolveEffectiveRetentionEnabled(policy) && !hasRetentionRulesThatRunWhenGlobalPolicyIsDisabled()) return;
                     if (!policy.dryRun) await eraseExpiredBackupVaults(env);
                     const result = await runRetentionSweep({ policy, env });
                     logRetentionSweepCompleted({

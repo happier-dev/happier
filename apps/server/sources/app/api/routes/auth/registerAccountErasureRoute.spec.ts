@@ -2,6 +2,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { ACCOUNT_ERASURE_HTTP_PATH_V1 } from "@happier-dev/protocol/auth/accountErasure";
 import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, AccountErasurePreviewResponseV1Schema } from "@happier-dev/protocol/auth/accountErasureReview";
 
+import { auth } from "@/app/auth/auth";
+import { startRetentionWorker } from "@/app/retention/runtime/startRetentionWorker";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { db } from "@/storage/db";
@@ -15,6 +17,7 @@ describe("registerAccountErasureRoute", () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-account-erasure-route-",
             initEncrypt: true,
+            initAuth: true,
         });
     }, 120_000);
     afterAll(async () => await harness.close());
@@ -62,15 +65,50 @@ describe("registerAccountErasureRoute", () => {
         expect(await db.account.findUnique({ where: { id: "survivor" } })).not.toBeNull();
     });
 
-    it("keeps sockets connected while public-file cleanup remains pending", async () => {
+    it("completes retired self-erasure after storage recovers without an authenticated retry", async () => {
         await createAccount("blob-owner");
+        await createAccount("unrelated-disabled");
+        await db.account.update({ where: { id: "unrelated-disabled" }, data: { status: "disabled" } });
         await db.uploadedFile.create({ data: { accountId: "blob-owner", path: "retained-public-file" } });
         const remove = vi.spyOn(blobFiles, "deletePublicFile").mockRejectedValue(new Error("Storage unavailable"));
-        const disconnect = vi.fn();
+        const token = await auth.createToken("blob-owner", undefined, {
+            signIn: { none: "readiness" }, kind: "account", authority: "present_user",
+        });
+        await withAuthenticatedTestApp(app => {
+            app.decorate("disconnectAccountSockets", () => {});
+            registerAccountErasureRoute(app);
+        }, async app => {
+            const request = () => app.inject({ method: "POST", url: ACCOUNT_ERASURE_HTTP_PATH_V1,
+                headers: { authorization: `Bearer ${token}` }, payload: { confirmation: "DELETE" } });
+            const first = await request();
+            expect(first.statusCode, first.body).toBe(200);
+            expect(first.json()).toEqual({ status: "disabled_pending_completion" });
+            expect((await request()).statusCode).toBe(401);
+        }, { authentication: "real" });
+        expect(await db.account.findUniqueOrThrow({ where: { id: "blob-owner" } })).toMatchObject({ status: "disabled" });
+        expect(await db.uploadedFile.count({ where: { accountId: "blob-owner" } })).toBe(1);
 
-        expect(await erase("blob-owner", disconnect)).toEqual({ statusCode: 200, body: { status: "disabled_pending_completion" } });
-        expect(remove).toHaveBeenCalledWith("retained-public-file");
-        expect(disconnect).not.toHaveBeenCalled();
+        const sweep = async () => {
+            const finished = Promise.withResolvers<void>();
+            const worker = startRetentionWorker({ readEnv: async () => ({}), reclaimStorage: async () => finished.resolve() });
+            try {
+                await finished.promise;
+                await vi.waitFor(async () => expect(await db.globalLock.count()).toBe(0));
+            } finally {
+                worker.stop();
+            }
+        };
+        await sweep();
+        expect(await db.uploadedFile.count({ where: { accountId: "blob-owner" } })).toBe(1);
+        remove.mockResolvedValue(undefined);
+        await sweep();
+        expect(await db.account.findUnique({ where: { id: "blob-owner" } })).toBeNull();
+        expect(await db.uploadedFile.count({ where: { accountId: "blob-owner" } })).toBe(0);
+        expect(await db.account.findUnique({ where: { id: "unrelated-disabled" } })).not.toBeNull();
+
+        remove.mockClear();
+        await sweep();
+        expect(remove).not.toHaveBeenCalled();
     });
 
     it("returns an actionable ownership conflict and preserves the last Home owner", async () => {

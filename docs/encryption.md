@@ -8561,12 +8561,14 @@ request. Once cleanup is ready, erasure uses the existing disable/revoke, idempo
 deletion, and final row-deletion sequence. The [deployment erasure owner](deployment.md#account-erasure-03-development)
 also checks retirement and dependency closure before retirement, then purges its
 private graph after blob deletion and before Artifacts and Machines.
-Public-profile withdrawal commits with terminal disable, before external object deletion;
-pending physical cleanup retains object locators but not the public edition. An earlier
-transition-cleanup refusal leaves that edition unchanged alongside status and credentials.
-An administrator erasing their own Account must pass initial administrative admission; only
-that admitted invocation may continue through its own revocation. An independent administrator
-is checked again before final row deletion. This adds no separate erasure state or cleanup owner.
+Public-profile withdrawal commits with terminal disable before external object deletion.
+Pending physical cleanup retains object locators while the public edition is already
+withdrawn. An earlier transition-cleanup refusal leaves that edition unchanged alongside
+status and credentials. Self-erasure records the admitted intent at retirement so the
+existing retention sweep can resume the same erasure owner after interruption. The Home
+deletes stored envelopes and objects by their server-owned locators without opening
+encrypted content. An administrator erasing an Account still passes initial administrative
+admission, and a later administrative retry requires current authority.
 
 Every active Account-owned new-Session, development Project Open, Discussion or
 new-Discussion draft participates in the incumbent atomic Account mode-transition
