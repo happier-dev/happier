@@ -9,7 +9,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { serveAccountHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { captureUiUsageQueryAccountContext, decodeUsageQueryResource, getUsageQueryResourceStore, invalidateUsageQueryResources } from '@/sync/api/account/usageQueryResource';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
@@ -28,7 +28,9 @@ import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 import { ChartDatum, IntervalTimeline } from '@happier-dev/plugin-ui/presentation';
 import type { UsageWidgetBodyModel } from '../useUsageWidgetResource';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
-import { QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { ProviderAccountUsageDaySummaryBatchReadV1Schema, type ProviderAccountUsageDaySummaryBatchFrameV1, type ProviderAccountUsageDaySummaryBatchQueryV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
+import { PENDING_RESET_STARTS_READ_BATCH_PATH } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { ConnectedServicePoolSelectionGetResponseV1Schema } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import {
   DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2,
@@ -43,6 +45,13 @@ let previousProfile = storage.getState().profile;
 let previousScope = storage.getState().profileScope;
 let home: Awaited<ReturnType<typeof serveAccountHomes>> | undefined;
 
+function serveAllowanceBatch(request: ServedHomeRequest, frames: (query: ProviderAccountUsageDaySummaryBatchQueryV1, index: number) => ProviderAccountUsageDaySummaryBatchFrameV1[]) {
+  const { queries } = ProviderAccountUsageDaySummaryBatchReadV1Schema.parse(request.body);
+  return new Response(queries.flatMap(frames).map(frame => `${JSON.stringify(frame)}\n`).join(''), {
+    headers: { 'Content-Type': 'application/x-ndjson' },
+  });
+}
+
 it('loads exact PlanFit history only while existing plan details are expanded', async () => {
   const { buildProviderAccountUsageDaySummaryV1 } = await import('@happier-dev/protocol/connect/providerAccountUsageDaySummary');
   const { UsageWidgetBody } = await import('./UsageWidgetBody');
@@ -54,10 +63,16 @@ it('loads exact PlanFit history only while existing plan details are expanded', 
   const record = ProviderAccountUsageSnapshotV1Schema.parse({ v: 1, recordKey, recordId: buildProviderAccountUsageRecordId(recordKey),
     providerId: 'codex', accountSubject: { kind: 'providerSubject', id: ref.accountId }, observedAtMs: now, fetchedAtMs: now,
     staleAfterMs: day, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data',
+    subscription: { status: 'subscribed', renewal: 'on', observedAtMs: now, staleAfterMs: day,
+      currentPeriodStartAtMs: today, currentPeriodEndAtMs: today + day,
+      monetaryFacts: [{ kind: 'paid', amount: 20, currency: 'USD', period: { startAtMs: today, endAtMs: today + day },
+        source: { kind: 'provider', id: 'plan-drill', version: '1' }, effectiveAtMs: today, asOfMs: now }] },
     meters: [{ meterId: 'daily', label: 'Daily', used: 35, limit: 100, utilizationPct: 35, resetsAt: today + day,
       windowDurationMs: day, unit: 'count', status: 'ok', details: {} }] });
   const summary = buildProviderAccountUsageDaySummaryV1({ recordId: record.recordId, dayStartAtMs: today, snapshots: [record] });
-  const row = { content: { t: 'plain', v: record }, metadata: { fetchedAt: now, staleAfterMs: day, status: 'ok' }, sources: [source] };
+  const coverage = { observationCount: 1, frontier: { id: 'current', observedAtMs: now } };
+  const row = { content: { t: 'plain' as const, v: record }, metadata: { fetchedAt: now, staleAfterMs: day, status: 'ok' as const }, sources: [source] };
+  const resolution = { source, recordId: record.recordId, providerAccountId: ref.accountId, fetchedAt: now, staleAfterMs: day };
   let exactReads = 0;
   const rawRanges: { startAtMs: number; endAtMs: number }[] = [];
   const profile = AccountProfileSchema.parse({ id: 'account-a', connectedAccountsV4: [{ ref, status: 'connected', authenticationModeId: 'manual',
@@ -68,11 +83,24 @@ it('loads exact PlanFit history only while existing plan details are expanded', 
       if (request.path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
       if (request.path === '/v1/account/encryption/currentness') return Response.json({ mode: 'plain', version: 1,
         signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
-      if (request.path.endsWith('/sources/resolve')) return Response.json({ source, recordId: record.recordId,
-        providerAccountId: ref.accountId, fetchedAt: now, staleAfterMs: day });
+      if (request.path === PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH) return serveAllowanceBatch(request, (query, index) => {
+        const frames: ProviderAccountUsageDaySummaryBatchFrameV1[] = [];
+        if ('source' in query) {
+          frames.push({ index, kind: 'source', value: resolution });
+          if (query.includeCurrent) frames.push({ index, kind: 'record', value: { status: 'resolved', body: row } });
+        }
+        if (query.includeCoverage) frames.push({ index, kind: 'summary', value: { status: 'resolved',
+          summaries: [{ dayStartAtMs: today, content: { t: 'plain', v: summary }, coverage }], missingDays: [] } });
+        if (query.projection) {
+          exactReads++;
+          frames.push({ index, kind: 'projection', value: { status: 'resolved', etag: null, body: { projection: null, complete: false } } });
+        }
+        return frames;
+      });
+      if (request.path.endsWith('/sources/resolve')) return Response.json(resolution);
       if (request.path.endsWith('/record')) return Response.json(row);
       if (request.path.endsWith('/day-summaries')) return Response.json({ summaries: [{ dayStartAtMs: today, payload: {
-        v: 1, coverage: { observationCount: 1, frontier: { id: 'current', observedAtMs: now } }, content: { t: 'plain', v: summary } } }], missingDays: [] });
+        v: 1, coverage, content: { t: 'plain', v: summary } } }], missingDays: [] });
       if (request.path.endsWith('/history')) {
         if (request.method === 'PUT') return Response.json({ success: true });
         const query = parseQualifiedConnectedAccountV4StructuredQueryValue(QualifiedProviderAccountUsageHistoryRequestV4Schema,
@@ -82,7 +110,7 @@ it('loads exact PlanFit history only while existing plan details are expanded', 
         rawRanges.push(query.history.range);
         return Response.json({ entries: [{ id: 'current', observedAtMs: now, record: row }], nextCursor: null });
       }
-      if (request.path === '/v2/pending/reset-starts/read') return Response.json({ entries: [] });
+      if (request.path === PENDING_RESET_STARTS_READ_BATCH_PATH) return Response.json({ entries: [] });
       return undefined;
     } });
   const serverId = home.homes.a!.id;
@@ -95,7 +123,8 @@ it('loads exact PlanFit history only while existing plan details are expanded', 
     <UsageWidgetBody id="usage_plan_fit" input={{ period: { relative } }} serverId={serverId} testID="fit-drill" />
   </InjectedAuthProvider>;
   const screen = await renderScreen(view('year'), { wrapper: await createMountedCurrentUiContextWrapper() });
-  await expect.poll(() => screen.findByTestId('fit-drill.plan.plan-drill.details-header') !== null).toBe(true);
+  await expect.poll(() => screen.getTextContent()).toContain('$20');
+  expect(screen.findHostByTestId('fit-drill.plan.plan-drill.details-header')).not.toBeNull();
   expect.soft(exactReads, 'default Plans Year must not acquire exact selected history').toBe(0);
   expect(rawRanges.every(range => range.startAtMs >= today)).toBe(true);
   await screen.pressByTestIdAsync('fit-drill.plan.plan-drill.details-header');
@@ -136,6 +165,10 @@ it('keeps standalone All Capacity independent of accounting across unrelated Acc
   let holdCurrentRead = false;
   const historyRead = createDeferred<void>();
   let holdHistoryRead = false;
+  const readResolution = () => ({ source, recordId: record.recordId, providerAccountId: ref.accountId,
+    fetchedAt: record.fetchedAtMs, staleAfterMs: record.staleAfterMs });
+  const readRecord = () => ({ content: { t: 'plain' as const, v: record }, sources: [source],
+    metadata: { fetchedAt: record.fetchedAtMs, staleAfterMs: record.staleAfterMs, status: 'ok' as const } });
   const profile = AccountProfileSchema.parse({ id: 'account-a', connectedAccountsV4: [{ ref, status: 'connected', authenticationModeId: 'manual',
     revisionSemantics: 'revisioned', credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false,
     configurationRevision: null, scopes: [] }] });
@@ -144,14 +177,26 @@ it('keeps standalone All Capacity independent of accounting across unrelated Acc
       if (request.path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
       if (request.path === '/v1/account/encryption/currentness') return Response.json({ mode: 'plain', version: 1,
         signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
-      if (request.path === '/v4/connect/qualified/provider-account-usage/sources/resolve') return Response.json({
-        source, recordId: record.recordId, providerAccountId: ref.accountId, fetchedAt: record.fetchedAtMs, staleAfterMs: 600_000 });
+      if (request.path === PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH) {
+        if (holdCurrentRead) await currentRead.promise;
+        return serveAllowanceBatch(request, (query, index) => {
+          const frames: ProviderAccountUsageDaySummaryBatchFrameV1[] = [];
+          if ('source' in query) {
+            frames.push({ index, kind: 'source', value: readResolution() });
+            if (query.includeCurrent) frames.push({ index, kind: 'record', value: { status: 'resolved', body: readRecord() } });
+          }
+          if (query.includeCoverage) frames.push({ index, kind: 'summary', value: { status: 'resolved', summaries: [], missingDays: [] } });
+          if (query.projection) frames.push({ index, kind: 'projection', value: { status: 'resolved', etag: null,
+            body: { projection, complete: projection !== null } } });
+          return frames;
+        });
+      }
+      if (request.path === '/v4/connect/qualified/provider-account-usage/sources/resolve') return Response.json(readResolution());
       if (request.path === '/v4/connect/qualified/provider-account-usage/record') {
         if (holdCurrentRead) await currentRead.promise;
-        return Response.json({ content: { t: 'plain', v: record },
-          metadata: { fetchedAt: record.fetchedAtMs, staleAfterMs: 600_000, status: 'ok' }, sources: [source] });
+        return Response.json(readRecord());
       }
-      if (request.path === '/v2/pending/reset-starts/read') return Response.json({ entries: [{ sessionId: 'session', localId: 'held',
+      if (request.path === PENDING_RESET_STARTS_READ_BATCH_PATH) return Response.json({ entries: [{ sessionId: 'session', localId: 'held',
         reset: { source, recordId: record.recordId, meterId: 'weekly', witness: { id: 'accepted', observedAtMs: record.fetchedAtMs } },
         authorityCurrent: true }] });
       if (request.path === '/v4/connect/qualified/provider-account-usage/history') {
@@ -180,7 +225,7 @@ it('keeps standalone All Capacity independent of accounting across unrelated Acc
   const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
   const { default: AgentInputResetStartPicker } = await import('@/components/sessions/agentInput/components/AgentInputResetStartPicker');
   function ResetProbe() {
-    resetModel = useUsageWidgetModel({ session: 'session', includeQuotaHistory: true }, 'usage_capacity').model;
+    resetModel = useUsageWidgetModel({ session: 'session' }, 'usage_resets').model;
     return null;
   }
   function Capacity(props: Readonly<{ reset: boolean }>) {
@@ -203,7 +248,7 @@ it('keeps standalone All Capacity independent of accounting across unrelated Acc
     expect(screen.getTextContent()).toContain('60%');
     expect(home.requests.filter(request => request.path.startsWith('/v4/connect/qualified/provider-account-usage/history'))
       .map(request => [request.method, request.path])).toEqual([]);
-    expect(home.requests.filter(request => request.path === '/v2/pending/reset-starts/read').map(request => request.path)).toEqual([]);
+    expect(home.requests.filter(request => request.path === PENDING_RESET_STARTS_READ_BATCH_PATH)).toEqual([]);
     expect(first.quota?.[0]?.pageFacts).toBeUndefined();
     expect(first.quota?.[0]?.history).toBeUndefined();
     await expect.poll(() => seen.at(-1)?.pending).toBe(false);
@@ -278,7 +323,7 @@ it('keeps standalone All Capacity independent of accounting across unrelated Acc
       await expect.poll(() => resetModel?.pending).toBe(true);
       currentRead.resolve();
       await refreshing;
-      await expect.poll(() => home!.requests.some(request => request.path === '/v2/pending/reset-starts/read')).toBe(true);
+      await expect.poll(() => home!.requests.some(request => request.path === PENDING_RESET_STARTS_READ_BATCH_PATH)).toBe(true);
       expect(resetModel?.pending).toBe(true);
       expect(resetModel?.slice?.quota?.[0]?.pageFacts).toBeUndefined();
       historyRead.resolve();
@@ -287,7 +332,7 @@ it('keeps standalone All Capacity independent of accounting across unrelated Acc
       expect(resetModel?.slice?.quota?.[0]?.waitingWork).toMatchObject({ status: 'available', entries: [{ localId: 'held' }] });
       expect(screen.findHostByTestId(`agent-input-reset-start-option.${ref.service.pluginId}/${ref.service.localId}:${ref.accountId}:weekly`)).not.toBeNull();
       const historyCalls = home.requests.filter(request => request.path.startsWith('/v4/connect/qualified/provider-account-usage/history')).length;
-      const pendingCalls = home.requests.filter(request => request.path === '/v2/pending/reset-starts/read').length;
+      const pendingCalls = home.requests.filter(request => request.path === PENDING_RESET_STARTS_READ_BATCH_PATH).length;
       const fullQuery = resetModel!.requestedQuery!.query;
       await screen.update(view(false));
       record = { ...record, fetchedAtMs: now + 100, observedAtMs: now + 100,
@@ -297,7 +342,7 @@ it('keeps standalone All Capacity independent of accounting across unrelated Acc
       expect(screen.getTextContent()).toContain('50%');
       expect(seen.at(-1)!.slice!.quota?.[0]?.pageFacts).toBeUndefined();
       expect(home.requests.filter(request => request.path.startsWith('/v4/connect/qualified/provider-account-usage/history'))).toHaveLength(historyCalls);
-      expect(home.requests.filter(request => request.path === '/v2/pending/reset-starts/read')).toHaveLength(pendingCalls);
+      expect(home.requests.filter(request => request.path === PENDING_RESET_STARTS_READ_BATCH_PATH)).toHaveLength(pendingCalls);
       console.info('S4 Usage fixture demand', JSON.stringify({ currentOnlyHistoryReads: 0, currentOnlyPendingReads: 0,
         explicitResetHistoryRequests: historyCalls, explicitResetPendingReads: pendingCalls,
         historyRequestsAfterClosingDetail: historyCalls, pendingReadsAfterClosingDetail: pendingCalls }));
