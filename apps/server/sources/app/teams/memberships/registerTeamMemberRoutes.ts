@@ -191,7 +191,8 @@ export function registerTeamMemberRoutes(app: Fastify) {
         if ("outcome" in result && result.outcome === "seat_pending") {
             return reply.send({ outcome: result.outcome, requestId: result.requestId });
         }
-        return reply.send(result.value);
+        if ("value" in result) return reply.send(result.value);
+        throw new Error("team_member_result_unexpected");
     });
 
     teamsApp.post(homeDomainActionPathForMethod("teams.members.role.set", "POST"), {
@@ -214,7 +215,8 @@ export function registerTeamMemberRoutes(app: Fastify) {
         if ("outcome" in result && result.outcome === "seat_pending") {
             return reply.send({ outcome: result.outcome, requestId: result.requestId });
         }
-        return reply.send(result.value);
+        if ("value" in result) return reply.send(result.value);
+        throw new Error("team_member_result_unexpected");
     });
 
     teamsApp.post(homeDomainActionPathForMethod("teams.members.suspend", "POST"), {
@@ -255,7 +257,8 @@ export function registerTeamMemberRoutes(app: Fastify) {
         if ("outcome" in result && result.outcome === "seat_pending") {
             return reply.send({ outcome: result.outcome, requestId: result.requestId });
         }
-        return reply.send(result.value);
+        if ("value" in result) return reply.send(result.value);
+        throw new Error("team_member_result_unexpected");
     });
 
     teamsApp.post(homeDomainActionPathForMethod("teams.members.remove", "POST"), {

@@ -859,7 +859,7 @@ describe("Team external-fact seam (SQLite integration)", () => {
             teamId: acme.id, accountId: kept.id, role: "member", historyAccess: "from_membership",
         }));
         expect(keptMembership.ok).toBe(true);
-        if (!keptMembership.ok) return;
+        if (!keptMembership.ok || keptMembership.outcome === "seat_pending") return;
         for (const contribution of [
             { kind: "native" as const },
             { kind: "external" as const, externalGroupBindingId: oktaBinding.id },

@@ -16,6 +16,7 @@ describe("Team managed defaults audience", () => {
                 sessionCreationPolicy: "private_default", reviewCreationPolicy: "private_default", externalSharingPolicy: "allowed",
                 defaultSessionHistoryAccess: "from_membership", admissionMode: "invite_only",
                 authenticationPolicy: null, managedDefaults,
+                paidSeats: 0, autoApproveSeats: false, planEndsAt: null,
             },
             viewerRole, capabilities, teamCapabilities: capabilities, ownerRequired: false,
             homeAuthority: { manageAllTeams: false }, homeDefaults,
@@ -33,6 +34,7 @@ describe("Team managed defaults audience", () => {
             sessionCreationPolicy: "private_default", reviewCreationPolicy: "private_default", externalSharingPolicy: "allowed",
             defaultSessionHistoryAccess: "from_membership", admissionMode: "invite_only",
             authenticationPolicy: null,
+            paidSeats: 0, autoApproveSeats: false, planEndsAt: null,
             managedDefaults: { team: { permissionModeByAgentTargetKey: { "agent:example.agent/example": "read-only" } }, groups: {} },
         };
         const summary = projectTeamSummaryV1({

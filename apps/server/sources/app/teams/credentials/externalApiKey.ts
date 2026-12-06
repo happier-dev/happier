@@ -63,15 +63,15 @@ const SUMMARY_SELECT = {
 
 export type CreateTeamCredentialExternalApiKeyResult =
     | Readonly<{ ok: true; token: string; key: TeamCredentialExternalApiKeyCreateOutputV1["key"] }>
-    | Readonly<{ ok: false; error: "invalid_resource_input" | "resource_not_found" | "resource_forbidden" | "member_not_eligible" | "session_policy_incompatible" | "resource_changed" | "resource_corrupt" | "team_authentication_required" | "team_authentication_policy_unavailable" }>;
+    | Readonly<{ ok: false; error: "invalid_resource_input" | "resource_not_found" | "resource_forbidden" | "member_not_eligible" | "session_policy_incompatible" | "resource_changed" | "resource_corrupt" | "team_authentication_required" | "team_authentication_policy_unavailable" | "team_seat_required" }>;
 
 export type ListTeamCredentialExternalApiKeysResult =
     | Readonly<{ ok: true; keys: TeamCredentialExternalApiKeyListOutputV1["keys"] }>
-    | Readonly<{ ok: false; error: "invalid_resource_input" | "resource_not_found" | "resource_forbidden" | "resource_corrupt" | "team_authentication_required" | "team_authentication_policy_unavailable" }>;
+    | Readonly<{ ok: false; error: "invalid_resource_input" | "resource_not_found" | "resource_forbidden" | "resource_corrupt" | "team_authentication_required" | "team_authentication_policy_unavailable" | "team_seat_required" }>;
 
 export type RevokeTeamCredentialExternalApiKeyResult =
     | Readonly<{ ok: true; keyId: string; revoked: boolean }>
-    | Readonly<{ ok: false; error: "invalid_resource_input" | "resource_not_found" | "resource_forbidden" | "team_authentication_required" | "team_authentication_policy_unavailable" }>;
+    | Readonly<{ ok: false; error: "invalid_resource_input" | "resource_not_found" | "resource_forbidden" | "team_authentication_required" | "team_authentication_policy_unavailable" | "team_seat_required" }>;
 
 export type RevokeAllTeamCredentialExternalApiKeysResult =
     | Readonly<{ ok: true; resourceId: string; revokedCount: number }>
@@ -98,7 +98,7 @@ export type CurrentTeamCredentialExternalApiKeyAuthorityResult =
         currentBrokerOperationJson: string | null;
         expiresAt: Date | null;
     }>
-    | Readonly<{ ok: false; reason: "operation_not_current" | "resource_forbidden" }>;
+    | Readonly<{ ok: false; reason: "operation_not_current" | "resource_forbidden" | "team_seat_required" }>;
 
 function digestSecret(secret: string): string {
     return privacyKit.encodeBase64(new Uint8Array(createSha256SecretDigest(secret)), "base64url").replace(/=+$/u, "");

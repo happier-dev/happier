@@ -565,7 +565,7 @@ export async function setTeamMemberRoleForActorInTx(
         role: TeamRole;
         authentication?: TeamOperationAuthenticationContext;
     }>,
-): Promise<TeamMemberServiceResult<TeamMembershipV1> | TeamMemberSeatPending> {
+): Promise<TeamMemberServiceResult<TeamMembershipV1> | TeamMemberSeatPending | TeamGrowthRefusal> {
     const recheckAdmission = await acquireTeamMembershipAccountAdmissionInTx(tx, { teamId: input.teamId, accountIds: [input.actorAccountId], membershipIds: [input.membershipId], membershipChange: { kind: "teamRole", teamId: input.teamId } });
     await acquireTeamMutationLockInTx(tx, input.teamId);
     await recheckAdmission();
@@ -665,6 +665,16 @@ export async function setTeamMemberRoleForActorInTx(
     return member ? { ok: true, value: member } : denied("membership_not_found");
 }
 
+function setTeamMemberStatusForActorInTx(
+    tx: Tx,
+    input: Readonly<{ teamId: string; actorAccountId: string; membershipId: string;
+        status: typeof TeamMembershipStatus.suspended; authentication?: TeamOperationAuthenticationContext }>,
+): Promise<TeamMemberServiceResult<TeamMembershipV1>>;
+function setTeamMemberStatusForActorInTx(
+    tx: Tx,
+    input: Readonly<{ teamId: string; actorAccountId: string; membershipId: string;
+        status: typeof TeamMembershipStatus.active; authentication?: TeamOperationAuthenticationContext }>,
+): Promise<TeamMemberServiceResult<TeamMembershipV1> | TeamMemberSeatPending | TeamGrowthRefusal>;
 async function setTeamMemberStatusForActorInTx(
     tx: Tx,
     input: Readonly<{

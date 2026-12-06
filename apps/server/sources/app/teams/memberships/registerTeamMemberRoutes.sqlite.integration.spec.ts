@@ -533,7 +533,9 @@ describe("Team member and Group routes (SQLite integration)", () => {
                 historyAccess: "all_existing",
             }),
         }));
-        if (!admitted.manager.ok || !admitted.target.ok) throw new Error("encrypted membership admission failed");
+        if (!admitted.manager.ok || !admitted.target.ok || admitted.target.outcome === "seat_pending") {
+            throw new Error("encrypted membership admission failed");
+        }
 
         const group = await db.teamGroup.create({ data: {
             teamId: team.id,

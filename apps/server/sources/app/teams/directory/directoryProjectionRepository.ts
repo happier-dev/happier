@@ -722,7 +722,9 @@ async function applyNativeDirectoryFactsInTx(
             },
         });
     }))).flat();
-    if (identities.length === 0 && bindings.length === 0) return false;
+    if (identities.length === 0 && bindings.length === 0) {
+        return { published: false, pendingSeatRequestId: null };
+    }
     const accountIds = scope?.accountIds ?? [
         ...identities.flatMap(identity => identity.boundAccountId ?? []),
         ...bindings.flatMap(binding => binding.group?.memberships.map(member => member.teamMembership.accountId) ?? []),

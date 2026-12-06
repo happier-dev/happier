@@ -1077,7 +1077,8 @@ export async function getMachinePresetInTx(tx: Tx, params: PresetPreparationCont
     const owner = row ? ownerOf(row) : null;
     const teamAccess = owner?.kind === 'team' && !params.presetPreparationAdmission
         ? await resolveTeamPresetAccessInTx(tx, params, owner.teamId, 'read') : null;
-    if (teamAccess?.error) return { kind: 'refused', code: teamAccess.error };
+    if (teamAccess?.error) return { kind: 'refused', code: teamAccess.error === 'team_seat_required'
+        ? teamAccess.error : 'preset_not_found' };
     const access = row ? params.presetPreparationAdmission ? { teamArchivedAt: null }
         : owner?.kind === 'team' ? teamAccess : await resolvePresetAccessInTx(tx, params, owner!, 'read') : null;
     if (!row || !access) return { kind: "refused", code: "preset_not_found" };

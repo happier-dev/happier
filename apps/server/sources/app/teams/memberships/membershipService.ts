@@ -390,7 +390,7 @@ export async function finalizeConfirmedTeamSeatRequestInTx(
     if (request.provisionedIdentityId !== null) {
         const identity = await tx.teamProvisionedIdentity.findUnique({
             where: { id: request.provisionedIdentityId },
-            select: { teamId: true, boundAccountId: true, state: true, teamMembershipId: true,
+            select: { id: true, teamId: true, boundAccountId: true, state: true, teamMembershipId: true,
                 source: { select: { state: true } } },
         });
         if (identity?.teamId !== input.teamId || identity.boundAccountId !== input.accountId
@@ -402,7 +402,7 @@ export async function finalizeConfirmedTeamSeatRequestInTx(
     }
     if (request.teamIdentityConnectionId !== null) {
         const connection = await tx.teamIdentityConnection.findUnique({
-            where: { id: request.teamIdentityConnectionId }, select: { teamId: true, enabled: true },
+            where: { id: request.teamIdentityConnectionId }, select: { id: true, teamId: true, enabled: true },
         });
         if (connection?.teamId !== input.teamId || !connection.enabled
             || (existing && existing.identityConnectionManagement?.teamIdentityConnectionId !== connection.id)) {

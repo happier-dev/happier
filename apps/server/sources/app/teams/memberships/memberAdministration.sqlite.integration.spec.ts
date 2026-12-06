@@ -359,7 +359,7 @@ describe("Team member administration (SQLite integration)", () => {
         }));
 
         expect(demoted.ok).toBe(true);
-        if (!demoted.ok) return;
+        if (!demoted.ok || "outcome" in demoted) return;
         expect(demoted.value.role).toBe("member");
         expect(demoted.value.id).toBe(firstMembership.teamMembershipId);
     });
@@ -513,7 +513,7 @@ describe("Team member administration (SQLite integration)", () => {
         }));
 
         expect(promoted.ok && suspended.ok && reactivated.ok).toBe(true);
-        if (!reactivated.ok || !suspended.ok) return;
+        if (!reactivated.ok || "outcome" in reactivated || !suspended.ok) return;
         expect(suspended.value.status).toBe("suspended");
         expect(reactivated.value.status).toBe("active");
         expect(reactivated.value.role).toBe("admin");
@@ -732,7 +732,7 @@ describe("Team member administration (SQLite integration)", () => {
 
         expect(suspend).toEqual({ ok: false, error: "managed_by_directory" });
         expect(role.ok).toBe(true);
-        if (!role.ok) return;
+        if (!role.ok || "outcome" in role) return;
         expect(role.value.role).toBe("admin");
         expect(role.value.management).toEqual({
             kind: "directory_source",
@@ -1021,7 +1021,7 @@ describe("Team member administration (SQLite integration)", () => {
             role: "owner",
         }));
         expect(recovered.ok).toBe(true);
-        if (!recovered.ok) return;
+        if (!recovered.ok || "outcome" in recovered) return;
         expect(recovered.value.role).toBe("owner");
         expect(recovered.value.historyAccess).toBe(survivorMembership.historyAccess);
 
@@ -1061,7 +1061,7 @@ describe("Team member administration (SQLite integration)", () => {
             role: "owner",
         }));
         expect(recovered.ok).toBe(true);
-        if (!recovered.ok) return;
+        if (!recovered.ok || "outcome" in recovered) return;
         expect(recovered.value.role).toBe("owner");
 
         // Every recovery constraint still holds for the same composed actor.
@@ -1235,7 +1235,7 @@ describe("Team member administration (SQLite integration)", () => {
         }));
 
         expect(demoted.ok).toBe(true);
-        if (!demoted.ok) return;
+        if (!demoted.ok || "outcome" in demoted) return;
         expect(demoted.value.role).toBe("member");
         expect(demoted.value.capabilities).toEqual({
             setRole: false,

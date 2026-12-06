@@ -118,7 +118,7 @@ describe("Team member admission (SQLite integration)", () => {
         expect(await db.teamMembership.findUnique({
             where: { teamId_accountId: { teamId: team.id, accountId: newcomer.id } },
         })).toBeNull();
-        if (result.outcome !== "seat_pending") return;
+        if (!result.ok || result.outcome !== "seat_pending") return;
         await db.teamSeatRequest.update({
             where: { id: result.requestId }, data: { status: "pending_confirmation" },
         });

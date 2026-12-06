@@ -35,7 +35,7 @@ export type TeamCredentialRecipientMaterialReadResult =
 export type TeamCredentialRecipientMaterialUpsertResult =
     /** `changed` is false when the same logical tuple was already stored. */
     | Readonly<{ ok: true; resourceId: string; recipientAccountId: string; sourceMemberKey: string; sourceVersion: string; changed: boolean }>
-    | Readonly<{ ok: false; reason: "resource_not_found" | "source_owner_required" | "access_removed" | "disabled" | "invalid_material" | "resource_corrupt" | "resource_changed" | "source_changed" | "recipient_binding_changed" | "material_changed" | "team_authentication_required" | "team_authentication_policy_unavailable" }>;
+    | Readonly<{ ok: false; reason: "resource_not_found" | "source_owner_required" | "access_removed" | "disabled" | "invalid_material" | "resource_corrupt" | "resource_changed" | "source_changed" | "recipient_binding_changed" | "material_changed" | "team_authentication_required" | "team_authentication_policy_unavailable" | "team_seat_required" }>;
 
 /**
  * Whether a stored tuple is the current one for its recipient: bound to the
@@ -515,7 +515,7 @@ export type CurrentTeamCredentialRecipientMaterialResult =
         stored: TeamCredentialDirectMaterialStoredV1;
         recipientContentPublicKeyFingerprint: string | null;
     }>
-    | Readonly<{ ok: false; outcome: "unavailable"; reason: "access_removed" | "disabled" | "preparing" | "source_changed" | "recipient_binding_changed" | "resource_corrupt" }>
+    | Readonly<{ ok: false; outcome: "unavailable"; reason: "access_removed" | "disabled" | "preparing" | "source_changed" | "recipient_binding_changed" | "resource_corrupt" | "team_seat_required" }>
     | Readonly<{ ok: false; outcome: "operation_error"; error: "team_authentication_required" | "team_authentication_policy_unavailable"
         | "plugin_declaration_not_found" | "team_context_required" | "team_visibility_required" }>;
 
