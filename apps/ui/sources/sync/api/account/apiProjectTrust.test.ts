@@ -310,6 +310,68 @@ describe('Project Trust captured UI Account API', () => {
             await expect(api.readProjectTrust(scope, project)).rejects.toMatchObject({ code: expect.stringMatching(/project_trust_(identity_mismatch|content_mode_mismatch)/u) });
         }
     });
+    it('seals remembered consent with the admitted Account write format and still reads predecessor consent', async () => {
+        const credentials = await TokenStorage.getCredentialsForServerUrl('https://trust-api.test', { serverId: scope.serverId });
+        if (!credentials) throw new Error('Missing boundary credentials');
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token: credentials.token, secret: Buffer.from(material.secret).toString('base64url') });
+        homes.answer(scope.serverId, '/v1/account/encryption', { body: { mode: 'e2ee', updatedAt: 1 } });
+        homes.answer(scope.serverId, '/v1/account/encryption/currentness', { body: {
+            ...createLegacyAccountEncryptionCurrentnessFixture({ secret: material.secret }), accountScopedWriteV2At: 5000,
+        } });
+        homes.answer(scope.serverId, readPath, { body: { status: 'present', revision: 4, content: encrypted(value) } });
+        const api = await import('./apiProjectTrust');
+        expect(await api.readProjectTrust(scope, project)).toEqual({ status: 'present', revision: 4, value });
+        await api.rememberReviewedProjectEffect(scope, { ...value, currentEffectDigest: value.reviewedEffectDigest, expectedRevision: 4 });
+        const mutation = ProjectTrustMutationRequestV1Schema.parse(homes.requestsFor(mutatePath)[0]?.input);
+        if (mutation.content?.t !== 'encrypted') throw new Error('Expected Account ciphertext');
+        const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        expect(openAccountScopedBlobCiphertext({ kind: 'project_setup_trust', ciphertext: mutation.content.c,
+            material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(material.secret) } })?.value).toEqual(value);
+    });
+    it('remembers consent with verified rotated custody and a different current Account root', async () => {
+        const { createProjectTrustClientForAccount } = await import('./apiProjectTrust');
+        const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
+        const { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+        const { computeAccountEncryptionMigrateKeyFingerprintV1 } = await import('@happier-dev/protocol/account/encryptionKeyFingerprintV1');
+        const old = createLegacyAccountEncryptionCurrentnessFixture({ secret: material.secret });
+        const rotatedSecret = new Uint8Array(32).fill(17);
+        const locator = new Uint8Array(32).fill(29);
+        const contentRoot = deriveAccountContentRootV2(rotatedSecret);
+        const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+        const signingKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(locator);
+        const rotatedContentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey);
+        const currentness = { ...old, signingKeyFingerprint, rotatedContentKeyFingerprint, accountScopedWriteV2At: 5000 };
+        const managed = await TokenStorage.getCredentialsForServerUrl('https://trust-api.test', { serverId: scope.serverId });
+        if (!managed) throw new Error('Missing boundary credentials');
+        const credentials = { token: managed.token, secret: Buffer.from(rotatedSecret).toString('base64url'),
+            recoveryLocator: Buffer.from(locator).toString('base64url') };
+        const encryption = await createEncryptionFromAuthCredentials(credentials, {
+            signingKeyFingerprint, contentKeyFingerprint: rotatedContentKeyFingerprint,
+            readHistory: { readContent: async () => { throw new Error('New consent does not need recovery history'); } },
+        });
+        let written: unknown;
+        const client = createProjectTrustClientForAccount({ ...scope, credentials, assertCurrent: () => undefined,
+            resolveAccountEncryption: async () => ({ accountMode: 'e2ee' as const, encryption }),
+            request: async (path, init) => {
+                if (path === '/v1/account/encryption/currentness') return Response.json(currentness);
+                if (path === mutatePath) {
+                    written = JSON.parse(String(init?.body));
+                    return Response.json({ status: 'updated', revision: 5, cursor: 9 });
+                }
+                throw new Error(`Unexpected request ${path}`);
+            },
+        });
+        try {
+            await client.remember({ ...value, currentEffectDigest: value.reviewedEffectDigest, expectedRevision: 4 });
+            const { content } = ProjectTrustMutationRequestV1Schema.parse(written);
+            if (content?.t !== 'encrypted') throw new Error('Expected Account ciphertext');
+            expect(openAccountScopedBlobCiphertext({ kind: 'project_setup_trust', ciphertext: content.c,
+                material: { type: 'contentRoot', contentRoot } })?.value).toEqual(value);
+            expect(openAccountScopedBlobCiphertext({ kind: 'project_setup_trust', ciphertext: content.c,
+                material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(material.secret) } })).toBeNull();
+        } finally { encryption.retireAccountMaterial(); }
+    });
     it('fails closed on incompatible Account content, missing E2EE material and unavailable storage before disclosure', async () => {
         const api = await import('./apiProjectTrust');
         homes.answer(scope.serverId, readPath, { body: { status: 'present', revision: 4, content: encrypted(value) } });

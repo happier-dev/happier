@@ -2047,17 +2047,19 @@ type ExternalActionMachineContentEncryptionContext = Readonly<
   { encryptionMode: 'plain' } | { encryptionMode: 'e2ee'; encryptionKey: Uint8Array; encryptionVariant: 'legacy' | 'dataKey' }
 >;
 
+type ExternalActionProjectTrustRowCipher = Readonly<{
+  open(project: QualifiedProjectTrustProjectV1, content: ProjectTrustContentV1): ProjectTrustValueV1;
+  seal(value: ProjectTrustValueV1): ProjectTrustContentV1;
+  openWorkflows?(project: QualifiedProjectTrustProjectV1, content: ProjectWorkflowTrustContentV1): ProjectWorkflowTrustValueV1;
+  sealWorkflows?(value: ProjectWorkflowTrustValueV1): ProjectWorkflowTrustContentV1;
+}>;
+
 export type ExternalActionRequesterAccountProjectionV1 = Readonly<{
   accountId: string;
   serverId: string;
   accountEncryptionMode: 'plain' | 'e2ee';
   projectAccountRowCipher: ProjectAccountRowCipherV1;
-  projectTrustRowCipher?: Readonly<{
-    open(project: QualifiedProjectTrustProjectV1, content: ProjectTrustContentV1): ProjectTrustValueV1;
-    seal(value: ProjectTrustValueV1): ProjectTrustContentV1;
-    openWorkflows?(project: QualifiedProjectTrustProjectV1, content: ProjectWorkflowTrustContentV1): ProjectWorkflowTrustValueV1;
-    sealWorkflows?(value: ProjectWorkflowTrustValueV1): ProjectWorkflowTrustContentV1;
-  }>;
+  resolveProjectTrustRowCipher?(): Promise<ExternalActionProjectTrustRowCipher>;
   authoringMemoryRowCipher?: Readonly<{
     open(key: string, content: AuthoringMemoryContentV1): AuthoringMemoryValueV1;
     seal(key: string, value: AuthoringMemoryValueV1): AuthoringMemoryContentV1;

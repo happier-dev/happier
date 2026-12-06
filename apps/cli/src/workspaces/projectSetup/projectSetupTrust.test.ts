@@ -2,13 +2,23 @@ import axios from 'axios';
 import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { PROJECT_WORKFLOW_TRUST_PURPOSE_V1, ProjectTrustMutationRequestV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 
 import { createProjectSetupTrustClient } from './projectSetupTrust';
+
+const plainCurrentness = { mode: 'plain', updatedAt: 1, version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null };
+
+function e2eeCurrentness(material: Readonly<{ type: 'legacy'; secret: Uint8Array }>, accountScopedWriteV2At: number | null = null) {
+    const snapshot = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material });
+    return { ...plainCurrentness, mode: 'e2ee', signingKeyFingerprint: 'signing', accountScopedWriteV2At,
+        contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint) };
+}
 
 describe('approving-Account Project setup trust', () => {
     afterEach(() => vi.restoreAllMocks());
@@ -52,7 +62,7 @@ describe('approving-Account Project setup trust', () => {
     it('replaces one current Project grant and forgets only the selected Project through row CAS, with no Settings write', async () => {
         let content: unknown = null;
         let revision = 0;
-        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: plainCurrentness });
         const post = vi.spyOn(axios, 'post').mockImplementation(async (url, raw, options) => {
             expect(options?.headers?.Authorization).toBe('Bearer requester');
             const body = raw as { project: typeof project; content: unknown; expectedRevision: number | 'absent' };
@@ -101,7 +111,7 @@ describe('approving-Account Project setup trust', () => {
         const priorContent = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
             kind: 'project_setup_trust', material, payload: prior, randomBytes: size => new Uint8Array(size).fill(8),
         }) };
-        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'e2ee', updatedAt: 1 } });
+        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: e2eeCurrentness(material) });
         const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
             if (String(url).endsWith('/read')) {
                 expect(body).toEqual({ project, purpose: 'workflows' });
@@ -128,8 +138,42 @@ describe('approving-Account Project setup trust', () => {
         ]);
     });
 
+    it('seals reviewed project consent using the Home’s admitted Account write format', async () => {
+        const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
+        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: e2eeCurrentness(material, 5000) });
+        const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { status: 'updated', revision: 1, cursor: 9 } });
+        const client = createProjectSetupTrustClient({ credentials: { token: 'requester', encryption: material }, serverHttpBaseUrl: baseUrl });
+        await expect(client.approveReviewedEffect(decision)).resolves.toMatchObject({ status: 'updated' });
+        const { content } = ProjectTrustMutationRequestV1Schema.parse(post.mock.calls[0]?.[1]);
+        if (content?.t !== 'encrypted') throw new Error('Expected Account ciphertext');
+        expect(openAccountScopedBlobCiphertext({ kind: 'project_setup_trust', ciphertext: content.c,
+            material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(material.secret) } })?.value).toEqual(grant);
+    });
+
+    it('matches the rotated Home fingerprint before sealing with the replacement root', async () => {
+        const predecessor = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
+        const contentRoot = deriveAccountContentRootV2(new Uint8Array(32).fill(9));
+        const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+        const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+        const currentness = { ...e2eeCurrentness(predecessor, 5000),
+            rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey) };
+        const credentials = { token: 'requester', encryption: { type: 'rotatedContent' as const, contentRoot, recoveryLocator: new Uint8Array(32).fill(1) } };
+        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: currentness });
+        const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { status: 'updated', revision: 1, cursor: 9 } });
+        const prior = createProjectSetupTrustClient({ credentials: { token: 'requester', encryption: predecessor }, serverHttpBaseUrl: baseUrl });
+        await expect(prior.approveReviewedEffect(decision)).rejects.toMatchObject({ code: 'project_trust_encryption_material_unavailable' });
+        expect(post).not.toHaveBeenCalled();
+        const current = createProjectSetupTrustClient({ credentials, serverHttpBaseUrl: baseUrl });
+        await expect(current.approveReviewedEffect(decision)).resolves.toMatchObject({ status: 'updated' });
+        const { content } = ProjectTrustMutationRequestV1Schema.parse(post.mock.calls[0]?.[1]);
+        if (content?.t !== 'encrypted') throw new Error('Expected Account ciphertext');
+        expect(openAccountScopedBlobCiphertext({ kind: 'project_setup_trust', ciphertext: content.c, material: { type: 'contentRoot', contentRoot } })?.value).toEqual(grant);
+        expect(openAccountScopedBlobCiphertext({ kind: 'project_setup_trust', ciphertext: content.c,
+            material: { ...predecessor, contentRoot: deriveAccountContentRootV2(predecessor.secret) } })).toBeNull();
+    });
+
     it('retains the checkout admission Trust fact across effect reviews without reopening the row', async () => {
-        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: plainCurrentness });
         const post = vi.spyOn(axios, 'post').mockResolvedValue({
             status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: grant } },
         });
@@ -147,7 +191,7 @@ describe('approving-Account Project setup trust', () => {
     });
 
     it.each(['revoke', 'approve'] as const)('retains an unknown %s write outcome after lost or malformed acknowledgements without replay or raw credentials', async operation => {
-        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: plainCurrentness });
         let receipt: 'lost' | 'malformed' = 'lost';
         const committed: ReturnType<typeof ProjectTrustMutationRequestV1Schema.parse>[] = [];
         vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
@@ -175,7 +219,7 @@ describe('approving-Account Project setup trust', () => {
     });
 
     it('retains definitive mutation denial and read failure classifications rather than declaring an unknown write', async () => {
-        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: plainCurrentness });
         const post = vi.spyOn(axios, 'post').mockImplementation(async url => String(url).endsWith('/read')
             ? { status: 200, data: { status: 'present', revision: 4, content: { t: 'plain', v: grant } } }
             : { status: 403, data: { error: 'present_user_required' } });
@@ -192,7 +236,7 @@ describe('approving-Account Project setup trust', () => {
         const material = { type: 'legacy' as const, secret };
         const ciphertext = sealAccountScopedBlobCiphertext({ kind: 'project_setup_trust', material,
             payload: { ...grant, future: true, project: { ...project, future: true } }, randomBytes: (size) => new Uint8Array(size).fill(8) });
-        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'e2ee', updatedAt: 1 } });
+        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: e2eeCurrentness(material) });
         vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { status: 'present', revision: 1, content: { t: 'encrypted', c: ciphertext, future: true } } });
         const client = createProjectSetupTrustClient({ credentials: { token: 'requester', encryption: { type: 'legacy', secret } }, serverHttpBaseUrl: baseUrl });
         expect(await client.read(project)).toEqual({ status: 'present', revision: 1, value: grant });
@@ -212,12 +256,12 @@ describe('approving-Account Project setup trust', () => {
     });
 
     it('does not turn mode mismatch, missing material, invalid payload, or storage failure into absent trust', async () => {
-        const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'e2ee', updatedAt: 1 } });
+        const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: e2eeCurrentness({ type: 'legacy', secret: new Uint8Array(32).fill(7) }) });
         const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: grant } } });
         const client = createProjectSetupTrustClient({ credentials: { token: 'requester', encryption: null }, serverHttpBaseUrl: baseUrl });
         await expect(client.read(project)).rejects.toMatchObject({ code: 'project_trust_encryption_material_unavailable' });
         expect(post).not.toHaveBeenCalled();
-        get.mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+        get.mockResolvedValue({ status: 200, data: plainCurrentness });
         post.mockResolvedValue({ status: 503, data: { error: 'project_trust_storage_unavailable' } });
         await expect(client.read(project)).rejects.toMatchObject({ code: 'project_trust_storage_unavailable' });
         post.mockResolvedValue({ status: 200, data: { status: 'present', revision: 1, content: { t: 'encrypted', c: 'bad' } } });

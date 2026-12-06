@@ -3,6 +3,7 @@ import {
     type AccountEncryptionInconsistencyReason,
 } from "@/app/encryption/accountContentKeyAdmission";
 import { acquireAccountEncryptionTransitionFenceInTx, type ReadyAccountEncryptionTransitionFence } from "@/app/encryption/accountEncryptionTransition";
+import { readAccountScopedWritePolicyRejectionInTx } from "@/app/encryption/accountScopedWritePolicy";
 import { transactionResult, type TransactionResult, type Tx } from "@/storage/inTx";
 import { getActivePrismaRuntime } from "@/storage/prisma";
 import type { AccountChangePublication } from "@/app/changes/markAccountChanged";
@@ -96,6 +97,7 @@ export type ReservedAccountScopedKvRowDomain<TEnvelope, TCandidate = TEnvelope> 
     parseMigrationStoredEnvelope?(value: unknown): TEnvelope | null;
     parseCandidateEnvelope(value: unknown): TCandidate | null;
     assertEnvelopeForMode(envelope: TEnvelope | TCandidate, mode: "plain" | "e2ee"): void;
+    readAccountScopedCiphertext?(envelope: TEnvelope | TCandidate): Parameters<typeof readAccountScopedWritePolicyRejectionInTx>[3] | null;
 }>;
 
 type AccountScope =
@@ -492,6 +494,10 @@ async function mutateReservedRows<TEnvelope, TCandidate>(
         if (candidate.envelope !== null && envelope === null) return { status: "invalid-stored-content" };
         if (envelope !== null && !envelopeMatchesMode(envelope, mode, candidate.domain)) {
             return { status: "account-mode-mismatch" };
+        }
+        const ciphertext = envelope === null ? null : candidate.domain.readAccountScopedCiphertext?.(envelope);
+        if (ciphertext && await readAccountScopedWritePolicyRejectionInTx(tx, input.accountId, fence, ciphertext)) {
+            return { status: "invalid-stored-content" };
         }
         const value = envelope === null ? null : encodeAccountScopedKvJson(envelope);
         if (envelope !== null && value === null) return { status: "invalid-stored-content" };

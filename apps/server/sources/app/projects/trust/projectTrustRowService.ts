@@ -1,5 +1,6 @@
 import {
     assertProjectTrustRowContentForModeV1, assertProjectTrustValueBindingV1, ProjectTrustChangeHintV1Schema,
+    PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1,
     ProjectTrustInventoryRowV1Schema, ProjectTrustRowContentV1Schema, PROJECT_WORKFLOW_TRUST_PURPOSE_V1,
     StoredProjectTrustRowContentV1Schema, type ProjectTrustRowContentV1, type ProjectTrustInventoryRowV1,
     type ProjectTrustRowScopeV1, type QualifiedProjectTrustProjectV1,
@@ -28,6 +29,9 @@ export const projectTrustDomain: ReservedAccountScopedKvRowDomain<ProjectTrustRo
     parseStoredEnvelope: value => { const parsed = StoredProjectTrustRowContentV1Schema.safeParse(value); return parsed.success ? parsed.data : null; },
     parseCandidateEnvelope: value => { const parsed = ProjectTrustRowContentV1Schema.safeParse(value); return parsed.success ? parsed.data : null; },
     assertEnvelopeForMode: (envelope, mode) => { assertProjectTrustRowContentForModeV1(envelope, mode); },
+    readAccountScopedCiphertext: envelope => envelope.t === 'encrypted'
+        ? { kind: PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, ciphertext: envelope.c }
+        : null,
 });
 
 function domainForProject(scope: ProjectTrustRowScopeV1): ReservedAccountScopedKvRowDomain<ProjectTrustRowContentV1> {

@@ -14,14 +14,14 @@ import {
     type ProjectTrustValueV1, type ProjectWorkflowTrustContentV1, type ProjectWorkflowTrustValueV1, type QualifiedProjectTrustProjectV1,
 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
 import { isProjectCheckoutRemovalActionIdV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 
 import type { StoredCredentials } from '@/persistence';
-import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
+import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
+import { resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
-import { hasUsableAccountSettingsEncryptionMaterial } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
 import type { ExternalActionExecutionAuthorizationV1, ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
 const StoredTrustReadResponseSchema = createStoredReadSchema(ProjectTrustReadResponseV1Schema);
@@ -63,7 +63,9 @@ function requirePresentUserConsent(authority: ActionRequiredAuthority, refusal: 
     if (authority !== 'present_user') fail(refusal);
 }
 /** The same mode/binding codec serves ordinary and admitted private requester custody. */
-export function createProjectSetupTrustRowCipher(input: Readonly<{ mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null }>) {
+export function createProjectSetupTrustRowCipher(input: Readonly<{
+    mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; accountScopedWriteV2At: number | null;
+}>) {
     function openPayload(content: ProjectTrustRowContentV1): unknown {
         try { assertProjectTrustRowContentForModeV1(content, input.mode); }
         catch { return fail('project_trust_content_mode_mismatch'); }
@@ -81,7 +83,7 @@ export function createProjectSetupTrustRowCipher(input: Readonly<{ mode: 'plain'
     function sealPayload<T extends ProjectTrustValueV1 | ProjectWorkflowTrustValueV1>(payload: T): { t: 'plain'; v: T } | { t: 'encrypted'; c: string } {
         return input.mode === 'plain' ? { t: 'plain', v: payload } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
             kind: PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, material: input.material ?? fail('project_trust_encryption_material_unavailable'),
-            payload, randomBytes: size => new Uint8Array(randomBytes(size)),
+            payload, randomBytes: size => new Uint8Array(randomBytes(size)), accountScopedWriteV2At: input.accountScopedWriteV2At,
         }) };
     }
     return {
@@ -123,19 +125,22 @@ export function createProjectSetupTrustClient(input: ProjectSetupTrustClientInpu
     async function modeContext() {
         await assertCurrent();
         const projection = input.authorization?.requesterAccountProjection;
-        const result = projection ? { kind: 'resolved' as const, mode: projection.accountEncryptionMode }
-            : !input.credentials ? fail('project_trust_encryption_material_unavailable')
-            : await readAccountEncryptionModeOnce({ credentials: input.credentials, request: () => axios.get(`${baseUrl}/v1/account/encryption`, options)
-                .catch(() => fail('project_trust_storage_unavailable')) });
-        if (result.kind !== 'resolved') return fail('project_trust_storage_unavailable');
-        if (projection?.projectTrustRowCipher) return { mode: result.mode, cipher: projection.projectTrustRowCipher };
-        let material: AccountScopedCryptoMaterial | undefined;
-        if (result.mode === 'e2ee') {
-            if (projection || !input.credentials || !hasUsableAccountSettingsEncryptionMaterial(input.credentials)) return fail('project_trust_encryption_material_unavailable');
-            const encryption = input.credentials.encryption;
-            material = encryption.type === 'legacy' ? { type: 'legacy', secret: encryption.secret } : { type: 'dataKey', machineKey: encryption.machineKey };
+        if (projection) {
+            const mode = projection.accountEncryptionMode;
+            const cipher = await projection.resolveProjectTrustRowCipher?.().catch(() => fail('project_trust_encryption_material_unavailable'));
+            if (cipher) return { mode, cipher };
+            if (mode === 'e2ee') return fail('project_trust_encryption_material_unavailable');
+            return { mode, cipher: createProjectSetupTrustRowCipher({ mode, material: null, accountScopedWriteV2At: null }) };
         }
-        return { mode: result.mode, cipher: createProjectSetupTrustRowCipher({ mode: result.mode, material: material ?? null }) };
+        const credentials = input.credentials ?? fail('project_trust_encryption_material_unavailable');
+        const currentness = await fetchAccountEncryptionCurrentness({ token: credentials.token, credentials, serverBaseUrl: baseUrl, signal: input.signal })
+            .catch(() => fail('project_trust_storage_unavailable'));
+        const admitted = await resolveCliAccountContentStorageForIdentity({ currentness, credentials, signal: input.signal, predecessor: 'read' })
+            .catch(() => fail('project_trust_encryption_material_unavailable'));
+        return { mode: admitted.mode, cipher: createProjectSetupTrustRowCipher({
+            mode: admitted.mode, material: admitted.material,
+            accountScopedWriteV2At: admitted.mode === 'e2ee' ? admitted.writePolicy.accountScopedWriteV2At : null,
+        }) };
     }
     async function request(operation: 'read' | 'list' | 'mutate', body: unknown, reviewedChild?: ReviewedActionChildHttpProofV1): Promise<unknown> {
         await assertCurrent();

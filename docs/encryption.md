@@ -2935,6 +2935,13 @@ Account-mode inventory conversion delegates to that same opener. List and Forget
 use `defaultActionExecutor`'s canonical `projectAction` family after configurable
 Action policy; Remember uses the present-user-only non-Action mutation route.
 
+Ordinary E2EE consent writes use the captured Account's current content key and
+write-format marker. The CLI uses the same Account key-admission owner for its
+ordinary and admitted-requester paths. The Home checks the ciphertext format
+under the Account transition fence before updating the row. The marker governs
+new writes and leaves retained predecessor ciphertext readable with its history
+key when that key is available.
+
 ### Project Account rows (0.3 development)
 
 Private accepted workspaces, the Account's Workspace Sync relationship graph,

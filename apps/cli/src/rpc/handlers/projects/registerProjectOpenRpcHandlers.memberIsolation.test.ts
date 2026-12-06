@@ -48,7 +48,7 @@ describe('MI-R3 registered Project Open authority/effect boundary', () => {
       requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
     }, requesterAccountProjection: {
       accountId, serverId: 'srv_test_home', accountEncryptionMode: 'plain', projectAccountRowCipher: cipher,
-      projectTrustRowCipher: createProjectSetupTrustRowCipher({ mode: 'plain', material: null }),
+      resolveProjectTrustRowCipher: async () => createProjectSetupTrustRowCipher({ mode: 'plain', material: null, accountScopedWriteV2At: null }),
       resolveMachineContentEncryptionContext: () => ({ encryptionMode: 'plain' as const }),
       isCurrent: async () => true, readArtifact: async () => null,
     }, requesterHttpProjection: {

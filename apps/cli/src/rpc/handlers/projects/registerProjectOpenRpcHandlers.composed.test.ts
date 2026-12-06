@@ -183,6 +183,9 @@ vi.mock('node:child_process', async original => {
 await import('@/api/api');
 
 async function plainMachineRead(url: string) {
+  if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200,
+    data: AccountEncryptionCurrentnessResponseSchema.parse({ mode: 'plain', version: 1, updatedAt: 0,
+      signingKeyFingerprint: null, contentKeyFingerprint: null }) };
   if (!url.includes('/v1/machines/')) return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
   const id = url.slice(url.lastIndexOf('/') + 1);
   return { status: 200, data: { machine: { id, active: true, installationId: 'installation',
@@ -229,7 +232,7 @@ describe('Project Open RPC', () => {
       requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
     }, requesterAccountProjection: {
       accountId: 'account', serverId: homeId, accountEncryptionMode: mode, projectAccountRowCipher: cipher,
-      projectTrustRowCipher: createProjectSetupTrustRowCipher({ mode, material }),
+      resolveProjectTrustRowCipher: async () => createProjectSetupTrustRowCipher({ mode, material, accountScopedWriteV2At: null }),
       resolveMachineContentEncryptionContext: () => ({ encryptionMode: 'plain' }),
       isCurrent: async () => current, readArtifact: async () => null,
     } };
@@ -319,7 +322,7 @@ describe('Project Open RPC', () => {
       requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
     }, requesterAccountProjection: {
       accountId: 'account', serverId: homeId, accountEncryptionMode: mode, projectAccountRowCipher: cipher,
-      projectTrustRowCipher: createProjectSetupTrustRowCipher({ mode, material }),
+      resolveProjectTrustRowCipher: async () => createProjectSetupTrustRowCipher({ mode, material, accountScopedWriteV2At: null }),
       resolveMachineContentEncryptionContext: () => ({ encryptionMode: 'plain' }),
       isCurrent: async () => true, readArtifact: async () => null,
     } };
@@ -1157,7 +1160,7 @@ describe('Project Open RPC', () => {
           role: 'use' as const, encryptionMode: 'plain' as const } } } : {}),
       requestId: 'requester-open', requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'machine', machineId: 'machine' } },
       requesterAccountProjection: { accountId: 'bob', serverId: homeId, accountEncryptionMode: mode, projectAccountRowCipher: cipher,
-        projectTrustRowCipher: createProjectSetupTrustRowCipher({ mode, material }),
+        resolveProjectTrustRowCipher: async () => createProjectSetupTrustRowCipher({ mode, material, accountScopedWriteV2At: null }),
         resolveMachineContentEncryptionContext: machine => {
           const context = resolvePublishedMachineEncryptionContext({ credentials: { token, encryption: material }, machineId: machine.id,
             publishedDataEncryptionKey: machine.dataEncryptionKey, access: machine.access,
@@ -1758,6 +1761,7 @@ describe('Project Open RPC', () => {
       return { key, revision: 0, content: { t: 'plain', v: { key, value } } };
     });
     vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (url.endsWith('/v1/account/encryption/currentness')) return plainMachineRead(url);
       if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
       return { status: 200, data: { machine: { id: 'machine', active: true, installationId: 'installation',
         devcontainerChild: projection,

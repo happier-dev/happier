@@ -7,6 +7,7 @@ import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKe
 import { AccountKvReadUnavailableError, createAccountKvCipher, openAccountKvJsonRow } from '@happier-dev/protocol/crypto/accountKvCipher';
 import type { ScmReviewedMarksJsonTransport } from '@happier-dev/protocol/scm';
 import type { AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
+import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { readAccountE2eeCustody, type StoredCredentials } from '@/persistence';
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { decodeBase64, encodeBase64, decryptResult, encrypt } from '@/api/encryption';
@@ -58,6 +59,16 @@ export async function resolveCliAccountContentStorageContext(params: Readonly<{
     ...(params.serverBaseUrl ? { serverBaseUrl: params.serverBaseUrl } : {}),
     ...(params.authorizationHeaders ? { authorizationHeaders: params.authorizationHeaders } : {}),
     ...(params.signal ? { signal: params.signal } : {}) });
+  const admitted = await resolveCliAccountContentStorageForIdentity({ ...params, currentness });
+  return { ...admitted, settingsVersion: currentness.settingsVersion };
+}
+
+/** Prove key custody against the Account identity already admitted by the operation. */
+export async function resolveCliAccountContentStorageForIdentity(params: Readonly<{
+  currentness: AccountEncryptionIdentity; credentials: StoredCredentials; signal?: AbortSignal; shouldContinue?: () => boolean;
+  predecessor?: 'read' | 'exclude';
+}>) {
+  const { currentness } = params;
   const requireCurrent = () => {
     if (params.signal?.aborted || params.shouldContinue?.() === false) {
       throw new AccountKvJsonTransportError('account_kv_scope_retired', 'The captured Account storage scope retired');
@@ -66,12 +77,11 @@ export async function resolveCliAccountContentStorageContext(params: Readonly<{
   requireCurrent();
   const recipientReadiness = currentness.recipientEnvelopeReadiness === undefined
     ? {} : { recipientEnvelopeReadiness: currentness.recipientEnvelopeReadiness };
-  const settingsVersion = currentness.settingsVersion;
-  if (currentness.mode === 'plain') return { mode: 'plain' as const, material: null, settingsVersion, ...recipientReadiness };
+  if (currentness.mode === 'plain') return { mode: 'plain' as const, material: null, ...recipientReadiness };
   const encryption = params.credentials.encryption;
   const crypto = (() => {
     try {
-      return resolveCliAccountScopedCryptoMaterial(params.credentials, 'exclude');
+      return resolveCliAccountScopedCryptoMaterial(params.credentials, params.predecessor ?? 'exclude');
     } catch {
       throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', 'Account encryption material is invalid');
     }
@@ -85,7 +95,9 @@ export async function resolveCliAccountContentStorageContext(params: Readonly<{
     const matches = contentRoot && await matchesRotatedContentRoot(contentRoot, currentness.rotatedContentKeyFingerprint);
     requireCurrent();
     if (!contentRoot || !matches) throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', 'Current Account content root is unavailable');
-    return { mode: 'e2ee' as const, encryption, material: { type: 'contentRoot' as const, contentRoot }, writePolicy, settingsVersion, ...recipientReadiness };
+    const admittedMaterial = material.type === 'dataKey' && material.predecessorReadOnly
+      ? { ...material, contentRoot } : { type: 'contentRoot' as const, contentRoot };
+    return { mode: 'e2ee' as const, encryption, material: admittedMaterial, writePolicy, ...recipientReadiness };
   }
   if (material.type === 'contentRoot' || encryption.type === 'rotatedContent') {
     throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', 'Rotated Account identity is unavailable');
@@ -102,7 +114,7 @@ export async function resolveCliAccountContentStorageContext(params: Readonly<{
     throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', 'Account content-key fingerprint mismatch');
   }
   return { mode: 'e2ee' as const, encryption,
-    material: contentRoot ? { ...material, contentRoot } : material, writePolicy, settingsVersion, ...recipientReadiness };
+    material: contentRoot ? { ...material, contentRoot } : material, writePolicy, ...recipientReadiness };
 }
 
 async function matchesRotatedContentRoot(

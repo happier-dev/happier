@@ -365,13 +365,19 @@ async function projectAdmittedAccountCustody(
     phase = 'requester_projection_ports';
     const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
     const artifacts = createCredentialedAccountArtifactStore(bootstrap.credentials);
-    const { createProjectSetupTrustRowCipher } = await import('@/workspaces/projectSetup/projectSetupTrust');
     const { createAuthoringMemoryRowCipher } = await import('@/settings/authoringMemory/createAuthoringMemoryClient');
     const { projectAccountArtifactToPromptLibraryStoredArtifact } = await import('@/session/actions/approvals/artifactStore');
     const projection: ExternalActionRequesterAccountProjectionV1 = {
       accountId: stamp.accountId, serverId: stamp.serverId,
       accountEncryptionMode: currentness.mode, projectAccountRowCipher: cipher, isCurrent,
-      projectTrustRowCipher: createProjectSetupTrustRowCipher({ mode: currentness.mode, material }),
+      resolveProjectTrustRowCipher: async () => {
+        const { createProjectSetupTrustRowCipher } = await import('@/workspaces/projectSetup/projectSetupTrust');
+        const { resolveCliAccountContentStorageForIdentity } = await import('@/api/client/accountKvJsonTransport');
+        const admitted = await resolveCliAccountContentStorageForIdentity({ currentness, credentials: bootstrap.credentials,
+          signal: input.signal, shouldContinue: isCustodyLive, predecessor: 'read' });
+        return createProjectSetupTrustRowCipher({ mode: admitted.mode, material: admitted.material,
+          accountScopedWriteV2At: admitted.mode === 'e2ee' ? admitted.writePolicy.accountScopedWriteV2At : null });
+      },
       authoringMemoryRowCipher: createAuthoringMemoryRowCipher({ accountMode: currentness.mode, material }),
       sealRequesterAccountContext: async request => {
         if (request.authorization.binding.accountId !== stamp.accountId
