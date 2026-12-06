@@ -32,7 +32,7 @@ import { getActivePrismaRuntime, getDbProviderFromEnv } from '@/storage/db';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { projectResourceGrantRows, resolveValidatedResourceGrantPrincipalInTx, resourceGrantArmWheres } from '@/app/teams/resourceGrantAccess';
-import { deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
+import { classicalRecipientEnvelopeWriteFilter, deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { resolveAccountDisplayLabelV1, ACCOUNT_DISPLAY_PROFILE_SELECT } from '@/app/account/profile/accountDisplayProfile';
 import { acquireAccountChangePublicationLocksInTx, markAccountsChanged } from '@/app/changes/markAccountChanged';
@@ -1372,7 +1372,7 @@ export async function commitMachineRecipientKeyEnvelopesInTx(tx: Tx, input: Mach
     if (!callerKey || !isDeepStrictEqual(callerKey, decodeBase64(input.expectedCallerDataEncryptionKey))) return refusal('recipient_binding_changed');
     const recipientIds = [...new Set(input.recipientKeyEnvelopes.map(envelope => envelope.recipientAccountId))];
     const accounts = recipientIds.length === 0 ? [] : await tx.account.findMany({
-        where: { id: { in: recipientIds } }, select: RECIPIENT_READINESS_SELECT,
+        where: { id: { in: recipientIds }, ...classicalRecipientEnvelopeWriteFilter() }, select: RECIPIENT_READINESS_SELECT,
     });
     const accountsById = new Map(accounts.map(account => [account.id, account]));
     const roles = await machineRolesInTx(tx, [row], recipientIds);

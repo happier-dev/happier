@@ -5644,6 +5644,11 @@ secretbox. A present envelope that fails to open leaves the Machine key
 unavailable. The released absent-envelope history read continues. Protected
 writes require the enrolled Account and the applicable recipient custody gate.
 
+With the protected writer profile active, the Home refuses classical recipient
+key writes after Account recovery rotation. Machine grants, signed-in Artifact
+links and Workflow Runs use the same Account check. Retained envelopes remain
+readable under the released custody rules.
+
 At the unreleased 0.3 cutover, a legacy Home bearer can reconnect an existing
 Machine with its stored installation identity. It cannot register a Machine,
 attach or replace an installation key, or retire a different Machine through

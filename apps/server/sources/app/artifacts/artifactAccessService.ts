@@ -18,7 +18,7 @@ import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
 import { approvalStoredKindPrefixes, approvalStoredKinds, artifactOrdinarySqlPredicate, artifactVisibleWhere } from "./artifactClassification";
 import { homeMaySetArtifactAccountLimit, readArtifactStoredSizesInTx, storageSql } from "./artifactStorageService";
 import { openArtifactStoredContentBytes, openArtifactProvenanceBytes, artifactStoredProvenanceMatchesAccountMode } from "./artifactStoredContent";
-import { deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadiness } from "@/app/encryption/accountRecipientEnvelopeReadiness";
+import { classicalRecipientEnvelopeWriteFilter, deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadiness } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from "@/app/session/encryption/sessionDataKeyRecipientProjection";
 import { resolveResourceGrantAccessFromFacts, resolveResourceGrantAudienceFromFacts, resolveResourceGrantTeamIdsFromFacts,
     resolveResourceGrantAccessInTx, resolveResourceGrantAccessBatchInTx, resolveResourceGrantAudienceInTx,
@@ -1375,8 +1375,14 @@ export async function joinArtifactSignedInLinkAccessInTx(tx: Tx, input: Readonly
     if (input.encryptionMode === 'plain') {
         if (input.keyEnvelope) return { ok: false, error: 'data_key_not_required' } as const;
     } else {
-        const recipient = await tx.account.findUnique({ where: { id: input.actorAccountId }, select: RECIPIENT_READINESS_SELECT });
-        if (!recipient) return { ok: false, error: 'artifact_access_forbidden' } as const;
+        const recipient = await tx.account.findUnique({
+            where: { id: input.actorAccountId, ...classicalRecipientEnvelopeWriteFilter() },
+            select: RECIPIENT_READINESS_SELECT,
+        });
+        if (!recipient) {
+            const account = await tx.account.findUnique({ where: { id: input.actorAccountId }, select: { id: true } });
+            return { ok: false, error: account ? 'recipient_key_changed' : 'artifact_access_forbidden' } as const;
+        }
         const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(recipient);
         if (readiness.status === 'unavailable') return { ok: false, error: 'recipient_key_unavailable', reason: readiness.reason } as const;
         if (!input.keyEnvelope || !validateResourceRecipientKeyEnvelopes([input.keyEnvelope])) {

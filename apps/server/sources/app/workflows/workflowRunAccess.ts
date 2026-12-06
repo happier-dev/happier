@@ -16,7 +16,7 @@ import { toTeamViewer } from "@/app/teams/viewer";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import { acquireAccountEncryptionTransitionFenceInTx, deriveAccountEncryptionMigrationKeyFingerprints } from "@/app/encryption/accountEncryptionTransition";
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
-import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
+import { classicalRecipientEnvelopeWriteFilter, deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { projectRecipientContentKey, RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from "@/app/session/encryption/sessionDataKeyRecipientProjection";
 import { markAccountsChanged } from "@/app/changes/markAccountChanged";
 import { acquireWorkflowPublicationLocksInTx } from "./acquireWorkflowPublicationLocksInTx";
@@ -561,15 +561,21 @@ async function applyPreparedEnvelopesInTx(tx: Tx, input: Readonly<{
     const fingerprints = new Map<string, string>();
     const ownerOverride = input.ownerContentPublicKeyFingerprint;
     const recipientIds = input.recipientKeyEnvelopes.map(envelope => envelope.recipientAccountId)
-        .filter(id => audience.has(id) && (id !== input.row.accountId || ownerOverride === undefined));
+        .filter(id => audience.has(id));
     for (const ids of portableQueryChunks({ values: recipientIds, bindingsPerValue: 1 })) {
-        const accounts = await tx.account.findMany({ where: { id: { in: [...ids] } }, select: RECIPIENT_READINESS_SELECT });
+        const accounts = await tx.account.findMany({
+            where: { id: { in: [...ids] }, ...classicalRecipientEnvelopeWriteFilter() },
+            select: RECIPIENT_READINESS_SELECT,
+        });
         for (const account of accounts) {
+            if (account.id === input.row.accountId && ownerOverride !== undefined) {
+                fingerprints.set(account.id, ownerOverride);
+                continue;
+            }
             const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
             if (readiness.status === "available") fingerprints.set(account.id, readiness.binding.contentPublicKeyFingerprint);
         }
     }
-    if (ownerOverride !== undefined && audience.has(input.row.accountId)) fingerprints.set(input.row.accountId, ownerOverride);
 
     const accepted: Prisma.WorkflowRunDataKeyEnvelopeCreateManyInput[] = [];
     const skippedRecipientAccountIds: string[] = [];

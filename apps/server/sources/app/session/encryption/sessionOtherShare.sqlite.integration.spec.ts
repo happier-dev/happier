@@ -1,4 +1,10 @@
 import { randomBytes } from "node:crypto";
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from "@happier-dev/protocol/workflows";
+import { computeMachineOwnerEnvelopeFingerprintV1 } from "@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1";
+import { joinArtifactSignedInLinkAccessInTx } from "@/app/artifacts/artifactAccessService";
+import { commitMachineRecipientKeyEnvelopesInTx, setMachineAccessGrantInTx } from "@/app/machines/machineAccess";
+import { storeWorkflowRunInitialKeyEnvelopesInTx } from "@/app/workflows/workflowRunAccess";
+import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAcceptedSnapshot";
 import { computeAccountPqBindingDigestV1, computeAccountRecoveryHistoryDigestV1, createAccountRecoveryRotationPossessionSigningInputV1 } from "@happier-dev/protocol/auth/accountRecoveryRotation";
 import { sealAccountRecoveryHistoryV1 } from "@happier-dev/protocol/auth/recoveryHistoryV1";
 import { verifyAccountPqCurrentBinding } from "@happier-dev/protocol/crypto/accountPqCurrentBinding";
@@ -239,6 +245,67 @@ describe("protected Session share", () => {
             expect(await inTx(tx => readSessionDataKeyEnvelopeInTx(tx, {
                 sessionId: predecessorSession.id, recipientAccountId: recipient.id,
             }))).toEqual(v0);
+
+            const machineOwnerEnvelope = new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+                dataKey, recipientPublicKey: ownerClassicalKeys.publicKey, randomBytes,
+            }));
+            const machine = await db.machine.create({ data: {
+                id: crypto.randomUUID(), accountId: owner.id, metadata: "encrypted-metadata",
+                daemonState: "encrypted-state", dataEncryptionKey: machineOwnerEnvelope,
+            } });
+            await expect(inTx(tx => setMachineAccessGrantInTx(tx, {
+                actorAccountId: owner.id, machineId: machine.id, principal: { kind: "account", accountId: recipient.id }, level: "view",
+            }))).resolves.toMatchObject({ kind: "saved", readiness: "key_pending" });
+            await expect(inTx(tx => commitMachineRecipientKeyEnvelopesInTx(tx, {
+                actorAccountId: owner.id, machineId: machine.id,
+                expectedMachineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(machineOwnerEnvelope),
+                expectedCallerDataEncryptionKey: encodeBase64(machineOwnerEnvelope),
+                expectedMetadataVersion: machine.metadataVersion, expectedDaemonStateVersion: machine.daemonStateVersion,
+                recipientKeyEnvelopes: [{ recipientAccountId: recipient.id, encryptedDataKey: encodeRecipientKey(legacyContentPublicKey),
+                    recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(legacyContentPublicKey) }],
+            }))).resolves.toEqual({ kind: "refused", code: "recipient_binding_changed" });
+            expect(await db.machineKeyEnvelope.count({ where: { machineId: machine.id } })).toBe(0);
+
+            const predecessorRecipientEnvelope = {
+                recipientAccountId: recipient.id, encryptedDataKey: encodeRecipientKey(legacyContentPublicKey),
+                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(legacyContentPublicKey),
+            };
+            const artifact = await db.artifact.create({ data: {
+                id: crypto.randomUUID(), accountId: owner.id, header: new Uint8Array([1]), body: new Uint8Array([1]),
+                dataEncryptionKey: machineOwnerEnvelope,
+            } });
+            const artifactJoin = await inTx(tx => joinArtifactSignedInLinkAccessInTx(tx, {
+                artifactId: artifact.id, authorAccountId: owner.id, actorAccountId: recipient.id, encryptionMode: "e2ee",
+                keyEnvelope: predecessorRecipientEnvelope,
+            }));
+            const runId = crypto.randomUUID();
+            const acceptedSnapshot = await materializeWorkflowAcceptedSnapshotFixture({
+                definition: { version: 1, inputs: [], defaults: {}, blocks: [
+                    { kind: "wait", id: "answer", document: { text: "Answer", references: [], attachments: [] }, result: { kind: "text" } },
+                ] },
+                context: {
+                    source: { kind: "inline", sourceArtifactId: artifact.id }, inputs: {}, machineId: machine.id,
+                    executionTarget: { kind: "session" },
+                    workspaceTarget: { project: { machineId: machine.id, directory: "/repo", checkoutRootPath: "/repo" } },
+                    origin: { kind: "direct" }, authorization: { principal: { kind: "host" } },
+                },
+            });
+            const run = await db.automationRun.create({ data: {
+                id: runId, accountId: recipient.id, originKind: "direct", causeKind: null, state: "queued",
+                scheduledAt: new Date(), dueAt: new Date(), sourceArtifactId: artifact.id, workflowCustodyState: "pending",
+                workflowAcceptedSnapshotEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+                    mode: "e2ee", binding: { v: 1, purpose: "accepted_snapshot", accountId: recipient.id, runId },
+                    acceptedSnapshot, runDataKey: dataKey, randomBytes,
+                })),
+            } });
+            const runAdmission = await inTx(tx => storeWorkflowRunInitialKeyEnvelopesInTx(tx, {
+                actorAccountId: recipient.id, runId: run.id, sourceArtifactId: artifact.id, visibleTeamId: null,
+                encryptionMode: "e2ee", recipientKeyEnvelopes: [predecessorRecipientEnvelope],
+            })).then(() => null, (error: unknown) => error);
+            expect.soft(artifactJoin).toEqual({ ok: false, error: "recipient_key_changed" });
+            expect.soft(runAdmission).toMatchObject({ code: "content_unavailable" });
+            expect.soft(await db.artifactGrant.count({ where: { artifactId: artifact.id } })).toBe(0);
+            expect.soft(await db.workflowRunDataKeyEnvelope.count({ where: { runId: run.id } })).toBe(0);
 
             const retained = await db.session.create({ data: {
                 accountId: owner.id, tag: "legacy-session-other-share", metadata: "{}",
