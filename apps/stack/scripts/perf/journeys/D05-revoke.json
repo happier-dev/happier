@@ -3,16 +3,19 @@
   "intent": "Remove the Account grant from D05 and reload the owner's sharing view. The second Account retries using its original credential.",
   "prepare": [
     { "op": "open", "path": "/machines/REPLACE_WITH_MACHINE_ID?serverId=REPLACE_WITH_HOME_ID&tab=security&page=sharing&happier_hmr=0" },
-    { "op": "browser", "args": ["wait", "[data-testid=\"machine-share-grant-REPLACE_WITH_PRINCIPAL_KEY\"]"] }
+    { "op": "browser", "args": ["wait", "[data-testid=\"machine-share-grant-REPLACE_WITH_PRINCIPAL_KEY\"]:not([data-testid=\"machine-share-editor:list:measure\"] *)"] }
   ],
   "steps": [
-    { "op": "browser", "args": ["click", "[data-testid=\"machine-share-grant-REPLACE_WITH_PRINCIPAL_KEY\"]"] },
-    { "op": "browser", "args": ["click", "[data-testid=\"machine-share-remove:REPLACE_WITH_PRINCIPAL_KEY\"]"] },
-    { "op": "browser", "args": ["click", "[data-testid=\"machine-share-remove-confirm:REPLACE_WITH_PRINCIPAL_KEY\"]"] },
-    { "op": "browser", "args": ["wait", "--fn", "Boolean(document.querySelector('[data-testid=\"machine-share-editor\"]')) && !document.querySelector('[data-testid=\"machine-share-grant-REPLACE_WITH_PRINCIPAL_KEY\"]')"] },
+    { "op": "browser", "args": ["focus", "[data-testid=\"machine-share-grant-REPLACE_WITH_PRINCIPAL_KEY\"]:not([data-testid=\"machine-share-editor:list:measure\"] *)"] },
+    { "op": "browser", "args": ["press", "Enter"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"machine-share-remove:REPLACE_WITH_PRINCIPAL_KEY\"]:not([data-testid=\"machine-share-editor:list:measure\"] *)"] },
+    { "op": "browser", "args": ["click", "[data-testid=\"machine-share-remove:REPLACE_WITH_PRINCIPAL_KEY\"]:not([data-testid=\"machine-share-editor:list:measure\"] *)"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"machine-share-remove-confirm:REPLACE_WITH_PRINCIPAL_KEY\"]:not([data-testid=\"machine-share-editor:list:measure\"] *)"] },
+    { "op": "browser", "args": ["click", "[data-testid=\"machine-share-remove-confirm:REPLACE_WITH_PRINCIPAL_KEY\"]:not([data-testid=\"machine-share-editor:list:measure\"] *)"] },
+    { "op": "browser", "args": ["wait", "--fn", "Boolean(document.querySelector('[data-testid=\"machine-share-editor\"]')) && !document.querySelector('[data-testid=\"machine-share-grant-REPLACE_WITH_PRINCIPAL_KEY\"]:not([data-testid=\"machine-share-editor:list:measure\"] *)')"] },
     { "op": "open", "path": "/machines/REPLACE_WITH_MACHINE_ID?serverId=REPLACE_WITH_HOME_ID&tab=security&page=sharing&happier_hmr=0" },
     { "op": "browser", "args": ["wait", "[data-testid=\"machine-share-search\"]"] },
     { "op": "browser", "args": ["fill", "[data-testid=\"machine-share-search\"]", "REPLACE_WITH_PRINCIPAL_SEARCH"] },
-    { "op": "browser", "args": ["wait", "--fn", "Boolean(document.querySelector('[data-testid=\"machine-share-add:REPLACE_WITH_PRINCIPAL_KEY\"]')) && !document.querySelector('[data-testid=\"machine-share-grant-REPLACE_WITH_PRINCIPAL_KEY\"]')"] }
+    { "op": "browser", "args": ["wait", "--fn", "Boolean(document.querySelector('[data-testid=\"machine-share-add:REPLACE_WITH_PRINCIPAL_KEY\"]:not([data-testid=\"machine-share-editor:list:measure\"] *)')) && !document.querySelector('[data-testid=\"machine-share-grant-REPLACE_WITH_PRINCIPAL_KEY\"]:not([data-testid=\"machine-share-editor:list:measure\"] *)')"] }
   ]
 }
