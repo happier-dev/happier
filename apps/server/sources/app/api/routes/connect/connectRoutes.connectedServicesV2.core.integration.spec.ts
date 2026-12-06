@@ -1,3 +1,5 @@
+import { openConnectedServiceCredentialCiphertext, prepareConnectedServiceCredentialReseal } from '@happier-dev/protocol/connect/connectedServiceCipher';
+import type { SealedConnectedServiceCredentialV1 } from '@happier-dev/protocol/connect/connectedServiceSchemas';
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
@@ -176,6 +178,52 @@ describe("connectRoutes (connected services v2) sealed credential endpoints (int
         expect((await app.inject({ method: 'GET', url, headers })).json()).toMatchObject({
             sealed: current, credentialRevision: winner, metadata,
         });
+    });
+
+    it('re-evaluates the latest sealed credential after losing a selected re-seal CAS', async () => {
+        const user = await createReadyE2eeAccount();
+        const app = createTestApp();
+        await connectRoutes(app);
+        const url = '/v2/connect/openai-codex/profiles/work/credential';
+        const headers = { 'x-test-user-id': user.id };
+        const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(1), contentRoot: new Uint8Array(32).fill(2) };
+        const randomBytes = (length: number) => new Uint8Array(length).fill(3);
+        const metadata = { kind: 'oauth', providerAccountId: 'provider-account', providerEmail: 'fixture@example.com',
+            expiresAt: Date.now() + 3600_000 };
+        const legacy = { format: 'account_scoped_v1' as const, ciphertext: sealAccountScopedBlobCiphertext({
+            kind: 'connected_service_credential', payload: { fixture: 'old' }, material, randomBytes,
+        }) };
+        const write = (sealed: SealedConnectedServiceCredentialV1, expectedCredentialRevision: string | null) =>
+            app.inject({ method: 'POST', url, headers, payload: { sealed, metadata, expectedCredentialRevision } });
+        const read = async () => {
+            const result = await app.inject({ method: 'GET', url, headers });
+            expect(result.statusCode).toBe(200);
+            return result.json<{ sealed: SealedConnectedServiceCredentialV1; credentialRevision: string }>();
+        };
+
+        expect((await write(legacy, null)).statusCode).toBe(200);
+        const selected = await read();
+        const switchedAt = new Date('2026-12-05T21:40:00Z');
+        await db.$executeRaw`UPDATE "Account" SET "accountScopedWriteV2At" = ${switchedAt} WHERE "id" = ${user.id}`;
+        const policy = { material, randomBytes, accountScopedWriteV2At: switchedAt.getTime() };
+        const prepared = prepareConnectedServiceCredentialReseal({ ...policy, snapshot: selected });
+        expect(prepared).toMatchObject({ status: 'replace', expectedCredentialRevision: selected.credentialRevision });
+        if (prepared.status !== 'replace') throw new Error('Expected re-seal replacement');
+        expect(openConnectedServiceCredentialCiphertext({ material, ciphertext: prepared.sealed.ciphertext })).toMatchObject({
+            format: 'account_scoped_v2', value: { fixture: 'old' },
+        });
+
+        const refreshed = { format: 'account_scoped_v2' as const, ciphertext: sealAccountScopedBlobCiphertext({
+            ...policy, kind: 'connected_service_credential', payload: { fixture: 'refreshed' },
+        }) };
+        expect((await write(refreshed, selected.credentialRevision)).statusCode).toBe(200);
+        expect((await write(prepared.sealed, prepared.expectedCredentialRevision)).statusCode).toBe(409);
+        const winner = await read();
+        expect(winner).toMatchObject({ sealed: refreshed, metadata });
+        expect(prepareConnectedServiceCredentialReseal({ ...policy, snapshot: winner })).toEqual({ status: 'current' });
+        expect(prepareConnectedServiceCredentialReseal({
+            ...policy, snapshot: winner, material: { ...material, contentRoot: new Uint8Array(32).fill(42) },
+        })).toEqual({ status: 'unreadable' });
     });
 
     it("stores and returns sealed ciphertext for a connected service profile", async () => {

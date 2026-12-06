@@ -6,6 +6,8 @@ import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { eventRouter } from "@/app/events/eventRouter";
 import { deriveAccountRemoteAlertPolicyV1 } from "@happier-dev/protocol";
+import { prepareAccountSettingsReseal } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
+import { decryptSecretValueForAccount, encryptSecretStringForAccount } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 
@@ -76,6 +78,43 @@ describe("writeAccountSettingsInTx (SQLite integration)", () => {
         await expect(db.account.findUniqueOrThrow({ where: { id: account.id } })).resolves.toMatchObject({
             settings: ciphertext, settingsVersion: 4,
         });
+    });
+
+    it('re-seals only the selected Settings document and re-evaluates the authoritative CAS winner', async () => {
+        const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(1), contentRoot: new Uint8Array(32).fill(2) };
+        const randomBytes = (length: number) => new Uint8Array(length).fill(3);
+        const switchedAt = new Date('2026-12-05T21:40:00Z');
+        const policy = { material, randomBytes, accountScopedWriteV2At: switchedAt.getTime() };
+        const nested = { _isSecretValue: true as const, encryptedValue: encryptSecretStringForAccount('stored secret', { material, randomBytes }) };
+        const original = sealAccountScopedBlobCiphertext({ kind: 'account_settings', material, randomBytes,
+            payload: { retained: { extension: [['settings value']] }, nested } });
+        const account = await db.account.create({ data: {
+            ...createSignedAccountContentBinding(), encryptionMode: 'e2ee', settings: original, settingsVersion: 3,
+        } });
+        await db.$executeRaw`UPDATE "Account" SET "accountScopedWriteV2At" = ${switchedAt} WHERE "id" = ${account.id}`;
+        const selected = { version: 3, content: { t: 'encrypted' as const, c: original } };
+        const prepared = prepareAccountSettingsReseal({ ...policy, snapshot: selected });
+        if (prepared.status !== 'replace') throw new Error('expected a replacement');
+        const opened = openAccountScopedBlobCiphertext({ kind: 'account_settings', material, ciphertext: prepared.content.c });
+        expect(opened).toMatchObject({ format: 'account_scoped_v2', value: {
+            retained: { extension: [['settings value']] }, nested: { encryptedValue: { t: 'enc-v2' } },
+        } });
+        const value = opened?.value as { nested: typeof nested };
+        expect(decryptSecretValueForAccount(value.nested, material)).toBe('stored secret');
+        const write = () => inTx((tx) => writeAccountSettingsInTx({
+            tx, accountId: account.id, expectedVersion: prepared.expectedVersion,
+            next: { kind: 'v2', content: prepared.content },
+        }));
+        await expect(write()).resolves.toMatchObject({ status: 'success', version: 4 });
+        const retry = await write();
+        expect(retry).toMatchObject({ status: 'version_mismatch', currentVersion: 4 });
+        if (retry.status !== 'version_mismatch') throw new Error('expected a CAS conflict');
+        expect(prepareAccountSettingsReseal({ ...policy, snapshot: {
+            version: retry.currentVersion, content: retry.currentContent,
+        } })).toEqual({ status: 'current' });
+        expect(prepareAccountSettingsReseal({ ...policy, snapshot: {
+            version: 4, content: { t: 'encrypted', c: 'corrupted' },
+        } })).toEqual({ status: 'unreadable' });
     });
 
     it("binds remote policy to the successful settings CAS and does not renew it for predecessor writes", async () => {

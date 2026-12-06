@@ -2,6 +2,14 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import { getAccountScopedBlobCiphertextLengthV2 } from '../../crypto/accountScopedCipherEnvelope.js';
+import {
+  openAccountScopedBlobCiphertext,
+  sealAccountScopedBlobCiphertext,
+  usesAccountScopedV2Writes,
+  type AccountScopedCryptoMaterial,
+  type AccountScopedWritePolicy,
+} from '../../crypto/accountScopedCipher.js';
+import { resealAccountSettingsSecrets } from '../../crypto/settingsSecretStringsV1.js';
 import { AccountSettingsPersistedObjectSchema } from './accountSettingsPersistedObject.js';
 import { ACCOUNT_SETTINGS_MAX_DOCUMENT_BYTES } from './catalog/accountSettingBounds.js';
 
@@ -75,6 +83,34 @@ export const AccountSettingsStoredContentEnvelopeWriteSchema = lazyZodSchema(() 
 ]));
 
 export type AccountSettingsStoredContentEnvelope = z.infer<typeof AccountSettingsStoredContentEnvelopeSchema>;
+
+/** Prepare only the selected Settings snapshot, including a snapshot returned after CAS loss. */
+export function prepareAccountSettingsReseal(params: Readonly<{
+  snapshot: Readonly<{ version: number; content: AccountSettingsStoredContentEnvelope | null }>;
+  material: AccountScopedCryptoMaterial;
+  randomBytes: (length: number) => Uint8Array;
+}> & AccountScopedWritePolicy):
+    | Readonly<{ status: 'inactive' | 'current' | 'unreadable' }>
+    | Readonly<{ status: 'replace'; expectedVersion: number; content: { t: 'encrypted'; c: string } }> {
+  if (!usesAccountScopedV2Writes(params)) return { status: 'inactive' };
+  const { version, content } = params.snapshot;
+  if (!content || content.t === 'plain') return { status: 'current' };
+
+  const opened = openAccountScopedBlobCiphertext({
+    kind: 'account_settings', source: 'trusted_stored_field', material: params.material, ciphertext: content.c,
+  });
+  const document = AccountSettingsPersistedObjectSchema.safeParse(opened?.value);
+  if (!opened || !document.success) return { status: 'unreadable' };
+  const inner = resealAccountSettingsSecrets(document.data, params);
+  if (!inner.complete) return { status: 'unreadable' };
+  if (opened.format === 'account_scoped_v2' && !inner.changed) return { status: 'current' };
+
+  return {
+    status: 'replace',
+    expectedVersion: version,
+    content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ ...params, kind: 'account_settings', payload: inner.value }) },
+  };
+}
 
 /** Captured Settings replacement committed atomically with an owning entity-row mutation. */
 export const AccountSettingsCleanupV1Schema = lazyZodSchema(() => z.strictObject({
