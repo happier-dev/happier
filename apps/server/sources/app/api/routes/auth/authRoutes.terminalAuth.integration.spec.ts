@@ -447,7 +447,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
             payload: claim ? { publicKey: terminal.publicKeyBase64, claimSecret: encodeBase64Url(secret) } : request,
         });
         expect(acquired.statusCode, acquired.body).toBe(200);
-        const { token } = acquired.json<{ token: string }>();
+        const { token }: { token: string } = acquired.json();
         const consumed = await db.terminalAuthRequest.delete({
             where: { publicKey: privacyKit.encodeHex(terminal.publicKeyRaw) },
         });

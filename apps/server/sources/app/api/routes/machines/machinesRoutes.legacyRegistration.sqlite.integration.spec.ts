@@ -123,7 +123,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         await db.machine.create({ data: {
             id: other.id, accountId: f.account.id, metadata: "second-predecessor",
             installationKeyIsPredecessor: true, installationId: otherId,
-            installationPublicKey: other.installation.publicKey,
+            installationPublicKey: new Uint8Array(other.installation.publicKey),
         } });
         const path = `/v1/machines/${f.id}/content-root-upgrade`;
         const sameBearer = { authorization: `Bearer ${f.legacyBearer}` };

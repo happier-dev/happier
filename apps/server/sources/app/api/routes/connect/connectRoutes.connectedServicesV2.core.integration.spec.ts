@@ -195,10 +195,10 @@ describe("connectRoutes (connected services v2) sealed credential endpoints (int
         }) };
         const write = (sealed: SealedConnectedServiceCredentialV1, expectedCredentialRevision: string | null) =>
             app.inject({ method: 'POST', url, headers, payload: { sealed, metadata, expectedCredentialRevision } });
-        const read = async () => {
+        const read = async (): Promise<{ sealed: SealedConnectedServiceCredentialV1; credentialRevision: string }> => {
             const result = await app.inject({ method: 'GET', url, headers });
             expect(result.statusCode).toBe(200);
-            return result.json<{ sealed: SealedConnectedServiceCredentialV1; credentialRevision: string }>();
+            return result.json();
         };
 
         expect((await write(legacy, null)).statusCode).toBe(200);
