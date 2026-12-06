@@ -41,7 +41,7 @@ export type OpenedQuotaRead = UsageQuotaSourceSnapshot & Readonly<{
 }>;
 
 export type UsageQueryReprojection = (signal?: AbortSignal,
-    allowance?: Readonly<{ quota: OpenedQuotaRead; nowMs: number }>) => UsageQueryBatchResult | Promise<UsageQueryBatchResult>;
+    allowance?: Readonly<{ quota: OpenedQuotaRead; nowMs: number; pools?: readonly UsagePoolSourceSnapshot[] }>) => UsageQueryBatchResult | Promise<UsageQueryBatchResult>;
 
 const sha256 = (bytes: Uint8Array) => digest('SHA-256', bytes);
 

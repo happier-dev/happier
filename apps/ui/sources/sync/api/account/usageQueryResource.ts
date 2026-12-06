@@ -406,7 +406,8 @@ export async function readUiQuota(context: UsageQueryAccountContext, input: Conn
     return await withUiConnectedServiceReader(context, signal, read => read(input));
 }
 
-function readOpenedUsagePools(context: UsageQueryAccountContext, queries: readonly UsageQuery[]): UsagePoolSourceSnapshot[] {
+function readOpenedUsagePools(context: UsageQueryAccountContext, queries: readonly UsageQuery[],
+    affectedAccounts?: ReadonlyMap<string, ReadonlySet<string>>, previous?: UsageQueryBatchResult): UsagePoolSourceSnapshot[] {
     const scope = readOpenedQuotaScope(context);
     const groups = (scope?.state.profile.connectedAccountGroupsV4 ?? []).map(group => ({
         group: group.ref,
@@ -414,9 +415,16 @@ function readOpenedUsagePools(context: UsageQueryAccountContext, queries: readon
             .flatMap(row => row.kind === 'owned' || row.member.enabled ? [row.profileId] : []),
         activeAccountId: group.activeConnectedAccountId,
     }));
+    const previousByKey = new Map(previous?.results.map(slice => [slice.key, slice.pools]));
     return queries.map(query => {
         const selection = getUsageQueryPoolMachineSelection(scope?.state.machines ?? {}, query.machines, context.accountLifetime.scope);
-        return { query, value: groups.map(group => ({ ...group, selection })) };
+        const prior = new Map(previousByKey.get(getUsageQueryKey(query))?.map(pool => [createCanonicalJsonSigningInput(pool.group), pool.selection]));
+        return { query, value: groups.map(group => {
+            const changed = affectedAccounts?.get(buildQualifiedPluginContributionKey(group.group.service));
+            const retained = affectedAccounts && !group.memberAccountIds.some(id => changed?.has(id))
+                ? prior.get(createCanonicalJsonSigningInput(group.group)) : undefined;
+            return { ...group, selection: retained ?? selection };
+        }) };
     });
 }
 
@@ -556,7 +564,8 @@ async function readOpenedQuotaHistory(context: UsageQueryAccountContext,
     demands: readonly Readonly<{ query: UsageQuery; period: NonNullable<UsageAccountingSourceSnapshot['period']> }>[], nowMs: number, signal?: AbortSignal,
     onProgress?: (quota: OpenedQuotaRead) => void, previous?: UsageQueryBatchResult,
     opened: OpenedQuotaRead = readOpenedQuota(context, demands.map(({ query }) => query), previous), targets?: UsageAllowanceReadTargets, dayChange?: ProviderAccountUsageDayChangeV1,
-    recoverySources?: ReadonlySet<string>, refreshPendingWork?: boolean): Promise<OpenedQuotaRead> {
+    recoverySources?: ReadonlySet<string>, refreshPendingWork?: boolean,
+    onAcquiredAccounts?: (accounts: ReadonlyMap<string, ReadonlySet<string>>) => void): Promise<OpenedQuotaRead> {
     const scope = readOpenedQuotaHistoryScope(context);
     if (!scope) return opened;
     // Start at the existing transport batch size; the admitted B reader grows
@@ -623,6 +632,17 @@ async function readOpenedQuotaHistory(context: UsageQueryAccountContext,
         if (admitted.supported !== false) addressedReads.set(sourceKey, recordId);
         return [index];
     });
+    if (onAcquiredAccounts) {
+        const accounts = new Map<string, Set<string>>();
+        for (const index of requestedIndices) {
+            const { ref } = admissions[index]!.source;
+            const key = buildQualifiedPluginContributionKey(ref.service);
+            const ids = accounts.get(key);
+            if (ids) ids.add(ref.accountId);
+            else accounts.set(key, new Set([ref.accountId]));
+        }
+        onAcquiredAccounts(accounts);
+    }
     const project = () => ({ ...opened, quotaByQuery: new Map(quotaByQuery) });
     const projectProgressQuota = (rows: typeof progress[number]['sources']) => projectUsageQuotaCoverage(
         rows, 'partial', requestedIndices.some(index => !rows[index]!.settled && !rows[index]!.errorCode));
@@ -1748,7 +1768,9 @@ export async function readUiUsageQueryBatch(
     if (readOptions?.retainedProjection) {
         const retainedProjection = readOptions.retainedProjection;
         let quota = readOpenedQuota(context, quotaQueries, previous);
-        const reproject: UsageQueryReprojection = projectionSignal => retainedProjection(projectionSignal, { quota, nowMs: accountingNowMs });
+        let pools: readonly UsagePoolSourceSnapshot[] | undefined;
+        let affectedAccounts: ReadonlyMap<string, ReadonlySet<string>> | undefined;
+        const reproject: UsageQueryReprojection = projectionSignal => retainedProjection(projectionSignal, { quota, pools, nowMs: accountingNowMs });
         let progress: void | Promise<void> = undefined;
         try {
             if (readOptions.onAccountingSettled) {
@@ -1758,7 +1780,16 @@ export async function readUiUsageQueryBatch(
             quota = await readOpenedQuotaHistory(context, quotaDemands, accountingNowMs, signal, value => {
                     quota = value;
                     progress = readOptions.onProgress?.(reproject);
-                }, previous, quota, readOptions.allowanceTargets, readOptions.allowanceDayChange, undefined, readOptions.refreshPendingWork);
+                }, previous, quota, readOptions.allowanceTargets, readOptions.allowanceDayChange, undefined, readOptions.refreshPendingWork,
+                accounts => { if (readOptions.allowanceTargets) affectedAccounts = accounts; });
+            // A quota update can change the daemon's preferred member without changing group state.
+            if (affectedAccounts === undefined || affectedAccounts.size > 0) {
+                const opened = readOpenedUsagePools(context, quotaQueries, affectedAccounts, previous);
+                pools = await readUiUsagePools(context, opened, signal, value => {
+                    pools = value;
+                    progress = readOptions.onProgress?.(reproject);
+                });
+            }
             readOptions.onAllowanceSettled?.();
             await progress;
             return reproject(signal);
@@ -1943,7 +1974,11 @@ export async function readUiUsageQueryBatch(
     const reproject: UsageQueryReprojection = (projectionSignal, allowance) => {
         // Progress and accounting settlement consume the same admitted projection.
         if (projecting) return projecting.then(() => reproject(projectionSignal, allowance));
-        if (allowance) { quota = allowance.quota; projectionNowMs = allowance.nowMs; }
+        if (allowance) {
+            quota = allowance.quota;
+            pools = allowance.pools ?? pools;
+            projectionNowMs = allowance.nowMs;
+        }
         projectionPending = false;
         const projected = compose(projectionSignal);
         if (!(projected instanceof Promise)) {

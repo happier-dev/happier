@@ -5608,10 +5608,37 @@ describe('usage query captured Resource adapter', () => {
           unit: 'requests', status: 'ok', resetsAt: now + 1800_000, details: {} }] });
     });
     const initialRecordIds = snapshots.map(snapshot => snapshot.recordId);
+    const group = (groupId: string, memberAccountIds: string[]) => QualifiedConnectedAccountGroupV4Schema.parse({
+      v: 1, ref: { service: refs[0]!.service, groupId }, incarnation: 'incarnation', displayName: groupId,
+      policy: { strategy: 'least_limited' }, activeConnectedAccountId: memberAccountIds[0], generation: 1,
+      runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 1,
+      members: memberAccountIds.map(connectedAccountId => ({ v: 1, connectedAccountId, priority: 1, enabled: true,
+        state: {}, createdAt: 1, updatedAt: 1 })),
+    });
+    const machine = createMachineFixture({ id: 'ranker', activeAt: now });
+    const machineRow = createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a', machine });
+    const poolReads: string[] = [];
+    let selectedId = 'two';
+    scmTransport.mockImplementation(async (input: { payload: { group: { groupId: string } } }) => {
+      const { group } = input.payload;
+      poolReads.push(group.groupId);
+      const profileId = group.groupId === 'shared' ? selectedId : 'three';
+      const selected = { profileId, priority: 1, createdAtMs: 1, enabled: true, leastLimitedScore: null };
+      return { group, observedAtMs: now, selection: { selected, reason: 'selected', excluded: [], decisionTrace: {
+        activeProfileId: profileId, reason: 'selected', strategy: 'least_limited', selectionBasis: 'preference', sticky: false,
+        orderedEligibleCandidates: [selected], candidates: [
+          { profileId, decision: 'selected', quotaEvidence: { status: 'fresh', remainingPercent: 90 } },
+        ],
+      } } };
+    });
+
     const captured = await context(async request => {
       if (request.path === '/v2/changes') return Response.json({ changes: changes.filter(row => row.cursor > Number(request.url.searchParams.get('after'))), nextCursor: cursor });
       if (request.path === '/v2/cursor') return Response.json({ cursor, changesFloor: 0 });
       if (request.path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+      if (request.path === '/v1/machines') return Response.json([machineRow]);
+      if (request.path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(request.body,
+        machineId => machineId === machine.id ? machineRow : null);
       if (request.path === '/v2/usage/query') return Response.json(value);
       if (request.path === '/v4/connect/qualified/quotas') {
         const index = refs.findIndex(ref => request.url.searchParams.get('ref')?.includes(ref.accountId));
@@ -5634,7 +5661,8 @@ describe('usage query captured Resource adapter', () => {
       }
       return undefined;
     }, { connectedAccountsV4: refs.map(ref => ({ ref, status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
-      credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false, configurationRevision: null, scopes: [] })) });
+      credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false, configurationRevision: null, scopes: [] })),
+      connectedAccountGroupsV4: [group('shared', ['one', 'two']), group('unrelated', ['three'])] });
     const { sync } = await import('@/sync/sync');
     await sync.resumeSync('manual');
     await getServerFeaturesSnapshot({ serverId: captured.accountLifetime.scope.serverId, force: true });
@@ -5672,12 +5700,18 @@ describe('usage query captured Resource adapter', () => {
       records: quotaFixtureReads.filter(request => request.path === quotaRecordRoute
         && [initialRecordIds[index], snapshots[index]!.recordId].includes(request.url.searchParams.get('recordId')!)).length,
     }));
-    const quota = () => decodeUsageQueryResource(entry.getSnapshot().value!).results[0]!.quota!;
+    const read = () => decodeUsageQueryResource(entry.getSnapshot().value!).results[0]!;
+    const quota = () => read().quota!;
+    const active = () => read().pools?.map(pool => pool.selection.value?.selection.selected?.profileId);
+
     try {
       await entry.refresh();
       await flushHookEffects({ cycles: 20 });
       await expect.poll(() => entry.getSnapshot().pending).toBe('idle');
+      expect(active()).toEqual(['two', 'three']);
+      const beforeSelection = poolReads.length;
       let before = counts();
+      selectedId = 'one';
       snapshots[1] = { ...snapshots[1]!, meters: snapshots[1]!.meters.map(meter => ({ ...meter, used: 30, remaining: 70, utilizationPct: 30 })) };
       changes = [
         { kind: 'account', entityId: 'provider-account-usage', cursor: ++cursor, changedAt: now,
@@ -5689,6 +5723,8 @@ describe('usage query captured Resource adapter', () => {
       await expect.poll(() => entry.getSnapshot().pending).toBe('idle');
       expect(counts()).toEqual(before.map((count, index) => ({ resolves: count.resolves, records: count.records + (index === 1 ? 1 : 0) })));
       expect(quota()).toHaveLength(3);
+      expect(active()).toEqual(['one', 'three']);
+      expect(poolReads.slice(beforeSelection)).toEqual(['shared']);
       before = counts();
       const providerScope = buildProviderAccountUsageScopeKey({ serverId: basis.serverId,
         generation: basis.generation, credentialScope });
