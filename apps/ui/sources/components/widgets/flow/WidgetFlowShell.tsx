@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View, useWindowDimensions } from 'react-native';
+import { Platform, View, useWindowDimensions } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HappierPressable, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
@@ -10,6 +10,8 @@ import { slideTransitionTokens } from '@/components/ui/motion/slideTransitionTok
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { WidgetFlowHeightBoundContext } from '@/components/widgets/flow/WidgetFlowPanel';
 import { Popover } from '@/components/ui/popover';
+import { useLayerOverlayPortal, useOverlayPortal } from '@/components/ui/popover/OverlayPortal';
+import { useNativeOverlayPortalNode } from '@/components/ui/popover/portal';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { BaseModal } from '@/modal/components/BaseModal';
 import { useRetainedPlacement } from '@/modal/components/RetainedModalFrame';
@@ -120,10 +122,15 @@ export function WidgetSheetShell(props: Readonly<{
 }>): React.ReactElement {
     const insets = useChromeSafeAreaInsets();
     const { height: windowHeight } = useWindowDimensions();
+    const layerPortal = useLayerOverlayPortal();
+    const nearestPortal = useOverlayPortal();
+    const overlayPortal = layerPortal ?? nearestPortal;
+    const portalId = React.useId();
+    const native = Platform.OS !== 'web';
     // A flow in the sheet keeps its header and footer in reach and scrolls only its body: the room is the sheet's own
     // ceiling less the safe area and the grabber, never the length of the list inside it.
     const flowMaxHeight = Math.max(0, Math.floor(windowHeight * SHEET_MAX_HEIGHT_RATIO) - insets.bottom - SHEET_GRABBER_ROOM_PX);
-    return (
+    const content = (
         <BaseModal
             visible
             placement="bottom"
@@ -154,6 +161,8 @@ export function WidgetSheetShell(props: Readonly<{
             </ModalCardFrame>
         </BaseModal>
     );
+    useNativeOverlayPortalNode({ overlayPortal, portalId, enabled: native, content });
+    return native && overlayPortal ? null : content;
 }
 
 /**
