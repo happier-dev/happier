@@ -358,7 +358,7 @@ function PlanResetBody(props: CustomModalInjectedProps & PlanResetInput) {
 
 /** Opens the upgrade sheet for the plan above the person's, or its reset mode for a capped month meter. */
 export function showPlanUpgradeSheet(
-  params: Omit<PlanUpgradeSheetProps, keyof CustomModalInjectedProps>,
+  params: PlanUpgradeInput | PlanResetInput,
 ): void {
   Modal.show({
     component: PlanUpgradeSheet,
