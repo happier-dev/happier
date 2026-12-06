@@ -4061,6 +4061,12 @@ for the existing Saved Secret presenter. Native Codex sign-in failures retain
 their separate recovery. HTTP 403 alone, a missing HTTP status, or error prose
 does not establish an invalid Provider credential.
 
+For Claude SDK turns using a Provider binding, the first foreground native
+`api_retry` event carrying HTTP 401 settles the turn with
+`claude_authentication_failed`. The shared failure cause carries the HTTP
+status and authentication classification to Session readers. The turn uses
+the existing failure and retry flow after a person corrects the credential.
+
 Structured Codex endpoint connection/stream failures without an HTTP response
 map to `provider_endpoint_unreachable` for the admitted Provider connection,
 with the existing retryable `retry` recovery. A retry-exhaustion marker alone

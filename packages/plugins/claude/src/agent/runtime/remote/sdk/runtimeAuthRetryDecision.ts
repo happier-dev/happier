@@ -3,6 +3,11 @@ import {
     type RecoverableTurnFailureRetryDecision,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import { projectProviderSessionFailureCause } from '@happier-dev/plugin-sdk/sessions';
+
+import { isClaudePrimaryNativeActivity } from '../../nativeActivity.js';
+import type { SDKMessage } from '../../../sdk/types.js';
+
 type ClaudeRuntimeAuthRetryDecision =
     | Extract<RecoverableTurnFailureRetryDecision, { action: 'await_provider_retry' }>
     | Readonly<{ action: 'surface' }>;
@@ -55,6 +60,19 @@ export function readClaudeAgentSdkRuntimeRetry(message: unknown): Readonly<{
         reason: status === 429 ? 'rate_limited'
             : status !== null && status >= 500 && status <= 599 ? 'server_error' : 'unknown',
     };
+}
+
+/**
+ * Claude Code can back off after a bound Provider rejects the credential.
+ * Its first foreground 401 already establishes the failure.
+ */
+export function readClaudeAgentSdkBoundProviderRetryAuthCause(message: SDKMessage) {
+    if (message.type !== 'system' || message.subtype !== 'api_retry'
+        || readFiniteNumber(message.error_status) !== 401 || !isClaudePrimaryNativeActivity(message)) return undefined;
+    return projectProviderSessionFailureCause(undefined, 'turn', {
+        ...(message.error === 'authentication_failed' ? { code: message.error } : {}),
+        httpStatus: 401,
+    });
 }
 
 function readFailureRetryAfterMs(record: Readonly<Record<string, unknown>>): number | null {

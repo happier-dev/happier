@@ -94,6 +94,7 @@ import {
     buildClaudeSessionRuntimeIssue,
     projectClaudeRuntimeIssueQuotaWindows,
     mapClaudeProviderFailureToUsageDetails,
+    type ClaudeSessionRuntimeIssue,
     type ClaudeSessionRuntimeIssueSource,
     type ClaudeSessionRuntimeUsageLimitDetails,
 } from '../../issues/runtimeIssues.js';
@@ -117,6 +118,7 @@ import {
     shouldSurfaceClaudeAgentSdkRuntimeFailure,
 } from './streamEvents.js';
 import { createClaudeAgentSdkRetryProgress } from './retryProgress.js';
+import { readClaudeAgentSdkBoundProviderRetryAuthCause } from './runtimeAuthRetryDecision.js';
 import { buildClaudeSdkQueryLaunchOptions } from './launchOptions.js';
 import { createClaudeSdkCompactionControl } from './compactionControl.js';
 import {
@@ -212,6 +214,7 @@ type ClaudeProviderFailureEvidence = Readonly<{
     source: ClaudeSessionRuntimeIssueSource;
     preview: string | null;
     occurredAtMs?: number;
+    failureCause?: ClaudeSessionRuntimeIssue['failureCause'];
     usageLimit?: ClaudeSessionRuntimeUsageLimitDetails | null;
 }>;
 import { readClaudeProviderIdentityValue } from '../../../../protocol/providerIdentity.js';
@@ -2000,6 +2003,7 @@ export function createClaudeAgentSdkTurnOperations(
                     occurredAt: failure.occurredAtMs ?? Date.now(),
                     agentId: 'claude',
                     sanitizedPreview: failure.preview,
+                    failureCause: failure.failureCause,
                     usageLimit: failure.usageLimit,
                 }),
             }));
@@ -2066,7 +2070,12 @@ export function createClaudeAgentSdkTurnOperations(
                         reason: 'claude_agent_sdk_subagent_oauth_revoked',
                     }).catch(() => undefined);
                 }
-                const nextProviderFailure = readProviderFailureEvidence(message);
+                const providerRetryAuthCause = currentProviderModel && readForegroundTurnId()
+                    ? readClaudeAgentSdkBoundProviderRetryAuthCause(message)
+                    : undefined;
+                const nextProviderFailure: ClaudeProviderFailureEvidence | null = providerRetryAuthCause
+                    ? { code: 'claude_authentication_failed', source: 'auth_error', preview: null, failureCause: providerRetryAuthCause }
+                    : readProviderFailureEvidence(message);
                 if (nextProviderFailure) {
                     providerFailure = nextProviderFailure;
                 }

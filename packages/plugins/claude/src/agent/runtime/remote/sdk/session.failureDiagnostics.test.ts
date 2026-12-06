@@ -13,6 +13,46 @@ import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import type { PluginProtocolClientHandle } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 
 describe('Claude SDK turn failure diagnostics', () => {
+    it('settles a bound Provider turn on Claude Code 2.1.336’s first structured HTTP 401 retry event', async () => {
+        const exec = createSdkExecFixture();
+        const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+        const sessionId = 'flash-auth-session';
+        const turnId = 'flash-auth-turn';
+        const native = createClaudeNativeSessionRuntimeFromOperations(createClaudeAgentSdkTurnOperations({
+            ctx, directory: '/tmp/claude-diagnostics', launchEnv: {}, happierSessionId: sessionId, permissionMode: 'default',
+            initialModelId: 'deepseek-v4-flash', providerModel: { id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash' },
+        }), { kind: 'create', sessionId, cwd: '/tmp/claude-diagnostics' }, {
+            services: { exec: exec.service }, session: { services: {
+                activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+            } },
+        } as unknown as AgentSessionRuntimeContext);
+        const terminal: AgentSessionRuntimeEvent[] = [];
+        native.watch(event => {
+            if (event.kind === 'turn-failed' || event.kind === 'turn-complete') terminal.push(event);
+        });
+        try {
+            await expect(native.send({ inputIds: ['flash-input'], input: { text: 'prompt' },
+                delivery: { kind: 'newTurn', turnId } })).resolves.toEqual({ status: 'admitted' });
+
+            await exec.emit({ type: 'system', subtype: 'api_retry', error: 'authentication_failed',
+                error_status: 401, attempt: 1, max_retries: 10, retry_delay_ms: 526 });
+
+            // The process remains open and emits no result. Only the structured 401 can settle this turn.
+            await vi.waitFor(() => expect(terminal).toEqual([
+                expect.objectContaining({ kind: 'turn-failed', turnId, diagnostic: expect.objectContaining({
+                    code: 'claude_authentication_failed',
+                    details: expect.objectContaining({
+                        source: 'auth_error',
+                        failureCause: expect.objectContaining({
+                            phase: 'authentication', failureReason: 'authentication_required',
+                            httpStatus: 401, providerErrorCode: 'authentication_failed',
+                        }),
+                    }),
+                }) }),
+            ]));
+        } finally { await native.dispose(); }
+    });
+
     it('keeps an unnamed SDK rate rejection out of account quota and allowance recovery', async () => {
         const exec = createSdkExecFixture();
         const snapshots: unknown[] = [];
