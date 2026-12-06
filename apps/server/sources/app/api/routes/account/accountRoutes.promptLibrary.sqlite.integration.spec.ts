@@ -65,6 +65,31 @@ describe('Account prompt-library reserved rows (SQLite)', () => {
         } finally { await app.close(); }
     });
 
+    it('serves exactly the requested Prompt Library keys, including tombstones', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const content = sealPromptLibraryContentV1({ mode: 'plain', material: null,
+            record: emptyPromptLibraryRecordV1('registry-sources') });
+        await db.userKVStore.createMany({ data: [
+            { accountId: account.id, key: buildPromptLibraryPhysicalKeyV1('registry-sources'), version: 3,
+                value: new TextEncoder().encode(JSON.stringify(content)) },
+            { accountId: account.id, key: buildPromptLibraryPhysicalKeyV1('skill-rules'), version: 5, value: null },
+            { accountId: account.id, key: buildPromptLibraryPhysicalKeyV1('coding'), version: 9, value: new Uint8Array([255]) },
+        ] });
+        const app = createAuthenticatedTestApp() as Fastify;
+        accountRoutes(app);
+        const headers = { 'x-test-user-id': account.id };
+        const path = '/v1/account/entity-rows/prompt-library';
+        try {
+            const response = await app.inject({ method: 'GET', url: `${path}?keys=registry-sources%2Cskill-rules`, headers });
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toEqual({ status: 'listed', rows: [
+                { key: 'registry-sources', revision: 3, content }, { key: 'skill-rules', revision: 5, content: null },
+            ] });
+            expect((await app.inject({ method: 'GET', url: `${path}?keys=registry-sources%2Cforeign`, headers })).statusCode).toBe(400);
+            expect((await app.inject({ method: 'GET', url: path, headers })).json()).toEqual({ status: 'invalid-stored-content' });
+        } finally { await app.close(); }
+    });
+
     it.each(['corrupt', 'mismatched-key', 'wrong-mode'] as const)('still refuses a known prompt row with %s content', async scenario => {
         const mode = scenario === 'mismatched-key' ? 'plain' : 'e2ee';
         const account = await db.account.create({ data: { encryptionMode: mode,

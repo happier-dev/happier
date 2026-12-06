@@ -32,11 +32,11 @@ export async function readPromptLibraryRowInTx(tx: Tx, input: Readonly<{ account
   if (result.envelope.t === 'plain' && result.envelope.v.key !== input.key) return { status: 'invalid-stored-content' as const };
   return { status: 'present' as const, revision: result.revision, content: result.envelope };
 }
-export async function listPromptLibraryRowsInTx(tx: Tx, input: Readonly<{ accountId: string }>) {
+export async function listPromptLibraryRowsInTx(tx: Tx, input: Readonly<{ accountId: string; keys?: readonly PromptLibraryCatalogKeyV1[] }>) {
   // Unfamiliar stored keys remain untouched, outside this reader's prompt authority.
   // Select before envelope admission so opaque future content cannot poison known rows.
   const result = await listReservedAccountScopedKvRowsInTx(tx, { ...input, physicalPrefix: PROMPT_LIBRARY_ACCOUNT_ROW_PREFIX_V1,
-    physicalKeys: PromptLibraryCatalogKeyV1Schema.options.map(buildPromptLibraryPhysicalKeyV1), domain: promptLibraryRowDomain });
+    physicalKeys: (input.keys ?? PromptLibraryCatalogKeyV1Schema.options).map(buildPromptLibraryPhysicalKeyV1), domain: promptLibraryRowDomain });
   if (result.status !== 'listed') return result;
   const rows: Array<{ key: PromptLibraryCatalogKeyV1; revision: number; content: PromptLibraryContentV1 | null }> = [];
   for (const row of result.rows) {

@@ -76,8 +76,9 @@ function readCatalogResource<T>(context: PromptLibraryAccountContext, path: stri
         return parsed;
     });
 }
-function readRows(context: PromptLibraryAccountContext, signal?: AbortSignal) {
-    return readCatalogResource(context, PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowsListResponseV1Schema.parse, catalogReads, signal);
+function readRows(context: PromptLibraryAccountContext, signal?: AbortSignal, keys?: readonly PromptLibraryCatalogKeyV1[]) {
+    const path = keys ? `${PROMPT_LIBRARY_ROWS_ROUTE_V1}?keys=${encodeURIComponent(keys.join(','))}` : PROMPT_LIBRARY_ROWS_ROUTE_V1;
+    return readCatalogResource(context, path, PromptLibraryRowsListResponseV1Schema.parse, catalogReads, signal);
 }
 async function readPromptLibraryRetainedSource(context: PromptLibraryAccountContext, mode: 'plain' | 'e2ee', signal?: AbortSignal) {
     const { encryption } = await context.resolveAccountEncryption();
@@ -169,21 +170,33 @@ export async function readPromptLibraryCatalogRowsProjection(scope: ServerAccoun
     try {
         return await withAccount(scope, signal, context => admit(context, 'identity', async (mode, material) => {
             let absent = false;
+            const requestedKeys = [...new Set(keys)].sort();
             const catalog = await loadPromptLibraryCatalogV1({
                 mode, material, signal,
-                ...(activateMissing ? { transferKeys: keys, transfer: {
+                ...(activateMissing ? { transferKeys: requestedKeys, transfer: {
                     readSourceSnapshot: () => readPromptLibraryRetainedSource(context, mode, signal),
                     initializeRecords: input => initializePromptLibraryRecordsInContext(context, input, signal),
                 } } : {}),
                 readRows: async () => {
-                    const reads = await Promise.all(keys.map(async key => ({ key, row: await readPromptLibraryRowInContext(context, key, signal) })));
-                    const rows: Extract<ReturnType<typeof PromptLibraryRowsListResponseV1Schema.parse>, { status: 'listed' }>['rows'] = [];
-                    for (const { key, row } of reads) {
-                        if (row.status === 'absent') { absent = true; continue; }
-                        if (row.status !== 'present' && row.status !== 'deleted') return row;
-                        rows.push({ key, revision: row.revision, content: row.status === 'present' ? row.content : null });
+                    if (requestedKeys.length > 1) {
+                        const result = await readRows(context, signal, requestedKeys);
+                        if (result.status === 'listed') {
+                            const rows = result.rows.filter(row => requestedKeys.includes(row.key));
+                            const foundKeys = new Set(rows.map(row => row.key));
+                            absent = requestedKeys.some(key => !foundKeys.has(key));
+                            return { ...result, rows };
+                        }
+                        return result;
                     }
-                    return { status: 'listed', rows };
+                    const [key] = requestedKeys;
+                    if (key === undefined) return { status: 'listed', rows: [] };
+                    const row = await readPromptLibraryRowInContext(context, key, signal);
+                    if (row.status === 'absent') {
+                        absent = true;
+                        return { status: 'listed', rows: [] };
+                    }
+                    if (row.status !== 'present' && row.status !== 'deleted') return row;
+                    return { status: 'listed', rows: [{ key, revision: row.revision, content: row.status === 'present' ? row.content : null }] };
                 },
             });
             const { encryption } = await context.resolveAccountEncryption();

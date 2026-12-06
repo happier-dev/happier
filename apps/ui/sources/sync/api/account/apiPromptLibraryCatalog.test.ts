@@ -36,6 +36,30 @@ afterEach(async () => {
 });
 
 describe('Prompt catalog captured Account mutation publication', () => {
+  it('reads two demanded Prompt Library rows with one exact list request', async () => {
+    const accountId = 'exact-prompt-library';
+    const catalog = createPromptLibraryCatalogBoundary();
+    const keys = ['registry-sources', 'skill-rules'] as const;
+    const fixture = await createPlainArtifactHomeFixture('https://exact-prompt-library.test', {
+      accountId, handleRequest: async (path, init) => {
+        if (path === `${PROMPT_LIBRARY_ROWS_ROUTE_V1}?keys=${encodeURIComponent(keys.join(','))}`) {
+          return Response.json({ status: 'listed', rows: keys.map(key => ({
+            key, revision: catalog.revision(key), content: { t: 'plain', v: catalog.read(key) },
+          })) });
+        }
+        return catalog.handle(path, init);
+      },
+    });
+    try {
+      await fixture.hydrateAccountSettings();
+      const { readPromptLibraryCatalogRowsProjection } = await import('./apiPromptLibraryCatalog');
+      const result = await readPromptLibraryCatalogRowsProjection({ serverId: fixture.home.id, accountId }, keys);
+      expect(result?.projection.catalog.status).toBe('ready');
+      expect(fixture.requests.filter(({ method, path }) => method === 'GET' && path.startsWith(PROMPT_LIBRARY_ROWS_ROUTE_V1)))
+        .toEqual([{ method: 'GET', path: `${PROMPT_LIBRARY_ROWS_ROUTE_V1}?keys=${encodeURIComponent(keys.join(','))}` }]);
+    } finally { await fixture.dispose(); }
+  });
+
   it('keeps the mounted registry row fresh while the full Prompt Library catalog first opens', async () => {
     const accountId = 'registry-during-prompt-open';
     const boundary = createPromptLibraryCatalogBoundary();

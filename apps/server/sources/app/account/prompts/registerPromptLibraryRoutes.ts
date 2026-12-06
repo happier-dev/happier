@@ -14,6 +14,9 @@ import { readUserKvMutationConflict } from '@/app/kv/kvMutate';
 import { AccountSettingsPublicationConflict } from '@/app/accountSettings/writeAccountSettingsInTx';
 
 const params = z.strictObject({ key: asServerProtocolZod(PromptLibraryCatalogKeyV1Schema) });
+const listQuery = z.object({ keys: z.optional(z.string()) });
+const listKeys = z.array(asServerProtocolZod(PromptLibraryCatalogKeyV1Schema))
+  .check(z.maxLength(PromptLibraryCatalogKeyV1Schema.options.length));
 const internal = z.strictObject({ error: z.literal('internal') });
 
 /** Authenticated Account identity, never a caller-supplied Account or public KV key. */
@@ -57,9 +60,12 @@ export function registerPromptLibraryRoutes(app: Fastify): void {
     }
   });
   app.get(PROMPT_LIBRARY_ROWS_ROUTE_V1, { preHandler: app.authenticate, config,
-    schema: { response: { 200: asServerProtocolZod(PromptLibraryRowsListResponseV1Schema), 500: internal } },
+    schema: { querystring: listQuery, response: { 200: asServerProtocolZod(PromptLibraryRowsListResponseV1Schema),
+      400: z.strictObject({ error: z.literal('invalid-params') }), 500: internal } },
   }, async (request, reply) => {
-    try { return reply.send(await inReadSnapshot(tx => listPromptLibraryRowsInTx(tx, { accountId: request.userId }), { transactionClass: 'prompt-library-list' })); }
+    const keys = request.query.keys === undefined ? undefined : listKeys.safeParse(request.query.keys.split(','));
+    if (keys && !keys.success) return reply.code(400).send({ error: 'invalid-params' });
+    try { return reply.send(await inReadSnapshot(tx => listPromptLibraryRowsInTx(tx, { accountId: request.userId, keys: keys?.data }), { transactionClass: 'prompt-library-list' })); }
     catch { return reply.code(500).send({ error: 'internal' }); }
   });
 }
