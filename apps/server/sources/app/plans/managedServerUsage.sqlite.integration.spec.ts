@@ -86,6 +86,14 @@ it('toggles enrollment through its Machine Action with the configured slot limit
                 expect(enabled.json()).toEqual({ ok: true, machineId, enabled: true, canControlPower: false });
             }
             await expectEnrollments(machines.slice(0, 3).map(machineId => ({ machineId, canControlPower: false })));
+            const { fixture } = await import('../../../../cli/src/plugins/runtime/invocation/actions/managedCustody.testkit');
+            const provisioner = fixture().manifest.contributes?.machineProvisioners?.[0];
+            if (!provisioner?.actions.power) throw new Error('Expected the native power fixture');
+            await db.managedMachine.updateMany({ where: { enrolledMachineId: first }, data: {
+                admittedInput: { acquireProvisioner: { provisioner, accountAcquire: false } },
+            } });
+            await expectEnrollments([{ machineId: first, canControlPower: true },
+                ...machines.slice(1, 3).map(machineId => ({ machineId, canControlPower: false }))]);
             expect((await readPlan(outsider.id)).offers?.alwaysOn?.managedServers.enrolledMachines).toEqual([]);
             const full = await set(fourth, true);
             expect(full.statusCode, full.body).toBe(409);
