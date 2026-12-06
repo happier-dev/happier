@@ -16,6 +16,7 @@ import { SessionTitleSetInputSchema, SessionStatusReasonSetInputSchema, SessionS
 import { SessionStatusClearInputSchema, SessionStatusProgressSetInputSchema, SessionStatusProgressSetResultSchema } from '../../sessionStateFieldActions.js';
 import { SESSION_STATUS_CLEAR_ACTION_ID_V1, SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1 } from '../../actionIds.js';
 import { SESSION_TASKS_SET_ACTION_ID_V1 } from '../../actionIds.js';
+import { resolveSessionDriveMachineRuntimeDemandV1 } from '../../executor/sessionScope.js';
 import { z } from '../../../zodRuntimePolicy.js';
 import { SessionSpaceMembershipSetInputV1Schema, SessionSpaceMembershipSetResultV1Schema } from '../../sessionSpaceMembership.js';
 import { SetSessionTagAssignmentsRequestSchema, PatchSessionTagAssignmentsRequestSchema, SetSessionTagAssignmentsResponseSchema } from '../../../sessions/organization/mutations.js';
@@ -368,6 +369,8 @@ function createSessionStateActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.permission_mode.set', executionPlacement: 'session', approval: {result: 'none'},
+    // Changes what the target Session's Agent may do on its Machine.
+    machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
     sideEffectClass: 'write',
     executionPlacements: ['session', 'client'],

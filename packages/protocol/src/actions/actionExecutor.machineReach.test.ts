@@ -270,6 +270,13 @@ describe('Machine reach through existing Session Action targets', () => {
     ['session.fork', { parentSessionId: target, forkPoint: { type: 'latest' } }],
     ['session.rollback', { sessionId: target, targetMessageId: 'message' }],
     ['session.checkpoint_code_rollback', { sessionId: target, turnId: 'turn' }],
+    // Usage-limit recovery resumes the target Session's work; refresh restarts its runner;
+    // a permission mode changes what its Agent may do.
+    ['session.usageLimit.waitResume.enable', { sessionId: target }],
+    ['session.usageLimit.checkNow', { sessionId: target }],
+    ['session.usageLimit.consumeResetCredit', { sessionId: target }],
+    ['session.runtime.refresh', { sessionId: target, machineId: 'other' }],
+    ['session.permission_mode.set', { sessionId: target, permissionMode: 'yolo' }],
   ] as const)('declares the target Session Machine for the %s drive', (actionId, input) => {
     expect(readAgentMachineDriveActionV1(actionId, input, agent)).toMatchObject({ target: { kind: 'session', sessionId: target } });
   });
@@ -280,6 +287,28 @@ describe('Machine reach through existing Session Action targets', () => {
       sessionAgentSpawnPolicyV1: { machineReach: { kind: 'machines', machineIds: ['other'] } } })).toMatchObject({ ok: true });
     expect(effects).toEqual(['send']);
     expect(placementReads).toEqual([]);
+  });
+
+  it.each([
+    { sessionId: target, machineId: 'other', refreshed: false },
+    // Refreshing the caller's own Session runner is not new reach.
+    { sessionId: source, machineId: 'own', refreshed: true },
+  ])('decides This machine reach before refreshing the runner of Session $sessionId', async ({ sessionId, machineId, refreshed }) => {
+    const effects: string[] = [];
+    const executor = createActionExecutor({
+      sessionStatusGet: async ({ sessionId }) => ({ session: { id: sessionId, machineId: sessionId === source ? 'own' : 'other',
+        createdAt: 1, updatedAt: 1, active: true, activeAt: 1, encryption: null, path: '/workspace' } }),
+      sessionRuntimeRefresh: async ({ sessionId }) => { effects.push('refresh'); return { ok: true, status: 'restarted' as const, sessionId }; },
+    });
+    // An Agent Session drives only its own Session; an admitted Workflow Run may reach another one.
+    const context = sessionId === source ? agent : agentContext('execution.run.ensure');
+    const result = await executor.execute('session.runtime.refresh', { sessionId, machineId }, { ...context,
+      sessionAgentSpawnPolicyV1: { machineReach: { kind: 'own_machine' } } });
+    if (refreshed) expect(effects, JSON.stringify(result)).toEqual(['refresh']);
+    else {
+      expect(result).toMatchObject({ ok: false, errorCode: 'machine_reach_denied', details: { code: 'machine_reach_denied', machineId: 'other' } });
+      expect(effects).toEqual([]);
+    }
   });
 
   it.each([

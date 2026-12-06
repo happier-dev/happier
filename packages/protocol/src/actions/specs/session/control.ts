@@ -75,6 +75,8 @@ function createSessionLifetimeControlActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.runtime.refresh', executionPlacement: 'session', approval: { result: 'none' },
+    // Restarting a runner drives the Session's Machine.
+    machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
     title: 'Refresh Session runtime',
     description: 'Refresh a stale Session runner, or explicitly restart on the current CLI for a model or reviewed Provider binding change. Binding changes require the exact previous and next security fingerprints; native background work requires human confirmation in the app. Active child work defers replacement.',
     safety: 'safe',
@@ -241,6 +243,8 @@ function createSessionRecoveryActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.usageLimit.waitResume.enable', executionPlacement: 'session', approval: {result: 'none',flow: 'deferred'},
+    // Usage-limit recovery resumes the Session's work on its Machine.
+    machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
     sideEffectClass: 'write',
     title: 'Enable usage-limit wait resume',
     description: 'Arm a durable intent to continue a session when a provider usage limit is lifted.',
@@ -316,6 +320,7 @@ function createSessionRecoveryActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.usageLimit.checkNow', executionPlacement: 'session', approval: {result: 'required'},
+    machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
     sideEffectClass: 'write',
     title: 'Check usage-limit recovery now',
     description: 'Ask the session runtime to perform a safe provider-owned usage-limit recovery check.',
@@ -370,6 +375,7 @@ function createSessionRecoveryActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.usageLimit.consumeResetCredit', executionPlacement: 'session', approval: {result: 'required'},
+    machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
     irreversible: true,
     sideEffectClass: 'external',
     title: 'Apply usage-limit reset credit',
