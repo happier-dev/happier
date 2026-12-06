@@ -26,7 +26,7 @@ function Editor(props: Readonly<{
         invalidField: null, localEndpoint: null, enableAfterSaving: false,
         draftRequiresApiKey: draft.advanced ? draft.endpoints.some(endpoint => endpoint.enabled && endpoint.requiresApiKey) : draft.requiresApiKey,
         secretSelected: false, savedSecretSelectionEnabled: true,
-        manualModelsError: null, draftHasProbe: true, probeState: 'idle', savePending: false,
+        manualModelsError: null, contextWindowError: null, draftHasProbe: true, probeState: 'idle', savePending: false,
         error: null, probeError: props.probeError ?? null, secondaryTextColor: '#777',
         nameFieldRef: fieldRef, baseUrlFieldRef: fieldRef, manualModelsFieldRef: fieldRef,
     }} actions={{
@@ -35,6 +35,7 @@ function Editor(props: Readonly<{
         onNameChange: name => setDraft(current => ({ ...current, name })),
         onBaseUrlChange: baseUrl => setDraft(current => ({ ...current, baseUrl })),
         onManualModelsChange: manualModelsText => setDraft(current => ({ ...current, manualModelsText })),
+        onContextWindowChange: manualContextWindowText => setDraft(current => ({ ...current, manualContextWindowText })),
         onEnableAfterSavingChange: () => {}, onPickSecret: () => {}, onReviewConnection: () => {},
         onTest: () => {}, onSave: () => props.onSave(draft), onDiscard: props.onDiscard ?? (() => {}),
     }} />;

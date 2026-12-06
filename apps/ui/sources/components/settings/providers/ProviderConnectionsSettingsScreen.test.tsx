@@ -646,10 +646,9 @@ describe('ProviderConnectionsSettingsScreen', () => {
         const readsBeforeReview = providerConnectionReads().length;
         await picker.modal.pressByTestIdAsync('providers.add:primary');
         expect(Modal.confirm).toHaveBeenCalled();
-        const [reviewTitle, reviewBody] = vi.mocked(Modal.confirm).mock.calls.at(-1)!;
+        const [, reviewBody] = vi.mocked(Modal.confirm).mock.calls.at(-1)!;
         const { t } = await import('@/text');
-        expect(reviewTitle).toContain('Ollama');
-        expect(reviewTitle).not.toContain(t('common.unavailable'));
+        expect(reviewBody).toContain('Ollama');
         expect(reviewBody).toContain('Mac');
         const { readAccountProviderDeclaration } = await import('@/providers/catalog/accountProviderDeclarations');
         const declaration = readAccountProviderDeclaration(candidate.contributionKey, { kind: 'account' })!;
@@ -1225,8 +1224,9 @@ describe('ProviderConnectionsSettingsScreen', () => {
         account.home.answer(account.serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, { status: 503, body: { error: 'unavailable' } });
         const { ProviderSettingsIndex } = await import('./ProviderSettingsIndex');
         const screen = await renderScreen(<ProviderSettingsIndex />, 'split');
-        await waitForHomeGovernance(() => expect(providerErrorState(screen)?.props.diagnosticCode).toBe('provider_catalog_unavailable'));
-        expect(providerErrorState(screen)?.props.action.label).toBe('settingsProviders.errors.actions.retry');
+        const catalogError = () => providerErrorState(screen, 'provider_catalog_unavailable');
+        await waitForHomeGovernance(() => expect(catalogError()?.props.diagnosticCode).toBe('unreachable'));
+        expect(catalogError()?.props.action.label).toBe('settingsProviders.errors.actions.retry');
         expect(screen.findByTestId('settings-providers-invitation')).toBeNull();
 
         // Recovery admits the Account, then augments it from the exact machine and lands on its connection.
@@ -1241,7 +1241,7 @@ describe('ProviderConnectionsSettingsScreen', () => {
             loading: false, error: null,
             data: createProviderConnectionsDescribeFixture({ connections: [createProviderConnectionViewFixture({ connectionId: 'pc_a' })] }),
         };
-        const retry = providerErrorState(screen)?.props.action;
+        const retry = catalogError()?.props.action;
         await React.act(async () => { await retry?.onPress?.(); });
         await flushHookEffects();
         expect(describeReads()).toBe(readsBefore + 1);

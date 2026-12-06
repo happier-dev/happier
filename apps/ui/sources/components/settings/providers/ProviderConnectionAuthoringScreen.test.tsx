@@ -1649,7 +1649,7 @@ describe('ProviderConnectionAuthoringScreen', () => {
         expect(run).not.toHaveBeenCalled();
     });
 
-    it('declares the chosen reasoning levels on every initial manual model in the create mutation', async () => {
+    it('validates and saves the declared context window and reasoning levels with the initial models', async () => {
         const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
         const screen = await renderScreen(<ProviderConnectionAuthoringScreen />);
         const fields = screen.findAllByType(FieldTextInput);
@@ -1664,13 +1664,22 @@ describe('ProviderConnectionAuthoringScreen', () => {
         await screen.pressByTestIdAsync('provider-manual-model-effort.xhigh');
         await screen.pressByTestIdAsync('provider-manual-model-effort.medium');
         const save = screen.findByTestId('settings-provider-authoring-save');
+        const contextWindow = () => screen.findAllByType(FieldTextInput)
+            .find((field) => field.props.testID === 'provider-manual-model-context-window');
+        expect(contextWindow()).toBeDefined();
+        await React.act(async () => { contextWindow()!.props.onChangeText('128k'); });
+        await React.act(async () => { await save?.props.onPress?.(); });
+        expect(contextWindow()?.props.error).toBeTruthy();
+        expect(stored.writes).toBe(0);
+
+        await React.act(async () => { contextWindow()!.props.onChangeText('128000'); });
         await React.act(async () => { await save?.props.onPress?.(); });
         await waitForHomeGovernance(() => expect(stored.writes).toBe(1));
         expect(stored.writes).toBe(1);
         const connection = stored.catalog.connections[0]!;
         expect(stored.catalog.manualModelsByConnectionId[connection.id]).toEqual([
-            expect.objectContaining({ id: 'first/model', reasoningEffortLevels: ['medium', 'xhigh'] }),
-            expect.objectContaining({ id: 'second/model', reasoningEffortLevels: ['medium', 'xhigh'] }),
+            expect.objectContaining({ id: 'first/model', contextWindowTokens: 128000, reasoningEffortLevels: ['medium', 'xhigh'] }),
+            expect.objectContaining({ id: 'second/model', contextWindowTokens: 128000, reasoningEffortLevels: ['medium', 'xhigh'] }),
         ]);
     });
 

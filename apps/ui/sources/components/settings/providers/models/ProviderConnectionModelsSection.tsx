@@ -13,7 +13,8 @@ import { ProviderModelManager } from '@/providers/models/ProviderModelManager';
 import { t } from '@/text';
 import { ProviderErrorItems } from '../ProviderErrorItems';
 import { ProviderManualModelsField } from '../ProviderManualModelsField';
-import { ProviderModelEditorField, ProviderReasoningEffortField } from '../ProviderReasoningEffortField';
+import { ProviderReasoningEffortField } from '../ProviderReasoningEffortField';
+import { ProviderModelContextWindowField } from '../ProviderModelContextWindowField';
 import type { ProviderConnectionModelsSectionState } from './useProviderConnectionModelsSection';
 
 /**
@@ -102,25 +103,13 @@ export function ProviderConnectionModelsPage(props: Readonly<{
                                 onReasoningEffortLevelsChange={models.onManualEffortLevelsChange}
                             />
                         )}
-                        <ProviderModelEditorField
-                            label={t('settingsProviders.models.contextWindow')}
-                            description={t('settingsProviders.models.contextWindowDescription')}
-                            labelNativeID="provider-manual-model-context-window-label"
-                        >
-                            <FieldTextInput
-                                testID="provider-manual-model-context-window"
-                                accessibilityLabel={t('settingsProviders.models.contextWindow')}
-                                accessibilityLabelledBy="provider-manual-model-context-window-label"
-                                value={models.manualContextWindowText}
-                                placeholder={t('settingsProviders.models.outputAllowancePlaceholder')}
-                                keyboardType="number-pad"
-                                inputMode="numeric"
-                                editable={!models.savingManualModels}
-                                error={models.contextWindowError ?? undefined}
-                                onChangeText={models.onManualContextWindowTextChange}
-                                onSubmitEditing={models.onSaveManualEditor}
-                            />
-                        </ProviderModelEditorField>
+                        <ProviderModelContextWindowField
+                            value={models.manualContextWindowText}
+                            editable={!models.savingManualModels}
+                            error={models.contextWindowError}
+                            onChangeText={models.onManualContextWindowTextChange}
+                            onSubmitEditing={models.onSaveManualEditor}
+                        />
                     </View>
                 </InlineAddExpander>
             ) : models.manualModelPolicy === 'catalog-only' ? (

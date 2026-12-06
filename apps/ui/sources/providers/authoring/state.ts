@@ -34,6 +34,7 @@ export type CustomProviderDraft = Readonly<{
     manualModelsText: string;
     /** Tiers every model in `manualModelsText` declares; none declares none. */
     manualReasoningEffortLevels: readonly ProviderReasoningEffortLevelV1[];
+    manualContextWindowText: string;
 }>;
 
 /**
@@ -109,6 +110,7 @@ export function createCustomProviderDraft(protocol: CustomProviderPreset): Custo
         endpoints: CUSTOM_PROTOCOLS.map((candidate) => endpointDraft(candidate, candidate === protocol)),
         manualModelsText: '',
         manualReasoningEffortLevels: [],
+        manualContextWindowText: '',
     };
 }
 

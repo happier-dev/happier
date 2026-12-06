@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { standardCleanup } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -111,6 +112,9 @@ async function withCountedLoginSheet(
     const account = await restoreServerAccountForTest({ serverUrl: 'https://connect-count.test', accountId: 'connect-owner',
         serverIdentityId: 'srv_connect_count', request: async url => {
             const path = new URL(String(url)).pathname;
+            if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({
+                capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } },
+            }));
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: 'connect-owner' });
@@ -169,15 +173,19 @@ async function withCountedLoginSheet(
     }
 }
 
-it('keeps the invoking Machine over the remembered target with zero RPC until a method is chosen', async () => {
+it('uses the invoking Machine for pending sign-in recovery without starting authentication', async () => {
     await withCountedLoginSheet(({ scope, service, target }) => ({ scope, service, initialMachineTarget: target, intent: 'link' }),
         async ({ screen, nativeCommands, modal, result, target }) => {
             await vi.waitFor(() => expect(screen.findByTestId('connected-service-setup:method:manual'),
                 JSON.stringify({ nativeCommands, text: screen.getTextContent() })).not.toBeNull());
-            expect(nativeCommands).toEqual([]);
+            await vi.waitFor(() => expect(nativeCommands).toEqual([
+                expect.objectContaining({ machineId: target.machineId, operation: 'listPendingAttempts' }),
+            ]));
             await screen.pressByTestIdAsync('connected-service-setup:method:manual');
-            await vi.waitFor(() => expect(nativeCommands.length).toBeGreaterThan(0));
-            expect(nativeCommands.every(command => command.machineId === target.machineId)).toBe(true);
+            await vi.waitFor(() => expect(screen.findByTestId('connected-account-manual:token')).not.toBeNull());
+            expect(nativeCommands.filter(command => command.operation !== 'describeService'
+                && command.operation !== 'listPendingAttempts')).toEqual([]);
+            expect([...new Set(nativeCommands.map(command => command.machineId))]).toEqual([target.machineId]);
             modal.onRequestClose?.();
             await expect(result).resolves.toEqual({ kind: 'dismissed' });
         });
@@ -187,12 +195,9 @@ it('says the caller\'s reason and leads with the service\'s declared method for 
     await withCountedLoginSheet(({ scope, service, target }) => ({ scope, service, initialMachineTarget: target, intent: 'add',
         reason: 'Previews read pull requests on this repository.', methodOrder: 'declaredDefault' }),
     async ({ screen, chrome, modal, result }) => {
-        const methods = () => screen.root.findAll((node) => node.props?.testIDPrefix === 'connected-service-setup:method')[0];
-        await vi.waitFor(() => expect(methods(), screen.getTextContent()).toBeTruthy(), { timeout: 15_000 });
-        // The declared token method leads and is selected; the agent ranking would have led with the device code. A code
-        // sign-in needs its sentence, so the methods are choice rows.
-        expect(methods()!.props.options.map((option: { id: string }) => option.id)).toEqual(['manual', 'device']);
-        expect(methods()!.props.value).toBe('manual');
+        // The declared token method opens directly, with the alternate code sign-in available.
+        await vi.waitFor(() => expect(screen.findByTestId('connected-account-manual:token')).not.toBeNull());
+        expect(screen.findByTestId('connected-service-setup:method:device')).not.toBeNull();
         expect(screen.findByTestId('connected-account-device:start')).toBeNull();
         expect(chrome.at(-1)?.subtitle).toBe('Previews read pull requests on this repository.');
         modal.onRequestClose?.();

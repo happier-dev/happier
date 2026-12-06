@@ -330,8 +330,8 @@ export function PluginDetailInvocationLogsSection(props: Readonly<{
     const selection = props.selection;
     const targetStatus = resolveTargetStatus(selection);
     const targetPresentation = React.useMemo(
-        () => resolvePluginMachineExecutionOriginPresentation(selection),
-        [selection],
+        () => targetStatus === 'ready' ? resolvePluginMachineExecutionOriginPresentation(selection) : undefined,
+        [selection, targetStatus],
     );
     const targetKey = React.useMemo(() => exactOriginKey(selection), [selection]);
     const resolveTarget = React.useCallback((): PluginInvocationLogMachineReadTarget | null => {

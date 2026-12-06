@@ -51,6 +51,7 @@ import { useProjectedPluginLocalizedTextResolver } from '@/components/appShell/p
 import { parseProviderContributionIdentityV1 } from '@happier-dev/protocol/providers/contribution-identity';
 import { useProviderEndpointDraft } from './authoring/useProviderEndpointDraft';
 import { CustomProviderAuthoringView } from './authoring/CustomProviderAuthoringView';
+import { parseProviderModelContextWindow } from './ProviderModelContextWindowField';
 import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
 import { MachineAdministrationContextBar } from '@/components/settings/machines/MachineAdministrationContextBar';
 
@@ -241,6 +242,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
     const [probeError, setProbeError] = React.useState<ProviderErrorV1 | null>(null);
     const [localError, setLocalError] = React.useState<string | null>(null);
     const [manualModelsError, setManualModelsError] = React.useState<string | null>(null);
+    const [contextWindowError, setContextWindowError] = React.useState<string | null>(null);
     const [selectedCandidateId, setSelectedCandidateId] = React.useState<string | null>(props.candidateId ?? null);
     const [contributionDisplayName, setContributionDisplayName] = React.useState<string | null>(props.displayName ?? null);
     const initialManagedDeployment = React.useRef<ProviderManagedGatewayDraft | null>(props.managedDeployment ?? null);
@@ -379,6 +381,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
         setProbeError(null);
         setLocalError(null);
         setManualModelsError(null);
+        setContextWindowError(null);
         setInvalidField(null);
         setSelectedCandidateId(resetCandidateContext.candidateId);
         setContributionDisplayName(resetCandidateContext.displayName);
@@ -526,10 +529,12 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
         setProbeError(null);
         setLocalError(null);
         setManualModelsError(null);
+        setContextWindowError(null);
         setInvalidField(null);
         const previewCredential = managed ? null : authoringPreview?.credential ?? contribution?.credential ?? null;
         const contributionSecretId = effectiveSecretId;
         const manualModels = parseProviderManualModelInput(draft.manualModelsText);
+        let contextWindowTokens: number | undefined;
         let template: ReturnType<typeof buildCustomProviderTemplate> | null = null;
         if (props.contributionKey) {
             if (managed ? !managedReady : authoringPreview?.status !== 'resolved') return false;
@@ -556,6 +561,14 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
                 }));
                 manualModelsFieldRef.current?.focus();
                 return false;
+            }
+            if (!props.edit) {
+                const contextWindow = parseProviderModelContextWindow(draft.manualContextWindowText);
+                if (!contextWindow.success) {
+                    setContextWindowError(t('settingsProviders.models.outputAllowanceInvalid'));
+                    return false;
+                }
+                contextWindowTokens = contextWindow.data;
             }
             try { template = buildCustomProviderTemplate(draft); }
             catch {
@@ -607,6 +620,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
                     ...(machineId ? { machineId } : {}), connectionId, template: template!,
                     manualModels: manualModels.accepted.map((id) => ({
                         id,
+                        ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
                         ...(draft.manualReasoningEffortLevels.length > 0
                             ? { reasoningEffortLevels: [...draft.manualReasoningEffortLevels] } : {}),
                     })),
@@ -909,6 +923,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
                 selectedSecretName: selectedSecretObservation?.status === 'present' ? selectedSecretObservation.name : null,
                 savedSecretSelectionEnabled: selectedTargetServerMatchesActiveAccount,
                 manualModelsError,
+                contextWindowError,
                 draftHasProbe,
                 probeState,
                 savePending: saveInProgress,
@@ -948,6 +963,11 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
                     if (!accountStillCurrent()) return;
                     setManualModelsError(null);
                     setDraft((current) => ({ ...current, manualModelsText }));
+                },
+                onContextWindowChange: (manualContextWindowText) => {
+                    if (!accountStillCurrent()) return;
+                    setContextWindowError(null);
+                    setDraft((current) => ({ ...current, manualContextWindowText }));
                 },
                 onEnableAfterSavingChange: (enable) => {
                     if (accountStillCurrent()) setEnableAfterSaving(enable);

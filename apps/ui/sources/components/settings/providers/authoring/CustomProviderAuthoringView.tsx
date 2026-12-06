@@ -17,6 +17,7 @@ import { t } from '@/text';
 import { ProviderErrorItems } from '../ProviderErrorItems';
 import { ProviderFieldRow, ProviderOptionalTag } from './ProviderFieldRow';
 import { ProviderReasoningEffortChips } from '../ProviderReasoningEffortField';
+import { ProviderModelContextWindowField } from '../ProviderModelContextWindowField';
 import { ProviderKeyEntryItem } from './ProviderKeyEntryItem';
 import { ProviderProbeResult } from '../ProviderPageParts';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
@@ -35,6 +36,7 @@ export type CustomProviderAuthoringViewModel = Readonly<{
     selectedSecretName?: string | null;
     savedSecretSelectionEnabled: boolean;
     manualModelsError: string | null;
+    contextWindowError: string | null;
     draftHasProbe: boolean;
     /**
      * Editing a saved custom connection (F08) rather than adding one: the same fields, while its key,
@@ -61,6 +63,7 @@ export type CustomProviderAuthoringViewActions = Readonly<{
     onNameChange: (name: string) => void;
     onBaseUrlChange: (baseUrl: string) => void;
     onManualModelsChange: (text: string) => void;
+    onContextWindowChange: (text: string) => void;
     onEnableAfterSavingChange: (enabled: boolean) => void;
     onPickSecret: (event?: unknown) => void;
     onReviewConnection: () => void;
@@ -295,6 +298,14 @@ export function CustomProviderAuthoringView(props: Readonly<{
                                 onChange={(manualReasoningEffortLevels) => actions.onDraftChange((current) => ({ ...current, manualReasoningEffortLevels }))}
                             />
                         )}
+                    />
+                ) : null}
+                {!model.editing ? (
+                    <ProviderModelContextWindowField
+                        value={draft.manualContextWindowText}
+                        editable={!model.savePending}
+                        error={model.contextWindowError}
+                        onChangeText={actions.onContextWindowChange}
                     />
                 ) : null}
             </ItemGroup>

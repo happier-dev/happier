@@ -3,7 +3,8 @@ import * as React from 'react';
 import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { parseProviderManualModelInput } from '@happier-dev/protocol/providers/manualModelInput';
-import { projectProviderModelGenerationSettings, ProviderModelDescriptorV1Schema } from '@happier-dev/protocol/models/descriptor';
+import { projectProviderModelGenerationSettings } from '@happier-dev/protocol/models/descriptor';
+import { parseProviderModelContextWindow } from '../ProviderModelContextWindowField';
 import type { ProviderReasoningEffortLevelV1 } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { ModelVisibilityRefV1 } from '@happier-dev/protocol/providers/model-selection';
 import type { DaemonProviderConnectionViewV1 } from '@happier-dev/protocol/rpc';
@@ -446,10 +447,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
     const saveManualEditor = React.useCallback(async (): Promise<boolean> => {
         if (generationModelId !== null) return saveOutputAllowance();
         const save = editingModelId === null ? addManualModels : updateManualModel;
-        if (!contextWindowText) return save();
-        const parsed = ProviderModelDescriptorV1Schema.shape.contextWindowTokens.safeParse(
-            /^\d+$/.test(contextWindowText) ? Number(contextWindowText) : Number.NaN,
-        );
+        const parsed = parseProviderModelContextWindow(contextWindowText);
         if (parsed.success) return save(parsed.data);
         setContextWindowError(t('settingsProviders.models.outputAllowanceInvalid'));
         return false;

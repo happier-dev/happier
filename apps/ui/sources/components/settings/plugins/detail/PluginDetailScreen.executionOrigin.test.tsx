@@ -12,7 +12,6 @@ import { PluginUiScrollActivityProvider, type PluginUiScrollActivityTracker } fr
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { DaemonPluginInvocationLogReadRequestV1Schema, DaemonPluginInvocationLogReadResponseV1Schema } from '@happier-dev/protocol/daemon/plugin-invocation-logs';
 import type { InstalledPluginEntry } from '../model/pluginMarketplaceModel';
-import type { InvalidateSync } from '@/utils/sessions/sync';
 
 vi.mock('@react-navigation/native', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 
@@ -139,10 +138,7 @@ async function publishAvailability(
         }),
     });
     const { sync } = await import('@/sync/sync');
-    // Drive the incumbent Sync reader; a second hydrator can race its bootstrap census.
-    const queue = Reflect.get(sync, 'pluginAvailabilitySync') as Pick<InvalidateSync, 'invalidate' | 'awaitQueue'>;
-    queue.invalidate();
-    await queue.awaitQueue();
+    await sync.refreshPluginAccountAvailability();
 }
 
 function machineFor(origin: typeof ORIGIN_A | typeof ORIGIN_B) {
@@ -268,6 +264,18 @@ describe('PluginDetailScreen execution-origin ownership', () => {
         for (const deliver of logDeliveries.splice(0)) deliver(availableLogResponse());
         await standardCleanup();
         await account.reset();
+    });
+
+    it('shows the no-runnable-machine message once and reports logs as unavailable', async () => {
+        await account.publishMachines(account.serverId, []);
+        const { PluginDetailScreen } = await import('./PluginDetailScreen');
+        const screen = await renderScreen(<PluginDetailScreen pluginId="acme.plugin" />);
+        expect(screen.findByTestId('settings.plugins.detail.executionOrigin.current')?.props.title)
+            .toBe('settingsPlugins.surfaces.runOnNoneAvailable');
+        expect(screen.findByTestId('settings.plugins.detail.acme.plugin.invocationLogs.target')).toBeNull();
+        expect(screen.findByTestId('settings.plugins.detail.acme.plugin.invocationLogs.targetStatus')?.props.title)
+            .toBe('settingsPlugins.invocationLogs.unavailableTitle');
+        expect(logRequests).toHaveLength(0);
     });
 
     it('reads one page when the logs enter the viewport and none while they are offscreen', async () => {
