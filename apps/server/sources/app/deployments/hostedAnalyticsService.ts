@@ -4,11 +4,13 @@ import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { DeploymentEventsPublicKeyV1Schema, DeploymentTelemetryFunnelStepsV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { resolveAnalyticsRetentionDays } from '@happier-dev/protocol/plugins/data/daemonDatabaseLimitsV1';
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { createAnalyticsEventNormalizer, createAnalyticsIngressBudget, createClickHouseAnalyticsStore,
     parseAnalyticsIngestBatch, resolveDeploymentTelemetryFunnelsV1, selectFunnel,
     TELEMETRY_ANALYTICS_SCHEMAS_V1 as schemas } from '@happier-dev/plugins-telemetry/analytics';
 import { admitHostedAnalyticsEventsInTx, formatUtcUsagePeriod, type HostedUsageBucketKey } from '@/app/plans/accountPlanEntitlement';
+import { resolveLimitTable } from '@/app/plans/accountLimits';
 import { releaseHostedUsageBucketInTx, reserveHostedUsageBucketInTx,
     settleHostedUsageBucketInTx } from '@/app/plans/hostedUsageBucket';
 import { sourceFromRow, sourceOwner } from '@/app/projects/sources/projectSourceService';
@@ -86,8 +88,12 @@ export function createHostedAnalyticsService(
     options?: Readonly<{ redis?: HostedAnalyticsRedisLockClient }>,
 ) {
     const url = env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL?.trim();
+    const table = resolveLimitTable(env);
+    const retentionDays = table.ok && table.plans.size > 0
+        ? HAPPIER_CLOUD_PLANS_CATALOG_V1.analytics.pro.retentionDays
+        : resolveAnalyticsRetentionDays(env.HAPPIER_ANALYTICS_RETENTION_DAYS);
     const store = url ? createClickHouseAnalyticsStore({
-        url, retentionDays: resolveAnalyticsRetentionDays(env.HAPPIER_ANALYTICS_RETENTION_DAYS),
+        url, retentionDays,
     }) : undefined;
     const budget = createAnalyticsIngressBudget(env, { enforceMonthlyQuota: false });
     const visitorSaltSecret = env.HAPPIER_ANALYTICS_VISITOR_SALT_SECRET?.trim()

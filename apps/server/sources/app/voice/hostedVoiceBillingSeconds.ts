@@ -1,11 +1,14 @@
 import type { HostedVoicePurpose } from "@happier-dev/protocol/voice/hostedVoice";
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
+
+const dictationRateMultiplier = HAPPIER_CLOUD_PLANS_CATALOG_V1.voice.dictationRateMultiplier;
 
 export function hostedVoiceBilledSeconds(durationSeconds: number, purpose: string): number {
-    return purpose === "dictation" ? Math.ceil(durationSeconds / 2) : durationSeconds;
+    return purpose === "dictation" ? Math.ceil(durationSeconds * dictationRateMultiplier) : durationSeconds;
 }
 
 export function hostedVoiceMaxDurationSeconds(billedSeconds: number, purpose: HostedVoicePurpose): number {
-    return purpose === "dictation" ? billedSeconds * 2 : billedSeconds;
+    return purpose === "dictation" ? Math.floor(billedSeconds / dictationRateMultiplier) : billedSeconds;
 }
 
 export function splitHostedVoiceCharge(lease: Readonly<{

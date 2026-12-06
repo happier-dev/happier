@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import cors from '@fastify/cors';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { db } from '@/storage/db';
 import { ANALYTICS_INGEST_LIMITS_V1 as limits } from '@happier-dev/plugins-telemetry/analytics';
 import { inTx } from '@/storage/inTx';
@@ -71,6 +72,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
     let rows: Map<string, Row>;
     let writes: Row[][];
     let failInsert: boolean;
+    let ttlSql: string[];
     let onInsert: (() => Promise<void>) | undefined;
 
     beforeAll(async () => {
@@ -81,12 +83,14 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         rows = new Map();
         writes = [];
         failInsert = false;
+        ttlSql = [];
         onInsert = undefined;
         // Stub only ClickHouse's HTTP boundary. Its SQL, parameters and multipart rows are produced by the real store.
         vi.stubGlobal('fetch', async (input: URL, init: RequestInit) => {
             const sql = String(input.searchParams.get('query') ?? init.body).trim();
             const partition = input.searchParams.get('param_partition');
             if (sql.startsWith('CREATE TABLE') || sql.startsWith('ALTER TABLE') && !sql.includes('DELETE WHERE')) {
+                if (sql.startsWith('ALTER TABLE') && sql.includes('MODIFY TTL')) ttlSql.push(sql);
                 return new Response();
             }
             if (sql.startsWith('INSERT INTO')) {
@@ -484,6 +488,14 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(result.json()).toEqual({ ok: false, code: 'hosted_analytics_not_configured' });
         expect(await usage(f)).toBeNull();
         expect(writes).toHaveLength(0);
+    });
+
+    it('sets the hosted ClickHouse TTL to the advertised Cloud analytics retention', async () => {
+        await start();
+        const f = await fixture();
+        expect((await query(f)).statusCode).toBe(200);
+        expect(ttlSql).toHaveLength(1);
+        expect(ttlSql[0]).toContain(`INTERVAL ${HAPPIER_CLOUD_PLANS_CATALOG_V1.analytics.pro.retentionDays} DAY`);
     });
 
     it('refuses reads with a typed not-included code when the owner plan has no hosted analytics events', async () => {

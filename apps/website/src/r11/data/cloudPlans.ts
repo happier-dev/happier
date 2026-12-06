@@ -5,7 +5,7 @@
  * Prerender only: page HTML modules (src/r11/pages/html/*.ts) import this, and client scripts read what that markup
  * carries (data attributes, text). Importing it from a client script would ship the catalog's schema validator.
  */
-import { HAPPIER_CLOUD_PAID_TEAM_GUESTS_PER_SEAT, HAPPIER_CLOUD_PLANS_CATALOG_V1 as BASE_CATALOG } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1 as BASE_CATALOG } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { AccountLimitsV1Schema, type AccountLimitsV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 
 declare const __HAPPIER_PUBLIC_PLANS__: unknown;
@@ -370,6 +370,6 @@ export const LITE_PRICE = money(monthly(plan('lite').prices));
 export const PLUS_PRICE = money(monthly(plan('plus').prices));
 
 export const TEAM_SEAT_PRICE = money(CATALOG.team.seatPriceMinor);
-export const TEAM_GUESTS_PER_SEAT = HAPPIER_CLOUD_PAID_TEAM_GUESTS_PER_SEAT;
-export const TEAM_SEAT_BILLING = CATALOG.team.allSeatsBilled ? 'Every active owner, admin and member has a paid seat. Guests are free.' : '';
+export const TEAM_GUESTS_PER_SEAT = CATALOG.team.maxFreeGuestsPerPaidSeat;
+export const TEAM_SEAT_BILLING = `Every active ${new Intl.ListFormat('en', { type: 'conjunction' }).format(CATALOG.team.billableRoles)} has a paid seat. Guests are free, up to ${TEAM_GUESTS_PER_SEAT} per seat.`;
 export const TEAM_PRICING_SUMMARY = `Team Free covers up to ${CATALOG.team.freeMaxMembers} people, including guests, in ${CATALOG.team.freeMaxWorkspacesPerOwner} workspace per owner. Paid Teams pay ${TEAM_SEAT_PRICE} per active owner, admin or member per month. Guests are free, up to ${TEAM_GUESTS_PER_SEAT} per seat.`;

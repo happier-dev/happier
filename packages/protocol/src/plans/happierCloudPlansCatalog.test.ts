@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { PlansConfigV1Schema } from './accountPlanV1.js';
 import {
+  HAPPIER_CLOUD_PAID_TEAM_GUESTS_PER_SEAT,
   HAPPIER_CLOUD_FREE_LIMITS_V1,
   HAPPIER_CLOUD_PLANS_CATALOG_V1,
   HAPPIER_CLOUD_PLANS_CONFIG_V1,
@@ -70,7 +71,9 @@ describe('HAPPIER_CLOUD_PLANS_CATALOG_V1', () => {
       freeMaxMembers: 3,
       freeMaxWorkspacesPerOwner: 1,
       seatPriceMinor: 2400,
-      allSeatsBilled: true,
+      billableRoles: ['owner', 'admin', 'member'],
+      freeRoles: ['guest'],
+      maxFreeGuestsPerPaidSeat: HAPPIER_CLOUD_PAID_TEAM_GUESTS_PER_SEAT,
       registeredPersistentMachinesPerSeat: 25,
       concurrentInteractiveRunsPerSeat: 250,
       hostedIngressEventsPerSeatPerMonth: 10_000,
