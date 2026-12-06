@@ -308,6 +308,7 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
             ...(params.limit ? { limit: params.limit } : {}),
             activeOnly: params.activeOnly === true,
             archivedOnly: params.archivedOnly === true,
+            ...(!params.activeOnly && !params.archivedOnly && !params.cursor ? { includePinned: false } : {}),
             ...(params.signal ? { signal: params.signal } : {}),
           }),
     Object.hasOwn(params, 'accountSettings')
@@ -381,9 +382,17 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
     }
   };
   appendPageRows(initialPage.sessions);
-  const presentationRows = () => params.activeOnly
-    ? rowModels.filter((row) => row.active === true)
-    : rowModels;
+  const presentationRows = () => {
+    if (params.activeOnly) return rowModels.filter((row) => row.active === true);
+    // An un-updated server's cursorless initial page prepends older pinned rows ahead of the
+    // newest `limit` page rows while anchoring `nextCursor` to the page rows. Reorder stably by
+    // effective activity before capping so older pins never displace fresh Sessions or skip them.
+    if (!params.cursor && !query?.cursor && !query?.attentionCursor) {
+      return [...rowModels].sort((a, b) =>
+        (activityAtBySessionId.get(b.id) ?? b.updatedAt) - (activityAtBySessionId.get(a.id) ?? a.updatedAt));
+    }
+    return rowModels;
+  };
   const filteredRows = () => params.resumableOnly
     ? presentationRows()
         .filter((row) => row.vendorResume.eligible === true && row.archivedAt === null && row.active !== true)

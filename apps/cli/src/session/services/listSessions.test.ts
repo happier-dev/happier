@@ -38,6 +38,11 @@ vi.mock('@/api/client/connectedServiceCredentialApi', () => ({
   fetchAccountEncryptionCurrentness,
 }));
 
+vi.mock('@/api/client/accountEncryptionCurrentness', async (importActual) => ({
+  ...await importActual<typeof import('@/api/client/accountEncryptionCurrentness')>(),
+  fetchAccountEncryptionCurrentnessFromServer: fetchAccountEncryptionCurrentness,
+}));
+
 // Only the two HTTP fetchers are substituted; the module's pure readers stay real so the page
 // shape this service consumes is still interpreted by its canonical owner.
 vi.mock('@/session/transport/http/sessionsHttp', async (importActual) => ({
@@ -814,5 +819,70 @@ describe('listSessions', () => {
     expect(result.rows?.map((row) => row.id)).toEqual(['fresh-page-row', 'pinned-older']);
     expect(result.nextCursor).toBe('cursor-after-fresh-page');
     expect(result.hasNext).toBe(true);
+  });
+
+  it('keeps fresh ordinary page rows ahead of older pinned expansion rows before applying the limit and opts out of pinned expansion', async () => {
+    const titled = (title: string) => encryptedMetadata({ summary: { text: title }, path: '/repo' });
+    fetchSessionsPage.mockResolvedValue(createSessionListResponseFixture([
+      createSessionRecordFixture({
+        id: 'pinned-oldest',
+        active: false,
+        encryptionMode: 'e2ee',
+        updatedAt: 100,
+        meaningfulActivityAt: 100,
+        metadata: titled('Pinned oldest'),
+      }),
+      createSessionRecordFixture({
+        id: 'pinned-older',
+        active: false,
+        encryptionMode: 'e2ee',
+        updatedAt: 200,
+        meaningfulActivityAt: 200,
+        metadata: titled('Pinned older'),
+      }),
+      createSessionRecordFixture({
+        id: 'fresh-newest',
+        active: true,
+        encryptionMode: 'e2ee',
+        updatedAt: 400,
+        meaningfulActivityAt: 400,
+        metadata: titled('Fresh newest'),
+      }),
+      createSessionRecordFixture({
+        id: 'fresh-second',
+        active: true,
+        encryptionMode: 'e2ee',
+        updatedAt: 300,
+        meaningfulActivityAt: 300,
+        metadata: titled('Fresh second'),
+      }),
+    ], { nextCursor: 'cursor-after-fresh-second', hasNext: true }));
+
+    const currentnessGet = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+      if (String(url).includes('/v1/account/encryption/currentness')) {
+        return { status: 200, data: { mode: 'e2ee', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      }
+      throw new Error(`Unexpected GET ${String(url)}`);
+    });
+    const { listSessions } = await import('./listSessions');
+    try {
+      const result = await listSessions({
+        credentials,
+        activeOnly: false,
+        archivedOnly: false,
+        includeSystem: false,
+        resumableOnly: false,
+        includeRows: true,
+        limit: 2,
+      });
+
+      expect(fetchSessionsPage).toHaveBeenCalledWith(expect.objectContaining({ limit: 2, includePinned: false }));
+      expect(result.sessions.map((session) => session.id)).toEqual(['fresh-newest', 'fresh-second']);
+      expect(result.rows?.map((row) => row.id)).toEqual(['fresh-newest', 'fresh-second']);
+      expect(result.nextCursor).toBe('cursor-after-fresh-second');
+      expect(result.hasNext).toBe(true);
+    } finally {
+      currentnessGet.mockRestore();
+    }
   });
 });

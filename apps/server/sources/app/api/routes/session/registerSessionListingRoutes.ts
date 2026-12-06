@@ -86,6 +86,7 @@ const V2_SESSION_LIST_QUERYSTRING_SCHEMA = z.optional(z.object({
     limit: z._default(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(SESSION_LIST_PAGE_MAX_LIMIT)), SESSION_LIST_PAGE_DEFAULT_LIMIT),
     includeAttention: OPTIONAL_BOOLEAN_QUERY_PARAM_SCHEMA,
     includeActive: OPTIONAL_BOOLEAN_QUERY_PARAM_SCHEMA,
+    includePinned: OPTIONAL_BOOLEAN_QUERY_PARAM_SCHEMA,
     pendingActivation: z.optional(z.literal("waiting")),
 }).check(
     z.refine((value) => !(value.cursor && value.attentionCursor), { message: "cursor and attentionCursor cannot be combined" }),

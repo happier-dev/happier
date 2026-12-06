@@ -109,6 +109,7 @@ type LegacySessionListSource = Readonly<{
     limit?: number;
     includeAttention?: boolean;
     includeActive?: boolean;
+    includePinned?: boolean;
     pendingActivation?: "waiting";
 }>;
 
@@ -204,6 +205,7 @@ async function listLegacySessionsForAccount(params: Readonly<{
             limit: source.limit,
             includeAttention: source.includeAttention,
             includeActive: source.includeActive,
+            includePinned: source.includePinned,
             where,
             readSource,
             attentionWhere: attentionQuery?.candidateWhere,
@@ -314,6 +316,7 @@ async function listSessionRowsForAccount(params: Readonly<{
     limit?: number;
     includeAttention?: boolean;
     includeActive?: boolean;
+    includePinned?: boolean;
     where: Prisma.SessionWhereInput;
     readSource?: SessionListReadSource;
     attentionWhere?: Prisma.SessionWhereInput;
@@ -405,7 +408,7 @@ async function listSessionRowsForAccount(params: Readonly<{
         };
     }
 
-    const pinnedSessionIds = params.storage === "active" && !params.cursor
+    const pinnedSessionIds = params.storage === "active" && !params.cursor && params.includePinned !== false
         ? await timing.measureAsync("cursor", () => fetchSessionOrganizationPinnedSessionIds(
             userId,
             params.authentication,

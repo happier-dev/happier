@@ -1332,6 +1332,7 @@ export async function fetchSessionListPage(params: Readonly<{
   limit?: number;
   activeOnly?: boolean;
   archivedOnly?: boolean;
+  includePinned?: boolean;
   pendingActivation?: 'waiting';
   signal?: AbortSignal;
   observeHttp?: SessionReadHttpObserver;
@@ -1367,6 +1368,7 @@ export async function fetchSessionListPage(params: Readonly<{
     if (limit) query.set('limit', String(limit));
   } else {
     if (params.cursor) query.set('cursor', params.cursor);
+    if (!params.archivedOnly && params.includePinned === false) query.set('includePinned', 'false');
     if (params.pendingActivation) query.set('pendingActivation', params.pendingActivation);
     if (limit) query.set('limit', String(limit));
   }

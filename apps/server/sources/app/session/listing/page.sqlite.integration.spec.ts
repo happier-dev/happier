@@ -1253,4 +1253,70 @@ describe("Session listing predicate composition (SQLite)", () => {
         expect(attention.rows).toEqual([]);
         expect(attention.attentionHasNext).toBe(false);
     });
+
+    it("omits pinned expansion when includePinned is false while keeping mixed NULL/non-NULL meaningfulActivityAt cursor order", async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const createRow = (opts: { createdAt: number; meaningfulActivityAt: number | null }) => db.session.create({ data: {
+            accountId: owner.id, tag: randomUUID(), metadata: '{"v":1}', encryptionMode: "plain",
+            metadataLayoutVersion: 1, ownerMetadata: '{"t":"plain","v":{"v":1}}',
+            createdAt: new Date(opts.createdAt),
+            meaningfulActivityAt: opts.meaningfulActivityAt === null ? null : new Date(opts.meaningfulActivityAt),
+        } });
+        const pinnedOldest = await createRow({ createdAt: 1_000, meaningfulActivityAt: 1_000 });
+        const pinnedOlder = await createRow({ createdAt: 2_000, meaningfulActivityAt: 2_000 });
+        const middle = await createRow({ createdAt: 3_000, meaningfulActivityAt: 3_000 });
+        const recentNullActivity = await createRow({ createdAt: 4_000, meaningfulActivityAt: null });
+        const newest = await createRow({ createdAt: 5_000, meaningfulActivityAt: 5_000 });
+        await db.sessionPin.createMany({ data: [
+            { accountId: owner.id, sessionId: pinnedOldest.id, sortKey: "0001" },
+            { accountId: owner.id, sessionId: pinnedOlder.id, sortKey: "0002" },
+        ] });
+
+        // Default preserves UI pinned expansion ahead of pageRows.
+        const defaultPage = await listSessionsForAccount({
+            userId: owner.id, authentication,
+            source: { kind: "legacy", storage: "active", limit: 2 },
+            rowRepresentabilityWhere: {},
+            timing: createV2SessionListServerTiming({ headers: {} }),
+        });
+        expect(defaultPage?.sessions.map((row) => row.id)).toEqual([
+            pinnedOldest.id, pinnedOlder.id, newest.id, recentNullActivity.id,
+        ]);
+
+        // includePinned: false skips pin lookup and returns exact effective-activity pages across mixed NULL/non-NULL rows.
+        let pinReads = 0;
+        const stop = observeSqliteRequests({ before: (request) => {
+            if (request.model === "SessionPin") pinReads += 1;
+        } });
+        try {
+            const page1 = await listSessionsForAccount({
+                userId: owner.id, authentication,
+                source: { kind: "legacy", storage: "active", limit: 2, includePinned: false },
+                rowRepresentabilityWhere: {},
+                timing: createV2SessionListServerTiming({ headers: {} }),
+            });
+            expect(pinReads).toBe(0);
+            expect(page1?.sessions.map((row) => row.id)).toEqual([newest.id, recentNullActivity.id]);
+            expect(page1?.hasNext).toBe(true);
+            expect(page1?.nextCursor).toBeTruthy();
+
+            const page2 = await listSessionsForAccount({
+                userId: owner.id, authentication,
+                source: { kind: "legacy", storage: "active", limit: 2, cursor: page1!.nextCursor!, includePinned: false },
+                rowRepresentabilityWhere: {},
+                timing: createV2SessionListServerTiming({ headers: {} }),
+            });
+            expect(page2?.sessions.map((row) => row.id)).toEqual([middle.id, pinnedOlder.id]);
+            expect(page2?.hasNext).toBe(true);
+
+            const page3 = await listSessionsForAccount({
+                userId: owner.id, authentication,
+                source: { kind: "legacy", storage: "active", limit: 2, cursor: page2!.nextCursor!, includePinned: false },
+                rowRepresentabilityWhere: {},
+                timing: createV2SessionListServerTiming({ headers: {} }),
+            });
+            expect(page3?.sessions.map((row) => row.id)).toEqual([pinnedOldest.id]);
+            expect(page3?.hasNext).toBe(false);
+        } finally { stop(); }
+    });
 });
