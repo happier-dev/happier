@@ -1,0 +1,155 @@
+// @happier-test-preparation source
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
+import { devNull, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+
+import { CONTROLLER_DISK_FLOOR_BYTES } from './commitGateDiskFloor.mjs';
+import { runLaneWorktreeCommand } from './laneWorktree.mjs';
+
+async function fixture(t) {
+  const parent = await mkdtemp(join(tmpdir(), 'happier-lane-worktree-test-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const repo = join(parent, 'repo');
+  await mkdir(repo);
+  const env = {
+    PATH: process.env.PATH,
+    TMPDIR: parent,
+    GIT_CONFIG_GLOBAL: devNull,
+    GIT_CONFIG_NOSYSTEM: '1',
+  };
+  const git = (...args) => execFileSync('git', args, { cwd: repo, env, stdio: 'pipe' }).toString().trim();
+  git('init', '-q');
+  await writeFile(join(repo, 'source.txt'), 'base\n');
+  for (const directory of ['selected', 'omitted']) {
+    await mkdir(join(repo, directory));
+    await writeFile(join(repo, directory, 'source.txt'), `${directory}\n`);
+  }
+  git('add', '--', 'source.txt', 'selected', 'omitted');
+  git('-c', 'user.name=Lane Fixture', '-c', 'user.email=lane-fixture@example.invalid', 'commit', '-qm', 'fixture');
+  return { repo, env, git, availableBytes: 2 * CONTROLLER_DISK_FLOOR_BYTES - 1 };
+}
+
+test('lane creator records its detached worktree and reports pressure before starting another', async (t) => {
+  const repo = await fixture(t);
+  const before = repo.git('rev-parse', 'HEAD');
+  const log = [];
+  const run = (...args) => runLaneWorktreeCommand({
+    ...repo, args, write: message => log.push(message),
+    observe: () => ({ availableBytes: repo.availableBytes }),
+    measure: async () => 4096,
+  });
+  const first = await run('create', 'LANE-ONE');
+  assert.equal(first.base, before);
+  assert.equal(await readFile(join(first.path, 'source.txt'), 'utf8'), 'base\n');
+
+  assert.deepEqual((await run('list')).map(({ lane }) => lane), ['LANE-ONE']);
+  await run('create', 'LANE-TWO');
+  assert.ok(log.some(message => /1 registered lane worktree.*4096 bytes/u.test(message)), log.join('\n'));
+  assert.ok(log.some(message => /64424509440 bytes/u.test(message)), log.join('\n'));
+  assert.equal(repo.git('rev-parse', 'HEAD'), before);
+});
+
+test('lane creator refuses destination traversal', async (t) => {
+  const repo = await fixture(t);
+  await assert.rejects(runLaneWorktreeCommand({
+    ...repo, args: ['create', '../source'], write() {},
+  }), /invalid lane name/u);
+  assert.equal(repo.git('worktree', 'list', '--porcelain').match(/^worktree /gmu).length, 1);
+});
+
+test('lane creator materializes only the selected directory and does not enroll arbitrary worktrees', async (t) => {
+  const repo = await fixture(t);
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {} });
+  const arbitrary = join(repo.repo, 'arbitrary-checkout');
+  repo.git('worktree', 'add', '--detach', '--', arbitrary);
+  const lane = await run('create', 'LANE-ONE', '--sparse=selected');
+  assert.equal(await readFile(join(lane.path, 'selected', 'source.txt'), 'utf8'), 'selected\n');
+  await assert.rejects(readFile(join(lane.path, 'omitted', 'source.txt')), { code: 'ENOENT' });
+  assert.deepEqual(await run('list'), [lane]);
+  assert.equal(await readFile(join(arbitrary, 'source.txt'), 'utf8'), 'base\n');
+});
+
+test('a pressure sweep only archives and removes a tree released by its lane', async (t) => {
+  const repo = await fixture(t);
+  let blockedPath;
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {},
+    isInUse: async path => path === blockedPath,
+  });
+  const released = await run('create', 'LANE-RELEASED');
+  const live = await run('create', 'LANE-LIVE');
+  const arbitrary = join(repo.repo, 'arbitrary-checkout');
+  repo.git('worktree', 'add', '--detach', '--', arbitrary);
+  await writeFile(join(released.path, 'source.txt'), 'staged\n');
+  repo.git('-C', released.path, 'add', '--', 'source.txt');
+  await writeFile(join(released.path, 'source.txt'), 'changed\n');
+  await mkdir(join(released.path, '.project', 'tmp'), { recursive: true });
+  await writeFile(join(released.path, '.project', 'tmp', 'notes.md'), 'recoverable scratch\n');
+
+  assert.deepEqual((await run('sweep')).removed, []);
+  await assert.rejects(run('release', arbitrary), /not a registered lane worktree/u);
+  await run('release', released.path);
+  blockedPath = released.path;
+  assert.deepEqual((await run('sweep')).removed, []);
+  blockedPath = undefined;
+  const { removed: [result] } = await run('sweep');
+  assert.equal(result.lane, released.lane);
+  assert.equal(await readFile(join(result.archive, 'HEAD'), 'utf8'), `${released.base}\n`);
+  assert.match(await readFile(join(result.archive, 'tracked.patch'), 'utf8'), /^\+changed$/mu);
+  assert.match(await readFile(join(result.archive, 'staged.patch'), 'utf8'), /^\+staged$/mu);
+  assert.equal(await readFile(join(result.archive, 'scratch', 'notes.md'), 'utf8'), 'recoverable scratch\n');
+  await assert.rejects(readFile(join(released.path, 'source.txt')), { code: 'ENOENT' });
+  assert.deepEqual(await run('list'), [live]);
+  assert.equal(await readFile(join(arbitrary, 'source.txt'), 'utf8'), 'base\n');
+});
+
+test('explicit closeout holds a protected file in place without archiving it', async (t) => {
+  const repo = await fixture(t);
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {}, isInUse: async () => false });
+  const item = await run('create', 'LANE-PROTECTED');
+  const db = join(item.path, '.project', 'tmp', 'data', 'cache.sqlite');
+  await mkdir(join(item.path, '.project', 'tmp', 'data'), { recursive: true });
+  await writeFile(db, 'fixture only');
+  await assert.rejects(run('remove', item.path), /protected or unclassified content/u);
+  assert.deepEqual((await run('list')).map(({ lane }) => lane), [item.lane]);
+  assert.equal(await readFile(db, 'utf8'), 'fixture only');
+});
+
+test('a transcript-like name overrides the scratch evidence extension', async (t) => {
+  const repo = await fixture(t);
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {}, isInUse: async () => false });
+  const item = await run('create', 'LANE-TRANSCRIPT');
+  const scratch = join(item.path, '.project', 'tmp');
+  await mkdir(scratch, { recursive: true });
+  await writeFile(join(scratch, 'agent-transcript.md'), 'synthetic fixture only\n');
+  await assert.rejects(run('remove', item.path), /protected or unclassified content/u);
+  assert.deepEqual((await run('list')).map(({ lane }) => lane), [item.lane]);
+});
+
+test('a removed tracked protected pathname blocks archiving its historical contents', async (t) => {
+  const repo = await fixture(t);
+  await writeFile(join(repo.repo, 'instrumentation.log'), 'ordinary test text\n');
+  repo.git('add', '--', 'instrumentation.log');
+  repo.git('-c', 'user.name=Lane Fixture', '-c', 'user.email=lane-fixture@example.invalid', 'commit', '-qm', 'log path fixture');
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {}, isInUse: async () => false });
+  const item = await run('create', 'LANE-TRACKED');
+  repo.git('-C', item.path, 'rm', '--', 'instrumentation.log');
+  await assert.rejects(run('remove', item.path), /protected or unclassified content/u);
+  await assert.rejects(readFile(join(repo.repo, '.git', 'p03-lane-archives')), { code: 'ENOENT' });
+});
+
+test('a real descriptor keeps a released worktree until its holder closes it', { skip: process.platform !== 'linux' }, async (t) => {
+  const repo = await fixture(t);
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {} });
+  const item = await run('create', 'LANE-HELD');
+  await run('release', item.path);
+  const descriptor = await open(join(item.path, 'source.txt'));
+  try {
+    await assert.rejects(run('remove', item.path), /registered lane worktree is in use/u);
+  } finally {
+    await descriptor.close();
+  }
+  assert.equal((await run('remove', item.path)).lane, item.lane);
+});

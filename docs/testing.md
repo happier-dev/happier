@@ -158,6 +158,24 @@ the expected parent matches the ref. Authors reconcile conflicts in
 generated files and in authored source. Broad entry and generated-output
 checks run in the rolling post-commit report.
 
+### P03 controller worktrees
+
+Create private P03 lane checkouts with `node scripts/workspaces/laneWorktree.mjs
+create <lane> [--sparse=<repo-directory>]` from the controller repository. The
+command records the detached checkout under `.worktrees/p03-lanes/` and shows
+existing allocation and disk pressure. Use `list` to see registration and
+release state.
+
+After the lane relinquishes the checkout and all users have exited, run
+`remove <path>` from outside it for immediate closeout or `release <path>` to
+allow a later pressure sweep. The lane owner or P03 orchestrator must make that
+release decision. Age and the absence of open files never confer release.
+Closeout keeps the HEAD, tracked changes and staged changes in the Git common
+directory's `p03-lane-archives/`. It can copy ordinary Markdown and text
+evidence or patches from the released checkout's `.project/tmp/`.
+Protected paths, other untracked content, mounted paths and unavailable handle
+observations hold the checkout for the lane owner.
+
 ### Primary workload standby preparation (0.3 development)
 
 `host.mjs` owns `hstack dev-vm primary status` and
