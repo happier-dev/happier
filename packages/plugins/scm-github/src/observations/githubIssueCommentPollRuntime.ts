@@ -19,6 +19,7 @@ import {
   type GithubIssueCommentCursorPositionV1,
 } from './githubIssueCommentCursor.js';
 import { createGithubRepositoryIssueCommentsUrl } from './githubIssueCommentPolling.js';
+import { readCommenterRepositoryWriteAccess } from './githubIssueCommentPermission.js';
 import type { GithubApiClientV1, GithubApiResponseV1 } from './githubApiClient.js';
 import type {
   GithubChannelProviderConfigV1,
@@ -38,32 +39,14 @@ import { readValidatedGithubFollowUpPage } from '../triage/scan/link.js';
 import { projectGithubPullRequestFixResolution } from '../triage/pullRequestFixResolution.js';
 import { pollWithGithubChannelCadence } from './githubChannelPollCadence.js';
 import { readGithubResourceIntent } from '../triage/locator.js';
+import { githubIssueEndpointId, projectGithubIssueCommentIngress, type GithubIssueCommentRecordV1, type GithubIssueRecordV1 } from './githubIssueCommentIngress.js';
+export { githubIssueEndpointId, type GithubIssueRecordV1 } from './githubIssueCommentIngress.js';
 
 type JsonRecord = Readonly<Record<string, unknown>>;
-
-type GithubIssueCommentRecordV1 = Readonly<{
-  id: string;
-  body: string | null;
-  createdAtIso: string;
-  updatedAtIso: string;
-  issueNumber: number;
-  actor: Readonly<{
-    id: string | null;
-    label?: string;
-    kind: 'human' | 'bot' | 'unknown';
-  }>;
-}>;
 
 type GithubIssueCommentPollScopeV1 = Readonly<{
   connectionId: string;
   providerConnectionKey: string;
-}>;
-
-export type GithubIssueRecordV1 = Readonly<{
-  id: string;
-  number: number;
-  title?: string;
-  kind: 'githubIssue' | 'githubPullRequest';
 }>;
 
 export class GithubIssueCommentPollResponseError extends Error {
@@ -343,39 +326,6 @@ function issueUrl(repository: GithubRepositorySourceConfigV1, issueNumber: numbe
     `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/issues/${issueNumber}`,
     'https://api.github.com',
   ).toString();
-}
-
-/** GitHub's legacy permission field maps maintain to write and triage to read. */
-async function readCommenterRepositoryWriteAccess(
-  client: GithubApiClientV1,
-  repository: GithubRepositorySourceConfigV1,
-  actor: Readonly<{ id: string | null; label?: string }>,
-): Promise<boolean | null> {
-  if (actor.id === null || actor.label === undefined) return null;
-  const url = new URL(
-    `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/collaborators/${encodeURIComponent(actor.label)}/permission`,
-    GITHUB_API_ORIGIN,
-  ).toString();
-  const response = await client.request({ url });
-  if (response.status !== 200) return null;
-  let value: unknown;
-  try { value = decodeJson(response); } catch { return null; }
-  if (!isRecord(value) || !isRecord(value.user)) return null;
-  // A renamed/reused login must never grant the original commenter's identity.
-  if (String(value.user.id) !== actor.id
-    || typeof value.user.login !== 'string'
-    || value.user.login.toLowerCase() !== actor.label.toLowerCase()) return null;
-  if (value.permission === 'write' || value.permission === 'admin') return true;
-  if (value.permission === 'read' || value.permission === 'none') return false;
-  return null;
-}
-
-export function githubIssueEndpointId(repositoryId: string, issue: GithubIssueRecordV1): string {
-  return `github:repository:${repositoryId}:issue:${issue.id}:number:${issue.number}`;
-}
-
-function githubIssueCommentOccurrenceId(repositoryId: string, commentId: string): string {
-  return `github:repository:${repositoryId}:issue-comment:${commentId}`;
 }
 
 function initialCursor(nowMs: number): GithubIssueCommentCursorV1 {
@@ -980,53 +930,6 @@ async function pollGithubIssueComments(input: GithubChannelPollInput, writeAcces
     const comment = commentsById.get(entry.commentId);
     if (!comment) throw new RangeError('GitHub issue-comment cursor lost its classified comment');
     const issue = issuesByNumber.get(comment.issueNumber)!;
-    const createdAtMs = Date.parse(comment.createdAtIso);
-    const updatedAtMs = Date.parse(comment.updatedAtIso);
-    const shell = Object.freeze({
-      v: 1 as const,
-      occurrenceId: githubIssueCommentOccurrenceId(input.config.repository.repositoryId, comment.id),
-      occurredAt: createdAtMs,
-      transport: { kind: 'poll' as const },
-      endpoint: {
-        kind: issue.kind,
-        audience: 'shared' as const,
-        id: githubIssueEndpointId(input.config.repository.repositoryId, issue),
-        label: issue.title === undefined ? `#${issue.number}` : `#${issue.number} ${issue.title}`,
-        parentId: input.config.repository.repositoryId,
-        parentLabel: input.config.repository.nameWithOwner,
-      },
-      actor: {
-        principalId: comment.actor.id,
-        ...(comment.actor.label === undefined ? {} : { label: comment.actor.label }),
-        kind: comment.actor.kind,
-        isIntegrationSelf: comment.actor.id === input.config.integrationPrincipal.id,
-      },
-      message: {
-        id: comment.id,
-        revision: comment.updatedAtIso,
-        // GitHub issue-comment payloads have no authenticated structured
-        // mention or reply target. Rendered Markdown cannot grant admission.
-        addressingEvidence: 'none' as const,
-        contentProvenance: 'original' as const,
-        providerTimestamp: updatedAtMs,
-      },
-    });
-    if (entry.kind === 'unsupportedEdit' && issue.kind !== 'githubPullRequest') {
-      observations.push(Object.freeze({
-        kind: 'routableNonAdmission' as const,
-        shell,
-        reason: 'unsupportedEdit' as const,
-      }));
-      continue;
-    }
-    if (comment.body === null) {
-      observations.push(Object.freeze({
-        kind: 'routableNonAdmission' as const,
-        shell,
-        reason: 'unsupportedContent' as const,
-      }));
-      continue;
-    }
     let repositoryWriteAccess: boolean | null | undefined;
     if (issue.kind === 'githubPullRequest') {
       const actorKey = `${comment.actor.id}:${comment.actor.label}`;
@@ -1037,19 +940,10 @@ async function pollGithubIssueComments(input: GithubChannelPollInput, writeAcces
       }
       repositoryWriteAccess = writeAccessByActor.get(actorKey) ?? null;
     }
-    const observation: ConversationObservationV1 = Object.freeze({
-      ...shell,
-      ...(issue.kind === 'githubPullRequest' ? { scopedTriggerKind: 'prComment' as const } : {}),
-      actor: {
-        ...shell.actor,
-        ...(repositoryWriteAccess === undefined ? {} : { repositoryWriteAccess }),
-      },
-      message: {
-        ...shell.message,
-        text: comment.body,
-      },
-    });
-    observations.push(Object.freeze({ kind: 'fullText' as const, observation }));
+    observations.push(projectGithubIssueCommentIngress({
+      config: input.config, issue, comment, transport: { kind: 'poll' },
+      unsupportedEdit: entry.kind === 'unsupportedEdit', repositoryWriteAccess,
+    }));
   }
 
   const allCandidatesClassified = classification.classifications.length === candidates.length;

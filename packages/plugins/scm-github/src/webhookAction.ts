@@ -1,14 +1,22 @@
 import {
+  CONVERSATION_CORE_PLUGIN_ID_V1,
+  CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
+  ConversationProviderConnectionReadResultV1Schema,
+  ConversationProviderConnectionReconciliationSnapshotV1Schema,
+  parseConversationConnectionWebhookSourceInstanceIdV1,
+} from '@happier-dev/channels-protocol/v1';
+import {
   decodePluginWebhookActionRawBody,
   GITHUB_APP_WEBHOOK_CONTRIBUTION_V1,
   PluginWebhookActionInputSchema,
   type PluginWebhookActionInput,
   type PluginWebhookActionResult,
 } from '@happier-dev/plugin-sdk/webhooks';
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { PluginActionInputById, PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { isAutomationEventSourcesListPageProgressingV1, projectPluginEventAdmissionSourceStatusV1 } from '@happier-dev/plugin-sdk/events';
+import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 
 import {
   normalizeGithubWebhookDelivery,
@@ -17,9 +25,40 @@ import { classifyGithubAutomationAdmissionTelemetry } from './observations/githu
 import {
   GITHUB_AUTOMATION_REPOSITORY_SOURCE_CONTRACT_VERSION,
   GITHUB_PLUGIN_ID,
+  GITHUB_WEBHOOK_ACTION_ID,
+  GITHUB_WEBHOOK_COMMENT_PERMISSION_ACTION_ID,
   GITHUB_WEBHOOK_CONTRIBUTION_ID,
+  parseGithubChannelProviderConfig,
 } from './observations/githubProviderContracts.js';
+import { projectGithubIssueCommentIngress } from './observations/githubIssueCommentIngress.js';
 import { isGithubAutomationEventLocalId } from './githubAutomationEvents.js';
+
+export const githubWebhookCommentPermissionInput = defineProtocolObject({
+  connection: ConversationProviderConnectionReconciliationSnapshotV1Schema,
+  actor: defineProtocolObject({ id: defineProtocolString().nullable(), label: defineProtocolString().optional() }, { policy: 'closed' }),
+}, { policy: 'closed' });
+
+export const githubWebhookCommentPermissionResult = defineProtocolObject({
+  repositoryWriteAccess: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false), defineProtocolLiteral(null)]),
+}, { policy: 'closed' });
+
+export async function inspectGithubWebhookCommentPermission(
+  { connection, actor }: ReturnType<typeof githubWebhookCommentPermissionInput.parse>,
+  context: PluginInvocationContext,
+): Promise<ReturnType<typeof githubWebhookCommentPermissionResult.parse>> {
+  const caller = context.caller;
+  if (context.surface !== 'plugin' || caller?.kind !== 'plugin' || caller.pluginId !== GITHUB_PLUGIN_ID
+    || caller.contribution.qualifiedId !== `${GITHUB_PLUGIN_ID}/actions/${GITHUB_WEBHOOK_ACTION_ID}`) {
+    throw new PluginError({ code: 'github_webhook_caller_invalid', message: 'A verified GitHub delivery is required.' });
+  }
+  if (connection.credentialRef === null) return { repositoryWriteAccess: null };
+  const [{ createGithubApiClient }, { readCommenterRepositoryWriteAccess }] = await Promise.all([
+    import('./observations/githubApiClient.js'), import('./observations/githubIssueCommentPermission.js'),
+  ]);
+  const { repository } = parseGithubChannelProviderConfig(connection.providerConfig);
+  const client = await createGithubApiClient(context, connection.credentialRef);
+  return { repositoryWriteAccess: await readCommenterRepositoryWriteAccess(client, repository, actor) };
+}
 
 type GithubAutomationWebhookSourceListResultV1 = PluginActionResultById['automation.event.sources.list'];
 type GithubAutomationWebhookSourceDefinitionV1 = Extract<
@@ -312,11 +351,57 @@ async function admitAutomationWebhookEvent(params: Readonly<{
   return { kind: 'settled', disposition: 'accepted' };
 }
 
-/**
- * Provider-owned parse/normalization boundary for the generic host delivery.
- * The host has already authenticated and durably admitted the exact raw bytes;
- * this Action never verifies, persists, or creates another delivery record.
- */
+async function admitChannelComment(input: Readonly<{
+  connectionId: string;
+  webhookEndpointId: NonNullable<PluginWebhookActionInput['endpoint']['webhookEndpointId']>;
+  providerDeliveryId: string;
+  comment: NonNullable<ReturnType<typeof normalizeGithubWebhookDelivery>['comment']>;
+  context: PluginInvocationContext;
+}>): Promise<PluginWebhookActionResult> {
+  const { connectionId, webhookEndpointId, comment, context: { services, signal } } = input;
+  const ignored = { kind: 'settled', disposition: 'ignored' } as const;
+  try {
+    const snapshots = ConversationProviderConnectionReadResultV1Schema.parse(await services.actions.execute({
+      pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead,
+    }, { connectionId, webhookEndpointId }, { signal }));
+    const connection = snapshots[connectionId];
+    if (connection === undefined || !connection.enabled) return ignored;
+    const config = parseGithubChannelProviderConfig(connection.providerConfig);
+    if (config.githubAppInstallationId !== comment.installationId || config.repository.repositoryId !== comment.repositoryId
+      || config.integrationPrincipal.id === comment.actor.id) return ignored;
+    const actor = { id: comment.actor.id, label: comment.actor.login,
+      kind: comment.actor.kind === 'unsupported' ? 'unknown' as const : comment.actor.kind };
+    const permission = comment.endpointKind === 'pullRequest' && comment.body !== null
+      ? githubWebhookCommentPermissionResult.parse(await services.actions.execute({
+        pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_WEBHOOK_COMMENT_PERMISSION_ACTION_ID,
+      }, { connection, actor: { id: actor.id, label: actor.label } }, { signal }))
+      : {};
+    const observation = projectGithubIssueCommentIngress({
+      config, transport: { kind: 'webhook', providerDeliveryId: input.providerDeliveryId }, unsupportedEdit: comment.isUnsupportedEdit, ...permission,
+      issue: {
+        id: comment.issueId, number: comment.issueNumber, title: comment.issueTitle,
+        kind: comment.endpointKind === 'pullRequest' ? 'githubPullRequest' : 'githubIssue',
+      },
+      comment: {
+        id: comment.commentId, body: comment.body, issueNumber: comment.issueNumber,
+        createdAtIso: new Date(comment.createdAtMs).toISOString(), updatedAtIso: new Date(comment.updatedAtMs).toISOString(),
+        actor,
+      },
+    });
+    await services.actions.execute({
+      pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.observationIngest,
+    }, { connectionId, authorityEpoch: connection.authorityEpoch, entry: { observation, eventCandidate: null } }, { signal });
+    signal.throwIfAborted();
+    return { kind: 'settled', disposition: 'accepted' };
+  } catch (error) {
+    signal.throwIfAborted();
+    if (!isPluginError(error)) return { kind: 'retry', code: 'github.channels-unavailable' };
+    return error.retryable || error.code === 'channels_ingress_stale_authority'
+      ? { kind: 'retry', code: error.code } : { kind: 'deadLetter', code: error.code };
+  }
+}
+
+/** Projects deliveries already authenticated and opened by the webhook host. */
 async function handleGithubWebhookActionV1(
   rawInput: unknown,
   context: PluginInvocationContext,
@@ -326,21 +411,21 @@ async function handleGithubWebhookActionV1(
   if (!isWebhookIngressHostCaller(context)) return invalidWebhookCallerResult();
   let input: PluginWebhookActionInput;
   let normalized: ReturnType<typeof normalizeGithubWebhookDelivery>;
+  let connectionId: string | null = null;
   try {
     input = PluginWebhookActionInputSchema.parse(rawInput);
     if (!isMatchingWebhookContributionCaller(input, context)) {
       return invalidWebhookCallerResult();
+    }
+    if (input.verified.verifier === 'github_hmac_sha256_v1' && input.endpoint.webhookEndpointId !== undefined) {
+      connectionId = parseConversationConnectionWebhookSourceInstanceIdV1(input.endpoint.sourceInstanceId);
     }
     normalized = normalizeGithubWebhookDelivery({
       rawBody: decodePluginWebhookActionRawBody(input),
       eventType: input.verified.eventType,
       providerDeliveryId: input.delivery.providerDeliveryId,
       receivedAtMs: input.delivery.receivedAtMs,
-      // This route's only consumer is the Automation Event arm; no Channels or
-      // triage owner reads normalized issue comments here. Bypassing the
-      // dormant issue-comment parser keeps an otherwise-unconsumable comment
-      // body from dead-lettering a delivery that settles as ignored below.
-      consumesIssueComments: false,
+      consumesIssueComments: connectionId !== null,
     });
     context.signal.throwIfAborted();
   } catch (error) {
@@ -350,10 +435,10 @@ async function handleGithubWebhookActionV1(
       code: 'github_payload_invalid',
     };
   }
-  // Only the Automation Event arm has a consumer today. Every other delivery
-  // GitHub sends to this endpoint — including a normalized issue comment — is
-  // settled as ignored: retrying cannot make a missing consumer appear, so a
-  // retry would only burn twelve attempts and record a misleading dead letter.
+  if (connectionId !== null && input.endpoint.webhookEndpointId !== undefined && normalized.comment !== null) {
+    return admitChannelComment({ connectionId, webhookEndpointId: input.endpoint.webhookEndpointId,
+      providerDeliveryId: normalized.providerDeliveryId, comment: normalized.comment, context });
+  }
   if (normalized.deploymentRun !== undefined) {
     try {
       if (!observeDeploymentRun) throw new Error('github_deployment_observer_unavailable');

@@ -36,22 +36,13 @@ import {
   PluginEventAutomationHistoryGapResetActionResultV1JsonSchema,
 } from '@happier-dev/plugin-sdk/events';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
-import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1 } from '@happier-dev/plugin-sdk/webhooks';
+import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1, PluginWebhookActionInputSchema, PluginWebhookActionResultSchema } from '@happier-dev/plugin-sdk/webhooks';
 
 
 
 import { GITHUB_RELEASE_ACTIONS_V1 } from './releases/contribution.js';
 import { GITHUB_LOCAL_ACT_ACTIONS_V1 } from './actions/local/contribution.js';
 import { beginGithubAccountRequestOccurrenceV1 } from './observations/githubApiClient.js';
-import {
-  defineProtocolArray,
-  defineProtocolLiteral,
-  defineProtocolNumber,
-  defineProtocolObject,
-  defineProtocolString,
-  defineProtocolUnion,
-} from '@happier-dev/plugin-sdk/protocol';
-
 import { GITHUB_SCM_HOSTING_PROVIDER_LOCAL_ID } from './adapter.js';
 import { GITHUB_CI_MOUNTED_ACTION_ID_V1 } from './actions/mounted.js';
 import { GITHUB_CI_ACTION_BINDINGS_V1 } from './actions/contribution.js';
@@ -204,8 +195,12 @@ import {
 } from './ui/forge/surfaceIds.js';
 import {
   createGithubWebhookActionHandlerV1,
+  githubWebhookCommentPermissionInput,
+  githubWebhookCommentPermissionResult,
+  inspectGithubWebhookCommentPermission,
   type GithubWebhookActionHandlerV1,
 } from './webhookAction.js';
+import { GITHUB_WEBHOOK_ACTION_ID, GITHUB_WEBHOOK_COMMENT_PERMISSION_ACTION_ID } from './observations/githubProviderContracts.js';
 
 export const GITHUB_BRAND_RESOURCE_ID = 'brand-icon';
 
@@ -277,7 +272,6 @@ const sources = TriageSourcesContributionProtocolV1;
 
 const CHANNELS_PLUGIN_ID = 'happier.channels';
 const GITHUB_CHANNEL_PROVIDER_CONTRIBUTION_ID = 'github-repository';
-const GITHUB_WEBHOOK_ACTION_ID = 'github/accept-webhook';
 const GITHUB_CHANNEL_ACTION_IDS = Object.freeze({
   setup: 'github/prepare-repository',
   connectionTest: 'github/inspect-connection',
@@ -286,61 +280,6 @@ const GITHUB_CHANNEL_ACTION_IDS = Object.freeze({
   observationsPoll: 'github/read-comments',
   messageDeliver: 'github/create-comment',
 });
-
-/**
- * The GitHub manifest owns the Action's portable structural declaration. The
- * Webhook operation retains its canonical semantic decode in the handler;
- * cross-field delivery checks are not expressible in the data-only authoring
- * algebra and are therefore not reimplemented here.
- */
-const GITHUB_WEBHOOK_ACTION_INPUT_SCHEMA = defineProtocolObject({
-  v: defineProtocolLiteral(1),
-  endpoint: defineProtocolObject({
-    webhookContribution: defineProtocolObject({
-      pluginId: defineProtocolString(),
-      localId: defineProtocolString(),
-    }, { policy: 'closed' }),
-    sourceInstanceId: defineProtocolString(),
-  }, { policy: 'closed' }),
-  delivery: defineProtocolObject({
-    deliveryId: defineProtocolString(),
-    attempt: defineProtocolNumber({ integer: true, minimum: 1 }),
-    replay: defineProtocolNumber({ integer: true, minimum: 0 }),
-    receivedAtMs: defineProtocolNumber({ integer: true, minimum: 0 }),
-    providerDeliveryId: defineProtocolString(),
-  }, { policy: 'closed' }),
-  request: defineProtocolObject({
-    contentType: defineProtocolString().nullable(),
-    headers: defineProtocolArray(defineProtocolObject({
-      name: defineProtocolLiteral('x-github-event'),
-      value: defineProtocolString(),
-    }, { policy: 'closed' }), { maxItems: 1 }),
-    rawBodyBytes: defineProtocolNumber({ integer: true, minimum: 0 }),
-    rawBodyBase64: defineProtocolString(),
-  }, { policy: 'closed' }),
-  verified: defineProtocolObject({
-    verifier: defineProtocolLiteral('github_hmac_sha256_v1'),
-    eventType: defineProtocolString().optional(),
-  }, { policy: 'closed' }),
-}, { policy: 'closed' });
-
-const GITHUB_WEBHOOK_ACTION_RESULT_SCHEMA = defineProtocolUnion([
-  defineProtocolObject({
-    kind: defineProtocolLiteral('settled'),
-    disposition: defineProtocolUnion([
-      defineProtocolLiteral('accepted'),
-      defineProtocolLiteral('ignored'),
-    ]),
-  }, { policy: 'closed' }),
-  defineProtocolObject({
-    kind: defineProtocolLiteral('retry'),
-    code: defineProtocolString(),
-  }, { policy: 'closed' }),
-  defineProtocolObject({
-    kind: defineProtocolLiteral('deadLetter'),
-    code: defineProtocolString(),
-  }, { policy: 'closed' }),
-]);
 
 const providers = ConversationProvidersContributionProtocolV1;
 
@@ -504,7 +443,8 @@ type GithubActionSchemas = {
   readonly [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueLabelAdd]: readonly [typeof GithubIssueLabelAddInputV1Schema.jsonSchema, typeof GithubIssueDeltaResultV1Schema.jsonSchema];
   readonly [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueLabelRemove]: readonly [typeof GithubIssueLabelRemoveInputV1Schema.jsonSchema, typeof GithubIssueDeltaResultV1Schema.jsonSchema];
   readonly [GITHUB_AUTOMATION_REPOSITORY_SOURCE_ATTEMPT_ACTION_ID]: readonly [typeof GITHUB_AUTOMATION_REPOSITORY_SOURCE_ATTEMPT_INPUT_SCHEMA, typeof GITHUB_AUTOMATION_REPOSITORY_SOURCE_ATTEMPT_RESULT_SCHEMA];
-  readonly [GITHUB_WEBHOOK_ACTION_ID]: readonly [typeof GITHUB_WEBHOOK_ACTION_INPUT_SCHEMA, typeof GITHUB_WEBHOOK_ACTION_RESULT_SCHEMA];
+  readonly [GITHUB_WEBHOOK_ACTION_ID]: readonly [typeof PluginWebhookActionInputSchema.jsonSchema, typeof PluginWebhookActionResultSchema.jsonSchema];
+  readonly [GITHUB_WEBHOOK_COMMENT_PERMISSION_ACTION_ID]: readonly [typeof githubWebhookCommentPermissionInput, typeof githubWebhookCommentPermissionResult];
   readonly [GITHUB_CHANNEL_ACTION_IDS.setup]: readonly [PluginJsonSchema, typeof ConversationProvidersContributionProtocolV1.operations.setup.declaration.resultSchema.jsonSchema];
   readonly [GITHUB_CHECKS_WAIT_ACTION_ID]: readonly [typeof GITHUB_CHECKS_WAIT_INPUT_SCHEMA, typeof GITHUB_CHECKS_WAIT_RESULT_SCHEMA];
   readonly [GITHUB_CHECKS_SETUP_ACTION_ID]: readonly [PluginJsonSchema, ReturnType<typeof createPluginEventAutomationSetupResultV1JsonSchema>];
@@ -2375,10 +2315,20 @@ function createGithubPlugin(): GithubPlugin {
     [GITHUB_WEBHOOK_ACTION_ID]: {
       title: 'Receive GitHub webhook',
       description: 'Receives one GitHub webhook delivery for processing.',
-      inputSchema: GITHUB_WEBHOOK_ACTION_INPUT_SCHEMA,
-      resultSchema: GITHUB_WEBHOOK_ACTION_RESULT_SCHEMA,
+      inputSchema: PluginWebhookActionInputSchema.jsonSchema,
+      resultSchema: PluginWebhookActionResultSchema.jsonSchema,
       surfaces: ['plugin'],
       run: receiveGithubWebhook,
+    },
+    [GITHUB_WEBHOOK_COMMENT_PERMISSION_ACTION_ID]: {
+      title: 'Read repository permissions for a GitHub comment',
+      execution: { target: 'daemon' },
+      surfaces: ['plugin'],
+      inputSchema: githubWebhookCommentPermissionInput,
+      resultSchema: githubWebhookCommentPermissionResult,
+      hostAccess: ['github-api', GITHUB_CONNECTED_ACCOUNT_PURPOSE],
+      connectedAccountPurposeBindings: [{ path: 'connection.credentialRef', purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE }],
+      run: inspectGithubWebhookCommentPermission,
     },
     [GITHUB_CHANNEL_ACTION_IDS.setup]: {
       inputSchema: {

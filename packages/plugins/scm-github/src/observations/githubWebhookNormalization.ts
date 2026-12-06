@@ -10,6 +10,7 @@ import {
 import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
 import { readGithubRepositoryRouteFromApiUrl } from '../triage/mapping/entry.js';
 import { readGithubEventLabelName, readGithubWorkItemEventMetadata } from './githubWorkItemEventMetadata.js';
+import { githubIssueCommentOccurrenceId } from './githubIssueCommentIngress.js';
 
 /** Only an attributable GitHub User is authoritative for Channels input. */
 export type GithubActorV1 = GithubPullRequestLifecycleV1['author'];
@@ -18,9 +19,12 @@ export type GithubIssueCommentWebhookObservationV1 = Readonly<{
   occurrenceKey: string;
   repositoryId: string;
   repositoryNameWithOwner: string;
+  installationId: string | null;
   endpointKind: 'issue' | 'pullRequest';
   audience: 'shared';
   issueNumber: number;
+  issueId: string;
+  issueTitle?: string;
   commentId: string;
   body: string;
   addressingEvidence: 'none';
@@ -146,12 +150,15 @@ function normalizeIssueComment(payload: JsonObject): GithubIssueCommentWebhookOb
   const createdAtMs = readTimestamp(comment, 'created_at');
   const updatedAtMs = readTimestamp(comment, 'updated_at');
   return Object.freeze({
-    occurrenceKey: `github:repository:${repository.id}:issue-comment:${commentId}`,
+    occurrenceKey: githubIssueCommentOccurrenceId(repository.id, commentId),
     repositoryId: repository.id,
     repositoryNameWithOwner: repository.nameWithOwner,
+    installationId: isObject(payload.installation) ? String(readPositiveInteger(payload.installation, 'id')) : null,
     endpointKind: isObject(issue.pull_request) ? 'pullRequest' : 'issue',
     audience: 'shared',
     issueNumber: readPositiveInteger(issue, 'number'),
+    issueId: String(readPositiveInteger(issue, 'id')),
+    ...(typeof issue.title === 'string' && issue.title.trim() ? { issueTitle: issue.title.trim() } : {}),
     commentId,
     body: readString(comment, 'body', true),
     // The signed payload authenticates delivery, not rendered @name text as

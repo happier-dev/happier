@@ -26,6 +26,17 @@ const pullRequestSourceFacts = {
 };
 
 describe('GitHub webhook normalization', () => {
+  it('carries explicit draft status to project automation without guessing when GitHub omits it', () => {
+    const facts = { ...pullRequestSourceFacts, id: 455, number: 33 };
+    const draft = normalizeGithubPullRequestLifecycle({ ...facts, draft: true }, 'opened');
+    const ready = normalizeGithubPullRequestLifecycle({ ...facts, draft: false }, 'ready_for_review');
+    const unavailable = normalizeGithubPullRequestLifecycle(facts, 'opened');
+
+    expect(draft).toHaveProperty('draft', true);
+    expect(ready).toMatchObject({ draft: false, action: 'synchronize' });
+    expect(unavailable).not.toHaveProperty('draft');
+  });
+
   it.each([
     ['OWNER', 'internal'], ['MEMBER', 'internal'], ['COLLABORATOR', 'internal'],
     ['CONTRIBUTOR', 'external'], ['FIRST_TIMER', 'external'], ['FIRST_TIME_CONTRIBUTOR', 'external'], ['NONE', 'external'],

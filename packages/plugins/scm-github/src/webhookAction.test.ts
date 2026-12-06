@@ -1,4 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
+import {
+  CONVERSATION_CORE_PLUGIN_ID_V1,
+  CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
+  conversationConnectionWebhookSourceInstanceIdV1,
+} from '@happier-dev/channels-protocol/v1';
 
 import { activate } from './activate.js';
 import { PLUGIN_MANIFEST } from './manifest.js';
@@ -156,12 +161,15 @@ describe('GitHub webhook Action', () => {
       inputSchema: expect.objectContaining({
         $schema: 'http://json-schema.org/draft-07/schema#',
         type: 'object',
-        properties: expect.objectContaining({ v: { const: 1 } }),
+        properties: expect.objectContaining({
+          v: expect.objectContaining({ const: 1 }),
+          endpoint: expect.objectContaining({ properties: expect.objectContaining({ webhookEndpointId: expect.any(Object) }) }),
+        }),
         additionalProperties: false,
       }),
       resultSchema: expect.objectContaining({
         $schema: 'http://json-schema.org/draft-07/schema#',
-        anyOf: expect.any(Array),
+        oneOf: expect.any(Array),
       }),
     }));
     const register = vi.fn();
@@ -624,6 +632,97 @@ describe('GitHub webhook Action', () => {
       disposition: 'ignored',
     });
     expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('ingests an exact Team App issue comment and ignores the bot and another installation', async () => {
+    const connectionId = 'github-channel';
+    const webhookEndpointId = 'wh_ep_AAECAwQFBgcICQoLDA0ODw';
+    const admissions: unknown[] = [];
+    const execute = vi.fn(async (action: { pluginId: string; localId: string }, value: unknown) => {
+      expect(action.pluginId).toBe(CONVERSATION_CORE_PLUGIN_ID_V1);
+      if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead) {
+        expect(value).toEqual({ connectionId, webhookEndpointId });
+        return { [connectionId]: {
+          v: 1, connectionId, enabled: true, deletionState: 'none', authorityEpoch: 5,
+          requiresFullSharedMessageContent: true, providerConnectionKey: 'github:repository:77', providerConfigVersion: 1,
+          providerConfig: { v: 1, githubAppInstallationId: '301',
+            repository: { v: 1, repositoryId: '77', owner: 'acme', name: 'widgets', nameWithOwner: 'acme/widgets' },
+            integrationPrincipal: { id: '98', label: 'channels-team[bot]' } },
+          credentialRef: null,
+        } };
+      }
+      expect(action.localId).toBe(CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.observationIngest);
+      admissions.push(value);
+    });
+    const deliver = (installationId: number, user: { id: number; login: string; type: string }, repositoryId = 77) => {
+      const body = JSON.parse(new TextDecoder().decode(issueCommentRawBody));
+      body.repository.id = repositoryId;
+      body.comment.user = user;
+      body.installation = { id: installationId };
+      const bytes = Buffer.from(JSON.stringify(body));
+      return createGithubWebhookActionHandlerV1()({ ...issueCommentInput,
+        endpoint: { ...input.endpoint, webhookEndpointId, sourceInstanceId: conversationConnectionWebhookSourceInstanceIdV1(connectionId) },
+        request: { ...issueCommentInput.request, rawBodyBytes: bytes.length, rawBodyBase64: bytes.toString('base64') },
+      }, contextWithActions(execute));
+    };
+    const human = { id: 99, login: 'octocat', type: 'User' };
+    await expect(deliver(301, human)).resolves.toEqual({ kind: 'settled', disposition: 'accepted' });
+    await expect(deliver(302, human)).resolves.toEqual({ kind: 'settled', disposition: 'ignored' });
+    await expect(deliver(301, human, 78)).resolves.toEqual({ kind: 'settled', disposition: 'ignored' });
+    await expect(deliver(301, { id: 98, login: 'channels-team[bot]', type: 'Bot' }))
+      .resolves.toEqual({ kind: 'settled', disposition: 'ignored' });
+    expect(admissions).toMatchObject([{ connectionId, authorityEpoch: 5, entry: { eventCandidate: null, observation: {
+      kind: 'fullText', observation: {
+        occurrenceId: 'github:repository:77:issue-comment:444', actor: { principalId: '99', isIntegrationSelf: false },
+        message: { text: 'Please investigate this failure.' },
+      },
+    } } }]);
+  });
+
+  it('carries GitHub repository permission evidence into pull request comment admission', async () => {
+    const connectionId = 'github-pr-channel';
+    const webhookEndpointId = 'wh_ep_AAECAwQFBgcICQoLDA0ODw';
+    const credentialRef = {
+      accountId: 'repository-app',
+      service: { pluginId: 'happier.scm.forge.github', localId: 'github-account' },
+    };
+    const snapshots = { [connectionId]: {
+      v: 1, connectionId, enabled: true, deletionState: 'none', authorityEpoch: 5,
+      requiresFullSharedMessageContent: true, providerConnectionKey: 'github:repository:77', providerConfigVersion: 1,
+      providerConfig: { v: 1, githubAppInstallationId: '301',
+        repository: { v: 1, repositoryId: '77', owner: 'acme', name: 'widgets', nameWithOwner: 'acme/widgets' },
+        integrationPrincipal: { id: '98', label: 'channels-team[bot]' } },
+      credentialRef,
+    } };
+    const admissions: unknown[] = [];
+    let repositoryWriteAccess = false;
+    const execute = vi.fn(async (action: { pluginId: string; localId: string }, value: unknown) => {
+      if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead) return snapshots;
+      if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.observationIngest) {
+        admissions.push(value);
+        return;
+      }
+      expect(action.pluginId).toBe('happier.scm.forge.github');
+      expect(value).toMatchObject({ connection: { credentialRef }, actor: { id: '99', label: 'octocat' } });
+      return { repositoryWriteAccess };
+    });
+    const body = JSON.parse(new TextDecoder().decode(issueCommentRawBody));
+    body.issue.pull_request = { url: 'https://api.github.com/repos/acme/widgets/pulls/4' };
+    body.installation = { id: 301 };
+    const bytes = Buffer.from(JSON.stringify(body));
+    const delivery = { ...issueCommentInput,
+      endpoint: { ...input.endpoint, webhookEndpointId, sourceInstanceId: conversationConnectionWebhookSourceInstanceIdV1(connectionId) },
+      request: { ...issueCommentInput.request, rawBodyBytes: bytes.length, rawBodyBase64: bytes.toString('base64') },
+    };
+    const handler = createGithubWebhookActionHandlerV1();
+    await expect(handler(delivery, contextWithActions(execute))).resolves.toMatchObject({ kind: 'settled', disposition: 'accepted' });
+    repositoryWriteAccess = true;
+    await expect(handler(delivery, contextWithActions(execute))).resolves.toMatchObject({ kind: 'settled', disposition: 'accepted' });
+    expect(admissions).toMatchObject([false, true].map((writeAccess) => ({
+      entry: { observation: { kind: 'fullText', observation: {
+        scopedTriggerKind: 'prComment', actor: { principalId: '99', repositoryWriteAccess: writeAccess },
+      } } },
+    })));
   });
 
   it('reports the canonical durable-push source health the pull twin already reports', async () => {

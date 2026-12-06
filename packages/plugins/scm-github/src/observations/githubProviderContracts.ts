@@ -9,6 +9,8 @@ export const GITHUB_CONNECTED_ACCOUNT_ID = GITHUB_CONNECTED_ACCOUNT_SERVICE.loca
 /** Declared host-access purpose for materializing the selected GitHub account. */
 export const GITHUB_CONNECTED_ACCOUNT_PURPOSE = 'github-connected-account';
 export const GITHUB_WEBHOOK_CONTRIBUTION_ID = 'github-events';
+export const GITHUB_WEBHOOK_ACTION_ID = 'github/accept-webhook';
+export const GITHUB_WEBHOOK_COMMENT_PERMISSION_ACTION_ID = 'github/check-webhook-comment-permission';
 export const GITHUB_AUTOMATION_REPOSITORY_SETUP_ACTION_ID = GITHUB_EVENT_SETUP_ACTIONS_V1.repository;
 export const GITHUB_DEPLOYMENT_REVIEW_SETUP_ACTION_ID = GITHUB_EVENT_SETUP_ACTIONS_V1.deploymentReview;
 /** Host target-Action boundary for one repository-scoped checkpointed-pull attempt. */
@@ -86,6 +88,7 @@ export function parseGithubDeploymentMonitoringSourceConfig(value: unknown): Git
 export type GithubChannelProviderConfigV1 = Readonly<{
   v: 1;
   repository: GithubRepositorySourceConfigV1;
+  githubAppInstallationId?: string;
   integrationPrincipal: Readonly<{
     id: string;
     label: string;
@@ -175,6 +178,9 @@ export function parseGithubChannelProviderConfig(value: unknown): GithubChannelP
   return Object.freeze({
     v: 1,
     repository: parseGithubRepositorySourceConfig(value.repository),
+    ...(value.githubAppInstallationId === undefined ? {} : {
+      githubAppInstallationId: readGithubPositiveDecimal(value.githubAppInstallationId, 'App installation ID'),
+    }),
     integrationPrincipal: Object.freeze({
       id: readGithubPositiveDecimal(value.integrationPrincipal.id, 'integration principal ID'),
       label: readNonEmptyString(value.integrationPrincipal.label, 'integration principal label'),
