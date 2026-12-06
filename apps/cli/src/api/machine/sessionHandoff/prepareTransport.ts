@@ -1,6 +1,7 @@
 import type {
   SessionHandoffPrepareTargetRequest,
 } from '@happier-dev/protocol';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { copyFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { withPinnedUnixDirectory, type PinnedUnixDirectoryAccess } from '@/utils/fs/unixPathAccess';
@@ -112,7 +113,7 @@ export async function acquireHandoffPayloadTransport(input: Readonly<{
     signal?.throwIfAborted();
     const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
     if (code !== MACHINE_CARRIER_UNAVAILABLE_CODE && code !== 'transport' && code !== 'transport_timeout' && code !== 'transport_closed' && code !== 'unavailable') throw error;
-    if (admission?.allowServerRelay !== true || !machineTransferChannel) {
+    if (pqcWriterActivationEnabled || admission?.allowServerRelay !== true || !machineTransferChannel) {
       throw handoffTransportUnavailable();
     }
     return {

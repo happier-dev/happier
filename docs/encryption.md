@@ -5641,7 +5641,10 @@ With the protected writer profile active, the prepared filesystem upload
 owner advertises a finite recipient for the Action's staged import, including
 native filesystem custody. An admitted carrier is required to send data and
 finalize the import, including empty uploads.
-Session handoff keeps its existing transfer profile until its own cutover.
+With the protected writer profile active, Session handoff returns
+`transport_unavailable` when the admitted carrier cannot open. Same-Account
+classical relay remains available under the predecessor profile. The direct
+Session handoff format cutover is tracked separately.
 
 The headless filesystem client requires finite admission for downloads and
 copy source reads when the protected writer profile is active. It reports the

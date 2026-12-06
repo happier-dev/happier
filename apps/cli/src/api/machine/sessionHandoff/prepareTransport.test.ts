@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { MachineTransferReceiveEnvelope, SessionHandoffPrepareTargetRequest } from '@happier-dev/protocol';
 import { HANDOFF_FINITE_EXPORT_SERVER_ORIGIN, type HandoffFiniteExportPrepareV1 } from '@happier-dev/protocol/socketRpc';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { machineCarrierUnavailableError } from '@/daemon/peer/iroh/machineCarrier';
 import { createDirectTransferServerLifecycle } from '@/machines/transfer/directTransferServerLifecycle';
@@ -16,6 +16,11 @@ import {
 import { createSessionHandoffSourceExportStore } from '@/session/handoff/state/sessionHandoffSourceExportStore';
 import { prepareSessionHandoffFiniteSourceExport } from './prepareFiniteSourceExport';
 import { acquireHandoffPayloadTransport } from './prepareTransport';
+
+const writerActivation = vi.hoisted(() => ({ enabled: false }));
+vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({
+  get pqcWriterActivationEnabled() { return writerActivation.enabled; },
+}));
 
 const request: SessionHandoffPrepareTargetRequest = {
   handoffId: 'handoff-finite-transfer', sessionId: 'session', sourceMachineId: 'source', targetMachineId: 'target',
@@ -142,6 +147,25 @@ describe('handoff finite payload transport', () => {
       await expectPayloads(transport);
       expect(relay.frames.flatMap(frame => frame.envelope.kind === 'open' ? [frame.envelope.transferId] : [])).toEqual([bundleId, managedSeedId]);
     } finally {
+      relay.stop();
+    }
+  });
+
+  it('refuses the classical relay for protected exports when carrier preparation cannot complete', async () => {
+    const relay = relayFixture();
+    writerActivation.enabled = true;
+    try {
+      await expect(acquireHandoffPayloadTransport({
+        request: { ...request, allowServerRoutedFallback: true }, machineTransferChannel: relay.machineTransferChannel,
+        openCarrier: async input => {
+          await input.prepareAdmittedFiniteTransfer?.('receiver-proof-key');
+          throw machineCarrierUnavailableError();
+        },
+        prepare: async () => ({ kind: 'unavailable', allowServerRelay: true }),
+      })).rejects.toMatchObject({ code: 'transport_unavailable' });
+      expect(relay.frames).toEqual([]);
+    } finally {
+      writerActivation.enabled = false;
       relay.stop();
     }
   });
