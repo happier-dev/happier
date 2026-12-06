@@ -2,6 +2,7 @@ import { DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/depl
 import { DeploymentTargetCheckResultV1Schema, type DeploymentTargetCheckInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 
 import { WorkflowDefinitionCreateResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { createWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
 import { MachineServicesListResultV1Schema } from '@happier-dev/protocol/actions/specs/machine/services';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { z } from 'zod/mini';
@@ -547,10 +548,9 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
             return result;
         },
         async saveWorkflow(definitionId: string, definition: WorkflowDefinitionV1, title: string) {
-            assertCurrent();
-            return WorkflowDefinitionCreateResultV1Schema.parse(await execute('workflow.definition.create', {
-                definitionId, definition, metadata: { title },
-            }));
+            return createWorkflowDefinition({
+                definitionId, definition, metadata: { title }, accountLifetime: lifetime,
+            });
         },
         async setBindings(input: DeploymentUiBindingsInput, operation?: UiActionOperation) {
             assertCurrent();
