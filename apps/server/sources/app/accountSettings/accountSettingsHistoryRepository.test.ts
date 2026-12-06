@@ -1,4 +1,9 @@
+import { sealProfileTransferContentV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+
+import { sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { deriveAccountEncryptionMigrationKeyFingerprints } from "@/app/encryption/accountEncryptionTransition";
+import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 
 import type { TransactionClient } from "@/storage/prisma";
 import { buildPromptLibraryPhysicalKeyV1 } from "@happier-dev/protocol/prompts/library/promptLibraryRowsV1";
@@ -303,6 +308,46 @@ describe("Account Settings history repository", () => {
             .toEqual({ status: "applied" });
         expect(JSON.parse(snapshot.settingsDbValue)).toEqual({ t: "plain", v: normalized });
     });
+    it("refuses predecessor history rewrites once the Account write format advances", async () => {
+        vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST", "none");
+        onTestFinished(() => { vi.unstubAllEnvs(); });
+        const accountId = "account-1";
+        const account = { ...createSignedAccountContentBinding(), encryptionModeUpdatedAt: new Date(0), seq: 1,
+            encryptionMode: "e2ee", accountScopedWriteV2At: new Date(12), settings: null, settingsVersion: 9 };
+        const keyMaterial = { type: "dataKey" as const, machineKey: new Uint8Array(32).fill(10), contentRoot: new Uint8Array(32).fill(20) };
+        const seal = (payload: unknown, accountScopedWriteV2At: number | null) => sealAccountScopedBlobCiphertext({
+            kind: "account_settings", material: keyMaterial, accountScopedWriteV2At, payload,
+            randomBytes: length => new Uint8Array(length),
+        });
+        const historical = seal({ profiles: [{ id: "moved" }], futurePreference: true }, null);
+        const snapshot = { accountId, version: 1, settingsDbValue: historical, settingsDbValueBytes: null,
+            encryptionMode: "e2ee", contentKind: "encrypted" };
+        const tx = { $queryRawUnsafe: async () => [{ id: accountId }], $executeRawUnsafe: async () => 1,
+            userKVStore: { findUnique: async () => ({ version: 2, value: new TextEncoder().encode(JSON.stringify(sealProfileTransferContentV1({
+                mode: "e2ee", material: keyMaterial,
+                record: { v: 1, phase: "active", sourceSettingsVersion: 8, migratedLogicalRevision: 1, inventory: [] },
+            }))) }) },
+            account: { findUnique: async () => account, findUniqueOrThrow: async () => account },
+            accountSettingsSnapshot: { findUnique: async () => snapshot,
+                updateMany: async ({ data }: { data: Partial<typeof snapshot> }) => {
+                    Object.assign(snapshot, data);
+                    return { count: 1 };
+                } },
+        } as unknown as TransactionClient;
+        const mutate = (ciphertext: string) => mutateAccountSettingsHistorySnapshotInTx({ tx, accountId, version: 1, mutation: {
+            expectedSettingsVersion: 9, expectedProfileTransferRevision: 2,
+            expectedEncryptionCurrentness: { mode: "e2ee", ...deriveAccountEncryptionMigrationKeyFingerprints(account) },
+            expectedContent: { t: "encrypted", c: historical },
+            operation: { kind: "normalize", removedRoots: ["profiles", "secretBindingsByProfileId"], transferredProfileIds: [],
+                content: { t: "encrypted", c: ciphertext } },
+        } });
+        expect(await mutate(seal({ futurePreference: true }, null))).toEqual({ status: "conflict" });
+        expect(snapshot.settingsDbValue).toBe(historical);
+        const replacement = seal({ futurePreference: true }, 12);
+        expect(await mutate(replacement)).toEqual({ status: "applied" });
+        expect(snapshot.settingsDbValue).toBe(replacement);
+    });
+
     it("fences an exact recorded snapshot and never purges an unaddressed encrypted version", async () => {
         // Server-at-rest policy is an environment boundary, not the mutation domain.
         vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST", "none");

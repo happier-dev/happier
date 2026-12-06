@@ -1,11 +1,15 @@
+import { sealProfileTransferContentV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import tweetnacl from 'tweetnacl';
+import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveSavedSecretImportResourceIdV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { normalizeCliAccountSettingsHistoryAfterTransfer } from './accountSettingsHistoryNormalization';
 import { emptyAccountSettingsHistoryCaptureResponse } from './emptyAccountSettingsHistoryCapture.testkit';
 
 const boundary = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 // HTTP is the boundary; orchestration, envelope opening and normalization stay real.
-vi.mock('axios', () => ({ default: { get: boundary.get, post: boundary.post, isAxiosError: () => false } }));
+vi.mock('@/api/client/credentialAxios', () => ({ default: { get: boundary.get, post: boundary.post, isAxiosError: () => false } }));
 
 describe('captured CLI Account Settings history normalization', () => {
   beforeEach(() => { boundary.get.mockReset(); boundary.post.mockReset(); });
@@ -85,6 +89,52 @@ describe('captured CLI Account Settings history normalization', () => {
     current = false;
     await expect(normalizeCliAccountSettingsHistoryAfterTransfer(input)).rejects.toThrow();
     expect(detailReads).toBe(2);
+  });
+
+  it('uses the admitted Account write format when replacing retained encrypted Settings', async () => {
+    const machineKey = new Uint8Array(32).fill(10);
+    const contentRoot = new Uint8Array(32).fill(20);
+    const material = { type: 'dataKey' as const, machineKey };
+    const credentials = { token: 'history-current-writer', encryption: {
+      ...material, publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey, contentRoot,
+    } };
+    const retained = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+      kind: 'account_settings', material, randomBytes: tweetnacl.randomBytes,
+      payload: { profiles: [{ id: 'moved' }], futurePreference: { keep: true } },
+    }) };
+    boundary.get.mockImplementation(async (url: string) => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+        mode: 'e2ee', version: 3, settingsVersion: 7, signingKeyFingerprint: 'signing-key',
+        contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(credentials.encryption.publicKey), updatedAt: 1, accountScopedWriteV2At: 12,
+      } };
+      if (path === '/v1/account/entity-rows/profiles/transfer') return { status: 200, data: {
+        status: 'present', revision: 2, content: sealProfileTransferContentV1({
+          mode: 'e2ee', material,
+          record: { v: 1, phase: 'active', sourceSettingsVersion: 6, migratedLogicalRevision: 1, inventory: [] },
+        }),
+      } };
+      const capture = emptyAccountSettingsHistoryCaptureResponse(path);
+      if (capture) return capture;
+      if (path === '/v1/account/entity-rows/provider-connections') return { status: 404, data: {} };
+      if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [{
+        version: 6, contentKind: 'encrypted', byteLength: 100, createdAt: '2026-01-01T00:00:00.000Z',
+      }] } };
+      if (path === '/v2/account/settings/history/6') return { status: 200, data: {
+        version: 6, content: retained, createdAt: '2026-01-01T00:00:00.000Z',
+      } };
+      throw new Error(`Unexpected request ${url}`);
+    });
+    boundary.post.mockResolvedValue({ status: 200, data: { status: 'applied' } });
+    expect(await normalizeCliAccountSettingsHistoryAfterTransfer({ credentials, serverBaseUrl: 'https://captured.home',
+      isCurrent: async () => true, destinationAuthority: { activeTransferredRoots: ['profiles'] } }))
+      .toEqual({ status: 'complete' });
+    const mutation = boundary.post.mock.calls.find(([url]) => url.endsWith('/history/6/mutate'))?.[1];
+    const ciphertext = mutation?.operation.content.c;
+    expect(openAccountScopedBlobCiphertext({ kind: 'account_settings', material: { type: 'contentRoot', contentRoot }, ciphertext }))
+      .toMatchObject({ format: 'account_scoped_v2', value: { futurePreference: { keep: true } } });
+    expect(openAccountScopedBlobCiphertext({ kind: 'account_settings',
+      material: { ...material, contentRoot: machineKey }, ciphertext })).toBeNull();
   });
 
   it('cleans only proved items on the captured Home and retains exact unknown or locked versions pending', async () => {

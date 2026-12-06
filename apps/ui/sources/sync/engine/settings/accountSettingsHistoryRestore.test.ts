@@ -1,3 +1,4 @@
+import { sealProfileTransferContentV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 
@@ -429,6 +430,50 @@ describe('classification-aware account settings history restore', () => {
         expect(body.expectedContent).toEqual(recorded);
         expect(openAccountScopedBlobCiphertext({ kind: 'account_settings', material, ciphertext: body.operation.content.c })?.value)
             .toEqual({ futureSetting: { keep: true } });
+    });
+
+    it('rewrites recorded Settings history with the admitted current Account format', async () => {
+        const contentRoot = new Uint8Array(32).fill(22);
+        const credentialsWithCurrentRoot: AuthCredentials = {
+            token: credentials.token,
+            encryption: { ...credentials.encryption, contentRoot: encodeBase64(contentRoot, 'base64') },
+        };
+        await TokenStorage.setCredentialsForServerUrl('http://127.0.0.1:3009', { serverId: 'server-a' }, credentialsWithCurrentRoot);
+        const encryption = await createEncryptionFromAuthCredentials(credentialsWithCurrentRoot);
+        const currentness = {
+            ...createAccountEncryptionCurrentnessFixtureForCredentials(credentialsWithCurrentRoot), settingsVersion: 7,
+            accountScopedWriteV2At: 12,
+        };
+        const historicalMaterial = { type: 'dataKey' as const, machineKey: TEST_MACHINE_KEY };
+        mocks.transferControl = { status: 'present', revision: 2, content: sealProfileTransferContentV1({
+            mode: 'e2ee', material: historicalMaterial,
+            record: { v: 1, phase: 'active', sourceSettingsVersion: 6, migratedLogicalRevision: 1, inventory: [] },
+        }) };
+        const retained = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+            kind: 'account_settings', material: historicalMaterial,
+            payload: { profiles: [{ id: 'old' }], futureSetting: { keep: true } }, randomBytes: mocks.getRandomBytes,
+        }) };
+        mocks.serverFetch.mockImplementation(async (path: string) => {
+            if (path === '/v1/account/encryption/currentness') return jsonResponse(currentness);
+            if (path === '/v2/account/settings/history') return jsonResponse({ snapshots: [{
+                version: 6, createdAt: '2026-01-01T00:00:00.000Z', contentKind: 'encrypted', byteLength: 100,
+            }] });
+            if (path === '/v2/account/settings/history/6') return jsonResponse({
+                version: 6, createdAt: '2026-01-01T00:00:00.000Z', content: retained,
+            });
+            if (path === '/v2/account/settings/history/6/mutate') return jsonResponse({ status: 'applied' });
+            throw new Error(`Unexpected request ${path}`);
+        });
+        expect(await normalizeAccountSettingsHistoryAfterTransfer({ credentials: credentialsWithCurrentRoot, encryption,
+            settingsScope: SETTINGS_SCOPE, destinationAuthority: { activeTransferredRoots: ['profiles'] } }))
+            .toEqual({ status: 'complete' });
+        const post = mocks.serverFetch.mock.calls.find(([path]) => path === '/v2/account/settings/history/6/mutate');
+        const body = JSON.parse(String(post?.[1]?.body));
+        const ciphertext = body.operation.content.c;
+        expect(openAccountScopedBlobCiphertext({ kind: 'account_settings', material: { type: 'contentRoot', contentRoot }, ciphertext }))
+            .toMatchObject({ format: 'account_scoped_v2', value: { futureSetting: { keep: true } } });
+        expect(openAccountScopedBlobCiphertext({ kind: 'account_settings',
+            material: { ...historicalMaterial, contentRoot: TEST_MACHINE_KEY }, ciphertext })).toBeNull();
     });
 
     // P03-HOME-NATIVE round 2: catalog maintenance triggers coalesce single-flight with one trailing pass. A trigger

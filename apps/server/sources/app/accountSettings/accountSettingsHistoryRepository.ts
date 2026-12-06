@@ -13,6 +13,7 @@ import { listTransferredProfileIdsV1, PROFILE_TRANSFERRED_SOURCE_ROOTS_V1 } from
 import { sameStrictJsonValue } from "@happier-dev/protocol/json/strictJsonValue";
 import type { AccountSettingsStoredContentEnvelope } from "@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
+import { readAccountScopedWritePolicyRejectionInTx } from "@/app/encryption/accountScopedWritePolicy";
 import { readProfileTransferControlInTx } from "@/app/account/profiles/profileTransferControl";
 import { validateSavedSecretHistoryTransferProofsInTx } from "@/app/account/savedSecrets/savedSecretResourceService";
 import { readPromptLibraryRowInTx } from "@/app/account/prompts/promptLibraryRows";
@@ -262,7 +263,10 @@ export async function mutateAccountSettingsHistorySnapshotInTx(input: Readonly<{
     // needs an admitted destination domain; exact history CAS alone is not cleanup authority.
     if (current?.t === "encrypted" && !claimsProfiles && promptKeys.length === 0
         && (operation.savedSecretTransfers?.length ?? 0) === 0 && roleTransfers === undefined && privateRoots.size === 0) return { status: "invalid_content" };
-    // Recorded mode, not the Account's current mode, owns retained snapshot storage.
+    if (next?.t === "encrypted" && await readAccountScopedWritePolicyRejectionInTx(input.tx, input.accountId, fence, {
+        kind: "account_settings", ciphertext: next.c,
+    })) return { status: "conflict" };
+    // Retained snapshots keep their recorded storage mode.
     const settingsDbValue = next?.t === "plain" ? storePlainAccountSettingsDbValue({ accountId: input.accountId, content: next })
         : next?.t === "encrypted" ? next.c : null;
     const updated = await input.tx.accountSettingsSnapshot.updateMany({ where, data: {

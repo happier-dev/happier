@@ -5,6 +5,7 @@ import { normalizeAccountSettingsHistoryClientV1,
   type AccountSettingsHistoryCleanupResultV1, type AccountSettingsHistorySavedSecretRecoveryV1,
   type AccountSettingsHistoryNormalizationCheckpointV1 } from '@happier-dev/protocol/account/settings/accountSettingsHistoryClientV1';
 import type { AccountSettingsHistoryDestinationAuthorityV1 } from '@happier-dev/protocol/account/settings/accountSettingsHistoryRestoreV1';
+import { usesAccountScopedV2Writes } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { readObservedAccountEncryptionCurrentnessWitness } from '@/api/client/accountEncryptionCurrentnessObservation';
@@ -12,6 +13,11 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 import type { StoredCredentials } from '@/persistence';
 import { parseSettingsFromContent, sealAccountSettingsV2RawContent } from './updateAccountSettingsV2WithRetry';
 import { resolveAccountSettingsScopeKey } from './accountSettingsScopeKey';
+import {
+  AccountSettingsEncryptionMaterialUnavailableError,
+  matchesRotatedAccountSettingsCurrentness,
+  readRotatedSettingsEncryption,
+} from './accountSettingsEncryptionMaterial';
 
 
 // Keep Protocol's completion evidence with the captured credential lifetime, Account and Home.
@@ -110,7 +116,14 @@ export async function normalizeCliAccountSettingsHistoryAfterTransfer(input: Rea
     },
     openSnapshot: async content => (await parseSettingsFromContent({ content,
       credentials: input.credentials, emptyEnvelopeKind: content.t })).raw,
-    resealSnapshot: (raw, recorded) => sealAccountSettingsV2RawContent({ credentials: input.credentials,
-      raw, envelopeKind: recorded.t, randomBytes: size => new Uint8Array(randomBytes(size)) }),
+    resealSnapshot: async (raw, recorded, currentness) => {
+      const rotated = recorded.t === 'encrypted' ? readRotatedSettingsEncryption(input.credentials) : null;
+      if (rotated && (!usesAccountScopedV2Writes(currentness) || !await matchesRotatedAccountSettingsCurrentness(rotated, currentness))) {
+        throw new AccountSettingsEncryptionMaterialUnavailableError();
+      }
+      return sealAccountSettingsV2RawContent({ credentials: input.credentials,
+        accountScopedWriteV2At: currentness.accountScopedWriteV2At, raw, envelopeKind: recorded.t,
+        randomBytes: size => new Uint8Array(randomBytes(size)) });
+    },
   } }))();
 }

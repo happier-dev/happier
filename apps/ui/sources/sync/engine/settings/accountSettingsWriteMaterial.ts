@@ -1,4 +1,5 @@
 import { usesAccountScopedV2Writes, type AccountScopedContentCryptoMaterial, type AccountScopedWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { projectAccountEncryptionIdentity, sameAccountEncryptionIdentity, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { fetchAccountEncryptionCurrentness, fetchBorrowedAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -30,6 +31,7 @@ type AccountSettingsMaterialRequest = Readonly<{
 type AccountSettingsMaterialExpectation = Readonly<{
     expectedIdentity?: AccountEncryptionIdentity;
     expectedMode?: 'plain' | 'e2ee';
+    admittedWriteCurrentness?: AccountEncryptionCurrentnessResponse;
 }>;
 
 /** Exact Settings writers admit material and the CAS head at a fresh authority point. */
@@ -58,9 +60,9 @@ async function readAccountSettingsMaterial(
     );
     const options = { request: params.request, signal: params.signal };
     const observed = openingScope && readAccountEncryptionObservationBinding(params.request, params.credentials);
-    const currentness = openingScope
+    const currentness = params.admittedWriteCurrentness ?? (openingScope
         ? await fetchBorrowedAccountEncryptionCurrentness(params.credentials, { ...options, readTransport: params.readTransport })
-        : await fetchAccountEncryptionCurrentness(params.credentials, options);
+        : await fetchAccountEncryptionCurrentness(params.credentials, options));
     const identity = projectAccountEncryptionIdentity(currentness);
     // Encryption invalidation and Settings publication are independent push facts.
     const settingsVersion = observed && openingScope

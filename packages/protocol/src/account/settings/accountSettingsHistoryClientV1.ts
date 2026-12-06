@@ -103,7 +103,9 @@ export type AccountSettingsHistoryCleanupResultV1 = Readonly<{ status: 'complete
 
 function historyCurrentnessInputs(currentness: AccountEncryptionCurrentnessResponse) {
   return { settingsVersion: currentness.settingsVersion, mode: currentness.mode,
-    signingKeyFingerprint: currentness.signingKeyFingerprint, contentKeyFingerprint: currentness.contentKeyFingerprint };
+    signingKeyFingerprint: currentness.signingKeyFingerprint, contentKeyFingerprint: currentness.contentKeyFingerprint,
+    accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null,
+    rotatedContentKeyFingerprint: currentness.rotatedContentKeyFingerprint ?? null };
 }
 
 type AccountSettingsHistoryNormalizationInputsV1 = Readonly<{
@@ -162,7 +164,11 @@ export type AccountSettingsHistoryClientPortsV1 = Readonly<{
   isCurrent(): boolean | Promise<boolean>;
   resolveTransferMaterial(mode: 'plain' | 'e2ee'): AccountScopedCryptoMaterial | null | Promise<AccountScopedCryptoMaterial | null>;
   openSnapshot(content: AccountSettingsStoredContentEnvelope): AccountSettingsPersistedObject | Promise<AccountSettingsPersistedObject>;
-  resealSnapshot(raw: AccountSettingsPersistedObject, recorded: AccountSettingsStoredContentEnvelope): AccountSettingsStoredContentEnvelope | Promise<AccountSettingsStoredContentEnvelope>;
+  resealSnapshot(
+    raw: AccountSettingsPersistedObject,
+    recorded: AccountSettingsStoredContentEnvelope,
+    currentness: AccountEncryptionCurrentnessResponse,
+  ): AccountSettingsStoredContentEnvelope | Promise<AccountSettingsStoredContentEnvelope>;
   unavailable(status: number, message: string): never;
 }>;
 
@@ -494,7 +500,7 @@ export async function normalizeAccountSettingsHistoryClientV1(input: Readonly<{
       }
       settled = false;
       if (!await admitRewrite()) { pending.add(snapshot.version); continue; }
-      const content = await ports.resealSnapshot(application.raw, detail.content);
+      const content = await ports.resealSnapshot(application.raw, detail.content, currentness);
       const mutation = AccountSettingsV2HistoryMutationRequestSchema.parse({
         expectedSettingsVersion: currentness.settingsVersion,
         expectedProfileTransferRevision: destination.expectedProfileTransferRevision,

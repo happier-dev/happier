@@ -6,7 +6,7 @@ import { captureAccountSettingsHistoryDestinationAuthorityV1, normalizeAccountSe
     type AccountSettingsHistoryNormalizationCheckpointV1,
     type AccountSettingsHistorySavedSecretRecoveryV1 } from '@happier-dev/protocol/account/settings/accountSettingsHistoryClientV1';
 import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema } from '@happier-dev/protocol/profiles/profileTransferV1';
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealAccountScopedBlobCiphertext, usesAccountScopedV2Writes } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { SettingsDeclarationOperationInputV1Schema } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -31,6 +31,7 @@ import {
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { syncSettings } from './syncSettings';
 import { readObservedAccountSettingsHeadVersion } from './accountSettingsRawSnapshot';
+import { readAccountSettingsWriteMaterial } from './accountSettingsWriteMaterial';
 
 /**
  * Client-side classification-aware Account Settings history restore (SET-07).
@@ -521,10 +522,21 @@ async function runTrailingHistoryNormalization(own: HistoryNormalizationPass,
             return { ...witness, settingsVersion: headAtStart };
         },
         openSnapshot: content => openAccountSettingsStoredContent({ content, encryption: params.encryption }).raw,
-        resealSnapshot: (raw, recorded) => recorded.t === 'plain' ? { t: 'plain', v: raw }
-            : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
+        resealSnapshot: async (raw, recorded, currentness) => {
+            if (recorded.t === 'plain') return { t: 'plain', v: raw };
+            if (usesAccountScopedV2Writes(currentness)) {
+                const admitted = await readAccountSettingsWriteMaterial({
+                    ...params, request: captured.request, expectedMode: 'e2ee', admittedWriteCurrentness: currentness,
+                });
+                admitted.assertCurrent();
+                if (!admitted.material) throw new AccountSettingsHistoryRestoreUnavailableError(0, 'Account Settings write material unavailable');
+                return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
+                    material: admitted.material, ...admitted.writePolicy, payload: raw, randomBytes: getRandomBytes }) };
+            }
+            return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
                 material: { type: 'dataKey', machineKey: params.encryption!.getContentPrivateKey() },
-                payload: raw, randomBytes: getRandomBytes }) },
+                payload: raw, randomBytes: getRandomBytes }) };
+        },
     } });
     const completed = await result;
     if (!captured.isCurrent()) throwStaleRestoreScope();

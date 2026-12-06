@@ -6894,9 +6894,11 @@ their content, credential, signed-request and native-effect admission remain
 independent. Exact Account-cursor witnesses use fresh HTTP. The UI can scan
 Settings history using the connected encryption witness and the independently
 observed Settings head. A gap or unknown head requires a fresh read. History
-rewrites freshly confirm mode, key fingerprints and Settings version before
-sealing, then submit those expectations with the recorded content and transfer
-revision in the existing CAS. A subscribed unknown/disconnected fact
+rewrites confirm mode, key fingerprints, write format and Settings version
+against fresh Account currentness before sealing. The existing CAS checks mode,
+key fingerprints, Settings version, recorded content and transfer revision. An
+encrypted replacement keeps its recorded storage mode and uses the admitted
+Account write format. The Home checks that format under the Account write fence. A subscribed unknown/disconnected fact
 refuses identity reads; it does not consult a settled mode TTL. Final private
 disclosure and sealing phases retain fresh authority. Scopes without a holder
 retain fresh HTTP. Workflow Trigger reads can open their saved content using the
