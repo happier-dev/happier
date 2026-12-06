@@ -138,6 +138,7 @@ export async function mutateNotificationChannelCatalogInTx(tx: Tx, input: Mutati
     markChanged: ({ tx: changeTx, revision }) => markNotificationChannelCatalogRowChangedInTx(changeTx, { accountId: input.accountId, revision }) });
   if (result.status !== 'updated' || !mutation.settingsMutation) return result;
   const settings = await writeAccountSettingsInTx({ tx, accountId: input.accountId,
+    authenticatedTokenEpoch: input.authentication?.authenticatedTokenEpoch,
     expectedVersion: mutation.settingsMutation.expectedSettingsVersion,
     next: { kind: 'v2', content: mutation.settingsMutation.content, remoteAlertPolicy: mutation.settingsMutation.remoteAlertPolicy } });
   if (settings.status !== 'success') throw new NotificationChannelCatalogPairedMutationRejected(settings.status === 'version_mismatch'

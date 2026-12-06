@@ -9,6 +9,7 @@ import {
 } from "@/app/encryption/accountContentKeyAdmission";
 import { readAccountScopedWritePolicyRejectionInTx } from '@/app/encryption/accountScopedWritePolicy';
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
+import { auth } from "@/app/auth/auth";
 import {
     openPlainAccountSettingsDbValue,
     storePlainAccountSettingsDbValue,
@@ -55,6 +56,7 @@ export type AccountSettingsWriteInTxResult =
     | Readonly<{
         status:
             | "account_not_found"
+            | "authentication_stale"
             | "storage_unavailable"
             | "plain_requires_v2"
             | "invalid_content";
@@ -64,6 +66,7 @@ export type AccountSettingsWriteInTxInput = Readonly<{
     tx: Tx;
     accountId: string;
     expectedVersion: number;
+    authenticatedTokenEpoch?: number;
     expectedProfileTransferRevision?: number | 'absent';
     next:
         | Readonly<{ kind: "v1"; settings: string | null }>
@@ -154,6 +157,11 @@ export async function writeAccountSettingsInTx(
     }
 
     const currentAccount = fence.account;
+    // Rotation retires signed authority while preserving the Settings version.
+    if (input.authenticatedTokenEpoch !== undefined
+        && !auth.isSignedCredentialAccountCurrent(currentAccount, input.authenticatedTokenEpoch)) {
+        return { status: "authentication_stale" };
+    }
     const profileTransferControl = await readProfileTransferControlInTx(input.tx, { accountId: input.accountId });
     const transferRejection = profileTransferAuthorityRejection(profileTransferControl, input.expectedProfileTransferRevision);
     if (transferRejection) return transferRejection;

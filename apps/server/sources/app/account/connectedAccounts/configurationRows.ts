@@ -116,7 +116,8 @@ export async function mutateConnectedAccountCatalogRowInTx(tx: Tx, input: Mutati
         admission: { fence },
         markChanged: ({ tx: changeTx, revision }) => markConnectedAccountCatalogRowChangedInTx(changeTx, { accountId, key, revision }) });
     if (result.status !== 'updated' || !mutation.settingsMutation) return result;
-    const settings = await writeAccountSettingsInTx({ tx, accountId, expectedVersion: mutation.settingsMutation.expectedSettingsVersion,
+    const settings = await writeAccountSettingsInTx({ tx, accountId, authenticatedTokenEpoch: authentication?.authenticatedTokenEpoch,
+        expectedVersion: mutation.settingsMutation.expectedSettingsVersion,
         next: { kind: 'v2', content: mutation.settingsMutation.content, remoteAlertPolicy: mutation.settingsMutation.remoteAlertPolicy } });
     if (settings.status !== 'success') throw new ConnectedAccountCatalogPairedMutationRejected(settings.status === 'version_mismatch'
         ? { status: 'settings-conflict', revision: settings.currentVersion } : { status: 'invalid-stored-content' });

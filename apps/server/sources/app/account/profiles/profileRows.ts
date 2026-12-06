@@ -295,6 +295,7 @@ async function applyProfileRowsInTx(tx: Tx, input: ProfileRowsMutationInput,
     let settingsChanged = false;
     if (settingsCleanup) {
         const settings = await writeAccountSettingsInTx({ tx, accountId: input.accountId,
+            authenticatedTokenEpoch: input.authentication?.authenticatedTokenEpoch,
             expectedVersion: settingsCleanup.expectedSettingsVersion, next: { kind: 'v2', content: settingsCleanup.nextSettings } });
         if (settings.status === 'version_mismatch') return { status: 'settings-conflict', revision: settings.currentVersion };
         if (settings.status !== 'success') return { status: 'invalid-stored-content' };
@@ -381,6 +382,7 @@ export async function convertProfileProvidersInTx(tx: Tx, input: Readonly<{
     if (provider.status === 'conflict') return { status: 'provider-conflict', revision: provider.revision };
     if (provider.status !== 'updated') return provider;
     const settings = await writeAccountSettingsInTx({ tx, accountId: input.accountId,
+        authenticatedTokenEpoch: input.authentication?.authenticatedTokenEpoch,
         expectedVersion: mutation.expectedSettingsVersion, expectedProfileTransferRevision: mutation.expectedProfileTransferRevision,
         next: { kind: 'v2', content: mutation.nextSettings } });
     if (settings.status === 'version_mismatch') throw new ProfileProviderConversionTransactionAbort({ status: 'settings-conflict', revision: settings.currentVersion });

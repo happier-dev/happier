@@ -4138,6 +4138,10 @@ current signing and content binding, preserves the existing password verifier wh
 rewrapping the recovery secret if a password is configured, and retires earlier
 sign-ins. A concurrent password change or a stale binding rejects the mutation.
 The same Account transaction records the Account-scoped write-policy transition.
+The Settings transaction checks the signed credential epoch under the Account
+fence. A request authenticated before rotation cannot commit under its retired
+epoch, even when the Settings version still matches. Composed Settings writes
+use the same check.
 
 Historical content uses the on-demand Account encryption history reader for its
 exact Home and Account. An explicitly opened historical Session borrows its

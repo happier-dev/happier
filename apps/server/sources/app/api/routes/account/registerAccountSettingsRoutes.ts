@@ -115,6 +115,7 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
                 })]),
                 400: z.object({ error: z.literal("plain_account_requires_settings_v2") }),
                 403: PresentUserRequiredResponseSchema,
+                401: z.object({ error: z.literal("invalid_token") }),
                 409: AccountScopedWritePolicyChangedResponseSchema,
                 426: AccountStoredContentUpgradeRequiredV1Schema,
                 503: AccountSettingsStorageUnavailableResponseSchema,
@@ -138,6 +139,7 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
             const result = await inTx((tx) => writeAccountSettingsInTx({
                 tx,
                 accountId: userId,
+                authenticatedTokenEpoch: request.authTokenEpoch,
                 expectedVersion,
                 next: { kind: "v1", settings },
             })).catch((error: unknown) => {
@@ -147,6 +149,7 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
 
             if ('remoteAlertPolicyStatus' in result) reply.header(ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_STATUS_HTTP_HEADER, result.remoteAlertPolicyStatus);
 
+            if (result.status === "authentication_stale") return reply.code(401).send({ error: "invalid_token" });
             if (result.status === "account_not_found") {
                 return reply.code(500).send({
                     success: false,
@@ -265,6 +268,7 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
                 200: AccountSettingsV2UpdateResponseSchema,
                 400: z.object({ error: z.literal("invalid-params") }),
                 403: PresentUserRequiredResponseSchema,
+                401: z.object({ error: z.literal("invalid_token") }),
                 409: AccountScopedWritePolicyChangedResponseSchema,
                 426: AccountStoredContentUpgradeRequiredV1Schema,
                 503: AccountSettingsStorageUnavailableResponseSchema,
@@ -296,6 +300,7 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
             const result = await inTx((tx) => writeAccountSettingsInTx({
                 tx,
                 accountId: userId,
+                authenticatedTokenEpoch: request.authTokenEpoch,
                 expectedVersion,
                 ...(expectedProfileTransferRevision === undefined ? {} : { expectedProfileTransferRevision }),
                 next: {
@@ -310,6 +315,7 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
 
             if ('remoteAlertPolicyStatus' in result) reply.header(ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_STATUS_HTTP_HEADER, result.remoteAlertPolicyStatus);
 
+            if (result.status === "authentication_stale") return reply.code(401).send({ error: "invalid_token" });
             if (result.status === "account_not_found") return reply.code(500).send({ error: "internal" });
             if (result.status === "storage_unavailable") {
                 return reply.code(503).send({

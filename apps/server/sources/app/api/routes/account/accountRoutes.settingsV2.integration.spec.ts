@@ -4,6 +4,8 @@ import {
     ACCOUNT_SETTINGS_MAX_ENCRYPTED_CIPHERTEXT_UTF8_BYTES,
     ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER,
 } from "@happier-dev/protocol";
+import { sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { auth } from "@/app/auth/auth";
 
 import {
     acquireAccountEncryptionTransitionFenceInTx,
@@ -36,7 +38,7 @@ describe("accountRoutes (/v2/account/settings) (integration)", () => {
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-account-settings-v2-",
-            initAuth: false,
+            initAuth: true,
             sqliteConnectionLimit: 2,
         });
     }, 120_000);
@@ -196,6 +198,68 @@ describe("accountRoutes (/v2/account/settings) (integration)", () => {
             where: { accountId: account.id },
         })).resolves.toBe(0);
     }, 30_000);
+
+    it.each(["v1", "v2"] as const)("rejects an authenticated %s Settings write retired before it reaches the Account fence", async (api) => {
+        const switchedAt = new Date(1_000);
+        const account = await db.account.create({ data: {
+            ...createSignedAccountContentBinding(), encryptionMode: "e2ee", accountScopedWriteV2At: switchedAt,
+        }, select: { id: true } });
+        const issue = () => auth.createToken(account.id, undefined, {
+            signIn: "new", kind: "account", authority: "present_user",
+        });
+        const retiringToken = await issue();
+        const authenticated = deferred();
+        const resumeWriter = deferred();
+        const settingsPath = `/${api}/account/settings`;
+        const headers = (token: string) => ({
+            ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${token}`,
+        });
+        const document = (key: number) => {
+            const ciphertext = sealAccountScopedBlobCiphertext({
+                kind: "account_settings",
+                material: { type: "contentRoot", contentRoot: new Uint8Array(32).fill(key) },
+                accountScopedWriteV2At: switchedAt.getTime(),
+                payload: { theme: "dark" },
+                randomBytes: (length) => new Uint8Array(length),
+            });
+            return api === "v1" ? { expectedVersion: 0, settings: ciphertext }
+                : { expectedVersion: 0, content: { t: "encrypted", c: ciphertext } };
+        };
+        await withAuthenticatedTestApp(async app => {
+            app.addHook("onRoute", route => {
+                if (route.method !== "POST" || route.url !== settingsPath) return;
+                const preHandlers = Array.isArray(route.preHandler) ? route.preHandler : [route.preHandler];
+                route.preHandler = [...preHandlers.filter(handler => handler !== undefined), async request => {
+                    if (request.headers.authorization === headers(retiringToken).authorization) {
+                        authenticated.resolve();
+                        await resumeWriter.promise;
+                    }
+                }];
+            });
+            await accountRoutes(app);
+        }, async app => {
+            const writer = app.inject({ method: "POST", url: settingsPath, headers: headers(retiringToken), payload: document(31) });
+            try {
+                await Promise.race([authenticated.promise, writer.then(reply => {
+                    throw new Error(`The writer ended before sign-out: ${reply.statusCode} ${reply.body}`);
+                })]);
+                // Recovery rotation calls the same signed-session revocation owner in its fenced transaction.
+                await auth.signOutEverywhere(account.id);
+            } finally {
+                resumeWriter.resolve();
+            }
+            const refused = await writer;
+            expect(refused.statusCode, refused.body).toBe(401);
+            expect(refused.json()).toEqual({ error: "invalid_token" });
+            await expect(db.account.findUniqueOrThrow({ where: { id: account.id }, select: {
+                settings: true, settingsVersion: true,
+            } })).resolves.toEqual({ settings: null, settingsVersion: 0 });
+            await expect(db.accountSettingsSnapshot.count({ where: { accountId: account.id } })).resolves.toBe(0);
+            const written = await app.inject({ method: "POST", url: settingsPath, headers: headers(await issue()), payload: document(32) });
+            expect(written.statusCode, written.body).toBe(200);
+            expect(written.json()).toEqual({ success: true, version: 1 });
+        }, { authentication: "real" });
+    });
 
     it("returns the typed tooLarge result without writing for a semantically oversized V2 envelope", async () => {
         const account = await db.account.create({

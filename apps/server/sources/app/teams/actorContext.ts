@@ -25,11 +25,13 @@ export type TeamOperationAuthenticationContext = Readonly<{
     authenticationEvidence?: readonly AuthTokenAuthenticationEvidenceV1[];
     authenticationAuthority: "present_user" | "account_automation";
     legacyHomeCredential?: boolean;
+    authenticatedTokenEpoch?: number;
 }>;
 
 export function readTeamOperationAuthenticationFromRequest(request: Readonly<{
     authAuthority?: "present_user" | "account_automation";
     authTokenLegacy?: boolean;
+    authTokenEpoch?: number;
     authTokenAuthenticationEvidence?: readonly AuthTokenAuthenticationEvidenceV1[];
 }>, env: NodeJS.ProcessEnv = process.env): TeamOperationAuthenticationContext & Readonly<{ env: NodeJS.ProcessEnv }> {
     if (!request.authAuthority) {
@@ -40,6 +42,7 @@ export function readTeamOperationAuthenticationFromRequest(request: Readonly<{
         authenticationEvidence: request.authTokenAuthenticationEvidence,
         authenticationAuthority: request.authAuthority,
         legacyHomeCredential: request.authTokenLegacy === true,
+        ...(request.authTokenEpoch === undefined ? {} : { authenticatedTokenEpoch: request.authTokenEpoch }),
     };
 }
 

@@ -43,7 +43,7 @@ export type AccountEncryptionTransitionFenceResult = AccountEncryptionTransition
 type AccountEncryptionTransitionFenceWithSettingsVersionResult = AccountEncryptionTransitionFenceFailure
     | (ReadyAccountEncryptionTransitionFence & Readonly<{ account: Readonly<{ settingsVersion: number }> }>);
 export type AccountEncryptionTransitionFenceWithSettingsResult = AccountEncryptionTransitionFenceFailure
-    | (ReadyAccountEncryptionTransitionFence & Readonly<{ account: Readonly<{ settings: string | null; settingsVersion: number }> }>);
+    | (ReadyAccountEncryptionTransitionFence & Readonly<{ account: Readonly<{ settings: string | null; settingsVersion: number; tokenEpoch: number; status: string }> }>);
 
 export function acquireAccountEncryptionTransitionFenceInTx(
     tx: Tx,
@@ -82,7 +82,7 @@ export async function acquireAccountEncryptionTransitionFenceInTx(
         accountScopedWriteV2At: true,
     } as const;
     const account = options?.includeSettings
-        ? await tx.account.findUnique({ where: { id: accountId }, select: { ...currentnessSelect, settings: true, settingsVersion: true } })
+        ? await tx.account.findUnique({ where: { id: accountId }, select: { ...currentnessSelect, settings: true, settingsVersion: true, tokenEpoch: true, status: true } })
         : options?.includeSettingsVersion
             ? await tx.account.findUnique({ where: { id: accountId }, select: { ...currentnessSelect, settingsVersion: true } })
             : await tx.account.findUnique({ where: { id: accountId }, select: currentnessSelect });
@@ -110,7 +110,7 @@ export async function acquireAccountEncryptionTransitionFenceInTx(
             accountScopedWriteV2At: account.accountScopedWriteV2At?.getTime() ?? null,
             publicKey: account.publicKey,
             ...deriveAccountEncryptionMigrationKeyFingerprints(account),
-            ...("settings" in account ? { settings: account.settings } : {}),
+            ...("settings" in account ? { settings: account.settings, tokenEpoch: account.tokenEpoch, status: account.status } : {}),
             ...("settingsVersion" in account ? { settingsVersion: account.settingsVersion } : {}),
             currentness: currentness.currentness,
         },

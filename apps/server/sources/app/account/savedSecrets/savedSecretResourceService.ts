@@ -3102,6 +3102,7 @@ export async function promoteSavedSecretResourceInTx(
         if (!existing || fence.account.settingsVersion !== input.expectedSettingsVersion + (unchangedSettings ? 0 : 1)) throw new SavedSecretResourceTransactionAbort('settings_conflict');
         if (!unchangedSettings) {
             const current = await writeAccountSettingsInTx({ tx, accountId: input.accountId,
+                authenticatedTokenEpoch: input.authentication?.authenticatedTokenEpoch,
                 expectedVersion: input.expectedSettingsVersion,
                 expectedProfileTransferRevision: parsedCensus.data.profileTransferRevision ?? 'absent',
                 next: { kind: 'v2', content: input.nextSettings } });
@@ -3206,6 +3207,7 @@ export async function promoteSavedSecretResourceInTx(
     const settingsWrite = await writeAccountSettingsInTx({
         tx,
         accountId: input.accountId,
+        authenticatedTokenEpoch: input.authentication?.authenticatedTokenEpoch,
         expectedVersion: input.expectedSettingsVersion,
         expectedProfileTransferRevision: parsedCensus.data.profileTransferRevision ?? 'absent',
         next: { kind: "v2", content: input.nextSettings },

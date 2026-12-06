@@ -170,6 +170,7 @@ export async function mutateConfiguredAgentCatalogRowInTx(tx: Tx, input: Mutatio
     if (result.status !== 'updated') return result;
     if (result.settingsCleanup) {
         const settings = await writeAccountSettingsInTx({ tx, accountId: input.accountId,
+            authenticatedTokenEpoch: input.authentication?.authenticatedTokenEpoch,
             expectedVersion: result.settingsCleanup.expectedSettingsVersion, next: { kind: 'v2', content: result.settingsCleanup.nextSettings } }).catch(error => {
                 if (error instanceof PlainAccountSettingsStorageUnavailableError) throw new ConfiguredAgentCatalogTransactionAbort({ status: 'invalid-stored-content' });
                 throw error;
