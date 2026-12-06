@@ -81,8 +81,11 @@ export async function acquireAccountEncryptionTransitionFenceInTx(
         publicKey: true, seq: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true,
         accountScopedWriteV2At: true,
     } as const;
-    const account = options?.includeSettings
+    const settingsAccount = options?.includeSettings
         ? await tx.account.findUnique({ where: { id: accountId }, select: { ...currentnessSelect, settings: true, settingsVersion: true, tokenEpoch: true, status: true } })
+        : undefined;
+    const account = settingsAccount !== undefined
+        ? settingsAccount
         : options?.includeSettingsVersion
             ? await tx.account.findUnique({ where: { id: accountId }, select: { ...currentnessSelect, settingsVersion: true } })
             : await tx.account.findUnique({ where: { id: accountId }, select: currentnessSelect });
@@ -110,8 +113,12 @@ export async function acquireAccountEncryptionTransitionFenceInTx(
             accountScopedWriteV2At: account.accountScopedWriteV2At?.getTime() ?? null,
             publicKey: account.publicKey,
             ...deriveAccountEncryptionMigrationKeyFingerprints(account),
-            ...("settings" in account ? { settings: account.settings, tokenEpoch: account.tokenEpoch, status: account.status } : {}),
-            ...("settingsVersion" in account ? { settingsVersion: account.settingsVersion } : {}),
+            ...(settingsAccount ? {
+                settings: settingsAccount.settings,
+                settingsVersion: settingsAccount.settingsVersion,
+                tokenEpoch: settingsAccount.tokenEpoch,
+                status: settingsAccount.status,
+            } : "settingsVersion" in account ? { settingsVersion: account.settingsVersion } : {}),
             currentness: currentness.currentness,
         },
     };
