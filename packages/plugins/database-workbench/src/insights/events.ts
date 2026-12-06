@@ -1,4 +1,4 @@
-import { computeCanonicalDomainSeparatedDigest, createCanonicalJsonSigningInput, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { computeCanonicalDomainSeparatedDigest, createCanonicalJsonSigningInput, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { AutomationDatabaseFindingSubjectV1ProtocolSchema, automationSubjectKeyV1,
     type AutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
 import { admitCheckpointedPluginEventObservationForSourcesV1,
@@ -35,8 +35,9 @@ export const databaseFindingEventSetupAction = {
     inputSchema: DatabaseFindingEventSourceV1Schema,
     resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(DATABASE_FINDING_SOURCE_CONTRACT_VERSION,
         DatabaseFindingEventSourceV1Schema.jsonSchema),
-    async run(input: unknown) {
-        const source = DatabaseFindingEventSourceV1Schema.parse(input);
+    async run(input: JsonValue) {
+        // The registered Action receives the output of this definition's inputSchema.
+        const source = input as DatabaseFindingEventSourceV1;
         return { v: 1 as const, sourceInstanceId: databaseFindingEventSourceInstanceId(source),
             sourceContractVersion: DATABASE_FINDING_SOURCE_CONTRACT_VERSION,
             sourceConfig: source, displayLabel: 'Database observations' };
@@ -66,10 +67,12 @@ export async function emitDatabaseFindingObservation(input: Readonly<{
     | { observation: DatabaseFindingObservationV1 }
     | { sourceScope: DatabaseFindingObservationV1['sourceScope']; projectObservation: () => DatabaseFindingObservationV1 }
 )>, context: PluginInvocationContext): Promise<Readonly<{ code: string }> | undefined> {
-    const subject = AutomationDatabaseFindingSubjectV1ProtocolSchema.parse(input.subject);
-    const [sourceScope, projectObservation] = 'observation' in input
+    const { subject } = input;
+    // The Capture subscriber parsed both fields at ingress. Native projection
+    // builds its observation on demand and validates it before publishing.
+    const [sourceScope, readObservation] = 'observation' in input
         ? [input.observation.sourceScope, () => input.observation] as const
-        : [input.sourceScope, input.projectObservation] as const;
+        : [input.sourceScope, () => DatabaseFindingObservationV1ProtocolSchema.parse(input.projectObservation())] as const;
     const source = { v: 1 as const, subject, sourceScope };
     const disposition = await admitCheckpointedPluginEventObservationForSourcesV1({
         eventRef: DATABASE_FINDING_EVENT_REF,
@@ -79,14 +82,14 @@ export async function emitDatabaseFindingObservation(input: Readonly<{
             databaseFindingEventSourceInstanceId(source),
         ],
         buildObservation: () => {
-            const observation = projectObservation();
+            const observation = readObservation();
             return {
                 occurrenceId: computeCanonicalDomainSeparatedDigest('happier.database.finding-evidence.v1', [
                     createCanonicalJsonSigningInput(observation.sourceRef), observation.evidenceIdentity,
                 ]),
                 occurredAt: observation.observedWindow.toMs,
                 observationReceivedAt: input.observationReceivedAt, observedDelta: input.observedDelta,
-                payload: DatabaseFindingEventPayloadV1Schema.parse({ subject, observation }),
+                payload: { subject, observation },
                 subjectContexts: [{ role: 'operand', subject }],
             };
         },

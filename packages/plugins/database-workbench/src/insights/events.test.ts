@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { PluginEventAutomationDeclarationV1Schema, readAutomationEventSubjectKindsV1 } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
 import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
 import { decideDatabaseAccessV1 } from '@happier-dev/databases';
@@ -13,7 +13,17 @@ import { plugin as nativePlugin } from '../manifest.js';
 import { createDatabaseInsightProducers } from './findings.js';
 import { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SETUP_LOCAL_ID, DATABASE_FINDING_SOURCE_CONTRACT_VERSION,
     databaseFindingEventSourceInstanceId } from './events.js';
+import { DatabaseFindingEventSourceV1Schema } from './findingEventSource.js';
 import { createNativeFindingFixture, target, invocation } from './nativeFixture.testkit.js';
+
+// Measure validation at the registered Action while running the real schema.
+vi.mock(import('./findingEventSource.js'), async importOriginal => {
+    const original = await importOriginal();
+    const schema = original.DatabaseFindingEventSourceV1Schema;
+    return { ...original, DatabaseFindingEventSourceV1Schema: {
+        ...schema, parse: vi.fn(schema.parse), safeParse: vi.fn(schema.safeParse),
+    } };
+});
 
 async function fixture(native: Awaited<ReturnType<typeof createNativeFindingFixture>>, services: PluginTestServicesFixture, held: boolean) {
     const { resolve } = native;
@@ -47,10 +57,14 @@ describe('native completed observation admission', () => {
         try {
             const source = { v: 1, subject: projectAutomationDatabaseFindingSubjectV1('server', target),
                 sourceScope: { serverId: 'server', machineId: 'machine' } } as const;
+            vi.mocked(DatabaseFindingEventSourceV1Schema.parse).mockClear();
+            vi.mocked(DatabaseFindingEventSourceV1Schema.safeParse).mockClear();
             expect(await kit.invokeAction(DATABASE_FINDING_SETUP_LOCAL_ID, source, invocation)).toMatchObject({
                 sourceInstanceId: databaseFindingEventSourceInstanceId(source),
                 sourceContractVersion: DATABASE_FINDING_SOURCE_CONTRACT_VERSION, sourceConfig: source,
             });
+            expect(DatabaseFindingEventSourceV1Schema.safeParse).toHaveBeenCalledTimes(1);
+            expect(DatabaseFindingEventSourceV1Schema.parse).not.toHaveBeenCalled();
             expect(nativePlugin.manifest.contributes.events).toEqual(expect.arrayContaining([
                 expect.objectContaining({ id: DATABASE_FINDING_EVENT_REF.localId, automation: expect.objectContaining({ eligible: true }) }),
             ]));
@@ -135,6 +149,8 @@ describe('native completed observation admission', () => {
             expect(admissions[0]).toMatchObject({ subjectContexts: [{ role: 'operand', subject: source.subject }],
                 payload: { subject: source.subject,
                     observation: { sourceScope: source.sourceScope, kind: 'tables', summary: { records: 2 } } } });
+            const admission = admissions[0] as { payload: { subject: unknown }; subjectContexts: [{ subject: unknown }] };
+            expect(new Set([admission.payload.subject, admission.subjectContexts[0].subject]).size).toBe(1);
             expect(await kit.invokeAction(databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1),
                 { operation: 'stats.read', target: selected, ...(held ? { subscriptionId: 'fixture' } : {}),
                     request: { kind: 'stats.read', group: 'statements', selection: { page: { rows: 20 }, order: 'calls' } } }, invocation))
