@@ -32,6 +32,9 @@ export function useConnectSheetHeading(
       }),
       headerTop: leadingRef.current,
       contentReady: heading.contentReady,
+      // Each step is its own screen (the catalog, then a service's form): a chosen service fits its form, while a
+      // method switch inside it keeps the height the person acted on (ModalCardFrame bounded).
+      screenKey: `connect:${heading.leadingKey}`,
       ...(heading.footer !== undefined ? { footer: heading.footer } : {}),
       // A sign-in's steps can outgrow the window: the body scrolls under the head (Share's list scrolls itself).
       bodyScroll,

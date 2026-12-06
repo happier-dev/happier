@@ -300,6 +300,8 @@ export function ConnectedServiceBrowserHandoff(props: Readonly<{ description: st
 /** A sign-in flow's actions, handed to a host that draws them in its own footer. */
 export type ConnectedServiceSetupFooter = Readonly<{
     cancel: (() => void) | null;
+    /** The flow's own name for its Cancel, kept wherever the host draws it. */
+    cancelTestID?: string;
     primary: ConnectedServiceSetupFlowAction | null;
 }>;
 
@@ -318,6 +320,7 @@ export function ConnectedServiceSetupFlowActions(props: Readonly<{
     /** What the primary will do, in one sentence, before it (a browser or code sign-in, D5). */
     description?: string;
     onCancel?: () => void;
+    cancelTestID?: string;
     primary?: ConnectedServiceSetupFlowAction;
 }>) {
     const { theme } = useUnistyles();
@@ -328,13 +331,14 @@ export function ConnectedServiceSetupFlowActions(props: Readonly<{
     const latest = React.useRef(props);
     latest.current = props;
     // What the footer shows; handlers read the latest props, so a re-render with new closures publishes nothing.
-    const shown = publish ? JSON.stringify([Boolean(props.onCancel), props.primary ? [props.primary.testID, props.primary.label,
+    const shown = publish ? JSON.stringify([Boolean(props.onCancel), props.cancelTestID ?? null, props.primary ? [props.primary.testID, props.primary.label,
         Boolean(props.primary.disabled), Boolean(props.primary.loading), Boolean(props.primary.opensOutside)] : null]) : null;
     React.useLayoutEffect(() => {
         if (!publish) return;
         const primary = latest.current.primary;
         publish({
             cancel: latest.current.onCancel ? () => latest.current.onCancel?.() : null,
+            ...(latest.current.cancelTestID ? { cancelTestID: latest.current.cancelTestID } : {}),
             primary: primary ? { ...primary, onPress: () => latest.current.primary?.onPress() } : null,
         });
     }, [publish, shown]);
@@ -353,7 +357,7 @@ export function ConnectedServiceSetupFlowActions(props: Readonly<{
                 <View style={flowActionStyles.row}>
                     {props.onCancel ? (
                         <RoundButton
-                            testID="connected-account-setup:cancel"
+                            testID={props.cancelTestID ?? 'connected-account-setup:cancel'}
                             size="small"
                             display="inverted"
                             title={t('common.cancel')}

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { ScrollView, View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
@@ -8,12 +8,10 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SavedSecretCreateEditor } from '@/components/secrets/SavedSecretCreateEditor';
 import { SavedSecretChoiceList } from '@/components/secrets/SavedSecretChoiceList';
 import type { SavedSecretCatalogProjection } from '@/components/secrets/useSavedSecretCatalog';
-import { ConnectedAccountGuide, type ConnectedAccountGuideContent } from '../account/ConnectedAccountGuide';
-import {
-  RoundButton,
-  RoundButtonSizeScope,
-} from '@/components/ui/buttons/RoundButton';
-import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { HappierSegmentedChoice } from '@happier-dev/plugin-ui/presentation';
+import { useHappierSegmentedChoiceColors } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { ConnectedAccountGuide, ConnectedAccountGuideLink, type ConnectedAccountGuideContent } from '../account/ConnectedAccountGuide';
+import { ConnectedServiceSetupFlowActions } from './ConnectedServiceSetupFlowBody';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { t } from '@/text';
@@ -41,6 +39,8 @@ export function ConnectKeySheetBody(
     sameTargetRefs?: readonly string[];
     /** The name a new key starts with ("DeepSeek key"); the person can change it. */
     suggestedName?: string;
+    /** What the key is ("API key", "Token"): the value field's name; a bare secret keeps "Value". */
+    valueLabel?: string;
     /** How to create this key, when what asked for it declares that; nothing to create for a saved one. */
     guide?: ConnectedAccountGuideContent | null;
     confirmTypedValueStorage?: () => Promise<boolean>;
@@ -53,6 +53,8 @@ export function ConnectKeySheetBody(
   }>,
 ) {
   const router = useRouter();
+  const { theme } = useUnistyles();
+  const segmentColors = useHappierSegmentedChoiceColors(theme);
   const linkable = props.linkableEntries;
   const hasSaved = linkable.length > 0;
   const [chosenMode, setChosenMode] = React.useState<KeyMode | null>(null);
@@ -89,14 +91,6 @@ export function ConnectKeySheetBody(
           )
       : undefined;
 
-  const tabs = React.useMemo(
-    () => [
-      { id: 'new' as const, label: t('connectedServicesSetup.keyNew') },
-      { id: 'saved' as const, label: t('connectedServicesSetup.keySaved') },
-    ],
-    [],
-  );
-
   if (props.loading) {
     // The opening decision waits for the catalog; the line holds the body's place meanwhile.
     return (
@@ -117,31 +111,42 @@ export function ConnectKeySheetBody(
       : sameTarget.has(entry.ref) ? t('connectedServicesSetup.keyUsedElsewhereForThis') : null,
   }));
 
+  const guide = props.guide ?? null;
+  // The Connect sheet's one key grammar (Credentials' API key form): where to create the key is a link beside its
+  // field; the steps stay only for what that link cannot say, a value to copy or permissions to allow.
+  const guideSteps = Boolean(guide?.copyValue || guide?.permissions?.length);
+
   return (
     <View style={styles.body} testID="connect-key-sheet">
       {hasSaved ? (
-        <SegmentedTabBar
-          role="radiogroup"
-          labelSize="field"
-          segmentSizing="equal"
+        <HappierSegmentedChoice
           accessibilityLabel={t('connectedServicesSetup.keyHowToAdd')}
-          tabs={tabs}
-          activeTabId={mode}
-          onSelectTab={setChosenMode}
-          testIDPrefix="connect-key-sheet:mode"
+          fill
+          colors={segmentColors}
+          segments={(['new', 'saved'] as const).map((key) => ({
+            key,
+            label: t(key === 'new' ? 'connectedServicesSetup.keyNew' : 'connectedServicesSetup.keySaved'),
+            selected: mode === key,
+            disabled: false,
+            testID: `connect-key-sheet:mode:${key}`,
+          }))}
+          onSelect={(index) => setChosenMode(index === 0 ? 'new' : 'saved')}
         />
       ) : null}
       {mode === 'new' ? (
         <ScrollView
           style={styles.scroll}
+          contentContainerStyle={styles.form}
           keyboardShouldPersistTaps="handled"
           testID="connect-key-sheet:new"
         >
-          {props.guide ? <ConnectedAccountGuide guide={props.guide} /> : null}
+          {guide && guideSteps ? <ConnectedAccountGuide guide={guide} stepsInLink /> : null}
           <SavedSecretCreateEditor
             scope={props.scope}
             presentation="sheet"
             initialName={props.suggestedName}
+            valueLabel={props.valueLabel}
+            valueLabelAction={guide ? <ConnectedAccountGuideLink guide={guide} /> : undefined}
             confirmTypedValueStorage={props.confirmTypedValueStorage}
             submitLabel={props.submitLabel}
             onCreatePersonal={props.catalog.personalMutations.create}
@@ -164,34 +169,20 @@ export function ConnectKeySheetBody(
             onChoose={setChosenRef}
             testIDPrefix="connect-key-sheet"
           />
-          <RoundButtonSizeScope size="normal" presentation="uniform">
-            <View style={styles.actions}>
-              <RoundButton
-                testID="connect-key-sheet:cancel"
-                display="secondary"
-                title={t('common.cancel')}
-                onPress={props.onCancel}
-              />
-              <RoundButton
-                testID="connect-key-sheet:use"
-                title={
-                  selected
-                    ? t('connectedServicesSetup.keyUse', {
-                        name: selected.name!,
-                      })
-                    : t('connectedServicesSetup.keySaved')
-                }
-                disabled={!selected}
-                onPress={() => {
-                  if (selected)
-                    props.onResult({
-                      kind: 'selected',
-                      secretRef: selected.ref,
-                    });
-                }}
-              />
-            </View>
-          </RoundButtonSizeScope>
+          <ConnectedServiceSetupFlowActions
+            onCancel={props.onCancel}
+            cancelTestID="connect-key-sheet:cancel"
+            primary={{
+              testID: 'connect-key-sheet:use',
+              label: selected
+                ? t('connectedServicesSetup.keyUse', { name: selected.name! })
+                : t('connectedServicesSetup.keySaved'),
+              disabled: !selected,
+              onPress: () => {
+                if (selected) props.onResult({ kind: 'selected', secretRef: selected.ref });
+              },
+            }}
+          />
         </>
       )}
     </View>
@@ -210,11 +201,7 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     minHeight: 0,
   },
-  actions: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'flex-end',
-    alignItems: 'center',
-    gap: theme.space.s8,
+  form: {
+    gap: theme.space.s16,
   },
 }));

@@ -16,9 +16,11 @@ import {
 } from './vault/SavedSecretVaultFields';
 import { useSavedSecretSources } from './vault/useSavedSecretSources';
 import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
-import { FieldItem } from '@/components/ui/forms/FieldItem';
-import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
-import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { HappierField, HappierSegmentedChoice } from '@happier-dev/plugin-ui/presentation';
+import { useHappierSegmentedChoiceColors, usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { ConnectedServiceSetupFlowActions, ConnectedServiceSetupFooterSlot } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupFlowBody';
+import { IconButton } from '@/components/ui/buttons/IconButton';
+import { FIELD_INLINE_ACTION_SIZE_PX, FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Text } from '@/components/ui/text/Text';
 import { Modal } from '@/modal';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -73,6 +75,8 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
     initialName?: string;
     namePlaceholder?: string;
     valueLabel?: string;
+    /** One quiet action beside the value's label: where to create it (the Connect sheet's "Create one on … ↗"). */
+    valueLabelAction?: React.ReactNode;
     fixedKind?: SavedSecret['kind'];
     confirmTypedValueStorage?: () => Promise<boolean>;
     /** The primary's words where the sheet names what it saves ("Save key"); "Save secret" by default. */
@@ -94,6 +98,8 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
     const suggestedName = props.initialName?.trim() ?? '';
     const effectiveName = name.trim() || suggestedName;
     const [value, setValue] = React.useState('');
+    const [revealed, setRevealed] = React.useState(false);
+    const footerHost = React.useContext(ConnectedServiceSetupFooterSlot);
     const [linkAccount, setLinkAccount] = React.useState('');
     const [linkReference, setLinkReference] = React.useState('');
     // A source that lists its vault is browsed rather than typed; one that can also store offers a new item.
@@ -348,22 +354,84 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
         label: t(`secrets.catalog.kinds.${candidate}`),
     })), []);
 
+    const fieldTheme = usePluginUiTheme(theme);
+    const segmentColors = useHappierSegmentedChoiceColors(theme);
+    /** A few named choices in a field: the shared segmented choice, one option per tab, its id in the test id. */
+    const choice = <Id extends string>(label: string, testIDPrefix: string, tabs: readonly Readonly<{ id: Id; label: string }>[],
+        active: Id, onSelect: (id: Id) => void) => (
+        <HappierSegmentedChoice
+            accessibilityLabel={label}
+            fill
+            colors={segmentColors}
+            segments={tabs.map((tab) => ({ key: tab.id, label: tab.label, selected: tab.id === active, disabled: busy,
+                testID: `${testIDPrefix}:${tab.id}` }))}
+            onSelect={(index) => { const tab = tabs[index]; if (tab && tab.id !== active) onSelect(tab.id); }}
+        />
+    );
+    // A typed value is masked; the person can show it to check a paste, and clear it, without leaving the field.
+    const valueActions = (
+        <View style={styles.valueActions}>
+            <IconButton testID="saved-secret-create-value.reveal" iconName={revealed ? 'eye-slash' : 'eye'} variant="plain"
+                size={FIELD_INLINE_ACTION_SIZE_PX} disabled={busy} onPress={() => setRevealed((current) => !current)}
+                accessibilityLabel={t(revealed ? 'connectedServicesSettings.keyHide' : 'connectedServicesSettings.keyReveal')} />
+            {value ? <IconButton testID="saved-secret-create-value.clear" iconName="x" variant="plain"
+                size={FIELD_INLINE_ACTION_SIZE_PX} disabled={busy} onPress={() => setValue('')}
+                accessibilityLabel={t('connectedServicesSettings.keyClear')} /> : null}
+        </View>
+    );
+    const valueField = (autoFocus: boolean) => (
+        <HappierField theme={fieldTheme} label={valueLabel} labelAction={props.valueLabelAction}>
+            <FieldTextInput
+                testID="saved-secret-create-value"
+                value={value}
+                onChangeText={setValue}
+                placeholder={valuePlaceholder}
+                accessibilityLabel={valueLabel}
+                editable={!busy}
+                secureTextEntry={!revealed}
+                monospace
+                autoFocus={autoFocus}
+                trailing={valueActions}
+            />
+        </HappierField>
+    );
+    const submitDisabled = busy || (named && !effectiveName) || !material;
+    // In the Connect sheet the sheet's own footer holds Cancel and the one primary; elsewhere they end the form.
+    const actions = footerHost ? (
+        <ConnectedServiceSetupFlowActions
+            onCancel={props.onCancel}
+            cancelTestID="saved-secret-create-cancel"
+            primary={{ testID: 'saved-secret-create-submit', label: submitTitle, disabled: submitDisabled, loading: busy,
+                onPress: () => { void submit(); } }}
+        />
+    ) : (
+        <RoundButtonSizeScope size="normal" presentation="uniform"><View style={styles.actions}>
+            {props.onCancel ? <RoundButton
+                testID="saved-secret-create-cancel"
+                display="secondary"
+                title={t('common.cancel')}
+                disabled={busy}
+                onPress={props.onCancel}
+            /> : null}
+            <RoundButton
+                testID="saved-secret-create-submit"
+                title={submitTitle}
+                loading={busy}
+                disabled={submitDisabled}
+                onPress={() => { void submit(); }}
+            />
+        </View></RoundButtonSizeScope>
+    );
+
     return (
         <View style={props.presentation === 'sheet' ? styles.sheetBody : styles.body} testID="saved-secret-create-editor">
             <View style={styles.fields}>
                 {linkedSource && vaultMode ? (
                     <>
                         {storable ? (
-                            <FieldItem label={t('secretsSettings.vaultModeTitle')}>
-                                <SegmentedTabBar
-                                    labelSize="field"
-                                    tabs={vaultModeTabs}
-                                    activeTabId={vaultMode}
-                                    onSelectTab={setVaultMode}
-                                    disabled={busy}
-                                    testIDPrefix="saved-secret-create-vault-mode"
-                                />
-                            </FieldItem>
+                            <HappierField theme={fieldTheme} label={t('secretsSettings.vaultModeTitle')}>
+                                {choice(t('secretsSettings.vaultModeTitle'), 'saved-secret-create-vault-mode', vaultModeTabs, vaultMode, setVaultMode)}
+                            </HappierField>
                         ) : null}
                         <SavedSecretVaultFields choice={vaultChoice} provider={linkedSource.title} disabled={busy}
                             testID="saved-secret-create-vault" />
@@ -378,24 +446,11 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
                                 testID="saved-secret-create-vault-items"
                             />
                         ) : null}
-                        {vaultMode === 'new' ? (
-                            <FieldItem label={valueLabel}>
-                                <FieldTextInput
-                                    testID="saved-secret-create-value"
-                                    value={value}
-                                    onChangeText={setValue}
-                                    placeholder={valuePlaceholder}
-                                    accessibilityLabel={valueLabel}
-                                    editable={!busy}
-                                    secureTextEntry
-                                    monospace
-                                />
-                            </FieldItem>
-                        ) : null}
+                        {vaultMode === 'new' ? valueField(false) : null}
                     </>
                 ) : linkedSource ? (
                     <>
-                        <FieldItem label={t('secretsSettings.linkAccount')}>
+                        <HappierField theme={fieldTheme} label={t('secretsSettings.linkAccount')}>
                             <FieldTextInput
                                 testID="saved-secret-create-link-account"
                                 value={linkAccount}
@@ -404,9 +459,9 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
                                 accessibilityLabel={t('secretsSettings.linkAccount')}
                                 editable={!busy}
                             />
-                        </FieldItem>
+                        </HappierField>
                         {sourceConnectionTest}
-                        <FieldItem label={t('secretsSettings.linkReference')}>
+                        <HappierField theme={fieldTheme} label={t('secretsSettings.linkReference')}>
                             <FieldTextInput
                                 testID="saved-secret-create-link-reference"
                                 value={linkReference}
@@ -416,87 +471,46 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
                                 editable={!busy}
                                 monospace
                             />
-                        </FieldItem>
+                        </HappierField>
                     </>
-                ) : (
-                    <FieldItem label={valueLabel}>
+                ) : valueField(true)}
+                {/* One order on every key sheet: the value, its name, then where it is kept. A suggested name makes the
+                    name optional, said quietly after it, with the suggestion as its placeholder. */}
+                {named ? (
+                    <HappierField theme={fieldTheme} label={t('secrets.fields.name')} aside={suggestedName ? t('common.optional') : undefined}>
                         <FieldTextInput
-                            testID="saved-secret-create-value"
-                            value={value}
-                            onChangeText={setValue}
-                            placeholder={valuePlaceholder}
-                            accessibilityLabel={valueLabel}
+                            testID="saved-secret-create-name"
+                            value={name}
+                            onChangeText={setName}
+                            placeholder={suggestedName || props.namePlaceholder || (props.valueLabel ? undefined : t('secrets.placeholders.nameExample'))}
+                            accessibilityLabel={t('secrets.fields.name')}
                             editable={!busy}
-                            secureTextEntry
-                            monospace
-                            autoFocus
                         />
-                    </FieldItem>
-                )}
-                {/* One order on every key sheet: the value, its name, then where it is kept. */}
-                {named ? <FieldItem label={t('secrets.fields.name')}
-                    supportingText={suggestedName ? t('connectedServicesSettings.keyNameOptional') : undefined}>
-                    <FieldTextInput
-                        testID="saved-secret-create-name"
-                        value={name}
-                        onChangeText={setName}
-                        placeholder={suggestedName || props.namePlaceholder || (props.valueLabel ? undefined : t('secrets.placeholders.nameExample'))}
-                        accessibilityLabel={t('secrets.fields.name')}
-                        editable={!busy}
-                    />
-                </FieldItem> : null}
+                    </HappierField>
+                ) : null}
                 {sources.length > 0 ? (
-                    <FieldItem
-                        label={t('secretsSettings.originTitle')}
-                        supportingText={linkedSource
-                            ? t('secretsSettings.originLinkedDescription', { provider: linkedSource.title })
-                            : undefined}
-                    >
-                        <SegmentedTabBar
-                            labelSize="field"
-                            tabs={originTabs}
-                            activeTabId={linkedSource ? linkedSource.key : VALUE_ORIGIN}
-                            onSelectTab={setChosenOrigin}
-                            disabled={busy}
-                            testIDPrefix="saved-secret-create-origin"
-                        />
-                    </FieldItem>
+                    <HappierField theme={fieldTheme} label={t('secretsSettings.originTitle')}
+                        hint={linkedSource ? t('secretsSettings.originLinkedDescription', { provider: linkedSource.title }) : undefined}>
+                        {choice(t('secretsSettings.originTitle'), 'saved-secret-create-origin', originTabs,
+                            linkedSource ? linkedSource.key : VALUE_ORIGIN, setChosenOrigin)}
+                    </HappierField>
                 ) : null}
                 {personalAvailable && sharedAvailable ? (
-                    <FieldItem
-                        label={t('secretsSettings.keepTitle')}
-                        supportingText={storage === 'personal'
-                            ? t('secretsSettings.keepPersonalDescription')
-                            : t('secretsSettings.keepSharedDescription')}
-                    >
-                        <SegmentedTabBar
-                            labelSize="field"
-                            tabs={storageTabs}
-                            activeTabId={storage}
-                            onSelectTab={setChosenStorage}
-                            disabled={busy}
-                            testIDPrefix="saved-secret-create-storage"
-                        />
-                    </FieldItem>
+                    <HappierField theme={fieldTheme} label={t('secretsSettings.keepTitle')}
+                        hint={storage === 'personal' ? t('secretsSettings.keepPersonalDescription') : t('secretsSettings.keepSharedDescription')}>
+                        {choice(t('secretsSettings.keepTitle'), 'saved-secret-create-storage', storageTabs, storage, setChosenStorage)}
+                    </HappierField>
                 ) : null}
                 {storage === 'shared' && !props.fixedKind ? (
-                    <FieldItem label={t('secrets.catalog.kindTitle')}>
-                        <SegmentedTabBar
-                            role="radiogroup"
-                            labelSize="field"
-                            tabs={kindTabs}
-                            activeTabId={kind}
-                            onSelectTab={setKind}
-                            disabled={busy}
-                            testIDPrefix="saved-secret-create-kind"
-                        />
-                    </FieldItem>
+                    <HappierField theme={fieldTheme} label={t('secrets.catalog.kindTitle')}>
+                        {choice(t('secrets.catalog.kindTitle'), 'saved-secret-create-kind', kindTabs, kind, setKind)}
+                    </HappierField>
                 ) : null}
             </View>
             {storage === 'shared' && props.scope ? (
-                <FieldItem label={t('secretsSettings.accessTitle')}>
+                <HappierField theme={fieldTheme} label={t('secretsSettings.accessTitle')}>
                     <SavedSecretShareSheet scope={props.scope} draft={grants} onChange={setGrants} disabled={busy} />
-                </FieldItem>
+                </HappierField>
             ) : null}
             {failure ? (
                 <Text
@@ -512,22 +526,7 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
                 <ActionApprovalPendingNotice testID="saved-secret-create-approval"
                     message={t('secrets.catalog.approvalPending')} onOpenApproval={props.onOpenApproval} />
             ) : null}
-            <RoundButtonSizeScope size="normal" presentation="uniform"><View style={styles.actions}>
-                {props.onCancel ? <RoundButton
-                    testID="saved-secret-create-cancel"
-                    display="secondary"
-                    title={t('common.cancel')}
-                    disabled={busy}
-                    onPress={props.onCancel}
-                /> : null}
-                <RoundButton
-                    testID="saved-secret-create-submit"
-                    title={submitTitle}
-                    loading={busy}
-                    disabled={busy || (named && !effectiveName) || !material}
-                    onPress={() => { void submit(); }}
-                />
-            </View></RoundButtonSizeScope>
+            {actions}
         </View>
     );
 });
@@ -537,5 +536,6 @@ const styles = StyleSheet.create(() => ({
     fields: { gap: 12, width: '100%' },
     sheetBody: { gap: 14 },
     actions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', alignItems: 'center', gap: 8 },
+    valueActions: { flexDirection: 'row', alignItems: 'center' },
     notice: { fontSize: 13, lineHeight: 18 },
 }));

@@ -98,6 +98,39 @@ function SheetModeSwitch(
   );
 }
 
+/**
+ * The sheet's footer while a flow shows (lab connect-*): an optional lead line, Cancel, and the flow's one primary on
+ * the trailing edge. Both leaves compose it from what their flow publishes through `ConnectedServiceSetupFooterSlot`.
+ */
+function ConnectSheetFlowFooter(
+  props: Readonly<{
+    flowFooter: ConnectedServiceSetupFooter;
+    sheetCancel: Readonly<{ onPress: () => void; testID: string }>;
+    /** The flow's own Cancel: its test id in this sheet, unless the flow names it. */
+    flowCancelTestID: string;
+    lead?: React.ReactNode;
+  }>,
+) {
+  const { theme } = useUnistyles();
+  const { flowFooter } = props;
+  return (
+    <ModalCardFooterActions lead={props.lead}
+      cancel={flowFooter.cancel ? { onPress: flowFooter.cancel, testID: flowFooter.cancelTestID ?? props.flowCancelTestID } : props.sheetCancel}>
+      {flowFooter.primary ? (
+        <RoundButton
+          testID={flowFooter.primary.testID}
+          leading={flowFooter.primary.opensOutside
+            ? <Icon name="arrow-up-right" size={14} color={theme.colors.button.primary.tint} /> : undefined}
+          title={flowFooter.primary.label}
+          disabled={flowFooter.primary.disabled}
+          loading={flowFooter.primary.loading}
+          onPress={flowFooter.primary.onPress}
+        />
+      ) : null}
+    </ModalCardFooterActions>
+  );
+}
+
 function ConnectKeySheetLeaf(
   props: ConnectSheetContentProps &
     Readonly<{ request: ConnectSheetKeyRequest }>,
@@ -118,7 +151,20 @@ function ConnectKeySheetLeaf(
       props.request.current !== undefined ||
       props.request.service.keyKind,
   );
+  // The body's form and saved list publish Cancel and their one primary into the sheet's footer, as the account flow does.
+  const hosted = props.setChrome !== undefined;
+  const [flowFooter, setFlowFooter] = React.useState<ConnectedServiceSetupFooter | null>(null);
+  const onResult = props.onResult;
+  const close = React.useCallback(() => onResult({ kind: 'dismissed' }), [onResult]);
+  const keyKind = props.request.service.keyKind;
+  const footer = React.useMemo(() => {
+    const sheetCancel = { onPress: close, testID: 'connect-key-sheet:cancel' };
+    return flowFooter
+      ? <ConnectSheetFlowFooter flowFooter={flowFooter} sheetCancel={sheetCancel} flowCancelTestID="connect-key-sheet:cancel" />
+      : <ModalCardFooterActions cancel={sheetCancel} />;
+  }, [close, flowFooter]);
   useConnectSheetHeading(props, {
+    footer: hosted ? footer : undefined,
     title:
       suggestedName ??
       (requested
@@ -132,22 +178,25 @@ function ConnectKeySheetLeaf(
   });
   return (
     <View style={[styles.frame, styles.bounded]}>
-      <ConnectKeySheetBody
-        catalog={model.catalog}
-        linkableEntries={model.linkableEntries}
-        initialMode={model.initialMode}
-        preselected={model.preselected}
-        loading={model.loading}
-        scope={props.request.scope ?? null}
-        currentRef={props.request.current ?? null}
-        sameTargetRefs={model.sameTargetRefs}
-        suggestedName={suggestedName}
-        guide={presentation?.guide}
-        confirmTypedValueStorage={props.request.confirmTypedValueStorage}
-        submitLabel={requested ? t('connectedServicesSettings.keySave') : undefined}
-        onResult={props.onResult}
-        onCancel={() => props.onResult({ kind: 'dismissed' })}
-      />
+      <ConnectedServiceSetupFooterSlot.Provider value={hosted ? setFlowFooter : null}>
+        <ConnectKeySheetBody
+          catalog={model.catalog}
+          linkableEntries={model.linkableEntries}
+          initialMode={model.initialMode}
+          preselected={model.preselected}
+          loading={model.loading}
+          scope={props.request.scope ?? null}
+          currentRef={props.request.current ?? null}
+          sameTargetRefs={model.sameTargetRefs}
+          suggestedName={suggestedName}
+          valueLabel={keyKind ? t(`secrets.catalog.kinds.${keyKind}`) : undefined}
+          guide={presentation?.guide}
+          confirmTypedValueStorage={props.request.confirmTypedValueStorage}
+          submitLabel={requested ? t('connectedServicesSettings.keySave') : undefined}
+          onResult={props.onResult}
+          onCancel={close}
+        />
+      </ConnectedServiceSetupFooterSlot.Provider>
     </View>
   );
 }
@@ -304,20 +353,8 @@ function ConnectAccountSheetLeaf(
       {renderSavedPrimary()}
     </ModalCardFooterActions>
   ) : mode === 'new' && flowFooter ? (
-    <ModalCardFooterActions lead={<ConnectSheetTrustLine />}
-      cancel={flowFooter.cancel ? { onPress: flowFooter.cancel, testID: 'connected-account-setup:cancel' } : sheetCancel}>
-      {flowFooter.primary ? (
-        <RoundButton
-          testID={flowFooter.primary.testID}
-          leading={flowFooter.primary.opensOutside
-            ? <Icon name="arrow-up-right" size={14} color={theme.colors.button.primary.tint} /> : undefined}
-          title={flowFooter.primary.label}
-          disabled={flowFooter.primary.disabled}
-          loading={flowFooter.primary.loading}
-          onPress={flowFooter.primary.onPress}
-        />
-      ) : null}
-    </ModalCardFooterActions>
+    <ConnectSheetFlowFooter flowFooter={flowFooter} sheetCancel={sheetCancel} flowCancelTestID="connected-account-setup:cancel"
+      lead={<ConnectSheetTrustLine />} />
     // Between steps (a catalog, a sign-in still preparing) the sheet can still be left.
   ) : <ModalCardFooterActions lead={<ConnectSheetTrustLine />} cancel={sheetCancel} />;
   }, [savedMode, mode, flowFooter, model.close, usePrimary, chosenId, chosenSignedOut, chosenLabel, purposeRequest, purposeSetup.selectionDisabled, theme]);

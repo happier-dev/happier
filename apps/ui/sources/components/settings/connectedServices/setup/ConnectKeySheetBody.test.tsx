@@ -14,6 +14,8 @@ import type { SavedSecretCatalogProjection } from '@/components/secrets/useSaved
 installSettingsViewCommonModuleMocks({ storage: 'real' });
 
 const { ConnectKeySheetBody } = await import('./ConnectKeySheetBody');
+const { ConnectedServiceSetupFooterSlot } = await import('./ConnectedServiceSetupFlowBody');
+type ConnectedServiceSetupFooter = import('./ConnectedServiceSetupFlowBody').ConnectedServiceSetupFooter;
 
 function entry(
   overrides: Partial<SavedSecretCatalogEntryV1>,
@@ -78,7 +80,7 @@ afterEach(async () => {
 });
 
 describe('Connect sheet key body', () => {
-  it('leads a new key with the declared guide, and drops it for a saved key', async () => {
+  it('leads a new key with its console link beside the field, and drops it for a saved key', async () => {
     const deepseek = entry({});
     const screen = await renderScreen(
       <ConnectKeySheetBody
@@ -88,14 +90,66 @@ describe('Connect sheet key body', () => {
         preselected={null}
         loading={false}
         scope={null}
+        valueLabel="API key"
         guide={{ consoleUrl: 'https://provider.example/keys', steps: ['Open API keys', 'Create a key.'] }}
         onResult={vi.fn()}
         onCancel={vi.fn()}
       />,
     );
-    expect(screen.findHostByTestId('connected-account-manual:step:1')).toBeTruthy();
-    await screen.pressByTestIdAsync('connect-key-sheet:mode:saved');
+    // The Credentials API key grammar: one link where the key comes from; plain steps live behind it.
+    expect(screen.findHostByTestId('connected-account-manual:open-console')).toBeTruthy();
     expect(screen.findHostByTestId('connected-account-manual:step:1')).toBeNull();
+    expect(screen.findByTestId('saved-secret-create-value')!.props.accessibilityLabel).toBe('API key');
+    await screen.pressByTestIdAsync('connect-key-sheet:mode:saved');
+    expect(screen.findHostByTestId('connected-account-manual:open-console')).toBeNull();
+  });
+
+  it('hands Cancel and its one primary to the hosting sheet footer, for a new key and a saved one', async () => {
+    const deepseek = entry({});
+    const published: (ConnectedServiceSetupFooter | null)[] = [];
+    const onCancel = vi.fn();
+    const screen = await renderScreen(
+      <ConnectedServiceSetupFooterSlot.Provider value={(footer) => { published.push(footer); }}>
+        <ConnectKeySheetBody
+          catalog={catalog([deepseek])}
+          linkableEntries={[deepseek]}
+          initialMode="new"
+          preselected={deepseek.ref}
+          loading={false}
+          scope={null}
+          onResult={vi.fn()}
+          onCancel={onCancel}
+        />
+      </ConnectedServiceSetupFooterSlot.Provider>,
+    );
+    expect(screen.findByTestId('saved-secret-create-cancel')).toBeNull();
+    expect(published.at(-1)).toMatchObject({ cancelTestID: 'saved-secret-create-cancel',
+      primary: { testID: 'saved-secret-create-submit', disabled: true } });
+    act(() => { published.at(-1)?.cancel?.(); });
+    expect(onCancel).toHaveBeenCalledOnce();
+
+    await screen.pressByTestIdAsync('connect-key-sheet:mode:saved');
+    expect(screen.findByTestId('connect-key-sheet:use')).toBeNull();
+    expect(published.at(-1)).toMatchObject({ cancelTestID: 'connect-key-sheet:cancel',
+      primary: { testID: 'connect-key-sheet:use', disabled: false } });
+  });
+
+  it('masks a typed key and lets the person show it to check a paste', async () => {
+    const screen = await renderScreen(
+      <ConnectKeySheetBody
+        catalog={catalog([])}
+        linkableEntries={[]}
+        initialMode="new"
+        preselected={null}
+        loading={false}
+        scope={null}
+        onResult={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(screen.findByTestId('saved-secret-create-value')!.props.secureTextEntry).toBe(true);
+    await screen.pressByTestIdAsync('saved-secret-create-value.reveal');
+    expect(screen.findByTestId('saved-secret-create-value')!.props.secureTextEntry).toBe(false);
   });
 
   it('opens on the preselected saved key and returns it as selected, without copying it', async () => {
