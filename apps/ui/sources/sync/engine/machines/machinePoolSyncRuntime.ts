@@ -19,12 +19,13 @@ export { invalidateMachinePoolProjection } from './machinePoolProjection';
 
 type CanonicalMachinePoolLifecycleSnapshot = Readonly<{
     structuralKey: string;
+    structuralFactsById: ReadonlyMap<string, string>;
+    settledPoolMemberIds: ReadonlySet<string> | null;
     memberActivityById: ReadonlyMap<string, boolean>;
     token: string;
 }>;
 
-const structuralRevisionByServerId = new Map<string, string>();
-const poolMemberActivityByServerId = new Map<string, ReadonlyMap<string, boolean>>();
+const lifecycleByServerId = new Map<string, CanonicalMachinePoolLifecycleSnapshot>();
 
 /** Reads the canonical store-owned Machine inventory for one Home so heterogeneous UI callers never drift. */
 export function readCanonicalMachinePoolMachines(serverId: string): readonly Machine[] {
@@ -52,15 +53,17 @@ export function readCanonicalMachinePoolLifecycleSnapshot(serverId: string): Can
         ? new Set(pools.flatMap((view) => view.pool.members.map((member) => member.machineId)))
         : null;
     const structuralParts: string[] = [];
+    const structuralFactsById = new Map<string, string>();
     const memberActivityParts: string[] = [];
     const memberActivityById = new Map<string, boolean>();
     for (const machine of machines) {
-        structuralParts.push([
-            machine.id,
+        const structuralFacts = [
             machine.kind ?? '',
             machine.revokedAt ?? '',
             machine.replacedByMachineId ?? '',
-        ].join(':'));
+        ].join(':');
+        structuralParts.push(`${machine.id}:${structuralFacts}`);
+        structuralFactsById.set(machine.id, structuralFacts);
         if (poolMemberIds?.has(machine.id)) {
             const active = readMachineActivity(machine).active;
             memberActivityById.set(machine.id, active);
@@ -69,7 +72,24 @@ export function readCanonicalMachinePoolLifecycleSnapshot(serverId: string): Can
     }
     const structuralKey = structuralParts.join('|');
     const token = `${structuralKey}#${memberActivityParts.join('|')}`;
-    return { structuralKey, memberActivityById, token };
+    const settledPoolMemberIds = state.machinePoolListStatusByServerId[serverId] === 'idle'
+        ? poolMemberIds
+        : null;
+    return { structuralKey, structuralFactsById, settledPoolMemberIds, memberActivityById, token };
+}
+
+function didPoolMemberStructureChange(
+    previous: CanonicalMachinePoolLifecycleSnapshot,
+    next: CanonicalMachinePoolLifecycleSnapshot,
+): boolean {
+    // Before the Pool answer settles, any Machine could be in an in-flight response.
+    if (!next.settledPoolMemberIds) return previous.structuralKey !== next.structuralKey;
+    for (const machineId of next.settledPoolMemberIds) {
+        if (previous.structuralFactsById.get(machineId) !== next.structuralFactsById.get(machineId)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 function didPoolMemberActivityFlip(
@@ -135,19 +155,13 @@ export function useMachinePoolProjectionSync(
         previousAccountLifetime.current = accountLifetime;
         for (const [serverId, [_machineRevisionKey, transportEnabled, needsHydration]] of demands) {
             const canonical = readCanonicalMachinePoolLifecycleSnapshot(serverId);
-            if (!transportEnabled) {
-                // Retain the observed Machine lifecycle revision while transport is disabled.
-                // When a Home later advertises Pools, the Home-change loader owns the first read.
-                structuralRevisionByServerId.set(serverId, canonical.structuralKey);
-                poolMemberActivityByServerId.set(serverId, canonical.memberActivityById);
-                continue;
-            }
-            const previousStructural = structuralRevisionByServerId.get(serverId);
-            const structuralChanged = previousStructural !== undefined && previousStructural !== canonical.structuralKey;
-            const previousMemberActivity = poolMemberActivityByServerId.get(serverId);
-            const memberActivityChanged = didPoolMemberActivityFlip(previousMemberActivity, canonical.memberActivityById);
-            structuralRevisionByServerId.set(serverId, canonical.structuralKey);
-            poolMemberActivityByServerId.set(serverId, canonical.memberActivityById);
+            const previous = lifecycleByServerId.get(serverId);
+            // Keep the observed lifecycle even with transport disabled. The Home-change
+            // loader owns the first read when that Home later advertises Pools.
+            lifecycleByServerId.set(serverId, canonical);
+            if (!transportEnabled) continue;
+            const structuralChanged = previous !== undefined && didPoolMemberStructureChange(previous, canonical);
+            const memberActivityChanged = didPoolMemberActivityFlip(previous?.memberActivityById, canonical.memberActivityById);
             const revisionChanged = structuralChanged || memberActivityChanged;
             // Startup can begin a read before the active Account mounts. Its custody refusal
             // leaves no answer; renew that demand through the same trailing-read owner.
@@ -164,6 +178,5 @@ export function useMachinePoolProjectionSync(
 
 export function resetMachinePoolSyncRuntimeForTests(): void {
     resetMachinePoolProjectionForTests();
-    structuralRevisionByServerId.clear();
-    poolMemberActivityByServerId.clear();
+    lifecycleByServerId.clear();
 }

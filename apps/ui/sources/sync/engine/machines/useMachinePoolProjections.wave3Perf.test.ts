@@ -5,6 +5,7 @@ import type { MachinePoolPrivateViewV1 } from '@happier-dev/protocol/machines/po
 
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { createMachineFixture, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -61,6 +62,9 @@ describe('W3-10 useMachinePoolProjections canonical revision key & pool-member a
             const pathname = new URL(String(url)).pathname;
             if (pathname === '/v1/auth/ping') return Response.json({ ok: true });
             if (pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+            if (pathname === '/v1/account/encryption/currentness') {
+                return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            }
             if (pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 0 });
             if (pathname === '/v1/machines/pools/list') {
                 listRequests += 1;
@@ -80,6 +84,39 @@ describe('W3-10 useMachinePoolProjections canonical revision key & pool-member a
         vi.restoreAllMocks();
         vi.unstubAllGlobals();
         getStorage().setState(initialStorageState, true);
+    });
+
+    it('does not re-read Pool rows when a Machine outside the hydrated membership is added or removed', async () => {
+        const member = createMachineFixture({ id: 'pool-member-1', active: true, activeAt: Date.now() });
+        const outsider = createMachineFixture({ id: 'non-pool-1', active: false });
+        getStorage().getState().applyMachines([member], true, { sourceServerId: serverId });
+        const scopes: readonly MachinePoolProjectionScope[] = [{ serverId, machines: [] }];
+        function Consumer() {
+            useMachinePoolProjections(scopes);
+            return null;
+        }
+        await renderScreen(React.createElement(Consumer));
+        await vi.waitFor(() => {
+            expect(listRequests).toBe(1);
+            expect(getStorage().getState().machinePoolListStatusByServerId[serverId]).toBe('idle');
+        });
+
+        await act(async () => {
+            getStorage().getState().applyMachines([member, outsider], true, { sourceServerId: serverId });
+            await flushHookEffects();
+        });
+        expect(listRequests).toBe(1);
+        await act(async () => {
+            getStorage().getState().applyMachines([member], true, { sourceServerId: serverId });
+            await flushHookEffects();
+        });
+        expect(listRequests).toBe(1);
+
+        await act(async () => {
+            getStorage().getState().applyMachines([], true, { sourceServerId: serverId });
+            await flushHookEffects();
+        });
+        await vi.waitFor(() => expect(listRequests).toBe(2));
     });
 
     it('triggers 0 spurious invalidations when an empty-machines caller mounts alongside a populated caller, and 0 refetches when a non-pool machine flips active', async () => {
