@@ -13,9 +13,12 @@ import sodium from '@/encryption/libsodium.lib';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 
 const modal = vi.hoisted(() => ({ alert: vi.fn(), confirm: vi.fn<() => Promise<boolean>>(), show: vi.fn((_config: unknown) => 'modal-id') }));
+const navigation = vi.hoisted(() => ({ push: vi.fn() }));
 const phone = vi.hoisted(() => ({ platform: 'web', authenticate: vi.fn<() => Promise<{ success: boolean }>>() }));
 vi.mock('expo-local-authentication', () => ({ authenticateAsync: phone.authenticate }));
-installSettingsViewCommonModuleMocks({ storage: 'real', modal: async () =>
+installSettingsViewCommonModuleMocks({ storage: 'real', router: async () =>
+    (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: navigation.push } }).module,
+    modal: async () =>
     (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: modal }).module,
     reactNative: async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
         Platform: { get OS() { return phone.platform; } },
@@ -39,6 +42,7 @@ beforeEach(async () => {
     restoreExecutor = await installRealActionExecutorModuleLoader();
     resetAccountSecurityProjectionStoreForTests(); modal.alert.mockClear(); modal.show.mockClear();
     modal.confirm.mockReset();
+    navigation.push.mockClear();
     phone.platform = 'web';
     phone.authenticate.mockReset();
 });
@@ -76,6 +80,24 @@ it('reads the security projection once through the real mounted reader', async (
     const screen = await renderSecurity();
     await vi.waitFor(() => expect(screen.findByTestId('settings-account-recovery-key')).not.toBeNull());
     expect(homes.requestsFor('/v1/account/security')).toHaveLength(1);
+});
+
+it('re-links a predecessor content credential through the exact Home and Account', async () => {
+    await prepare();
+    const screen = await renderSecurity();
+    await vi.waitFor(() => expect(screen.findByTestId('settings-account-security-relink')).not.toBeNull());
+    await screen.pressByTestIdAsync('settings-account-security-relink');
+    expect(navigation.push).toHaveBeenCalledWith({ pathname: '/restore/show-qr', params: {
+        serverId: homeId, repairAccountId: 'account-a',
+    } });
+    expect(homes.requestsFor('/v1/account/security')).toHaveLength(1);
+});
+
+it('keeps the re-link action off a device with recovery custody', async () => {
+    await prepare({ localSecret: true });
+    const screen = await renderSecurity();
+    await vi.waitFor(() => expect(screen.findByTestId('settings-account-recovery-key')).not.toBeNull());
+    expect(screen.findByTestId('settings-account-security-relink')).toBeNull();
 });
 
 it('opens existing password enrollment from the passwordless Recovery key row', async () => {

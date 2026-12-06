@@ -2,7 +2,6 @@ import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import React, { useState } from 'react';
 import { View } from 'react-native';
 import { useAuth } from '@/auth/context/AuthContext';
-import { needsPairingContentRelink } from '@/auth/storage/tokenStorage';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Modal } from '@/modal';
@@ -39,6 +38,7 @@ import { AccountSignInSecuritySection } from '@/components/settings/account/Acco
 import { useAccountSecurityProjection } from '@/components/settings/account/useAccountSecurityProjection';
 import { AccountDevicesSection } from '@/components/settings/account/AccountDevicesSection';
 import { AccountAddDeviceAction } from '@/components/settings/account/AccountAddDeviceAction';
+import { useAccountContentRelink } from '@/components/settings/account/useAccountContentRelink';
 import { ACCOUNT_SETTINGS } from '@/components/settings/account/accountSettings';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRow';
@@ -243,11 +243,7 @@ export const WorkspaceRouteBody = React.memo(() => {
     }, [auth.credentials]);
     // A stable element: every mounted Devices cell reads it.
     const addDevice = React.useMemo(() => <AccountAddDeviceAction />, []);
-    const repairServerId = accountScope?.serverId;
-    const repairAccountId = accountScope?.accountId === accountId && needsPairingContentRelink(auth.credentials) ? accountId : null;
-    const onRelink = React.useMemo(() => repairServerId && repairAccountId
-        ? () => router.push({ pathname: '/restore/show-qr', params: { serverId: repairServerId, repairAccountId } })
-        : undefined, [repairServerId, repairAccountId, router]);
+    const onRelink = useAccountContentRelink(router, accountScope, accountId, auth.credentials);
     const identityMeta = resolveAccountIdentityFacts({ username: profile.username, homeName: activeHomeName, security });
     return (
         // One virtualized page: the sections above Devices are its header, the Devices sheet its rows (an Account can hold

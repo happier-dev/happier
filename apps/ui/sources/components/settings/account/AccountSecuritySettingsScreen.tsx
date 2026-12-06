@@ -16,6 +16,7 @@ import { AccountEncryptionSettingsSection } from './AccountEncryptionSettingsSec
 import { AccountSessionSecuritySection } from './AccountSessionSecuritySection';
 import { createAccountSecurityActionClient } from './accountSecurityActionClient';
 import { useRecoveryKeyDisclosure } from './useRecoveryKeyDisclosure';
+import { useAccountContentRelink } from './useAccountContentRelink';
 import { accountSecurityProjectionScopeKey } from './accountSecurityProjectionStore';
 import { useScopedAccountSecurityProjection } from './useAccountSecurityProjection';
 import { useProfile } from '@/sync/domains/state/storage';
@@ -59,6 +60,9 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
     const authenticatedAccountId = auth.credentials ? parseToken(auth.credentials.token) : null;
     const routeTargetsActiveAccount = targetAccountScope.kind === 'bound'
         && targetAccountScope.scope.accountId === authenticatedAccountId;
+    const onRelink = useAccountContentRelink(router,
+        routeTargetsActiveHome && targetAccountScope.kind === 'bound' ? targetAccountScope.scope : null,
+        authenticatedAccountId, auth.credentials);
     const securityClient = React.useMemo(() => createAccountSecurityActionClient({
         resolveServerId: () => routeServerId ?? activeServer.serverId,
     }), [activeServer.serverId, routeServerId]);
@@ -202,6 +206,15 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
                         detail={canDisclose ? undefined : t('settingsAccount.nativePassword.addPassword')}
                         onPress={canDisclose ? openRecoveryKey : openPasswordEnrollment}
                     />
+                    {onRelink ? (
+                        <Item
+                            testID="settings-account-security-relink"
+                            title={t('status.encryptedRepairNeeded')}
+                            subtitle={t('connect.signInShowQr')}
+                            icon={<Icon name="qr-code" />}
+                            onPress={onRelink}
+                        />
+                    ) : null}
                 </ItemGroup>
             ) : projectionState.kind === 'loading' ? (
                 <ItemGroup title={t('settingsAccount.backup')}>

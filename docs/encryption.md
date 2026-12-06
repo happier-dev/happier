@@ -8769,6 +8769,8 @@ uses the `happier/pairing/provisioning/xsalsa20-poly1305/v2` domain. The encrypt
 content scalar and the 32-byte Account content root. The requester stores the two keys together
 in the existing Home credential. Plain Accounts use a one-byte token-only marker. A content-only
 device whose credential predates the root must re-link from a trusted device with current custody.
+Account Security and Account Devices both open the same re-link flow for the exact
+Home and signed-in Account.
 
 Current pairing clients distinguish unsupported envelope formats, failures to authenticate the
 pairing transcript, and expired provisioning responses. When an approving CLI has a
