@@ -699,7 +699,8 @@ export function DiscussionDetailsContentView(props: DiscussionSurfaceProps & Rea
         {props.active && sourceAddress ? <DiscussionSourceObserver scope={props.scope} accountLifetime={props.accountLifetime} address={sourceAddress}
             executionRunRosterEnabled={runDataDemanded} onChange={setObservedSource} /> : null}
         <DiscussionContent {...props} repository={repository} snapshot={snapshot} source={source} attachmentReader={attachmentReader}
-            pane={pane} railHosted={railHosted} runDataDemanded={runDataDemanded} phoneDetailsPresented={phoneDetailsPresented} />
+            pane={pane} railHosted={railHosted} detailsPresented={detailsOpen || phoneDetailsPresented}
+            runDataDemanded={runDataDemanded} phoneDetailsPresented={phoneDetailsPresented} />
     </>;
 }
 
@@ -710,6 +711,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     attachmentReader: DiscussionAttachmentReader | null;
     pane: ReturnType<typeof useAppPaneScope>;
     railHosted: boolean;
+    detailsPresented: boolean;
     runDataDemanded: boolean;
     phoneDetailsPresented: boolean;
 }>) {
@@ -1064,7 +1066,9 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         const result = kind === 'rename' ? await repository.rename(discussion.id, rename?.trim() ?? '') : kind === 'archive' ? await repository.archive(discussion.id) : await repository.restore(discussion.id);
         if (result.kind === 'succeeded') setRename(null); else setLifecycleFailure({ operation: kind, outcome: result });
     }, [discussion, rename, repository]);
+    const [headerMenuOpen, setHeaderMenuOpen] = React.useState(false);
     const checkInSettings = useDiscussionSettings({ repository, discussionId, accountLifetime: props.accountLifetime,
+        demanded: discussion?.archivedAt === null && (props.detailsPresented || (!railHosted && headerMenuOpen && rename === null)),
         enabled: !drafting && props.active && !accessRevoked && !embeddedItemThread && discussion?.capabilities.manageAccess === true });
     const accountCheckIn = useSetting('coordinationAutonomousCheckIn');
     const { status: checkInStatus, override: checkInOverride, saving: checkInSaving, canManage: checkInCanManage, dontPause, inherit } = checkInSettings;
@@ -1567,7 +1571,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         navigation={{ onBack: closeSurface, includeTopInset: true }}
         actionsFit="compact"
         actions={headerActions}
-        menu={phoneMenuActions.length > 0 ? <View ref={patternCaptureAnchorRef} collapsable={false}><PageHeaderMenu triggerTestID="session-discussion-actions-menu" actions={[...phoneMenuActions, ...lentMenuRows]} /></View> : undefined}
+        menu={phoneMenuActions.length > 0 ? <View ref={patternCaptureAnchorRef} collapsable={false}><PageHeaderMenu triggerTestID="session-discussion-actions-menu" onOpenChange={setHeaderMenuOpen} actions={[...phoneMenuActions, ...lentMenuRows]} /></View> : undefined}
     /> : null;
     // Approval content shares the transcript scroll owner; it must not grow the composer band.
     const waitingApprovalCard = waitingApprovalId && attention ? <View style={[styles.stateLine, threadColumn, items.length > 0 ? styles.threadTextLine : null]}>
@@ -1613,7 +1617,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                 </View> : null}
                 controls={rename !== null ? <TextInput testID="session-discussion-rename-input" style={[styles.input, { flex: 1 }]} value={rename} onChangeText={setRename} accessibilityLabel={t('session.collaboration.discussion.rename')} autoFocus /> : undefined}
                 buttons={rename !== null ? [{ label: t('common.save'), disabled: !rename.trim() || mutationsDisabled, onPress: () => void lifecycle('rename') }] : undefined}
-                menu={rename === null && menuLifecycleActions.length > 0 && !railHosted ? <View ref={patternCaptureAnchorRef} collapsable={false}><PageHeaderMenu triggerTestID="session-discussion-actions-menu" actions={[...menuLifecycleActions, ...lentMenuRows]} /></View> : undefined}
+                menu={rename === null && menuLifecycleActions.length > 0 && !railHosted ? <View ref={patternCaptureAnchorRef} collapsable={false}><PageHeaderMenu triggerTestID="session-discussion-actions-menu" onOpenChange={setHeaderMenuOpen} actions={[...menuLifecycleActions, ...lentMenuRows]} /></View> : undefined}
             />}
             {phoneChrome && railHosted ? <DiscussionPhonePageStrip /> : null}
             {threadStaleLabel ? <SurfaceFreshnessLine

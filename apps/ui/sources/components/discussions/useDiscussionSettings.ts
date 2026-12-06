@@ -12,8 +12,8 @@ type Projection = Readonly<{ key: Key; status: Status; settings: DiscussionSetti
 type Pending = Readonly<{ key: Key; abort: AbortController; promise: Promise<Outcome | undefined> }>;
 
 /** Demanded settings data for the existing Discussion menu; no check-in decision or rendering lives here. */
-export function useDiscussionSettings(input: Key & Readonly<{ enabled: boolean }>) {
-    const { repository, discussionId, accountLifetime, enabled } = input;
+export function useDiscussionSettings(input: Key & Readonly<{ enabled: boolean; demanded: boolean }>) {
+    const { repository, discussionId, accountLifetime, enabled, demanded } = input;
     const key = React.useMemo(() => ({ repository, discussionId, accountLifetime }), [repository, discussionId, accountLifetime]);
     const current = React.useRef(input);
     current.current = input;
@@ -79,14 +79,14 @@ export function useDiscussionSettings(input: Key & Readonly<{ enabled: boolean }
         const promise = (async () => {
             try {
                 const outcome = await repository.setSettings(discussionId, settings, abort.signal);
-                if (isCurrent() && !abort.signal.aborted) setProjection(previous => ({ key,
+                if (isCurrent() && current.current.demanded && !abort.signal.aborted) setProjection(previous => ({ key,
                     status: outcome.kind === 'succeeded' ? 'ready' : previous?.key === key ? previous.status : 'unavailable',
                     settings: outcome.kind === 'succeeded' ? outcome.value.settings : previous?.key === key ? previous.settings : null,
                     operation: outcome, saving: false }));
                 return outcome;
             } catch {
                 const outcome: Outcome = { kind: 'failed', errorCode: abort.signal.aborted ? 'canceled' : 'outcome_unknown' };
-                if (isCurrent() && !abort.signal.aborted) setProjection(previous => ({ key,
+                if (isCurrent() && current.current.demanded && !abort.signal.aborted) setProjection(previous => ({ key,
                     status: previous?.key === key ? previous.status : 'unavailable',
                     settings: previous?.key === key ? previous.settings : null, operation: outcome, saving: false }));
                 return outcome;
@@ -100,27 +100,34 @@ export function useDiscussionSettings(input: Key & Readonly<{ enabled: boolean }
     }, [access, accountLifetime, discussionId, isCurrent, key, repository]);
     React.useEffect(() => {
         mounted.current = true;
-        const abort = new AbortController();
-        const unsubscribe = enabled && discussionId !== null
-            ? repository.subscribeSettingsChanges(discussionId, () => {
-                if (write.current?.key === key) {
-                    void write.current.promise.then(() => refresh(abort.signal));
-                } else {
-                    if (read.current?.key === key) read.current.abort.abort();
-                    void refresh(abort.signal);
-                }
-            }) : undefined;
-        if (enabled) void refresh(abort.signal);
         return () => {
             mounted.current = false;
-            unsubscribe?.();
-            abort.abort();
             if (write.current?.key === key) write.current.abort.abort();
         };
-    }, [discussionId, enabled, key, refresh, repository]);
-    const visible = enabled && access !== 'unavailable' && projection?.key === key ? projection : null;
+    }, [enabled, key]);
+    React.useEffect(() => {
+        if (!demanded || !enabled || discussionId === null) {
+            setProjection(null);
+            return;
+        }
+        const abort = new AbortController();
+        const unsubscribe = repository.subscribeSettingsChanges(discussionId, () => {
+            if (write.current?.key === key) {
+                void write.current.promise.then(() => refresh(abort.signal));
+            } else {
+                if (read.current?.key === key) read.current.abort.abort();
+                void refresh(abort.signal);
+            }
+        });
+        void refresh(abort.signal);
+        return () => {
+            unsubscribe();
+            abort.abort();
+        };
+    }, [demanded, discussionId, enabled, key, refresh, repository]);
+    const visible = demanded && enabled && access !== 'unavailable' && projection?.key === key ? projection : null;
     return {
-        status: !enabled ? 'idle' as const : visible?.status ?? (access === 'unavailable' ? 'unavailable' as const : 'loading' as const),
+        status: !demanded || !enabled ? 'idle' as const : visible?.status ?? (access === 'unavailable' ? 'unavailable' as const : 'loading' as const),
         settings: visible?.settings ?? null,
         override: visible?.status === 'ready' ? visible.settings?.coordination?.autonomousCheckIn : null,
         operation: visible?.operation ?? null,

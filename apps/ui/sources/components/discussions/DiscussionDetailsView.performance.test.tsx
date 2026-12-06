@@ -231,6 +231,23 @@ async function prepareLongDiscussion(configureSocket?: (socket: Socket) => void,
         setArchived: (value: boolean) => { archived = value; } };
 }
 
+it('reads check-in settings once when the Discussion menu opens and zero times while closed', async () => {
+    const { serverId, client } = await prepareDiscussionHome();
+    const created = await client.create({ creationLocalId: 'check-in-thread', messageLocalId: 'check-in-root', title: 'Human discussion',
+        content: { v: 1, parts: [{ t: 'text', text: 'Root question' }] } });
+    expect(created.kind).toBe('succeeded');
+    const route = '/v1/discussions/committed-thread/settings';
+    homes.answer(serverId, `GET ${route}`, { body: { discussionId: 'committed-thread', settings: { coordination: { autonomousCheckIn: { afterTurns: null } } } } });
+    const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active /></AppPaneProvider>);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Root question'));
+    await flushHookEffects();
+    expect(homes.requestsFor(route)).toHaveLength(0);
+    await screen.pressByTestIdAsync('session-discussion-actions-menu');
+    await vi.waitFor(() => expect(screen.findByTestId('session-discussion-dont-pause')?.props.accessibilityState?.checked).toBe(true));
+    expect(homes.requestsFor(route)).toHaveLength(1);
+});
+
 it('keeps the focused composer mounted when the first draft message becomes a thread', async () => {
     const { serverId, serverUrl } = await prepareDiscussionHome();
     const pendingCreate = createDeferred<void>();
@@ -377,6 +394,8 @@ it.each(['linked message', 'summary round', 'open details', 'open phone details'
     });
     const workflowPath = '/v3/automations/runs/workflow-storage';
     const executionPath = '/v1/actions/execution.run.list';
+    const settingsPath = '/v1/discussions/committed-thread/settings';
+    homes.answer(serverId, `GET ${settingsPath}`, { body: { discussionId: 'committed-thread', settings: {} } });
     homes.answer(serverId, `POST ${workflowPath}`, { select: input => {
         if (input && typeof input === 'object' && 'operation' in input && input.operation === 'invocations.list') {
             return { body: { invocations: [], parentRevision: 1, keyCensus: workflowRows.keyCensusByRunId['run-1'],
@@ -402,11 +421,13 @@ it.each(['linked message', 'summary round', 'open details', 'open phone details'
         await flushHookEffects();
         if (demand === 'open details' || demand === 'open phone details') {
             expect([homes.requestsFor(workflowPath).length, homes.requestsFor(executionPath).length]).toEqual([0, 0]);
+            expect(homes.requestsFor(settingsPath)).toHaveLength(0);
             expect(attachedRunRead).not.toHaveBeenCalled();
             await act(async () => {
                 if (demand === 'open phone details') openPhoneDetails();
                 else paneRef.current!.openRight({ tabId: 'discussionDetails' });
             });
+            await vi.waitFor(() => expect(homes.requestsFor(settingsPath)).toHaveLength(1));
         }
         await vi.waitFor(() => expect(homes.requestsFor(workflowPath)
             .filter(request => (request.input as { operation?: string } | undefined)?.operation === 'list')).toHaveLength(1));
