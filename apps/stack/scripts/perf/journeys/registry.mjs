@@ -14,6 +14,24 @@ export const journeys = Object.freeze({
   idle60: { browser: { operation: 'idle60' } },
   settings: { core: true, browser: route('/settings') },
   accountSecurity: { core: true, browser: route('/settings/account/security', '[data-testid^="settings-account-security-"]') },
+  webAccountEnrollment: {
+    steps: ['create an Account from the signed-out web app', 'observe the first authenticated Home paint', 'observe enrollment committed on that Home'],
+  },
+  webRetainedAccountRestore: {
+    steps: ['sign in with the recovery key from a released backup', 'observe enrollment on the same Account and Home', 'open a retained Session'],
+  },
+  cliRetainedAccountEnrollment: {
+    steps: ['start the upgraded CLI with its retained recovery credential', 'observe the original Account and Home', 'verify durable Account enrollment and Machine readiness'],
+  },
+  terminalQrPairing: {
+    steps: ['request terminal pairing on the same Home', 'approve the QR request from a separate signed-in device', 'observe the resulting authenticated terminal'],
+  },
+  directoryPairing: {
+    steps: ['request terminal pairing through Account Directory', 'approve the request for the selected Home and Account', 'observe the resulting authenticated terminal'],
+  },
+  accountRecoveryRotation: {
+    steps: ['rotate the Account recovery key', 'observe committed rotation in Account Security', 'verify retired-device refusal and re-pair with the current key'],
+  },
   machines: { core: true, browser: route('/machines', '[data-testid="machines.index.collection:stage"]') },
   notifications: { browser: route('/settings/notifications') },
   store: { browser: route('/plugins') },
