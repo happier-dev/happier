@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { StyleSheet } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -6,6 +7,7 @@ import type { PluginConnectedAccountAuthenticationV2 } from '@happier-dev/protoc
 import type { PublicProviderOfferV1 } from '@happier-dev/protocol/plans/providerOffersV1';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { darkTheme } from '@/theme';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import { resetProviderOffersResourceForTests } from '@/hooks/server/useProviderOffers';
 import {
@@ -25,6 +27,21 @@ const openBrowser = vi.hoisted(() => vi.fn(async (_url: string) => true));
 vi.mock('@/utils/url/openExternalUrl', () => ({
   openExternalUrl: openBrowser,
 }));
+vi.mock('react-native-unistyles', async () => {
+  const { darkTheme } = await import('@/theme');
+  const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+  return createUnistylesMock({ theme: darkTheme, rt: { themeName: 'dark', colorScheme: 'dark' } });
+});
+
+function luminance(hex: string): number {
+  const channels = hex.replace('#', '').match(/.{2}/g);
+  if (!channels || channels.length !== 3) throw new Error(`Expected opaque RGB color: ${hex}`);
+  const [r, g, b] = channels.map((value) => {
+    const channel = Number.parseInt(value, 16) / 255;
+    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
 
 const service = { pluginId: 'happier.machine.railway', localId: 'railway' };
 // Railway's manifest shape: OAuth first, then the token method that names the sign-up page.
@@ -230,5 +247,20 @@ describe('ConnectedAccountSignupOffer', () => {
 
     expect(screen.findAllHostsByTestId('connect-sheet:signup')).toHaveLength(0);
     expect(offerReads).toHaveLength(0);
+  });
+
+  it('keeps the signup question readable on the dark Connect sheet', async () => {
+    await onHome(HAPPIER_CLOUD_SERVER_URL, true);
+    const screen = await render();
+    await flush();
+
+    const question = screen.findAll((node) => typeof node.type === 'string'
+      && node.props.accessibilityRole === 'header')[0];
+    expect(question).toBeDefined();
+    const foreground = StyleSheet.flatten(question.props.style)?.color ?? '#000000';
+    const background = darkTheme.colors.surface.base;
+    const bright = Math.max(luminance(foreground), luminance(background));
+    const dim = Math.min(luminance(foreground), luminance(background));
+    expect((bright + 0.05) / (dim + 0.05)).toBeGreaterThanOrEqual(4.5);
   });
 });

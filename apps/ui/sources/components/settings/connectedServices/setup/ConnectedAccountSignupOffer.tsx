@@ -56,7 +56,7 @@ export const ConnectedAccountSignupOffer = React.memo(
     const testID = 'connect-sheet:signup';
     return (
       <View style={styles.block} testID={testID}>
-        <Text variant="label" emphasis="medium" accessibilityRole="header">
+        <Text variant="label" emphasis="medium" style={styles.title} accessibilityRole="header">
           {t('connectedServicesSetup.signupQuestion')}
         </Text>
         <View style={styles.createRow}>
@@ -129,6 +129,9 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: 'center',
     columnGap: theme.space.s12,
     rowGap: theme.space.s8,
+  },
+  title: {
+    color: theme.colors.text.primary,
   },
   benefit: {
     color: theme.colors.text.primary,
