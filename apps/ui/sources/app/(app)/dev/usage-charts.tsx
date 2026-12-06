@@ -41,6 +41,7 @@ export default function UsageChartsHarness() {
     </View>
     <View style={styles.row}>
       {card('Week tide · Thursday and Friday only', <UsageWeekTideStyleBody {...props('usage_rhythm', 'h.tide-quiet', { style: 'weekTide' })} {...quietWeek} />, true)}
+      {card('Daylight · Thursday and Friday only', <UsageDaylightStyleBody {...props('usage_rhythm', 'h.daylight-quiet', { style: 'daylight' })} {...quietWeek} />, true)}
     </View>
     {card('A day in agents · Dial', <UsageDayStyleBody {...props('usage_parallel', 'h.dial')} style="dial" />)}
     {card('Score', <UsageScoreBody {...props('usage_score', 'h.score')} />)}

@@ -7,7 +7,7 @@ import { HAPPIER_DATA_METRICS } from '../../data/dataMetrics.js';
 
 import {
   UsageDecorativeSvg as Svg,
-  UsageChartColumn, UsageChartValues, resolveUsageChartInk, usageChartMix, usageChartRound as r1, usageSmoothPath,
+  UsageChartColumn, UsageChartValues, createUsageSmoothProgress, resolveUsageChartInk, usageChartMix, usageChartRound as r1, usageSmoothPath,
   useUsageChartSvgText, useUsageChartWidth, type UsageChartBaseProps, type UsageChartValuesLabels,
 } from './chartKit.js';
 
@@ -57,11 +57,10 @@ export function UsageWeekTide(props: UsageChartBaseProps & Readonly<{ model: Usa
   });
   const peakText = peak.value > 0 ? props.labels.peak(peak.row, peak.hour, peak.value) : null;
   // The peak is named beside its dot at every width, on the side its label fits between the weekday names and the
-  // drawing's right edge (72B N8, 89b N8). The label keeps the lab's place just above the dot when that box is clear,
-  // else takes the nearest baseline, down to the dot's middle or up half a line, that no drawn line crosses (89b N8:
-  // Monday's resting line through "Thu 19:00"). Where every such place touches a line, it may cross an empty weekday's
-  // resting line on its halo, as the lab does, but never a ridge (USAGE-ACCEPT 1121 #17; 78 N13, Monday's afternoon
-  // under "Wed 11:00"). A label with no place beside its dot reads as one line above the drawing.
+  // drawing's right edge (72B N8, 89b N8). It keeps the lab's place just above the dot when no drawn line passes through
+  // the label, else the nearest baseline, down to the dot's middle or up half a line, where none does: neither a ridge
+  // (USAGE-ACCEPT 1121 #17; 78 N13, Monday's afternoon under "Wed 11:00") nor an empty weekday's resting line (89b N8,
+  // Monday's line through "Thu 19:00"). A label with no clear place beside its dot reads as one line above the drawing.
   const px = axis + (peak.hour / 23) * plot;
   const fontPx = svgText.styles.body.fontSize ?? svgText.fontSize;
   const peakTextWidth = (peakText?.length ?? 0) * fontPx * HAPPIER_DATA_METRICS.averageCharacterEm;
@@ -71,25 +70,26 @@ export function UsageWeekTide(props: UsageChartBaseProps & Readonly<{ model: Usa
   const half = Math.ceil(fontPx / 2);
   const baselines = [0, ...Array.from({ length: half + 5 }, (_, index) => index + 1).flatMap((step) => step <= half ? [step, -step] : [step])]
     .map((step) => peakY - 5 + step).filter((y) => y >= fontPx + 1 && y <= lowestBaseline);
-  // Does any lane's line (or, with `ridgesOnly`, any raised part of it) pass through the box? Each hour's chord is
-  // tested over the part of it the box spans, a pixel wider all round for the smoothing between the hours.
-  const crossesLine = (from: number, to: number, baseline: number, ridgesOnly: boolean) => drawing.some(({ base, points }) => points.some((point, hour) => {
+  // Each lane's drawn curve rises or falls monotonically between two hours, so over the part of an hour the box spans
+  // it covers exactly the heights at that part's two ends.
+  const smoothProgress = createUsageSmoothProgress();
+  const crossesLine = (from: number, to: number, baseline: number) => drawing.some(({ points }) => points.some((point, hour) => {
     const next = points[hour + 1];
-    if (!next || (ridgesOnly && point[1] >= base && next[1] >= base)) return false;
-    const left = Math.max(point[0], from - 1), right = Math.min(next[0], to + 1);
+    if (!next) return false;
+    const left = Math.max(point[0], from), right = Math.min(next[0], to);
     if (left > right) return false;
-    const at = (x: number) => point[1] + (next[1] - point[1]) * (next[0] === point[0] ? 0 : (x - point[0]) / (next[0] - point[0]));
-    return Math.min(at(left), at(right)) <= baseline + 3 && Math.max(at(left), at(right)) >= baseline - fontPx - 1;
+    const at = (x: number) => point[1] + (next[1] - point[1]) * smoothProgress(next[0] === point[0] ? 0 : (x - point[0]) / (next[0] - point[0]));
+    return Math.min(at(left), at(right)) <= baseline + 2 && Math.max(at(left), at(right)) >= baseline - fontPx;
   }));
   const sides = width === null || !peakText ? [] : [
     ...(px + 7 + peakTextWidth <= width ? ['start' as const] : []),
     ...(px - 7 - peakTextWidth >= axis ? ['end' as const] : []),
   ];
-  const placement = [false, true].flatMap((ridgesOnly) => sides.flatMap((side) => {
+  const placement = sides.flatMap((side) => {
     const [from, to] = side === 'start' ? [px + 7, px + 7 + peakTextWidth] : [px - 7 - peakTextWidth, px - 7];
-    const baseline = baselines.find((y) => !crossesLine(from, to, y, ridgesOnly));
+    const baseline = baselines.find((y) => !crossesLine(from, to, y));
     return baseline === undefined ? [] : [{ side, baseline }];
-  }))[0] ?? null;
+  })[0] ?? null;
   const peakAbove = width !== null && peakText !== null && placement === null;
   const columns = Array.from({ length: 24 }, (_, hour) => props.labels.clock(hour));
   const rows = grid.map((row, index) => [props.labels.weekdays[index] ?? '', ...row.map((value) => value === null ? unknown
