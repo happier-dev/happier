@@ -1,31 +1,15 @@
 import { showAutomationHelp, WATCH_PR_COMMAND_USAGE } from './automationHelp';
 import chalk from 'chalk';
 import { randomUUID } from 'node:crypto';
-import { AutomationManualIdempotencyKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
-import { WorkflowTriggerAddRequestV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
-import { listAutomationDefinitions } from '@/api/automations';
-import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { AutomationDefinitionListResponse } from '@happier-dev/protocol';
-import {
-  sameAutomationAccountContentIdentityV1,
-  type AvailableAutomationAccountEncryptionV1,
-} from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
-import {
-  hasPrivateAutomationDefinitionDisplayCarrierV1,
-  readAutomationDefinitionDisplayV1,
-} from '@happier-dev/protocol/automations/automationDefinitionDisplayReaderV1';
+import type { AvailableAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import type { CommandContext } from '@/cli/commandRegistry';
 import { assertCommandArguments, readRawFlagValue } from '@/cli/commands/shared/argvFlags';
-import { mapUnknownErrorToControlError } from '@/cli/control/controlErrorMapping';
 import { printJsonEnvelope, wantsJson } from '@/cli/output/jsonEnvelope';
-import { readCredentials, readStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
-import { configuration } from '@/configuration';
-import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import type { StoredCredentials } from '@/persistence';
 import type { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
-import { createCliAutomationEncryptionResolver } from '@/session/actions/workflowTriggers';
-import { tryHandleApprovalRequestCreated } from '@/cli/commands/session/shared/tryHandleApprovalRequestCreated';
 import { fail } from '@happier-dev/cli-common/output';
 
 type AutomationCommandDeps = Readonly<{
@@ -43,11 +27,18 @@ type AutomationCommandDeps = Readonly<{
 }>;
 
 const DEFAULT_DEPS: AutomationCommandDeps = {
-  readCredentialsFn: (serverId) => serverId ? readStoredCredentialsForServerId(serverId) : readCredentials(),
-  listAutomationDefinitionsFn: listAutomationDefinitions,
+  readCredentialsFn: async (serverId) => {
+    const persistence = await import('@/persistence');
+    return serverId ? await persistence.readStoredCredentialsForServerId(serverId) : await persistence.readCredentials();
+  },
+  listAutomationDefinitionsFn: async (params) => (
+    await import('@/api/automations')
+  ).listAutomationDefinitions(params),
   createExecutorFn: async (params) => (await import('@/session/actions/createCliActionExecutorFromCredentials'))
     .createCliActionExecutorFromCredentials(params),
-  resolveAutomationEncryptionFn: credentials => createCliAutomationEncryptionResolver({ credentials })(),
+  resolveAutomationEncryptionFn: async (credentials) => (
+    await import('@/session/actions/workflowTriggers')
+  ).createCliAutomationEncryptionResolver({ credentials })(),
 };
 
 
@@ -67,10 +58,10 @@ function parseListArgs(args: readonly string[]): Readonly<{ cursor: string | nul
   return { cursor };
 }
 
-function parseRunArgs(args: readonly string[]): Readonly<{
+async function parseRunArgs(args: readonly string[]): Promise<Readonly<{
   automationId: string;
   idempotencyKey: string | null;
-}> {
+}>> {
   const positionals: string[] = [];
   let idempotencyKey: string | null = null;
   for (let index = 1; index < args.length; index += 1) {
@@ -95,6 +86,7 @@ function parseRunArgs(args: readonly string[]): Readonly<{
     throw new Error('Usage: happier automation run <automation-id> [--idempotency-key <key>] [--json]');
   }
   if (idempotencyKey) {
+    const { AutomationManualIdempotencyKeyV1Schema } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
     const parsedKey = AutomationManualIdempotencyKeyV1Schema.safeParse(idempotencyKey);
     if (!parsedKey.success) {
       throw new Error('--idempotency-key must be NFC-normalized and at most 191 UTF-8 bytes');
@@ -104,7 +96,7 @@ function parseRunArgs(args: readonly string[]): Readonly<{
   return { automationId: positionals[0], idempotencyKey };
 }
 
-function parseWatchPrArgs(args: readonly string[]) {
+async function parseWatchPrArgs(args: readonly string[]) {
   const usage = `Usage: ${WATCH_PR_COMMAND_USAGE}`;
   assertCommandArguments(args, {
     usage, startIndex: 1, booleanFlags: ['--json', '--once'],
@@ -114,6 +106,7 @@ function parseWatchPrArgs(args: readonly string[]) {
   if (!args.includes('--once') || date === null || !/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/u.test(date)) {
     throw new Error(usage);
   }
+  const { WorkflowTriggerAddRequestV1Schema } = await import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1');
   const parsed = WorkflowTriggerAddRequestV1Schema.safeParse({
     lifetimeSession: { sessionId: readRawFlagValue(args, '--session') },
     workflow: readRawFlagValue(args, '--workflow'),
@@ -129,6 +122,13 @@ async function materializeAutomationListDisplays(
   resolveEncryption: (credentials: StoredCredentials) => Promise<AvailableAutomationAccountEncryptionV1>,
   credentials: StoredCredentials,
 ): Promise<AutomationDefinitionListResponse> {
+  const [
+    { hasPrivateAutomationDefinitionDisplayCarrierV1, readAutomationDefinitionDisplayV1 },
+    { sameAutomationAccountContentIdentityV1 },
+  ] = await Promise.all([
+    import('@happier-dev/protocol/automations/automationDefinitionDisplayReaderV1'),
+    import('@happier-dev/protocol/automations/automationAccountCurrentnessV1'),
+  ]);
   if (!result.automations.some(hasPrivateAutomationDefinitionDisplayCarrierV1)) return result;
   const opened = await resolveEncryption(credentials);
   const automations = result.automations.map(automation => {
@@ -194,8 +194,12 @@ export async function handleAutomationCommand(
   }
 
   const invocation = subcommand === 'watch-pr'
-    ? { action: WORKFLOW_TRIGGER_ADD_ACTION_ID, input: parseWatchPrArgs(args), kind: 'automation_watch_pr' as const }
-    : { action: 'workflow.trigger.run_now' as const, input: parseRunArgs(args), kind: 'automation_run' as const };
+    ? { action: WORKFLOW_TRIGGER_ADD_ACTION_ID, input: await parseWatchPrArgs(args), kind: 'automation_watch_pr' as const }
+    : { action: 'workflow.trigger.run_now' as const, input: await parseRunArgs(args), kind: 'automation_run' as const };
+  const [{ configuration }, { resolveServerHttpBaseUrl }] = await Promise.all([
+    import('@/configuration'),
+    import('@/api/client/serverHttpBaseUrl'),
+  ]);
   const serverId = configuration.activeServerId;
   const serverApiUrl = resolveServerHttpBaseUrl();
   const credentials = await deps.readCredentialsFn(serverId);
@@ -213,6 +217,10 @@ export async function handleAutomationCommand(
     throw Object.assign(new Error(outcome.error), { code: outcome.errorCode, actionFailure: true,
       ...(outcome.details === undefined ? {} : { details: outcome.details }) });
   }
+  const [{ tryHandleApprovalRequestCreated }, { WorkflowActionOutputSchemasV1 }] = await Promise.all([
+    import('@/cli/commands/session/shared/tryHandleApprovalRequestCreated'),
+    import('@happier-dev/protocol/workflows/actionsV1'),
+  ]);
   if (await tryHandleApprovalRequestCreated({ envelopeKind: invocation.kind, json: wantsJson(args), result: outcome.result })) return;
   if (invocation.kind === 'automation_watch_pr') {
     const receipt = WorkflowActionOutputSchemasV1[WORKFLOW_TRIGGER_ADD_ACTION_ID].parse(outcome.result);
@@ -237,6 +245,7 @@ export async function handleAutomationCliCommand(context: CommandContext): Promi
     await handleAutomationCommand(args);
   } catch (error) {
     if (wantsJson(args)) {
+      const { mapUnknownErrorToControlError } = await import('@/cli/control/controlErrorMapping');
       const mapped = mapUnknownErrorToControlError(error);
       const failure = error !== null && typeof error === 'object' && 'actionFailure' in error && error.actionFailure === true
         && 'code' in error && typeof error.code === 'string' ? error : null;

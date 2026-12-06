@@ -1,10 +1,8 @@
 
 import type { CommandContext } from '@/cli/commandRegistry';
-import { mapUnknownErrorToControlError } from '@/cli/control/controlErrorMapping';
 import { wantsJson, printJsonEnvelope } from '@/cli/output/jsonEnvelope';
 
 import { showProfilesHelp } from './profiles/help';
-import { runProfilesSubcommand } from './profiles/subcommands';
 import { fail } from '@happier-dev/cli-common/output';
 
 export async function handleProfilesCommand(args: string[]): Promise<void> {
@@ -23,6 +21,7 @@ export async function handleProfilesCommand(args: string[]): Promise<void> {
       return;
     }
 
+    const { runProfilesSubcommand } = await import('./profiles/subcommands');
     const handled = await runProfilesSubcommand(subcommand, args);
     if (handled) {
       return;
@@ -31,6 +30,7 @@ export async function handleProfilesCommand(args: string[]): Promise<void> {
     throw new Error(`Unknown profiles subcommand: ${subcommand}`);
   } catch (error) {
     if (!json) throw error;
+    const { mapUnknownErrorToControlError } = await import('@/cli/control/controlErrorMapping');
     const mapped = mapUnknownErrorToControlError(error);
     await printJsonEnvelope(
       {
@@ -58,6 +58,7 @@ export async function handleProfilesCliCommand(context: CommandContext): Promise
     await handleProfilesCommand(args);
   } catch (error) {
     if (json) {
+      const { mapUnknownErrorToControlError } = await import('@/cli/control/controlErrorMapping');
       const mapped = mapUnknownErrorToControlError(error);
       await printJsonEnvelope(
         {

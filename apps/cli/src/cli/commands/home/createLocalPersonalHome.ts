@@ -24,7 +24,6 @@ import {
   writeCredentialsTokenOnlyForServerId,
 } from '@/persistence';
 import { adoptServerProfileHomeConnectionDescriptor, getServerProfile, useServerProfile } from '@/server/serverProfiles';
-import { getLiveSystemTasksRunnerAdapter } from '@/capabilities/systemTasks/liveSystemTasksRunner';
 import {
   readProtectedLocalStateFile,
   removeProtectedLocalStateFile,
@@ -32,7 +31,7 @@ import {
 } from '@/utils/fs/protectedLocalState';
 
 import { runSystemTaskToCompletion } from '../systemTaskCliRunner';
-import { handleSetupCommand } from '../setup';
+import type { handleSetupCommand } from '../setup';
 
 type RuntimeTarget = Readonly<{ channel: 'stable' | 'preview' | 'dev'; mode: 'user' | 'system' }>;
 
@@ -150,6 +149,7 @@ export async function createLocalPersonalHome(
       prepared.payloadRoot,
       `${getFirstPartyComponentCatalogEntry('happier-server').binaryRelativePath}${process.platform === 'win32' ? '.exe' : ''}`,
     );
+    const { getLiveSystemTasksRunnerAdapter } = await import('@/capabilities/systemTasks/liveSystemTasksRunner');
     const runner = getLiveSystemTasksRunnerAdapter({ personalHomeRuntime: runtime });
     let completedDescriptor: HomeConnectionDescriptorV1 | undefined;
     let observedServerIdentityId = '';
@@ -301,7 +301,8 @@ export async function reconcileCreatedPersonalHome(
 ): Promise<void> {
   await (deps.useProfile ?? useServerProfile)(profileId);
   (deps.reload ?? reloadConfiguration)();
-  await (deps.runSetup ?? handleSetupCommand)(
+  const runSetup = deps.runSetup ?? (await import('../setup')).handleSetupCommand;
+  await runSetup(
     [
       '--server', profileId, '--skip-providers', '--yes',
       ...(deps.replaceServices === true ? ['--replace-services'] : []),

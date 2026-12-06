@@ -1,7 +1,6 @@
 import type { SystemTaskJsonObject, SystemTaskJsonValue } from '@happier-dev/protocol';
 import { GuestCliIdentityV1Schema } from '@happier-dev/protocol/features';
 import type { HostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/types';
-import { readHostAdmittedReviewedParentV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { MachineEnrollmentCorrelationV1Schema, ManagedEnrollmentMachineMetadataV1Schema, type MachineEnrollmentCorrelationV1, type ManagedEnrollmentMachineMetadataV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { MachinePublishedMetadataV1Schema, DeploymentAppMachineBindingV1Schema, type DeploymentAppMachineBindingV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { ManagedMachineEnrollmentIdentityV1Schema, type ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -915,7 +914,9 @@ async function runRemoteMachineBootstrapRecipe({
 }: RemoteMachineBootstrapRecipeParams) {
   // The host-issued Create or Retry admission covers its managed pairing.
   // A correlation, a projected parent or a public task option cannot grant it.
-  const reviewedActionId = readHostAdmittedReviewedParentV1(reviewedChild)?.actionId;
+  const reviewedActionId = reviewedChild
+    ? (await import('@happier-dev/protocol/actions/executor/deploymentRoleChild')).readHostAdmittedReviewedParentV1(reviewedChild)?.actionId
+    : undefined;
   const requireLocalApproval = !approveAdmittedEnrollmentRequest && (!parsedRemote.managedEnrollment
     || (reviewedActionId !== 'machines.managed.acquire' && reviewedActionId !== 'machines.managed.bootstrap.retry'));
   let deadlineMs: number | undefined;

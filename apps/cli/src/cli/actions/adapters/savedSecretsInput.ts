@@ -1,14 +1,8 @@
 import { Buffer } from 'node:buffer';
 import type { ActionExecuteResult, ActionId } from '@happier-dev/protocol';
-import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { personalSavedSecretResourceMutationActionIdV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
-import { SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { parseSavedSecretPasskeyImportV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries/registryActionsV1';
-import { readMissingActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
+import { readMissingActionSecretInputPaths, readActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { writeInputPath } from '@happier-dev/protocol/inputs/inputFieldRuntime';
-import { readActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { buildFlagIndex, type ActionCliParseTarget } from '../fieldFlags';
 import { ACTION_CLI_WHOLE_INPUT_FLAG } from '../flags';
 import { promptInput, isInteractiveTerminal } from '@/terminal/prompts/promptInput';
@@ -133,6 +127,10 @@ async function readSecretValue(signal?: AbortSignal): Promise<string> {
 }
 
 async function resolveSecretRef(execute: ReadAction, identifier: string): Promise<string> {
+  const [{ SharedSavedSecretListOutputV1Schema }, { parseSavedSecretRefV1 }] = await Promise.all([
+    import('@happier-dev/protocol/account/settings/savedSecretResourceActionsV1'),
+    import('@happier-dev/protocol/account/settings/savedSecretReferenceV1'),
+  ]);
   const parsed = SharedSavedSecretListOutputV1Schema.safeParse(await readMetadata(execute, 'secrets.shared.list'));
   if (!parsed.success) invalid('Saved Secret metadata is unavailable.');
   const entries = parsed.data.resources.filter(entry => 'ref' in entry);
@@ -172,11 +170,13 @@ export async function prepareSavedSecretsCliInput(params: Readonly<{
     let exported: unknown;
     try { exported = JSON.parse(value); }
     catch { throw new SavedSecretsInputFailure({ errorCode: 'input_invalid' }); }
+    const { parseSavedSecretPasskeyImportV1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceContentV1');
     const parsed = parseSavedSecretPasskeyImportV1({ format: passkeyFormat, value: exported });
     if (parsed.status !== 'ready') throw new SavedSecretsInputFailure({ errorCode: parsed.status });
     return { ...ordinaryInput, kind: 'other', source: parsed.source };
   }
   if (actionId === 'secrets.update' || actionId === 'secrets.delete') {
+    const { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } = await import('@happier-dev/protocol/account/settings/personalSavedSecretActionsV1');
     const parsed = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.list'].safeParse(await readMetadata(execute, 'secrets.list'));
     if (!parsed.success) invalid('Saved Secret metadata is unavailable.');
     const secret = selectUnique(matchPersonalSavedSecretMetadata(parsed.data.secrets, input.secretId), 'Saved Secret');
@@ -197,6 +197,7 @@ export async function prepareSavedSecretsCliInput(params: Readonly<{
   if (typeof npmProfile === 'string') canonical.npmRegistryProfileId = npmProfile;
   else if (clearNpmProfile === true) canonical.npmRegistryProfileId = null;
   if (actionId === 'registries.sources.token.set') {
+    const { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } = await import('@happier-dev/protocol/registries/registryActionsV1');
     const parsed = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.list'].safeParse(await readMetadata(execute, 'registries.sources.list'));
     if (!parsed.success) invalid('Registry source metadata is unavailable.');
     const ids = parsed.data.sources.filter(source => source.id === input.sourceId);

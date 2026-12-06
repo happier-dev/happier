@@ -12,7 +12,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { ActionDefinitionV1, ActionExecuteResult, ActionSpec, SignedRootActionId } from '@happier-dev/protocol';
 import { ActionApprovalRequestCreatedResultSchema, parseActionExecuteFailure, withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { formatCliActionFailureText, normalizeCliActionThrownError, projectCliActionFailure, throwCliActionFailure as throwActionFailure } from './session/shared/normalizeActionExecuteResult';
+import { throwCliActionFailure as throwActionFailure } from './session/shared/cliActionFailureError';
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
 import { ACTION_CLI_PROJECT_TARGET_VALUE_FLAGS, readActionCliExecutionTarget } from '@/cli/actions/executionTarget';
 import { finiteActionExitCode, supportsFiniteActionOutcome, readFiniteActionOperationAddress, readFiniteActionOutcome } from '@/cli/actions/finiteOutcome';
@@ -687,6 +687,11 @@ export async function handleActionsCommand(
   const requestId = args[0] === 'invoke' ? readRawFlagValue(args, ACTION_CLI_REQUEST_ID_FLAG) ?? randomUUID() : undefined;
   try { await execute(args, { ...DEFAULT_DEPS, ...deps }, signal, requestId); }
   catch (error) {
+    const {
+      formatCliActionFailureText,
+      normalizeCliActionThrownError,
+      projectCliActionFailure,
+    } = await import('./session/shared/normalizeActionExecuteResult');
     const candidate = error instanceof Error ? error as ActionCommandError : null;
     const mapped = error instanceof SavedSecretsInputFailure
       ? { failure: { ...error.failure, errorMessage: error.message }, unexpected: false }

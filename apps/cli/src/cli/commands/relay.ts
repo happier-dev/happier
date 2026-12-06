@@ -1,10 +1,6 @@
 import type { CommandContext } from '@/cli/commandRegistry';
 import { wantsJson, printJsonEnvelope } from '@/cli/output/jsonEnvelope';
-import { mapUnknownErrorToControlError } from '@/cli/control/controlErrorMapping';
 import { errorFrame } from '@happier-dev/cli-common/output';
-
-import { showRelayHelp } from './relay/help';
-import { runRelaySubcommand } from './relay/subcommands';
 
 function isArgumentUsageError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
@@ -28,10 +24,11 @@ export async function handleRelayCommand(args: string[], signal?: AbortSignal): 
 
   try {
     if (!subcommand || subcommand === 'help' || subcommand === '--help' || subcommand === '-h') {
-      showRelayHelp();
+      (await import('./relay/help')).showRelayHelp();
       return;
     }
 
+    const { runRelaySubcommand } = await import('./relay/subcommands');
     const handled = await runRelaySubcommand(subcommand, args, {
       selectionMutationMode: 'standalone',
       ...(signal ? { signal } : {}),
@@ -43,6 +40,7 @@ export async function handleRelayCommand(args: string[], signal?: AbortSignal): 
     throw new Error(`Unknown relay subcommand: ${subcommand}`);
   } catch (error) {
     if (!json) throw error;
+    const { mapUnknownErrorToControlError } = await import('@/cli/control/controlErrorMapping');
     const mapped = mapUnknownErrorToControlError(error);
     await printJsonEnvelope(
       {
@@ -70,6 +68,7 @@ export async function handleRelayCliCommand(context: CommandContext): Promise<vo
     await handleRelayCommand(args, context.signal);
   } catch (error) {
     if (json) {
+      const { mapUnknownErrorToControlError } = await import('@/cli/control/controlErrorMapping');
       const mapped = mapUnknownErrorToControlError(error);
       await printJsonEnvelope(
         {
@@ -83,7 +82,7 @@ export async function handleRelayCliCommand(context: CommandContext): Promise<vo
     }
     console.error(errorFrame(error instanceof Error ? error.message : 'Unknown error'));
     if (isArgumentUsageError(error)) {
-      showRelayHelp();
+      (await import('./relay/help')).showRelayHelp();
     }
     if (process.env.DEBUG) console.error(error);
     process.exitCode = typeof process.exitCode === 'number' && process.exitCode > 1 ? process.exitCode : 1;

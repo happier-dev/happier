@@ -1,11 +1,8 @@
 
 import type { CommandContext } from '@/cli/commandRegistry';
 import { wantsJson, printJsonEnvelope } from '@/cli/output/jsonEnvelope';
-import { mapUnknownErrorToControlError } from '@/cli/control/controlErrorMapping';
-import { TailscaleCommandError } from '@happier-dev/cli-common/tailscale';
 
 import { showServerHelp } from './server/help';
-import { runServerSubcommand } from './server/subcommands';
 import { fail } from '@happier-dev/cli-common/output';
 
 export async function handleServerCommand(args: string[]): Promise<void> {
@@ -30,6 +27,7 @@ export async function handleServerCommand(args: string[]): Promise<void> {
       return;
     }
 
+    const { runServerSubcommand } = await import('./server/subcommands');
     const handled = await runServerSubcommand(subcommand, args, {
       selectionMutationMode: 'standalone',
     });
@@ -40,6 +38,7 @@ export async function handleServerCommand(args: string[]): Promise<void> {
     throw new Error(`Unknown server subcommand: ${subcommand}`);
   } catch (error) {
     if (!json) throw error;
+    const { mapUnknownErrorToControlError } = await import('@/cli/control/controlErrorMapping');
     const mapped = mapUnknownErrorToControlError(error);
     await printJsonEnvelope(
       {
@@ -72,6 +71,7 @@ export async function handleServerCliCommand(context: CommandContext): Promise<v
     await handleServerCommand(args);
   } catch (error) {
     if (json) {
+      const { mapUnknownErrorToControlError } = await import('@/cli/control/controlErrorMapping');
       const mapped = mapUnknownErrorToControlError(error);
       await printJsonEnvelope(
         {
@@ -85,7 +85,10 @@ export async function handleServerCliCommand(context: CommandContext): Promise<v
     }
     console.error(fail(error instanceof Error ? error.message : 'Unknown error'));
     showServerHelp();
-    if (process.env.DEBUG && !(error instanceof TailscaleCommandError && error.failure)) console.error(error);
+    if (process.env.DEBUG) {
+      const { TailscaleCommandError } = await import('@happier-dev/cli-common/tailscale');
+      if (!(error instanceof TailscaleCommandError && error.failure)) console.error(error);
+    }
     process.exitCode = typeof process.exitCode === 'number' && process.exitCode > 1 ? process.exitCode : 1;
   }
 }

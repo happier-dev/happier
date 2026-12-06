@@ -6,20 +6,11 @@ import { projectSessionHandoffFailureDetails } from '@happier-dev/protocol/actio
 import { SessionGoalControlFailureV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { mapUnknownErrorToControlError } from '@/cli/control/controlErrorMapping';
 
+import { CliActionFailureError, throwCliActionFailure } from './cliActionFailureError';
 import { projectCliActionFailure, resolveActionFailureMessage, type CliActionFailure } from './projectCliActionFailure';
 
 export { projectCliActionFailure, type CliActionFailure } from './projectCliActionFailure';
-
-class CliActionFailureError extends Error {
-  constructor(readonly actionFailure: ActionExecuteFailure, message: string) {
-    super(message);
-  }
-}
-
-/** Retain the owning failure intact until the command's single output boundary. */
-export function throwCliActionFailure(failure: ActionExecuteFailure, message = failure.error): never {
-  throw new CliActionFailureError(failure, message);
-}
+export { throwCliActionFailure };
 
 export type NormalizedCliActionExecuteResult =
   | Readonly<{

@@ -20,7 +20,6 @@ import {
   runManagedCliUpdate,
 } from '@happier-dev/cli-common/firstPartyRuntime';
 import type { FirstPartyComponentId } from '@happier-dev/cli-common/firstPartyRuntime';
-import { SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks';
 import { cmd, createStepPrinter, fail } from '@happier-dev/cli-common/output';
 import {
   compareVersions,
@@ -426,6 +425,7 @@ async function cmdInternalInstallPayload(argv: string[], rawArgv: readonly strin
         if (!installedVersion) throw new Error('The installed CLI did not report a version.');
       }
     } catch (error) {
+      const { SystemTaskExecutionError } = await import('@happier-dev/cli-common/systemTasks');
       throw new SystemTaskExecutionError('guest_cli_version_unavailable',
         'The installed guest CLI version could not be read; installation was not changed.', { cause: error });
     }

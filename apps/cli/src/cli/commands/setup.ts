@@ -2,8 +2,6 @@ import { readMachineRegistration } from '@/daemon/machineIdentity/machineRegistr
 import { buildSetupHelpPage } from './setupHelp';
 import { hostname } from 'node:os';
 
-import { spawnHappyCLI } from '@/utils/spawnHappyCLI';
-
 import type { CommandContext } from '@/cli/commandRegistry';
 import { wantsJson, printJsonEnvelope } from '@/cli/output/jsonEnvelope';
 import {
@@ -20,7 +18,7 @@ import {
 } from '@happier-dev/cli-common/output';
 import { isInteractiveTerminal, promptInput } from '@/terminal/prompts/promptInput';
 import { promptMultipleChoice } from '@/terminal/prompts/promptMultipleChoice';
-import { runCliAccountServiceSetupEntry } from '@/auth/accountService/cliAccountServiceSetupEntry';
+import type { runCliAccountServiceSetupEntry } from '@/auth/accountService/cliAccountServiceSetupEntry';
 import { isLoopbackServerHost } from '@/server/serverUrlClassification';
 import { readSettings, readStoredCredentials } from '@/persistence';
 import { resolveActiveServerAuthReadiness } from '@/auth/resolveActiveServerAuthReadiness';
@@ -49,15 +47,10 @@ import {
 } from './setupDecision';
 
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
-import {
+import type {
     readBackgroundServiceSetupGuidance,
-    resolveBackgroundServiceSetupGuidance,
-    resolveBackgroundServiceSetupReconciliationDisposition,
-    type BackgroundServiceSetupGuidance,
-    type BackgroundServiceSetupGuidanceCancellationReason,
-    formatBackgroundServiceReleaseChannelSwitchPrompt,
-    formatBackgroundServiceManualRelayTakeoverPrompt,
-    formatBackgroundServiceReplacementPrompt,
+    BackgroundServiceSetupGuidance,
+    BackgroundServiceSetupGuidanceCancellationReason,
 } from '@happier-dev/cli-common/systemTasks';
 
 
@@ -236,6 +229,7 @@ async function runHappyCliStep(
     args: readonly string[],
     opts?: Readonly<{ env?: NodeJS.ProcessEnv; signal?: AbortSignal }>,
 ): Promise<number> {
+    const { spawnHappyCLI } = await import('@/utils/spawnHappyCLI');
     const child = spawnHappyCLI([...args], {
         stdio: 'inherit',
         env: opts?.env,
@@ -252,6 +246,7 @@ async function runHappyCliStepQuiet(
     args: readonly string[],
     opts?: Readonly<{ env?: NodeJS.ProcessEnv; signal?: AbortSignal }>,
 ): Promise<number> {
+    const { spawnHappyCLI } = await import('@/utils/spawnHappyCLI');
     const child = spawnHappyCLI([...args], { stdio: 'ignore', env: opts?.env, signal: opts?.signal, shell: false });
     return await new Promise<number>((resolve) => {
         child.once('exit', (code) => resolve(typeof code === 'number' ? code : 1));
@@ -427,6 +422,10 @@ async function continueSetupForSelectedHome(input: Readonly<{
             serviceTarget: { targetMode: 'default-following', followedServerId: configuration.activeServerId },
         });
 
+        const {
+            resolveBackgroundServiceSetupGuidance,
+            resolveBackgroundServiceSetupReconciliationDisposition,
+        } = await import('@happier-dev/cli-common/systemTasks');
         const interactiveGuidance = input.isInteractiveTerminalFn();
         const guidanceDecision = await resolveBackgroundServiceSetupGuidance({
             guidance,
@@ -605,11 +604,13 @@ export async function handleSetupCommand(
     const applyResolvedServerSelectionNonFocusingFn = deps.applyResolvedServerSelectionNonFocusingFn
         ?? applyResolvedServerSelectionNonFocusing;
     const resolveServerSelectionFromArgsFn = deps.resolveServerSelectionFromArgs ?? resolveServerSelectionFromArgs;
-    const readBackgroundServiceSetupGuidanceFn = deps.readBackgroundServiceSetupGuidanceFn ?? readBackgroundServiceSetupGuidance;
+    const readBackgroundServiceSetupGuidanceFn: typeof readBackgroundServiceSetupGuidance = deps.readBackgroundServiceSetupGuidanceFn
+        ?? (async (params) => await (await import('@happier-dev/cli-common/systemTasks')).readBackgroundServiceSetupGuidance(params));
     const writeDefaultManagedReleaseChannelFn = deps.writeDefaultManagedReleaseChannelFn ?? writeDefaultManagedReleaseChannel;
     const syncInstalledFirstPartyShimsFn = deps.syncInstalledFirstPartyShimsFn ?? syncInstalledFirstPartyShims;
     const listInstalledAgentIdsFn = deps.listInstalledAgentIdsFn ?? listInstalledAgentIds;
-    const runAccountServiceHomeEntryFn = deps.runAccountServiceHomeEntryFn ?? runCliAccountServiceSetupEntry;
+    const runAccountServiceHomeEntryFn: typeof runCliAccountServiceSetupEntry = deps.runAccountServiceHomeEntryFn
+        ?? (async (params) => await (await import('@/auth/accountService/cliAccountServiceSetupEntry')).runCliAccountServiceSetupEntry(params));
     const parseHomeTargetArgsFn = deps.parseHomeTargetArgsFn ?? parseCliHomeTargetArgs;
     const resolveHomeTargetFn = deps.resolveHomeTargetFn ?? resolveCliHomeTarget;
     const resolveCurrentHomeTargetFn = deps.resolveCurrentHomeTargetFn ?? resolveCurrentCliHomeTarget;
@@ -1381,6 +1382,7 @@ async function promptForSetupReleaseChannelSwitch(params: Readonly<{
     promptInputFn: typeof promptInput;
     guidance: BackgroundServiceSetupGuidance;
 }>): Promise<boolean> {
+    const { formatBackgroundServiceReleaseChannelSwitchPrompt } = await import('@happier-dev/cli-common/systemTasks');
     const answer = (await params.promptInputFn(
         `${formatBackgroundServiceReleaseChannelSwitchPrompt(params.guidance)} [Y/n] `,
     )).trim().toLowerCase();
@@ -1391,6 +1393,7 @@ async function promptForSetupServiceReplacement(params: Readonly<{
     promptInputFn: typeof promptInput;
     guidance: BackgroundServiceSetupGuidance;
 }>): Promise<boolean> {
+    const { formatBackgroundServiceReplacementPrompt } = await import('@happier-dev/cli-common/systemTasks');
     const answer = (await params.promptInputFn(
         `${formatBackgroundServiceReplacementPrompt(params.guidance)} [Y/n] `,
     )).trim().toLowerCase();
@@ -1401,6 +1404,7 @@ async function promptForSetupManualRelayTakeover(params: Readonly<{
     promptInputFn: typeof promptInput;
     guidance: BackgroundServiceSetupGuidance;
 }>): Promise<boolean> {
+    const { formatBackgroundServiceManualRelayTakeoverPrompt } = await import('@happier-dev/cli-common/systemTasks');
     const answer = (await params.promptInputFn(
         `${formatBackgroundServiceManualRelayTakeoverPrompt(params.guidance)} [Y/n] `,
     )).trim().toLowerCase();

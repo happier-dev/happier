@@ -3,7 +3,6 @@ import { errorFrame } from '@happier-dev/cli-common/output';
 
 import type { CommandContext } from '@/cli/commandRegistry';
 import { printJsonEnvelope, wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
-import { createCliCapabilitiesService } from '@/rpc/handlers/capabilities';
 
 
 
@@ -38,6 +37,7 @@ export async function handleCapabilitiesCliCommand(context: CommandContext): Pro
       return;
     }
 
+    const { createCliCapabilitiesService } = await import('@/rpc/handlers/capabilities');
     const service = await createCliCapabilitiesService();
     const data = service.describe();
 

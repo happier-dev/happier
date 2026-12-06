@@ -9,8 +9,6 @@ import {
   type ServerProfile,
 } from '@/server/serverProfiles';
 import { buildMissingLocalRelayError, resolveLocalRelay } from '@/utils/localRelay';
-import { resolveInstalledDaemonServiceInventoryForCurrentRelay } from '@/daemon/ownership/daemonServiceInventory';
-import { resolveDaemonServiceCliRuntimeFromEnv, runDaemonServiceCliCommand } from '@/daemon/service/cli';
 import { getReleaseRingPublicLabel } from '@happier-dev/release-runtime/releaseRings';
 
 import {
@@ -20,17 +18,9 @@ import {
   isInteractiveTerminal,
   normalizeUrlOrThrow,
 } from '../server/commandUtilities';
-import {
-  completeServerSelectionMutation,
-  type ServerSelectionMutationMode,
-} from '../backgroundServiceFollowUp';
+import type { ServerSelectionMutationMode } from '../backgroundServiceFollowUp';
 
 import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
-
-import { runRelayHostSubcommand } from './host';
-import { runRelayAccessSubcommand } from './access';
-import { handleAuthCommand } from '../auth';
-import { handleDaemonCliCommand } from '../daemon';
 
 type RelaySetJsonResult = Readonly<{
   serverId: string;
@@ -325,6 +315,7 @@ async function cmdSet(args: string[], options: CmdSetOptions = {}): Promise<void
 
   // Saving a profile changes nothing for a running daemon; activating one does.
   if (used) {
+    const { completeServerSelectionMutation } = await import('../backgroundServiceFollowUp');
     await completeServerSelectionMutation({
       mode: options.selectionMutationMode ?? 'standalone',
       interactive: isInteractiveTerminal(),
@@ -355,6 +346,7 @@ async function cmdAuth(args: string[]): Promise<void> {
   await cmdSet([match.url, '--use'], { silent: true });
   const active = await getActiveServerProfile();
   await withRelayProfileEnv(active, async () => {
+    const { handleAuthCommand } = await import('../auth');
     if (json) {
       await redirectConsoleLogToStderr(async () => {
         await handleAuthCommand(['login', ...passThrough]);
@@ -388,12 +380,20 @@ async function cmdStartDaemon(args: string[]): Promise<void> {
   await cmdSet([match.url, '--use'], { silent: true });
   const active = await getActiveServerProfile();
   await withRelayProfileEnv(active, async () => {
+    const [
+      { resolveDaemonServiceCliRuntimeFromEnv, runDaemonServiceCliCommand },
+      { resolveInstalledDaemonServiceInventoryForCurrentRelay },
+    ] = await Promise.all([
+      import('@/daemon/service/cli'),
+      import('@/daemon/ownership/daemonServiceInventory'),
+    ]);
     const runtime = resolveDaemonServiceCliRuntimeFromEnv({ mode: 'user', systemUser: '' });
     const installed = await resolveInstalledDaemonServiceInventoryForCurrentRelay(runtime).catch(() => [] as const);
     if (installed.length > 0) {
       await runDaemonServiceCliCommand({ argv: ['start', ...passThrough], commandPath: 'happier service' });
       return;
     }
+    const { handleDaemonCliCommand } = await import('../daemon');
     await handleDaemonCliCommand({
       args: ['daemon', 'start', ...passThrough],
       rawArgv: process.argv,
@@ -430,10 +430,10 @@ export async function runRelaySubcommand(
       await cmdAuth(args.slice(1));
       return true;
     case 'host':
-      await runRelayHostSubcommand(args.slice(1), options);
+      await (await import('./host')).runRelayHostSubcommand(args.slice(1), options);
       return true;
     case 'access':
-      await runRelayAccessSubcommand(args.slice(1), options);
+      await (await import('./access')).runRelayAccessSubcommand(args.slice(1), options);
       return true;
     default:
       return false;

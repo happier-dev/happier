@@ -5,7 +5,8 @@ import { AccountDirectoryCapabilitiesSchema } from '@happier-dev/protocol/featur
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
-import { OpenedAccountDirectoryHomeEntryV1Schema, type AccountDirectoryHomeEntryV1, type HomeSignInServicePolicyV1, type OpenedAccountDirectoryHomeEntryV1 } from '@happier-dev/protocol';
+import { OpenedAccountDirectoryHomeEntryV1Schema, type OpenedAccountDirectoryHomeEntryV1 } from '@happier-dev/protocol/auth/openedAccountDirectoryHome';
+import type { AccountDirectoryHomeEntryV1, HomeSignInServicePolicyV1 } from '@happier-dev/protocol';
 import {
   observeAccountServiceHomeApproval,
   openDirectoryHomeLoginToken,
@@ -28,7 +29,6 @@ import { resolveHappyHomeDirFromEnvironment } from '@happier-dev/cli-common/agen
 import { createStepPrinter } from '@happier-dev/cli-common/output';
 
 import { openCliPrivateLabel } from '@/api/privateLabels';
-import { registerMachineWithAuthenticatedHomeRuntime } from '@/ui/auth';
 import { promptInput, promptSecretInput } from '@/terminal/prompts/promptInput';
 import { promptMultipleChoice } from '@/terminal/prompts/promptMultipleChoice';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -755,6 +755,7 @@ export async function runCliAccountServiceSetupEntry(
           }
           try {
             await runWithServerProfileSelection(inputValue.profileId, async () => {
+              const { registerMachineWithAuthenticatedHomeRuntime } = await import('@/ui/auth');
               await registerMachineWithAuthenticatedHomeRuntime({
                 credentials: committed,
                 forceNew: true,

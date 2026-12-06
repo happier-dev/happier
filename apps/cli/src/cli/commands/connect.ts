@@ -18,21 +18,15 @@ import {
 } from '@happier-dev/cli-common/output';
 
 import type { CommandContext } from '@/cli/commandRegistry';
-import { tryHandleApprovalRequestCreated } from '@/cli/commands/session/shared/tryHandleApprovalRequestCreated';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { parseOauthRedirectPaste } from '@/cloud/parseOauthRedirectPaste';
-import { readStoredCredentials } from '@/persistence';
 import { promptInput, promptSecretInput } from '@/terminal/prompts/promptInput';
 import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
-import { ensureMachineIdForCredentials } from '@/ui/auth';
 import { openBrowser } from '@/ui/openBrowser';
 import { delay } from '@/utils/time';
 
-import {
-  createConnectedAccountDaemonClient,
-  type ConnectedAccountDaemonClient,
-} from './connect/connectedAccountDaemonClient';
+import type { ConnectedAccountDaemonClient } from './connect/connectedAccountDaemonClient';
 import { parseConnectArgs, type ConnectParsedOptions } from './connect/parseConnectArgs';
 import { resolveConnectNativeImportIntent } from './connect/resolveConnectNativeImportIntent';
 
@@ -112,12 +106,17 @@ function findTarget(
 async function createDaemonClient(signal?: AbortSignal, yes = false): Promise<ConnectedAccountDaemonClient> {
   const serverId = configuration.activeServerId;
   const serverHttpBaseUrl = resolveServerHttpBaseUrl();
+  const { readStoredCredentials } = await import('@/persistence');
   const credentials = await readStoredCredentials({ serverId });
   if (!credentials) {
     throw new Error(
       `Not authenticated with Happier. Run ${cmd('happier auth login')} first.`,
     );
   }
+  const [{ ensureMachineIdForCredentials }, { createConnectedAccountDaemonClient }] = await Promise.all([
+    import('@/ui/auth'),
+    import('./connect/connectedAccountDaemonClient'),
+  ]);
   const { machineId } = await ensureMachineIdForCredentials(credentials);
   let confirmed = yes;
   return createConnectedAccountDaemonClient({ credentials, serverId, serverHttpBaseUrl, machineId, ...(signal ? { signal } : {}),
@@ -876,8 +875,10 @@ export async function handleConnectCliCommand(
   try {
     await handleConnectCommand(context.args.slice(1), context.signal);
   } catch (error) {
-    if (error && typeof error === 'object' && 'details' in error
-      && await tryHandleApprovalRequestCreated({ envelopeKind: 'connect', json: false, result: error.details })) return;
+    if (error && typeof error === 'object' && 'details' in error) {
+      const { tryHandleApprovalRequestCreated } = await import('@/cli/commands/session/shared/tryHandleApprovalRequestCreated');
+      if (await tryHandleApprovalRequestCreated({ envelopeKind: 'connect', json: false, result: error.details })) return;
+    }
     console.error(
       errorFrame(error instanceof Error ? error.message : 'Unknown error'),
     );
