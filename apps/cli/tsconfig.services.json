@@ -1943,7 +1943,6 @@
     "src/daemon/memory/transcript/contentPolicy.ts",
     "src/daemon/memory/transcript/coveragePolicy.ts",
     "src/daemon/memory/transcript/indexableItem.ts",
-    "src/daemon/memory/transcript/legacyUnclassifiedTranscriptRows.ts",
     "src/daemon/ownership/daemonOwnershipMetadata.ts",
     "src/daemon/ownership/daemonOwnershipPaths.ts",
     "src/daemon/ownership/happierHomeDirComparableKey.ts",
