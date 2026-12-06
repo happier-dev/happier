@@ -311,3 +311,14 @@ it.each(['network', 'sharing', 'isolation'] as const)('detail-navigation.Machine
     expect(screen.findByTestId('machine-security-page-back')).not.toBeNull();
     await expectQuietUnmount(screen);
 });
+
+it.each(['processes', 'services'] as const)('opens one Ask composer only on demand from Machine %s', async (tab) => {
+    onTestFinished(() => { router.setParams({ tab: 'overview' }); });
+    router.setParams({ tab });
+    const { screen } = await mountMachinePage({ active: true, activeAt: Date.now() });
+    expect(screen.findAllByTestId('machine-resources-ask.composer')).toHaveLength(0);
+    const line = screen.findByTestId('machine-resources-ask.line');
+    expect(line).not.toBeNull();
+    await act(async () => { line!.props.onPress(); });
+    expect(screen.findAllByTestId('machine-resources-ask.composer')).toHaveLength(1);
+});

@@ -280,6 +280,7 @@ function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>)
             // Ask an agent closes every Resources tab's root (plan 60 AGW-11), never a page the tab pushes. Overview places it
             // before its machine sections, and Setup before its Sign-ins, whose rows land last; both draw it themselves.
             footer={<MachineResourcesAskBlock serverId={serverId} machineId={machineId} machineName={target.machineSentenceName}
+                presentation={tab.entry.id === 'processes' || tab.entry.id === 'services' ? 'compact' : 'composer'}
                 subject={tab.entry.id === 'setup' || tab.entry.id === 'security' ? tab.entry.id : 'resources'} />}
             footerShown={tab.entry.id !== 'overview' && tab.entry.id !== 'setup' && tab.entry.id !== 'tools' && tab.entry.id !== 'plugin' && isMachinePageTabRoot(tab.params)}
             scrollOwned={ownsScroll}
