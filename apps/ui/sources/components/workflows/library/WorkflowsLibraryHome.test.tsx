@@ -599,7 +599,7 @@ describe('workflow library page anatomy', () => {
             if (actionId === 'workflow.run.list') return { ok: true, result: { runs, metadataByRunId } };
             if (actionId === 'workflow.run.cancel') {
                 cancelled.push(input);
-                if (partial && input.runId === runs[1]!.id) return { ok: false, errorCode: 'run_not_found', error: 'Run not found' };
+                if (partial && input.runId === runs[1]!.id) return Response.json({ error: 'currentness_conflict' }, { status: 409 });
                 return { ok: true, result: { run: runs.find(run => run.id === input.runId), intent: 'cancel_requested' } };
             }
             if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
@@ -625,8 +625,15 @@ describe('workflow library page anatomy', () => {
             await screen.pressByTestIdAsync('workflow-runs:selection:cancel');
             await vi.waitFor(() => expect(cancelled).toEqual(runs.map(run => ({ runId: run.id, expectedRevision: run.revision }))));
             await vi.waitFor(() => expect([...store.getSnapshot().selectedKeys]).toEqual(partial ? [runs[1]!.id] : []));
-            if (partial) await vi.waitFor(() => expect(alert.mock.calls.map(([title]) => title))
-                .toContain(metadataByRunId[runs[1]!.id]!.value.title));
+            if (partial) {
+                const title = metadataByRunId[runs[1]!.id]!.value.title;
+                await vi.waitFor(() => expect(alert.mock.calls.map(([name]) => name)).toContain(title));
+                const buttons = alert.mock.calls.find(([name]) => name === title)?.[2];
+                buttons?.find(button => button.text === 'approvals.technicalDetails')?.onPress?.();
+                const technicalDetails = alert.mock.lastCall?.[1];
+                expect(technicalDetails).toContain('currentness_conflict');
+                expect(technicalDetails).toMatch(/approvals\.failureTechnicalLabels\.requestId: \S+/);
+            }
         } finally { await screen.unmount(); alert.mockRestore(); }
     });
 

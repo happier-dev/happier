@@ -54,11 +54,12 @@ export function createWorkflowActionHttpTransport(params: Readonly<{
     let artifacts: readonly Artifact[] = [];
     const settingsByAccount = new Map<string, ReturnType<typeof AccountSettingsV2GetResponseSchema.parse>>();
     let automations: ReturnType<typeof AutomationDefinitionListResponseSchema.parse> = { automations: [], nextCursor: null };
-    const reply = async (actionId: string, input: Record<string, unknown>) => {
-        const response = record(await params.fixtureResponse(actionId, input));
+    const readFixtureResult = (value: unknown) => {
+        const response = record(value);
         if (response.ok !== true) throw new Error(String(response.errorCode ?? 'fixture_request_failed'));
         return response.result;
     };
+    const reply = async (actionId: string, input: Record<string, unknown>) => readFixtureResult(await params.fixtureResponse(actionId, input));
     const fetch: RuntimeFetch = async (url, init) => {
         const target = new URL(String(url));
         if (target.pathname === '/health' || target.pathname === '/v1/auth/ping') return json({});
@@ -209,7 +210,9 @@ export function createWorkflowActionHttpTransport(params: Readonly<{
             const operation = record(JSON.parse(String(init?.body)));
             if (operation.operation === 'cancel') {
                 const { operation: _operation, ...control } = operation;
-                return json(await reply('workflow.run.cancel', control));
+                const response = await params.fixtureResponse('workflow.run.cancel', control);
+                if (response instanceof Response) return response;
+                return json(readFixtureResult(response));
             }
             const input = record(operation.request);
             if (operation.operation === 'summaries') return json(await reply('workflow.run.summaries', input));

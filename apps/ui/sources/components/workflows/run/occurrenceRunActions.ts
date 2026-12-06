@@ -1,6 +1,6 @@
 import type { AutomationOccurrenceActionId, AutomationOccurrenceInput } from '@happier-dev/protocol/actions';
 import type { WorkflowRunCancelRequestV1 } from '@happier-dev/protocol/workflows';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createLazyDefaultActionExecutor as createDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
@@ -18,7 +18,7 @@ export async function executeOccurrenceRunAction<TAction extends AutomationOccur
             surface: 'ui', authority: 'present_user', serverId: lifetime.scope.serverId,
             expectedAccountId: lifetime.scope.accountId, signal: cancellation.signal,
         });
-        if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode, details: result.details });
+        if (!result.ok) throw createActionExecuteFailureError(result);
         return !ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success;
     } finally { retirement.dispose(); }
 }

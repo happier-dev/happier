@@ -3,7 +3,7 @@ import * as React from 'react';
 import { useListMultiSelectionStoreSnapshot, type ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
 import { useListSelectionBarPresence } from '@happier-dev/plugin-ui/advanced';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import { openCatalogAction } from '@/components/sessions/actions/openCatalogAction';
 import { SelectionActionBar } from '@/components/ui/selection/SelectionActionBar';
@@ -72,6 +72,7 @@ export function WorkflowCollectionSelection(props: Props) {
                 }
                 return { ok: true, result: {} };
             } catch (error) {
+                if (isActionExecuteFailure(error)) return error;
                 if (!(error instanceof WorkflowActionError)) throw error;
                 return { ok: false, error: error.message, errorCode: error.rawCode ?? 'action_failed',
                     details: error.rawDetails, requestId: error.requestId };
