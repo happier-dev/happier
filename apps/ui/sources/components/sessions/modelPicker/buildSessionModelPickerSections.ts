@@ -1,4 +1,5 @@
 import type { TeamCredentialResourceStatusByKey } from '@/sync/domains/teams/teamCredentialResourceStatus';
+import type { BoundProviderModelPresentation } from '@/sync/domains/models/resolveSessionModelSelectionDisposition';
 import { isNativeAutomaticModelSelectionInputV1, serializeModelVisibilityRefV1, type ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
 import { isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
@@ -439,6 +440,7 @@ export function buildSessionModelSelectedTriggerPresentation(input: Readonly<{
     /** The projection's read failed, rather than not having answered yet. */
     providerProjectionFailed?: boolean;
     selected: SessionModelPickerValue;
+    boundProviderModel?: BoundProviderModelPresentation | null;
     selectedTeamCredentialModel?: TeamCredentialProviderModelSelectionV1 | null;
     teamCredentialResources?: readonly TeamCredentialResourceCatalogEntryV1[];
     teamCredentialDisplayNames?: Readonly<Record<string, string | null>>;
@@ -493,13 +495,16 @@ export function buildSessionModelSelectedTriggerPresentation(input: Readonly<{
     const selectedOption = selectedSection?.options.find((option) => (
         sessionModelSelectionKey(option.value) === selectedKey
     ));
+    const boundLabel = input.boundProviderModel && sessionModelSelectionKey(input.boundProviderModel.ref) === selectedKey
+        ? input.boundProviderModel.label
+        : null;
     if (!selectedSection || !selectedOption) {
         // Provider discovery is demanded by the open picker. Until it has an
         // authoritative row, the saved exact id still names the selection;
         // absence of a demanded projection is not a failed machine catalog.
-        return { subtitle: providerSelection && isSessionModelRefSourceBound(providerSelection) && !input.providerProjectionAuthoritative
+        return { subtitle: boundLabel ?? (providerSelection && isSessionModelRefSourceBound(providerSelection) && !input.providerProjectionAuthoritative
             ? selected.modelId
-            : input.fallbackLabel };
+            : input.fallbackLabel) };
     }
     if (selectedSection.id === 'native') {
         return { subtitle: selectedOption.label };
@@ -519,8 +524,9 @@ export function buildSessionModelSelectedTriggerPresentation(input: Readonly<{
         : undefined;
     return {
         subtitle: selectedSection.id === 'current-selection-recovery' && selectedOption.label === selected.modelId
-            ? providerSelection && !isSessionModelRefSourceBound(providerSelection)
+            ? boundLabel ?? (providerSelection && !isSessionModelRefSourceBound(providerSelection)
                 ? t('common.unavailable') : input.fallbackLabel
+            )
             : selectedOption.label,
         ...(detail ? { detail } : {}),
         ...(accessibilityLabel ? { accessibilityLabel } : {}),

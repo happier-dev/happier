@@ -4326,6 +4326,7 @@ export function useSessionComposerController({
             ? { agentTargetKey: providerAgentTargetKey, providerConnectionId: null, modelId: modelMode }
             : null)
     ), [armedLegacyModelRef, modelMode, providerAgentTargetKey, providerModelSelection?.ref]);
+    const boundProviderModel = modelSelectionDisposition?.boundProviderModel;
     const existingSessionReportedModel = React.useMemo(() => {
         const reportedSelection = modelSelectionDisposition?.reportedSelection ?? null;
         const reportedStatus = modelSelectionDisposition?.reportedSelectionStatus ?? null;
@@ -4341,17 +4342,15 @@ export function useSessionComposerController({
         );
         return {
             ref: canonicalReportedSelection,
-            ...(reportedSelection.providerConnectionId === providerLaunchBinding?.connectionId
-                && providerLaunchBinding?.model?.id === reportedSelection.modelId
-                && providerLaunchBinding.model.name
-                ? { label: providerLaunchBinding.model.name }
+            ...(boundProviderModel && sessionModelSelectionKey(boundProviderModel.ref) === sessionModelSelectionKey(reportedSelection)
+                ? { label: boundProviderModel.label }
                 : {}),
             status: reportedStatus,
         };
     }, [
         existingSessionNativeModels,
         modelSelectionDisposition,
-        providerLaunchBinding,
+        boundProviderModel,
     ]);
     const providerSettings = useProviderSettings(sessionAccountScope);
     const existingSessionHiddenNativeModelKeys = React.useMemo(() => hiddenModelVisibilityKeys(
@@ -4369,12 +4368,13 @@ export function useSessionComposerController({
                 providerProjectionAuthoritative: providerModelProjection.status === 'success',
                 providerProjectionFailed: providerModelProjection.status === 'error',
                 selected: existingSessionSelectedModelRef,
+                boundProviderModel,
                 currentSelectionRecovery: providerModelProjection.data?.currentSelectionRecovery,
                 fallbackLabel: t('agentInput.model.unavailable'),
                 fieldLabel: t('newSession.selectModelTitle'),
             }
             : undefined
-    ), [declarationContext, existingSessionHiddenNativeModelKeys, existingSessionNativeModels, existingSessionSelectedModelRef,
+    ), [boundProviderModel, declarationContext, existingSessionHiddenNativeModelKeys, existingSessionNativeModels, existingSessionSelectedModelRef,
         providerAgentTargetKey, providerModelProjection.data, providerModelProjection.status, providersFeatureEnabled]);
     const resolveSessionModelDiscoveryContext = React.useCallback((settings: Readonly<Record<string, unknown>>): SessionModelDiscoveryContext => {
         const target = resolveSessionActionDefaultTarget(sessionActionDefaultBackend);

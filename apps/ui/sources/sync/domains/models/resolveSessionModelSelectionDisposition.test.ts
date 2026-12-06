@@ -541,6 +541,18 @@ describe('resolveSessionModelSelectionDisposition', () => {
                 }),
             },
         };
+        expect(resolveSessionModelSelectionDisposition({
+            metadata: { ...coherent, sessionModelsV1: undefined },
+            agentId: 'claude', agentTargetKey: selection.agentTargetKey,
+            sessionActive: true, currentRunnerProcessIdentity: null,
+        })).toMatchObject({
+            boundProviderModel: { ref: selection, label: 'Provider last reported' },
+            reportedSelection: null, activeSelection: null, contextSelection: null,
+        });
+        expect(resolveSessionModelSelectionDisposition({
+            metadata, agentId: 'claude', agentTargetKey: selection.agentTargetKey,
+            sessionActive: true, currentRunnerProcessIdentity: null,
+        }).boundProviderModel).toBeNull();
         expect(resolveSessionModelSelectionDisposition({ metadata: { ...coherent,
             sessionModelsV1: { ...coherent.sessionModelsV1, availableModels: [] } },
             agentId: 'claude', agentTargetKey: selection.agentTargetKey, sessionActive: true,

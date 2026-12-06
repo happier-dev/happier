@@ -170,6 +170,21 @@ describe('buildSessionModelPickerSections', () => {
         expect(presentation.subtitle).toBe('Provider source-model');
         expect(presentation.detail).not.toBe(t('agentInput.model.unavailable'));
     });
+    it('names the exact bound model while the catalog is unopened', () => {
+        const agentTargetKey = 'agent:happier.agent.claude/claude';
+        const selected = { agentTargetKey, providerConnectionId: 'pc_flash', modelId: 'deepseek-v4-flash' };
+        const input = {
+            declarationContext: { kind: 'account' as const }, agentTargetKey,
+            nativeModels: [], providerGroups: [], hiddenNativeModelKeys: new Set<string>(),
+            providerProjectionAuthoritative: false, selected,
+            boundProviderModel: { ref: selected, label: 'DeepSeek V4 Flash' },
+            fallbackLabel: 'Unavailable selection', fieldLabel: 'Model',
+        };
+        expect(buildSessionModelSelectedTriggerPresentation(input).subtitle).toBe('DeepSeek V4 Flash');
+        expect(buildSessionModelSelectedTriggerPresentation({
+            ...input, selected: { ...selected, providerConnectionId: 'pc_other' },
+        }).subtitle).toBe('deepseek-v4-flash');
+    });
     it('uses the Provider catalog descriptor for a declaration-managed native model ref', () => {
         const group = providerGroup({ connectionId: 'connected-source:managed', modelId: 'source-model' });
         const selected = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'managed/source-model' };

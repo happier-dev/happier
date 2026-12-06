@@ -15,11 +15,18 @@ export type CurrentSessionRunnerProcessIdentity = Readonly<{
     processStartTimeMs: number;
 }>;
 
+export type BoundProviderModelPresentation = Readonly<{
+    ref: ProviderBoundModelRef;
+    label: string;
+}>;
+
 export type SessionModelSelectionDisposition = Readonly<{
     sessionDisposition: 'active' | 'next_launch';
     proposedIntent: SessionModelSelectionIntentV1 | null;
     proposedSelection: ProviderBoundModelRef | null;
     proposedSelectionV2: SessionModelSelectionV2 | null;
+    /** Name retained with the accepted binding, available before runtime readback. */
+    boundProviderModel: BoundProviderModelPresentation | null;
     /** Picker identity, including coherent applied history; never live runtime authority. */
     selectedTeamCredentialModel: TeamCredentialProviderModelSelectionV1 | null;
     /** Source identity for the picker's running/last-reported marker. */
@@ -85,6 +92,17 @@ export function resolveSessionModelSelectionDisposition(params: Readonly<{
         : proposedIntent?.selection ?? null;
 
     const providerBindingState = readSessionProviderBindingMetadataStateV1(params.metadata);
+    const binding = providerBindingState.kind === 'valid' ? providerBindingState.binding : null;
+    const boundProviderModel: BoundProviderModelPresentation | null = binding?.model
+        && sessionProviderBindingMetadataMatchesRuntimeBasisV1({
+            selection: { agentTargetKey: params.agentTargetKey, providerConnectionId: binding.connectionId },
+            binding,
+        })
+        ? {
+            ref: { agentTargetKey: params.agentTargetKey, providerConnectionId: binding.connectionId, modelId: binding.model.id },
+            label: binding.model.name,
+        }
+        : null;
     const exactFact = readExactSessionActiveModelSelection({
         metadata: params.metadata, agentId: params.agentId, agentTargetKey: params.agentTargetKey,
         currentRunnerProcessIdentity: params.currentRunnerProcessIdentity,
@@ -95,32 +113,11 @@ export function resolveSessionModelSelectionDisposition(params: Readonly<{
     const fallbackModelId = isSessionModelCatalogForAgent(sessionModels, params.agentId)
         ? normalizeModelId(sessionModels.currentModelId)
         : '';
-    const nativeFallbackSelection: ProviderBoundModelRef = {
-        agentTargetKey: params.agentTargetKey,
-        providerConnectionId: null,
-        modelId: fallbackModelId,
-    };
-    const providerFallbackSelection: ProviderBoundModelRef | null =
-        providerBindingState.kind === 'valid'
-        && providerBindingState.binding.model?.id === fallbackModelId
-        && sessionProviderBindingMetadataMatchesRuntimeBasisV1({
-            selection: {
-                agentTargetKey: params.agentTargetKey,
-                providerConnectionId: providerBindingState.binding.connectionId,
-            },
-            binding: providerBindingState.binding,
-        })
-            ? {
-                agentTargetKey: params.agentTargetKey,
-                providerConnectionId: providerBindingState.binding.connectionId,
-                modelId: fallbackModelId,
-            }
-            : null;
     const fallbackSelection: ProviderBoundModelRef | null = !fallbackModelId
         ? null
         : providerBindingState.kind === 'absent'
-            ? nativeFallbackSelection
-            : providerFallbackSelection;
+            ? { agentTargetKey: params.agentTargetKey, providerConnectionId: null, modelId: fallbackModelId }
+            : boundProviderModel?.ref.modelId === fallbackModelId ? boundProviderModel.ref : null;
     const activeSelection = params.sessionActive ? exactSelection : null;
     // A replacement runner is not a new model choice. Compare intent with
     // coherent applied history even while the replacement's model publication
@@ -196,6 +193,7 @@ export function resolveSessionModelSelectionDisposition(params: Readonly<{
         proposedIntent,
         proposedSelection,
         proposedSelectionV2,
+        boundProviderModel,
         selectedTeamCredentialModel,
         reportedTeamCredentialModel,
         activeSelection,
