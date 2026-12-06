@@ -85,7 +85,7 @@ export function usageActivityGridPresentation(activity: readonly UsageSummaryAct
 }
 
 /** Canonical host overlay owns hover, touch and keyboard; the renderer owns semantic selection. */
-export function usageGridTooltip(accentColor: string, triggerTestID: string, label: string) {
+export function usageGridTooltip(accentColor: string, triggerTestID: string, label: string): NonNullable<HeatmapProps['renderCell']> {
     const renderCell: NonNullable<HeatmapProps['renderCell']> = (cell, visual, _select, renderControl) => {
         const value = cell.value === null || !Number.isFinite(cell.value) ? t('usage.noData.title') : cell.valueLabel ?? formatHappierDataValue(cell.value);
         return <ChartTooltip title={`${label} · ${cell.label}`} value={value} accentColor={accentColor} placement="top"
@@ -96,7 +96,7 @@ export function usageGridTooltip(accentColor: string, triggerTestID: string, lab
 }
 
 /** Reuse the incumbent motion owner, but never its replaced grid layout. */
-export function useUsageActivityGridTooltip(accentColor: string, columns: number, label: string) {
+export function useUsageActivityGridTooltip(accentColor: string, columns: number, label: string): NonNullable<HeatmapProps['renderCell']> {
     const animate = useEntrancesEnabled();
     const motion = useMotionPreferences();
     const tooltip = usageGridTooltip(accentColor, 'usage-activity-square', label);

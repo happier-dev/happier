@@ -304,7 +304,7 @@ function UsageRhythmRoom(props: Readonly<{ query: UsageQuery | null; bodyWidth: 
       ? { startMs: period.startMs, endMs: period.endMs, timeZoneOffsetMinutes: query.timeZoneOffsetMinutes } : null;
     const stripDays = range ? resolveUsageCalendarStripDays(range) : undefined;
     // An open period starts at the first recorded day, which only the facts know: it holds the week grid's height.
-    const columns = stripDays ?? (range ? buildHeatmapGrid([], range.endMs, 'daily', undefined, { ...range, granularity: 'day' }).columns.length : null);
+    const columns = stripDays ?? (range ? buildHeatmapGrid([], range.endMs, 'daily', undefined, range).columns.length : null);
     const rows = stripDays === undefined ? 7 : 1;
     const geometry = resolveHappierDataGridGeometry(stripDays === undefined
       ? { variant: 'heatmap', rows, columns: columns ?? 0, columnLabels: true }

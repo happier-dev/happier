@@ -323,7 +323,7 @@ export function usageSourceTimelineSeries(input: Readonly<{
 
 /** Host Popover and scrolling stay at their incumbent owner; only inert chart facts cross this adapter. */
 export function usageSeriesTooltip(accentColor: string, triggerTestID: string, options: Readonly<{ label: string;
-    format?: (value: number) => string; formatCoordinate?: (x: number) => string }>) {
+    format?: (value: number) => string; formatCoordinate?: (x: number) => string }>): NonNullable<StackedSeriesChartProps['renderBucket']> {
     const format = options.format ?? formatTokenCountLong;
     const renderBucket: NonNullable<StackedSeriesChartProps['renderBucket']> = (bucket, visual, _select, renderControl) => <ChartTooltip
         title={`${options.label} · ${bucket.label}`} placement="top"
