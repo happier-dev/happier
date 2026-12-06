@@ -66,7 +66,7 @@ test('release workflow verifies immutable candidates before promoting preview or
   assert.ok(index('dispatch') >= 0 && index('dispatch') < index('resolve_resume'));
   assert.ok(index('resolve_resume') < index('bump_plan'));
   assert.equal(workflow.jobs.plan['continue-on-error'], undefined);
-  assert.deepEqual(workflow.jobs.sync_dev.needs, ['plan', 'promote_main', 'release_verify']);
+  assert.deepEqual(workflow.jobs.sync_dev.needs, ['plan', 'trusted_decisions', 'promote_main', 'release_verify']);
   assert.match(workflow.jobs.sync_dev.if, /needs\.release_verify\.result == 'success'/);
   assert.doesNotMatch(
     workflow.jobs.sync_dev.if,
@@ -81,7 +81,7 @@ test('issue-stage bookkeeping is best effort and never gates product publication
   const snapshot = workflow.jobs.snapshot_release_issues;
   const advance = workflow.jobs.advance_release_issues;
 
-  assert.deepEqual(snapshot.needs, ['plan']);
+  assert.deepEqual(snapshot.needs, ['plan', 'trusted_decisions']);
   const snapshotStep = snapshot.steps.find((step) => step.id === 'snapshot');
   assert.equal(snapshotStep.env.CANDIDATE_SHA, '${{ inputs.authorized_promotion_source_sha }}');
   const dispatchAdmission = workflow.jobs.plan.steps.find((step) => step.id === 'dispatch');
@@ -251,9 +251,9 @@ test('database-affecting server releases invoke the shared MySQL 8 source contra
   }
   const root = YAML.parse(await readFile(join(repoRoot, '.github', 'workflows', 'release.yml'), 'utf8'));
   assert.equal(release.jobs.source_validation, undefined, 'channel execution consumes source validation rather than dispatching it again');
-  assert.ok(release.jobs.plan.steps.findIndex((step) => step.id === 'dispatch') < release.jobs.plan.steps.findIndex((step) => /risk-selected publication admission/.test(step.name)));
-  assert.ok(release.jobs.plan.steps.findIndex((step) => step.id === 'dispatch') < release.jobs.plan.steps.findIndex((step) => /risk-selected publication admission/.test(step.name)));
-  assert.equal(release.jobs.plan.steps.find((step) => /risk-selected publication admission/.test(step.name)).env.MYSQL_GATE_RESULT, '${{ inputs.shared_mysql_result }}');
+  assert.deepEqual(release.jobs.trusted_decisions.needs, ['plan']);
+  assert.deepEqual(release.jobs.trusted_decisions.needs, ['plan']);
+  assert.equal(release.jobs.trusted_decisions.steps.find((step) => /risk-selected publication admission/.test(step.name)).env.MYSQL_GATE_RESULT, '${{ inputs.shared_mysql_result }}');
   for (const name of ['release_single', 'release_preview', 'release_production']) {
     assert.ok(root.jobs[name].needs.includes('source_validation'));
     assert.match(root.jobs[name].if, /needs\.source_validation\.result == 'success'/);
@@ -332,11 +332,11 @@ test('detected and forced server or CLI publication cannot bypass canonical rele
 test('publication admission requires full stable checks and risk-selected server evidence', async () => {
   const raw = await readFile(join(repoRoot, '.github', 'workflows', 'release-channel.yml'), 'utf8');
   const workflow = YAML.parse(raw);
-  const admission = workflow.jobs.plan;
+  const admission = workflow.jobs.trusted_decisions;
   const admissionScript = admission.steps.map((step) => step.run ?? '').join('\n');
 
   assert.ok(admission, 'release.yml should have one canonical release admission job');
-  assert.ok(admission.steps.findIndex((step) => step.id === 'plan') < admission.steps.findIndex((step) => /risk-selected publication admission/.test(step.name)));
+  assert.deepEqual(admission.needs, ['plan']);
   assert.ok(workflow.jobs.plan.steps.findIndex((step) => step.id === 'dispatch') < workflow.jobs.plan.steps.findIndex((step) => step.id === 'plan'));
   const root = YAML.parse(await readFile(join(repoRoot, '.github', 'workflows', 'release.yml'), 'utf8'));
   assert.equal(root.on.workflow_dispatch.inputs.approve_public_sdk_release.type, 'boolean');
@@ -349,15 +349,15 @@ test('publication admission requires full stable checks and risk-selected server
     '${{ inputs.approve_public_sdk_release }}',
     'the exact packed public SDK candidate must consume the reviewed maintainer decision',
   );
-  assert.equal(workflow.jobs.plan.steps.find((step) => /risk-selected publication admission/.test(step.name)).env.SDK_API_CLASSIFICATION,
-    '${{ steps.dispatch.outputs.sdk_api_classification }}');
+  assert.equal(workflow.jobs.trusted_decisions.steps.find((step) => /risk-selected publication admission/.test(step.name)).env.SDK_API_CLASSIFICATION,
+    '${{ needs.plan.outputs.sdk_api_classification }}');
   assert.match(
-    workflow.jobs.plan.steps.map((step) => step.run ?? '').join('\n'),
+    workflow.jobs.trusted_decisions.steps.map((step) => step.run ?? '').join('\n'),
     /scripts\/pipeline\/release\/admit-release\.mjs/u,
   );
-  assert.equal(workflow.jobs.plan.steps.find((step) => /risk-selected publication admission/.test(step.name)).env.SDK_API_HUMAN_REVIEW_REQUIRED,
-    '${{ steps.public_sdk_analysis.outputs.sdk_api_human_review_required }}');
-  assert.equal(workflow.jobs.plan.steps.find((step) => /risk-selected publication admission/.test(step.name)).env.PUBLISH_STACK, workflow.jobs.plan.outputs.publish_stack.replace(/^\$\{\{ (.*) \}\}$/, "${{ format('{0}', $1) == 'true' }}"));
+  assert.equal(workflow.jobs.trusted_decisions.steps.find((step) => /risk-selected publication admission/.test(step.name)).env.SDK_API_HUMAN_REVIEW_REQUIRED,
+    '${{ needs.plan.outputs.sdk_api_human_review_required }}');
+  assert.equal(workflow.jobs.trusted_decisions.steps.find((step) => /risk-selected publication admission/.test(step.name)).env.PUBLISH_STACK, "${{ format('{0}', needs.plan.outputs.resume_stack_requested == 'true' || needs.plan.outputs.bump_plan_publish_stack == 'true') == 'true' }}");
   assert.match(
     admissionScript,
     /scripts\/pipeline\/release\/admit-release\.mjs/,
@@ -420,7 +420,7 @@ test('runtime consumers require the external signed Mutagen engine release gate'
   );
 
   const gate = workflow.jobs[gateJobName];
-  assert.deepEqual(gate.needs, ['plan'], 'the Mutagen gate must run after the release plan');
+  assert.deepEqual(gate.needs, ['plan', 'trusted_decisions'], 'the Mutagen gate must run after the release plan');
   assert.equal(gate.permissions?.contents, 'read');
   assert.match(gate.if, /inputs\.dry_run != true/);
   assert.match(gate.if, /publish_cli_binaries_needed/);
@@ -551,7 +551,7 @@ test('release workflow consumes the public validation profile, projects exact-ca
   const root = YAML.parse(await readFile(join(repoRoot, '.github', 'workflows', 'release.yml'), 'utf8'));
   const inputs = root.on.workflow_dispatch.inputs;
   const plan = workflow.jobs.plan;
-  const candidate = workflow.jobs.plan;
+  const candidate = workflow.jobs.trusted_decisions;
   const candidateVerifier = workflow.jobs.verify_candidates;
   const status = workflow.jobs.release_status;
   const preflightScripts = workflow.jobs.plan.steps.map((step) => step.run ?? '').join('\n');
@@ -608,7 +608,7 @@ test('release workflow consumes the public validation profile, projects exact-ca
   for (const jobName of ['publish_cli_binaries', 'publish_hstack_binaries', 'publish_server_runtime', 'publish_ui_web']) {
     assert.equal(
       workflow.jobs[jobName].with.release_message,
-      '${{ needs.plan.outputs.release_notes_github_markdown }}',
+      '${{ needs.trusted_decisions.outputs.release_notes_github_markdown }}',
       `${jobName} must pass the canonical GitHub/rolling notes projection`,
     );
   }

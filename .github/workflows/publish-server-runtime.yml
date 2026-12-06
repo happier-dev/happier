@@ -124,11 +124,11 @@ jobs:
             "$WORKFLOW_REPOSITORY/.github/workflows/publish-server-runtime.yml@refs/heads/main") ;;
             *) echo "Untrusted server-runtime publisher control ref: $WORKFLOW_REF" >&2; exit 1 ;;
           esac
-    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
+    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
 
   prepare:
     name: Prepare authorized publisher source and version
-    if: ${{ !cancelled() && true && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    if: ${{ !cancelled() && true && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
     needs:
       - trusted_ref_guard
     runs-on: ubuntu-24.04
@@ -191,7 +191,7 @@ jobs:
             --candidate-version "$RESUME_VERSION"
           echo "version=$RESUME_VERSION" >> "$GITHUB_OUTPUT"
       - name: Authorize release actor
-        if: ${{ !((github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-server.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))) }}
+        if: ${{ !((github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-server.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))) }}
         uses: ./.github/actions/release-actor-guard
         with:
           team_slug: release-admins
@@ -303,7 +303,7 @@ jobs:
 
   build_native:
     name: Build and verify server (${{ matrix.platform_key }})
-    if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
     needs: [prepare]
     runs-on: ${{ matrix.runner }}
     permissions: {}
@@ -450,7 +450,7 @@ jobs:
 
   finalize_darwin:
     name: Sign and notarize server (both architectures)
-    if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
     needs: [prepare, build_native]
     timeout-minutes: 240
     runs-on: macos-15
@@ -605,7 +605,7 @@ jobs:
 
   finalize_publish:
     name: Sign and publish exact server candidate
-    if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
     needs: [prepare, build_native, finalize_darwin]
     timeout-minutes: 60
     runs-on: ubuntu-24.04
@@ -699,7 +699,7 @@ jobs:
 
   promote_existing:
     name: Recover rolling server projection
-    if: ${{ inputs.retry_version != '' && inputs.resume_version == '' }}
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version != '' && inputs.resume_version == '') }}
     needs:
       - prepare
     timeout-minutes: 45

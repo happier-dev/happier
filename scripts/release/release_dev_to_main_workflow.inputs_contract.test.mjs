@@ -55,8 +55,8 @@ test('release workflow uses compact grouped inputs', async () => {
   assert.equal(dispatch.env.PUBLIC_SDK_RELEASE_APPROVAL, '${{ inputs.public_sdk_release_approval }}');
   assert.equal(channel.jobs.plan.outputs.sdk_auth_readiness, '${{ steps.dispatch.outputs.sdk_auth_readiness }}');
   assert.equal(
-    channel.jobs.plan.steps.find(step => step.run?.includes('admit-release.mjs')).env.SDK_AUTH_READINESS,
-    '${{ steps.dispatch.outputs.sdk_auth_readiness }}',
+    channel.jobs.trusted_decisions.steps.find(step => step.run?.includes('admit-release.mjs')).env.SDK_AUTH_READINESS,
+    '${{ needs.plan.outputs.sdk_auth_readiness }}',
   );
 });
 

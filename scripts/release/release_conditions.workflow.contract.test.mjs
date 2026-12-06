@@ -31,7 +31,7 @@ test('admission reaches its CI decision owner and requested publishers run for f
   for (const waive_ci of [false, true]) for (const resume of [false, true]) for (const dry_run of [false, true]) {
     const { inputs, needs } = context({ waive_ci, resume, dry_run });
     const scenario = JSON.stringify({ waive_ci, resume, dry_run });
-    const admission = workflow.jobs.plan.steps.find(step => step.run?.includes('admit-release.mjs'));
+    const admission = workflow.jobs.trusted_decisions.steps.find(step => step.run?.includes('admit-release.mjs'));
     const admitted = evaluate(admission.if ?? '${{ true }}', inputs, needs);
     if (!dry_run) assert.equal(admitted, true, `admission must reach admit-release.mjs: ${scenario}`);
     needs.plan.result = admitted || dry_run ? 'success' : 'failure';
@@ -43,7 +43,7 @@ test('admission owns failed or skipped CI results instead of its job condition r
   for (const shared_ci_result of ['failure', 'cancelled', 'skipped']) {
     const { inputs, needs } = context();
     inputs.shared_ci_result = shared_ci_result;
-    const admission = workflow.jobs.plan.steps.find(step => step.run?.includes('admit-release.mjs'));
+    const admission = workflow.jobs.trusted_decisions.steps.find(step => step.run?.includes('admit-release.mjs'));
     assert.equal(evaluate(admission.if ?? '${{ true }}', inputs, needs), true, shared_ci_result);
   }
   const { inputs, needs } = context();

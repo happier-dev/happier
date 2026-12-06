@@ -105,6 +105,7 @@ test('release workflow fans a versioned Stack target through immutable publicati
   const needs = Object.fromEntries(candidateGate.needs.map((id) => [id, { result: 'skipped', outputs: {} }]));
   needs.plan = { result: 'success', outputs: { publish_stack: 'true', publish_cli: 'false', publish_server: 'false',
     publish_plugin_sdk: 'false', publish_sdk: 'false', publish_plugins: '[]' } };
+  needs.trusted_decisions = { result: 'success', outputs: {} };
   needs.publish_hstack_binaries = { result: 'success', outputs: { version: '1.2.3' } };
   needs.verify_candidates = { result: 'success', outputs: { stack_verified: 'true' } };
   assert.equal(evaluate(candidateGate.if, { dry_run: false }, needs), true, 'verified Stack candidate is admitted independently');
@@ -234,23 +235,22 @@ test('release workflow delegates deploy plan computation to pipeline script', as
 test('release workflow computes deploy selection from its admitted exact source in live and dry-run planning', async () => {
   const workflow = parse(await loadWorkflow('release-channel.yml'));
   const plan = workflow.jobs.plan;
+  const trusted = workflow.jobs.trusted_decisions;
   const checkout = plan.steps.find((step) => step.name === 'Checkout authorized release planning source');
-  const compute = plan.steps.find((step) => step.id === 'deploy_plan');
+  const compute = trusted.steps.find((step) => step.id === 'deploy_plan');
   const planningSource = plan.steps.find((step) => step.id === 'planning_source');
-  const notes = plan.steps.find((step) => step.id === 'release_notes');
-  const admission = plan.steps.find((step) => step.name === 'Enforce stable and risk-selected publication admission');
+  const notes = trusted.steps.find((step) => step.id === 'release_notes');
+  const admission = trusted.steps.find((step) => step.name === 'Enforce stable and risk-selected publication admission');
   assert.ok(plan.steps.indexOf(checkout) < plan.steps.indexOf(planningSource));
-  assert.ok(plan.steps.indexOf(planningSource) < plan.steps.indexOf(notes));
-  assert.ok(plan.steps.indexOf(notes) < plan.steps.indexOf(admission));
-  assert.ok(plan.steps.indexOf(admission) < plan.steps.indexOf(compute));
+  assert.deepEqual(trusted.needs, ['plan']);
+  assert.ok(trusted.steps.indexOf(notes) < trusted.steps.indexOf(admission));
+  assert.ok(trusted.steps.indexOf(admission) < trusted.steps.indexOf(compute));
   assert.equal(plan.outputs.source_sha, '${{ steps.planning_source.outputs.source_sha }}');
   assert.match(planningSource.run, /git rev-parse HEAD/);
   assert.equal(checkout.with.ref, '${{ inputs.authorized_promotion_source_sha || steps.dispatch.outputs.source_ref }}');
   const sourceSha = 'a'.repeat(40);
   for (const dryRun of [false, true]) {
-    assert.equal(evaluate(compute.env.SOURCE_REF, { dry_run: dryRun }, {}, {}, {
-      planning_source: { outputs: { source_sha: sourceSha } },
-    }), sourceSha, 'deploy selection must consume the exact SHA whose notes and publication were admitted');
+    assert.equal(evaluate(compute.env.SOURCE_REF, { dry_run: dryRun }, { plan: { outputs: { source_sha: sourceSha } } }), sourceSha, 'deploy selection must consume the exact SHA whose notes and publication were admitted');
   }
 });
 

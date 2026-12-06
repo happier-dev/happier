@@ -128,10 +128,10 @@ jobs:
             "$WORKFLOW_REPOSITORY/.github/workflows/publish-ui-web.yml@refs/heads/main") ;;
             *) echo "Untrusted UI-web publisher control ref: $WORKFLOW_REF" >&2; exit 1 ;;
           esac
-    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
+    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
 
   prepare:
-    if: ${{ !cancelled() && true && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    if: ${{ !cancelled() && true && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
     needs:
       - trusted_ref_guard
     timeout-minutes: 30
@@ -199,7 +199,7 @@ jobs:
             --candidate-version "$RESUME_VERSION"
           echo "version=$RESUME_VERSION" >> "$GITHUB_OUTPUT"
       - name: Authorize release actor
-        if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
+        if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
         uses: ./.github/actions/release-actor-guard
         with:
           team_slug: release-admins
@@ -300,7 +300,7 @@ jobs:
 
   build_candidate:
     name: Build unsigned UI-web candidate
-    if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
     needs: [prepare]
     timeout-minutes: 90
     runs-on: ubuntu-24.04
@@ -400,7 +400,7 @@ jobs:
           retention-days: 2
 
   publish:
-    if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
     needs: [prepare, build_candidate]
     timeout-minutes: 90
     runs-on: ubuntu-24.04
@@ -512,7 +512,7 @@ jobs:
 
   promote_existing:
     name: Recover rolling UI web projection
-    if: ${{ inputs.retry_version != '' && inputs.resume_version == '' }}
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version != '' && inputs.resume_version == '') }}
     needs:
       - prepare
     timeout-minutes: 60
