@@ -4,6 +4,7 @@ import type { MachineRegistrationIdentity } from '@/api/types';
 import { readAccountIdFromToken, readAccountSignInIdFromToken } from '@/cloud/decodeJwtPayload';
 import { buildInstallationProofForMachine } from '@/daemon/identity/proof';
 import { MachineSignInRePairUnavailableError } from '@/api/machine/machineRegistrationErrors';
+import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 
 import { readMachineReplacementCandidateForActiveServer } from './machineReplacementCandidates';
@@ -27,6 +28,7 @@ export async function resolveMachineRegistrationIdentity(params: Readonly<{
     const replacementCandidate = params.rePairInstallation ? null : await readMachineReplacementCandidateForActiveServer({ accountId });
     const proof = buildInstallationProofForMachine({
         identity,
+        installationXWingPublicKey: await readInstallationXWingPublicKey(identity),
         machineId: params.machineId,
         token: params.token,
         contentPublicKey: params.contentPublicKey,
@@ -42,6 +44,7 @@ export async function resolveMachineRegistrationIdentity(params: Readonly<{
     return {
         installationId: proof.installationId,
         installationPublicKey: proof.installationPublicKey,
+        installationXWingPublicKey: proof.installationXWingPublicKey,
         installationProof: proof.installationProof,
         payload: proof.payload,
         ...(proof.replacesMachineId ? { replacesMachineId: proof.replacesMachineId } : null),

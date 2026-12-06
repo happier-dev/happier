@@ -3054,6 +3054,7 @@ model Machine {
     runnerContentKeyBinding Json?
     installationId     String?
     installationPublicKey Bytes?
+    installationXWingPublicKey Bytes?
     /// Retained 0.2 installation identity. No 0.3 key write can set this flag.
     installationKeyIsPredecessor Boolean @default(false)
     /// Scoped installation content-root request, delivery, or durable acknowledgement.

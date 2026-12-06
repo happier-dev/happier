@@ -1,6 +1,8 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { decodeBase64 } from '../../crypto/base64.js';
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
+import { decodeCanonicalBase64UrlFixedLength } from '../peer/mediation/strictBase64Url.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
 import { ED25519_PUBLIC_KEY_BYTES, ED25519_SECRET_KEY_BYTES, ED25519_SIGNATURE_BYTES, isValidEd25519PublicKey } from '../../crypto/ed25519.js';
 
@@ -37,6 +39,11 @@ export const MachineInstallationPublicKeySchema = lazyZodSchema(() => z.string()
             ctx.addIssue({ code: "custom", message: 'Invalid Ed25519 installation public key' });
         }
     })));
+
+export const MachineInstallationXWingPublicKeySchema = lazyZodSchema(() => z.string().check(z.refine(
+    value => decodeCanonicalBase64UrlFixedLength(value, XWING_DRAFT11_PUBLIC_KEY_BYTES) !== null,
+    { message: 'Expected the canonical installation X-Wing public key' },
+)));
 
 export const MachineInstallationPublicIdentityV1Schema = lazyZodSchema(() => z.strictObject({
     machineId: z.string().check(z.trim(), z.minLength(1)),

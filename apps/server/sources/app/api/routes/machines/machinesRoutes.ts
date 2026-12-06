@@ -68,7 +68,8 @@ import { registerManagedMachineRoutes } from "@/app/machines/managed/managedRout
 import { requireMachineEnrollmentInTx, linkMachineEnrollmentInTx } from "@/app/machines/machineEnrollment";
 import { ManagedMachineError, projectMachineDevcontainerChildrenInTx, type StoredManagedMachine } from "@/app/machines/managed/managedRows";
 import { MachineContentKeyTransitionInputV1Schema, MachineContentKeyTransitionResultV1Schema, MachinePublishedRowV1Schema } from "@happier-dev/protocol/machines/machineContentKeyTransitionV1";
-import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MACHINE_PREPARED_BIRTH_PROJECTION_V1, MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { transitionMachineContentKeyInTx, readMachineContentKeySnapshotInTx } from "@/app/machines/transitionMachineContentKeyInTx";
 import { readCurrentManagedGuestActivityInTx } from '@/app/auth/externalActionExecutionAuthorization';
@@ -92,7 +93,7 @@ function readMachineProjection(request: FastifyRequest): 'hostFacts' | undefined
     return request.headers.accept === 'application/json;happier-machine-projection=host-facts' ? 'hostFacts' : undefined;
 }
 
-type MachineReadProjection = 'hostFacts' | 'actionBootstrap';
+type MachineReadProjection = 'hostFacts' | 'actionBootstrap' | 'preparedBirth';
 
 async function readAccessibleMachineProjectionsInTx(
     tx: Tx,
@@ -108,14 +109,17 @@ async function readAccessibleMachineProjectionsInTx(
     const schedulesTerminalRepair = authTokenKind === 'terminal' && input.discovery === undefined;
     const schedulesRecipientRepair = input.projection !== 'hostFacts'
         && externalActionExecutionAuthorized !== true && (schedulesAccountRepair || schedulesTerminalRepair);
-    const includePresenceHistory = input.request.headers.accept === MACHINE_PRESENCE_EVENTS_PROJECTION_V1;
+    const preparedBirth = input.projection === 'preparedBirth';
+    const includePresenceHistory = preparedBirth || input.request.headers.accept === MACHINE_PRESENCE_EVENTS_PROJECTION_V1;
     const openings = await readAccessibleMachineOpeningsInTx(tx, { actorAccountId: input.actorAccountId, machineIds: input.machineIds,
         discovery: input.discovery,
+        ...(preparedBirth ? { includeInstallationRecipient: true as const } : {}),
         ...(input.admission ? { admission: input.admission } : {}),
         ...(schedulesRecipientRepair ? { includeRecipientWork: schedulesTerminalRepair ? 'owned' : true } : {}) });
     const openingRows = [...openings.values()].map(opening => opening.machine);
-    const children = input.projection === undefined ? await projectMachineDevcontainerChildrenInTx(tx, openingRows) : null;
-    const apps = input.projection === undefined ? await readDeploymentAppEnrollmentsForMachinesInTx(tx, {
+    const includeOrdinaryBodies = input.projection === undefined || preparedBirth;
+    const children = includeOrdinaryBodies ? await projectMachineDevcontainerChildrenInTx(tx, openingRows) : null;
+    const apps = includeOrdinaryBodies ? await readDeploymentAppEnrollmentsForMachinesInTx(tx, {
         machines: openingRows,
         reader: { accountId: input.request.userId, authentication: readTeamOperationAuthenticationFromRequest(input.request) },
     }) : null;
@@ -136,6 +140,9 @@ async function readAccessibleMachineProjectionsInTx(
                     recipientAccountStoredContentProtocolVersion:
                         readAccountStoredContentCompatibilityForHttpRequest(input.request).declaration?.protocolVersion,
                 }),
+                ...(preparedBirth && opening.access.accessState === 'ready' && machine.installationId
+                    && machine.installationPublicKey && machine.installationXWingPublicKey
+                    ? { installationXWingPublicKey: Buffer.from(machine.installationXWingPublicKey).toString('base64url') } : {}),
                 ...(includePresenceHistory ? { presenceTransitions: parseStoredMachinePresenceTransitions(machine.presenceTransitions) } : {}),
             };
             if (input.compactRevoked && machine.revokedAt !== null && !opening.recipientWorkPending) {
@@ -310,6 +317,7 @@ export function machinesRoutes(app: Fastify) {
                 contentPublicKeySig: z.optional(z.string()),
                 installationId: z.optional(z.string()),
                 installationPublicKey: z.optional(z.string()),
+                installationXWingPublicKey: z.optional(MachineInstallationXWingPublicKeySchema),
                 installationProof: z.optional(z.unknown()),
                 replacesMachineId: z.optional(z.string()),
                 replacementReason: z.optional(z.string()),
@@ -330,6 +338,7 @@ export function machinesRoutes(app: Fastify) {
             contentPublicKeySig: contentPublicKeySigB64,
             installationId,
             installationPublicKey,
+            installationXWingPublicKey,
             installationProof,
             replacesMachineId,
             replacementReason,
@@ -581,6 +590,7 @@ export function machinesRoutes(app: Fastify) {
             machineId: id,
             installationId,
             installationPublicKey,
+            installationXWingPublicKey,
             installationProof,
             replacesMachineId,
             replacementReason: automaticReplacementReason,
@@ -1099,7 +1109,9 @@ export function machinesRoutes(app: Fastify) {
         schema: { body: MachineReadBatchRequestV1Schema },
     }, async (request, reply) => {
         const ids = [...new Set(request.body.machineIds)];
-        const projection = request.headers.accept === MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 ? 'actionBootstrap' : undefined;
+        const mediaType = request.headers.accept;
+        const projection = mediaType === MACHINE_PREPARED_BIRTH_PROJECTION_V1 ? 'preparedBirth'
+            : mediaType === MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 ? 'actionBootstrap' : undefined;
         const accessible = await inReadSnapshot(tx => readRequestedMachineProjectionsInTx(tx, request, ids, projection));
         if (accessible.some(result => result.access.resourceMode === 'plain')
             && !readAccountStoredContentCompatibilityForHttpRequest(request).supportsCurrentProtocol) {

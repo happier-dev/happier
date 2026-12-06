@@ -14,7 +14,7 @@ import {
 import { MachineReplacementReasonSchema } from './machineReplacement.js';
 import { MachineLiveStreamSourceAdmissionBindingV1Schema, type MachineLiveStreamSourceAdmissionBindingV1 } from '../peer/mediation/stream/sourceAdmissionV1.js';
 import { MachineInstallationPublicKeySchema, MachineInstallationPrivateKeySchema,
-    MachineInstallationProofV1Schema, type MachineInstallationProofV1, validateBase64UrlEncodedBytes } from './installationKeySchemas.js';
+    MachineInstallationProofV1Schema, MachineInstallationXWingPublicKeySchema, type MachineInstallationProofV1, validateBase64UrlEncodedBytes } from './installationKeySchemas.js';
 export { MachineInstallationPublicKeySchema, MachineInstallationPrivateKeySchema, MachineInstallationProofSignatureSchema,
     MachineInstallationProofV1Schema, type MachineInstallationProofV1,
     MachineInstallationPublicIdentityV1Schema, type MachineInstallationPublicIdentityV1 } from './installationKeySchemas.js';
@@ -66,6 +66,7 @@ export interface MachineInstallationProofPayloadV1 {
     replacementReason?: z.infer<typeof MachineReplacementReasonSchema>;
     rePairSignInId?: string;
     contentPublicKeyFingerprint?: z.infer<typeof ContentPublicKeyFingerprintSchema>;
+    installationXWingPublicKey?: string;
     accountId?: string;
     liveStreamSourceAdmission?: MachineLiveStreamSourceAdmissionBindingV1;
     nativeCredentialBindingRead?: { requestBodyDigest: string };
@@ -117,6 +118,7 @@ export const MachineInstallationProofPayloadV1Schema: z.ZodMiniType<MachineInsta
     replacementReason: z.optional(MachineReplacementReasonSchema),
     rePairSignInId: z.optional(z.string().check(z.trim(), z.minLength(1))),
     contentPublicKeyFingerprint: z.optional(ContentPublicKeyFingerprintSchema),
+    installationXWingPublicKey: z.optional(MachineInstallationXWingPublicKeySchema),
     accountId: z.optional(z.string().check(z.trim(), z.minLength(1))),
     liveStreamSourceAdmission: z.optional(MachineLiveStreamSourceAdmissionBindingV1Schema),
     nativeCredentialBindingRead: z.optional(z.strictObject({
@@ -305,6 +307,7 @@ export function buildMachineInstallationProofPayloadBytes(
         ...(normalized.contentPublicKeyFingerprint
             ? { contentPublicKeyFingerprint: normalized.contentPublicKeyFingerprint }
             : null),
+        ...(normalized.installationXWingPublicKey ? { installationXWingPublicKey: normalized.installationXWingPublicKey } : {}),
         ...(normalized.accountId ? { accountId: normalized.accountId } : null),
         ...(normalized.rePairSignInId ? { rePairSignInId: normalized.rePairSignInId } : {}),
         ...(normalized.liveStreamSourceAdmission ? { liveStreamSourceAdmission: normalized.liveStreamSourceAdmission } : {}),

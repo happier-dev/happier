@@ -1,6 +1,6 @@
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import type { ServerFetchOptions } from '@/sync/http/client';
-import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MACHINE_PREPARED_BIRTH_PROJECTION_V1, MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { MachinePublishedRowWireV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { MACHINE_PRESENCE_EVENTS_PROJECTION_V1, MachinePresenceTransitionsV1Schema } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
 import { z } from 'zod/mini';
@@ -84,7 +84,7 @@ function assertMachineReadResponse(response: Response): void {
 type MachineRowsReadOptions = Readonly<{
     readTransport: CapturedServerReadTransport;
     signal?: AbortSignal;
-    projection?: typeof MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1;
+    projection?: typeof MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 | typeof MACHINE_PREPARED_BIRTH_PROJECTION_V1;
     /** Conditional mutation/readback witnesses must not borrow an older read. */
     fresh?: boolean;
 }>;

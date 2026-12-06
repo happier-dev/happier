@@ -8,6 +8,7 @@ import { BOX_BUNDLE_MIN_BYTES, BOX_BUNDLE_PUBLIC_KEY_BYTES } from '../crypto/box
 import { isValidBoxBundlePublicKey } from '../crypto/boxPublicKeyValidation.js';
 import { StoredJsonContentEnvelopeSchema } from '../storage/storedJsonContentEnvelope.js';
 import { ABSOLUTE_WORKSPACE_PATH_MAX_LENGTH, AbsoluteWorkspacePathSchema } from '../workspaces/locationSchema.js';
+import { MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
 import { MachineInstallationProofV1Schema, verifyMachineInstallationProof } from '../machines/identity/installationIdentity.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
 import {
@@ -26,6 +27,7 @@ export const RunnerClaimPayloadV1Schema = lazyZodSchema(() => z.strictObject({
   installation: z.strictObject({
     installationId: RunnerResourceIdSchema,
     publicKey: RunnerPublicKeySchema,
+    installationXWingPublicKey: z.optional(MachineInstallationXWingPublicKeySchema),
     proof: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(MachineInstallationProofV1Schema, { signature: RunnerSignatureSchema })),
   }),
   protocolEpoch: z.literal(1),
@@ -75,6 +77,7 @@ export function verifyRunnerClaimV1(params: Readonly<{
       installationId: installation.installationId,
       machineId: expected.data.machineId,
       accountId: expected.data.creatorAccountId,
+      ...(installation.installationXWingPublicKey ? { installationXWingPublicKey: installation.installationXWingPublicKey } : {}),
     },
     proof: installation.proof,
     publicKey: installation.publicKey,

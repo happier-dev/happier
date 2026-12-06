@@ -21,6 +21,26 @@ import {
 } from './installationIdentity.js';
 
 describe('machine installation identity protocol', () => {
+    it('authenticates the registered installation X-Wing public key without changing the prior registration transcript', () => {
+        const keys = tweetnacl.sign.keyPair();
+        const predecessor = { version: 1 as const, machineId: 'machine', installationId: 'installation' };
+        const installationXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(17), 'base64url');
+        const registered = { ...predecessor, installationXWingPublicKey };
+        const priorProof = signMachineInstallationProof({ payload: predecessor, privateKey: keys.secretKey });
+        const proof = signMachineInstallationProof({ payload: registered, privateKey: keys.secretKey });
+        for (const [payload, signature, valid] of [
+            [registered, proof, true],
+            [predecessor, priorProof, true],
+            [predecessor, proof, false],
+            [registered, priorProof, false],
+            [{ ...registered, installationXWingPublicKey: encodeBase64(new Uint8Array(1216).fill(34), 'base64url') }, proof, false],
+        ] as const) {
+            expect(verifyMachineInstallationProof({ payload, proof: signature, publicKey: keys.publicKey })).toBe(valid);
+        }
+        expect(MachineInstallationProofPayloadV1Schema.safeParse({
+            ...registered, installationXWingPublicKey: installationXWingPublicKey + '=',
+        }).success).toBe(false);
+    });
     it('binds personal stream source admission to Home, person and exact installed source occurrence', () => {
         const keys = tweetnacl.sign.keyPair();
         const liveStreamSourceAdmission = { homeServerIdentityId: 'home', actorAccountId: 'guest',

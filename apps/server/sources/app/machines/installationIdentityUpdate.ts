@@ -27,6 +27,7 @@ type ExistingMachineInstallationIdentity = Readonly<{
     dataEncryptionKey: Uint8Array | null;
     installationId?: string | null;
     installationPublicKey?: Uint8Array | null;
+    installationXWingPublicKey?: Uint8Array | null;
     contentPublicKeyFingerprint?: string | null;
 }>;
 
@@ -36,6 +37,7 @@ export type InstallationIdentityUpdateResolution =
         data: {
             installationId?: string;
             installationPublicKey?: Uint8Array<ArrayBuffer>;
+            installationXWingPublicKey?: Uint8Array<ArrayBuffer> | null;
             contentPublicKeyFingerprint?: string | null;
         };
     }>
@@ -65,12 +67,21 @@ export function resolveInstallationIdentityUpdate(
         return { ok: false, reason: "content_public_key_fingerprint_mismatch" };
     }
 
+    const changesInstallationId = machine.installationId !== identity.installationId;
+    const changesSigningKey = !machineInstallationPublicKeysEqual(machine.installationPublicKey, identity.installationPublicKey);
+    const replacingInstallation = changesInstallationId || changesSigningKey;
+    if (!replacingInstallation && machine.installationXWingPublicKey && identity.installationXWingPublicKey
+        && !machineInstallationPublicKeysEqual(machine.installationXWingPublicKey, identity.installationXWingPublicKey)) {
+        return { ok: false, reason: "installation_xwing_recipient_conflict" };
+    }
+    const writesRecipient = replacingInstallation || (!machine.installationXWingPublicKey && !!identity.installationXWingPublicKey);
+
     return {
         ok: true,
         data: {
-            ...(machine.installationId !== identity.installationId ? { installationId: identity.installationId } : {}),
-            ...(!machineInstallationPublicKeysEqual(machine.installationPublicKey, identity.installationPublicKey)
-                ? { installationPublicKey: identity.installationPublicKey } : {}),
+            ...(changesInstallationId ? { installationId: identity.installationId } : {}),
+            ...(changesSigningKey ? { installationPublicKey: identity.installationPublicKey } : {}),
+            ...(writesRecipient ? { installationXWingPublicKey: identity.installationXWingPublicKey ?? null } : {}),
             ...((machine.contentPublicKeyFingerprint ?? null) !== (currentFingerprint ?? incomingFingerprint)
                 ? { contentPublicKeyFingerprint: currentFingerprint ?? incomingFingerprint }
                 : {}),

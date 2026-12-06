@@ -1692,6 +1692,8 @@ describe("external Action execution authorization", () => {
 
     it('admits only Home Session defaults for a signed no-Project terminal spawn', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
+        const installationXWingPublicKey = new Uint8Array(1216).fill(76);
+        await db.machine.update({ where: { id: fixture.machine.id }, data: { installationXWingPublicKey } });
         const terminal = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" },
             kind: 'terminal', authority: 'account_automation',
         });
@@ -1704,6 +1706,11 @@ describe("external Action execution authorization", () => {
             const effectActionId = 'home.governance.get';
             const root = await mint(app, fixture, actionId, { ...fixture.envelope, input }, terminal);
             expect(root.binding).toMatchObject({ authentication: { kind: 'terminal' } });
+            expect(root.sessionSpawnInstallation).toEqual({
+                installationId: fixture.machine.installationId,
+                installationPublicKey: Buffer.from(fixture.keyPair.publicKey).toString('base64url'),
+                installationXWingPublicKey: Buffer.from(installationXWingPublicKey).toString('base64url'),
+            });
             expect(root.binding.projectSessionDefaultsAdmission).toBeUndefined();
             const read = (authorizationToken: string, body: unknown) => app.inject({ method: 'POST', url: path, payload: JSON.stringify(body),
                 headers: { 'content-type': 'application/json', ...machineHeaders({ authorizationToken, effectActionId,

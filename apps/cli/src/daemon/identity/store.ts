@@ -383,8 +383,8 @@ export async function readOrCreateInstallationIdentity(
 }
 
 /**
- * Provision one independent KEM seed only on exact upgrade demand. Keep it
- * private to this owner so ordinary installation callers never receive it.
+ * Provision the independent KEM seed used by signed registration and exact
+ * content-root or message delivery. Seed access always checks the installed identity.
  */
 export async function readOrCreateInstallationXWingSeed(
     expected: Pick<MachineInstallationIdentityV1, 'installationId' | 'publicKey'>,

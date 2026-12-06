@@ -29,6 +29,7 @@ import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domain
 import { createEnvelopeTransport } from '@/sync/api/session/sessionDataKeyEnvelopeTransport';
 import { prepareCurrentSessionDataKeyEnvelopes } from '@/sync/encryption/prepareCurrentSessionDataKeyEnvelopes';
 import { readTransferableSessionDataKey } from '@/sync/encryption/readTransferableSessionDataKey';
+import { MACHINE_PREPARED_BIRTH_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { readMachineInstallationPublicKey } from '@/sync/domains/machines/machineInstallationPublicKey';
 import { resolveRunnerMachineContentKeyTrustV1 } from '@/sync/domains/machines/runnerMachineContentKeyTrust';
@@ -111,7 +112,7 @@ export async function createUiPreparedSessionBirthV1(
     account.assertCurrent();
     const readTransport = account.readTransport;
     if (!readTransport) return { type: 'error', code: 'target_unavailable', retryable: true };
-    const machine = (await readMachineRows({ readTransport,
+    const machine = (await readMachineRows({ readTransport, projection: MACHINE_PREPARED_BIRTH_PROJECTION_V1,
         machineIds: [input.executionTarget.machineId], signal: args.signal })).get(input.executionTarget.machineId);
     account.assertCurrent();
     const installationId = machine?.installationId;

@@ -104,7 +104,8 @@ const MACHINE_OPENING_BASE_SELECT = {
     updatedAt: true,
     deploymentAppDeploymentId: true,
 } as const;
-type MachineOpeningBaseRow = Prisma.MachineGetPayload<{ select: typeof MACHINE_OPENING_BASE_SELECT }>;
+type MachineOpeningBaseRow = Prisma.MachineGetPayload<{ select: typeof MACHINE_OPENING_BASE_SELECT }>
+    & Readonly<{ installationXWingPublicKey?: Uint8Array | null }>;
 type MachineOpeningStorageRow = MachineOpeningBaseRow & Pick<MachineAdmissionFacts, 'grants'>;
 type MachineOpeningRow = MachineOpeningStorageRow & ReturnType<typeof projectResourceGrantRows<MachineOpeningStorageRow['grants'][number]>>;
 
@@ -559,6 +560,7 @@ export async function readAccessibleMachineOpeningsInTx(tx: Tx, input: Readonly<
     actorAccountId: string; machineIds: readonly string[];
     includeRecipientWork?: true | 'owned';
     includeManagedWakeAvailability?: false;
+    includeInstallationRecipient?: true;
     discovery?: Readonly<{ includeRevoked: boolean; persistentOnly: boolean }>;
     /** Host-verified finite admission; does not waive mode or recipient-envelope readiness. */
     admission?: SocketRpcMachineAdmissionContextV1;
@@ -571,12 +573,14 @@ export async function readAccessibleMachineOpeningsInTx(tx: Tx, input: Readonly<
     } : {};
     // An owner's grants cannot change their role; read base Machine rows first
     // and load grants only for foreign Machines when role resolution is needed.
+    const machineSelect = { ...MACHINE_OPENING_BASE_SELECT,
+        ...(input.includeInstallationRecipient ? { installationXWingPublicKey: true } as const : {}) };
     const baseRows: MachineOpeningBaseRow[] = [];
     for (const ids of portableQueryChunks({ values: [...new Set(input.machineIds)], bindingsPerValue: 1,
         fixedBindings: input.discovery?.persistentOnly ? 4 : 3 })) {
         baseRows.push(...await tx.machine.findMany({
             where: { id: { in: [...ids] }, ...discoveryWhere },
-            select: withMachineContentSelect(MACHINE_OPENING_BASE_SELECT),
+            select: withMachineContentSelect(machineSelect),
         }).then(decodeMachineStoredContent));
     }
     const foreignIds = input.admission
@@ -605,7 +609,7 @@ export async function readAccessibleMachineOpeningsInTx(tx: Tx, input: Readonly<
                 fixedBindings: input.discovery?.persistentOnly ? 16 : 15 })) {
                 const foreignRows = await tx.machine.findMany({
                     where: { id: { in: [...ids] }, ...discoveryWhere },
-                    select: withMachineContentSelect({ ...MACHINE_OPENING_BASE_SELECT, grants: actorFacts.grants }),
+                    select: withMachineContentSelect({ ...machineSelect, grants: actorFacts.grants }),
                 }).then(decodeMachineStoredContent);
                 for (const foreignRow of foreignRows) fallbackForeignById.set(foreignRow.id, foreignRow);
             }

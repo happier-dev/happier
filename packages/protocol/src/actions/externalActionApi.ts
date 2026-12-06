@@ -93,7 +93,7 @@ import type { ProjectAccountRowCipherV1 } from '../projects/projectAccountRowCip
 import type { PromptArtifactRefV1 } from '../prompts/library/promptArtifactRefsV1.js';
 import { SessionActionRpcOriginV1Schema } from '../rpc/socket.js';
 import { SessionInputSourceSessionV1Schema } from '../sessions/messages/sessionInputAdmission.js';
-import { MachineInstallationProofV1Schema, MachineInstallationPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
+import { MachineInstallationProofV1Schema, MachineInstallationPublicKeySchema, MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
 import { ManagedWakeTargetV1Schema } from '../machines/managed/managedIntentV1.js';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from './projectActionFamily.js';
 import { SessionRequesterInstallationSealedBootstrapV1Schema } from '../sessions/creation/sessionRequesterBootstrapSchemasV1.js';
@@ -1960,6 +1960,11 @@ export const ExternalActionExecutionAuthorizationV1Schema = lazyZodSchema(() => 
   requesterAccountContext: z.optional(SessionRequesterInstallationSealedBootstrapV1Schema),
   /** Public recipient key for the invocation codec. Never a Machine content key. */
   requesterOperationReadInstallationPublicKey: z.optional(MachineInstallationPublicKeySchema),
+  sessionSpawnInstallation: z.optional(z.strictObject({
+    installationId: ExternalActionTargetIdV1Schema,
+    installationPublicKey: MachineInstallationPublicKeySchema,
+    installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
+  })),
   telemetryReadInstallationPublicKey: z.optional(MachineInstallationPublicKeySchema),
   deploymentReadCarrierInstallationPublicKey: z.optional(MachineInstallationPublicKeySchema),
   /** Home-proved finite placement hint and private custody; neither retargets the root. */
@@ -1971,6 +1976,10 @@ export const ExternalActionExecutionAuthorizationV1Schema = lazyZodSchema(() => 
     requesterAccountContext: z.optional(SessionRequesterInstallationSealedBootstrapV1Schema),
   })),
 }).check(z.superRefine((value, context) => {
+  if (value.sessionSpawnInstallation && (value.binding.actionId !== 'session.spawn_new'
+    || value.sessionSpawnInstallation.installationId !== value.binding.installationId)) {
+    context.addIssue({ code: 'custom', path: ['sessionSpawnInstallation'], message: 'Expected the admitted Session spawn installation' });
+  }
   if (value.requesterOperationReadInstallationPublicKey && !value.binding.requesterOperationRead) {
     context.addIssue({ code: 'custom', path: ['requesterOperationReadInstallationPublicKey'], message: 'Expected the requester operation carrier' });
   }

@@ -270,6 +270,7 @@ export async function materializeEphemeralRunner(params: Readonly<{
                 machineId: row.machineId,
                 installationId: claim.data.payload.installation.installationId,
                 installationPublicKey: claim.data.payload.installation.publicKey,
+                installationXWingPublicKey: claim.data.payload.installation.installationXWingPublicKey,
                 installationProof: claim.data.payload.installation.proof,
                 replacesMachineId: null,
                 replacementReason: null,

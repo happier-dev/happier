@@ -2,6 +2,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { MachinePublishedRowWireV1Schema, type MachinePublishedRowV1 } from './machineContentKeyTransitionV1.js';
 
+export const MACHINE_PREPARED_BIRTH_PROJECTION_V1 = 'application/json;happier-machine-projection=prepared-birth';
 export const MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 = 'application/json;happier-machine-projection=action-bootstrap';
 
 export type MachineReadBatchRequestV1 = Readonly<{ machineIds: string[] }>;

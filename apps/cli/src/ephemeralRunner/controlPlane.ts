@@ -320,6 +320,7 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
   home: HomeConnectionDescriptorV1;
   localState: EphemeralRunnerLocalState;
   installation: MachineInstallationIdentityV1;
+  installationXWingPublicKey?: string;
   dependencies: EphemeralRunnerDependencies<Manifest, Materialized, Preparation>;
   ui: EphemeralRunnerEndpointUi<Manifest>;
   signal?: AbortSignal;
@@ -546,12 +547,15 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
           input.ui.present(Object.freeze({ phase, connection: connectionState }));
         });
         const installationPrivateKey = decodeBase64(input.installation.privateKey, 'base64url');
+        const installationRecipient = input.installationXWingPublicKey
+          ? { installationXWingPublicKey: input.installationXWingPublicKey } : {};
         const installationProof = signMachineInstallationProof({
           payload: {
             version: 1,
             installationId: input.installation.installationId,
             machineId: input.activation.binding.machineId,
             accountId: input.activation.binding.creatorAccountId,
+            ...installationRecipient,
           },
           privateKey: input.installation.privateKey,
         });
@@ -565,6 +569,7 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
               installationId: input.installation.installationId,
               publicKey: input.installation.publicKey,
               proof: installationProof,
+              ...installationRecipient,
             },
             protocolEpoch: 1,
           },

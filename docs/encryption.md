@@ -3211,6 +3211,14 @@ acknowledged installation binding and removes the capsule and delivery proof.
 The hardened terminal claim or a current local recovery proof can establish
 the same ready fact without a capsule.
 
+The installed Ed25519 registration proof also binds the X-Wing public key
+derived from the existing per-installation seed. Registration stores the
+recipient independently of the optional upgrade request. Exact prepared birth
+and signed Session spawn admission carry the recipient beside the installation
+ID and Ed25519 key. The ordinary Machine census omits the X-Wing key. This
+prepares installation-addressed delivery in 0.3. Separate Send writers remain
+held until their requester-child reader is verified on the carrying cut.
+
 The write switch depends on the full eligible reader set. An offline reader
 without a key can hold it open even when the automatic cohort is empty.
 One Account-fenced owner evaluates completion after enrollment, durable

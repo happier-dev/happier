@@ -3,11 +3,14 @@ import tweetnacl from "tweetnacl";
 import { ContentPublicKeyFingerprintSchema, computeContentPublicKeyFingerprint as computeProtocolContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { MachineInstallationProofV1Schema, MachineInstallationPublicKeySchema, verifyMachineInstallationProof, type MachineInstallationProofPayloadV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { MachineReplacementReasonSchema } from '@happier-dev/protocol/machines/identity/machineReplacement';
 
 export type VerifiedMachineInstallationIdentity = Readonly<{
     installationId: string;
     installationPublicKey: Uint8Array<ArrayBuffer>;
+    installationXWingPublicKey?: Uint8Array<ArrayBuffer>;
     contentPublicKeyFingerprint: string | null;
     replacesMachineId: string | null;
 }>;
@@ -39,13 +42,14 @@ export function validateMachineInstallationProof(params: Readonly<{
     machineId: string;
     installationId: string | null | undefined;
     installationPublicKey: string | null | undefined;
+    installationXWingPublicKey?: string;
     installationProof: unknown;
     replacesMachineId: string | null | undefined;
     replacementReason: string | null | undefined;
     rePairSignInId?: string;
     contentPublicKeyFingerprint: string | null;
 }>): { ok: true; identity: VerifiedMachineInstallationIdentity | null } | { ok: false; reason: string } {
-    const hasInstallationInput = Boolean(params.installationId || params.installationPublicKey || params.installationProof);
+    const hasInstallationInput = Boolean(params.installationId || params.installationPublicKey || params.installationProof || params.installationXWingPublicKey !== undefined);
     if (!hasInstallationInput) {
         return { ok: true, identity: null };
     }
@@ -64,6 +68,12 @@ export function validateMachineInstallationProof(params: Readonly<{
     const installationPublicKey = decodeBase64UrlField(parsedInstallationPublicKey.data, tweetnacl.sign.publicKeyLength);
     if (!installationPublicKey) {
         return { ok: false, reason: "installation_public_key_invalid" };
+    }
+
+    const parsedRecipient = MachineInstallationXWingPublicKeySchema.safeParse(params.installationXWingPublicKey);
+    const recipient = parsedRecipient.success ? decodeBase64UrlField(parsedRecipient.data, XWING_DRAFT11_PUBLIC_KEY_BYTES) : null;
+    if (params.installationXWingPublicKey !== undefined && !recipient) {
+        return { ok: false, reason: "installation_xwing_public_key_invalid" };
     }
 
     const parsedProof = MachineInstallationProofV1Schema.safeParse(params.installationProof);
@@ -95,6 +105,7 @@ export function validateMachineInstallationProof(params: Readonly<{
         ...(replacesMachineId ? { replacesMachineId } : null),
         ...(replacesMachineId && replacementReason ? { replacementReason } : null),
         ...(contentPublicKeyFingerprint ? { contentPublicKeyFingerprint } : null),
+        ...(parsedRecipient.success ? { installationXWingPublicKey: parsedRecipient.data } : {}),
         accountId: params.accountId,
         ...(params.rePairSignInId ? { rePairSignInId: params.rePairSignInId } : {}),
     };
@@ -113,6 +124,7 @@ export function validateMachineInstallationProof(params: Readonly<{
         identity: {
             installationId,
             installationPublicKey,
+            ...(recipient ? { installationXWingPublicKey: recipient } : {}),
             contentPublicKeyFingerprint,
             replacesMachineId,
         },

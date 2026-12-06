@@ -32,7 +32,7 @@ export async function completeAccountContentRootUpgradeInTx(
     const readers = await tx.machine.findMany({
         where: { accountId, ...ownPersistentMachineContentReaderWhere },
         select: { id: true, installationId: true, installationPublicKey: true, signInId: true,
-            dataEncryptionKey: true, contentRootUpgradeV1: true },
+            dataEncryptionKey: true, contentRootUpgradeV1: true, installationXWingPublicKey: true },
     });
     const signIns = readers.some(reader => reader.signInId !== null) ? new Set((await tx.accountSignIn.findMany({
         where: { accountId, kind: { in: ["account", "terminal"] } }, select: { id: true },

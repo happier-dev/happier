@@ -6,6 +6,7 @@ type MachineContentRootReadinessRow = Readonly<{
     installationId: string | null;
     installationPublicKey: Uint8Array | null;
     signInId: string | null;
+    installationXWingPublicKey?: Uint8Array | null;
     contentRootUpgradeV1: unknown;
 }>;
 
@@ -31,5 +32,7 @@ export function isMachineContentRootUpgradeReady(
         && request.machineId === row.id
         && request.installationId === row.installationId
         && request.signInId === row.signInId
+        && (!row.installationXWingPublicKey
+            || request.xwingPk === encodeCanonicalBase64Url(row.installationXWingPublicKey))
         && request.installationEd25519Pk === encodeCanonicalBase64Url(row.installationPublicKey);
 }

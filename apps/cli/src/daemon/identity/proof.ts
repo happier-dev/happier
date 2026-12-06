@@ -7,6 +7,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 export type InstallationMachineProofBundle = Readonly<{
     installationId: string;
     installationPublicKey: string;
+    installationXWingPublicKey?: string;
     installationProof: MachineInstallationProofV1;
     payload: MachineInstallationProofPayloadV1;
     contentPublicKeyFingerprint?: ContentPublicKeyFingerprint;
@@ -21,6 +22,7 @@ export function buildInstallationProofForMachine(params: Readonly<{
     contentPublicKey?: Uint8Array;
     replacementIntent?: MachineReplacementRegistrationIntent | null;
     rePairSignInId?: string;
+    installationXWingPublicKey?: string;
 }>): InstallationMachineProofBundle {
     const contentPublicKeyFingerprint = params.contentPublicKey
         ? computeContentPublicKeyFingerprint(params.contentPublicKey)
@@ -38,12 +40,14 @@ export function buildInstallationProofForMachine(params: Readonly<{
             : null),
         ...(contentPublicKeyFingerprint ? { contentPublicKeyFingerprint } : null),
         ...(accountId ? { accountId } : null),
+        ...(params.installationXWingPublicKey ? { installationXWingPublicKey: params.installationXWingPublicKey } : {}),
         ...(params.rePairSignInId ? { rePairSignInId: params.rePairSignInId } : null),
     };
 
     return {
         installationId: params.identity.installationId,
         installationPublicKey: params.identity.publicKey,
+        ...(params.installationXWingPublicKey ? { installationXWingPublicKey: params.installationXWingPublicKey } : {}),
         installationProof: signMachineInstallationProof({
             payload,
             privateKey: params.identity.privateKey,

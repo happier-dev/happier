@@ -8,6 +8,7 @@ import { RunnerMachineContentKeyBindingV1Schema } from '../ephemeralRunner/machi
 import { MachineOperationProtocolCapabilitiesV1Schema } from './operationProtocolCapabilitiesV1.js';
 import { SessionDataKeyEnvelopeBytesV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
 import type { AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
+import { MachineInstallationXWingPublicKeySchema } from './identity/installationKeySchemas.js';
 import { encodeBase64 } from '../crypto/base64.js';
 import { createMachineDataEncryptionKeyV1, isMachineDataEncryptionKeyTransferableV1, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from './machineStoredContent.js';
 import { DevcontainerChildProjectionV1Schema } from './managed/devcontainerV1.js';
@@ -81,6 +82,7 @@ const MachinePublishedRowCanonicalV1Schema = lazyZodSchema(() => z.strictObject(
   kind: z.optional(MachineKindFromLegacyProjectionSchema),
   installationId: z.optional(z.nullable(z.string())),
   installationPublicKey: z.optional(z.nullable(z.string())),
+  installationXWingPublicKey: z.optional(MachineInstallationXWingPublicKeySchema),
   contentPublicKeyFingerprint: z.optional(z.nullable(z.string())),
   runnerContentKeyBinding: z.optional(z.nullable(RunnerMachineContentKeyBindingV1Schema)),
   operationProtocolCapabilities: z.catch(z.optional(z.nullable(MachineOperationProtocolCapabilitiesV1Schema)), null),

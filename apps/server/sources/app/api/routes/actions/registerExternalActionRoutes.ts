@@ -996,6 +996,7 @@ export function registerExternalActionRoutes(
                     replacedByMachineId: true,
                     installationId: true,
                     installationPublicKey: true,
+                    ...(actionId.data === 'session.spawn_new' ? { installationXWingPublicKey: true as const } : {}),
                 },
             });
             const installationPublicKey = selectedInstallation
@@ -1112,8 +1113,21 @@ export function registerExternalActionRoutes(
                     return reply.header('cache-control', 'no-store').send({ ...authorization,
                         [keyField]: Buffer.from(installationPublicKey).toString('base64url') });
                 }
-                return reply.header("cache-control", "no-store").send(managedFiniteWake
-                    ? { ...authorization, managedFiniteWake } : authorization);
+                const sessionSpawnInstallation = actionId.data === 'session.spawn_new'
+                    && machine?.installationId
+                    && machine.installationId === authorization.binding.installationId
+                    && machine.installationXWingPublicKey
+                    ? {
+                        installationId: machine.installationId,
+                        installationPublicKey: Buffer.from(installationPublicKey).toString('base64url'),
+                        installationXWingPublicKey: Buffer.from(machine.installationXWingPublicKey).toString('base64url'),
+                    }
+                    : undefined;
+                return reply.header("cache-control", "no-store").send({
+                    ...authorization,
+                    ...(managedFiniteWake ? { managedFiniteWake } : {}),
+                    ...(sessionSpawnInstallation ? { sessionSpawnInstallation } : {}),
+                });
             } catch (error) {
                 if (error instanceof ApiTokenOperationError && (error.code === "credential_scope_denied" || error.code === "invalid_token"
                     || error.code === "target_unavailable" || error.code === "source_changed" || error.code === "source_access_denied"

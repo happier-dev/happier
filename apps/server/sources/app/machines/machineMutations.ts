@@ -321,6 +321,7 @@ export async function createMachineWithInstallationIdentityInTx(
                 ? {
                     installationId: params.installationIdentity.installationId,
                     installationPublicKey: params.installationIdentity.installationPublicKey,
+                    installationXWingPublicKey: params.installationIdentity.installationXWingPublicKey,
                 }
                 : {}),
             contentPublicKeyFingerprint: resolveMachineContentPublicKeyFingerprintForStorage({

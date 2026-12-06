@@ -75,7 +75,7 @@ export async function machineContentRootUpgradeInTx(
     const machine = await tx.machine.findFirst({
         where: { id: machineId, accountId, ...ownPersistentMachineContentReaderWhere },
         select: { id: true, installationId: true, installationPublicKey: true, signInId: true,
-            dataEncryptionKey: true, contentRootUpgradeV1: true },
+            dataEncryptionKey: true, contentRootUpgradeV1: true, installationXWingPublicKey: true },
     });
     if (!machine?.installationId || machine.installationPublicKey?.byteLength !== 32
         || isPlainMachineDataKeyMarker(machine.dataEncryptionKey)) return forbidden;
@@ -118,6 +118,8 @@ export async function machineContentRootUpgradeInTx(
         && proposed.request.accountId === accountId && proposed.request.machineId === machineId
         && proposed.request.installationId === installation.installationId
         && proposed.request.signInId === machine.signInId
+        && (!machine.installationXWingPublicKey
+            || proposed.request.xwingPk === encodeCanonicalBase64Url(machine.installationXWingPublicKey))
         && verifyMachineContentRootRequestV1(proposed, installation.installationPublicKey);
 
     const automatic = !direct && (legacy || slot !== null && slot.request.request.signInId === null);

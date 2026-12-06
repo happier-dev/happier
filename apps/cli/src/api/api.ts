@@ -1582,6 +1582,7 @@ export class ApiClient {
             ? {
                 installationId: registrationIdentity.installationId,
                 installationPublicKey: registrationIdentity.installationPublicKey,
+                installationXWingPublicKey: registrationIdentity.installationXWingPublicKey,
                 installationProof: registrationIdentity.installationProof,
                 replacesMachineId: registrationIdentity.replacesMachineId,
                 replacementReason: registrationIdentity.replacementReason,
@@ -1726,6 +1727,7 @@ export class ApiClient {
     return {
       installationId: identity.installationId,
       installationPublicKey: identity.installationPublicKey,
+      installationXWingPublicKey: identity.installationXWingPublicKey,
       installationProof: identity.installationProof,
       ...(identity.replacesMachineId ? { replacesMachineId: identity.replacesMachineId } : null),
       ...(identity.replacementReason ? { replacementReason: identity.replacementReason } : null),

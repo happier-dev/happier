@@ -292,6 +292,53 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         });
     });
 
+    it("admits only an independently signed installation X-Wing key on the incumbent registration", async () => {
+        const f = await fixture();
+        await f.storePredecessor(f.installation.publicKey);
+        const firstRecipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(71));
+        const otherRecipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(72));
+        const encodeRecipient = (publicKey: Uint8Array) => Buffer.from(publicKey).toString("base64url");
+        const incumbent = f.proposal();
+        const signed = (installationXWingPublicKey: string) => ({
+            ...incumbent, installationXWingPublicKey,
+            installationProof: signMachineInstallationProof({
+                payload: { version: 1, accountId: f.account.id, machineId: f.id,
+                    installationId: incumbent.installationId, ...{ installationXWingPublicKey } },
+                privateKey: f.installation.secretKey,
+            }),
+        });
+        const recipient = encodeRecipient(firstRecipient.publicKey);
+        const unsigned = await f.register(f.legacyBearer, { ...incumbent, installationXWingPublicKey: recipient });
+        expect(unsigned.statusCode, unsigned.body).toBe(400);
+        const first = await f.register(f.legacyBearer, signed(recipient));
+        expect(first.statusCode, first.body).toBe(200);
+        const repeat = await f.register(f.legacyBearer, signed(recipient));
+        expect(repeat.statusCode, repeat.body).toBe(200);
+        const replace = await f.register(f.legacyBearer, signed(encodeRecipient(otherRecipient.publicKey)));
+        expect(replace.statusCode, replace.body).toBe(400);
+        expect(replace.json()).toMatchObject({ reason: "installation_xwing_recipient_conflict" });
+        expect(await db.machine.findUniqueOrThrow({ where: { id: f.id } })).toMatchObject({
+            installationKeyIsPredecessor: true,
+            signInId: null,
+            installationXWingPublicKey: firstRecipient.publicKey,
+        });
+        const bearer = await auth.createToken(f.account.id, undefined, {
+            signIn: "new", kind: "account", authority: "present_user",
+        });
+        const selected = (projection: string) => app.inject({
+            method: "POST", url: "/v1/machines/read-batch", payload: { machineIds: [f.id] },
+            headers: { authorization: `Bearer ${bearer}`, accept: projection },
+        });
+        const prepared = await selected("application/json;happier-machine-projection=prepared-birth");
+        expect(prepared.statusCode, prepared.body).toBe(200);
+        expect(prepared.json()).toMatchObject({ results: [{ machineId: f.id, status: "found", machine: {
+            installationId: incumbent.installationId, installationXWingPublicKey: recipient,
+        } }] });
+        const ordinary = await selected("application/json");
+        expect(ordinary.statusCode, ordinary.body).toBe(200);
+        expect(ordinary.json().results[0].machine).not.toHaveProperty("installationXWingPublicKey");
+    });
+
     it("classifies only a live same-Account legacy credential and the offline incumbent key", async () => {
         const f = await fixture();
         const machine = await f.storePredecessor(f.installation.publicKey);
