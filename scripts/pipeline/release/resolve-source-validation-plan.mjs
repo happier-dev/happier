@@ -31,7 +31,6 @@ export function resolveSourceValidationPlan(input) {
   const serverRuntimeNeeded = input.resume.server
     || input.forceDeploy
     || targets.has('server_runner')
-    || input.changed.ui
     || input.changed.server
     || input.changed.shared;
   const cliBinariesNeeded = input.resume.cli

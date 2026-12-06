@@ -11,6 +11,21 @@ const base = {
   risks: { mysqlContract: false, platformServices: false, trustRoots: false },
 };
 
+test('UI-only releases skip server gates while server deployments keep bundled UI validation', () => {
+  const input = {
+    ...base,
+    changed: { ...base.changed, ui: true },
+    risks: { ...base.risks, mysqlContract: true, platformServices: true },
+  };
+  assert.deepEqual(resolveSourceValidationPlan({ ...input, deployTargets: ['ui'] }), {
+    runMysql: false, runPlatform: false, runTrustRoots: false,
+  });
+  assert.deepEqual(resolveSourceValidationPlan({ ...input, deployTargets: ['ui', 'server_runner'] }), {
+    runMysql: true, runPlatform: true, runTrustRoots: false,
+  });
+  assert.equal(resolveSourceValidationPlan({ ...input, resume: { ...base.resume, server: true } }).runPlatform, true);
+});
+
 test('selects no expensive source gates when the unioned change has no matching risk', () => {
   assert.deepEqual(resolveSourceValidationPlan(base), {
     runMysql: false,

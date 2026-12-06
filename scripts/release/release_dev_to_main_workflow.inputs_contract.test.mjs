@@ -58,7 +58,8 @@ test('release workflow resolves the public profile internally before CI and plan
   const resolverStep = resolver?.steps?.find((step) => step?.id === 'profile');
 
   assert.ok(resolver, 'workflow dispatch must resolve profile ownership before callers can schedule checks');
-  assert.deepEqual(resolver.needs, ['trusted_ref_guard']);
+  assert.equal(parsed.jobs.trusted_ref_guard, undefined);
+  assert.ok(resolver.steps.findIndex(step => step.name?.includes('trusted workflow')) < resolver.steps.indexOf(resolverStep));
   assert.equal(resolver.outputs.validation_profile, '${{ steps.profile.outputs.profile }}');
   assert.equal(resolver.outputs.checks_profile, '${{ steps.profile.outputs.checks_profile }}');
   assert.equal(resolverStep?.env?.VALIDATION_PROFILE, '${{ inputs.validation_profile }}');
@@ -73,9 +74,9 @@ test('release workflow resolves the public profile internally before CI and plan
   assert.equal(ci.with, undefined, 'release admission consumes exact-SHA push CI');
   const channel = parse(await readFile(join(repoRoot, '.github/workflows/release-channel.yml'), 'utf8'));
   assert.equal(parsed.jobs.supported_old_relay_compatibility, undefined);
-  assert.ok(channel.jobs.plan.needs.includes('release_preflight'));
-  assert.equal(channel.jobs.plan.outputs.validation_profile, '${{ needs.release_preflight.outputs.validation_profile }}');
-  assert.equal(channel.jobs.plan.outputs.checks_profile, '${{ needs.release_preflight.outputs.checks_profile }}');
+  assert.equal(channel.jobs.release_preflight, undefined);
+  assert.equal(channel.jobs.plan.outputs.validation_profile, '${{ steps.profile.outputs.profile }}');
+  assert.equal(channel.jobs.plan.outputs.checks_profile, '${{ steps.profile.outputs.checks_profile }}');
   assert.doesNotMatch(raw, /inputs\.checks_profile/, 'no workflow path may retain a caller-selected checks profile');
 });
 
