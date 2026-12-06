@@ -172,10 +172,15 @@ export async function consumeDeferredCliApprovalResult(result: ActionExecuteResu
       });
       const settled = await Promise.race([
         notification.then(decision => ({ kind: 'notification' as const, decision })),
-        observation.then(execution => ({ kind: 'observation' as const, execution })),
+        observation.then(execution => ({ kind: 'observation' as const, execution }), (error: unknown) => {
+          // The deciding call owns its live result. Losing this receipt observer,
+          // e.g. because the decided Action revoked this credential, cannot replace it.
+          if (!localDecision) throw error;
+          return { kind: 'observation_lost' as const };
+        }),
       ]);
       if (settled.kind === 'observation' && !localDecision) return settled.execution;
-      const decision = settled.kind === 'observation' ? await localDecision! : settled.decision;
+      const decision = settled.kind === 'notification' ? settled.decision : await localDecision!;
       if (!decision) return result;
       if (!decision.ok) return decision;
       if (decision.result && typeof decision.result === 'object' && 'liveExecution' in decision.result) {

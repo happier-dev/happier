@@ -75,8 +75,11 @@ import type { TrackedSession } from '@/daemon/types';
 // Socket.IO is the external transport boundary. The socket factory, managed
 // supervisor, Account observer and approval coordinator all remain real.
 const wire = vi.hoisted(() => {
-  const sockets: Array<{ connected: boolean; listenerCount: () => number; wake: () => void; update: (body: unknown) => void }> = [];
-  return { sockets, io: vi.fn(() => {
+  const sockets: Array<{ connected: boolean; listenerCount: () => number; wake: () => void; update: (body: unknown) => void;
+    drop: () => void }> = [];
+  // `refuseAuth` models a Home that revoked this credential: later connects fail with 401.
+  const state = { refuseAuth: false, refusals: 0 };
+  return { sockets, state, io: vi.fn(() => {
     const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
     const emit = (event: string, ...args: unknown[]) => {
       for (const listener of [...(listeners.get(event) ?? [])]) listener(...args);
@@ -89,13 +92,21 @@ const wire = vi.hoisted(() => {
         group.add(listener); listeners.set(event, group);
       },
       off(event: string, listener: (...args: unknown[]) => void) { listeners.get(event)?.delete(listener); },
-      connect() { socket.connected = true; emit('connect'); },
+      connect() {
+        if (state.refuseAuth) {
+          state.refusals++;
+          emit('connect_error', Object.assign(new Error('unauthorized'), { data: { status: 401 } }));
+          return;
+        }
+        socket.connected = true; emit('connect');
+      },
       disconnect() { socket.connected = false; emit('disconnect', 'client disconnect'); },
       removeAllListeners() { listeners.clear(); },
       offAny() {},
       listenerCount: () => [...listeners.values()].reduce((total, group) => total + group.size, 0),
       wake: () => emit('connect'),
       update: (body: unknown) => emit('update', { id: 'approval-change', seq: 1, createdAt: 2, body }),
+      drop: () => { if (!socket.connected) return; socket.connected = false; emit('disconnect', 'io server disconnect'); },
     };
     sockets.push(socket);
     return socket;
@@ -720,6 +731,45 @@ describe('createCliActionExecutorHarness', () => {
     } finally {
       lifetime.abort();
       await result.catch(() => undefined);
+    }
+  });
+
+  it('keeps the local decision result when that decision revokes the observing credential', async () => {
+    const artifactId = 'self-remove';
+    const actionId = 'machines.remove';
+    const live = { status: 'revoked_cleanup_pending' };
+    const open = ApprovalRequestGetResultV1Schema.parse({ artifactId, canAllow: true,
+      queryPlan: { kind: 'approval_artifact_id_lookup', backingStore: 'ArtifactStore',
+        boundedBy: artifactId, hydratedTranscripts: false }, request: {
+      v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+      createdBy: { surface: 'cli' }, requestedSurface: 'cli', actionId,
+      actionArgs: { serverId: 'home', machineId: 'this-machine' },
+      summary: 'Remove machine', approval: { flow: 'deferred', result: 'required' },
+      executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' },
+        serverId: 'home', actionId, requestId: 'self-remove-request' },
+    } });
+    const execute: Parameters<typeof consumeDeferredCliApprovalResult>[1]['execute'] = async requested => {
+      if (requested === 'approval.request.get') return { ok: true, result: open };
+      if (requested !== 'approval.request.decide') throw new Error(`unexpected ${requested}`);
+      // The approved removal revokes this Machine: Home closes its Account socket
+      // and refuses the observer's reconnect before the decision call returns.
+      await vi.waitFor(() => expect(wire.sockets.some(socket => socket.connected)).toBe(true));
+      wire.state.refuseAuth = true;
+      for (const socket of wire.sockets) socket.drop();
+      await vi.waitFor(() => expect(wire.state.refusals).toBeGreaterThan(0));
+      await new Promise(resolve => setTimeout(resolve, 20));
+      return { ok: true, result: { ok: true, status: 'executed', liveExecution: { ok: true, result: live } } };
+    };
+    try {
+      await expect(consumeDeferredCliApprovalResult({ ok: true, result: {
+        kind: 'approval_request_created', artifactId, actionId,
+      } }, { execute, context: { surface: 'cli' }, token: 'token',
+        serverHttpBaseUrl: 'https://approval-home.example.test',
+        onApprovalRequested: (_id, _signal, decide) => decide('approve') })).resolves.toEqual({ ok: true, result: live });
+    } finally {
+      wire.state.refuseAuth = false;
+      wire.state.refusals = 0;
+      wire.sockets.length = 0;
     }
   });
 
