@@ -632,7 +632,8 @@ describe('Saved Secrets request budget (G1)', () => {
 
     it('opens and returns to Saved Secrets on a current catalog with no catalog read', async () => {
         let start = 0;
-        const { screen } = await mount(false, false, async () => { start = harness.requests.length; });
+        // Restore the plaintext Account before measuring after the E2EE repair case.
+        const { screen } = await mount(false, true, async () => { start = harness.requests.length; });
         await act(async () => {});
         expect(savedSecretReads(start)).toBe(0);
         await screen.unmount();

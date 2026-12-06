@@ -427,7 +427,7 @@ export async function repairCustodiedSavedSecretResourceEnvelopesBestEffort(para
         await owedSavedSecretEnvelopeSweeps.run(key, sharedSignal =>
             sweepOwedSavedSecretResourceEnvelopes({ ...params, signal: sharedSignal }), { signal });
     } catch (error) {
-        // Leaving the surface cancels the sweep; that is its end, not a failure.
+        // A surface closing ends its own demand normally.
         if (!signal?.aborted) throw error;
     }
 }
