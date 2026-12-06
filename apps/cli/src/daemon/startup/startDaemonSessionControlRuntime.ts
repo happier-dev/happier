@@ -582,7 +582,7 @@ import { resolveSessionMachineWorkspacePath } from '@/session/machineControlLoca
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
-import { readTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
+import { observePublishedTerminalHostAttachments, readTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { peekObservedAccountEncryptionCurrentness, readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
@@ -16416,6 +16416,10 @@ export async function startDaemonSessionControlRuntime(
       return await currentApi.observeActionExecution(request);
     },
   });
+  const readPublishedTerminalHostAttachment = observePublishedTerminalHostAttachments({
+    happyHomeDir: configuration.happyHomeDir, signal: shutdownCancellationDomains.daemonWorkSignal,
+    onUnavailable: error => logger.debug('[TERM] Terminal attachment membership observation unavailable', error),
+  });
   return {
     executeGuardLeftBehindAction,
     readRequesterNativeOfferedModel,
@@ -16585,6 +16589,7 @@ export async function startDaemonSessionControlRuntime(
     onTrackedSessionHealthy: async (tracked: TrackedSession): Promise<void> => {
       await superviseTrackedOptionalTerminalPresentation({
         tracked,
+        readAttachment: readPublishedTerminalHostAttachment,
         happyHomeDir: configuration.happyHomeDir,
         isCurrent: () =>
           isCurrentTrackedSession(params.trackedSessionsByKey, tracked) &&

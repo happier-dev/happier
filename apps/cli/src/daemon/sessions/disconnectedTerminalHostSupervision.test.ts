@@ -11,7 +11,7 @@ import { readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/proc
 import { withHerdrApi } from '@/integrations/herdr/herdrApi.testkit';
 
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
-import { readTerminalHostAttachmentInfo, writeTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
+import { observePublishedTerminalHostAttachments, readTerminalHostAttachmentInfo, writeTerminalAttachmentInfo, writeTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { retireExactTerminalControlServiceability } from './retireTerminalControlServiceability';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -49,6 +49,54 @@ function attachment() {
 describe('disconnected terminal-host supervision', () => {
   // The real singleton's shutdown is terminal, not a per-case reset.
   afterAll(async () => { await pluginReloadController.shutdown(); });
+  it('does not open missing frontend descriptors on subsequent healthy-runner ticks', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'optional-presentation-absent-' }, async ({ homeDir }) => {
+      await writeTerminalAttachmentInfo({ happyHomeDir: homeDir, sessionId: 'metadata-only', terminal: { mode: 'plain' } });
+      const lifetime = new AbortController();
+      const readAttachment = observePublishedTerminalHostAttachments({ happyHomeDir: homeDir, signal: lifetime.signal });
+      const observe = (happySessionId: string) => superviseTrackedOptionalTerminalPresentation({
+        tracked: { trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid, startedBy: 'daemon', happySessionId },
+        happyHomeDir: homeDir, isCurrent: () => true, readAttachment,
+        loadTerminalHostAdapters: async () => { throw new Error('No terminal host is attached'); },
+        retireExactTerminalControlServiceability: async () => { throw new Error('No terminal host is attached'); },
+      });
+      await observe('ordinary');
+      await observe('remote:legacy-compatible');
+      const reads = vi.spyOn(fs, 'readFile');
+      try {
+        for (let tick = 0; tick < 10; tick++) {
+          await observe('ordinary');
+          await observe('remote:legacy-compatible');
+          await observe('metadata-only');
+        }
+        expect(reads.mock.calls.filter(([file]) => String(file).startsWith(join(homeDir, 'terminal', 'sessions')))).toHaveLength(0);
+      } finally {
+        reads.mockRestore();
+        lifetime.abort();
+      }
+    });
+  });
+  it('reconciles an exact RemoteDev descriptor at daemon recovery', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'optional-presentation-remote-dev-' }, async ({ homeDir }) => {
+      // The unencoded predecessor path is supported on POSIX. Windows uses the encoded filename.
+      const sessionId = 'remote:retained';
+      const filename = process.platform === 'win32' ? encodeURIComponent(sessionId) : sessionId;
+      const directory = join(homeDir, 'terminal', 'sessions');
+      await fs.mkdir(directory, { recursive: true });
+      await writeFile(join(directory, `${filename}.json`), JSON.stringify({
+        ...attachment(),
+        sessionId,
+        terminal: { mode: 'tmux', tmux: { target: `${handle.sessionName}:${handle.paneId}` } },
+      }));
+      const lifetime = new AbortController();
+      try {
+        const read = observePublishedTerminalHostAttachments({ happyHomeDir: homeDir, signal: lifetime.signal });
+        await expect(read(sessionId)).resolves.toMatchObject({ attachmentId: handle.attachmentId, version: 2 });
+      } finally {
+        lifetime.abort();
+      }
+    });
+  });
   it.each(['absent', 'unreadable', 'replacement'] as const)('distinguishes missing final-exit attachment from unresolved custody: %s', async state => {
     await withConfiguredDaemonTestHome({ prefix: 'final-host-exit-' }, async ({ homeDir }) => {
       const tracked = { trackingKey: legacyPidSessionTrackingKey(999_123_456), pid: 999_123_456, startedBy: 'daemon' as const, happySessionId: 'session-live-1',
@@ -88,6 +136,9 @@ describe('disconnected terminal-host supervision', () => {
         const fingerprint = readProcessInstanceFingerprintSync(pid);
         if (!fingerprint) throw new Error('The real native child has no process identity');
         const sessionId = 'session-live-1';
+        const lifetime = new AbortController();
+        const readAttachment = observePublishedTerminalHostAttachments({ happyHomeDir: homeDir, signal: lifetime.signal });
+        expect(await readAttachment(sessionId)).toBeNull();
         const exactHandle: TerminalHostHandle = { kind: 'herdr', sessionName: 'work', socketPath: api.socketPath,
           terminalId: 'terminal_1', paneId: 'managed',
           attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared', locality: 'same_machine', liveProbe: 'required' } };
@@ -107,12 +158,13 @@ describe('disconnected terminal-host supervision', () => {
         try {
           const observe = () => superviseTrackedOptionalTerminalPresentation({
             tracked: { trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid, startedBy: 'daemon', happySessionId: sessionId },
-            happyHomeDir: homeDir, isCurrent: () => true,
+            happyHomeDir: homeDir, isCurrent: () => true, readAttachment,
             loadTerminalHostAdapters: async () => { throw new Error('Borrowed client retirement must not dispose the shell'); },
             retireExactTerminalControlServiceability: fact => retireExactTerminalControlServiceability({
               credentials: { token: 'test-token', encryption: null }, sessionId: fact.sessionId,
               attachmentId: fact.attachmentInfo.attachmentId, terminalMode: fact.terminalMode }),
           });
+          await vi.waitFor(async () => expect(await readAttachment(sessionId)).toMatchObject({ version: 3 }));
           await observe();
           expect(await readTerminalHostAttachmentInfo({ happyHomeDir: homeDir, sessionId })).toMatchObject({
             version: 3, nativeClientProcess: { pid } });
@@ -127,6 +179,7 @@ describe('disconnected terminal-host supervision', () => {
           expect(api.panes.has('managed')).toBe(true);
           expect(api.requests.some(request => request.method === 'pane.close')).toBe(false);
         } finally {
+          lifetime.abort();
           if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
           get.mockRestore(); patch.mockRestore();
         }
@@ -144,6 +197,9 @@ describe('disconnected terminal-host supervision', () => {
       if (!adoption.ok) throw new Error('The daemon runtime registry was not adopted');
       const sessionId = 'session-live-1';
       await writeTerminalHostAttachmentInfo({ happyHomeDir: homeDir, sessionId, handle });
+      const lifetime = new AbortController();
+      const readAttachment = observePublishedTerminalHostAttachments({ happyHomeDir: homeDir, signal: lifetime.signal });
+      expect(await readAttachment(sessionId)).toMatchObject({ version: 2 });
       const host = adapter({ paneAlive: true, observedAt: 1 });
       const sessionCalls = vi.fn(async () => ({ state: 'runner_present' as const, control: { state: 'servable' as const } }));
       const tracked = { trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid, startedBy: 'daemon' as const,
@@ -154,7 +210,7 @@ describe('disconnected terminal-host supervision', () => {
       try {
         for (let tick = 0; tick < 10; tick += 1) {
           await superviseTrackedOptionalTerminalPresentation({
-            tracked, happyHomeDir: homeDir, isCurrent: () => true,
+            tracked, happyHomeDir: homeDir, isCurrent: () => true, readAttachment,
             loadTerminalHostAdapters: async () => ({ tmux: host }),
             // Supplied anyway: a live host must not reach a Session call even when one is offered.
             probeSessionServiceability: sessionCalls,
@@ -164,6 +220,7 @@ describe('disconnected terminal-host supervision', () => {
         expect(reads.mock.calls.filter(([file]) => String(file).endsWith('.host.json'))).toHaveLength(10);
       } finally {
         reads.mockRestore();
+        lifetime.abort();
       }
       expect(host.evaluateLiveness).toHaveBeenCalledTimes(10);
       expect(sessionCalls.mock.calls.length).toBe(0);

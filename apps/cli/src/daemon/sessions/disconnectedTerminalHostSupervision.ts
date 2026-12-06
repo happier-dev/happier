@@ -144,12 +144,13 @@ export async function superviseTrackedOptionalTerminalPresentation(input: Readon
   tracked: TrackedSession;
   isCurrent: () => boolean;
   happyHomeDir: string;
+  readAttachment: (sessionId: string) => Promise<TerminalHostAttachmentInfo | null>;
   loadTerminalHostAdapters: () => Promise<TerminalHostAdapters>;
   retireExactTerminalControlServiceability: NonNullable<Parameters<typeof superviseDisconnectedTerminalHostCandidate>[0]['retireExactTerminalControlServiceability']>;
 }>): Promise<void> {
   const sessionId = input.tracked.happySessionId;
   if (!sessionId || !input.isCurrent()) return;
-  const attachment = await readDefaultTerminalHostAttachmentInfo({ happyHomeDir: input.happyHomeDir, sessionId });
+  const attachment = await input.readAttachment(sessionId);
   if (!input.isCurrent()) return;
   if (attachment?.version === 3 && attachment.nativeClientProcess) {
     if (await readTerminalClientProcessState(attachment.nativeClientProcess) !== 'dead' || !input.isCurrent()) return;

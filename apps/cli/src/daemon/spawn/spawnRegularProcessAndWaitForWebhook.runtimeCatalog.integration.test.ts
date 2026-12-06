@@ -55,7 +55,7 @@ import { resolveTerminalRequestFromSpawnOptions } from '@/terminal/runtime/termi
 import { createHerdrClient } from '@/integrations/herdr/client';
 import { HERDR_ACTION_TIMEOUT_MS, HERDR_STARTUP_TIMEOUT_MS } from '@/integrations/herdr/runtimeBinary';
 import { createHerdrTerminalHostAdapter } from '@/integrations/herdr/adapter';
-import { createTerminalAttachmentId, readTerminalHostAttachmentInfo, readTerminalHostAttachmentState, removeTerminalHostAttachmentInfo, writeTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
+import { createTerminalAttachmentId, observePublishedTerminalHostAttachments, readTerminalHostAttachmentInfo, readTerminalHostAttachmentState, removeTerminalHostAttachmentInfo, writeTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { probeSessionRunnerServiceability } from '../sessions/isSessionRunnerActive';
 import { resolveDisconnectedTerminalHostResumeGate, resolveTrackedSessionTerminalHostExitCandidate, shouldRetainTrackedTerminalHostExitMarker, superviseDisconnectedTerminalHostCandidate, superviseTrackedOptionalTerminalPresentation } from '../sessions/disconnectedTerminalHostSupervision';
 import { startDaemonHeartbeatLoop } from '../lifecycle/heartbeat';
@@ -561,6 +561,7 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
                 const lock = await acquireDaemonLock();
                 if (!lock) throw new Error('The owned heartbeat fixture did not acquire its daemon lock');
                 let interval: NodeJS.Timeout | undefined;
+                const terminalMembershipLifetime = new AbortController();
                 const originalSetInterval = global.setInterval;
                 let tick: () => Promise<void> = async () => { throw new Error('The heartbeat clock was not scheduled'); };
                 const clock = vi.spyOn(global, 'setInterval').mockImplementation((handler, delay, ...args) => {
@@ -572,6 +573,9 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
                     sessionName: 'fixture', socketPath: api.socketPath,
                     actionTimeoutMs: HERDR_ACTION_TIMEOUT_MS, startupTimeoutMs: HERDR_STARTUP_TIMEOUT_MS });
                   const currentCliVersion = resolveComparableCliVersion({ fallbackVersion: '0.3.0', projectRootPath: projectPath() });
+                  const readAttachment = observePublishedTerminalHostAttachments({
+                    happyHomeDir: homeDir, signal: terminalMembershipLifetime.signal,
+                  });
                   const heartbeatParams = {
                     trackedSessionsByKey, spawnResourceCleanupByKey, sessionAttachCleanupByKey,
                     getApiMachineForSessions: () => null, onChildExited,
@@ -581,6 +585,7 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
                     currentCliVersion,
                     onTrackedSessionHealthy: (current: TrackedSession) => superviseTrackedOptionalTerminalPresentation({
                       tracked: current, isCurrent: () => trackedSessionsByKey.get(tracked.trackingKey) === current, happyHomeDir: homeDir,
+                      readAttachment,
                       loadTerminalHostAdapters: async () => ({ herdr: hostAdapter }),
                       retireExactTerminalControlServiceability: (fact) => retireExactTerminalControlServiceability({
                         credentials: { token: 'fixture-token', encryption: null }, sessionId: fact.sessionId,
@@ -660,6 +665,7 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
                   await exited;
                   expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
                 } finally {
+                  terminalMembershipLifetime.abort();
                   if (interval) clearInterval(interval);
                   clock.mockRestore();
                   await releaseDaemonLock(lock);
