@@ -4,6 +4,7 @@ import {
     ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1,
     AccountSignInNotFoundSchema,
     AccountSignInsListOutputSchema,
+    type AccountSignInsListInputSchema,
     AccountSignInsRevokeOutputSchema,
 } from '@happier-dev/protocol/auth/accountSignIns';
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionHttpError';
@@ -27,7 +28,7 @@ async function requestAccountSignIns<T>(
     if (!accountContext) return refusal('action_account_scope_changed');
     accountContext.assertCurrent();
     signal?.throwIfAborted();
-    const revoke = path !== ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1;
+    const revoke = path.split('?')[0] !== ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1;
     let issued = false;
     let response: Response;
     try {
@@ -64,8 +65,9 @@ async function requestAccountSignIns<T>(
     return parsed.data;
 }
 
-export function listAccountSignIns(options: RequestOptions) {
-    return requestAccountSignIns(ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, {}, AccountSignInsListOutputSchema, options);
+export function listAccountSignIns(input: z.infer<typeof AccountSignInsListInputSchema>, options: RequestOptions) {
+    const query = input.includeUpgradeBlockers ? '?includeUpgradeBlockers=1' : '';
+    return requestAccountSignIns(ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1 + query, {}, AccountSignInsListOutputSchema, options);
 }
 
 export function revokeLegacyAccountSignIns(options: RequestOptions) {

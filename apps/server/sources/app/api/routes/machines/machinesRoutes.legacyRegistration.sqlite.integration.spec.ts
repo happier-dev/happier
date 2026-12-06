@@ -32,6 +32,7 @@ import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 import { createAuthenticatedTestApp } from "../../testkit/sqliteFastify";
+import { registerAccountSignInRoutes } from "../auth/registerAccountSignInRoutes";
 import { machinesRoutes } from "./machinesRoutes";
 
 vi.mock("@happier-dev/protocol/crypto/pqcWriterActivation", () => ({
@@ -51,6 +52,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         });
         app = createAuthenticatedTestApp({ authentication: "real" });
         machinesRoutes(app);
+        registerAccountSignInRoutes(app);
         await app.ready();
     }, 120_000);
     afterAll(async () => {
@@ -243,6 +245,21 @@ describe("Machine installation registration at the 0.3 cutover", () => {
                 method: "GET", url: path, headers: { authorization: `Bearer ${bearer}`,
                     ...(header ? { [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: header } : {}) },
             });
+            const readSignIns = (query = "") => app.inject({
+                method: "POST",
+                url: `/v1/account/sign-ins/list${query}`,
+                headers: { authorization: `Bearer ${holder}` },
+                payload: {},
+            });
+            if (outcome === "acknowledgement") {
+                const ordinary = await readSignIns();
+                expect(ordinary.statusCode, ordinary.body).toBe(200);
+                expect(ordinary.json()).not.toHaveProperty("upgradeBlockingMachineIds");
+                const devices = await readSignIns("?includeUpgradeBlockers=1");
+                expect(devices.statusCode, devices.body).toBe(200);
+                expect(devices.json().upgradeBlockingMachineIds).toEqual([f.id]);
+            }
+
             const byDaemon = await get(f.legacyBearer, proofHeader);
             expect(byDaemon.statusCode, byDaemon.body).toBe(200);
             expect(byDaemon.json()).toMatchObject({ slot: { phase: "delivered", sealed: { capsule: encode(sealed.capsule) } } });
@@ -277,7 +294,12 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             const accepted = await post(ack).finally(stopObserving);
             expect(accepted.statusCode, accepted.body).toBe(200);
             expect(accepted.json()).toEqual({ phase: "ready" });
-            if (outcome === "acknowledgement") expect(accountFenceStatements).toBe(1);
+            if (outcome === "acknowledgement") {
+                expect(accountFenceStatements).toBe(1);
+                const devices = await readSignIns("?includeUpgradeBlockers=1");
+                expect(devices.statusCode, devices.body).toBe(200);
+                expect(devices.json().upgradeBlockingMachineIds).toEqual([]);
+            }
             expect(await readSwitch()).toEqual(outcome === "acknowledgement" ? expect.any(Date) : null);
             if (outcome === "replacement") {
                 await inTx(tx => applyMachineReplacement({

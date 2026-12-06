@@ -8,7 +8,7 @@ export type AccountSessionsActionInputById = {
         revokeApiTokens?: boolean | undefined;
     };
     readonly "account.signIns.list": {
-        [x: string]: never;
+        includeUpgradeBlockers?: true | undefined;
     };
     readonly "account.signIns.revoke": {
         signInId: string;
@@ -33,6 +33,7 @@ export type AccountSessionsActionResultById = {
             current: boolean;
         }[];
         legacySignIns: 'none' | 'possible' | 'sign_in_required';
+        upgradeBlockingMachineIds?: string[] | undefined;
     };
     readonly "account.signIns.revoke": {
         status: 'signed_out';

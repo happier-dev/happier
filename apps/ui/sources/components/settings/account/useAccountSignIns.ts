@@ -10,26 +10,31 @@ import { AccountSignInsListOutputSchema, type AccountSignIn, type LegacySignInsS
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { Modal } from '@/modal';
 import { accountSettingsScopeKeySuffix, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { t } from '@/text';
 
 const EMPTY_SIGN_INS: readonly AccountSignIn[] = [];
-const NO_NOTICED_SIGN_IN_IDS: readonly string[] = [];
+const EMPTY_IDS: readonly string[] = [];
 const signInKey = (signIn: AccountSignIn) => signIn.id;
 export type AccountSignInsLoadFailure = Readonly<{ cause: unknown }>;
 
 /** Account devices load when a mounted consumer needs them, and share the same confirmed sign-out. */
-export function useAccountSignIns(scope: AccountSettingsScope | null, noticedSignInIds = NO_NOTICED_SIGN_IN_IDS) {
+export function useAccountSignIns(scope: AccountSettingsScope | null, noticedSignInIds = EMPTY_IDS, includeUpgradeBlockers = false) {
     const { executeForPresentation, isCurrent, ready, getSignal } = useMountedActionExecution(scope);
     const scopeKey = scope ? accountSettingsScopeKeySuffix(scope) : null;
-    const [snapshot, setSnapshot] = React.useState<Readonly<{ scopeKey: string | null; rows: readonly AccountSignIn[]; legacySignIns: LegacySignInsStatus }> | null>(null);
+    const [snapshot, setSnapshot] = React.useState<Readonly<{ scopeKey: string | null; rows: readonly AccountSignIn[]; legacySignIns: LegacySignInsStatus; upgradeBlockingMachineIds: readonly string[] }> | null>(null);
     const [loadFailure, setLoadFailure] = React.useState<(AccountSignInsLoadFailure & { scopeKey: string | null }) | null>(null);
     const activeSnapshot = scopeKey && snapshot?.scopeKey === scopeKey ? snapshot : null;
     const signIns = activeSnapshot?.rows ?? null;
+    const latestRead = React.useRef(0);
     const refresh = React.useCallback(async () => {
+        const readId = ++latestRead.current;
         try {
-            const result = await executeForPresentation(ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, {});
-            if (!result) return;
+            const result = await executeForPresentation(ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1,
+                includeUpgradeBlockers ? { includeUpgradeBlockers: true } : {});
+            if (!result || readId !== latestRead.current) return;
             if (!result.ok) {
                 setLoadFailure({ scopeKey, cause: result });
                 return;
@@ -40,13 +45,27 @@ export function useAccountSignIns(scope: AccountSettingsScope | null, noticedSig
                 return;
             }
             const rows = parsed.data.signIns;
-            setSnapshot(previous => ({ scopeKey, legacySignIns: parsed.data.legacySignIns, rows: retainKeyedRows(previous?.scopeKey === scopeKey
-                ? previous.rows : EMPTY_SIGN_INS, rows, signInKey) }));
+            setSnapshot(previous => ({
+                scopeKey,
+                legacySignIns: parsed.data.legacySignIns,
+                upgradeBlockingMachineIds: retainKeyedRows(previous?.scopeKey === scopeKey
+                    ? previous.upgradeBlockingMachineIds : EMPTY_IDS, parsed.data.upgradeBlockingMachineIds ?? EMPTY_IDS, id => id),
+                rows: retainKeyedRows(previous?.scopeKey === scopeKey ? previous.rows : EMPTY_SIGN_INS, rows, signInKey),
+            }));
             setLoadFailure(null);
         } catch (cause) {
-            if (isCurrent()) setLoadFailure({ scopeKey, cause });
+            if (isCurrent() && readId === latestRead.current) setLoadFailure({ scopeKey, cause });
         }
-    }, [executeForPresentation, isCurrent, scopeKey]);
+    }, [executeForPresentation, includeUpgradeBlockers, isCurrent, scopeKey]);
+
+    const serverId = scope?.serverId;
+    React.useEffect(() => {
+        if (!includeUpgradeBlockers || !ready || !serverId) return;
+        return subscribeHomeAccountChange(event => {
+            if (areServerProfileIdentifiersEquivalent(event.serverId, serverId)
+                && (!event.changeKinds || event.changeKinds.includes('machine') || event.changeKinds.includes('account'))) void refresh();
+        }, { serverIds: [serverId] });
+    }, [includeUpgradeBlockers, ready, refresh, serverId]);
 
     const initialRead = React.useRef<typeof refresh | null>(null);
     const handledNoticeIds = React.useRef(new Map<string, Set<string>>());
@@ -109,5 +128,6 @@ export function useAccountSignIns(scope: AccountSettingsScope | null, noticedSig
     }, [executeForPresentation, getSignal, isCurrent, refresh, scopeKey]);
 
     return { signIns, legacySignIns: activeSnapshot?.legacySignIns ?? 'none' as const,
+        upgradeBlockingMachineIds: activeSnapshot?.upgradeBlockingMachineIds ?? EMPTY_IDS,
         loadFailure: scopeKey !== null && loadFailure?.scopeKey === scopeKey ? loadFailure : null, ready, refresh, signOut };
 }

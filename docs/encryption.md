@@ -3277,7 +3277,9 @@ proof, verifies the enrolled Account and its local legacy key binding, and
 persists the root before signing its acknowledgement. The server keeps the
 acknowledged installation binding and removes the capsule and delivery proof.
 The hardened terminal claim or a current local recovery proof can establish
-the same ready fact without a capsule.
+the same ready fact without a capsule. When this upgrade is available,
+Account Settings → Devices names the Machines whose content readers still
+hold up the switch, including offline readers.
 
 The installed Ed25519 registration proof also binds the X-Wing public key
 derived from the existing per-installation seed. Registration stores the

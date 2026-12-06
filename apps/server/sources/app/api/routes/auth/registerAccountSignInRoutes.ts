@@ -9,16 +9,18 @@ import {
     AccountSignInsRevokeInputSchema,
     AccountSignInsRevokeOutputSchema,
     RecordedAccountSignInRequiredSchema,
+    RevokeLegacyAccountSignInsInputSchema,
 } from "@happier-dev/protocol/auth/accountSignIns";
+import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
 import { type Fastify } from "../../types";
 import { auth } from "@/app/auth/auth";
 import { z } from "zod/mini";
 import { requirePresentUser, PresentUserRequiredResponseSchema } from "@/app/api/utils/requirePresentUser";
 import { listAccountSignIns, revokeAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { eventRouter } from "@/app/events/eventRouter";
-import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
+import { completeAccountContentRootUpgradeInTx, readAccountUpgradeBlockingMachineIdsInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
 
 async function revoke(accountId: string, signInId: string): Promise<boolean> {
     const removed = await inTx(async tx => {
@@ -38,10 +40,15 @@ export function registerAccountSignInRoutes(app: Fastify): void {
         preHandler,
         schema: {
             body: AccountSignInsListInputSchema,
+            querystring: z.object({ includeUpgradeBlockers: z.optional(z.literal("1")) }),
             response: { 200: AccountSignInsListOutputSchema, 403: PresentUserRequiredResponseSchema },
         },
     }, async (request, reply) => {
-        return reply.send(await listAccountSignIns(request.userId, request.authSignInId));
+        const result = await listAccountSignIns(request.userId, request.authSignInId);
+        const needsBlockers = request.body.includeUpgradeBlockers || request.query.includeUpgradeBlockers === "1";
+        if (!pqcWriterActivationEnabled || !needsBlockers) return reply.send(result);
+        const upgradeBlockingMachineIds = await inReadSnapshot(tx => readAccountUpgradeBlockingMachineIdsInTx(tx, request.userId));
+        return reply.send({ ...result, upgradeBlockingMachineIds });
     });
 
     app.post(ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, {
@@ -60,7 +67,7 @@ export function registerAccountSignInRoutes(app: Fastify): void {
     app.post(ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1, {
         preHandler,
         schema: {
-            body: AccountSignInsListInputSchema,
+            body: RevokeLegacyAccountSignInsInputSchema,
             response: {
                 200: AccountSignInsRevokeOutputSchema,
                 403: z.union([PresentUserRequiredResponseSchema, RecordedAccountSignInRequiredSchema]),

@@ -1,3 +1,4 @@
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import React from 'react';
 import { Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
@@ -87,6 +88,7 @@ export type AccountDevicesSectionViewProps = Readonly<{
     legacySignIns: LegacySignInsStatus;
     onSignOutLegacy: () => Promise<void>;
     machineNames?: Readonly<Record<string, string>>;
+    upgradeBlockingMachineIds?: readonly string[];
     loadFailure?: AccountSignInsLoadFailure | null;
     homeServerIds?: readonly string[];
     onRetry?: () => Promise<void>;
@@ -146,6 +148,16 @@ const AccountDevicesSegmentView = React.memo(function AccountDevicesSegmentView(
                     onPress={view.onRelink}
                 />
             ) : null}
+            {segment.first ? view.upgradeBlockingMachineIds?.map(id => (
+                <Item
+                    key={id}
+                    testID={`settings-account-upgrade-blocker:${id}`}
+                    title={view.machineNames?.[id] ?? id}
+                    subtitle={t('settingsAccount.deviceSignIns.encryptionUpgradeWaitingForMachine')}
+                    mode="info"
+                    showChevron={false}
+                />
+            )) : null}
             {segment.signIns.map(signIn => (
                 <AccountDeviceRow
                     key={signIn.id}
@@ -214,13 +226,13 @@ export function AccountDevicesPageList(props: AccountDevicesSectionViewProps & R
     footer?: React.ReactElement | null;
     style?: React.ComponentProps<typeof VirtualizedItemList>['style'];
 }>) {
-    const { header = null, footer = null, style, signIns, legacySignIns, onSignOutLegacy, machineNames, loadFailure, homeServerIds,
+    const { header = null, footer = null, style, signIns, legacySignIns, onSignOutLegacy, machineNames, upgradeBlockingMachineIds, loadFailure, homeServerIds,
         onRetry, addDevice, onRelink, disabled, onLogout, onSignOut } = props;
     const data = React.useMemo(() => projectAccountDevicesSegments(signIns), [signIns]);
     // Every cell reads the section's facts (the count, callbacks, load state): they reach mounted cells through extraData.
-    const viewFacts = React.useMemo<AccountDevicesSectionViewProps>(() => ({ signIns, legacySignIns, onSignOutLegacy, machineNames,
+    const viewFacts = React.useMemo<AccountDevicesSectionViewProps>(() => ({ signIns, legacySignIns, onSignOutLegacy, machineNames, upgradeBlockingMachineIds,
         loadFailure, homeServerIds, onRetry, addDevice, onRelink, disabled, onLogout, onSignOut }), [signIns, legacySignIns, onSignOutLegacy,
-        machineNames, loadFailure, homeServerIds, onRetry, addDevice, onRelink, disabled, onLogout, onSignOut]);
+        machineNames, upgradeBlockingMachineIds, loadFailure, homeServerIds, onRetry, addDevice, onRelink, disabled, onLogout, onSignOut]);
     const renderItem = React.useCallback(({ item }: Readonly<{ item: AccountDevicesSegment }>) => (
         <AccountDevicesSegmentView segment={item} view={viewFacts} />
     ), [viewFacts]);
@@ -250,10 +262,14 @@ export function AccountDevicesSection({ scope, addDevice, onRelink, onLogout, he
     footer: React.ReactElement;
     style?: React.ComponentProps<typeof VirtualizedItemList>['style'];
 }>) {
-    const { signIns, legacySignIns, loadFailure, ready, refresh, signOut } = useAccountSignIns(scope);
+    const { signIns, legacySignIns, upgradeBlockingMachineIds, loadFailure, ready, refresh, signOut } =
+        useAccountSignIns(scope, undefined, pqcWriterActivationEnabled);
     const serverId = scope?.serverId;
     const homeServerIds = React.useMemo(() => serverId ? [serverId] : undefined, [serverId]);
-    const machineIds = React.useMemo(() => (signIns ?? EMPTY_SIGN_INS).flatMap(row => row.machineId ? [row.machineId] : []), [signIns]);
+    const machineIds = React.useMemo(() => [
+        ...upgradeBlockingMachineIds,
+        ...(signIns ?? EMPTY_SIGN_INS).flatMap(row => row.machineId ? [row.machineId] : []),
+    ], [signIns, upgradeBlockingMachineIds]);
     const machineNames = useMachineDisplayNamesById(machineIds, { serverId });
     const onSignOutLegacy = React.useCallback(() => signOut(null, t('settingsAccount.deviceSignIns.legacyTitle')), [signOut]);
 
@@ -266,6 +282,7 @@ export function AccountDevicesSection({ scope, addDevice, onRelink, onLogout, he
             legacySignIns={legacySignIns}
             onSignOutLegacy={onSignOutLegacy}
             machineNames={machineNames}
+            upgradeBlockingMachineIds={upgradeBlockingMachineIds}
             loadFailure={loadFailure}
             onRetry={refresh}
             homeServerIds={homeServerIds}

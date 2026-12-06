@@ -61,6 +61,23 @@ const signIns: readonly AccountSignIn[] = [
 ];
 
 describe('Account → Devices', () => {
+  it('names the specific Machine blocking the upgrade even without a recorded sign-in', async () => {
+    const screen = await renderScreen(
+      <AccountDevicesPageList
+        signIns={[]}
+        legacySignIns="possible"
+        upgradeBlockingMachineIds={['offline-incumbent']}
+        machineNames={{ 'offline-incumbent': 'Home workstation' }}
+        onSignOutLegacy={vi.fn(async () => {})}
+        onLogout={vi.fn()}
+        onSignOut={vi.fn(async () => {})}
+      />,
+    );
+    const blocker = findTestInstanceByTypeWithProps(screen, Item, { testID: 'settings-account-upgrade-blocker:offline-incumbent' });
+    expect(blocker?.props.title).toBe('Home workstation');
+    expect(blocker?.props.subtitle).toContain('encryption upgrade');
+  });
+
   it('lets this device repair encrypted access when it has no recorded sign-in', async () => {
     const onRelink = vi.fn();
     const screen = await renderScreen(

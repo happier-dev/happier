@@ -6,7 +6,10 @@ export const ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1 = '/v1/account/sign-ins/revoke
 export const ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1 = '/v1/account/sign-ins/revoke-legacy';
 export const ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 = '/v1/account/sign-ins/logout';
 
-export const AccountSignInsListInputSchema = lazyZodSchema(() => z.strictObject({}));
+export const RevokeLegacyAccountSignInsInputSchema = lazyZodSchema(() => z.strictObject({}));
+export const AccountSignInsListInputSchema = lazyZodSchema(() => z.strictObject({
+  includeUpgradeBlockers: z.optional(z.literal(true)),
+}));
 export const AccountSignInsRevokeInputSchema = lazyZodSchema(() => z.strictObject({ signInId: z.string().check(z.minLength(1)) }));
 
 export const AccountSignInSchema = lazyZodSchema(() => z.strictObject({
@@ -24,6 +27,7 @@ export type AccountSignIn = z.infer<typeof AccountSignInSchema>;
 export const AccountSignInsListOutputSchema = lazyZodSchema(() => z.strictObject({
   signIns: z.array(AccountSignInSchema),
   legacySignIns: z.enum(['none', 'possible', 'sign_in_required']),
+  upgradeBlockingMachineIds: z.optional(z.array(z.string().check(z.minLength(1)))),
 }));
 
 export type LegacySignInsStatus = z.infer<typeof AccountSignInsListOutputSchema>['legacySignIns'];

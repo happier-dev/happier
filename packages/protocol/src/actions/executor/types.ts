@@ -1,6 +1,6 @@
 import type {
   AccountSignInsListInputSchema, AccountSignInsListOutputSchema,
-  AccountSignInsRevokeInputSchema, AccountSignInsRevokeOutputSchema,
+  AccountSignInsRevokeInputSchema, AccountSignInsRevokeOutputSchema, RevokeLegacyAccountSignInsInputSchema,
 } from '../../auth/accountSignIns.js';
 import type { ReviewRecordPortV1 } from '../../reviews/reviewArtifactV1.js';
 import type { SessionSpaceMembershipSetInputV1 } from '../sessionSpaceMembership.js';
@@ -3496,7 +3496,7 @@ export type ActionExecutorDeps = Readonly<{
   }>) => Promise<z.infer<typeof AccountSignInsRevokeOutputSchema> | ActionExecuteFailure>;
 
   accountSignInsRevokeLegacyAction?: (args: Readonly<{
-    input: z.infer<typeof AccountSignInsListInputSchema>;
+    input: z.infer<typeof RevokeLegacyAccountSignInsInputSchema>;
     context: ActionExecutorContext;
     signal?: AbortSignal;
   }>) => Promise<z.infer<typeof AccountSignInsRevokeOutputSchema> | ActionExecuteFailure>;

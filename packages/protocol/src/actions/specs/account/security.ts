@@ -2,7 +2,7 @@ import { ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V
 import {
   ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1,
   AccountSignInsListInputSchema, AccountSignInsListOutputSchema,
-  AccountSignInsRevokeInputSchema, AccountSignInsRevokeOutputSchema,
+  AccountSignInsRevokeInputSchema, AccountSignInsRevokeOutputSchema, RevokeLegacyAccountSignInsInputSchema,
 } from '../../../auth/accountSignIns.js';
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import { z } from '../../../zodRuntimePolicy.js';
@@ -75,7 +75,7 @@ function createAccountSecurityActionSpecs() {
     placements: [],
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false, api: false },
     serverTransport: { method: 'POST', path: ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1 },
-    inputSchema: AccountSignInsListInputSchema,
+    inputSchema: RevokeLegacyAccountSignInsInputSchema,
     outputSchema: AccountSignInsRevokeOutputSchema,
     inputHints: { title: 'Sign out devices from before this update', fields: [] },
   } satisfies PreNormalizedActionSpec,

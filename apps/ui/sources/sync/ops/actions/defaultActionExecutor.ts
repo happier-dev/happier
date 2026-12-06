@@ -2994,7 +2994,7 @@ function deferActionPort<T>(create: () => T): () => T {
       input,
       signal ? { signal } : undefined,
     ),
-    accountSignInsListAction: async ({ signal }) => await listAccountSignIns({ accountContext, signal }),
+    accountSignInsListAction: async ({ input, signal }) => await listAccountSignIns(input, { accountContext, signal }),
     accountSignInsRevokeAction: async ({ input, signal }) => await revokeAccountSignIn(input, { accountContext, signal }),
     accountSignInsRevokeLegacyAction: async ({ signal }) => await revokeLegacyAccountSignIns({ accountContext, signal }),
     accountApiTokensCreateAction: async ({ input, signal, context }) => {

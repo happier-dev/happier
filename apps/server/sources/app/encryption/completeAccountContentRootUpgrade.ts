@@ -7,6 +7,42 @@ import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import type { Tx } from "@/storage/inTx";
 import { publishAccountEncryptionCurrentnessAfterTx } from "./accountEncryptionCurrentness";
 
+async function* findBlockingMachineReadersInTx(
+    tx: Tx,
+    accountId: string,
+    legacySignInsRevoked: boolean,
+    { binding }: AccountPqEnrollmentV1,
+): AsyncGenerator<string> {
+    const { ownPersistentMachineContentReaderWhere } = await import("@/app/machines/machinePredecessorInstallations");
+    const readers = await tx.machine.findMany({
+        where: { accountId, ...ownPersistentMachineContentReaderWhere },
+        select: { id: true, installationId: true, installationPublicKey: true, signInId: true,
+            dataEncryptionKey: true, contentRootUpgradeV1: true, installationXWingPublicKey: true },
+        orderBy: { id: "asc" },
+    });
+    const signIns = readers.some(reader => reader.signInId !== null) ? new Set((await tx.accountSignIn.findMany({
+        where: { accountId, kind: { in: ["account", "terminal"] } }, select: { id: true },
+    })).map(signIn => signIn.id)) : null;
+    for (const reader of readers) {
+        if (isPlainMachineDataKeyMarker(reader.dataEncryptionKey)) continue;
+        if (reader.signInId === null ? legacySignInsRevoked : !signIns?.has(reader.signInId)) continue;
+        if (!isMachineContentRootUpgradeReady(reader, binding)) yield reader.id;
+    }
+}
+
+export async function readAccountUpgradeBlockingMachineIdsInTx(tx: Tx, accountId: string): Promise<string[]> {
+    const account = await tx.account.findUnique({
+        where: { id: accountId, status: "active", encryptionMode: "e2ee", accountScopedWriteV2At: null },
+        select: { pqSigningPublicKey: true, xWingContentPublicKey: true, legacySignInsRevoked: true },
+    });
+    if (!account?.pqSigningPublicKey || !account.xWingContentPublicKey) return [];
+    const current = await (await import("./accountContentKeyAdmission")).readCurrentAccountPqBindingInTx(tx, accountId);
+    if (!current) return [];
+    const ids: string[] = [];
+    for await (const id of findBlockingMachineReadersInTx(tx, accountId, account.legacySignInsRevoked, current.proof)) ids.push(id);
+    return ids;
+}
+
 /** The caller acquires exclusive admission at entry, before changing enrollment or reader eligibility. */
 export async function completeAccountContentRootUpgradeInTx(
     tx: Tx,
@@ -27,21 +63,7 @@ export async function completeAccountContentRootUpgradeInTx(
     if (!proof || proof.binding.accountId !== accountId) return false;
     if (transition === "recovery_rotation" && (proof.binding.v !== 2 || !account.legacySignInsRevoked || account.tokenEpoch < 1)) return false;
 
-    const { ownPersistentMachineContentReaderWhere } = await import("@/app/machines/machinePredecessorInstallations");
-    const readers = await tx.machine.findMany({
-        where: { accountId, ...ownPersistentMachineContentReaderWhere },
-        select: { id: true, installationId: true, installationPublicKey: true, signInId: true,
-            dataEncryptionKey: true, contentRootUpgradeV1: true, installationXWingPublicKey: true },
-    });
-    const signIns = readers.some(reader => reader.signInId !== null) ? new Set((await tx.accountSignIn.findMany({
-        where: { accountId, kind: { in: ["account", "terminal"] } }, select: { id: true },
-    })).map(signIn => signIn.id)) : null;
-    const { binding } = proof;
-    for (const reader of readers) {
-        if (isPlainMachineDataKeyMarker(reader.dataEncryptionKey)) continue;
-        if (reader.signInId === null ? account.legacySignInsRevoked : !signIns?.has(reader.signInId)) continue;
-        if (!isMachineContentRootUpgradeReady(reader, binding)) return false;
-    }
+    for await (const _ of findBlockingMachineReadersInTx(tx, accountId, account.legacySignInsRevoked, proof)) return false;
 
     await tx.account.update({ where: { id: accountId }, data: { accountScopedWriteV2At: account.accountScopedWriteV2At ?? new Date() } });
     await markAccountChanged(tx, { accountId, kind: "account", entityId: "self" });
