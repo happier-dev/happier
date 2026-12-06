@@ -771,11 +771,13 @@ The Sherpa JNI CMake owner passes both max-page-size and common-page-size 16384
 to the linker; changing the NDK alone does not repair already built libraries.
 
 On Android, the submit owner validates the Play API credential and the bound
-notes before EAS upload. EAS stages the exact AAB as a production-track draft;
-the Play Publisher owner then commits its approved localized notes and
+notes before upload. For production, the Play Publisher owner uploads the exact
+verified AAB directly through [bundles.upload](https://developers.google.com/android-publisher/api-ref/rest/v3/edits.bundles/upload)
+and commits its approved localized notes and
 `status=completed` together, without a staged `userFraction` or country targeting.
 The track update contains only the new release, superseding the previous completed
-release; existing localized notes on the target release are preserved. Google defines the full-rollout policy in the
+release; publication-only recovery preserves existing localized notes on the target
+release. Prerelease tracks continue using EAS with `--no-wait`. Google defines the full-rollout policy in the
 [tracks API](https://developers.google.com/android-publisher/api-ref/rest/v3/edits.tracks).
 An accepted edit still reports public availability as unverified: Google review
 and [managed publishing](https://support.google.com/googleplay/android-developer/answer/9859654?hl=en)
