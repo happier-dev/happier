@@ -40,7 +40,7 @@ import {
   formatProcessCpu,
   formatProcessMemory,
 } from './processesCollectionAnatomy';
-import { PROCESS_ROW_EXIT_MS, PROCESSES_MOTION } from './processesMotion';
+import { PROCESSES_MOTION, useProcessRowExit } from './processesMotion';
 import type {
   ProcessesItem,
   ProcessesLeftBehindItem,
@@ -184,6 +184,8 @@ export function useProcessesController(
     return next;
   };
 
+  const scheduleExit = useProcessRowExit();
+
   /** The row lets go: it fades, its height closes, then it is gone; reduced motion removes it at once. */
   const leave = React.useCallback(
     (key: string, delayMs = 0) => {
@@ -192,15 +194,15 @@ export function useProcessesController(
         setHidden((current) => add(current, key));
         return;
       }
-      setTimeout(() => {
-        setLeaving((current) => add(current, key));
-        setTimeout(() => {
+      scheduleExit(delayMs,
+        () => setLeaving((current) => add(current, key)),
+        () => {
           setHidden((current) => add(current, key));
           setLeaving((current) => remove(current, key));
-        }, PROCESS_ROW_EXIT_MS);
-      }, delayMs);
+        },
+      );
     },
-    [reducedMotion],
+    [reducedMotion, scheduleExit],
   );
 
   const comeBack = React.useCallback((key: string, note: string) => {

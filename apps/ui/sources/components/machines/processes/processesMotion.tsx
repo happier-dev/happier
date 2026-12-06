@@ -28,6 +28,35 @@ export const PROCESSES_MOTION = Object.freeze({
 export const PROCESS_ROW_EXIT_MS =
   PROCESSES_MOTION.rowFadeMs + PROCESSES_MOTION.rowCloseMs;
 
+export function useProcessRowExit() {
+  const activeTimers = React.useRef<Set<ReturnType<typeof setTimeout>> | null>(null);
+  React.useEffect(() => {
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+    activeTimers.current = timers;
+    return () => {
+      activeTimers.current = null;
+      for (const timer of timers) clearTimeout(timer);
+    };
+  }, []);
+
+  return React.useCallback((delayMs: number, start: () => void, finish: () => void) => {
+    const timers = activeTimers.current;
+    if (!timers) return;
+
+    const schedule = (delay: number, callback: () => void) => {
+      const timer = setTimeout(() => {
+        timers.delete(timer);
+        callback();
+      }, delay);
+      timers.add(timer);
+    };
+    schedule(delayMs, () => {
+      schedule(PROCESS_ROW_EXIT_MS, finish);
+      start();
+    });
+  }, []);
+}
+
 const strongEaseOut = Easing.bezier(0.23, 1, 0.32, 1);
 
 /**
