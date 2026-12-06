@@ -14,7 +14,8 @@ import { useConnectedServiceQuotaSummaries } from '@/hooks/server/connectedServi
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { presentConnectedAccountNames } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 import { useSetting } from '@/sync/domains/state/storage';
-import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
+import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { SESSION_PROVIDER_LIMITS_SETTINGS } from '@/components/settings/session/sessionProviderLimitsSettings';
 import { t } from '@/text';
@@ -40,12 +41,16 @@ export function SessionModelRoutingHint(
   props: Readonly<{
     entry: ResolvedAgentCatalogEntry;
     machineId: string | null;
+    serverId?: string;
+    accountScope?: ServerAccountScope | null;
     testID?: string;
   }>,
 ) {
   const enabled = useSetting('usageRoutingHintsEnabled');
+  const activeScope = useActiveServerAccountScope(props.serverId, enabled !== false && props.serverId !== undefined);
   const { setSetting } = useSettingActionFeedback();
-  if (enabled === false) return null;
+  if (enabled === false || (props.serverId !== undefined && !activeScope)
+    || (props.accountScope && !areServerAccountScopesEqual(props.accountScope, activeScope))) return null;
   return <RoutingHintBody {...props} onHide={() => { void setSetting(SESSION_PROVIDER_LIMITS_SETTINGS.settings.routingHints, false); }} />;
 }
 

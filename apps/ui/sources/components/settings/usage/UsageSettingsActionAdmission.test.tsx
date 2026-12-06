@@ -792,12 +792,15 @@ describe('Usage settings UI Action admission', () => {
                 target: { kind: 'group', ...group },
             }] } },
         }, true);
-        const selected = { profileId: 'preferred', priority: 1, createdAtMs: 1, enabled: true, leastLimitedScore: null };
+        const selected = { profileId: 'second-member', priority: 1, createdAtMs: 1, enabled: true, leastLimitedScore: null };
+        const fallback = { ...selected, profileId: 'first-member', priority: 2 };
         const response = ConnectedServicePoolSelectionGetResponseV1Schema.parse({ group, observedAtMs: 1,
             selection: { selected, reason: 'selected', excluded: [], decisionTrace: {
-                activeProfileId: selected.profileId, reason: 'selected', strategy: 'priority', selectionBasis: 'preference', sticky: false,
-                orderedEligibleCandidates: [selected], candidates: [{ profileId: selected.profileId, decision: 'selected',
-                    quotaEvidence: { status: 'fresh', remainingPercent: 75 } }],
+                activeProfileId: selected.profileId, reason: 'selected', strategy: 'least_limited', selectionBasis: 'preference', sticky: false,
+                orderedEligibleCandidates: [selected, fallback], candidates: [
+                    { profileId: selected.profileId, decision: 'selected', quotaEvidence: { status: 'fresh', remainingPercent: 75 } },
+                    { profileId: fallback.profileId, decision: 'eligible', quotaEvidence: { status: 'fresh', remainingPercent: 20 } },
+                ],
             } },
         });
         let requests = 0;
@@ -813,7 +816,14 @@ describe('Usage settings UI Action admission', () => {
         });
         try {
             const credentials = await TokenStorage.getCredentialsForServerUrl('https://usage-settings.test');
-            const content = <InjectedAuthProvider credentials={credentials}><SessionModelRoutingHint entry={entry} machineId="routing-machine" /></InjectedAuthProvider>;
+            const { buildSessionAgentPickerDetailContent } = await import('@/components/sessions/agentPicker/buildSessionAgentPickerDetailContent');
+            const detail = buildSessionAgentPickerDetailContent({
+                backendTarget: { kind: 'backend', backendId: 'claude' }, agentCatalogEntry: entry, runtimeCarrierAgentId: 'claude',
+                selectedMachineId: 'routing-machine', capabilityServerId: serverId, cwd: null, settings: storage.getState().settings,
+                connectedServices: null, selection: { modelId: 'default', sessionModeId: null, configOverrides: {} },
+                onSelectionChange() {},
+            });
+            const content = <InjectedAuthProvider credentials={credentials}>{detail}</InjectedAuthProvider>;
             const screen = await renderScreen(content);
             await waitForHomeGovernance(() => expect(screen.findAllByProps({ children: t('usage.board.plans.hintReadFailed') }).length).toBeGreaterThan(0));
             expect(screen.findAllByProps({ children: t('usage.board.plans.hintUnavailable') })).toHaveLength(0);

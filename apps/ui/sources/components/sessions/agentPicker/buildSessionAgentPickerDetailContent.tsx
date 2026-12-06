@@ -16,6 +16,7 @@ import {
     type NewSessionEngineOptionDetailProps,
 } from '@/components/sessions/new/components/NewSessionEngineOptionDetail';
 import { resolveNewSessionModelCapabilityProbeContext } from '@/components/sessions/new/modules/newSessionCapabilityProbeContext';
+import { SessionModelRoutingHint } from '@/components/sessions/modelPicker/SessionModelRoutingHint';
 import type { OptionPickerProbeState } from '@/components/sessions/pickers/OptionPickerOverlay';
 import type { FavoriteModelSelectionV1 } from '@/sync/domains/models/favoriteModelSelections';
 import type { SessionModelPickerExperimentalConfirmationController } from '@/components/sessions/modelPicker/SessionModelPicker';
@@ -115,6 +116,14 @@ function SessionAgentPickerDetailContent(params: SessionAgentPickerDetailContent
             includeProviderConnectedAccounts={params.includeProviderConnectedAccounts}
             refreshProbe={params.refreshProbe}
             modelSummary={params.modelSummary}
+            modelRoutingHint={params.agentCatalogEntry.connectedAccounts.length > 0 ? (
+                <SessionModelRoutingHint
+                    entry={params.agentCatalogEntry}
+                    machineId={params.selectedMachineId}
+                    serverId={params.capabilityServerId}
+                    accountScope={params.accountScope}
+                />
+            ) : undefined}
             mixedSelection={params.mixedSelection}
             selectedModelId={params.selection.modelId}
             selectedModelSelection={params.selection.modelSelection ?? null}
