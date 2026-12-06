@@ -315,11 +315,41 @@ export async function listTeamIdentityConnectionsInTx<TeamId extends string | nu
     tx: Tx,
     input: Readonly<{ teamId: TeamId }>,
 ): Promise<readonly TeamIdentityConnectionView<TeamId>[]> {
-    const rows = await tx.teamIdentityConnection.findMany({
-        where: { teamId: input.teamId },
+    const rows = await readConnectionRowsForScopesInTx(tx, input.teamId);
+    return await projectListedConnectionsInTx(tx, rows, () => input.teamId);
+}
+
+/** Lists and projects connections for the caller's admitted Team scopes. */
+export async function listTeamIdentityConnectionsForTeamsInTx(
+    tx: Tx,
+    input: Readonly<{ teamIds: readonly string[] }>,
+): Promise<ReadonlyMap<string, readonly TeamIdentityConnectionView[]>> {
+    const chunks = portableQueryChunks({ values: [...new Set(input.teamIds)], bindingsPerValue: 1, fixedBindings: 1 });
+    const rows = (await Promise.all(chunks.map((teamIds) => readConnectionRowsForScopesInTx(tx, { in: [...teamIds] })))).flat();
+    const teamRows = rows.filter((row): row is typeof row & { teamId: string } => row.teamId !== null);
+    const connections = await projectListedConnectionsInTx(tx, teamRows, (row) => row.teamId);
+    const byTeam = new Map<string, TeamIdentityConnectionView[]>();
+    for (const connection of connections) {
+        const teamConnections = byTeam.get(connection.teamId);
+        if (teamConnections) teamConnections.push(connection);
+        else byTeam.set(connection.teamId, [connection]);
+    }
+    return byTeam;
+}
+
+function readConnectionRowsForScopesInTx(tx: Tx, teamId: string | null | { in: string[] }) {
+    return tx.teamIdentityConnection.findMany({
+        where: { teamId },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         select: connectionSelect,
     });
+}
+
+async function projectListedConnectionsInTx<RowTeamId extends string | null, TeamId extends string | null>(
+    tx: Tx,
+    rows: readonly ConnectionRow<RowTeamId>[],
+    projectTeamId: (row: ConnectionRow<RowTeamId>) => TeamId,
+): Promise<TeamIdentityConnectionView<TeamId>[]> {
     const providerReads = await readIdentityProviderInstancePresentationsByIdsInTx(tx, {
         ids: rows.map((row) => row.providerInstanceId),
     });
@@ -334,7 +364,7 @@ export async function listTeamIdentityConnectionsInTx<TeamId extends string | nu
         const ownerMatches = provider.owner.kind === "home"
             || (provider.owner.kind === "team" && provider.owner.teamId === row.teamId);
         return ownerMatches && !conflicts.has(provider.id)
-            ? projectConnection({ provider, row: { ...row, teamId: input.teamId } })
+            ? projectConnection({ provider, row: { ...row, teamId: projectTeamId(row) } })
             : null;
     });
     return projected.filter((connection): connection is TeamIdentityConnectionView<TeamId> => connection !== null);

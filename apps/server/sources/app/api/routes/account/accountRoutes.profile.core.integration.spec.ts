@@ -5,6 +5,7 @@ import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { accountRoutes } from "./accountRoutes";
 import {
@@ -26,7 +27,11 @@ describe("Account profile (integration)", () => {
     let harness: LightSqliteHarness;
 
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-account-profile-", initAuth: false });
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: "happier-account-profile-",
+            initAuth: false,
+            env: { HAPPIER_SQL_TELEMETRY: "1" },
+        });
         await auth.init();
     }, 120_000);
 
@@ -38,6 +43,10 @@ describe("Account profile (integration)", () => {
         harness.resetEnv();
         vi.unstubAllGlobals();
         await harness.resetDbTables([
+            () => db.teamIdentityConnection.deleteMany(),
+            () => db.identityProviderInstance.deleteMany(),
+            () => db.team.deleteMany(),
+            () => db.homeGovernancePolicy.deleteMany(),
             () => db.accountIdentity.deleteMany(),
             () => db.repeatKey.deleteMany(),
             () => db.account.deleteMany(),
@@ -85,6 +94,92 @@ describe("Account profile (integration)", () => {
                 ]);
             },
         );
+    });
+
+    it("keeps profile SQL count flat across 1 and 50 Teams without identity connections", async () => {
+        const account = await db.account.create({ data: { publicKey: "pk-profile-team-count" } });
+        await db.accountIdentity.create({ data: {
+            accountId: account.id, provider: "github", providerUserId: "team-count-subject", profile: {},
+        } });
+        const teamIds = Array.from({ length: 50 }, (_, index) => `profile-team-count-${index}`);
+        await db.team.createMany({ data: teamIds.map((id) => ({ id, name: id })) });
+        const addMemberships = (ids: readonly string[]) => db.teamMembership.createMany({
+            data: ids.map((teamId) => ({ teamId, accountId: account.id, role: "member" })),
+        });
+        await addMemberships(teamIds.slice(0, 1));
+
+        await withAuthenticatedTestApp((app) => accountRoutes(app), async (app) => {
+            const readProfile = () => app.inject({
+                method: "GET", url: "/v1/account/profile", headers: { "x-test-user-id": account.id },
+            });
+            expect((await readProfile()).statusCode).toBe(200); // Warm SQLite before collecting SQL.
+            const measure = async () => {
+                const { result, summary } = await captureSqlTelemetry(readProfile);
+                expect(result.statusCode).toBe(200);
+                const profile = AccountProfileResponseSchema.parse(result.json());
+                expect(profile.linkedIdentityManagementV1).toEqual([
+                    expect.objectContaining({ providerId: "github", requiredByTeams: [] }),
+                ]);
+                return summary?.sqlCount ?? 0;
+            };
+            const oneTeam = await measure();
+            await addMemberships(teamIds.slice(1));
+            const fiftyTeams = await measure();
+
+            expect(oneTeam).toBeGreaterThan(0);
+            expect(fiftyTeams).toBe(oneTeam);
+        });
+    });
+
+    it("attributes each populated identity connection to its own Team in the profile", async () => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1",
+            HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
+        });
+        await db.homeGovernancePolicy.create({ data: {
+            id: "home",
+            teamProviderPolicy: { v: 1, allowedTeamProviderKinds: ["oidc"], teamJitAllowed: false, approvedGitHubEnterpriseOrigins: [] },
+        } });
+        const account = await db.account.create({ data: { publicKey: "pk-profile-team-connections" } });
+        const teams = [{ id: "profile-team-a", name: "Team A" }, { id: "profile-team-b", name: "Team B" }];
+        for (const team of [...teams].reverse()) {
+            const providerId = `${team.id}-oidc`;
+            const connectionId = `${team.id}-connection`;
+            await db.team.create({ data: {
+                ...team,
+                authenticationPolicy: { v: 1, mode: "restricted", accepted: [{ kind: "team_connection", connectionId }] },
+            } });
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: "member" } });
+            await db.identityProviderInstance.create({ data: {
+                id: providerId, ownerTeamId: team.id, kind: "oidc", displayName: `${team.name} OIDC`, enabled: true,
+                config: {
+                    v: 1, kind: "oidc", issuer: `https://${team.id}.example.test`, clientId: "happier",
+                    clientAuthenticationMethod: "client_secret_post", scopes: "openid profile email", httpTimeoutSeconds: 30,
+                    claims: { login: "preferred_username", email: "email", groups: "groups" },
+                    allow: { usersAllowlist: [], emailDomains: [], groupsAny: [], groupsAll: [] },
+                    fetchUserInfo: true, storeRefreshToken: false, ui: { buttonColor: null, iconHint: null },
+                },
+            } });
+            await db.teamIdentityConnection.create({ data: {
+                id: connectionId, teamId: team.id, providerInstanceId: providerId, enabled: true,
+                externalReference: { v: 1, kind: "oidc" },
+                settings: { v: 1, kind: "oidc", allowedUsers: [], allowedEmailDomains: [], groupsAny: [], groupsAll: [] },
+            } });
+            await db.accountIdentity.create({ data: { accountId: account.id, provider: providerId, providerUserId: "subject", profile: {} } });
+        }
+
+        await withAuthenticatedTestApp((app) => accountRoutes(app), async (app) => {
+            const response = await app.inject({ url: "/v1/account/profile", headers: { "x-test-user-id": account.id } });
+            expect(response.statusCode).toBe(200);
+            const profile = AccountProfileResponseSchema.parse(response.json());
+            expect(profile.linkedIdentityManagementV1).toEqual(teams.map((team) => expect.objectContaining({
+                providerId: `${team.id}-oidc`,
+                managedBy: { kind: "team", team },
+                requiredByTeams: [team],
+                canDisconnect: false,
+                disconnectReason: "required_by_team",
+            })));
+        });
     });
 
     it("publishes repair candidates only when requested, including encrypted custody with zero Teams", async () => {

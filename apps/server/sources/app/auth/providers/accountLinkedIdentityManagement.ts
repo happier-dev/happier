@@ -17,7 +17,7 @@ import {
     type IdentityProviderInstanceView,
 } from "@/app/auth/providers/managed/identityProviderInstanceLifecycle";
 import type { Tx } from "@/storage/inTx";
-import { listTeamIdentityConnectionsInTx } from "@/app/teams/identity/teamIdentityConnectionLifecycle";
+import { listTeamIdentityConnectionsForTeamsInTx } from "@/app/teams/identity/teamIdentityConnectionLifecycle";
 
 function normalizeProviderId(value: string): string {
     return value.trim().toLowerCase();
@@ -68,10 +68,10 @@ export async function buildLinkedIdentityManagementProjectionInTx(
         orderBy: { teamId: "asc" },
     });
     const teamPresentations = new Map(memberships.map(({ team }) => [team.id, { id: team.id, name: team.name }]));
-    const [managed, homeAvailability, connectionLists] = await Promise.all([
+    const [managed, homeAvailability, connectionsByTeam] = await Promise.all([
         readIdentityProviderInstancePresentationsByIdsInTx(tx, { ids: identities.map(({ provider }) => provider) }),
         captureHomeAuthenticationAvailabilityInTx(tx, { env: input.env }),
-        Promise.all(memberships.map(({ team }) => listTeamIdentityConnectionsInTx(tx, { teamId: team.id }))),
+        listTeamIdentityConnectionsForTeamsInTx(tx, { teamIds: memberships.map(({ team }) => team.id) }),
     ]);
     const effectiveHome = homeAvailability.effectiveHome;
     const descriptors = effectiveHome.status === "ready" ? homeAvailability.providerDescriptors
@@ -103,9 +103,9 @@ export async function buildLinkedIdentityManagementProjectionInTx(
             effectiveDecisions,
             accountAuthenticationFactsWithout(null),
         ));
-    const teamContexts = memberships.map(({ team }, index) => ({
+    const teamContexts = memberships.map(({ team }) => ({
         team,
-        connections: connectionLists[index] ?? [],
+        connections: connectionsByTeam.get(team.id) ?? [],
     }));
     const usableConnectionIdsWithout = (
         connections: (typeof teamContexts)[number]["connections"],

@@ -96,7 +96,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("s
         const account = await db.account.create({ data: { publicKey: randomUUID(), name: "before" } });
         await db.accountIdentity.create({ data: { accountId: account.id, provider: "github", providerUserId: randomUUID(),
             providerLogin: "before", profile: { login: "before" } } });
+        const teamIds = [randomUUID(), randomUUID()];
         try {
+            await db.team.createMany({ data: teamIds.map((id) => ({ id, name: id })) });
+            await db.teamMembership.createMany({ data: teamIds.map((teamId) => ({ teamId, accountId: account.id, role: "member" })) });
             await withAuthenticatedTestApp(registerAccountProfileRoute, async app => {
                 const read = async () => {
                     const response = await app.inject({ method: "GET", url: "/v1/account/profile",
@@ -114,7 +117,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("s
                 expect(result.after).toMatchObject({ name: "after", linkedProviders: [{ id: "github", login: "after" }] });
                 expect(result.predicateLocks).toBe(0);
             });
-        } finally { await db.account.delete({ where: { id: account.id } }); }
+        } finally {
+            await db.team.deleteMany({ where: { id: { in: teamIds } } });
+            await db.account.delete({ where: { id: account.id } });
+        }
     });
 
     it("keeps personal projection access coherent and refuses committed suspension without predicate locks", async () => {
