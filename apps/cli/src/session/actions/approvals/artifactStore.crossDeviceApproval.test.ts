@@ -32,6 +32,9 @@ const { mockGet, mockPost, fixtureConfiguration } = vi.hoisted(() => ({
   fixtureConfiguration: { apiServerUrl: 'http://127.0.0.1:24599', activeServerDir: '' },
 }));
 
+// A Home without selected reads falls back to exact GETs. Count only mutation requests.
+const artifactWriteCount = () => mockPost.mock.calls.filter(([url]) => !url.endsWith('/v1/artifacts/read')).length;
+
 vi.mock('axios', () => ({
   default: {
     defaults: {},
@@ -178,13 +181,13 @@ describe('approval Artifact cross-device decision', () => {
       origin: { toolCallId: 'tool-call' }, requestInputDigest: request.requestInputDigest });
     expect(receipt).not.toHaveProperty('preview');
     expect(receipt).not.toHaveProperty('origin.toolInput');
-    const writes = mockPost.mock.calls.length;
+    const writes = artifactWriteCount();
     expect(await reader.approvalsCreate({ request, serverId: 'srv_home' })).toMatchObject({ artifactId, request: receipt });
     const changed = getActionSpec(actionId).inputSchema.parse({ ...actionArgs as object, targetPath: '/other-path' });
     await expect(reader.approvalsCreate({ request: { ...request, actionArgs: changed,
       requestInputDigest: computeActionInputApprovalDigestV1(actionId, changed) }, serverId: 'srv_home' }))
       .rejects.toMatchObject({ code: 'approval_request_conflict' });
-    expect(mockPost.mock.calls.length).toBe(writes);
+    expect(artifactWriteCount()).toBe(writes);
   });
 
   it('rejoins a contributed Action request identity and refuses a changed input', async () => {
@@ -229,13 +232,13 @@ describe('approval Artifact cross-device decision', () => {
     });
     const first = await createStore().approvalsCreate({ request, serverId: 'creator-profile' });
     const stored = artifacts.get(first.artifactId);
-    const writes = mockPost.mock.calls.length;
+    const writes = artifactWriteCount();
     const repeated = await createStore().approvalsCreate({ request: { ...request, createdAtMs: 2, updatedAtMs: 2 }, serverId: 'approver-profile' });
     expect(repeated.artifactId).toBe(first.artifactId);
     expect(repeated.request).toEqual(request);
     await expect(createStore().approvalsCreate({ request: { ...request, actionArgs: { sessionId: 'session', title: 'Changed' } } }))
       .rejects.toMatchObject({ code: 'approval_request_conflict' });
-    expect(mockPost.mock.calls.length).toBe(writes);
+    expect(artifactWriteCount()).toBe(writes);
     expect(artifacts.size).toBe(1);
     expect(artifacts.get(first.artifactId)).toBe(stored);
     expect(await createStore().approvalsGet(first)).toEqual(request);

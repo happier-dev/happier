@@ -249,6 +249,7 @@ type CreationInput<Request extends ApprovalRequest | TargetActionApprovalRequest
   serverId?: string | null;
   newId: () => string;
   read: (artifactId: string) => Promise<StoredArtifact | null>;
+  readMany?: (artifactIds: readonly string[]) => Promise<readonly PromiseSettledResult<StoredArtifact | null>[]>;
   create: (artifactId: string, header: ApprovalArtifactHeaderV1, body: string, idScope?: ArtifactIdScopeV1) => Promise<StoredArtifact | void>;
 }>;
 
@@ -262,9 +263,12 @@ export async function createApprovalRequestArtifact(input: CreationInput<Approva
   const request = parsed.data;
   const identity = requestIdentity(request);
   const accountId = input.accountId ?? identity?.executionOriginV1?.accountId ?? '';
-  const read = (artifactId: string) => readExisting(input.read, artifactId);
+  const identityReads = {
+    read: (artifactId: string) => readExisting(input.read, artifactId),
+    readMany: input.readMany,
+  };
   let resolved = identity ? await resolveAccountScopedArtifactIdV1({
-    accountId, sourceId: deriveApprovalRequestSourceId(identity, input.accountId), read,
+    accountId, sourceId: deriveApprovalRequestSourceId(identity, input.accountId), ...identityReads,
   }) : { artifactId: input.newId(), idScope: undefined, artifact: null };
   const managedStart = isManagedStartPolicyRequest(request);
   while (resolved.artifact) {
@@ -277,7 +281,7 @@ export async function createApprovalRequestArtifact(input: CreationInput<Approva
     if (!sourceId) {
       return { artifactId: resolved.artifactId, request: existing };
     }
-    resolved = await resolveAccountScopedArtifactIdV1({ accountId, sourceId, read });
+    resolved = await resolveAccountScopedArtifactIdV1({ accountId, sourceId, ...identityReads });
   }
   const { artifactId, idScope } = resolved;
   let created: StoredArtifact | void = undefined;

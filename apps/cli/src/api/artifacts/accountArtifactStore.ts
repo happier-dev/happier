@@ -860,11 +860,12 @@ export function createAccountArtifactStore(params: Readonly<{
     return parsed.data;
   };
   type ReadOptions = Parameters<typeof projectStoredArtifact>[1] & Readonly<{ ownerOnly?: boolean; bodyVersion?: number }>;
+  const canReadStoredArtifact = (stored: StoredArtifact, options?: ReadOptions) => !options?.ownerOnly || stored.access === 'owner';
   const selectArtifactRevision = async (artifactId: string, options?: ReadOptions & Readonly<{
     headerVersion?: number; minimumHeaderVersion?: number;
   }>): Promise<StoredArtifact | null> => {
     const stored = await readStoredArtifact(artifactId, options);
-    if (!stored || (options?.ownerOnly && stored.access !== 'owner')) return null;
+    if (!stored || !canReadStoredArtifact(stored, options)) return null;
     if ((options?.headerVersion !== undefined && stored.headerVersion !== options.headerVersion)
       || !isArtifactReadHeaderVersionAvailableV1(stored.headerVersion, options?.minimumHeaderVersion)) {
       throw Object.assign(new Error('The exact Artifact header revision is unavailable.'), { code: 'artifact_revision_unavailable' });
@@ -1839,7 +1840,7 @@ export function createAccountArtifactStore(params: Readonly<{
     return parsed.data.items;
   };
   const readArtifactContents = async (artifactIds: readonly string[],
-    access?: Pick<NonNullable<Parameters<typeof projectStoredArtifact>[1]>, 'signal' | 'authorizationHeaders'>):
+    access?: Pick<NonNullable<ReadOptions>, 'signal' | 'authorizationHeaders' | 'ownerOnly'>):
     Promise<PromiseSettledResult<AccountArtifact | null>[]> => {
     if (artifactIds.length === 0) return [];
     const options = { ...access, prepareRecipients: false, includeSharedAudience: false };
@@ -1853,7 +1854,7 @@ export function createAccountArtifactStore(params: Readonly<{
         }
         const stored = parseStoredArtifact(item.artifact);
         if (!stored) throw Object.assign(new Error('artifact_read_invalid'), { code: 'artifact_read_invalid' });
-        return projectStoredArtifact(stored, options);
+        return canReadStoredArtifact(stored, options) ? projectStoredArtifact(stored, options) : null;
       }));
     } catch (reason) {
       if (reason instanceof Error && 'status' in reason && reason.status === 404)

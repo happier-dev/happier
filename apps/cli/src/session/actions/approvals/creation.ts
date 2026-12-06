@@ -189,7 +189,8 @@ export type CliApprovalCreation = Readonly<{
 
 /** CLI domain identities adapt private Artifact custody to the Protocol creation owner. */
 export function createCliApprovalCreation(params: Readonly<{
-  accountArtifactStore: Pick<ReturnType<typeof createAccountArtifactStore>, 'read' | 'create' | 'resolvePrivateSourceId'>;
+  accountArtifactStore: Pick<ReturnType<typeof createAccountArtifactStore>, 'read' | 'create' | 'resolvePrivateSourceId'>
+    & Partial<Pick<ReturnType<typeof createAccountArtifactStore>, 'readMany'>>;
   prepareRequesterRecipient: (artifactId: string, subject: ApprovalRequesterConfirmationV1 | undefined) => Promise<void>;
   getAccountId: () => string | null;
 }>): CliApprovalCreation {
@@ -198,6 +199,7 @@ export function createCliApprovalCreation(params: Readonly<{
   // opening; a foreign legacy preclaim cannot make lookup decrypt its bytes.
   const readOwnedArtifact = (artifactId: string, options?: Readonly<{ signal?: AbortSignal }>) =>
     accountArtifactStore.read(artifactId, { ...options, ownerOnly: true, prepareRecipients: false });
+  const { readMany } = accountArtifactStore;
 
   async function readPluginInstallApprovalChain<T extends Readonly<{ followSuccessor: boolean; retired?: boolean }>>(input: Readonly<{
     accountId: string; sourceId: string; inspect: (artifact: AccountArtifact | null) => T;
@@ -314,6 +316,7 @@ export function createCliApprovalCreation(params: Readonly<{
         const res = await createApprovalRequestArtifact({ request, serverId,
           accountId: getAccountId(), newId: randomUUID,
           read: readOwnedArtifact,
+          ...(readMany ? { readMany: (ids: readonly string[]) => readMany(ids, { ownerOnly: true }) } : {}),
           create: async (artifactId, header, body, idScope) => {
             const created = await accountArtifactStore.create({ artifactId, header, body, idScope, includeAcknowledgedContent: true });
             return created.acknowledged;

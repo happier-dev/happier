@@ -32,13 +32,17 @@ function proposal(value = 'private-value'): ApprovalRequestV2 {
 }
 
 /** Only the persistence boundary is substituted; it retains Home's exact-id create semantics. */
-function persistence() {
+function persistence(mode: 'exact' | 'batch' = 'exact') {
   const rows = new Map<string, { header: Record<string, unknown>; body: string; access: string }>();
   let reads = 0;
   let writes = 0;
   const ports = { accountId: 'account',
     newId: () => { throw new Error('V2 must retain request identity'); },
     read: async (artifactId: string) => { reads++; return rows.get(artifactId) ?? null; },
+    ...(mode === 'batch' ? { readMany: async (artifactIds: readonly string[]) => {
+      reads++;
+      return artifactIds.map(artifactId => ({ status: 'fulfilled' as const, value: rows.get(artifactId) ?? null }));
+    } } : {}),
     create: async (artifactId: string, header: Record<string, unknown>, body: string) => {
       if (!rows.has(artifactId)) { rows.set(artifactId, { header, body, access: 'owner' }); writes++; }
     },
@@ -223,14 +227,16 @@ describe('approval Artifact request identity', () => {
     })).rejects.toBe(refusal);
   });
 
-  it('rejoins the original pending request after refresh with one exact read and no write', async () => {
-    const home = persistence();
+  it.each([
+    { mode: 'batch', readCount: 1 }, { mode: 'exact', readCount: 2 },
+  ] as const)('rejoins the pending request by $mode with $readCount reads and no write', async ({ mode, readCount }) => {
+    const home = persistence(mode);
     const original = proposal();
     const first = await home.create(original);
     const before = home.counts();
     const replay = await home.create({ ...original, createdAtMs: 10, updatedAtMs: 10, summary: 'Refreshed presentation' });
     expect(replay).toEqual(first);
-    expect(home.counts()).toEqual({ reads: before.reads + 1, writes: before.writes });
+    expect(home.counts()).toEqual({ reads: before.reads + readCount, writes: before.writes });
     expect(home.rows.size).toBe(1);
     // A genuinely new request still reaches the same persistence consumer.
     await home.create({ ...original, executionOriginV1: { ...original.executionOriginV1, requestId: 'another-request' } });

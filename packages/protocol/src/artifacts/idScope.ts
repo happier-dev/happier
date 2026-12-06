@@ -44,6 +44,8 @@ export function artifactIdScopeMatchesAccountV1(input: Readonly<{
 /** One exact-lookup owner for new identities and retained owner consent. */
 export async function resolveAccountScopedArtifactIdV1<Artifact extends { access?: string }>(input: Readonly<{
     accountId: string; sourceId: string; read: (artifactId: string) => Promise<Artifact | null>;
+    /** Exact results in input order. Missing rows are fulfilled with null. */
+    readMany?: (artifactIds: readonly string[]) => Promise<readonly PromiseSettledResult<Artifact | null>[]>;
 }>): Promise<Readonly<{ artifactId: string; idScope: ArtifactIdScopeV1 | undefined; artifact: Artifact | null }>> {
     const artifactId = deriveAccountScopedArtifactIdV1(input.accountId, input.sourceId);
     const idScope: ArtifactIdScopeV1 = { v: 1, sourceId: input.sourceId };
@@ -53,10 +55,9 @@ export async function resolveAccountScopedArtifactIdV1<Artifact extends { access
     }
     // Issue the canonical scoped lookup and legacy fallback lookup concurrently
     // while retaining canonical-first precedence for both results and errors.
-    const [scopedOutcome, legacyOutcome] = await Promise.allSettled([
-        input.read(artifactId),
-        input.read(input.sourceId),
-    ]);
+    const [scopedOutcome, legacyOutcome] = await (input.readMany
+        ? input.readMany([artifactId, input.sourceId])
+        : Promise.allSettled([input.read(artifactId), input.read(input.sourceId)]));
     if (scopedOutcome.status === 'rejected') throw scopedOutcome.reason;
     if (scopedOutcome.value) return { artifactId, idScope, artifact: scopedOutcome.value };
     if (legacyOutcome.status === 'rejected') throw legacyOutcome.reason;

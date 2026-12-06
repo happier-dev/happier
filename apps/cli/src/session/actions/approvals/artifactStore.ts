@@ -179,6 +179,10 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
   const creation = createCliApprovalCreation({ accountArtifactStore: {
     read: (artifactId, options) => accountArtifactStore.read(artifactId, { ...options,
       ...(params.approvalAuthorizationHeaders ? { authorizationHeaders: params.approvalAuthorizationHeaders } : {}) }),
+    ...(params.approvalAuthorizationHeaders ? {} : {
+      readMany: (...args: Parameters<typeof accountArtifactStore.readMany>) =>
+        timeWebLatencyPhase('approval.artifact.read', () => accountArtifactStore.readMany(...args)),
+    }),
     create: input => accountArtifactStore.create({ ...input,
       ...(params.approvalAuthorizationHeaders ? { authorizationHeaders: params.approvalAuthorizationHeaders } : {}) }),
     resolvePrivateSourceId: occurrence => accountArtifactStore.resolvePrivateSourceId(occurrence, {

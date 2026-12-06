@@ -48,6 +48,7 @@ import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createCliArtifactActions } from '../artifactActions';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
 
 // Only Account HTTP and connected-client RPC boundaries are replaced. The real Action executor,
 // the real approval Artifact store and its codecs, and the server's versioned
@@ -111,6 +112,12 @@ beforeEach(() => {
     return { status: rows.has(id) ? 200 : 404, data: rows.get(id) };
   });
   http.post.mockImplementation(async (url: string, body: Record<string, unknown>) => {
+    if (url.endsWith('/v1/artifacts/read')) {
+      return artifactReadResponse(body, id => {
+        const row = rows.get(id);
+        return row ? { ...row, id } : null;
+      });
+    }
     if (url.endsWith('/v1/artifacts')) {
       rows.set(String(body.id), { ...body, ownerAccountId: 'account-1', access: 'owner', encryptionMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
       return { status: 200, data: { id: body.id, headerVersion: 1, bodyVersion: 1 } };
