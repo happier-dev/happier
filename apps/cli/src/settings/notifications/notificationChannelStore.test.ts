@@ -28,7 +28,7 @@ import { createCliNotificationChannelStore } from './notificationChannelStore';
 import * as persistence from '@/persistence';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests,
   setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { refreshDemandedActiveNotificationChannelCatalog } from './hydrateNotificationChannelCatalog';
+import { hydrateNotificationChannelCatalogForActiveAccount, refreshDemandedActiveNotificationChannelCatalog } from './hydrateNotificationChannelCatalog';
 
 it('does not demand notification rows or Settings history before a consumer requests the catalog', async () => {
   const credentials = { token: 'notification-not-demanded', encryption: null };
@@ -66,6 +66,33 @@ it('refreshes demanded notification rows without retained-source or historical m
     expect(reads.filter(path => path !== '/v1/account/entity-rows/notification-channels'
       && path !== '/v1/account/encryption/currentness')).toEqual([]);
   } finally { http.mockRestore(); stored.mockRestore(); resetActiveAccountSettingsSnapshotForTests(); }
+});
+
+it('uses one Account admission plus one readback guard when projecting an already active catalog at daemon warmup', async () => {
+  const accountId = 'ready-notification-warmup';
+  const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
+  setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7,
+    loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+  const reads: string[] = [];
+  const http = vi.spyOn(axios, 'get').mockImplementation(async input => {
+    const path = new URL(String(input)).pathname;
+    reads.push(path);
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
+      settingsVersion: 7, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    if (path === '/v1/account/entity-rows/notification-channels') return { status: 200, data: { status: 'deleted', revision: 2 } };
+    if (path === '/v2/account/settings') return { status: 200, data: { version: 7, content: { t: 'plain', v: {} } } };
+    return { status: 404, data: {} };
+  });
+  const write = vi.spyOn(axios, 'post');
+  try {
+    await hydrateNotificationChannelCatalogForActiveAccount({ credentials });
+    expect(getActiveAccountSettingsSnapshot()?.notificationChannelCatalog).toMatchObject({
+      status: 'ready', revision: 2, cleanup: { status: 'complete' },
+    });
+    expect(reads.filter(path => path === '/v1/account/encryption/currentness')).toHaveLength(2);
+    expect(reads.filter(path => path === '/v2/account/settings')).toHaveLength(1);
+    expect(write).not.toHaveBeenCalled();
+  } finally { http.mockRestore(); write.mockRestore(); resetActiveAccountSettingsSnapshotForTests(); }
 });
 
 it.each([1, 'absent'] as const)('preserves demanded partial Notification destination authority (revision=%s)', async revision => {

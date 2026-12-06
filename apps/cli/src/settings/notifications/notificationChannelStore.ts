@@ -103,19 +103,32 @@ export function createCliNotificationChannelStore(input: Readonly<{
       return current;
     };
     let capturedSource: Awaited<ReturnType<typeof readAccountSettingsV2Raw>> | undefined;
-    const readSourceSnapshot = async () => {
-      const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
-        resolveAccountEncryptionMode: async () => (await reobserveMode()).mode,
-        fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
-      } });
-      await publishSource(source.raw, source.version);
-      capturedSource = source;
-      return source;
+    let modeVerifiedAtReady = false;
+    const readSourceSnapshot = async (freshAuthority = false) => {
+      try {
+        const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
+          // A background projection can open the captured envelope. Every
+          // source or destination mutation still obtains its own fresh authority.
+          resolveAccountEncryptionMode: async () => freshAuthority || operation || !onReady
+            ? (await reobserveMode()).mode : context.mode,
+          fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
+        } });
+        await publishSource(source.raw, source.version);
+        capturedSource = source;
+        return source;
+      } catch (error) {
+        modeVerifiedAtReady = false;
+        throw error;
+      }
     };
     const catalog = await loadNotificationChannelCatalogV1({ ...context, signal: input.signal,
       settingsSecretsReadKeys: readSnapshot()?.settingsSecretsReadKeys,
       readRow, ...(cleanupActiveSource === false ? { cleanupActiveSource } : {}),
-      ...(onReady ? { onReadyBeforeCleanup: async catalog => { await reobserveReadMode(); await onReady(catalog); } } : {}),
+      ...(onReady ? { onReadyBeforeCleanup: async catalog => {
+        await reobserveReadMode();
+        await onReady(catalog);
+        modeVerifiedAtReady = true;
+      } } : {}),
       transfer: maintainSource ? {
         accountId,
         readSourceSnapshot,
@@ -154,7 +167,7 @@ export function createCliNotificationChannelStore(input: Readonly<{
               content: sealNotificationChannelCatalogContentV1({ ...context, record: value.record }),
               savedSecretRevisions: value.signingSecrets.map(secret => ({ resourceRef: formatSharedSavedSecretRefV1(secret.resourceId),
                 revision: preparation.resources.savedSecretResources?.find(resource => resource.resourceId === secret.resourceId)?.revision ?? 1 })) });
-            const beforeDispatch = await readSourceSnapshot();
+            const beforeDispatch = await readSourceSnapshot(true);
             const beforeDispatchStorage = await reobserveMode();
             if (beforeDispatchStorage.mode !== preparation.source.mode
               || !isDeepStrictEqual(beforeDispatchStorage.material, preparation.source.material)
@@ -195,6 +208,7 @@ export function createCliNotificationChannelStore(input: Readonly<{
           });
         },
         replaceSource: async value => {
+          modeVerifiedAtReady = false;
           const current = await reobserveMode();
           const result = await replaceAccountSettingsV2RawForOwnerCutover({ credentials: input.credentials,
             signal: input.signal, raw: value.raw, expectedVersion: value.expectedVersion,
@@ -208,7 +222,7 @@ export function createCliNotificationChannelStore(input: Readonly<{
             : result.error === 'version-mismatch' ? { status: 'conflict', currentSettingsVersion: result.currentVersion } : { status: 'rejected' };
         },
         normalizeHistory: async value => {
-          const source = await readSourceSnapshot();
+          const source = await readSourceSnapshot(true);
           const resources = await runWithServerHttpBaseUrl(base, () => readSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey,
             refreshCatalog: true, signal: input.signal, operationContext: operation })).then(snapshot =>
             (snapshot.savedSecretResources ?? []).filter(resource => resource.ownerAccountId === accountId && resource.materialStatus === 'ready')
@@ -252,7 +266,8 @@ export function createCliNotificationChannelStore(input: Readonly<{
           });
         },
       } : undefined });
-    await reobserveReadMode();
+    if (!modeVerifiedAtReady || operation || catalog.status !== 'ready') await reobserveReadMode();
+    else await assertCurrent();
     return catalog;
   };
   /** `cleanupActiveSource: false` = a channel reader: an already active catalog costs only its row read. */
