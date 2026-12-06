@@ -1,0 +1,45 @@
+{
+  "basis": "Cut 91 #262, exact saved Provider editor, signed-in document. Measure API work separately from loading the editor code. One READ per displayed unit. Byte limits are the larger legitimate paired request plus decoded response for that unit; no count margin.",
+  "responseBytes": "decodedBytes",
+  "operations": [
+    {
+      "id": "home-eligibility",
+      "consumer": "Home governance eligibility owner for settings",
+      "reason": "security",
+      "why": "Read the active Home\u2019s authority once when absent so settings expose only admitted controls.",
+      "http": [
+        {
+          "endpoint": "POST /v1/home/governance/eligibility/get",
+          "count": 1,
+          "bytes": 205
+        }
+      ]
+    },
+    {
+      "id": "selected-provider",
+      "consumer": "Provider connection editor",
+      "reason": "feature",
+      "why": "Load saved connection fields and its selected metadata once for the exact editor.",
+      "http": [
+        {
+          "endpoint": "GET /v1/account/entity-rows/provider-connections",
+          "count": 1,
+          "bytes": 2120
+        }
+      ]
+    },
+    {
+      "id": "secret-reference-options",
+      "consumer": "Provider editor Saved Secret picker",
+      "reason": "feature",
+      "why": "Read the safe metadata for the displayed saved reference and selectable secrets; secret material is never part of this read.",
+      "http": [
+        {
+          "endpoint": "GET /v1/account/saved-secrets/resources",
+          "count": 1,
+          "bytes": 704
+        }
+      ]
+    }
+  ]
+}

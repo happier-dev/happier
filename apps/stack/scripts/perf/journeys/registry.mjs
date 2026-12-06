@@ -14,6 +14,15 @@ import deploymentCreateMinimum from './deploymentCreate.minimum.json' with { typ
 import deploymentCloudCreateMinimum from './deploymentCloudCreate.minimum.json' with { type: 'json' };
 import deploymentLifecycleMinimum from './deploymentLifecycle.minimum.json' with { type: 'json' };
 import { buildUsageJourney, usageJourneys } from './usage.mjs';
+import providersMinimum from './providers.minimum.json' with { type: 'json' };
+import providersIdleMinimum from './providersIdle.minimum.json' with { type: 'json' };
+import providerEditorMinimum from './providerEditor.minimum.json' with { type: 'json' };
+import connectedAccountsMinimum from './connectedAccounts.minimum.json' with { type: 'json' };
+import pluginsSettingsMinimum from './pluginsSettings.minimum.json' with { type: 'json' };
+import storeMinimum from './store.minimum.json' with { type: 'json' };
+import channelsSettingsMinimum from './channelsSettings.minimum.json' with { type: 'json' };
+import externalSessionsBrowseMinimum from './externalSessionsBrowse.minimum.json' with { type: 'json' };
+import externalSessionLinkMinimum from './externalSessionLink.minimum.json' with { type: 'json' };
 import machineMinimum from './machine.minimum.json' with { type: 'json' };
 import machineProcessesMinimum from './machineProcesses.minimum.json' with { type: 'json' };
 import machineServicesMinimum from './machineServices.minimum.json' with { type: 'json' };
@@ -96,15 +105,18 @@ export const journeys = Object.freeze({
   machineGuardMutation: { steps: ['open Machine Guard on enrolled Machine', 'mutate Guard rule or schedule', 'observe persisted Guard state and scheduled work execution'] },
   notifications: { browser: route('/settings/notifications') },
   providers: {
+    justification: providersMinimum,
     browser: route('/settings/providers', '[data-testid="settings-providers-screen"]'),
     steps: ['open Providers', 'observe the Account Provider list settle'],
     ade: { metric: 'providers-list-open', ...phases('navigationStartMs', 'readyAtMs') },
   },
   providersIdle: {
+    justification: providersIdleMinimum,
     browser: { ...route('/settings/providers', '[data-testid="settings-providers-screen"]'), operation: 'idleVisible' },
     budget: { idleMs: controlledIdleWindowMs },
   },
   providerEditor: {
+    justification: providerEditorMinimum,
     browser: { ...route('/settings/providers/', '[data-testid="settings-provider-authoring-name"]'),
       option: 'provider-connection', query: '?edit=1' },
     steps: ['open the saved Provider editor with the fixture model catalog available', 'observe the saved configuration'],
@@ -117,6 +129,7 @@ export const journeys = Object.freeze({
     ade: { metric: 'provider-model-context-window-open', ...phases('navigationStartMs', 'readyAtMs') },
   },
   connectedAccounts: {
+    justification: connectedAccountsMinimum,
     browser: route('/settings/connected-services',
       '[data-testid="connected-services-index:search"], [data-testid="connected-services-first-run"], [data-testid="connected-services-empty"]'),
     steps: ['open Connected services', 'observe the populated index or its first-run state'],
@@ -133,6 +146,7 @@ export const journeys = Object.freeze({
     ade: { metric: 'borrowed-model-picker-open', ...phases('navigationStartMs', 'readyAtMs') },
   },
   pluginsSettings: {
+    justification: pluginsSettingsMinimum,
     browser: route('/settings/plugins', '[data-testid="settings.plugins.page"]'),
     steps: ['open Plugins settings', 'observe the installed and available Plugins page'],
     ade: { metric: 'plugins-settings-open', ...phases('navigationStartMs', 'readyAtMs') },
@@ -144,17 +158,19 @@ export const journeys = Object.freeze({
     ade: { metric: 'channels-github-event-ingested', ...phases('setupStartMs', 'ingestionReceiptMs') },
   },
   externalSessionsBrowse: {
+    justification: externalSessionsBrowseMinimum,
     browser: { definition: true, fixtureOverride: true, measureAde: true, capturesAde: true },
     steps: ['open External Sessions Browse for the exact fixture Machine and Agent', 'observe the seeded candidate'],
     ade: { metric: 'external-session-browse-open', ...phases('navigationStartMs', 'readyAtMs') },
   },
   externalSessionLink: {
+    justification: externalSessionLinkMinimum,
     browser: { definition: true, fixtureOverride: true, measureAde: true, capturesAde: true },
     steps: ['open populated External Sessions Browse for the fixture Machine', 'link or attach the selected owned candidate',
       'observe the linked transcript', 'continue in a replay fork and observe its first reply'],
     ade: { metric: 'external-session-continued', ...phases('startTapMs', 'firstReplyMs') },
   },
-  store: { browser: route('/plugins') },
+  store: { justification: storeMinimum, browser: route('/plugins') },
   projects: { browser: route('/projects') },
   inbox: { browser: route('/inbox') },
   'open-artifacts': surfaceOpen('open-artifacts'),
@@ -178,7 +194,7 @@ export const journeys = Object.freeze({
     steps: ['open the seeded connection', 'open its conversation', 'observe its seeded messages'],
     ade: { metric: 'channels-conversation-hydrated', ...phases('navigationStartMs', 'messagesVisibleMs') },
   },
-  channelsSettings: { browser: route('/settings/plugins/happier.channels/connections') },
+  channelsSettings: { justification: channelsSettingsMinimum, browser: route('/settings/plugins/happier.channels/connections') },
   triage: { browser: route('/plugins/happier.triage/triage', '[data-testid="triage-shell-list-region"]') },
   triageTasks: { browser: route('/plugins/happier.triage/triage/tasks%2Cmine', '[data-testid="triage-shell-list-region"]') },
   triageSearch: { browser: route('/plugins/happier.triage/triage/q%2CQA33', '[data-testid="triage-shell-list-region"]') },

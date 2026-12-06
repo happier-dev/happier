@@ -1,0 +1,124 @@
+{
+  "basis": "Cut 91 small exact candidate, existing signed-in Browse. One linked source and one replay fork; draft and transcript bounds cover each legitimate lifecycle unit and small encrypted paired-body variance. Attached optional plugin controls require separate attribution.",
+  "responseBytes": "decodedBytes",
+  "operations": [
+    {
+      "id": "link-source",
+      "consumer": "External Sessions Link / linked source transcript",
+      "reason": "feature",
+      "why": "Link one candidate, read its initial transcript, observe it while open, and close that observation when leaving the source.",
+      "rpc": [
+        {
+          "endpoint": "RPC daemon.externalSessions.link.ensure",
+          "count": 1,
+          "bytes": 1172
+        },
+        {
+          "endpoint": "RPC daemon.externalSessions.transcript.page",
+          "count": 1,
+          "bytes": 1016
+        },
+        {
+          "endpoint": "RPC daemon.externalSessions.attach",
+          "count": 1,
+          "bytes": 1024
+        },
+        {
+          "endpoint": "RPC daemon.externalSessions.detach",
+          "count": 1,
+          "bytes": 765
+        }
+      ]
+    },
+    {
+      "id": "session-row-identity",
+      "consumer": "Linked source and Replay fork Session target",
+      "reason": "correctness",
+      "why": "Read one exact Session header per opened Session when missing; the larger replay header includes copied source metadata.",
+      "http": [
+        {
+          "endpoint": "POST /v2/sessions/read-batch",
+          "count": 2,
+          "bytes": 24605
+        }
+      ]
+    },
+    {
+      "id": "source-authoring-choice",
+      "consumer": "External Sessions first Send / Takeover",
+      "reason": "security",
+      "why": "Read the source\u2019s execution state once to offer the correct takeover or replay choice. If the attach already supplies it, reuse that state.",
+      "rpc": [
+        {
+          "endpoint": "RPC daemon.externalSessions.status.get",
+          "count": 1,
+          "bytes": 1032
+        }
+      ]
+    },
+    {
+      "id": "replay",
+      "consumer": "External Sessions Continue in a new Session",
+      "reason": "feature",
+      "why": "Materialize the source transcript, resolve the admitted operation once and fork the materialized input.",
+      "rpc": [
+        {
+          "endpoint": "RPC daemon.externalSessions.materialize.start",
+          "count": 1,
+          "bytes": 867
+        },
+        {
+          "endpoint": "RPC daemon.externalSessions.operation.status.get",
+          "count": 1,
+          "bytes": 778
+        },
+        {
+          "endpoint": "RPC session.fork",
+          "count": 1,
+          "bytes": 867
+        }
+      ]
+    },
+    {
+      "id": "draft-continuity",
+      "consumer": "Session composer retained drafts",
+      "reason": "feature",
+      "why": "Read the two visited draft scopes, and settle the submitted source and fork draft state without duplicate saves.",
+      "http": [
+        {
+          "endpoint": "POST /v2/account/session-drafts/read",
+          "count": 2,
+          "bytes": 178
+        },
+        {
+          "endpoint": "POST /v1/account/session-drafts/mutate",
+          "count": 2,
+          "bytes": 2707
+        }
+      ]
+    },
+    {
+      "id": "submit-and-observe",
+      "consumer": "Replay fork composer and transcript",
+      "reason": "security",
+      "why": "Authorize the requester when the fork input is admitted, dispatch one Send, and hydrate the first committed reply if no pushed transcript contains it.",
+      "http": [
+        {
+          "endpoint": "POST /v1/actions/session.message.send/execution-authorization",
+          "count": 1,
+          "bytes": 4829
+        },
+        {
+          "endpoint": "POST /v1/actions/session.message.send",
+          "count": 1,
+          "bytes": 10073
+        },
+        {
+          "endpoint": "GET /v1/sessions/:id/messages",
+          "count": 1,
+          "bytes": 5175
+        }
+      ]
+    }
+  ]
+}
