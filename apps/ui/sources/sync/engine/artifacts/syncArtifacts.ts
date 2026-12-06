@@ -899,21 +899,14 @@ export async function fetchAndApplyArtifactsList(params: {
                         previousArtifacts: params.inventoryReadStartedWith,
                         includeProvenance: params.includeProvenance === true });
                     if (!shouldContinue()) return { items: [] };
-                    // Released 0.2 rows carry no server kind, and a web/phone-only Account has no daemon
-                    // to label them. The legacy walk already opened them: label only the caller's own rows.
-                    if (options?.unclassified) for (const artifact of opened) {
-                        if (!artifact?.isDecrypted || artifact.access !== 'owner' || !artifact.rawHeader) continue;
-                        const label = deriveArtifactKindWriteItemV1({ artifactId: artifact.id, header: artifact.rawHeader,
-                            headerVersion: artifact.headerVersion, storedKindClassified: Object.hasOwn(artifact, 'kindHint') });
-                        if (label) kindLabels.push(label);
-                    }
                     // Preserve the same locked structural observations as the full read.
                     // The selector still owns which readable rows match and whether legacy discovery is required.
                     if (selected) for (const artifact of opened)
                         if (artifact && !artifact.isDecrypted) unreadable.push(artifact);
                     const items = opened.filter((artifact): artifact is DecryptedArtifact => artifact !== null && (!selected || artifact.isDecrypted))
                         .map(artifact => ({ artifactId: artifact.id, header: artifact.rawHeader ?? {},
-                            createdAt: artifact.createdAt, updatedAt: artifact.updatedAt, artifact }));
+                            createdAt: artifact.createdAt, updatedAt: artifact.updatedAt, artifact,
+                            fromLegacyWalk: options?.unclassified !== undefined }));
                     // A readable positive does not depend on exhausting historical pages.
                     // Keep filtering at the canonical selector and publish without certifying
                     // completeness, retiring absent rows or advancing the warm checkpoint.
@@ -940,6 +933,14 @@ export async function fetchAndApplyArtifactsList(params: {
                 },
             });
             if (!shouldContinue()) return;
+            // Only the selection's own legacy members need repair. The keyholder
+            // also opened unrelated candidates to decide whether they belonged.
+            for (const { artifact, fromLegacyWalk } of complete.items) {
+                if (!fromLegacyWalk || artifact.access !== 'owner' || !artifact.rawHeader) continue;
+                const label = deriveArtifactKindWriteItemV1({ artifactId: artifact.id, header: artifact.rawHeader,
+                    headerVersion: artifact.headerVersion, storedKindClassified: Object.hasOwn(artifact, 'kindHint') });
+                if (label) kindLabels.push(label);
+            }
             if (windowed) {
                 backfillPublishedKinds();
                 return 'windowed';

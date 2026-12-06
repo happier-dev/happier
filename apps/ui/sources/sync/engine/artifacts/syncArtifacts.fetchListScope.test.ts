@@ -384,7 +384,11 @@ describe('fetchAndApplyArtifactsList', () => {
         };
         const own = Array.from({ length: 600 }, (_, index) => legacy(index + 1, 'owner'));
         const received = [legacy(601, 'other'), legacy(602, 'other')];
-        for (const row of [...own, ...received]) home.replaceStoredRow(row);
+        const unrelated = Array.from({ length: 40 }, (_, index) => ({
+            ...legacy(index + 603, 'owner'),
+            header: encodePlainArtifactStoredContent({ kind: 'memory_doc.v1', title: 'Unrelated legacy document' }),
+        }));
+        for (const row of [...own, ...received, ...unrelated]) home.replaceStoredRow(row);
         for (const row of received) home.seedAccountGrant(row.id, 'owner', 'edit');
         const calls: { method: string; path: string; body?: { items: { artifactId: string }[] } }[] = [];
         const writeStarted = createDeferred<void>();
