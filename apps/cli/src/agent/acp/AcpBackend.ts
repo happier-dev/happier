@@ -1,5 +1,6 @@
 import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readNativeStartupFailureDetail } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
+import { projectAcpPromptFailureCause } from './connection/projectAcpPromptFailureCause';
 /**
  * AcpBackend - Agent Client Protocol backend using official SDK
  *
@@ -2600,7 +2601,9 @@ export class AcpBackend implements CatalogAcpBackend {
     void held.response.then(async (answer) => {
       if ('error' in answer) {
         const error = asRecord(answer.error);
-        this.failPendingResponseWait(new RequestError(Number(error?.code ?? -32603), String(error?.message ?? 'ACP prompt failed'), error?.data));
+        const requestError = new RequestError(Number(error?.code ?? -32603), String(error?.message ?? 'ACP prompt failed'), error?.data);
+        const failureCause = projectAcpPromptFailureCause(requestError);
+        this.failPendingResponseWait(failureCause ? Object.assign(requestError, { failureCause }) : requestError);
         return;
       }
       await this.handlePromptResponseForTurn(answer.result, turnGeneration);

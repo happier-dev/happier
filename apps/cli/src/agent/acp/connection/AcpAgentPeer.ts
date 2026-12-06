@@ -1,5 +1,6 @@
 import {
   methods,
+  RequestError,
   type AuthenticateRequest,
   type AuthenticateResponse,
   type CancelNotification,
@@ -29,6 +30,7 @@ import { redactBugReportSensitiveText, trimBugReportTextToMaxBytes } from '@happ
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 
 import type { AcpClientConnectionOptions } from './types';
+import { projectAcpPromptFailureCause } from './projectAcpPromptFailureCause';
 import { classifyProviderLimitEvidence, parseProviderResetAt } from '@/daemon/connectedServices/quotas/normalization';
 
 const ACP_ERROR_DIAGNOSTIC_MAX_BYTES = 16_384;
@@ -65,12 +67,13 @@ export class AcpAgentPeer {
     }
   }
 
-  private async requestWithDiagnostics<Response>(request: () => Promise<Response>): Promise<Response> {
+  private async requestWithDiagnostics<Response>(request: () => Promise<Response>, prompt = false): Promise<Response> {
     try {
       return await request();
     } catch (error) {
       if (!(error instanceof Error)) throw error;
 
+      const failureCause = prompt && error instanceof RequestError ? projectAcpPromptFailureCause(error) : undefined;
       const data = (error as Error & { data?: unknown }).data;
       const dataRecord = data && typeof data === 'object' && !Array.isArray(data)
         ? data as Record<string, unknown>
@@ -151,6 +154,9 @@ export class AcpAgentPeer {
           value: projectedDiagnostic,
         });
       }
+      if (failureCause && !projectedDiagnostic) {
+        Object.defineProperty(safeError, 'failureCause', { configurable: true, value: failureCause });
+      }
       if (authenticationSetupFailure) {
         if (!Object.isExtensible(safeError)
           || Object.getOwnPropertyDescriptor(safeError, 'authenticationSetupFailure')?.configurable === false) {
@@ -212,7 +218,7 @@ export class AcpAgentPeer {
 
   prompt(params: PromptRequest): Promise<PromptResponse> {
     this.assertActive();
-    return this.requestWithDiagnostics(() => this.context.request(methods.agent.session.prompt, params));
+    return this.requestWithDiagnostics(() => this.context.request(methods.agent.session.prompt, params), true);
   }
 
   setSessionMode(params: SetSessionModeRequest): Promise<SetSessionModeResponse> {

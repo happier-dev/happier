@@ -32,11 +32,18 @@ it('preserves a more specific native phase and reason instead of replacing them'
 });
 
 
-it.each([false, true, 'recorded' as const, 'invalid-key' as const])('carries a multiline backend refusal through ACP and transcript publication, then recovers (request dump=%s)', async requestDump => {
+it.each([false, true, 'recorded' as const, 'invalid-key' as const, 'invalid-argument' as const])('carries a backend refusal through ACP and transcript publication, then recovers (request dump=%s)', async requestDump => {
   // Native privacy projection retains the public first line, never request-dump contents.
   const invalidKey = requestDump === 'invalid-key';
-  const requestErrorCode = invalidKey ? 400 : -32603;
-  const expectedMessage = invalidKey ? 'API_KEY_INVALID' : requestDump === 'recorded' ? 'Cannot connect to API' : 'Error handling request {';
+  const googleError = invalidKey || requestDump === 'invalid-argument';
+  const requestErrorCode = googleError ? 400 : -32603;
+  const expectedMessage = googleError ? 'Bad Request' : requestDump === 'recorded' ? 'Cannot connect to API' : 'Error handling request {';
+  const errorInfo = { '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+    reason: invalidKey ? 'API_KEY_INVALID' : 'INVALID_ARGUMENT', domain: 'googleapis.com', metadata: { private: 'PRIVATE_BODY' } };
+  const providerBody = JSON.stringify({ error: {
+    code: 400, status: 'INVALID_ARGUMENT', message: 'Bad Request', details: [errorInfo],
+  } });
+  const httpError = JSON.stringify({ error: { code: 400, status: 'Bad Request', message: providerBody } });
   await withTempDir('gemini-acp-refusal-', async directory => {
     // Only the external native process and transcript persistence are substituted.
     const script = writeAcpTestAgentScript({ dir: directory, fileName: 'gemini.mjs', source: `
@@ -53,7 +60,7 @@ it.each([false, true, 'recorded' as const, 'invalid-key' as const])('carries a m
             await new Promise(resolve => setTimeout(resolve, 50));
           }
           process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: r.id, error: { code: ${requestErrorCode},
-            message: ${invalidKey ? JSON.stringify(JSON.stringify({ error: { message: JSON.stringify({ error: { code: 400, message: 'API key not valid. Please pass a valid API key.', status: 'INVALID_ARGUMENT', details: [{ reason: 'API_KEY_INVALID' }] } }), code: 400, status: '' } })) : requestDump === 'recorded' ? JSON.stringify('Internal error: Cannot connect to API: Unable to connect. Is the computer able to access the url?') : JSON.stringify('Error handling request {\n  "message": "Cannot connect to API",\n  "authorization": "Bearer synthetic-private-token"\n}')},
+            message: ${googleError ? JSON.stringify(httpError) : requestDump === 'recorded' ? JSON.stringify('Internal error: Cannot connect to API: Unable to connect. Is the computer able to access the url?') : JSON.stringify('Error handling request {\n  "message": "Cannot connect to API",\n  "authorization": "Bearer synthetic-private-token"\n}')},
             data: ${JSON.stringify(requestDump === 'recorded' ? { service: 'session', errorName: 'APIError' } : { limitCategory: 'validation_failed', body: 'PRIVATE_BODY' })},
           } }) + '\\n');
           continue;
@@ -85,8 +92,12 @@ it.each([false, true, 'recorded' as const, 'invalid-key' as const])('carries a m
       const failure = events.find(event => event.kind === 'turn-failed');
       if (!failure || failure.kind !== 'turn-failed') throw new Error('Missing turn failure');
       const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'gemini', error: failure.diagnostic });
-      expect(issue).toMatchObject({ source: invalidKey ? 'auth_error' : 'agent_session_error', failureCause: { phase: invalidKey ? 'authentication' : 'turn',
-        ...(invalidKey ? { failureReason: 'authentication_required' } : {}), providerErrorCode: requestErrorCode, providerErrorMessage: expect.stringContaining(expectedMessage) } });
+      const expectedCause = invalidKey
+        ? { phase: 'authentication', failureReason: 'authentication_required', providerErrorCode: 'API_KEY_INVALID', httpStatus: 400 }
+        : { phase: 'turn', providerErrorCode: googleError ? 'INVALID_ARGUMENT' : requestErrorCode };
+      const source = invalidKey ? 'auth_error' : googleError ? 'agent_status_error' : 'agent_session_error';
+      expect(issue).toMatchObject({ source, failureCause: expectedCause });
+      if (!googleError) expect(issue.failureCause?.providerErrorMessage).toContain(expectedMessage);
       if (requestDump === 'recorded') {
         expect(issue.failureCause?.providerErrorMessage).toContain('service=session');
         expect(issue.failureCause?.providerErrorMessage).toContain('errorName=APIError');
@@ -98,10 +109,9 @@ it.each([false, true, 'recorded' as const, 'invalid-key' as const])('carries a m
           return { persisted: true, delivered: true, committedSequence: writes.length };
         } } });
       await project(failure);
-      expect(writes).toContainEqual(expect.objectContaining({ meta: expect.objectContaining({ runtimeIssueV1:
-        expect.objectContaining({ source: invalidKey ? 'auth_error' : 'agent_session_error',
-          failureCause: expect.objectContaining({ providerErrorCode: requestErrorCode, phase: invalidKey ? 'authentication' : 'turn',
-            ...(invalidKey ? { failureReason: 'authentication_required' } : {}) }) }) }) }));
+      expect(writes).toContainEqual(expect.objectContaining({ meta: expect.objectContaining({ runtimeIssueRequestErrorCode: requestErrorCode, runtimeIssueV1:
+        expect.objectContaining({ source,
+          failureCause: expect.objectContaining(expectedCause) }) }) }));
       expect(JSON.stringify(writes)).not.toMatch(/providerErrorMessage|synthetic-private-token|PRIVATE_BODY/);
       await session.send({ inputIds: ['retry'], input: { text: 'Try again' }, delivery: { kind: 'newTurn', turnId: 'retry' } });
       await expect.poll(() => events.some(event => event.kind === 'turn-complete' && event.turnId === 'retry')).toBe(true);

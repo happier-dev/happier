@@ -64,14 +64,19 @@ describe('MessageView runtime failure rows', () => {
         ['agent_session_error', 'permission_denied'],
         ['codex_app_server_turn_failed', 'plan_invalid'],
         ['team_credential', 'access_removed'],
+        ['acp_turn_failed', 'API_KEY_INVALID'],
     ])('recovers the committed input for %s only on an explicit action', async (code, providerErrorCode) => {
         const { MessageView } = await import('./MessageView');
         const { registerSessionComposerPresentationTarget } = await import('../presentation/sessionComposerPresentationTargets');
         const { SESSION_MODEL_PICKER_CHIP_KEY } = await import('../presentation/useSessionModelPickerEntry');
         const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
-        const issue = { v: 1, scope: 'primary_session', status: 'failed', code, source: 'agent_session_error',
+        const credentialRefused = providerErrorCode === 'API_KEY_INVALID';
+        const issue = { v: 1, scope: 'primary_session', status: 'failed', code, source: credentialRefused ? 'auth_error' : 'agent_session_error',
             occurredAt: 1_000, ...(providerErrorCode === 'plan_invalid' ? { usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'model', recoverability: 'manual', limitCategory: 'plan_invalid' } } : {}),
-            ...(providerErrorCode === 'access_removed' ? { source: 'team_credential', teamCredential: { v: 1, resourceId: 'removed', reasonCode: 'access_removed' } } : {}), failureCause: { phase: 'turn', failureReason: 'unknown', providerErrorCode } } as const;
+            ...(providerErrorCode === 'access_removed' ? { source: 'team_credential', teamCredential: { v: 1, resourceId: 'removed', reasonCode: 'access_removed' } } : {}),
+            failureCause: credentialRefused
+                ? { phase: 'authentication', failureReason: 'authentication_required', providerErrorCode, httpStatus: 400 }
+                : { phase: 'turn', failureReason: 'unknown', providerErrorCode } } as const;
         const failure = projectPersistedRows([{ id: 'failure', data: { type: 'message', message: 'Provider failed' },
             meta: { source: 'runtime', runtimeIssueV1: issue } }])[0]!;
         const input: Message = { kind: 'user-text', id: 'committed', seq: 1, localId: 'original', createdAt: 1,
