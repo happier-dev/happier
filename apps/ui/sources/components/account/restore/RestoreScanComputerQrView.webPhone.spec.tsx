@@ -263,6 +263,16 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(onOpenLostAccess).toHaveBeenCalledTimes(1);
     });
 
+    it('offers a fresh scan when the approving device needs to re-link', async () => {
+        http.poll.mockImplementation(() => Response.json({ state: 're_link_required' }));
+        const screen = await mount({ entryIntent: 'enter_home', embedded: true, onHeadingChange: () => {} });
+        await scan(screen);
+
+        expect(screen.getTextContent()).toContain('connect.pairingApproverRelinkRequiredBody');
+        expect(screen.findByTestId('restore-enrollment-scan-new')).toBeTruthy();
+        await expectNoAdoption();
+    });
+
     it('renders the real scanner and keeps pairing-link entry reachable on web', async () => {
         const onOpenPairingLinkEntry = vi.fn();
         const screen = await mount({ onOpenPairingLinkEntry });

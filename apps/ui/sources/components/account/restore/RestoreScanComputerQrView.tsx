@@ -231,6 +231,7 @@ const SCANNER_RESULT_HEADINGS: Readonly<Record<HomeEnrollmentScannerResult, Read
     invalid_request: { titleKey: 'connect.pairingInvalidTitle', iconName: 'link-break' },
     already_requested: { titleKey: 'connect.pairingUsedTitle', iconName: 'qr-code' },
     rejected: { titleKey: 'connect.pairingRejectedTitle', iconName: 'hand' },
+    [PAIRING_CONTENT_RELINK_REQUIRED]: { titleKey: 'connect.pairingUnfinishedTitle', iconName: 'warning' },
     wrong_target: { titleKey: 'connect.pairingWrongHomeTitle', iconName: 'house' },
     unknown_pairing_envelope: { titleKey: 'connect.updateRequiredTitle', iconName: 'arrow-clockwise' },
     wrong_pairing_transcript: { titleKey: 'connect.pairingInvalidTitle', iconName: 'link-break' },

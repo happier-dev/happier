@@ -8806,8 +8806,8 @@ Current pairing clients distinguish unsupported envelope formats, failures to au
 pairing transcript, and expired provisioning responses. When an approving CLI has a
 pre-upgrade data-key credential without the content root, it reports `re_link_required`
 and records that outcome on the bound Home pairing. The waiting requester sees the same
-outcome. Finish the security upgrade in the Happier app or sign the CLI in with the recovery
-key before requesting a fresh pairing code.
+outcome. The embedded QR scanner offers a fresh scan. Finish the security upgrade in the
+Happier app or sign the CLI in with the recovery key before requesting a fresh pairing code.
 `auth request --json` persists the terminal's complete private pairing context for `auth wait`.
 An in-flight request using the retired format needs a fresh pairing link.
 
