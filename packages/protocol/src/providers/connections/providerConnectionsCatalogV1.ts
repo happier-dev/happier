@@ -27,7 +27,8 @@ export function providerConnectionsSourceNeedsCleanupV1(input: Readonly<{
 export type ProviderConnectionsSourceTransferV1 = Readonly<{
   /** A current source owner can prove cleanup unnecessary (see providerConnectionsSourceNeedsCleanupV1); absent rows still initialize. */
   needsSourceCleanup?(): boolean;
-  readSourceSnapshot(): Promise<Readonly<{ raw: Readonly<Record<string, unknown>>; version: number }>>;
+  readSourceSnapshot(purpose: 'initialization' | 'cleanup'): Promise<ProviderConnectionsSourceSnapshotV1>;
+  prepareActivationSource?(source: ProviderConnectionsSourceSnapshotV1): Promise<ProviderConnectionsSourceSnapshotV1>;
   initializeCatalog(input: Readonly<{ catalog: ProviderConnectionsCatalogV1; expectedRevision: 'absent'; sourceSettingsVersion: number }>):
     Promise<ReturnType<typeof ProviderConnectionsRowMutationResponseV1Schema.parse>>;
   replaceSource?(input: Readonly<{ raw: Readonly<Record<string, unknown>>; expectedVersion: number }>): Promise<
@@ -36,10 +37,12 @@ export type ProviderConnectionsSourceTransferV1 = Readonly<{
   normalizeHistory?(input: Readonly<{ activeTransferredRoots: readonly string[] }>): Promise<
     Readonly<{ status: 'complete' }> | Readonly<{ status: 'cleanup-pending'; versions: readonly number[] }>>;
 }>;
+type ProviderConnectionsSourceSnapshotV1 = Readonly<{ raw: Readonly<Record<string, unknown>>; version: number }>;
 type LoadInput = Readonly<{
   mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null; signal?: AbortSignal;
   readRow(): Promise<ProviderConnectionsCatalogRowReadResultV1>;
   transfer?: ProviderConnectionsSourceTransferV1;
+  beforeActivation?: (catalog: Extract<ProviderConnectionsCatalogSnapshotV1, { status: 'partial' }>) => Promise<boolean>;
   onReadyBeforeCleanup?: (catalog: Extract<ProviderConnectionsCatalogSnapshotV1, { status: 'ready' }>) => Promise<void>;
   hasPendingCleanup?: () => boolean;
 }>;
@@ -209,16 +212,34 @@ async function loadTransferredCatalog(input: LoadInput): Promise<ProviderConnect
   const transfer = input.transfer;
   let source: Awaited<ReturnType<ProviderConnectionsSourceTransferV1['readSourceSnapshot']>> | undefined;
   if (catalog.status === 'unavailable' && catalog.reason === 'authority-not-confirmed') {
-    try { source = await transfer.readSourceSnapshot(); }
+    try { source = await transfer.readSourceSnapshot('initialization'); }
     catch { return { status: 'unavailable', reason: input.signal?.aborted ? 'cancelled' : 'unreachable' }; }
     if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
-    const retained = readRetainedProviderConnectionsCatalogV1(source.raw);
+    let retained = readRetainedProviderConnectionsCatalogV1(source.raw);
     if (retained.status !== 'ready') return retained.status === 'partial'
       ? { status: 'partial', revision: 'absent', catalog: retained.catalog, diagnostics: retained.diagnostics } : retained;
+    if (input.beforeActivation && Object.hasOwn(source.raw, 'providerSettingsV1')) {
+      const projection = { status: 'partial' as const, revision: 'absent' as const, catalog: retained.catalog,
+        diagnostics: [{ path: 'providerSettingsV1', reason: 'source_activation_pending' }] };
+      if (!await input.beforeActivation(projection)) return projection;
+    }
+    if (transfer.prepareActivationSource) {
+      try {
+        const prepared = await transfer.prepareActivationSource(source);
+        if (prepared !== source) {
+          source = prepared;
+          retained = readRetainedProviderConnectionsCatalogV1(source.raw);
+          if (retained.status !== 'ready') return retained.status === 'partial'
+            ? { status: 'partial', revision: 'absent', catalog: retained.catalog, diagnostics: retained.diagnostics } : retained;
+        }
+      } catch { return { status: 'unavailable', reason: input.signal?.aborted ? 'cancelled' : 'unreachable' }; }
+    }
+    if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
     const sourceVersion = source.version;
+    const retainedCatalog = retained.catalog;
     const initialized = await resolveCatalogRowInitializationV1({
-      initialize: () => transfer.initializeCatalog({ catalog: retained.catalog, expectedRevision: 'absent', sourceSettingsVersion: sourceVersion }),
-      onUpdated: revision => ({ status: 'ready' as const, revision, catalog: retained.catalog }),
+      initialize: () => transfer.initializeCatalog({ catalog: retainedCatalog, expectedRevision: 'absent', sourceSettingsVersion: sourceVersion }),
+      onUpdated: revision => ({ status: 'ready' as const, revision, catalog: retainedCatalog }),
       reread: () => readCatalog(input),
       isAborted: () => Boolean(input.signal?.aborted),
       onAborted: () => ({ status: 'unavailable' as const, reason: 'cancelled' as const }),
@@ -234,7 +255,7 @@ async function loadTransferredCatalog(input: LoadInput): Promise<ProviderConnect
     await input.onReadyBeforeCleanup?.(catalog);
     return catalog;
   }
-  try { source ??= await transfer.readSourceSnapshot(); }
+  try { source ??= await transfer.readSourceSnapshot('cleanup'); }
   catch {
     await input.onReadyBeforeCleanup?.(catalog);
     return { ...catalog, cleanup: { status: 'cleanup-pending', reason: 'source-unavailable' } };

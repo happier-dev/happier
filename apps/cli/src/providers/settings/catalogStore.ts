@@ -210,12 +210,8 @@ function createCapturedStore(input: Readonly<{
   const readCatalog = async (options?: Pick<Parameters<typeof loadProviderConnectionsCatalogV1>[0], 'onReadyBeforeCleanup' | 'hasPendingCleanup'>
     & Readonly<{ sourceCleanupPending?: boolean }>) => (async () => {
     const context = await readStorageContext('identity');
-    let initializeSource = false;
-    const catalog = await loadProviderConnectionsCatalogV1({ ...context, signal: input.signal, readRow: async () => {
-      const row = await readCatalogRow();
-      initializeSource = row.status === 'absent';
-      return row;
-    }, ...options, onReadyBeforeCleanup: options?.onReadyBeforeCleanup ? async ready => {
+    const catalog = await loadProviderConnectionsCatalogV1({ ...context, signal: input.signal, readRow: readCatalogRow,
+      ...options, onReadyBeforeCleanup: options?.onReadyBeforeCleanup ? async ready => {
       const admitted = await readStorageContext('identity');
       if (admitted.mode !== context.mode) throw Object.assign(new Error('Provider Account mode changed'), { code: 'account-mode-mismatch' });
       await verifyCurrent();
@@ -227,13 +223,12 @@ function createCapturedStore(input: Readonly<{
           cleanupPending: options?.sourceCleanupPending === true || snapshot?.providerConnectionsCatalog?.status === 'ready'
             && snapshot.providerConnectionsCatalog.cleanup?.status === 'cleanup-pending' });
       },
-      readSourceSnapshot: async () => {
+      readSourceSnapshot: async purpose => {
         // The row and retained source share one read admission. Activation,
         // personal promotion and post-write verification still admit fresh authority.
         let source = await readSourceSnapshot(context);
         // Only actual personal bindings in this inactive source require S2 promotion.
-        if (initializeSource) {
-          initializeSource = false;
+        if (purpose === 'initialization') {
           const hasPersonalReferences = (catalog: ProviderConnectionsCatalogV1) =>
             listProviderConnectionsCatalogSavedSecretRefsV1(catalog)
               .some(reference => parseSavedSecretRefV1(reference.secretId).kind === 'personal');

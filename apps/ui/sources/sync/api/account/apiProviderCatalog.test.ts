@@ -342,7 +342,28 @@ describe('Provider catalog captured Account HTTP', () => {
             displayName: 'Legacy connection', displayNameMode: 'custom' as const, revision: 1, createdAt: 1, updatedAt: 1 }] };
         const account = await startProviderCatalogAccount(`legacy-${row}`, { raw: { providerSettingsV1: legacy }, row });
         account.reset();
-        expect(await readProviderCatalog(account.scope)).toMatchObject({ status: 'ready' });
+        if (row === 'absent') {
+            vi.stubGlobal('document', { documentElement: { classList: { contains: () => true, remove: () => {} } } });
+            const { finishLaunchCurtain } = await import('@/boot/launchCurtain');
+            type Snapshot = Awaited<ReturnType<typeof readProviderCatalog>>;
+            let onReady!: (catalog: Snapshot) => void;
+            const projection = new Promise<Snapshot>(resolve => { onReady = resolve; });
+            const read = readProviderCatalog(account.scope, undefined, undefined, { onReady });
+            try {
+                const catalog = await Promise.race([projection, read]);
+                expect(account.counts.rowWrites + account.counts.settingsWrites).toBe(0);
+                expect(catalog).toMatchObject({ status: 'partial', revision: 'absent', catalog: {
+                    connections: [{ id: 'pc_legacy', displayName: 'Legacy connection' }],
+                } });
+            } finally {
+                finishLaunchCurtain();
+                vi.unstubAllGlobals();
+                await read;
+            }
+            expect(await read).toMatchObject({ status: 'ready' });
+        } else {
+            expect(await readProviderCatalog(account.scope)).toMatchObject({ status: 'ready' });
+        }
         expect(account.counts.settingsGets).toBeGreaterThan(0);
         expect(account.counts.rowWrites).toBe(row === 'absent' ? 1 : 0);
         if (row === 'absent') expect(account.readCatalog().connections.map(connection => connection.id)).toEqual(['pc_legacy']);

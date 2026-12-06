@@ -21,6 +21,8 @@ import { getRandomBytes } from '@/platform/cryptoRandom';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
 import { applyAcknowledgedProviderCatalog } from '@/sync/store/settings/providerCatalogSnapshot';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
+import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
 export type ProviderCatalogMutationResponse = ReturnType<typeof ProviderConnectionsRowMutationResponseV1Schema.parse>;
 export class ProviderCatalogOperationError extends Error {
@@ -93,39 +95,54 @@ export async function readProviderCatalogInContext(context: LazyActionAccountCon
             const scope = { serverId: context.serverId, accountId: context.accountId };
             const project = <TCatalog extends ProviderConnectionsCatalogSnapshotV1>(catalog: TCatalog) =>
                 projectCatalogForCurrentMode(context, catalog, mode);
+            const readSource = async () => {
+                const { encryption } = await context.resolveAccountEncryption();
+                const source = await readAccountSettingsBaseline({ credentials: context.credentials, encryption, accountMode: mode,
+                    request: (path, init) => context.request(path, init, { retry: 'none' }) });
+                context.assertCurrent();
+                return { raw: source.raw ?? {}, version: source.version };
+            };
+            const hasPersonalReferences = (catalog: ProviderConnectionsCatalogV1) =>
+                listProviderConnectionsCatalogSavedSecretRefsV1(catalog)
+                    .some(reference => parseSavedSecretRefV1(reference.secretId).kind === 'personal');
+            const prepareSource = async (source: Awaited<ReturnType<typeof readSource>>) => {
+                const retained = readRetainedProviderConnectionsCatalogV1(source.raw);
+                if (retained.status !== 'ready' || !hasPersonalReferences(retained.catalog)) return source;
+                await importLegacySavedSecretsInContext(context, mode, scope);
+                const normalized = await readSource();
+                const catalog = readRetainedProviderConnectionsCatalogV1(normalized.raw);
+                if (catalog.status === 'ready' && hasPersonalReferences(catalog.catalog)) {
+                    throw new ProviderCatalogOperationError('saved-secret-import-pending');
+                }
+                return normalized;
+            };
             const loadInput: Omit<ProviderConnectionsCatalogImportInputV1, 'importConnection'> = { mode, material, signal,
                 readRow: () => readProviderCatalogRowInContext(context, signal),
                 hasPendingCleanup: publication?.hasPendingCleanup,
+                ...(publication?.onReady && !publication.importConnection && !isLaunchUsable() ? {
+                    beforeActivation: async catalog => {
+                        if (isLaunchUsable()) return true;
+                        const projection = await project(catalog);
+                        const pending = publication.hasPendingCleanup?.();
+                        publication.onReady?.(projection, context.accountLifetime.isCurrent);
+                        if (pending || projection.status === 'unavailable') return false;
+                        await whenLaunchUsable();
+                        throwIfAborted(signal);
+                        context.assertCurrent();
+                        return true;
+                    },
+                } : {}),
                 ...(publication?.onReady ? { onReadyBeforeCleanup: async ready => {
                     publication.onReady!(await project(ready), context.accountLifetime.isCurrent);
                 } } : {}),
                 transfer: {
                     needsSourceCleanup: () => providerConnectionsSourceNeedsCleanupV1({
                         rawSettings: readRetainedAccountSettingsRaw(scope), cleanupPending: publication?.sourceCleanupPending === true }),
-                    readSourceSnapshot: async () => {
-                        const readSource = async () => {
-                            const { encryption } = await context.resolveAccountEncryption();
-                            const source = await readAccountSettingsBaseline({ credentials: context.credentials, encryption, accountMode: mode,
-                                request: (path, init) => context.request(path, init, { retry: 'none' }) });
-                            context.assertCurrent(); return source;
-                        };
-                        const hasPersonalReferences = (catalog: ProviderConnectionsCatalogV1) =>
-                            listProviderConnectionsCatalogSavedSecretRefsV1(catalog)
-                                .some(reference => parseSavedSecretRefV1(reference.secretId).kind === 'personal');
-                        let source = await readSource();
-                        const retained = readRetainedProviderConnectionsCatalogV1(source.raw ?? {});
-                        if (retained.status === 'ready' && hasPersonalReferences(retained.catalog)) {
-                            // Only this inactive source's actual personal bindings require S2.
-                            // Unrelated import/history maintenance cannot veto a usable row.
-                            await importLegacySavedSecretsInContext(context, mode, scope);
-                            source = await readSource();
-                            const normalized = readRetainedProviderConnectionsCatalogV1(source.raw ?? {});
-                            if (normalized.status === 'ready' && hasPersonalReferences(normalized.catalog)) {
-                                throw new ProviderCatalogOperationError('saved-secret-import-pending');
-                            }
-                        }
-                        context.assertCurrent(); return { raw: source.raw ?? {}, version: source.version };
+                    readSourceSnapshot: async purpose => {
+                        const source = await readSource();
+                        return purpose === 'cleanup' ? prepareSource(source) : source;
                     },
+                    prepareActivationSource: prepareSource,
                     initializeCatalog: input => writeProviderCatalogInContext(context, input, signal),
                     replaceSource: async input => {
                         context.assertCurrent();
