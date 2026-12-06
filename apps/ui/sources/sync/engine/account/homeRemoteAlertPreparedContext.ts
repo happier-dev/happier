@@ -1,9 +1,10 @@
 import { resolveAccountContentSecretKey, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
-import { deriveAccountContentRootV2, deriveDataKeySelfWrappingKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveDataKeySelfWrappingKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 
-import { isDataKeyAuthCredentials, subscribeHomeCredentialMutations, type AuthCredentials } from '@/auth/storage/tokenStorage';
-import { decodeBase64, encodeBase64 } from '@/encryption/base64';
+import { isDataKeyAuthCredentials, isLegacyAuthCredentials, subscribeHomeCredentialMutations, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { encodeBase64 } from '@/encryption/base64';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { subscribeAccountSettingsPersistenceMutations } from '@/sync/domains/state/accountSettingsPersistence';
 import { subscribeLocalAttentionSettingsMutations } from '@/sync/domains/state/settingsPersistence';
@@ -21,7 +22,7 @@ export type HomeRemoteAlertPreparedContextV1 = Readonly<{
     accountId: string;
     credential:
         | Readonly<{ token: string; encryptionMode: 'plain' }>
-        | Readonly<{ token: string; encryptionMode: 'legacy_e2ee' | 'e2ee'; machineKey: string; sessionSelfWrappingKey?: string }>;
+        | Readonly<{ token: string; encryptionMode: 'legacy_e2ee' | 'e2ee'; machineKey?: string; sessionSelfWrappingKey?: string }>;
     settingsVersion: number;
     accountEncryptionVersion: number;
     registrationId: string;
@@ -52,14 +53,17 @@ function parseCredential(value: unknown): HomeRemoteAlertPreparedContextV1['cred
     if (row.encryptionMode === 'plain' && keys === 'encryptionMode,token') {
         return { token, encryptionMode: 'plain' };
     }
-    const machineKey = text(row.machineKey);
     const { encryptionMode } = row;
-    if (!machineKey || (encryptionMode !== 'e2ee' && encryptionMode !== 'legacy_e2ee')) return null;
-    if (keys === 'encryptionMode,machineKey,token') return { token, encryptionMode, machineKey };
+    if (encryptionMode !== 'e2ee' && encryptionMode !== 'legacy_e2ee') return null;
+    const machineKey = text(row.machineKey);
     const sessionSelfWrappingKey = text(row.sessionSelfWrappingKey);
-    if (keys !== 'encryptionMode,machineKey,sessionSelfWrappingKey,token' || !sessionSelfWrappingKey
-        || readCanonicalPaddedBase64DecodedLength(sessionSelfWrappingKey) !== 32) return null;
-    return { token, encryptionMode, machineKey, sessionSelfWrappingKey };
+    if (!machineKey && !sessionSelfWrappingKey) return null;
+    const credential = { token, encryptionMode,
+        ...(machineKey ? { machineKey } : {}),
+        ...(sessionSelfWrappingKey ? { sessionSelfWrappingKey } : {}) } satisfies HomeRemoteAlertPreparedContextV1['credential'];
+    if (keys !== Object.keys(credential).sort().join(',')) return null;
+    if (sessionSelfWrappingKey && readCanonicalPaddedBase64DecodedLength(sessionSelfWrappingKey) !== 32) return null;
+    return credential;
 }
 
 function parseContext(value: unknown): HomeRemoteAlertPreparedContextV1 | null {
@@ -146,29 +150,39 @@ export function persistHomeRemoteAlertPreparedContext(mutation: Mutation): boole
 
 export function buildHomeRemoteAlertPreparedCredential(
     credentials: AuthCredentials,
-    accountEncryptionMode: 'plain' | 'e2ee',
+    accountEncryption: Pick<AccountEncryptionIdentity, 'mode' | 'rotatedContentKeyFingerprint'>,
 ): HomeRemoteAlertPreparedContextV1['credential'] | null {
-    if (accountEncryptionMode === 'plain') return { token: credentials.token, encryptionMode: 'plain' };
-    if (!('encryption' in credentials) && !('secret' in credentials)) return null;
+    if (accountEncryption.mode === 'plain') return { token: credentials.token, encryptionMode: 'plain' };
+    const storedRoot = isDataKeyAuthCredentials(credentials) ? credentials.encryption.contentRoot : undefined;
+    if (storedRoot !== undefined && readCanonicalPaddedBase64DecodedLength(storedRoot) !== 32) return null;
     let material: AccountScopedCryptoMaterial;
     try {
-        material = resolveAccountScopedCryptoMaterialFromCredentials(credentials);
+        material = resolveAccountScopedCryptoMaterialFromCredentials(credentials, true);
     } catch {
         return null;
     }
-    // The extension receives the v0 opener and only the Session-purpose SELF key.
-    const machineKey = encodeBase64(resolveAccountContentSecretKey(material), 'base64');
+
     const encryptionMode = material.type === 'legacy' ? 'legacy_e2ee' : 'e2ee';
-    const storedRoot = isDataKeyAuthCredentials(credentials) ? credentials.encryption.contentRoot : undefined;
-    if (storedRoot !== undefined && readCanonicalPaddedBase64DecodedLength(storedRoot) !== 32) return null;
-    const contentRoot = material.type === 'legacy' ? deriveAccountContentRootV2(material.secret)
-        : storedRoot === undefined ? undefined : decodeBase64(storedRoot, 'base64');
-    if (!contentRoot) return { token: credentials.token, encryptionMode, machineKey };
+    const rotated = Boolean(accountEncryption.rotatedContentKeyFingerprint
+        || (isLegacyAuthCredentials(credentials) && credentials.recoveryLocator));
+    const contentRoot = material.contentRoot;
     try {
-        return { token: credentials.token, encryptionMode, machineKey,
-            sessionSelfWrappingKey: encodeBase64(deriveDataKeySelfWrappingKeyV1(contentRoot, 'session'), 'base64') };
+        const legacyKey = rotated ? undefined : resolveAccountContentSecretKey(material);
+        const machineKey = legacyKey ? encodeBase64(legacyKey, 'base64') : undefined;
+        legacyKey?.fill(0);
+        if (!contentRoot) return machineKey ? { token: credentials.token, encryptionMode, machineKey } : null;
+        const wrappingKey = deriveDataKeySelfWrappingKeyV1(contentRoot, 'session');
+        try {
+            return { token: credentials.token, encryptionMode,
+                ...(machineKey ? { machineKey } : {}),
+                sessionSelfWrappingKey: encodeBase64(wrappingKey, 'base64') };
+        } finally {
+            wrappingKey.fill(0);
+        }
     } finally {
-        contentRoot.fill(0);
+        contentRoot?.fill(0);
+        if (material.type === 'legacy') material.secret.fill(0);
+        else material.machineKey.fill(0);
     }
 }
 

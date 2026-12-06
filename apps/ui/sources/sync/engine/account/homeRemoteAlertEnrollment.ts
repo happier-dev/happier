@@ -161,7 +161,7 @@ export async function reconcileHomeRemoteAlertEnrollment(params: Readonly<{
     }
     const accountEncryption = await fetchAccountEncryptionCurrentness(params.credentials, { request }).catch(() => null);
     const preparedCredential = accountEncryption
-        ? buildHomeRemoteAlertPreparedCredential(params.credentials, accountEncryption.mode)
+        ? buildHomeRemoteAlertPreparedCredential(params.credentials, accountEncryption)
         : null;
     const encryptionReady = accountEncryption?.mode === 'plain'
         || accountEncryption?.recipientEnvelopeReadiness?.status === 'available';

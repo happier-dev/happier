@@ -47,15 +47,21 @@ enum ActivityPreparedContext {
         guard exactKeys(credential, ["token", "encryptionMode"]) else { return nil }
         machineKey = nil
       } else if encryptionMode == "legacy_e2ee" || encryptionMode == "e2ee" {
-        var keys: Set<String> = ["token", "encryptionMode", "machineKey"]
+        var keys: Set<String> = ["token", "encryptionMode"]
+        if credential["machineKey"] != nil {
+          keys.insert("machineKey")
+          guard let text = requiredString(credential["machineKey"]) else { return nil }
+          machineKey = text
+        } else {
+          machineKey = nil
+        }
         if credential["sessionSelfWrappingKey"] != nil {
           keys.insert("sessionSelfWrappingKey")
           guard let text = requiredString(credential["sessionSelfWrappingKey"]),
                 let bytes = Data(base64Encoded: text), bytes.count == 32, bytes.base64EncodedString() == text else { return nil }
           sessionSelfWrappingKey = text
         }
-        guard exactKeys(credential, keys), let preparedMachineKey = requiredString(credential["machineKey"]) else { return nil }
-        machineKey = preparedMachineKey
+        guard exactKeys(credential, keys), machineKey != nil || sessionSelfWrappingKey != nil else { return nil }
       } else { return nil }
       let identity = serverId + "\u{0}" + accountId
       guard seen.insert(identity).inserted else { return nil }

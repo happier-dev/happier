@@ -5,6 +5,8 @@ import { describe, expect, it } from 'vitest';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 
 import {
@@ -120,12 +122,44 @@ describe('native remote-alert exact-Home prepared context', () => {
             const sessionDataKey = bytes(32);
             // The Home seals the viewer's Session data key to the Account content public key.
             const envelope = sealEncryptedDataKeyEnvelopeV1({ dataKey: sessionDataKey, recipientPublicKey: contentPublicKey, randomBytes: bytes });
-            const credential = buildHomeRemoteAlertPreparedCredential(credentials, 'e2ee');
-            if (!credential || credential.encryptionMode === 'plain') throw new Error('expected encrypted credential');
+            const credential = buildHomeRemoteAlertPreparedCredential(credentials, { mode: 'e2ee' });
+            if (!credential || credential.encryptionMode === 'plain' || !credential.machineKey) throw new Error('expected a legacy opener');
             // Native opens with the canonical envelope codec from standard base64.
             expect(openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: decodeBase64(credential.machineKey, 'base64') }))
                 .toEqual(sessionDataKey);
         }
+    });
+
+    it('opens rotated own Session previews using only the current Session wrapping key', () => {
+        const previousSecret = new Uint8Array(32).fill(0x24);
+        const currentSecret = new Uint8Array(32).fill(0x25);
+        const legacyKey = deriveAccountMachineKeyFromRecoverySecret(previousSecret);
+        const credential = buildHomeRemoteAlertPreparedCredential({
+            token: 'token',
+            secret: encodeBase64(currentSecret, 'base64url'),
+            recoveryLocator: encodeBase64(tweetnacl.sign.keyPair.fromSeed(previousSecret).publicKey, 'base64url'),
+            legacyContentKey: encodeBase64(legacyKey, 'base64url'),
+        }, { mode: 'e2ee' });
+        expect(credential).toEqual({
+            token: 'token', encryptionMode: 'e2ee',
+            sessionSelfWrappingKey: expect.any(String),
+        });
+        if (!credential || credential.encryptionMode === 'plain' || !credential.sessionSelfWrappingKey) {
+            throw new Error('expected a prepared Session SELF wrapping key');
+        }
+
+        const dataKey = new Uint8Array(32).fill(0x14);
+        const wrap = (secret: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({
+            suite: 'self', purpose: 'session', contentRoot: deriveAccountContentRootV2(secret), dataKey,
+            randomBytes: (length) => Uint8Array.from({ length }, (_, index) => index),
+        });
+        expect(parseHomeRemoteAlertPreparedContextEnvelope({ v: 1, homes: [context({ credential })] })?.homes[0]?.credential)
+            .toEqual(credential);
+        const wrappingKey = decodeBase64(credential.sessionSelfWrappingKey);
+        const open = (envelope: Uint8Array) =>
+            tweetnacl.secretbox.open(envelope.subarray(25), envelope.subarray(1, 25), wrappingKey);
+        expect(open(wrap(currentSecret))).toEqual(dataKey);
+        expect(open(wrap(previousSecret))).toBeNull();
     });
 
     it('prepares only the Session SELF wrapping key for native preview and retains the legacy opener', () => {
@@ -135,7 +169,7 @@ describe('native remote-alert exact-Home prepared context', () => {
             publicKey: encodeBase64(dataKeyPair.publicKey),
             machineKey: encodeBase64(dataKeyPair.secretKey),
             contentRoot: encodeBase64(contentRoot),
-        } }, 'e2ee');
+        } }, { mode: 'e2ee' });
         expect(credential).toMatchObject({ encryptionMode: 'e2ee', machineKey: encodeBase64(dataKeyPair.secretKey) });
         if (!credential || !('sessionSelfWrappingKey' in credential) || typeof credential.sessionSelfWrappingKey !== 'string') {
             throw new Error('expected a prepared Session SELF wrapping key');

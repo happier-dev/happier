@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 
@@ -14,9 +15,9 @@ import { createFakeCryptoWorker } from './nativeCryptoWorker/fakeCryptoWorker';
 import { resetNativeCryptoWorkerCapabilityCacheForTests } from './nativeCryptoWorker/nativeCryptoWorkerRouting';
 import { resetNativeCryptoWorkerQueueLifecycleForTests } from './nativeCryptoWorker/nativeCryptoWorkerQueue';
 import { resetDefaultNativeCryptoWorkerRoutingForTests } from './nativeCryptoWorker/nativeCryptoWorkerRoutingConfig';
-import type {
-    NativeCryptoWorker,
-    NativeCryptoWorkerDataKeyEnvelopeRequest,
+import { log } from '@/log';
+import { NATIVE_CRYPTO_WORKER_PROBE_FAILURE_REASON, NativeCryptoWorkerUnavailableError, type NativeCryptoWorker,
+    type NativeCryptoWorkerDataKeyEnvelopeRequest,
 } from './nativeCryptoWorker/types';
 
 type RecordedBatch = Readonly<{
@@ -61,6 +62,51 @@ async function sealDataKeys(encryption: Encryption, dataKeys: readonly Uint8Arra
 }
 
 describe('Encryption native crypto worker routing default', () => {
+    it.each([
+        { platform: 'ios', mode: 'off', failure: 'missing', development: false },
+        { platform: 'android', mode: 'auto', failure: 'bridge', development: false },
+        { platform: 'ios', mode: 'auto', failure: 'missing', development: true },
+    ] as const)('opens phone OTHER with native $failure ($platform, development=$development)', async ({ platform, mode, failure, development }) => {
+        const root = new Uint8Array(32).fill(81);
+        const dataKey = new Uint8Array(32).fill(83);
+        const { publicKey } = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(root));
+        const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            suite: 'other', purpose: 'session', dataKey, recipientPublicKey: publicKey,
+            kem: await loadXWingDraft11(), randomBytes: length => new Uint8Array(length).fill(84),
+        }));
+        const encryption = Encryption.createForRotatedAccount({
+            readContentRoot: async () => root,
+            readHistory: { readContent: async () => ({ legacyContentKey: new Uint8Array(32), predecessorContentRoots: [] }) },
+        });
+        const worker = createFakeCryptoWorker();
+        encryption.configureNativeCryptoWorker({ worker: {
+            ...worker,
+            probe: failure === 'missing' ? async () => ({
+                available: false, failureReason: NATIVE_CRYPTO_WORKER_PROBE_FAILURE_REASON.missing,
+            }) : worker.probe,
+            decryptDataKeyEnvelopeV1: async () => { throw new Error('bridge rejected'); },
+        }, routing: { mode } });
+
+        const originalPlatform = Platform.OS;
+        Platform.OS = platform;
+        vi.stubGlobal('__DEV__', development);
+        const logged = vi.spyOn(log, 'log');
+        try {
+            const opening = encryption.decryptEncryptionKey(envelope, { dataKeyPurpose: 'session', workClass: 'interactive' });
+            if (development) {
+                await expect(opening).resolves.toEqual(dataKey);
+            } else {
+                await expect(opening).rejects.toBeInstanceOf(NativeCryptoWorkerUnavailableError);
+            }
+            expect(logged.mock.calls.some(([message]) => message.includes('native crypto worker required'))).toBe(!development);
+        } finally {
+            encryption.retireAccountMaterial();
+            logged.mockRestore();
+            vi.unstubAllGlobals();
+            Platform.OS = originalPlatform;
+        }
+    });
+
     it('sends an exact-demand shared Session open to the worker with each admitted recipient', async () => {
         const currentRoot = new Uint8Array(32).fill(81);
         const predecessorRoot = new Uint8Array(32).fill(82);

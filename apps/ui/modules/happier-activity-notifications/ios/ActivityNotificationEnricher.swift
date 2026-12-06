@@ -6,7 +6,7 @@ enum ActivityNotificationEnricher {
     let title: String?
     let body: String?
   }
-  typealias OpenSessionDataKey = (_ envelopeBase64: String, _ recipientSecretKeyOrSeedBase64: String) -> String?
+  typealias OpenSessionDataKey = (_ envelopeBase64: String, _ recipientSecretKeyOrSeedBase64: String?) -> String?
   typealias DecryptSessionPayload = (_ ciphertextBase64: String, _ sessionDataKeyBase64: String) -> String?
 
   static func fetchEnrichment(alert: MachineRemoteAlert, prepared: ActivityPreparedHomeContext,
@@ -121,6 +121,7 @@ enum ActivityNotificationEnricher {
       guard let session = root?["session"] as? [String: Any],
             session["id"] as? String == alert.sessionId,
             let access = session["effectiveAccess"] as? [String: Any], exactInteger(access["v"]) == 1,
+            access["level"] as? String == "owner",
             let capabilities = access["capabilities"] as? [String: Any],
             exactBoolean(capabilities["readTranscript"]) == true,
             isCurrentAssignment(session: session, alert: alert),
@@ -152,9 +153,7 @@ enum ActivityNotificationEnricher {
 
   static func isAccountEncryptionCurrent(_ root: [String: Any],
                                          prepared: ActivityPreparedHomeContext) -> Bool {
-    guard exactKeys(root, ["mode", "version", "settingsVersion", "signingKeyFingerprint",
-                           "contentKeyFingerprint", "updatedAt", "recipientEnvelopeReadiness"]),
-          let mode = requiredString(root["mode"]),
+    guard let mode = requiredString(root["mode"]),
           exactInteger(root["version"]) == prepared.accountEncryptionVersion,
           exactInteger(root["settingsVersion"]) == prepared.settingsVersion,
           exactInteger(root["updatedAt"]) != nil,
@@ -190,8 +189,8 @@ enum ActivityNotificationEnricher {
     }
     guard (prepared.encryptionMode == "e2ee" || prepared.encryptionMode == "legacy_e2ee"),
           sessionMode == "e2ee", let envelope = requiredString(session["dataEncryptionKey"]),
-          let machineKey = prepared.machineKey else { return nil }
-    return openSessionDataKey(envelope, machineKey)
+          prepared.machineKey != nil || prepared.sessionSelfWrappingKey != nil else { return nil }
+    return openSessionDataKey(envelope, prepared.machineKey)
   }
 
   private static func fetchMessage(alert: ActivityRemoteAlert, prepared: ActivityPreparedHomeContext,
@@ -266,7 +265,7 @@ enum ActivityNotificationEnricher {
     return title.isEmpty ? nil : title
   }
 
-  private static func productionOpenSessionDataKey(_ envelope: String, _ machineKey: String, selfWrappingKey: String? = nil) -> String? {
+  private static func productionOpenSessionDataKey(_ envelope: String, _ machineKey: String?, selfWrappingKey: String? = nil) -> String? {
     #if canImport(Clibsodium)
     return HappierCryptoWorkerSessionCrypto.openSessionDataKey(
       envelopeBase64: envelope, recipientSecretKeyOrSeedBase64: machineKey, selfWrappingKeyBase64: selfWrappingKey)

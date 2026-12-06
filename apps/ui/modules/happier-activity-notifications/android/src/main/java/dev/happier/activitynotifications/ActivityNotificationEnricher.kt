@@ -84,7 +84,7 @@ object ActivityNotificationEnricher {
     val session = detail.opt("session") as? JSONObject ?: return null
     if (session.requiredString("id") != alert.sessionId) return null
     val access = session.opt("effectiveAccess") as? JSONObject ?: return null
-    if (access.exactLong("v") != 1L) return null
+    if (access.exactLong("v") != 1L || access.opt("level") != "owner") return null
     val capabilities = access.opt("capabilities") as? JSONObject ?: return null
     if (capabilities.opt("readTranscript") !is Boolean || !capabilities.getBoolean("readTranscript")) return null
     if (!isCurrentAssignment(session, alert)) return null
@@ -129,8 +129,7 @@ object ActivityNotificationEnricher {
     root: JSONObject,
     prepared: ActivityPreparedHomeContext,
   ): Boolean {
-    if (!root.hasExactly("mode", "version", "settingsVersion", "signingKeyFingerprint",
-        "contentKeyFingerprint", "updatedAt", "recipientEnvelopeReadiness")) return false
+    if (!root.has("signingKeyFingerprint") || !root.has("contentKeyFingerprint")) return false
     val mode = root.requiredString("mode") ?: return false
     if (root.exactLong("version") != prepared.accountEncryptionVersion || root.exactLong("updatedAt") == null) return false
     if (root.exactLong("settingsVersion") != prepared.settingsVersion) return false
@@ -161,8 +160,8 @@ object ActivityNotificationEnricher {
     }
     if (prepared.encryptionMode !in setOf("e2ee", "legacy_e2ee") || sessionMode != "e2ee") return null
     val envelope = session.requiredString("dataEncryptionKey") ?: return null
-    val machineKey = prepared.machineKey ?: return null
-    return HappierCryptoWorkerSessionCrypto.openSessionDataKey(envelope, machineKey, prepared.sessionSelfWrappingKey)
+    if (prepared.machineKey == null && prepared.sessionSelfWrappingKey == null) return null
+    return HappierCryptoWorkerSessionCrypto.openSessionDataKey(envelope, prepared.machineKey, prepared.sessionSelfWrappingKey)
   }
 
   private fun openContent(content: JSONObject, contentKey: String): JSONObject? {

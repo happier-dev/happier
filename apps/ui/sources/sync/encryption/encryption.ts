@@ -1219,6 +1219,7 @@ export class Encryption {
                 let capturedScope: CryptoWorkerScope | null = null;
                 const result = await runNativeCryptoWorkerBatch<string | null>({
                     operation: NATIVE_CRYPTO_WORKER_OPERATION.decryptDataKeyEnvelopeV1,
+                    opensXWing: otherPurpose !== undefined,
                     routing,
                     itemCount: encryptedValues.length,
                     payloadBytes,

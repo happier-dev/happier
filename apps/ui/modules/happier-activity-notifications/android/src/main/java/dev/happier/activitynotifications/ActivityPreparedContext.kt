@@ -48,14 +48,20 @@ object ActivityPreparedContext {
           null
         }
         "legacy_e2ee", "e2ee" -> {
+          val keys = mutableListOf("token", "encryptionMode")
+          val recipient = if (credential.has("machineKey")) {
+            keys.add("machineKey")
+            credential.requiredString("machineKey") ?: return null
+          } else null
           if (credential.has("sessionSelfWrappingKey")) {
-            if (!credential.hasExactly("token", "encryptionMode", "machineKey", "sessionSelfWrappingKey")) return null
+            keys.add("sessionSelfWrappingKey")
             val text = credential.requiredString("sessionSelfWrappingKey") ?: return null
             val bytes = try { Base64.decode(text, Base64.NO_WRAP) } catch (_: IllegalArgumentException) { return null }
             if (bytes.size != 32 || Base64.encodeToString(bytes, Base64.NO_WRAP) != text) return null
             sessionSelfWrappingKey = text
-          } else if (!credential.hasExactly("token", "encryptionMode", "machineKey")) return null
-          credential.requiredString("machineKey") ?: return null
+          }
+          if (!credential.hasExactly(*keys.toTypedArray()) || (recipient == null && sessionSelfWrappingKey == null)) return null
+          recipient
         }
         else -> return null
       }

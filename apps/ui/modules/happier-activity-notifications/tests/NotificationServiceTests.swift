@@ -165,6 +165,18 @@ private func serializedBody(_ payload: [AnyHashable: Any]) -> String {
     precondition(ActivityPreparedContext.parse(Data(preparedSelf.utf8))?.first?.sessionSelfWrappingKey == preparedSelfKey)
     precondition(ActivityPreparedContext.parse(Data(preparedSelf.replacingOccurrences(of: preparedSelfKey, with: "PA==").utf8)) == nil)
 
+    let currentOnly = preparedSelf.replacingOccurrences(of: #""machineKey":"machine-key","#, with: "")
+    guard let rotatedPrepared = ActivityPreparedContext.parse(Data(currentOnly.utf8))?.first else {
+      preconditionFailure("current-only native Session custody was rejected")
+    }
+    precondition(rotatedPrepared.machineKey == nil && rotatedPrepared.sessionSelfWrappingKey == preparedSelfKey)
+    precondition(ActivityNotificationEnricher.resolveContentKey(
+      session: ["dataEncryptionKey": "rotated-self-envelope"], sessionMode: "e2ee", prepared: rotatedPrepared,
+      openSessionDataKey: { envelope, recipient in
+        precondition(envelope == "rotated-self-envelope" && recipient == nil)
+        return "session-key"
+      }) == "session-key")
+
     let machinePayload: [AnyHashable: Any] = [
       "type": "machine_alert", "v": 1, "serverId": "home-1", "accountId": "account-1",
       "machineId": "machine-1", "phase": "offline", "previewBehavior": "status_only",
@@ -288,6 +300,13 @@ private func serializedBody(_ payload: [AnyHashable: Any]) -> String {
        "contentKeyFingerprint": "content", "updatedAt": 1,
        "recipientEnvelopeReadiness": ["status": "available"]],
       prepared: encryptedPrepared), "E2EE prepared context rejected its exact current Account generation")
+    precondition(ActivityNotificationEnricher.isAccountEncryptionCurrent(
+      ["mode": "e2ee", "version": 1, "settingsVersion": 1, "signingKeyFingerprint": "signing",
+       "contentKeyFingerprint": "content", "updatedAt": 1,
+       "pqEnrollmentAvailable": true, "accountScopedWriteV2At": 1, "accountScopedResealComplete": true,
+       "rotatedContentKeyFingerprint": "aemk1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+       "recipientEnvelopeReadiness": ["status": "available"]],
+      prepared: encryptedPrepared), "PQC Account facts blocked the exact current native preview generation")
     precondition(!ActivityNotificationEnricher.isAccountEncryptionCurrent(
       ["mode": "e2ee", "version": 1, "settingsVersion": 1, "signingKeyFingerprint": "signing",
        "contentKeyFingerprint": "content", "updatedAt": 1,

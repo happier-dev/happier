@@ -7207,11 +7207,12 @@ Missing or unavailable legacy material remains unavailable, and captured Account
 currentness, credentials and Session-generation retirement still fence the result.
 
 In 0.3 development, the exact-Home native alert context supplies the derived
-Session SELF wrapping key when Account custody can derive it. The extension
-retains the predecessor opener for v0, and a predecessor context without the
-Session key still opens v0. Only the Session-purpose key crosses the prepared
-context boundary. OTHER envelopes keep the generic notification preview and are
-opened by the running app with its exact recipient context.
+Session SELF wrapping key when Account custody can derive it. After rotation,
+the app derives that purpose key from the current Account content root. A
+pre-rotation Session can be enriched only when its matching opener is already
+available in the admitted extension context. Shared-with-you Sessions keep the
+generic notification preview. The running app opens OTHER envelopes with its
+exact recipient context.
 
 ## On-wire formats (mode-aware fields)
 
@@ -8570,9 +8571,10 @@ protected regrant supplies a fresh wrap because the tuple stores no binding
 revision. Exact Session demand opens OTHER with the Account's scoped X-Wing
 material. iOS and Android pass Protocol-validated OTHER bodies and one
 recipient seed per batch to the native crypto worker, which uses libsodium
-1.0.22 X-Wing. The Web Worker uses the same Protocol envelope contract.
-Notification previews keep the generic OTHER presentation because their
-prepared context has the SELF purpose key and predecessor material.
+1.0.22 X-Wing. A shipped phone reports native worker failures by default and
+returns a typed error for OTHER opens. Development builds may use the JavaScript
+opener. The Web Worker uses the same Protocol envelope contract. Phone clients
+seal OTHER in JavaScript. Shared-with-you notifications remain generic.
 Activation follows the protected Session birth writer.
 
 The predecessor Session and membership-history repair preflight covers each
