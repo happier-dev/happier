@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { t } from '@/text';
 import type { WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
 
-import { homeHubSectionTitle } from './homeHubSections';
+import { homeHubSectionTitle } from './homeHubSectionTitles';
 import type { HomeHubSection } from './layout/homeHubLayout';
 
 const INSTANCE_ID = 'c340a13c-246b-4df2-bf6d-0f2e1a1b9c11';

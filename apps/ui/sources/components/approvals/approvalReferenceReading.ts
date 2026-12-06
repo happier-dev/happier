@@ -75,7 +75,7 @@ import { readApprovalPrincipalName, useApprovalPrincipalName } from './approvalP
 import { useDiscussionTitleReadings } from '@/components/discussions/useDiscussionTitles';
 import { readDiscussionTitle } from '@/sync/ops/discussions/useDiscussionRepositorySnapshot';
 import { useHomeHubLayoutReading } from '@/components/hub/layout/useHomeHubLayout';
-import { homeChildTitle, homeHubSectionTitle } from '@/components/hub/homeHubSections';
+import { homeChildTitle, homeHubSectionTitle } from '@/components/hub/homeHubSectionTitles';
 import { useWorkflowReferenceTitleRead } from '@/components/workflows/presentation/workflowReferenceOptions';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
 import { useActiveServerAccountScopeLifetime, useWorkflowRun } from '@/sync/store/hooks';

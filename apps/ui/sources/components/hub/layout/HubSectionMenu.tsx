@@ -19,7 +19,8 @@ import {
     WIDGET_MENU_MAX_HEIGHT_PX,
 } from '@/components/widgets/frame/widgetFrameMenu';
 
-import { homeHubSectionTitle, isHomeHubCardSection } from '../homeHubSections';
+import { isHomeHubCardSection } from './homeHubLayout';
+import { homeHubSectionTitle } from '../homeHubSectionTitles';
 import type { HomeHubSection } from './homeHubLayout';
 import type { HomeHubLayout } from './useHomeHubLayout';
 import { normalizeWidgetSizeForSurfaceV1, resolveWidgetSizeChoicesV1 } from '@happier-dev/protocol/widgets';

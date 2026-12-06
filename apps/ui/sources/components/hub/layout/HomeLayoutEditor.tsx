@@ -23,7 +23,8 @@ import { normalizeWidgetSizeForSurfaceV1, resolveWidgetSizeChoicesV1 } from '@ha
 import { WidgetSizeControl } from '@/components/widgets/frame/WidgetSizeControl';
 import { t } from '@/text';
 
-import { findHomeHubBuiltinSection, homeChildTitle, homeHubSectionTitle } from '../homeHubSections';
+import { findHomeHubBuiltinSection } from '../homeHubSections';
+import { homeChildTitle, homeHubSectionTitle } from '../homeHubSectionTitles';
 import type { HomeHubSection } from './homeHubLayout';
 import { useHomeHubLayout, type HomeHubLayout } from './useHomeHubLayout';
 import { WIDGET_GROUP_ICON, describeWidgetGroupAmong, widgetGroupCopyPosition } from '@/components/widgets/group/widgetGroupMenu';
