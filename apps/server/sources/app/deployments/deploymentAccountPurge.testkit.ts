@@ -479,8 +479,12 @@ export function deploymentAccountPurgeCases() {
 
     it('refuses a retired graph when teardown retained a provider resource', async () => {
         const f = await fixture(true);
-        await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { sourceKind: 'plugin', hostTargetId: null,
-            pluginId: 'example.platform', contributionLocalId: 'runtime', targetKind: 'platform', state: 'provisioned' } });
+        await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: {
+            sourceKind: 'plugin', hostTargetId: null,
+            pluginId: 'example.platform', contributionLocalId: 'runtime', targetKind: 'platform', state: 'provisioned',
+            machineId: f.machine.id, installationId: f.machine.installationId!,
+            machines: { deleteMany: {} },
+        } });
         await db.deployment.update({ where: { id: f.receipt.id }, data: { teardownProof: teardownProof(f.machine, true) } });
         expect(await deleteAccountForErasure({ accountId: f.account.id })).toMatchObject({ status: 'failed', code: 'account_erasure_deployment_cleanup_required', blocker: { reason: 'provider_resource', environmentId: f.environment.id, targetLinkId: f.link.id, targetKind: 'platform' } });
         expect(await db.account.findUnique({ where: { id: f.account.id }, select: { status: true } })).toEqual({ status: 'active' });
@@ -558,6 +562,8 @@ export function deploymentAccountPurgeCases() {
         await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: {
             sourceKind: 'plugin', hostTargetId: null, pluginId: 'cloudflare', contributionLocalId: 'workers',
             targetKind: 'cloudflare-workers', state: 'provisioned',
+            machineId: f.machine.id, installationId: f.machine.installationId!,
+            machines: { deleteMany: {} },
         } });
         await db.deploymentDomain.create({ data: {
             targetLinkId: f.link.id, environmentId: f.environment.id, createdByAccountId: f.account.id,
