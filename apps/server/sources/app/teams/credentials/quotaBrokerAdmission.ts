@@ -23,7 +23,8 @@ import { admitProviderBrokerTopology, readProviderBrokerInitiatorEndpointInTx } 
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 
 import {
-    readTeamCredentialBrokerPresenceDemand, resolveTeamCredentialBrokerPlacementInTx, selectTeamCredentialBrokerPoolMachine,
+    groupTeamCredentialBrokerPlacementResources, readTeamCredentialBrokerPresenceDemand,
+    resolveTeamCredentialBrokerPlacementInTx, selectTeamCredentialBrokerPoolMachine,
 } from './brokerPlacementResolver';
 import { resolveTeamCredentialBrokerMachinePresentInTx } from './brokerMachineEligibility';
 import type { TeamCredentialProviderBrokerOpenInput } from './providerBrokerAdmission';
@@ -235,7 +236,10 @@ export async function openTeamCredentialQuotaBroker(input: Readonly<{
         else byCustodian.set(custodian, [source]);
     }
     const routed = await Promise.all(Array.from(byCustodian, async ([custodianAccountId, sources]): Promise<ProviderBrokerQuotaRouteV4 | Failure> => {
-        const demandedMachines = await Promise.all(sources.map(({ resource }) => readTeamCredentialBrokerPresenceDemand({ resource })));
+        // The resolver inputs are shared by all sources at a placement. First occurrence
+        // order preserves presence demand, refusal precedence and candidate ordering.
+        const placementGroups = groupTeamCredentialBrokerPlacementResources(sources.map(({ resource }) => resource));
+        const demandedMachines = await Promise.all(placementGroups.map(({ resource }) => readTeamCredentialBrokerPresenceDemand({ resource })));
         const presence = await input.readCurrentPresence({
             initiatorAccountId: endpoint.custodianAccountId, initiatorMachineId: initiator.machineId,
             brokerAccountId: custodianAccountId, brokerMachineIds: [...new Set(demandedMachines.flat())],
@@ -246,7 +250,7 @@ export async function openTeamCredentialQuotaBroker(input: Readonly<{
             return { ok: false, reasonCode: 'quota_unavailable', reason: 'no_online_machine' };
         }
         const brokerage = await inReadSnapshot(async tx => {
-            const placements = await Promise.all(sources.map(({ resource }) => resolveTeamCredentialBrokerPlacementInTx(tx, {
+            const placements = await Promise.all(placementGroups.map(({ resource }) => resolveTeamCredentialBrokerPlacementInTx(tx, {
                 resource, presence: presence.brokerPresence, requestKey: input.grantId,
                 poolInitiator: initiator, requiredProtocolVersion: 4,
             })));

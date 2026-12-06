@@ -34,6 +34,18 @@ export interface TeamCredentialBrokerPlacementResource extends TeamCredentialBro
     readonly custodianAccountId: string;
 }
 
+/** Group equivalent placements in first-resource order. */
+export function groupTeamCredentialBrokerPlacementResources(resources: readonly TeamCredentialBrokerPlacementResource[]) {
+    const groups = new Map<string, TeamCredentialBrokerPlacementResource[]>();
+    for (const resource of resources) {
+        const key = JSON.stringify([resource.custodianAccountId, resource.brokerMachineId, resource.brokerPoolId]);
+        const group = groups.get(key) ?? [];
+        group.push(resource);
+        groups.set(key, group);
+    }
+    return [...groups.values()].map(group => ({ resource: group[0]!, group }));
+}
+
 export type TeamCredentialBrokerPlacementRead =
     | Readonly<{ ok: true; placement: TeamCredentialBrokerPlacementV1 | null }>
     | Readonly<{ ok: false; error: "resource_corrupt" }>;

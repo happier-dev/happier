@@ -9,7 +9,7 @@ import { getMachineDaemonPresenceInventory, type MachineDaemonPresenceInventory 
 import { inReadSnapshot } from '@/storage/inTx';
 import { getMachinePoolCandidateSnapshots, type MachinePoolCandidateSnapshot } from '@/app/machines/pools/machinePoolService';
 
-import { readTeamCredentialBrokerPlacement, resolveTeamCredentialBrokerPlacementInTx,
+import { groupTeamCredentialBrokerPlacementResources, readTeamCredentialBrokerPlacement, resolveTeamCredentialBrokerPlacementInTx,
     type TeamCredentialBrokerPlacementResource } from './brokerPlacementResolver';
 import { readBrokerMachinesForReadinessInTx } from './brokerMachineEligibility';
 import type { readTeamCredentialCatalogInTx } from './resourceRead';
@@ -86,14 +86,7 @@ export async function readTeamCredentialBrokerReadiness(
 ): Promise<BrokerReadinessObservation & Readonly<{ candidateMachineIds: ReadonlyMap<string, readonly string[]> }>> {
     // One observation for resources sharing the same placement; resource ids
     // do not change exact-Machine admission or Pool candidate discovery.
-    const groups = new Map<string, TeamCredentialBrokerPlacementResource[]>();
-    for (const resource of resources) {
-        const key = JSON.stringify([resource.custodianAccountId, resource.brokerMachineId, resource.brokerPoolId]);
-        const group = groups.get(key) ?? [];
-        group.push(resource);
-        groups.set(key, group);
-    }
-    const demands = [...groups.values()].map(group => ({ resource: group[0]!, group }));
+    const demands = groupTeamCredentialBrokerPlacementResources(resources);
     const machineIdsByAccount = new Map<string, Set<string>>();
     const poolIdsByAccount = new Map<string, Set<string>>();
     for (const { resource } of demands) {
