@@ -33,6 +33,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "app.updates.skip",
   "app.updates.update",
   "appearance.themes.apply",
+  "appearance.themes.customCss.set",
   "appearance.themes.delete",
   "appearance.themes.duplicate",
   "appearance.themes.import",
@@ -65,6 +66,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "artifact.update",
   "automation.run.reply_handoff.retry",
   "automation.run.result.redeliver",
+  "billing.alwaysOn.addOns.set",
   "boards.apply",
   "browser.automation.answerDialog",
   "browser.automation.cancelActive",
@@ -217,9 +219,11 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "deployments.environments.controller.set",
   "deployments.environments.create",
   "deployments.environments.delete",
+  "deployments.environments.maintenance.set",
   "deployments.environments.moveToRepository",
   "deployments.environments.telemetry.set",
   "deployments.environments.update",
+  "deployments.health.monitorPlacement.set",
   "deployments.prepare",
   "deployments.promote",
   "deployments.restart",
@@ -291,17 +295,28 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "follow.set",
   "friends.add",
   "friends.remove",
+  "growth.social.post.create",
+  "growth.social.post.delete",
+  "growth.social.post.put",
   "home.accounts.delete",
   "home.accounts.disable",
   "home.accounts.enable",
   "home.accounts.role.set",
   "home.accounts.signOutEverywhere",
+  "home.billing.bulk.apply",
+  "home.billing.credits.adjust",
+  "home.billing.plan.cancel",
+  "home.billing.plan.set",
+  "home.billing.reset.grant",
+  "home.billing.reset.token.issue",
+  "home.billing.resync",
   "home.governance.claim",
   "home.hub.layout.update",
   "home.identity.connections.test.consume",
   "home.identity.connections.test.start",
   "home.identity.workos.adminPortalLink.create",
   "home.mailDelivery.test",
+  "home.plans.editor.apply",
   "home.policy.set",
   "home.public_profiles.handle_reclaim",
   "home.public_profiles.restore",
@@ -311,8 +326,11 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "home.runtime.restart",
   "home.settings.set",
   "homes.connect",
+  "homes.connect_and_focus",
+  "homes.forget",
   "homes.personal.create",
   "homes.reconnect",
+  "homes.switch",
   "identity.providers.test.consume",
   "identity.providers.test.start",
   "inbox.mark_all_read",
@@ -365,6 +383,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "machines.agents.signIn.restart",
   "machines.agents.signIn.start",
   "machines.agents.uninstall",
+  "machines.alwaysOn.enrollment.set",
   "machines.capabilities.install",
   "machines.cli.update",
   "machines.command.run",
@@ -376,6 +395,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "machines.local.service.autostart.set",
   "machines.local.service.cancel",
   "machines.local.service.disconnect",
+  "machines.local.service.pathExposure.set",
   "machines.local.service.restart",
   "machines.local.service.start",
   "machines.local.service.stop",
@@ -482,6 +502,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "notifications.webhooks.update",
   "pet.delete",
   "pet.import",
+  "plans.reset.redeem",
   "plugin.webhook.delivery.discard",
   "plugin.webhook.delivery.replay",
   "plugins.account.cache.clear",
@@ -663,6 +684,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "scm.diffSummary.commitPlan.accept",
   "scm.diffSummary.commitPlan.cancel",
   "scm.diffSummary.commitPlan.includeHookChanges",
+  "scm.diffSummary.commitPlan.recover",
   "scm.diffSummary.commitPlan.stop",
   "scm.diffSummary.discuss",
   "scm.diffSummary.draftPullRequest",
@@ -715,6 +737,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "secrets.delete",
   "secrets.export",
   "secrets.link",
+  "secrets.request",
   "secrets.shared.create",
   "secrets.shared.delete",
   "secrets.shared.grants.set",
@@ -789,6 +812,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "session.pending.requeue",
   "session.pending.resetStart.cancel",
   "session.pending.resetStart.set",
+  "session.pending.retry",
   "session.pending.sendAsNew",
   "session.pending.sendNow",
   "session.pending.withdraw",
@@ -884,6 +908,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "subagents.plan.start",
   "subagents.side_question.start",
   "tasks.internal.create",
+  "tasks.internal.delete",
   "tasks.internal.edit",
   "tasks.internal.labels.clearColor",
   "tasks.internal.labels.setColor",
@@ -931,6 +956,8 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "teams.members.suspend",
   "teams.policy.set",
   "teams.restore",
+  "teams.seatRequests.decide",
+  "teams.setup.run",
   "teams.update",
   "template.draft",
   "template.follow.stop",
@@ -1188,6 +1215,10 @@ export type GeneratedActions = Readonly<{
   readonly appearance: Readonly<{
     readonly themes: Readonly<{
       readonly apply: (input: PublicActionInputById["appearance.themes.apply"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"appearance.themes.apply">>;
+      readonly customCss: Readonly<{
+        readonly get: (input: PublicActionInputById["appearance.themes.customCss.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"appearance.themes.customCss.get">>;
+        readonly set: (input: PublicActionInputById["appearance.themes.customCss.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"appearance.themes.customCss.set">>;
+      }> ;
       readonly delete: (input: PublicActionInputById["appearance.themes.delete"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"appearance.themes.delete">>;
       readonly duplicate: (input: PublicActionInputById["appearance.themes.duplicate"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"appearance.themes.duplicate">>;
       readonly export: (input: PublicActionInputById["appearance.themes.export"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"appearance.themes.export">>;
@@ -1261,6 +1292,13 @@ export type GeneratedActions = Readonly<{
       }> ;
       readonly result: Readonly<{
         readonly redeliver: (input: PublicActionInputById["automation.run.result.redeliver"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"automation.run.result.redeliver">>;
+      }> ;
+    }> ;
+  }> ;
+  readonly billing: Readonly<{
+    readonly alwaysOn: Readonly<{
+      readonly addOns: Readonly<{
+        readonly set: (input: PublicActionInputById["billing.alwaysOn.addOns.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"billing.alwaysOn.addOns.set">>;
       }> ;
     }> ;
   }> ;
@@ -1661,6 +1699,9 @@ export type GeneratedActions = Readonly<{
       readonly delete: (input: PublicActionInputById["deployments.environments.delete"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployments.environments.delete">>;
       readonly get: (input: PublicActionInputById["deployments.environments.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployments.environments.get">>;
       readonly list: (input: PublicActionInputById["deployments.environments.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployments.environments.list">>;
+      readonly maintenance: Readonly<{
+        readonly set: (input: PublicActionInputById["deployments.environments.maintenance.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployments.environments.maintenance.set">>;
+      }> ;
       readonly moveToRepository: (input: PublicActionInputById["deployments.environments.moveToRepository"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployments.environments.moveToRepository">>;
       readonly telemetry: Readonly<{
         readonly set: (input: PublicActionInputById["deployments.environments.telemetry.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployments.environments.telemetry.set">>;
@@ -1669,6 +1710,9 @@ export type GeneratedActions = Readonly<{
     }> ;
     readonly health: Readonly<{
       readonly current: (input: PublicActionInputById["deployments.health.current"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployments.health.current">>;
+      readonly monitorPlacement: Readonly<{
+        readonly set: (input: PublicActionInputById["deployments.health.monitorPlacement.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployments.health.monitorPlacement.set">>;
+      }> ;
       readonly read: (input: PublicActionInputById["deployments.health.read"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployments.health.read">>;
     }> ;
     readonly logs: Readonly<{
@@ -1692,6 +1736,7 @@ export type GeneratedActions = Readonly<{
       readonly check: (input: PublicActionInputById["deployments.suggestions.check"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployments.suggestions.check">>;
     }> ;
     readonly targets: Readonly<{
+      readonly check: (input: PublicActionInputById["deployments.targets.check"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployments.targets.check">>;
       readonly link: (input: PublicActionInputById["deployments.targets.link"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployments.targets.link">>;
       readonly unlink: (input: PublicActionInputById["deployments.targets.unlink"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployments.targets.unlink">>;
     }> ;
@@ -1896,6 +1941,17 @@ export type GeneratedActions = Readonly<{
     readonly add: (input: PublicActionInputById["friends.add"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"friends.add">>;
     readonly remove: (input: PublicActionInputById["friends.remove"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"friends.remove">>;
   }> ;
+  readonly growth: Readonly<{
+    readonly social: Readonly<{
+      readonly post: Readonly<{
+        readonly create: (input: PublicActionInputById["growth.social.post.create"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"growth.social.post.create">>;
+        readonly delete: (input: PublicActionInputById["growth.social.post.delete"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"growth.social.post.delete">>;
+        readonly get: (input: PublicActionInputById["growth.social.post.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"growth.social.post.get">>;
+        readonly list: (input: PublicActionInputById["growth.social.post.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"growth.social.post.list">>;
+        readonly put: (input: PublicActionInputById["growth.social.post.put"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"growth.social.post.put">>;
+      }> ;
+    }> ;
+  }> ;
   readonly home: Readonly<{
     readonly accounts: Readonly<{
       readonly delete: (input: PublicActionInputById["home.accounts.delete"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.accounts.delete">>;
@@ -1911,6 +1967,38 @@ export type GeneratedActions = Readonly<{
     }> ;
     readonly audit: Readonly<{
       readonly list: (input: PublicActionInputById["home.audit.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.audit.list">>;
+    }> ;
+    readonly billing: Readonly<{
+      readonly bulk: Readonly<{
+        readonly apply: (input: PublicActionInputById["home.billing.bulk.apply"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.billing.bulk.apply">>;
+        readonly preview: (input: PublicActionInputById["home.billing.bulk.preview"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.billing.bulk.preview">>;
+      }> ;
+      readonly credits: Readonly<{
+        readonly adjust: (input: PublicActionInputById["home.billing.credits.adjust"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.billing.credits.adjust">>;
+      }> ;
+      readonly people: Readonly<{
+        readonly get: (input: PublicActionInputById["home.billing.people.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.billing.people.get">>;
+        readonly list: (input: PublicActionInputById["home.billing.people.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.billing.people.list">>;
+      }> ;
+      readonly plan: Readonly<{
+        readonly cancel: (input: PublicActionInputById["home.billing.plan.cancel"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.billing.plan.cancel">>;
+        readonly set: (input: PublicActionInputById["home.billing.plan.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.billing.plan.set">>;
+      }> ;
+      readonly queue: Readonly<{
+        readonly list: (input: PublicActionInputById["home.billing.queue.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.billing.queue.list">>;
+      }> ;
+      readonly reset: Readonly<{
+        readonly grant: (input: PublicActionInputById["home.billing.reset.grant"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.billing.reset.grant">>;
+        readonly token: Readonly<{
+          readonly issue: (input: PublicActionInputById["home.billing.reset.token.issue"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.billing.reset.token.issue">>;
+        }> ;
+      }> ;
+      readonly resync: (input: PublicActionInputById["home.billing.resync"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.billing.resync">>;
+    }> ;
+    readonly economics: Readonly<{
+      readonly period: Readonly<{
+        readonly read: (input: PublicActionInputById["home.economics.period.read"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.economics.period.read">>;
+      }> ;
     }> ;
     readonly emptiness: Readonly<{
       readonly get: (input: PublicActionInputById["home.emptiness.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.emptiness.get">>;
@@ -1949,6 +2037,13 @@ export type GeneratedActions = Readonly<{
       readonly get: (input: PublicActionInputById["home.mailDelivery.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.mailDelivery.get">>;
       readonly test: (input: PublicActionInputById["home.mailDelivery.test"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.mailDelivery.test">>;
     }> ;
+    readonly plans: Readonly<{
+      readonly editor: Readonly<{
+        readonly apply: (input: PublicActionInputById["home.plans.editor.apply"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.plans.editor.apply">>;
+        readonly preview: (input: PublicActionInputById["home.plans.editor.preview"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.plans.editor.preview">>;
+        readonly read: (input: PublicActionInputById["home.plans.editor.read"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.plans.editor.read">>;
+      }> ;
+    }> ;
     readonly policy: Readonly<{
       readonly set: (input: PublicActionInputById["home.policy.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.policy.set">>;
     }> ;
@@ -1980,10 +2075,13 @@ export type GeneratedActions = Readonly<{
   }> ;
   readonly homes: Readonly<{
     readonly connect: (input: PublicActionInputById["homes.connect"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"homes.connect">>;
+    readonly connectAndFocus: (input: PublicActionInputById["homes.connect_and_focus"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"homes.connect_and_focus">>;
+    readonly forget: (input: PublicActionInputById["homes.forget"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"homes.forget">>;
     readonly personal: Readonly<{
       readonly create: (input: PublicActionInputById["homes.personal.create"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"homes.personal.create">>;
     }> ;
     readonly reconnect: (input: PublicActionInputById["homes.reconnect"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"homes.reconnect">>;
+    readonly switch: (input: PublicActionInputById["homes.switch"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"homes.switch">>;
   }> ;
   readonly identity: Readonly<{
     readonly githubApps: Readonly<{
@@ -2090,6 +2188,9 @@ export type GeneratedActions = Readonly<{
       readonly leave: (input: PublicActionInputById["machines.access.leave"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.access.leave">>;
       readonly prepareKeys: (input: PublicActionInputById["machines.access.prepareKeys"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.access.prepareKeys">>;
     }> ;
+    readonly activity: Readonly<{
+      readonly list: (input: PublicActionInputById["machines.activity.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.activity.list">>;
+    }> ;
     readonly add: Readonly<{
       readonly command: (input: PublicActionInputById["machines.add.command"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.add.command">>;
       readonly local: Readonly<{
@@ -2124,6 +2225,11 @@ export type GeneratedActions = Readonly<{
       }> ;
       readonly uninstall: (input: PublicActionInputById["machines.agents.uninstall"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.agents.uninstall">>;
     }> ;
+    readonly alwaysOn: Readonly<{
+      readonly enrollment: Readonly<{
+        readonly set: (input: PublicActionInputById["machines.alwaysOn.enrollment.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.alwaysOn.enrollment.set">>;
+      }> ;
+    }> ;
     readonly capabilities: Readonly<{
       readonly detect: (input: PublicActionInputById["machines.capabilities.detect"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.capabilities.detect">>;
       readonly install: (input: PublicActionInputById["machines.capabilities.install"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.capabilities.install">>;
@@ -2138,6 +2244,9 @@ export type GeneratedActions = Readonly<{
       readonly stop: (input: PublicActionInputById["machines.daemon.stop"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.daemon.stop">>;
     }> ;
     readonly detail: (input: PublicActionInputById["machines.detail"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.detail">>;
+    readonly doctor: Readonly<{
+      readonly snapshot: (input: PublicActionInputById["machines.doctor.snapshot"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.doctor.snapshot">>;
+    }> ;
     readonly guard: Readonly<{
       readonly activity: Readonly<{
         readonly list: (input: PublicActionInputById["machines.guard.activity.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.guard.activity.list">>;
@@ -2163,6 +2272,9 @@ export type GeneratedActions = Readonly<{
         }> ;
         readonly cancel: (input: PublicActionInputById["machines.local.service.cancel"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.local.service.cancel">>;
         readonly disconnect: (input: PublicActionInputById["machines.local.service.disconnect"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.local.service.disconnect">>;
+        readonly pathExposure: Readonly<{
+          readonly set: (input: PublicActionInputById["machines.local.service.pathExposure.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.local.service.pathExposure.set">>;
+        }> ;
         readonly restart: (input: PublicActionInputById["machines.local.service.restart"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.local.service.restart">>;
         readonly start: (input: PublicActionInputById["machines.local.service.start"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.local.service.start">>;
         readonly status: (input: PublicActionInputById["machines.local.service.status"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.local.service.status">>;
@@ -2300,6 +2412,9 @@ export type GeneratedActions = Readonly<{
     readonly scheduled: Readonly<{
       readonly list: (input: PublicActionInputById["machines.scheduled.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.scheduled.list">>;
       readonly watch: (input: PublicActionInputById["machines.scheduled.watch"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.scheduled.watch">>;
+    }> ;
+    readonly security: Readonly<{
+      readonly inspect: (input: PublicActionInputById["machines.security.inspect"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.security.inspect">>;
     }> ;
     readonly services: Readonly<{
       readonly adopt: (input: PublicActionInputById["machines.services.adopt"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.services.adopt">>;
@@ -2506,6 +2621,11 @@ export type GeneratedActions = Readonly<{
     readonly delete: (input: PublicActionInputById["pet.delete"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"pet.delete">>;
     readonly import: (input: PublicActionInputById["pet.import"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"pet.import">>;
   }> ;
+  readonly plans: Readonly<{
+    readonly reset: Readonly<{
+      readonly redeem: (input: PublicActionInputById["plans.reset.redeem"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"plans.reset.redeem">>;
+    }> ;
+  }> ;
   readonly plugin: Readonly<{
     readonly webhook: Readonly<{
       readonly delivery: Readonly<{
@@ -2608,6 +2728,11 @@ export type GeneratedActions = Readonly<{
       readonly set: (input: PublicActionInputById["plugins.update_policy.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"plugins.update_policy.set">>;
     }> ;
   }> ;
+  readonly policy: Readonly<{
+    readonly check: (input: PublicActionInputById["policy.check"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"policy.check">>;
+    readonly show: (input: PublicActionInputById["policy.show"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"policy.show">>;
+    readonly templates: (input: PublicActionInputById["policy.templates"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"policy.templates">>;
+  }> ;
   readonly projects: Readonly<{
     readonly compute: Readonly<{
       readonly exec: (input: PublicActionInputById["projects.compute.exec"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"projects.compute.exec">>;
@@ -2616,6 +2741,7 @@ export type GeneratedActions = Readonly<{
       readonly update: (input: PublicActionInputById["projects.context.update"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"projects.context.update">>;
     }> ;
     readonly deploymentDefaults: Readonly<{
+      readonly read: (input: PublicActionInputById["projects.deploymentDefaults.read"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"projects.deploymentDefaults.read">>;
       readonly set: (input: PublicActionInputById["projects.deploymentDefaults.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"projects.deploymentDefaults.set">>;
     }> ;
     readonly execution: Readonly<{
@@ -3116,6 +3242,7 @@ export type GeneratedActions = Readonly<{
     readonly export: (input: PublicActionInputById["secrets.export"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"secrets.export">>;
     readonly link: (input: PublicActionInputById["secrets.link"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"secrets.link">>;
     readonly list: (input: PublicActionInputById["secrets.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"secrets.list">>;
+    readonly request: (input: PublicActionInputById["secrets.request"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"secrets.request">>;
     readonly shared: Readonly<{
       readonly create: (input: PublicActionInputById["secrets.shared.create"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"secrets.shared.create">>;
       readonly delete: (input: PublicActionInputById["secrets.shared.delete"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"secrets.shared.delete">>;
@@ -3125,12 +3252,18 @@ export type GeneratedActions = Readonly<{
       readonly grants: Readonly<{
         readonly set: (input: PublicActionInputById["secrets.shared.grants.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"secrets.shared.grants.set">>;
       }> ;
+      readonly hostedCredentials: Readonly<{
+        readonly list: (input: PublicActionInputById["secrets.shared.hostedCredentials.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"secrets.shared.hostedCredentials.list">>;
+      }> ;
       readonly list: (input: PublicActionInputById["secrets.shared.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"secrets.shared.list">>;
       readonly promote: (input: PublicActionInputById["secrets.shared.promote"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"secrets.shared.promote">>;
       readonly recipients: Readonly<{
         readonly list: (input: PublicActionInputById["secrets.shared.recipients.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"secrets.shared.recipients.list">>;
       }> ;
       readonly update: (input: PublicActionInputById["secrets.shared.update"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"secrets.shared.update">>;
+    }> ;
+    readonly sources: Readonly<{
+      readonly verify: (input: PublicActionInputById["secrets.sources.verify"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"secrets.sources.verify">>;
     }> ;
     readonly update: (input: PublicActionInputById["secrets.update"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"secrets.update">>;
     readonly usedBy: (input: PublicActionInputById["secrets.usedBy"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"secrets.usedBy">>;
@@ -3342,6 +3475,7 @@ export type GeneratedActions = Readonly<{
         readonly cancel: (input: PublicActionInputById["session.pending.resetStart.cancel"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.pending.resetStart.cancel">>;
         readonly set: (input: PublicActionInputById["session.pending.resetStart.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.pending.resetStart.set">>;
       }> ;
+      readonly retry: (input: PublicActionInputById["session.pending.retry"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.pending.retry">>;
       readonly sendAsNew: (input: PublicActionInputById["session.pending.sendAsNew"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.pending.sendAsNew">>;
       readonly sendNow: (input: PublicActionInputById["session.pending.sendNow"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.pending.sendNow">>;
       readonly withdraw: (input: PublicActionInputById["session.pending.withdraw"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.pending.withdraw">>;
@@ -3622,6 +3756,7 @@ export type GeneratedActions = Readonly<{
   readonly tasks: Readonly<{
     readonly internal: Readonly<{
       readonly create: (input: PublicActionInputById["tasks.internal.create"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"tasks.internal.create">>;
+      readonly delete: (input: PublicActionInputById["tasks.internal.delete"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"tasks.internal.delete">>;
       readonly edit: (input: PublicActionInputById["tasks.internal.edit"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"tasks.internal.edit">>;
       readonly grants: (input: PublicActionInputById["tasks.internal.grants"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"tasks.internal.grants">>;
       readonly labels: Readonly<{
@@ -3785,10 +3920,22 @@ export type GeneratedActions = Readonly<{
       readonly set: (input: PublicActionInputById["teams.policy.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"teams.policy.set">>;
     }> ;
     readonly restore: (input: PublicActionInputById["teams.restore"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"teams.restore">>;
+    readonly seatRequests: Readonly<{
+      readonly decide: (input: PublicActionInputById["teams.seatRequests.decide"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"teams.seatRequests.decide">>;
+    }> ;
+    readonly seats: Readonly<{
+      readonly get: (input: PublicActionInputById["teams.seats.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"teams.seats.get">>;
+    }> ;
+    readonly setup: Readonly<{
+      readonly run: (input: PublicActionInputById["teams.setup.run"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"teams.setup.run">>;
+    }> ;
     readonly sharedResources: Readonly<{
       readonly summary: (input: PublicActionInputById["teams.sharedResources.summary"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"teams.sharedResources.summary">>;
     }> ;
     readonly update: (input: PublicActionInputById["teams.update"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"teams.update">>;
+    readonly usage: Readonly<{
+      readonly get: (input: PublicActionInputById["teams.usage.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"teams.usage.get">>;
+    }> ;
   }> ;
   readonly template: Readonly<{
     readonly draft: (input: PublicActionInputById["template.draft"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"template.draft">>;
@@ -3805,6 +3952,11 @@ export type GeneratedActions = Readonly<{
       readonly diff: (input: PublicActionInputById["template.updates.diff"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"template.updates.diff">>;
       readonly skip: (input: PublicActionInputById["template.updates.skip"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"template.updates.skip">>;
     }> ;
+  }> ;
+  readonly tools: Readonly<{
+    readonly call: (input: PublicActionInputById["tools.call"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"tools.call">>;
+    readonly describe: (input: PublicActionInputById["tools.describe"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"tools.describe">>;
+    readonly search: (input: PublicActionInputById["tools.search"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"tools.search">>;
   }> ;
   readonly transcript: Readonly<{
     readonly follow: (input: PublicActionInputById["transcript.follow"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"transcript.follow">>;
@@ -3956,6 +4108,7 @@ export type GeneratedActions = Readonly<{
       readonly history: Readonly<{
         readonly delete: (input: PublicActionInputById["usage.sources.history.delete"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"usage.sources.history.delete">>;
       }> ;
+      readonly importCoverage: (input: PublicActionInputById["usage.sources.importCoverage"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"usage.sources.importCoverage">>;
       readonly root: Readonly<{
         readonly set: (input: PublicActionInputById["usage.sources.root.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"usage.sources.root.set">>;
       }> ;
@@ -4288,6 +4441,10 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
     appearance: {
       themes: {
         apply: (input: PublicActionInputById["appearance.themes.apply"], options?: ActionExecutionOptions) => execute("appearance.themes.apply", input, options),
+        customCss: {
+          get: (input: PublicActionInputById["appearance.themes.customCss.get"], options?: ActionExecutionOptions) => execute("appearance.themes.customCss.get", input, options),
+          set: (input: PublicActionInputById["appearance.themes.customCss.set"], options?: ActionExecutionOptions) => execute("appearance.themes.customCss.set", input, options),
+        },
         delete: (input: PublicActionInputById["appearance.themes.delete"], options?: ActionExecutionOptions) => execute("appearance.themes.delete", input, options),
         duplicate: (input: PublicActionInputById["appearance.themes.duplicate"], options?: ActionExecutionOptions) => execute("appearance.themes.duplicate", input, options),
         export: (input: PublicActionInputById["appearance.themes.export"], options?: ActionExecutionOptions) => execute("appearance.themes.export", input, options),
@@ -4361,6 +4518,13 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         },
         result: {
           redeliver: (input: PublicActionInputById["automation.run.result.redeliver"], options?: ActionExecutionOptions) => execute("automation.run.result.redeliver", input, options),
+        },
+      },
+    },
+    billing: {
+      alwaysOn: {
+        addOns: {
+          set: (input: PublicActionInputById["billing.alwaysOn.addOns.set"], options?: ActionExecutionOptions) => execute("billing.alwaysOn.addOns.set", input, options),
         },
       },
     },
@@ -4761,6 +4925,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         delete: (input: PublicActionInputById["deployments.environments.delete"], options?: ActionExecutionOptions) => execute("deployments.environments.delete", input, options),
         get: (input: PublicActionInputById["deployments.environments.get"], options?: ActionExecutionOptions) => execute("deployments.environments.get", input, options),
         list: (input: PublicActionInputById["deployments.environments.list"], options?: ActionExecutionOptions) => execute("deployments.environments.list", input, options),
+        maintenance: {
+          set: (input: PublicActionInputById["deployments.environments.maintenance.set"], options?: ActionExecutionOptions) => execute("deployments.environments.maintenance.set", input, options),
+        },
         moveToRepository: (input: PublicActionInputById["deployments.environments.moveToRepository"], options?: ActionExecutionOptions) => execute("deployments.environments.moveToRepository", input, options),
         telemetry: {
           set: (input: PublicActionInputById["deployments.environments.telemetry.set"], options?: ActionExecutionOptions) => execute("deployments.environments.telemetry.set", input, options),
@@ -4769,6 +4936,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
       },
       health: {
         current: (input: PublicActionInputById["deployments.health.current"], options?: ActionExecutionOptions) => execute("deployments.health.current", input, options),
+        monitorPlacement: {
+          set: (input: PublicActionInputById["deployments.health.monitorPlacement.set"], options?: ActionExecutionOptions) => execute("deployments.health.monitorPlacement.set", input, options),
+        },
         read: (input: PublicActionInputById["deployments.health.read"], options?: ActionExecutionOptions) => execute("deployments.health.read", input, options),
       },
       logs: {
@@ -4792,6 +4962,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         check: (input: PublicActionInputById["deployments.suggestions.check"], options?: ActionExecutionOptions) => execute("deployments.suggestions.check", input, options),
       },
       targets: {
+        check: (input: PublicActionInputById["deployments.targets.check"], options?: ActionExecutionOptions) => execute("deployments.targets.check", input, options),
         link: (input: PublicActionInputById["deployments.targets.link"], options?: ActionExecutionOptions) => execute("deployments.targets.link", input, options),
         unlink: (input: PublicActionInputById["deployments.targets.unlink"], options?: ActionExecutionOptions) => execute("deployments.targets.unlink", input, options),
       },
@@ -4996,6 +5167,17 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
       add: (input: PublicActionInputById["friends.add"], options?: ActionExecutionOptions) => execute("friends.add", input, options),
       remove: (input: PublicActionInputById["friends.remove"], options?: ActionExecutionOptions) => execute("friends.remove", input, options),
     },
+    growth: {
+      social: {
+        post: {
+          create: (input: PublicActionInputById["growth.social.post.create"], options?: ActionExecutionOptions) => execute("growth.social.post.create", input, options),
+          delete: (input: PublicActionInputById["growth.social.post.delete"], options?: ActionExecutionOptions) => execute("growth.social.post.delete", input, options),
+          get: (input: PublicActionInputById["growth.social.post.get"], options?: ActionExecutionOptions) => execute("growth.social.post.get", input, options),
+          list: (input: PublicActionInputById["growth.social.post.list"], options?: ActionExecutionOptions) => execute("growth.social.post.list", input, options),
+          put: (input: PublicActionInputById["growth.social.post.put"], options?: ActionExecutionOptions) => execute("growth.social.post.put", input, options),
+        },
+      },
+    },
     home: {
       accounts: {
         delete: (input: PublicActionInputById["home.accounts.delete"], options?: ActionExecutionOptions) => execute("home.accounts.delete", input, options),
@@ -5011,6 +5193,38 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
       },
       audit: {
         list: (input: PublicActionInputById["home.audit.list"], options?: ActionExecutionOptions) => execute("home.audit.list", input, options),
+      },
+      billing: {
+        bulk: {
+          apply: (input: PublicActionInputById["home.billing.bulk.apply"], options?: ActionExecutionOptions) => execute("home.billing.bulk.apply", input, options),
+          preview: (input: PublicActionInputById["home.billing.bulk.preview"], options?: ActionExecutionOptions) => execute("home.billing.bulk.preview", input, options),
+        },
+        credits: {
+          adjust: (input: PublicActionInputById["home.billing.credits.adjust"], options?: ActionExecutionOptions) => execute("home.billing.credits.adjust", input, options),
+        },
+        people: {
+          get: (input: PublicActionInputById["home.billing.people.get"], options?: ActionExecutionOptions) => execute("home.billing.people.get", input, options),
+          list: (input: PublicActionInputById["home.billing.people.list"], options?: ActionExecutionOptions) => execute("home.billing.people.list", input, options),
+        },
+        plan: {
+          cancel: (input: PublicActionInputById["home.billing.plan.cancel"], options?: ActionExecutionOptions) => execute("home.billing.plan.cancel", input, options),
+          set: (input: PublicActionInputById["home.billing.plan.set"], options?: ActionExecutionOptions) => execute("home.billing.plan.set", input, options),
+        },
+        queue: {
+          list: (input: PublicActionInputById["home.billing.queue.list"], options?: ActionExecutionOptions) => execute("home.billing.queue.list", input, options),
+        },
+        reset: {
+          grant: (input: PublicActionInputById["home.billing.reset.grant"], options?: ActionExecutionOptions) => execute("home.billing.reset.grant", input, options),
+          token: {
+            issue: (input: PublicActionInputById["home.billing.reset.token.issue"], options?: ActionExecutionOptions) => execute("home.billing.reset.token.issue", input, options),
+          },
+        },
+        resync: (input: PublicActionInputById["home.billing.resync"], options?: ActionExecutionOptions) => execute("home.billing.resync", input, options),
+      },
+      economics: {
+        period: {
+          read: (input: PublicActionInputById["home.economics.period.read"], options?: ActionExecutionOptions) => execute("home.economics.period.read", input, options),
+        },
       },
       emptiness: {
         get: (input: PublicActionInputById["home.emptiness.get"], options?: ActionExecutionOptions) => execute("home.emptiness.get", input, options),
@@ -5049,6 +5263,13 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         get: (input: PublicActionInputById["home.mailDelivery.get"], options?: ActionExecutionOptions) => execute("home.mailDelivery.get", input, options),
         test: (input: PublicActionInputById["home.mailDelivery.test"], options?: ActionExecutionOptions) => execute("home.mailDelivery.test", input, options),
       },
+      plans: {
+        editor: {
+          apply: (input: PublicActionInputById["home.plans.editor.apply"], options?: ActionExecutionOptions) => execute("home.plans.editor.apply", input, options),
+          preview: (input: PublicActionInputById["home.plans.editor.preview"], options?: ActionExecutionOptions) => execute("home.plans.editor.preview", input, options),
+          read: (input: PublicActionInputById["home.plans.editor.read"], options?: ActionExecutionOptions) => execute("home.plans.editor.read", input, options),
+        },
+      },
       policy: {
         set: (input: PublicActionInputById["home.policy.set"], options?: ActionExecutionOptions) => execute("home.policy.set", input, options),
       },
@@ -5080,10 +5301,13 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
     },
     homes: {
       connect: (input: PublicActionInputById["homes.connect"], options?: ActionExecutionOptions) => execute("homes.connect", input, options),
+      connectAndFocus: (input: PublicActionInputById["homes.connect_and_focus"], options?: ActionExecutionOptions) => execute("homes.connect_and_focus", input, options),
+      forget: (input: PublicActionInputById["homes.forget"], options?: ActionExecutionOptions) => execute("homes.forget", input, options),
       personal: {
         create: (input: PublicActionInputById["homes.personal.create"], options?: ActionExecutionOptions) => execute("homes.personal.create", input, options),
       },
       reconnect: (input: PublicActionInputById["homes.reconnect"], options?: ActionExecutionOptions) => execute("homes.reconnect", input, options),
+      switch: (input: PublicActionInputById["homes.switch"], options?: ActionExecutionOptions) => execute("homes.switch", input, options),
     },
     identity: {
       githubApps: {
@@ -5190,6 +5414,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         leave: (input: PublicActionInputById["machines.access.leave"], options?: ActionExecutionOptions) => execute("machines.access.leave", input, options),
         prepareKeys: (input: PublicActionInputById["machines.access.prepareKeys"], options?: ActionExecutionOptions) => execute("machines.access.prepareKeys", input, options),
       },
+      activity: {
+        list: (input: PublicActionInputById["machines.activity.list"], options?: ActionExecutionOptions) => execute("machines.activity.list", input, options),
+      },
       add: {
         command: (input: PublicActionInputById["machines.add.command"], options?: ActionExecutionOptions) => execute("machines.add.command", input, options),
         local: {
@@ -5224,6 +5451,11 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         },
         uninstall: (input: PublicActionInputById["machines.agents.uninstall"], options?: ActionExecutionOptions) => execute("machines.agents.uninstall", input, options),
       },
+      alwaysOn: {
+        enrollment: {
+          set: (input: PublicActionInputById["machines.alwaysOn.enrollment.set"], options?: ActionExecutionOptions) => execute("machines.alwaysOn.enrollment.set", input, options),
+        },
+      },
       capabilities: {
         detect: (input: PublicActionInputById["machines.capabilities.detect"], options?: ActionExecutionOptions) => execute("machines.capabilities.detect", input, options),
         install: (input: PublicActionInputById["machines.capabilities.install"], options?: ActionExecutionOptions) => execute("machines.capabilities.install", input, options),
@@ -5238,6 +5470,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         stop: (input: PublicActionInputById["machines.daemon.stop"], options?: ActionExecutionOptions) => execute("machines.daemon.stop", input, options),
       },
       detail: (input: PublicActionInputById["machines.detail"], options?: ActionExecutionOptions) => execute("machines.detail", input, options),
+      doctor: {
+        snapshot: (input: PublicActionInputById["machines.doctor.snapshot"], options?: ActionExecutionOptions) => execute("machines.doctor.snapshot", input, options),
+      },
       guard: {
         activity: {
           list: (input: PublicActionInputById["machines.guard.activity.list"], options?: ActionExecutionOptions) => execute("machines.guard.activity.list", input, options),
@@ -5263,6 +5498,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           },
           cancel: (input: PublicActionInputById["machines.local.service.cancel"], options?: ActionExecutionOptions) => execute("machines.local.service.cancel", input, options),
           disconnect: (input: PublicActionInputById["machines.local.service.disconnect"], options?: ActionExecutionOptions) => execute("machines.local.service.disconnect", input, options),
+          pathExposure: {
+            set: (input: PublicActionInputById["machines.local.service.pathExposure.set"], options?: ActionExecutionOptions) => execute("machines.local.service.pathExposure.set", input, options),
+          },
           restart: (input: PublicActionInputById["machines.local.service.restart"], options?: ActionExecutionOptions) => execute("machines.local.service.restart", input, options),
           start: (input: PublicActionInputById["machines.local.service.start"], options?: ActionExecutionOptions) => execute("machines.local.service.start", input, options),
           status: (input: PublicActionInputById["machines.local.service.status"], options?: ActionExecutionOptions) => execute("machines.local.service.status", input, options),
@@ -5400,6 +5638,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
       scheduled: {
         list: (input: PublicActionInputById["machines.scheduled.list"], options?: ActionExecutionOptions) => execute("machines.scheduled.list", input, options),
         watch: (input: PublicActionInputById["machines.scheduled.watch"], options?: ActionExecutionOptions) => execute("machines.scheduled.watch", input, options),
+      },
+      security: {
+        inspect: (input: PublicActionInputById["machines.security.inspect"], options?: ActionExecutionOptions) => execute("machines.security.inspect", input, options),
       },
       services: {
         adopt: (input: PublicActionInputById["machines.services.adopt"], options?: ActionExecutionOptions) => execute("machines.services.adopt", input, options),
@@ -5606,6 +5847,11 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
       delete: (input: PublicActionInputById["pet.delete"], options?: ActionExecutionOptions) => execute("pet.delete", input, options),
       import: (input: PublicActionInputById["pet.import"], options?: ActionExecutionOptions) => execute("pet.import", input, options),
     },
+    plans: {
+      reset: {
+        redeem: (input: PublicActionInputById["plans.reset.redeem"], options?: ActionExecutionOptions) => execute("plans.reset.redeem", input, options),
+      },
+    },
     plugin: {
       webhook: {
         delivery: {
@@ -5708,6 +5954,11 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         set: (input: PublicActionInputById["plugins.update_policy.set"], options?: ActionExecutionOptions) => execute("plugins.update_policy.set", input, options),
       },
     },
+    policy: {
+      check: (input: PublicActionInputById["policy.check"], options?: ActionExecutionOptions) => execute("policy.check", input, options),
+      show: (input: PublicActionInputById["policy.show"], options?: ActionExecutionOptions) => execute("policy.show", input, options),
+      templates: (input: PublicActionInputById["policy.templates"], options?: ActionExecutionOptions) => execute("policy.templates", input, options),
+    },
     projects: {
       compute: {
         exec: (input: PublicActionInputById["projects.compute.exec"], options?: ActionExecutionOptions) => execute("projects.compute.exec", input, options),
@@ -5716,6 +5967,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         update: (input: PublicActionInputById["projects.context.update"], options?: ActionExecutionOptions) => execute("projects.context.update", input, options),
       },
       deploymentDefaults: {
+        read: (input: PublicActionInputById["projects.deploymentDefaults.read"], options?: ActionExecutionOptions) => execute("projects.deploymentDefaults.read", input, options),
         set: (input: PublicActionInputById["projects.deploymentDefaults.set"], options?: ActionExecutionOptions) => execute("projects.deploymentDefaults.set", input, options),
       },
       execution: {
@@ -6216,6 +6468,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
       export: (input: PublicActionInputById["secrets.export"], options?: ActionExecutionOptions) => execute("secrets.export", input, options),
       link: (input: PublicActionInputById["secrets.link"], options?: ActionExecutionOptions) => execute("secrets.link", input, options),
       list: (input: PublicActionInputById["secrets.list"], options?: ActionExecutionOptions) => execute("secrets.list", input, options),
+      request: (input: PublicActionInputById["secrets.request"], options?: ActionExecutionOptions) => execute("secrets.request", input, options),
       shared: {
         create: (input: PublicActionInputById["secrets.shared.create"], options?: ActionExecutionOptions) => execute("secrets.shared.create", input, options),
         delete: (input: PublicActionInputById["secrets.shared.delete"], options?: ActionExecutionOptions) => execute("secrets.shared.delete", input, options),
@@ -6225,12 +6478,18 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         grants: {
           set: (input: PublicActionInputById["secrets.shared.grants.set"], options?: ActionExecutionOptions) => execute("secrets.shared.grants.set", input, options),
         },
+        hostedCredentials: {
+          list: (input: PublicActionInputById["secrets.shared.hostedCredentials.list"], options?: ActionExecutionOptions) => execute("secrets.shared.hostedCredentials.list", input, options),
+        },
         list: (input: PublicActionInputById["secrets.shared.list"], options?: ActionExecutionOptions) => execute("secrets.shared.list", input, options),
         promote: (input: PublicActionInputById["secrets.shared.promote"], options?: ActionExecutionOptions) => execute("secrets.shared.promote", input, options),
         recipients: {
           list: (input: PublicActionInputById["secrets.shared.recipients.list"], options?: ActionExecutionOptions) => execute("secrets.shared.recipients.list", input, options),
         },
         update: (input: PublicActionInputById["secrets.shared.update"], options?: ActionExecutionOptions) => execute("secrets.shared.update", input, options),
+      },
+      sources: {
+        verify: (input: PublicActionInputById["secrets.sources.verify"], options?: ActionExecutionOptions) => execute("secrets.sources.verify", input, options),
       },
       update: (input: PublicActionInputById["secrets.update"], options?: ActionExecutionOptions) => execute("secrets.update", input, options),
       usedBy: (input: PublicActionInputById["secrets.usedBy"], options?: ActionExecutionOptions) => execute("secrets.usedBy", input, options),
@@ -6442,6 +6701,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           cancel: (input: PublicActionInputById["session.pending.resetStart.cancel"], options?: ActionExecutionOptions) => execute("session.pending.resetStart.cancel", input, options),
           set: (input: PublicActionInputById["session.pending.resetStart.set"], options?: ActionExecutionOptions) => execute("session.pending.resetStart.set", input, options),
         },
+        retry: (input: PublicActionInputById["session.pending.retry"], options?: ActionExecutionOptions) => execute("session.pending.retry", input, options),
         sendAsNew: (input: PublicActionInputById["session.pending.sendAsNew"], options?: ActionExecutionOptions) => execute("session.pending.sendAsNew", input, options),
         sendNow: (input: PublicActionInputById["session.pending.sendNow"], options?: ActionExecutionOptions) => execute("session.pending.sendNow", input, options),
         withdraw: (input: PublicActionInputById["session.pending.withdraw"], options?: ActionExecutionOptions) => execute("session.pending.withdraw", input, options),
@@ -6722,6 +6982,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
     tasks: {
       internal: {
         create: (input: PublicActionInputById["tasks.internal.create"], options?: ActionExecutionOptions) => execute("tasks.internal.create", input, options),
+        delete: (input: PublicActionInputById["tasks.internal.delete"], options?: ActionExecutionOptions) => execute("tasks.internal.delete", input, options),
         edit: (input: PublicActionInputById["tasks.internal.edit"], options?: ActionExecutionOptions) => execute("tasks.internal.edit", input, options),
         grants: (input: PublicActionInputById["tasks.internal.grants"], options?: ActionExecutionOptions) => execute("tasks.internal.grants", input, options),
         labels: {
@@ -6885,10 +7146,22 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         set: (input: PublicActionInputById["teams.policy.set"], options?: ActionExecutionOptions) => execute("teams.policy.set", input, options),
       },
       restore: (input: PublicActionInputById["teams.restore"], options?: ActionExecutionOptions) => execute("teams.restore", input, options),
+      seatRequests: {
+        decide: (input: PublicActionInputById["teams.seatRequests.decide"], options?: ActionExecutionOptions) => execute("teams.seatRequests.decide", input, options),
+      },
+      seats: {
+        get: (input: PublicActionInputById["teams.seats.get"], options?: ActionExecutionOptions) => execute("teams.seats.get", input, options),
+      },
+      setup: {
+        run: (input: PublicActionInputById["teams.setup.run"], options?: ActionExecutionOptions) => execute("teams.setup.run", input, options),
+      },
       sharedResources: {
         summary: (input: PublicActionInputById["teams.sharedResources.summary"], options?: ActionExecutionOptions) => execute("teams.sharedResources.summary", input, options),
       },
       update: (input: PublicActionInputById["teams.update"], options?: ActionExecutionOptions) => execute("teams.update", input, options),
+      usage: {
+        get: (input: PublicActionInputById["teams.usage.get"], options?: ActionExecutionOptions) => execute("teams.usage.get", input, options),
+      },
     },
     template: {
       draft: (input: PublicActionInputById["template.draft"], options?: ActionExecutionOptions) => execute("template.draft", input, options),
@@ -6905,6 +7178,11 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         diff: (input: PublicActionInputById["template.updates.diff"], options?: ActionExecutionOptions) => execute("template.updates.diff", input, options),
         skip: (input: PublicActionInputById["template.updates.skip"], options?: ActionExecutionOptions) => execute("template.updates.skip", input, options),
       },
+    },
+    tools: {
+      call: (input: PublicActionInputById["tools.call"], options?: ActionExecutionOptions) => execute("tools.call", input, options),
+      describe: (input: PublicActionInputById["tools.describe"], options?: ActionExecutionOptions) => execute("tools.describe", input, options),
+      search: (input: PublicActionInputById["tools.search"], options?: ActionExecutionOptions) => execute("tools.search", input, options),
     },
     transcript: {
       follow: (input: PublicActionInputById["transcript.follow"], options?: ActionExecutionOptions) => execute("transcript.follow", input, options),
@@ -7056,6 +7334,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         history: {
           delete: (input: PublicActionInputById["usage.sources.history.delete"], options?: ActionExecutionOptions) => execute("usage.sources.history.delete", input, options),
         },
+        importCoverage: (input: PublicActionInputById["usage.sources.importCoverage"], options?: ActionExecutionOptions) => execute("usage.sources.importCoverage", input, options),
         root: {
           set: (input: PublicActionInputById["usage.sources.root.set"], options?: ActionExecutionOptions) => execute("usage.sources.root.set", input, options),
         },
