@@ -284,7 +284,7 @@ export function useSessionInstructionsSource(
       if (event.changeKinds && !event.changeKinds.includes('artifact')) return;
       if (event.entityIds && !event.entityIds.includes(ref.artifactId)) return;
       void refresh();
-    }, { serverIds: [documentHome], reconnect: { readNotCurrent: () => {
+    }, { serverIds: [documentHome], includeCatchUpPending: 'recovery', reconnect: { readNotCurrent: () => {
       const current = loadedRef.current;
       return current?.key !== key || current.display.status !== 'ready';
     } } });

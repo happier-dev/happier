@@ -251,6 +251,7 @@ function createSource(lifetime: ServerAccountScopeLifetime): WorkflowActivitySou
             publish(batch);
         }));
         detach.push(subscribeHomeAccountChange(event => {
+            if (!event.deploymentReceiptCompletions?.length && !event.workflowRunsMaterialized) return;
             const batch: WorkflowActivityLiveFact[] = [];
             if (event.deploymentReceiptCompletions?.length) {
                 const homeServerIdentityId = resolvePortableServerIdentityForRoutingId(serverId);

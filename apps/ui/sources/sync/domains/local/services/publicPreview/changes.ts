@@ -13,10 +13,10 @@ export function subscribeLocalServicePublicPreviewChanges(scope: Scope, changed:
     listeners.add(listener);
     // Reuse the Home connection owner's demand; changes and reconnect recovery have
     // their own typed observation below/in the shared store, with no Account-feed reads.
-    const releaseHome = subscribeHomeAccountChange(() => {}, {
-        serverIds: scope.serverId ? [scope.serverId] : [],
-    });
-    return () => { listeners.delete(listener); releaseHome(); };
+    const releaseHome = scope.serverId
+        ? subscribeHomeAccountChange(() => {}, { serverIds: [scope.serverId] })
+        : undefined;
+    return () => { listeners.delete(listener); releaseHome?.(); };
 }
 
 export function notifyLocalServicePublicPreviewChange(input: Readonly<{

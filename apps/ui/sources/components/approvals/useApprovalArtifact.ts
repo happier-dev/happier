@@ -305,7 +305,7 @@ export function useApprovalArtifact(input: Readonly<{
             if (!areServerProfileIdentifiersEquivalent(event.serverId, serverId)) return;
             if (event.entityIds !== undefined && !event.entityIds.includes(artifactId) && !event.entityIds.some(isAccountCurrentnessEntityIdV1)) return;
             void refresh();
-        }, { reconnect: { readNotCurrent: () => readNotCurrent.current } });
+        }, { includeCatchUpPending: 'recovery', reconnect: { readNotCurrent: () => readNotCurrent.current } });
     }, [artifactId, observing, refresh, resolution, serverId]);
     const homeUnavailable = Boolean(artifactId) && (homeUnreachable || unresolvedServer || !scopeMatches
         || Boolean(serverId && resolution.kind !== 'bound' && resolution.kind !== 'resolving'));

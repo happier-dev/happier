@@ -5,6 +5,11 @@ import {
     ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1,
 } from '@happier-dev/protocol/actions/actionIds';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import {
+    HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1,
+    isAccountCurrentnessEntityIdV1,
+    TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1,
+} from '@happier-dev/protocol/changes';
 import { AccountSignInsListOutputSchema, type AccountSignIn, type LegacySignInsStatus } from '@happier-dev/protocol/auth/accountSignIns';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -62,8 +67,13 @@ export function useAccountSignIns(scope: AccountSettingsScope | null, noticedSig
     React.useEffect(() => {
         if (!includeUpgradeBlockers || !ready || !serverId) return;
         return subscribeHomeAccountChange(event => {
-            if (areServerProfileIdentifiersEquivalent(event.serverId, serverId)
-                && (!event.changeKinds || event.changeKinds.includes('machine') || event.changeKinds.includes('account'))) void refresh();
+            if (!areServerProfileIdentifiersEquivalent(event.serverId, serverId)) return;
+            const affectsAccount = event.changeKinds?.includes('account') === true
+                && (event.entityIds === undefined || event.entityIds.some(id =>
+                    isAccountCurrentnessEntityIdV1(id)
+                    || id === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1
+                    || id === TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1));
+            if (!event.changeKinds || event.changeKinds.includes('machine') || affectsAccount) void refresh();
         }, { serverIds: [serverId] });
     }, [includeUpgradeBlockers, ready, refresh, serverId]);
 

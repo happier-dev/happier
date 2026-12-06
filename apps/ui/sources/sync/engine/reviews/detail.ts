@@ -33,8 +33,8 @@ const loader = createScopedSnapshotLoader<Target>({
     },
     invalidateServer: () => {},
     invalidateTarget: target => invalidateReviewDetail(target.key),
-    prepareWake: (event, target) => homeAccountChangeAffectsArtifactKinds(event, kinds)
-        && (event.entityIds === undefined || event.entityIds.includes(target.reviewId)),
+    matchesWake: event => homeAccountChangeAffectsArtifactKinds(event, kinds),
+    prepareWake: (event, target) => event.entityIds === undefined || event.entityIds.includes(target.reviewId),
     onCredentialMutation: (_event, target) => { retireReviewDetail(target.key); return true; },
 });
 

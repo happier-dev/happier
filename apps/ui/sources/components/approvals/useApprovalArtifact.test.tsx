@@ -739,4 +739,47 @@ describe('useApprovalArtifact', () => {
         expect(harness.requestsFor(`/v1/artifacts/${artifactId}`)).toHaveLength(readsBefore);
         expect(hook.getCurrent().artifact).toBeNull();
     });
+
+    it('fetches once (not 2x) on a focused-Home socket+feed edit and still refreshes on a secondary socket push', async () => {
+        const serverId = await addHome(HOME_IDENTITY);
+        const artifactId = await openPresentUserApproval(serverId);
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const path = `/v1/artifacts/${artifactId}`;
+        const hook = await renderReader(artifactId, serverId);
+        try {
+            await settle(hook, artifactId, (state) => expect(state.artifact?.id).toBe(artifactId));
+            const baseline = harness.requestsFor(path).length;
+
+            // Focused Home pre-feed socket push must wait for the classified feed page.
+            await act(async () => {
+                publishHomeAccountChange(serverId, [artifactId], {
+                    source: 'socket',
+                    changesCatchUp: true,
+                    changeKinds: ['artifact'],
+                });
+            });
+            await flushHookEffects();
+            expect(harness.requestsFor(path)).toHaveLength(baseline);
+
+            // Classified feed page performs the single refresh.
+            await act(async () => {
+                publishHomeAccountChange(serverId, [artifactId], {
+                    feedPageConsumed: true,
+                    changeKinds: ['artifact'],
+                });
+            });
+            await waitForHomeGovernance(() => expect(harness.requestsFor(path)).toHaveLength(baseline + 1));
+
+            // Secondary Home socket push (without changesCatchUp) still refreshes immediately.
+            await act(async () => {
+                publishHomeAccountChange(serverId, [artifactId], {
+                    source: 'socket',
+                    changeKinds: ['artifact'],
+                });
+            });
+            await waitForHomeGovernance(() => expect(harness.requestsFor(path)).toHaveLength(baseline + 2));
+        } finally {
+            await hook.unmount();
+        }
+    });
 });

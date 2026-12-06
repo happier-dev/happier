@@ -1,10 +1,11 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { observeReviewDetail, refreshReviewDetail } from './detail';
 import { getReviewDetailSnapshot, reviewDetailKey } from '@/sync/store/domains/reviews/detail';
 import '@/sync/ops/actions/defaultActionExecutor';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { ReviewGetRequestV1Schema, type ReviewGetResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { deriveArtifactStoredKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import * as serverProfiles from '@/sync/domains/server/serverProfiles';
 import { setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
@@ -287,5 +288,34 @@ describe('demanded Review detail through the real Action and Account transport',
             expect(getReviewDetailSnapshot(key).data).toBeNull();
             expect(getReviewDetailSnapshot(key).error).toMatchObject({ kind: 'forbidden', retryable: false, httpStatus: 403 });
         } finally { release(); }
+    });
+
+    it('skips target scanning and Map allocations on unrelated Home events via matchesWake', async () => {
+        const serverId = await homes.addHome({ serverUrl: 'https://reviews-detail-matches-wake.example', name: 'Reviews', accountId: 'alice' });
+        await setActiveServerId(serverId, { scope: 'device' });
+        const scope = { serverId, accountId: 'alice' };
+        const key = reviewDetailKey(scope, 'rev-wake');
+        homes.answer(serverId, 'POST /v1/reviews/get', { body: detail('rev-wake') });
+        const release = observeReviewDetail(scope, 'rev-wake');
+        try {
+            await waitForHomeGovernance(() => expect(getReviewDetailSnapshot(key).status).toBe('ready'));
+            const equivSpy = vi.spyOn(serverProfiles, 'areServerProfileIdentifiersEquivalent');
+            try {
+                for (let i = 0; i < 5; i++) {
+                    publishHomeAccountChange(serverId, [`session-${i}`], { feedPageConsumed: true, changeKinds: ['session'] });
+                    publishHomeAccountChange(serverId, [`machine-${i}`], { feedPageConsumed: true, changeKinds: ['machine'] });
+                    publishHomeAccountChange(serverId, [`mem-${i}`], {
+                        feedPageConsumed: true,
+                        changeKinds: ['artifact'],
+                        artifactKinds: [deriveArtifactStoredKindV1({ kind: 'memory_doc.v1' })],
+                    });
+                }
+                expect(equivSpy).toHaveBeenCalledTimes(0);
+            } finally {
+                equivSpy.mockRestore();
+            }
+        } finally {
+            release();
+        }
     });
 });

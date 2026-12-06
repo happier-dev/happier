@@ -51,7 +51,7 @@ export function useArtifactAudience(
         if (event.entityIds && !event.entityIds.includes(artifactId)) return;
         setWake((value) => value + 1);
       },
-      { serverIds: [homeId] },
+      { serverIds: [homeId], includeCatchUpPending: 'recovery' },
     );
   }, [homeId, artifactId]);
   React.useEffect(() => {

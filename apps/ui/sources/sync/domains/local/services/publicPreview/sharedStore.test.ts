@@ -317,4 +317,29 @@ describe('shared local-service public-preview store', () => {
             fetchSpy: statusClient,
         });
     });
+
+    it('registers Home connection demand only when serverId is present and skips dead unscoped subscriptions', async () => {
+        const homeAccountChange = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { subscribeLocalServicePublicPreviewChanges } = await import('./changes');
+        const subscribeSpy = vi.spyOn(homeAccountChange, 'subscribeHomeAccountChange');
+        try {
+            const releaseUnscoped = subscribeLocalServicePublicPreviewChanges({ machineId: 'machine_1' }, () => {});
+            try {
+                expect(subscribeSpy).not.toHaveBeenCalled();
+            } finally {
+                releaseUnscoped();
+            }
+
+            const releaseScoped = subscribeLocalServicePublicPreviewChanges({ machineId: 'machine_1', serverId: 'preview-demand-home' }, () => {});
+            try {
+                expect(subscribeSpy).toHaveBeenCalledTimes(1);
+                expect(homeAccountChange.getHomeAccountChangeDemandedServerIds()).toContain('preview-demand-home');
+            } finally {
+                releaseScoped();
+            }
+            expect(homeAccountChange.getHomeAccountChangeDemandedServerIds()).not.toContain('preview-demand-home');
+        } finally {
+            subscribeSpy.mockRestore();
+        }
+    });
 });

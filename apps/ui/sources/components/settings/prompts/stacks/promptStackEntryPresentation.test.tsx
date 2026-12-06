@@ -256,13 +256,15 @@ describe('qualified Context presentation', () => {
                 storage.getState().updateArtifact({ ...local, id: 'unrelated-1', headerVersion: 2 });
                 publishHomeAccountChange(foreign.home.id, ['other-1'], { changeKinds: ['artifact'] });
                 publishHomeAccountChange(foreign.home.id, ['session-unrelated'], { changeKinds: ['session'], profileCatalogAffects: false });
+                // Focused-Home pre-feed socket push must wait for the classified feed page (0 duplicate reads).
+                publishHomeAccountChange(foreign.home.id, ['same-id'], { source: 'socket', changesCatchUp: true, changeKinds: ['artifact'] });
             });
             await flushHookEffects();
             expect(classification).not.toHaveBeenCalled();
             expect(reads).toEqual([]);
             expect(hook.getCurrent()).toBe(before);
             hold = createDeferred<void>();
-            await React.act(async () => publishHomeAccountChange(foreign.home.id, ['same-id'], { changeKinds: ['artifact'] }));
+            await React.act(async () => publishHomeAccountChange(foreign.home.id, ['same-id'], { feedPageConsumed: true, changeKinds: ['artifact'] }));
             await vi.waitFor(() => expect(reads).toHaveLength(1));
             expect(hook.getCurrent()(entries[1]!).title).toBe('Foreign memory');
             hold.resolve(); hold = null;

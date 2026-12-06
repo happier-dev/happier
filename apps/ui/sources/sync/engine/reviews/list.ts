@@ -27,6 +27,9 @@ const loader = createScopedSnapshotLoader<Target>({
     shouldLoadOnObserve: target => getReviewListSnapshot(target.key).stale,
     invalidateServer: () => {},
     invalidateTarget: target => invalidateReviewList(target.key),
+    matchesWake: event => homeAccountChangeAffectsArtifactKinds(event, kinds)
+        || Boolean(event.resourceSpaceMembershipSpaceIds?.length)
+        || (event.changeKinds?.includes('account') === true && event.entityIds?.includes('session-organization') === true),
     prepareWake: (event, target) => homeAccountChangeAffectsArtifactKinds(event, kinds)
         || homeAccountChangeAffectsResourceSpaceMembership(event, target.input.spaceId),
     onCredentialMutation: (_event, target) => { retireReviewList(target.key); return true; },

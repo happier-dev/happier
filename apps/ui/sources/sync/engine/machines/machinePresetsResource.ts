@@ -46,6 +46,7 @@ const queryKey = (serverId: string, filter?: MachinePresetResourceFilter) => JSO
 const homeEntries = (serverId: string) => [...entries.values()].filter(entry => scopeId(entry.lifetime.scope.serverId) === scopeId(serverId));
 let stopObserving: (() => void) | undefined;
 let stopDemanding: (() => void) | undefined;
+let demandedHomeSet = new Set<string>();
 let demandedHomes = '';
 
 export function isMachinePresetAccessLost(code: string): boolean {
@@ -198,25 +199,33 @@ export function invalidateMachinePresets(serverId: string): void {
 }
 
 function reconcileObservation() {
-    if (entries.size > 0 && !stopObserving) {
-        // Retained rows hear changes on existing connections even between page visits.
+    const homes = [...new Set([...entries.values()].filter(entry => entry.consumers.size > 0)
+        .map(entry => scopeId(entry.lifetime.scope.serverId)))].sort();
+    const nextDemandedHomeSet = new Set(homes);
+    const hasUndemandedEntries = [...entries.values()].some(entry => !nextDemandedHomeSet.has(scopeId(entry.lifetime.scope.serverId)));
+    demandedHomeSet = nextDemandedHomeSet;
+
+    if (hasUndemandedEntries && !stopObserving) {
+        // Retained rows without active consumers hear changes on existing connections without demanding Home sockets.
         stopObserving = subscribeHomeAccountChange(event => {
-            if (homeAccountChangeAffectsMachinePresetList(event)) invalidateMachinePresets(event.serverId);
+            if (!demandedHomeSet.has(scopeId(event.serverId)) && homeAccountChangeAffectsMachinePresetList(event)) {
+                invalidateMachinePresets(event.serverId);
+            }
         });
-    } else if (entries.size === 0) {
+    } else if (!hasUndemandedEntries) {
         stopObserving?.();
         stopObserving = undefined;
     }
-    const homes = [...new Set([...entries.values()].filter(entry => entry.consumers.size > 0)
-        .map(entry => scopeId(entry.lifetime.scope.serverId)))].sort();
+
     const key = JSON.stringify(homes);
     if (key === demandedHomes) return;
     stopDemanding?.();
     const readNotCurrent = (entry: Entry | undefined) => !!entry && entry.read === null
         && (entry.count.value === null || entry.count.error !== null);
-    // The incumbent reconnect owner retries failed reads; settled content follows the feed.
+    // One subscription owns both live invalidation and reconnect retry for actively demanded Homes.
     stopDemanding = homes.length ? subscribeHomeAccountChange(event => {
-        if (event.source === 'connected' && homeEntries(event.serverId).some(readNotCurrent)) {
+        if (homeAccountChangeAffectsMachinePresetList(event)
+            || (event.source === 'connected' && homeEntries(event.serverId).some(readNotCurrent))) {
             invalidateMachinePresets(event.serverId);
         }
     }, { serverIds: homes, reconnect: { readNotCurrent: () => homes.some(id => homeEntries(id).some(readNotCurrent)) } }) : undefined;

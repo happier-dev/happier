@@ -307,7 +307,7 @@ export function useMemoryDocument(
       if (event.entityIds && !event.entityIds.includes(artifactId)) return;
       // Grant changes have no document revision; the existing Account wake owns their invalidation.
       void refresh();
-    }, { serverIds: [homeId], reconnect: { readNotCurrent: () => {
+    }, { serverIds: [homeId], includeCatchUpPending: 'recovery', reconnect: { readNotCurrent: () => {
       const current = loadedRef.current;
       return current?.identity !== identity || !current.isCurrent() || current.status !== 'ready' || current.view?.audience === null;
     } } });

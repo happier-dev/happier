@@ -80,7 +80,7 @@ export function usePromptStackEntryPresentations(entries: readonly PromptStackEn
             }
             for (const [target, refresh] of refreshers)
                 if (areServerProfileIdentifiersEquivalent(event.serverId, target)) refresh();
-        }, { serverIds: [...byHome.keys()], reconnect: 'refresh' });
+        }, { serverIds: [...byHome.keys()], includeCatchUpPending: 'recovery', reconnect: 'refresh' });
         if (lifetime) retirements.push(lifetime.onRetire(reload));
         void Promise.all([...byHome].map(async ([target, group]) => {
             try {

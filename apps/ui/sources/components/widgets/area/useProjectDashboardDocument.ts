@@ -34,7 +34,7 @@ export function useProjectDashboardDocument(reference: Readonly<{ artifactId: st
             if (isArtifactOnlyHomeAccountChange(event) && event.entityIds !== undefined
                 && !event.entityIds.includes(reference.artifactId)) return;
             refresh();
-        }, { reconnect: { readNotCurrent: () => readRef.current.key !== key || readRef.current.document === null } });
+        }, { includeCatchUpPending: 'recovery', reconnect: { readNotCurrent: () => readRef.current.key !== key || readRef.current.document === null } });
         const credentialChange = subscribeHomeCredentialChange(event => {
             if (areServerProfileIdentifiersEquivalent(event.serverId, serverId)) {
                 setRead({ key: '', publication: null, document: null, grants: null });

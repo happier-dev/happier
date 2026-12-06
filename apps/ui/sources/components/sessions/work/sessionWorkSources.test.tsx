@@ -80,6 +80,8 @@ describe('the Session Work operation source', () => {
                     await act(async () => {
                         publishHomeAccountChange(f.home.id, ['another-document'], { changeKinds: ['artifact'] });
                         publishHomeAccountChange(f.home.id, [created.artifactId], { changeKinds: ['session'] });
+                        // Focused Home pre-feed socket push must wait for the classified feed page.
+                        publishHomeAccountChange(f.home.id, [created.artifactId], { source: 'socket', changesCatchUp: true, changeKinds: ['artifact'] });
                     });
                     expect(bodyReads).toBe(before);
                     await act(async () => {
@@ -87,11 +89,16 @@ describe('the Session Work operation source', () => {
                             artifactId: created.artifactId, title: 'Instructions', markdown: 'Allowed edit',
                         }, { surface: 'agent', serverId: f.home.id, runtimeAccountId: account.accountId,
                             defaultSessionId: 'allowed-author', actionRequestId: 'allowed-instructions' })).toMatchObject({ ok: true, result: { ok: true } });
-                        // This fixture has a disconnected socket. Deliver the server's content-free
-                        // committed Artifact wake at that transport boundary, as useMemoryDocument does.
-                        publishHomeAccountChange(f.home.id, [created.artifactId], { changeKinds: ['artifact'] });
+                    });
+                    const beforeWake = bodyReads;
+                    await act(async () => {
+                        // Deliver both the pre-feed focused socket push and the classified feed page:
+                        // the edit must trigger exactly 1 body read, not 2x.
+                        publishHomeAccountChange(f.home.id, [created.artifactId], { source: 'socket', changesCatchUp: true, changeKinds: ['artifact'] });
+                        publishHomeAccountChange(f.home.id, [created.artifactId], { feedPageConsumed: true, changeKinds: ['artifact'] });
                     });
                     await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ status: 'ready', document: { markdown: 'Allowed edit' } }));
+                    expect(bodyReads).toBe(beforeWake + 1);
                     expect(f.boundary.list().filter(row => row.id !== created.artifactId)).toHaveLength(0);
                 } finally { await hook.unmount(); }
             }, { serverId: f.home.id });

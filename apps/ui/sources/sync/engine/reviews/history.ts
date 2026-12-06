@@ -28,7 +28,8 @@ const loader = createScopedSnapshotLoader<Target>({
     invalidateServer: () => {},
     invalidateTarget: target => invalidateReviewHistory(target.key),
     // Earlier Reviews contribute independent open decisions; their changes also refresh this selected source.
-    prepareWake: event => homeAccountChangeAffectsArtifactKinds(event, kinds),
+    matchesWake: event => homeAccountChangeAffectsArtifactKinds(event, kinds),
+    prepareWake: () => true,
     onCredentialMutation: (_event, target) => { retireReviewHistory(target.key); return true; },
 });
 

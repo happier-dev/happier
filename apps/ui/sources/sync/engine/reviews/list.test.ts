@@ -1,9 +1,10 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import '@/sync/ops/actions/defaultActionExecutor';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import type { ReviewListItemV1, ReviewListRequestV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { deriveArtifactStoredKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { SessionOrganizationChangeHintSchema } from '@happier-dev/protocol/changes';
+import * as serverProfiles from '@/sync/domains/server/serverProfiles';
 import { setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { planSyncActionsFromChanges } from '@/sync/runtime/orchestration/changesPlanner';
@@ -168,5 +169,41 @@ describe('demanded Review list through the real Action and Account transport', (
             expect(getReviewListSnapshot(key).items).toBe(before);
             expect(getReviewListSnapshot(key).error).toMatchObject({ kind: 'unknown', retryable: true, code: null, httpStatus: 503 });
         } finally { release(); }
+    });
+
+    it('skips target scanning and Map allocations on unrelated Home events via matchesWake for list and history loaders', async () => {
+        const serverId = await homes.addHome({ serverUrl: 'https://reviews-matches-wake.example', name: 'Reviews', accountId: 'alice' });
+        await setActiveServerId(serverId, { scope: 'device' });
+        const scope = { serverId, accountId: 'alice' };
+        const historyInput = { workflowId: 'wf-wake', reviewId: 'rev-wake' };
+        homes.answer(serverId, 'POST /v1/reviews/list', { body: { items: [listedRow('rev-wake')], cursor: null } });
+        homes.answer(serverId, 'POST /v1/reviews/history/list', { body: { previousReviewId: null, items: [] } });
+        const releaseList = observeReviewList(scope, input);
+        const releaseHistory = observeReviewHistory(scope, historyInput);
+        try {
+            await waitForHomeGovernance(() => {
+                expect(getReviewListSnapshot(reviewListKey(scope, input)).status).toBe('ready');
+                expect(getReviewHistorySnapshot(reviewHistoryKey(scope, historyInput)).status).toBe('ready');
+            });
+            const equivSpy = vi.spyOn(serverProfiles, 'areServerProfileIdentifiersEquivalent');
+            try {
+                for (let i = 0; i < 5; i++) {
+                    publishHomeAccountChange(serverId, [`session-${i}`], { feedPageConsumed: true, changeKinds: ['session'] });
+                    publishHomeAccountChange(serverId, [`machine-${i}`], { feedPageConsumed: true, changeKinds: ['machine'] });
+                    publishHomeAccountChange(serverId, [`auto-${i}`], { feedPageConsumed: true, changeKinds: ['automation'] });
+                    publishHomeAccountChange(serverId, [`mem-${i}`], {
+                        feedPageConsumed: true,
+                        changeKinds: ['artifact'],
+                        artifactKinds: [deriveArtifactStoredKindV1({ kind: 'memory_doc.v1' })],
+                    });
+                }
+                expect(equivSpy).toHaveBeenCalledTimes(0);
+            } finally {
+                equivSpy.mockRestore();
+            }
+        } finally {
+            releaseList();
+            releaseHistory();
+        }
     });
 });

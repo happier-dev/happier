@@ -1,9 +1,15 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, renderHook, standardCleanup } from '@/dev/testkit';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowMutationRequestV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import {
+    buildProjectAccountRowPhysicalKeyV1,
+    PROJECT_ACCOUNT_ROWS_ROUTE_V1,
+    ProjectAccountRowMutationRequestV1Schema,
+} from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import * as serverProfiles from '@/sync/domains/server/serverProfiles';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 const announce = vi.hoisted(() => vi.fn());
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeNativeMock(
@@ -14,7 +20,7 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
-const { useProjectSessionDefaultsEditor } = await import('./useProjectSessionDefaults');
+const { useProjectSessionDefaults, useProjectSessionDefaultsEditor } = await import('./useProjectSessionDefaults');
 
 afterEach(async () => {
     standardCleanup();
@@ -63,4 +69,59 @@ it('announces a saved model once after Project defaults settle', async () => {
     await act(async () => { await hook.getCurrent().save(next); });
     expect(receipt).toHaveBeenCalledExactlyOnceWith('personal-project', row);
     expect(announce).toHaveBeenCalledExactlyOnceWith(expect.any(String));
+});
+
+it('skips target scanning on unrelated Home events via matchesWake while refreshing on matching project defaults row changes', async () => {
+    const accountId = 'account-defaults-wake';
+    const serverId = await homes.addHome({
+        name: 'Defaults Wake Home', serverUrl: 'https://project-defaults-wake.test', accountId,
+        currentAccount: true, accountEncryptionMode: 'plain',
+    });
+    const projectRef = { serverId, projectKey: 'project-wake' };
+    let reads = 0;
+    homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, {
+        select: () => {
+            reads += 1;
+            return { body: { rows: [], cursor: 1 } };
+        },
+    });
+    homes.answer(serverId, `GET ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}`, {
+        select: () => {
+            reads += 1;
+            return { body: { rows: [], cursor: 1 } };
+        },
+    });
+    const hook = await renderHook(() => useProjectSessionDefaults({ projectRef, demanded: true }));
+    try {
+        await waitForHomeGovernance(() => {
+            expect(['ready', 'error']).toContain(hook.getCurrent().status);
+        });
+        const baselineReads = reads;
+        const equivSpy = vi.spyOn(serverProfiles, 'areServerProfileIdentifiersEquivalent');
+        try {
+            await act(async () => {
+                for (let i = 0; i < 5; i++) {
+                    publishHomeAccountChange(serverId, [`session-${i}`], { feedPageConsumed: true, changeKinds: ['session'] });
+                    publishHomeAccountChange(serverId, [`machine-${i}`], { feedPageConsumed: true, changeKinds: ['machine'] });
+                    publishHomeAccountChange(serverId, [`artifact-${i}`], { feedPageConsumed: true, changeKinds: ['artifact'] });
+                }
+            });
+            expect(equivSpy).toHaveBeenCalledTimes(0);
+            expect(reads).toBe(baselineReads);
+
+            const rowKey = buildProjectAccountRowPhysicalKeyV1({
+                kind: 'project-session-defaults',
+                serverId: serverProfiles.resolveServerProfileScopeIdForIdentifier(serverId),
+                projectKey: projectRef.projectKey,
+            });
+            await act(async () => {
+                publishHomeAccountChange(serverId, [rowKey], { feedPageConsumed: true, changeKinds: ['account'] });
+            });
+            expect(equivSpy.mock.calls.length).toBeGreaterThan(0);
+        } finally {
+            equivSpy.mockRestore();
+        }
+    } finally {
+        await hook.unmount();
+    }
 });
