@@ -87,7 +87,7 @@ function DatabaseRows(
   );
   if (connecting && scope.kind === 'worktree') {
     return <DatabaseConnection scope={scope} onFileOpened={() => setConnecting(false)}
-      onCancel={() => { setConnecting(false); refresh(); }} onConnected={() => {
+      onCancel={() => setConnecting(false)} onForgot={() => { setConnecting(false); refresh(); }} onConnected={() => {
       setConnecting(false);
       refresh();
     }} />;

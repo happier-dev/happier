@@ -202,7 +202,7 @@ function RailTab(
       description={translate('plugins.database.connect.description',
         'Choose a database server’s Saved Secret or a SQLite file in this checkout. Happier tests it, then opens it.')}>
       <DatabaseConnection scope={scope} onFileOpened={() => setConnecting(false)}
-        onCancel={() => { setConnecting(false); picker.refresh(); }} onConnected={descriptor => {
+        onCancel={() => setConnecting(false)} onForgot={() => { setConnecting(false); picker.refresh(); }} onConnected={descriptor => {
         picker.select(databaseTargetKey(descriptor));
         picker.setOpened(null);
         setConnecting(false);

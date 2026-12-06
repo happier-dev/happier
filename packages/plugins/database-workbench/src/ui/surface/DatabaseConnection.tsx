@@ -21,10 +21,11 @@ const describeAction = databaseActionLocalIdV1(DATABASE_DESCRIBE_ACTION_ID_V1);
 const forgetAction = databaseActionLocalIdV1(DATABASE_TARGETS_FORGET_ACTION_ID_V1);
 type WorktreeScope = Extract<WorkbenchLaunchInput['scope'], { kind: 'worktree' }>;
 
-export function DatabaseConnection({ scope, onConnected, onFileOpened, onCancel }: Readonly<{
+export function DatabaseConnection({ scope, onConnected, onFileOpened, onForgot, onCancel }: Readonly<{
   scope: WorktreeScope;
   onConnected(descriptor: DatabaseDescriptorV1): void;
   onFileOpened(): void;
+  onForgot(): void;
   onCancel(): void;
 }>) {
   const t = usePluginTranslation();
@@ -42,7 +43,7 @@ export function DatabaseConnection({ scope, onConnected, onFileOpened, onCancel 
       ]} />
     {source === 'file'
       ? <SQLiteFileConnection scope={scope} onOpened={onFileOpened} onCancel={onCancel} />
-      : <SavedSecretConnection scope={scope} onConnected={onConnected} onForgot={onCancel} onCancel={onCancel} />}
+      : <SavedSecretConnection scope={scope} onConnected={onConnected} onForgot={onForgot} onCancel={onCancel} />}
   </Stack>;
 }
 

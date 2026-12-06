@@ -130,16 +130,23 @@ function useRelationCataloguePage(
             refresh: () => resource.invalidate() };
     }, [snapshot, resource, cursor.next, cursor.previousPage]);
 }
-export function useRelationSummary(targetKey: string, relation: DatabaseRelationV1) {
+export function useRelationSummary(targetKey: string, relation: DatabaseRelationV1, railCatalogue: boolean) {
     const instance = useWorkbenchInstance();
-    const held = instance.schemaRelations(targetKey, relation.schema).get().data?.relations
-        .find(candidate => candidate.name === relation.name);
     // MySQL bulk pages carry identities. Only the selected read asks for estimates.
     const mysql = instance.target(targetKey).engine === 'mysql';
-    const exact = useResource(instance.relationSummary(targetKey, relation), { demand: held === undefined || mysql });
-    const summary = exact.status === 'loading' ? held : exact.data;
-    return { summary, estimatesUnavailable: mysql && exact.status === 'ready'
-        && summary?.kind === 'table' && summary.approxRows === null && summary.size === undefined };
+    const useCatalogue = railCatalogue && !mysql;
+    const catalogue = useResource(instance.schemaRelations(targetKey, relation.schema), {
+        demand: useCatalogue,
+        observeWithoutDemand: true,
+    });
+    const held = catalogue.data?.relations.find(candidate => candidate.name === relation.name);
+    const exact = useResource(instance.relationSummary(targetKey, relation), {
+        demand: mysql || (held === undefined && (!useCatalogue || catalogue.status !== 'loading')),
+    });
+    const summary = mysql ? exact.status === 'loading' ? held : exact.data : held ?? exact.data;
+    const estimatesUnavailable = mysql && exact.status === 'ready'
+        && summary?.kind === 'table' && summary.approxRows === null && summary.size === undefined;
+    return useMemo(() => ({ summary, estimatesUnavailable }), [summary, estimatesUnavailable]);
 }
 export function useRelationPage(location: WorkbenchLocation) {
     const instance = useWorkbenchInstance();

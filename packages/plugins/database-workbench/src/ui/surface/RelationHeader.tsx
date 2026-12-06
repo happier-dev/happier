@@ -8,7 +8,7 @@ import {
   Stack,
   usePluginTranslation,
 } from '@happier-dev/plugin-ui';
-import { CollectionConditionTokens } from '@happier-dev/plugin-ui/components';
+import { CollectionConditionTokens, useHappierCollectionLayout } from '@happier-dev/plugin-ui/components';
 import {
   useRelationSummary,
   useWorkbenchInstance,
@@ -35,7 +35,9 @@ export function RelationHeader(
   const location = useWorkbenchLocation();
   const relation = location.relation!;
   const previous = location.fkTrail.at(-1);
-  const { summary, estimatesUnavailable } = useRelationSummary(props.targetKey, relation);
+  const layout = useHappierCollectionLayout();
+  const { summary, estimatesUnavailable } = useRelationSummary(props.targetKey, relation,
+    layout?.mode === 'split' || layout?.mode === 'measuring');
   const rows = formatCount(summary?.approxRows, { approximate: true, full: true });
   const size = bytesLabel(summary?.size?.bytes);
   // A view's structure is its query, so its second mode reads Definition (lab p7AddNow/viewDef).

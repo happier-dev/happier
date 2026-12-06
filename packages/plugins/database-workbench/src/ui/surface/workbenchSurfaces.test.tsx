@@ -2295,8 +2295,61 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
-  it('opens a cold place from the root it has reached, then follows the host back to it', async () => {
+  it.each(['postgresql', 'sqlite'] as const)('starts the selected %s schema page before the schemas have settled', async engine => {
+    const selected = { ...descriptor, engine };
+    const schemas = databaseActionLocalIdV1(DATABASE_SCHEMAS_LIST_ACTION_ID_V1);
+    const relations = databaseActionLocalIdV1(DATABASE_RELATIONS_LIST_ACTION_ID_V1);
+    const answers = daemonAnswers([selected]);
+    let releaseSchemas!: () => void;
+    const pendingSchemas = new Promise<void>(resolve => { releaseSchemas = resolve; });
+    const executeAction = vi.fn(async (request: PluginUiTestkitExecuteActionInput) => {
+      if (request.action === schemas) await pendingSchemas;
+      return answers(request);
+    });
     const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1280);
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'cold-schema', mountNonce: engine },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderPage, subPath: `${savedDatabasePath}/data/public/invoices`,
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(selected), executeAction },
+    });
+    const relationReads = () => executeAction.mock.calls.filter(([request]) => request.action === relations);
+    try {
+      await fixture.findByRole('button', { name: '48212' });
+      expect(executeAction.mock.calls.filter(([request]) => request.action === schemas)).toHaveLength(1);
+      expect(relationReads()).toHaveLength(1);
+      expect(relationReads()[0]?.[0].input).toMatchObject({ schema: 'public' });
+      expect(relationReads()[0]?.[0].input).not.toHaveProperty('exactName');
+      releaseSchemas();
+      await fixture.findByRole('button', { name: 'customers' });
+      expect(relationReads()).toHaveLength(1);
+    } finally { releaseSchemas(); await fixture.dispose(); width.mockRestore(); }
+  });
+
+  it('cold-opens a desktop split at the requested table with zero location writes', async () => {
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1280);
+    const replacePageLocation = vi.fn(async ({ subPath }: { subPath: string }) => subPath);
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'cold-split', mountNonce: 'cold-split' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderPage, subPath: `${savedDatabasePath}/data/public/invoices`,
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), executeAction: daemonAnswers([descriptor]), replacePageLocation },
+    });
+    try {
+      await fixture.findByRole('button', { name: '48212' });
+      await fixture.findByRole('button', { name: 'customers' });
+      expect(replacePageLocation).toHaveBeenCalledTimes(0);
+    } finally { await fixture.dispose(); width.mockRestore(); }
+  });
+
+  it('opens a cold place from the root it has reached, then follows the host back to it', async () => {
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(390);
     let deliver: (subPath: string) => Promise<void> = async () => undefined;
     let delivering = false;
     const executeAction = daemonAnswers([descriptor]);
@@ -2337,8 +2390,7 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.queryByRole('button', { name: '48212' })).toBeUndefined();
       expect(writes()).toHaveLength(2);
       await settle(20);
-      // The Overview's table directory, which the root shows beside the rail.
-      expect(document.body.textContent).toContain('Biggest first.');
+      expect(await fixture.findByRole('button', { name: 'invoices' })).toBeTruthy();
     } finally { await fixture.dispose(); width.mockRestore(); }
   });
 
@@ -3311,7 +3363,13 @@ describe('Database workbench surfaces', () => {
         while (node && !node.textContent?.includes('Databases this checkout')) node = node.parentElement;
         expect(node?.textContent).not.toContain('No databases found');
       }
-      await act(async () => { await fixture.press(start); });
+      const catalogueReads = () => operate.mock.calls.filter(([request]) =>
+        request.action === databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1)).length;
+      const readsBeforeCancel = catalogueReads();
+      await fixture.press(start);
+      await fixture.press(await fixture.getByRole('button', { name: 'Cancel' }));
+      expect(catalogueReads()).toBe(readsBeforeCancel);
+      await fixture.press(await fixture.findByRole('button', { name: 'Connect a database' }));
       await fixture.press(await fixture.getByRole('radio', { name: 'Saved database URL' }));
       expect((await fixture.getByRole('radio', { name: 'Saved database URL' })).state?.checked).toBe(true);
       expect(await fixture.getByText('Connection name')).toBeTruthy();

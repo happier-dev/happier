@@ -200,30 +200,9 @@ function MountedWorkbenchPage({ context, launch, place, root, client, filePrevie
   const options = React.useMemo(() => ({ pageLocation: !filePreview }), [filePreview]);
   const instance = useWorkbenchMount(context, launch, initial, options, client);
   useMountedWorkbenchAddress(context, instance, targetKey);
-  // A link straight to a place goes to the root first and opens the place from there once the page has reached it,
-  // exactly as picking it on the rail does, so a phone's Back returns to the rail (lab tablesp). Only the address
-  // the page opened at decides this; a page whose navigation already goes back has its way back and writes nothing.
-  // A phone's stack header draws its own Back (`showsBack`); other chrome hands the page a Back control instead.
-  const chrome = useHappierPageChrome();
-  const hasWayBack = chrome?.showsBack === true || chrome?.renderBack != null;
-  const coldPlace = React.useRef<WorkbenchPlace | null>(root || hasWayBack ? null : place);
-  const leftForRoot = React.useRef<typeof instance>(null);
-  // Keep the requested detail active while the host establishes its Back entry. Subsequent host navigation is authoritative.
   React.useEffect(() => {
-    if (!coldPlace.current) instance?.adopt(place);
-  }, [instance, place]);
-  React.useEffect(() => {
-    if (!instance || !coldPlace.current || leftForRoot.current === instance) return;
-    leftForRoot.current = instance;
-    // A host without page locations (a widget, an older host) has no Back to declare; the page stays where it is.
-    instance.openRoot().catch(() => { coldPlace.current = null; });
-  }, [instance]);
-  React.useEffect(() => {
-    const pending = coldPlace.current;
-    if (!instance || !root || !pending) return;
-    coldPlace.current = null;
-    instance.navigate({ mode: pending.mode, relation: pending.relation }).catch(() => undefined);
-  }, [instance, root]);
+    if (filePreview) instance?.adopt(place);
+  }, [filePreview, instance, place]);
   if (!instance || !targetKey || !launch) {
     return (
       <EmptyState
@@ -239,7 +218,7 @@ function MountedWorkbenchPage({ context, launch, place, root, client, filePrevie
     <WorkbenchProvider instance={instance}>
       {filePreview
         ? <FileWorkbenchLayout targetKey={targetKey} scope={launch.scope} />
-        : <WorkbenchLayout targetKey={targetKey} scope={launch.scope} root={root} />}
+        : <WorkbenchLayout targetKey={targetKey} scope={launch.scope} root={root} place={place} />}
     </WorkbenchProvider>
   );
 }
@@ -310,7 +289,32 @@ function FileWorkbenchBack() {
   );
 }
 
-function WorkbenchLayout(props: WorkbenchLayoutScope & Readonly<{ root: boolean; filePreview?: boolean }>) {
+/** A cold link in the stacked layout needs a rail entry for Back. The split already shows the rail. */
+function WorkbenchPageHistory({ root, place }: Readonly<{ root: boolean; place: WorkbenchPlace }>) {
+  const instance = useWorkbenchInstance();
+  const layout = useHappierCollectionLayout();
+  const chrome = useHappierPageChrome();
+  const hasWayBack = chrome?.showsBack === true || chrome?.renderBack != null;
+  const coldPlace = React.useRef<WorkbenchPlace | null>(root || hasWayBack ? null : place);
+  const leavingForRoot = React.useRef(false);
+
+  React.useEffect(() => {
+    if (!leavingForRoot.current && layout?.mode === 'split') coldPlace.current = null;
+    const pending = coldPlace.current;
+    if (!pending) {
+      instance.adopt(place);
+    } else if (leavingForRoot.current && root) {
+      coldPlace.current = null;
+      void instance.navigate({ mode: pending.mode, relation: pending.relation }).catch(() => undefined);
+    } else if (!leavingForRoot.current && layout?.mode === 'stacked') {
+      leavingForRoot.current = true;
+      void instance.openRoot().catch(() => { coldPlace.current = null; });
+    }
+  }, [instance, layout?.mode, place, root]);
+  return null;
+}
+
+function WorkbenchLayout(props: WorkbenchLayoutScope & Readonly<{ root: boolean; filePreview?: boolean; place?: WorkbenchPlace }>) {
   const translate = usePluginTranslation();
   const label = useWorkbenchInstance().target(props.targetKey).label;
   const [forgotten, setForgotten] = React.useState(false);
@@ -336,7 +340,10 @@ function WorkbenchLayout(props: WorkbenchLayoutScope & Readonly<{ root: boolean;
             {!props.root ? <Row><FileWorkbenchBack /></Row> : null}
             <WorkbenchMain targetKey={props.targetKey} scope={props.scope} root={props.root} />
           </Stack>
-        : <WorkbenchMain targetKey={props.targetKey} scope={props.scope} root={props.root} onForgot={forget} />}
+        : <>
+            {props.place ? <WorkbenchPageHistory root={props.root} place={props.place} /> : null}
+            <WorkbenchMain targetKey={props.targetKey} scope={props.scope} root={props.root} onForgot={forget} />
+          </>}
     />
   );
 }
