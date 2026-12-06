@@ -64,7 +64,7 @@ export function registerMachineVoiceInferenceRpcHandlers(params: Readonly<{
     }
   });
 
-  params.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_STATUS, async (raw: unknown) => {
+  params.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_STATUS, async (raw: unknown, context) => {
     const parsed = DaemonVoiceInferenceModelsStatusRequestSchema.safeParse(raw);
     if (!parsed.success) {
       return toVoiceInferenceError(new Error('invalid_parameters'));
@@ -72,7 +72,9 @@ export function registerMachineVoiceInferenceRpcHandlers(params: Readonly<{
     try {
       return parseVoiceInferenceResponse(DaemonVoiceInferenceModelsStatusResponseSchema, {
         ok: true,
-        models: await worker.getModelsStatus(parsed.data.packIds ?? null),
+        models: parsed.data.waitForInstallChange
+          ? await worker.waitForModelInstallChange(parsed.data.waitForInstallChange, context?.signal)
+          : await worker.getModelsStatus(parsed.data.packIds ?? null),
       });
     } catch (error) {
       return toVoiceInferenceError(error);

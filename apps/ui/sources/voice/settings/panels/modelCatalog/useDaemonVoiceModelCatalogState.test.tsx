@@ -106,7 +106,7 @@ function externalStatus(materialization = false) {
         } });
 }
 function TestHarness(props: Readonly<{ enabled?: boolean; refreshKey?: string; suspendAfterHook?: Promise<never> }>) {
-    const owner = useDaemonVoiceModelCatalogState({ enabled: props.enabled, refreshKey: props.refreshKey, pollIntervalMs: 100 });
+    const owner = useDaemonVoiceModelCatalogState({ enabled: props.enabled, refreshKey: props.refreshKey });
     if (props.suspendAfterHook) throw props.suspendAfterHook;
     const rows = buildModelCatalogRows({ statuses: owner.state.statuses, selectedSttPackId: null, selectedTtsPackId: null });
     const current = owner.state.statuses.find(candidate => candidate.packId === STT_PACK);
@@ -174,7 +174,7 @@ describe('useDaemonVoiceModelCatalogState', () => {
     });
     afterEach(async () => { vi.useRealTimers(); await account.reset(); vi.restoreAllMocks(); });
 
-    it('keeps the root passive while closed, releases installing polling on close, and refreshes on reopen', async () => {
+    it('keeps the root passive while closed, cancels its progress wait on close, and refreshes on reopen', async () => {
         const { RealtimeProvider } = await import('@/realtime/RealtimeProvider');
         const voice = settingsParse({ voice: { providerId: 'local_conversation',
             executionMachine: { mode: 'fixed', machineId: 'machine-a' },
@@ -184,6 +184,17 @@ describe('useDaemonVoiceModelCatalogState', () => {
         } }).voice;
         storage.setState({ settings: { ...storage.getState().settings, voice } });
         catalogReply([status(STT_PACK, { installState: 'installing' })]);
+        const ordinaryResponse = respond;
+        const wait = createDeferred<ReturnType<typeof modelStatus>>();
+        const waitSignals: AbortSignal[] = [];
+        respond = (request, context) => {
+            if (request.method.endsWith(RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_STATUS)
+                && request.params && typeof request.params === 'object' && 'waitForInstallChange' in request.params) {
+                waitSignals.push(context.signal);
+                return wait.promise;
+            }
+            return ordinaryResponse(request, context);
+        };
         const content = (open: boolean) => <AuthProvider initialCredentials={{ token: 'token-1', secret: 'secret-1' }}>
             <RealtimeProvider>{open ? <TestHarness refreshKey="machine-a" /> : null}</RealtimeProvider>
         </AuthProvider>;
@@ -197,8 +208,11 @@ describe('useDaemonVoiceModelCatalogState', () => {
         const openedReads = requests.length;
         await act(async () => { await vi.advanceTimersByTimeAsync(300); });
         await settle();
-        expect(requests.length).toBeGreaterThan(openedReads);
+        expect(requests).toHaveLength(openedReads);
+        expect(waitSignals).toHaveLength(1);
         await screen.update(content(false));
+        expect(waitSignals[0]?.aborted).toBe(true);
+        wait.resolve(modelStatus([status(STT_PACK, { installState: 'installed' })]));
         const closedReads = requests.length;
         await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
         expect(requests).toHaveLength(closedReads);
@@ -983,65 +997,75 @@ describe('useDaemonVoiceModelCatalogState', () => {
         expect(state(tree).installState).toBe('not_installed');
     });
 
-    it('reads only installing packs while the catalog is visible and open', async () => {
-        vi.useFakeTimers();
+    it('observes only installing packs while visible and preserves unrelated inventory rows', async () => {
         const documentBoundary = Object.assign(new EventTarget(), { visibilityState: 'visible' });
         vi.stubGlobal('document', documentBoundary);
         const unrelated = Array.from({ length: 32 }, (_, index) => status(`external/model-${index}`));
-        let current = status(STT_PACK, { installState: 'installing' });
-        respond = request => answerVoiceModelCatalogRpcRequest(request, [current, ...unrelated]);
-        const tick = async () => {
-            await act(async () => { await vi.advanceTimersByTimeAsync(100); });
-            await settle();
+        const installing = status(STT_PACK, { installState: 'installing' });
+        const progress = status(STT_PACK, {
+            installState: 'installing',
+            progress: { phase: 'downloading', progress: 0.5, bytesDownloaded: 50, totalBytes: 100, message: null },
+        });
+        const terminal = status(STT_PACK, { installState: 'installed' });
+        const waits: Array<{ signal: AbortSignal; result: ReturnType<typeof createDeferred<ReturnType<typeof modelStatus>>> }> = [];
+        respond = (request, context) => {
+            if (request.method.endsWith('.status') && request.params && typeof request.params === 'object'
+                && 'waitForInstallChange' in request.params) {
+                const expected = [installing, progress, progress][waits.length];
+                expect(request.params.waitForInstallChange).toEqual([{
+                    packId: STT_PACK, installState: expected?.installState, progress: expected?.progress,
+                }]);
+                const result = createDeferred<ReturnType<typeof modelStatus>>();
+                waits.push({ signal: context.signal, result });
+                return result.promise;
+            }
+            return answerVoiceModelCatalogRpcRequest(request, [installing, ...unrelated]);
         };
         const setVisibility = async (visibilityState: string) => {
             await act(async () => {
                 documentBoundary.visibilityState = visibilityState;
                 documentBoundary.dispatchEvent(new Event('visibilitychange'));
             });
+            await settle();
         };
         try {
             const active = await renderScreen(<TestHarness refreshKey="machine-a" />);
             await settle();
             expect(state(active.tree).installState).toBe('installing');
-            const start = requests.length;
-            current = status(STT_PACK, {
-                installState: 'installing',
-                progress: { phase: 'downloading', progress: 0.5, bytesDownloaded: 50, totalBytes: 100, message: null },
-            });
-            await tick();
+            expect(waits).toHaveLength(1);
+            await act(async () => waits[0]!.result.resolve(modelStatus([progress])));
+            await settle();
+            expect(waits).toHaveLength(2);
             expect(state(active.tree).statuses.find((row: DaemonVoiceInferenceModelStatus) => row.packId === STT_PACK)?.progress?.progress).toBe(0.5);
-            const progress = requests.slice(start).map(request => ({ method: request.method.split(':').at(-1), params: request.params }));
             await setVisibility('hidden');
-            const hiddenStart = requests.length;
-            await tick();
-            const hiddenReads = requests.length - hiddenStart;
-            current = status(STT_PACK, { installState: 'installed' });
+            expect(waits[1]?.signal.aborted).toBe(true);
+            expect(waits).toHaveLength(2);
             await setVisibility('visible');
-            await tick();
+            expect(waits).toHaveLength(3);
+            await act(async () => waits[2]!.result.resolve(modelStatus([terminal])));
+            await settle();
             expect(state(active.tree).installState).toBe('installed');
             expect(state(active.tree).statuses).toEqual(expect.arrayContaining(unrelated));
-            const idleStart = requests.length;
-            await tick();
-            const idleReads = requests.length - idleStart;
+            expect(waits).toHaveLength(3);
             await active.unmount();
-            const closedStart = requests.length;
-            await tick();
-            expect({ progress, hiddenReads, idleReads, closedReads: requests.length - closedStart }).toEqual({
-                progress: [{ method: 'daemon.voiceInference.models.status', params: { packIds: [STT_PACK] } }],
-                hiddenReads: 0,
-                idleReads: 0,
-                closedReads: 0,
-            });
         } finally {
             vi.unstubAllGlobals();
         }
     });
 
-    it('releases install progress reads while its retained layout is hidden', async () => {
-        vi.useFakeTimers();
-        let current = status(STT_PACK, { installState: 'installing' });
-        respond = request => answerVoiceModelCatalogRpcRequest(request, [current]);
+    it('withdraws a progress wait while its retained layout is hidden and observes again when shown', async () => {
+        const installing = status(STT_PACK, { installState: 'installing' });
+        const waits: AbortSignal[] = [];
+        let installed = false;
+        const waiting = createDeferred<unknown>();
+        respond = (request, context) => {
+            if (request.method.endsWith('.status') && request.params && typeof request.params === 'object'
+                && 'waitForInstallChange' in request.params) {
+                waits.push(context.signal);
+                return installed ? modelStatus([status(STT_PACK, { installState: 'installed' })]) : waiting.promise;
+            }
+            return answerVoiceModelCatalogRpcRequest(request, [installing]);
+        };
         const catalog = <TestHarness refreshKey="machine-a" />;
         const layout = (presented: boolean) => (
             <PluginSurfaceFocusEligibilityProvider active={presented}>
@@ -1052,47 +1076,37 @@ describe('useDaemonVoiceModelCatalogState', () => {
         try {
             await settle();
             expect(state(screen.tree).installState).toBe('installing');
+            expect(waits).toHaveLength(1);
             await act(async () => screen.tree.update(layout(false)));
-            const hiddenStart = requests.length;
-            await act(async () => { await vi.advanceTimersByTimeAsync(300); });
             await settle();
-            expect.soft(requests.length - hiddenStart).toBe(0);
-
-            current = status(STT_PACK, { installState: 'installed' });
+            expect(waits[0]?.aborted).toBe(true);
+            expect(waits).toHaveLength(1);
+            installed = true;
             await act(async () => screen.tree.update(layout(true)));
-            const visibleStart = requests.length;
-            await act(async () => { await vi.advanceTimersByTimeAsync(100); });
             await settle();
-            expect(requests.slice(visibleStart).map(request => request.params)).toEqual([{ packIds: [STT_PACK] }]);
+            expect(waits).toHaveLength(2);
             expect(state(screen.tree).installState).toBe('installed');
         } finally {
             await screen.unmount();
         }
     });
 
-    it('waits for the in-flight pack status before scheduling the next progress read', async () => {
-        vi.useFakeTimers();
+    it('surfaces an unchanged wait reply and issues no redundant follow-up read', async () => {
         const pending = createDeferred<unknown>();
         let reads = 0;
         const installing = status(STT_PACK, { installState: 'installing' });
         respond = request => {
             if (request.method.endsWith('.list')) return modelList([installing]);
             reads += 1;
-            return reads === 2 ? pending.promise : modelStatus([reads < 3
-                ? installing : status(STT_PACK, { installState: 'installed' })]);
+            return reads === 2 ? pending.promise : modelStatus([installing]);
         };
         const tree = await mount();
         expect(state(tree).installState).toBe('installing');
-        await act(async () => { await vi.advanceTimersByTimeAsync(100); });
-        expect(reads).toBe(2);
-        await act(async () => { await vi.advanceTimersByTimeAsync(500); });
         expect(reads).toBe(2);
         await act(async () => pending.resolve(modelStatus([installing])));
         await settle();
-        await act(async () => { await vi.advanceTimersByTimeAsync(100); });
-        expect(reads).toBe(3);
-        expect(listingRequests()).toHaveLength(1);
-        expect(state(tree).installState).toBe('installed');
+        expect(state(tree)).toMatchObject({ installState: 'installing', errorCode: 'internal_error' });
+        expect(reads).toBe(2);
     });
 
     it('surfaces the daemon error code when the status request fails', async () => {

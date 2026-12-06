@@ -1,6 +1,10 @@
 import { readActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { listModelPackCatalogEntries, resolveCanonicalModelPackId } from '@happier-dev/protocol/voice/modelPacks/catalog';
-import type { DaemonVoiceInferenceModelStatus } from '@happier-dev/protocol/daemon/voiceInference';
+import {
+    hasDaemonVoiceInferenceInstallChanged,
+    type DaemonVoiceInferenceInstallObservation,
+    type DaemonVoiceInferenceModelStatus,
+} from '@happier-dev/protocol/daemon/voiceInference';
 import {
     captureActiveServerAccountScopeCurrentness,
     captureActiveServerAccountScopeLifetime,
@@ -30,7 +34,7 @@ const EMPTY_OBSERVATION: DaemonVoiceModelCatalogObservationState = {
     statuses: [], errorCode: null, loading: false, stale: true,
 };
 type CatalogClient = Pick<DaemonVoiceInferenceClient, 'listModels' | 'getModelsStatus'>;
-type InstallProgressDemand = Readonly<{ client: CatalogClient; intervalMs: number }>;
+type InstallProgressDemand = Readonly<{ client: CatalogClient }>;
 const CANONICAL_MODEL_PACK_IDS = listModelPackCatalogEntries().map(entry => entry.packId);
 
 export function readDaemonVoiceModelCatalogErrorCode(error: unknown): Exclude<DaemonVoiceModelCatalogErrorCode, null> {
@@ -63,35 +67,55 @@ export function createDaemonVoiceModelCatalogObservation(target: Readonly<{
     const listeners = new Set<() => void>();
     const progressDemands = new Set<InstallProgressDemand>();
     const activeInstalls = new Set<Readonly<{ packId: string }>>();
-    let progressTimer: ReturnType<typeof setTimeout> | null = null;
+    let progress: Readonly<{ controller: AbortController; observed: readonly DaemonVoiceInferenceInstallObservation[] }> | null = null;
     const visibility = typeof document !== 'undefined' ? document : undefined;
 
-    const installingPackIds = () => [...new Set([
-        ...[...activeInstalls].map(install => install.packId),
-        ...snapshot.statuses.filter(status => status.installState === 'installing').map(status => status.packId),
-    ])];
-    function clearProgressTimer() {
-        if (progressTimer !== null) clearTimeout(progressTimer);
-        progressTimer = null;
+    function clearInstallProgress() {
+        progress?.controller.abort();
+        progress = null;
     }
     function scheduleInstallProgress() {
         const demand = progressDemands.values().next().value;
-        if (!demand || visibility?.visibilityState === 'hidden' || pending || installingPackIds().length === 0) {
-            clearProgressTimer();
+        if (!demand || visibility?.visibilityState === 'hidden' || pending || snapshot.errorCode || !targetIsCurrent()) {
+            clearInstallProgress();
             return;
         }
-        if (progressTimer !== null) return;
-        progressTimer = setTimeout(() => {
-            progressTimer = null;
-            // An explicit discovery or Action read can have started since scheduling.
-            // Its settlement will schedule the next progress read.
-            if (pending || visibility?.visibilityState === 'hidden') return;
-            const packIds = installingPackIds();
-            if (packIds.length === 0) return;
-            void read({ client: demand.client, packIds }).catch(() => {
-                // The shared observation retains the typed read failure.
+        const observed = snapshot.statuses
+            .filter(status => status.installState === 'installing' || [...activeInstalls].some(install => install.packId === status.packId))
+            .map(({ packId, installState, progress }) => ({ packId, installState, progress }));
+        if (observed.length === 0) {
+            clearInstallProgress();
+            return;
+        }
+        if (progress?.observed.length === observed.length && observed.every((model, index) => {
+            const waiting = progress?.observed[index];
+            return waiting?.packId === model.packId && !hasDaemonVoiceInferenceInstallChanged(waiting, model);
+        })) return;
+        clearInstallProgress();
+        const controller = new AbortController();
+        const request = { controller, observed };
+        progress = request;
+        const account = target.account ?? captureActiveServerAccountScopeCurrentness();
+        const retirement = account.onRetire(() => controller.abort());
+        const scope = target.machineId ? { machineId: target.machineId } : undefined;
+        void demand.client.getModelsStatus(null, scope, controller.signal, observed).then(statuses => {
+            if (progress !== request || controller.signal.aborted || !targetIsCurrent()) return;
+            progress = null;
+            const updates = new Map(statuses.map(model => [model.packId, model]));
+            const changed = observed.some(previous => {
+                const current = updates.get(previous.packId);
+                return current && hasDaemonVoiceInferenceInstallChanged(previous, current);
             });
-        }, demand.intervalMs);
+            if (changed) {
+                publish({ ...snapshot, statuses: snapshot.statuses.map(model => updates.get(model.packId) ?? model) });
+            } else {
+                publish({ ...snapshot, errorCode: 'internal_error' });
+            }
+        }).catch((error: unknown) => {
+            if (progress !== request || controller.signal.aborted || !targetIsCurrent()) return;
+            progress = null;
+            publish({ ...snapshot, ...readDaemonVoiceModelCatalogFailure(error) });
+        }).finally(() => retirement.dispose());
     }
     const publish = (next: DaemonVoiceModelCatalogObservationState) => {
         if (snapshot.statuses !== next.statuses) {
@@ -139,6 +163,7 @@ export function createDaemonVoiceModelCatalogObservation(target: Readonly<{
         if (!current() || input.isCurrent?.() === false) return null;
         const sequence = ++requestSequence;
         pending?.controller.abort();
+        clearInstallProgress();
         const controller = new AbortController();
         const retirement = account.onRetire(() => controller.abort());
         publish({ ...snapshot, loading: snapshot.statuses.length === 0 });
@@ -188,7 +213,6 @@ export function createDaemonVoiceModelCatalogObservation(target: Readonly<{
                 if (progressDemands.size === 0) {
                     visibility?.removeEventListener('visibilitychange', scheduleInstallProgress);
                 }
-                clearProgressTimer();
                 scheduleInstallProgress();
             };
         },

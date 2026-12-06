@@ -291,8 +291,28 @@ export const DaemonVoiceInferenceModelsRemoveResponseSchema = lazyZodSchema(() =
 ]));
 export type DaemonVoiceInferenceModelsRemoveResponse = z.infer<typeof DaemonVoiceInferenceModelsRemoveResponseSchema>;
 
+const DaemonVoiceInferenceInstallObservationSchema = lazyZodSchema(() => z.strictObject({
+  packId: DaemonVoiceInferenceModelStatusSchema.shape.packId,
+  installState: DaemonVoiceInferenceModelInstallStateSchema,
+  progress: z.nullable(DaemonVoiceInferenceInstallProgressSchema),
+}));
+export type DaemonVoiceInferenceInstallObservation = z.infer<typeof DaemonVoiceInferenceInstallObservationSchema>;
+
+export function hasDaemonVoiceInferenceInstallChanged(
+  observed: DaemonVoiceInferenceInstallObservation,
+  current: DaemonVoiceInferenceInstallObservation,
+): boolean {
+  return observed.installState !== current.installState
+    || observed.progress?.phase !== current.progress?.phase
+    || observed.progress?.progress !== current.progress?.progress
+    || observed.progress?.bytesDownloaded !== current.progress?.bytesDownloaded
+    || observed.progress?.totalBytes !== current.progress?.totalBytes
+    || observed.progress?.message !== current.progress?.message;
+}
+
 export const DaemonVoiceInferenceModelsStatusRequestSchema = lazyZodSchema(() => z.strictObject({
   packIds: z.optional(z.array(z.string().check(z.minLength(1)))),
+  waitForInstallChange: z.optional(z.array(DaemonVoiceInferenceInstallObservationSchema).check(z.minLength(1))),
 }));
 export type DaemonVoiceInferenceModelsStatusRequest = z.infer<typeof DaemonVoiceInferenceModelsStatusRequestSchema>;
 

@@ -5,6 +5,7 @@ import {
     DaemonVoiceInferenceModelsListResponseSchema,
     DaemonVoiceInferenceModelsRemoveResponseSchema,
     DaemonVoiceInferenceModelsStatusResponseSchema,
+    type DaemonVoiceInferenceInstallObservation,
     DaemonVoiceInferenceStatusResponseSchema,
     DaemonVoiceInferenceTtsStreamAckResponseSchema,
     DaemonVoiceInferenceTtsStreamCancelResponseSchema,
@@ -293,6 +294,7 @@ export class DaemonVoiceInferenceClient {
         packIds?: readonly string[] | null,
         scope?: DaemonVoiceInferenceModelMachineScope,
         signal?: AbortSignal,
+        waitForInstallChange?: readonly DaemonVoiceInferenceInstallObservation[],
     ): Promise<readonly DaemonVoiceInferenceModelStatus[]> {
         const machineId = await this.resolveMachineId(scope);
         const response = parseSchema(
@@ -301,7 +303,9 @@ export class DaemonVoiceInferenceClient {
                 machineId,
                 method: RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_STATUS,
                 signal,
-                payload: packIds && packIds.length > 0 ? { packIds } : {},
+                ...(waitForInstallChange ? { timeoutMs: null } : {}),
+                payload: waitForInstallChange ? { waitForInstallChange }
+                    : packIds && packIds.length > 0 ? { packIds } : {},
             }),
         );
         throwIfErrorResponse(response);

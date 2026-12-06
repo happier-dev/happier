@@ -56,6 +56,7 @@ function sanitizePersistedInstallModel(model: InstalledInferenceModel): Installe
 
 export type InferenceInstallBookkeeping = Readonly<{
   list: () => Promise<InstalledInferenceModel[]>;
+  subscribeToModelChanges: (listener: (modelId: string) => void) => () => void;
   install: (params: Readonly<{
     modelId: string;
     version: string;
@@ -69,7 +70,7 @@ export type InferenceInstallBookkeeping = Readonly<{
   status: (modelId: string) => Promise<InstalledInferenceModel>;
 }>;
 
-/** Matches the existing model-status observation cadence; progress-only writes need not outrun it. */
+/** Coalesce progress-only writes while persisting phase transitions immediately. */
 export const INFERENCE_INSTALL_PROGRESS_PERSISTENCE_INTERVAL_MS = 750;
 
 function createDefaultInstalledModel(modelId: string): InstalledInferenceModel {
@@ -92,7 +93,7 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
   readStateFile?: (filePath: string) => Promise<string>;
   writeStateFile?: (filePath: string, contents: string) => Promise<void>;
   ensureParentDir?: (filePath: string) => Promise<void>;
-  /** Zero preserves immediate persistence for callers without a polling presentation owner. */
+  /** Zero persists every progress update immediately. */
   progressPersistenceIntervalMs?: number;
   /**
    * Startup-only integrity decision for an install owned by a predecessor
@@ -111,6 +112,8 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
   const ensureParentDir = params.ensureParentDir ?? (async (filePath: string) => {
     await mkdir(dirname(filePath), { recursive: true });
   });
+
+  const listeners = new Set<(modelId: string) => void>();
 
   let initializationPromise: Promise<void> | null = null;
   let state: PersistedInstallState = { modelsById: {} };
@@ -199,6 +202,7 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
   }
 
   async function writeModel(model: InstalledInferenceModel): Promise<void> {
+    const previous = readModel(model.modelId);
     state = {
       modelsById: {
         ...state.modelsById,
@@ -206,9 +210,16 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
       },
     };
     await save();
+    if (previous.state !== model.state || JSON.stringify(previous.progress) !== JSON.stringify(model.progress)) {
+      for (const listener of listeners) listener(model.modelId);
+    }
   }
 
   return {
+    subscribeToModelChanges: (listener) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
     list: async () => {
       await ensureLoaded();
       return Object.values(state.modelsById);
@@ -346,6 +357,7 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
       delete next[modelId];
       state = { modelsById: next };
       await save();
+      for (const listener of listeners) listener(modelId);
     },
     status: async (modelId) => {
       await ensureLoaded();

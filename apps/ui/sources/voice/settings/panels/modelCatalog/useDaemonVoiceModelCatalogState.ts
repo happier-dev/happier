@@ -2,7 +2,6 @@ import * as React from 'react';
 
 import type { DaemonVoiceInferenceModelStatus } from '@happier-dev/protocol/daemon/voiceInference';
 
-import { VOICE_RUNTIME_CONFIG_DEFAULTS } from '@/voice/runtime/voiceRuntimeConfigDefaults';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { VOICE_ADVANCED_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
@@ -70,7 +69,6 @@ type CatalogActionState = Pick<DaemonVoiceModelCatalogState, 'actionPackId' | 'a
  */
 export function useDaemonVoiceModelCatalogState(params?: Readonly<{
     enabled?: boolean;
-    pollIntervalMs?: number;
     client?: DaemonVoiceModelCatalogClient;
     /** Re-fetch when the canonical execution-machine identity changes. */
     refreshKey?: unknown;
@@ -211,14 +209,13 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
         };
     }, [enabled, params?.refreshKey, refreshCatalog]);
 
-    const pollIntervalMs = params?.pollIntervalMs ?? VOICE_RUNTIME_CONFIG_DEFAULTS.daemonInference.statusPollMs;
     const presentation = useLayoutPresentationSignal();
     React.useEffect(() => {
         if (!enabled) return;
         return followSignal(presentation, (presented) => {
-            if (presented) return observation.watchInstallProgress({ client, intervalMs: pollIntervalMs });
+            if (presented) return observation.watchInstallProgress({ client });
         });
-    }, [client, enabled, observation, pollIntervalMs, presentation]);
+    }, [client, enabled, observation, presentation]);
 
     const runAction = React.useCallback(async (
         packId: string,

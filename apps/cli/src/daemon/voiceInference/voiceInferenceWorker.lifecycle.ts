@@ -6,6 +6,7 @@ import type {
   DaemonVoiceInferenceNormalizationDecision,
   ModelPackManifest,
 } from '@happier-dev/protocol';
+import { hasDaemonVoiceInferenceInstallChanged, type DaemonVoiceInferenceInstallObservation } from '@happier-dev/protocol/daemon/voiceInference';
 import { getModelPackCatalogEntry, isPublishedModelPackCatalogEntry, listModelPackCatalogEntries } from '@happier-dev/protocol/voice/modelPacks/catalog';
 import {
   deriveVoiceModelPackLicenseTextDigestV1,
@@ -71,6 +72,10 @@ export type VoiceInferenceWorkerLifecycleHandle = Readonly<{
   }>>;
   listModels: () => Promise<readonly DaemonVoiceInferenceModelStatus[]>;
   getModelsStatus: (packIds?: readonly string[] | null) => Promise<readonly DaemonVoiceInferenceModelStatus[]>;
+  waitForModelInstallChange: (
+    observed: readonly DaemonVoiceInferenceInstallObservation[],
+    signal?: AbortSignal,
+  ) => Promise<readonly DaemonVoiceInferenceModelStatus[]>;
   installModel: (input: Readonly<{
     packId: string;
     /**
@@ -643,6 +648,14 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
     }
   }
 
+  async function getModelsStatus(packIds?: readonly string[] | null) {
+    const requestedPackIds = packIds && packIds.length > 0 ? [...new Set(packIds)] : undefined;
+    const publicSnapshot = await readPublicModelPackSnapshot(requestedPackIds);
+    const snapshot = requestedPackIds ? undefined : await listKnownPackIds(publicSnapshot);
+    const targetPackIds = requestedPackIds ?? snapshot!.packIds;
+    return await Promise.all(targetPackIds.map(async (packId) => await buildModelStatus(packId, publicSnapshot, snapshot)));
+  }
+
   return {
     isStopped: () => stopped,
     getDiagnostics: () => diagnostics,
@@ -694,12 +707,35 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
       const snapshot = await listKnownPackIds(publicSnapshot);
       return await Promise.all(snapshot.packIds.map(async (packId) => await buildModelStatus(packId, publicSnapshot, snapshot)));
     },
-    getModelsStatus: async (packIds) => {
-      const requestedPackIds = packIds && packIds.length > 0 ? [...new Set(packIds)] : undefined;
-      const publicSnapshot = await readPublicModelPackSnapshot(requestedPackIds);
-      const snapshot = requestedPackIds ? undefined : await listKnownPackIds(publicSnapshot);
-      const targetPackIds = requestedPackIds ?? snapshot!.packIds;
-      return await Promise.all(targetPackIds.map(async (packId) => await buildModelStatus(packId, publicSnapshot, snapshot)));
+    getModelsStatus,
+    waitForModelInstallChange: async (observed, callerSignal) => {
+      const signal = callerSignal
+        ? AbortSignal.any([stopScopedController.signal, callerSignal])
+        : stopScopedController.signal;
+      const byPackId = new Map(observed.map(model => [model.packId, model]));
+      const cancelled = () => createVoiceInferenceError('cancelled', 'voice_inference_cancelled');
+      let changed = Promise.withResolvers<void>();
+      const onAbort = () => changed.resolve();
+      const unobserve = installBookkeeping.subscribeToModelChanges(modelId => {
+        if (byPackId.has(modelId)) changed.resolve();
+      });
+      signal.addEventListener('abort', onAbort, { once: true });
+      try {
+        while (!signal.aborted) {
+          changed = Promise.withResolvers<void>();
+          const models = await getModelsStatus([...byPackId.keys()]);
+          if (signal.aborted) break;
+          if (models.some(model => {
+            const previous = byPackId.get(model.packId);
+            return previous && hasDaemonVoiceInferenceInstallChanged(previous, model);
+          })) return models;
+          await changed.promise;
+        }
+        throw cancelled();
+      } finally {
+        signal.removeEventListener('abort', onAbort);
+        unobserve();
+      }
     },
     installModel: async ({ packId, signal: callerSignal }) => {
       // Daemon shutdown and caller abandonment both cancel this install.

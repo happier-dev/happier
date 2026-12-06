@@ -115,6 +115,44 @@ afterEach(async () => {
 });
 
 describe('registerMachineVoiceInferenceRpcHandlers transfer lifecycle', () => {
+  it('holds Voice model install status until progress changes and aborts a withdrawn wait', async () => {
+    const packId = 'kokoro-82m-v1.0-onnx-q8-wasm';
+    const worker = await createWorker();
+    const manager = createRpcHandlerManager();
+    registrations.push(registerMachineVoiceInferenceRpcHandlers({ rpcHandlerManager: manager, voiceInferenceWorker: worker }));
+    const method = RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_STATUS;
+    const [initial] = await worker.getModelsStatus([packId]);
+    if (!initial) throw new Error('Missing installed test fixture');
+    const input = {
+      waitForInstallChange: [{
+        packId, installState: initial.installState, progress: initial.progress,
+      }],
+    };
+    let completed = 0;
+    const controller = new AbortController();
+    const waiting = manager.invokeLocal(method, input, { signal: controller.signal }).then(result => {
+      completed += 1;
+      return result;
+    });
+    try {
+      // The observed worker state has not changed. The handler must remain
+      // suspended instead of replying immediately with the same model or an error.
+      await new Promise(resolve => setTimeout(resolve, 25));
+      expect(completed).toBe(0);
+      await worker.removeModel(packId);
+      await expect(waiting).resolves.toMatchObject({ ok: true, models: [{ packId, installState: 'not_installed' }] });
+      const withdrawn = new AbortController();
+      const pending = manager.invokeLocal(method, {
+        waitForInstallChange: [{ packId, installState: 'not_installed', progress: null }],
+      }, { signal: withdrawn.signal });
+      await new Promise(resolve => setTimeout(resolve, 25));
+      withdrawn.abort();
+      await expect(pending).resolves.toMatchObject({ ok: false, errorCode: 'cancelled' });
+    } finally {
+      controller.abort();
+      await waiting.catch(() => {});
+    }
+  });
   it('cancels a pending JSON start and retires native preparation that completes after request abort', async () => {
     let finishPreparation!: () => void;
     const preparation = new Promise<void>(resolve => { finishPreparation = resolve; });

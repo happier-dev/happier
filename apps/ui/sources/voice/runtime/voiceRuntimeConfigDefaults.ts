@@ -73,7 +73,6 @@ export const VOICE_RUNTIME_CONFIG_DEFAULTS = {
         warmIdleEvictMs: VOICE_RUNTIME_WARM_DEFAULTS.warmIdleEvictMs,
         warmOnVoiceHomeAttach: VOICE_RUNTIME_WARM_DEFAULTS.warmOnVoiceHomeAttach,
         perModelConcurrency: VOICE_RUNTIME_WARM_DEFAULTS.perModelConcurrency,
-        statusPollMs: 750,
         tts: {
             defaultCodec: {
                 codec: VOICE_RUNTIME_TTS_DEFAULTS.defaultCodec.codec,
