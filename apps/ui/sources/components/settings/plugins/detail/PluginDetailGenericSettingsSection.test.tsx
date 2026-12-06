@@ -15,6 +15,7 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { AccountSettingsV2UpdateRequestSchema, type AccountSettingsV2UpdateRequest } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { applyAccountSettingsSavedSecretMutation, resolveAccountSettingsPluginSecretBinding, resolveAccountSettingsPluginSecret } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import type { HomeDomainAnswer } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { parseToken } from '@/utils/auth/parseToken';
 import type { InvalidateSync } from '@/utils/sessions/sync';
 
@@ -932,6 +933,31 @@ describe('PluginDetailGenericSettingsSection', () => {
         await vi.waitFor(() => expect(screen.findByTestId('settings.plugins.listing.setup.progress')).not.toBeNull());
         expect(screen.findAll(node => node.props.title === 'Endpoint URL').length).toBeGreaterThan(0);
         expect(screen.findByTestId('settings.plugins.listing.setup.complete')).toBeNull();
+    });
+
+    it('renders independent settings while a required Home feature is loading, then reveals the enabled setting', async () => {
+        const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const features = createRootLayoutFeaturesResponse({ features: {
+            sessions: { enabled: true, codeMode: { enabled: true } },
+        } });
+        const response = createDeferred<HomeDomainAnswer>();
+        account.home.answer(account.serverId, '/v1/features', { select: () => response.promise });
+        account.home.answer(account.serverId, '/v1/features/authenticated', { select: () => response.promise });
+        resetServerFeaturesClientForTests();
+        const endpoint = {
+            ...SETTINGS_FIELDS[0]!,
+            availability: { when: { fact: 'host.feature', operator: 'enabled', value: 'sessions.codeMode' } },
+        } satisfies PluginProjectionEditableSettingField;
+
+        try {
+            const { screen } = await renderSection(createProjection(1, [endpoint, ...SETTINGS_FIELDS.slice(1)]));
+            expect(findSwitch(screen)).not.toBeNull();
+            expect(screen.findByTestId(ENDPOINT_INPUT_ID)).toBeNull();
+            await act(async () => { response.resolve({ body: features }); });
+            await vi.waitFor(() => expect(screen.findByTestId(ENDPOINT_INPUT_ID)).not.toBeNull());
+        } finally {
+            response.resolve({ body: features });
+        }
     });
 
     it('summarises each section as a closed disclosure on a page about something else, and opens it on a save failure', async () => {

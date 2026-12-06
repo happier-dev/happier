@@ -1113,7 +1113,7 @@ function PluginDetailHostFeaturePolicyBridge(props: Readonly<{
                     settings,
                     snapshot,
                     scope,
-                }).state === 'enabled',
+                })?.state === 'enabled',
         };
     }, [props.policyContext, runtimeSnapshot, scopedSnapshot, serverId, settings]);
     return <>{props.children(policyContext)}</>;
