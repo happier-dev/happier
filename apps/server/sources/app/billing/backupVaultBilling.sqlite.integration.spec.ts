@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { checkArtifactStorageBudgetInTx } from "@/app/artifacts/artifactStorageService";
-import { readAccountBackupVaultInTx } from "@/app/plans/accountPlanAddOns";
+import { readAccountBackupVaultInTx, writeVerifiedAccountBackupVaultInTx } from "@/app/plans/accountPlanAddOns";
 import { readBackupVaultConfig } from "@/app/plans/backupVaultConfig";
 import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
 import { db } from "@/storage/db";
@@ -164,6 +164,17 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             expect(await readVault()).toEqual({
                 productId: VAULT_100GB_PRODUCT_ID, subscriptionId: 'sub_vault_100', tierId: "vault_100gb", storageBytes: 100 * GB,
             });
+            vault100.product_id = VAULT_100GB_PRODUCT_ID;
+            expect((await deliverWebhook()).statusCode).toBe(200);
+
+            const legacyGrant = {
+                productId: VAULT_100GB_PRODUCT_ID, tierId: "vault_100gb", storageBytes: 100 * GB,
+            } as const;
+            await inTx(tx => writeVerifiedAccountBackupVaultInTx(tx, account.id, legacyGrant));
+            const replacementProductId = "33333333-3333-4333-8333-333333333301";
+            vault100.product_id = replacementProductId;
+            expect((await deliverWebhook()).statusCode).toBe(200);
+            expect(await readVault()).toEqual(legacyGrant);
             vault100.product_id = VAULT_100GB_PRODUCT_ID;
             expect((await deliverWebhook()).statusCode).toBe(200);
 

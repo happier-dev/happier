@@ -56,8 +56,9 @@ export function startRetentionWorker(params: Readonly<{
                 run: async () => {
                     // A committed erasure request has its own deletion authority.
                     await finishPendingAccountErasures();
+                    // Vault expiry follows its paid lapse window independently of the Home's retention policy.
+                    await eraseExpiredBackupVaults(env);
                     if (!resolveEffectiveRetentionEnabled(policy) && !hasRetentionRulesThatRunWhenGlobalPolicyIsDisabled()) return;
-                    if (!policy.dryRun) await eraseExpiredBackupVaults(env);
                     const result = await runRetentionSweep({ policy, env });
                     logRetentionSweepCompleted({
                         reason,

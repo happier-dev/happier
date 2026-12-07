@@ -10,11 +10,11 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { registerBackupVaultRoutes } from './routes';
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 import { eraseExpiredBackupVaultForAccount, eraseExpiredBackupVaults, markBackupVaultAttached, markBackupVaultLapsedInTx } from './lifecycle';
-import { deliverBackupVaultLapseNotices } from './lapseNotices';
+import { deliverDueBackupVaultLapseNotices } from './lapseNotices';
 import type { AuthEmailDelivery, AuthEmailMessage } from '@/app/auth/email/authEmailDelivery';
-import { renderAuthEmailV1 } from '@/app/auth/email/renderAuthEmail';
 import { reconcileBillingForRef } from '@/app/billing/reconcileBilling';
 import type { PolarClient } from '@/app/billing/polarClient';
+import { startRetentionWorker } from '@/app/retention/runtime/startRetentionWorker';
 
 const GB = 1_000_000_000;
 const accountId = '91af2c4a-0fda-4a80-b770-1d42289634c0';
@@ -418,8 +418,17 @@ describe('Backup Vault B2 admission', () => {
         const lapsedAt = new Date(Date.now() - 23 * 86_400_000);
         await db.simpleCache.create({ data: { key: `backup-vault.lapsed-at.v1:${accountId}`, value: lapsedAt.toISOString() } });
         const polar: PolarClient = { listSubscriptionsForRef: async () => [], listOrdersForRef: async () => [] };
-        expect(await eraseExpiredBackupVaults(process.env, new Date(), polar)).toBe(0);
-        expect(await db.artifact.count({ where: { accountId } })).toBe(2);
+        const worker = startRetentionWorker({ readEnv: async () => ({
+            ...process.env,
+            HAPPIER_SERVER_RETENTION__ENABLED: 'false',
+            HAPPIER_SERVER_RETENTION__DRY_RUN: 'true',
+        }) });
+        try {
+            await expect.poll(() => db.artifact.count({ where: { accountId } })).toBe(2);
+            await expect.poll(() => push.mock.calls.flatMap(([messages]) => messages).length).toBe(2);
+        } finally {
+            worker.stop();
+        }
         expect(push.mock.calls.flatMap(([messages]) => messages)).toEqual([
             expect.objectContaining({ to: token, data: expect.objectContaining({ topic: 'account_notice',
                 source: { kind: 'host', topic: 'backup_vault' } }) }),
@@ -449,42 +458,44 @@ describe('Backup Vault B2 admission', () => {
             product_id: '55555555-5555-4555-8555-555555555501', email: 'other-payer@example.test',
             created_at: new Date(Date.now() + 1000).toISOString(), subscription_id: null,
             billing_reason: null, metadata: null, product: null }] };
-        await deliverBackupVaultLapseNotices({ accountId, lapsedAt, now: new Date(), env: process.env, polar, mailDelivery });
+        await deliverDueBackupVaultLapseNotices({ lapses: [{ accountId, lapsedAt }], now: new Date(), env: process.env, polar, mailDelivery });
         expect(delivered).toMatchObject([{ kind: 'backup_vault_lapse_notice', phase: 'read_only',
             to: { address: verified ? 'vault-owner@example.test' : 'receipt@example.test' } }]);
     });
 
-    it('uses a configured Vault receipt for a legacy lapse without stored purchase identity', async () => {
+    it('resolves a legacy Vault receipt once for both due phases and skips delivered notices', async () => {
         await db.accountEmail.deleteMany({ where: { accountId } });
-        const lapsedAt = new Date().toISOString();
+        const now = new Date();
+        const lapsedAt = new Date(now.getTime() - 23 * 86_400_000).toISOString();
         await db.simpleCache.create({ data: { key: `backup-vault.lapsed-at.v1:${accountId}`, value: lapsedAt } });
         const delivered: AuthEmailMessage[] = [];
         const mailDelivery: AuthEmailDelivery = { isReady: async () => true,
             deliver: async message => { delivered.push(message); return { status: 'sent' }; } };
-        const polar: PolarClient = { listSubscriptionsForRef: async () => [], listOrdersForRef: async () => [{
+        const listOrdersForRef = vi.fn<PolarClient['listOrdersForRef']>(async () => [{
             id: 'legacy-vault-receipt', status: 'paid', paid: true, product_id: productId,
             email: 'legacy-receipt@example.test', created_at: new Date().toISOString(), subscription_id: null,
             billing_reason: null, metadata: null, product: null,
         }, { id: 'unrelated-receipt', status: 'paid', paid: true,
             product_id: '55555555-5555-4555-8555-555555555501', email: 'other-payer@example.test',
             created_at: new Date(Date.now() + 1000).toISOString(), subscription_id: null,
-            billing_reason: null, metadata: null, product: null }] };
-        await deliverBackupVaultLapseNotices({ accountId, lapsedAt, now: new Date(), env: process.env, polar, mailDelivery });
-        expect(delivered).toMatchObject([{ kind: 'backup_vault_lapse_notice', phase: 'read_only',
-            to: { address: 'legacy-receipt@example.test' } }]);
+            billing_reason: null, metadata: null, product: null }]);
+        const input = { lapses: [{ accountId, lapsedAt }], now, env: process.env, polar: { listOrdersForRef }, mailDelivery };
+        await deliverDueBackupVaultLapseNotices(input);
+        await deliverDueBackupVaultLapseNotices(input);
+        expect(delivered).toMatchObject(['read_only', 'deletion_warning'].map(phase => ({
+            kind: 'backup_vault_lapse_notice', phase, to: { address: 'legacy-receipt@example.test' },
+        })));
+        expect(listOrdersForRef).toHaveBeenCalledTimes(1);
     });
 
-    it('does not describe a late day-30 warning as seven days before deletion', async () => {
+    it('does not deliver an overdue warning when the Vault reaches expiry', async () => {
         const lapsedAt = new Date(Date.now() - 30 * 86_400_000).toISOString();
         await db.simpleCache.create({ data: { key: `backup-vault.lapsed-at.v1:${accountId}`, value: lapsedAt } });
         const delivered: AuthEmailMessage[] = [];
         const mailDelivery: AuthEmailDelivery = { isReady: async () => true,
             deliver: async message => { delivered.push(message); return { status: 'sent' }; } };
-        await deliverBackupVaultLapseNotices({ accountId, lapsedAt, now: new Date(), env: process.env, mailDelivery });
-        const late = delivered.find(message => message.kind === 'backup_vault_lapse_notice' && message.phase === 'deletion_warning');
-        if (!late) throw new Error('Expected deletion warning mail');
-        const rendered = await renderAuthEmailV1(late);
-        expect(rendered.subject).not.toContain('7 days');
+        await deliverDueBackupVaultLapseNotices({ lapses: [{ accountId, lapsedAt }], now: new Date(), env: process.env, mailDelivery });
+        expect(delivered).toEqual([]);
     });
 
     it('does not erase an expired Vault while Polar reports an explicit live Vault product', async () => {
@@ -531,12 +542,12 @@ describe('Backup Vault B2 admission', () => {
         expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.b2-attached.v1:${accountId}` } })).toBeNull();
     });
 
-    it('retains an expired Vault when its verified subscription still exists with unknown product metadata', async () => {
+    it.each([undefined, 'known-vault'])('retains an expired Vault when its previously paid subscription has an unmapped replacement (stored ID: %s)', async subscriptionId => {
         await markBackupVaultAttached(accountId);
         await db.simpleCache.create({ data: { key: `backup-vault.lapsed-at.v1:${accountId}`,
             value: new Date(Date.now() - 31 * 86_400_000).toISOString() } });
         await db.simpleCache.create({ data: { key: `backup-vault.lapse-purchase.v1:${accountId}`,
-            value: JSON.stringify({ productId, subscriptionId: 'known-vault' }) } });
+            value: JSON.stringify({ productId, subscriptionId }) } });
         const polar: PolarClient = { listSubscriptionsForRef: async () => [{ id: 'known-vault',
             product_id: '55555555-5555-4555-8555-555555555501', status: 'active', recurring_interval: 'month' }],
             listOrdersForRef: async () => [] };

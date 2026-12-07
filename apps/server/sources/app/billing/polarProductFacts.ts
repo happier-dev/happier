@@ -25,7 +25,7 @@ export function isMonthlySubscription(item: PolarSubscription): boolean {
     return true;
 }
 
-/** An unknown active product can be the Vault price replacement; do not infer cancellation from its missing mapping. */
+/** Keep an existing Vault grant or lapse receipt when the catalog cannot rule out a live price replacement. */
 export function isPossibleActiveBackupVaultSubscription(
     subscription: PolarSubscription,
     config: BackupVaultConfig,
@@ -35,6 +35,9 @@ export function isPossibleActiveBackupVaultSubscription(
     if (subscription.product_id === previouslyVerified?.productId) return true;
     if (resolveBackupVaultTierByProductId(config, subscription.product_id)) return true;
     const kind = productKind(subscription);
-    return kind === 'backup_vault' || BACKUP_VAULT_TIER_IDS.some(id => id === kind)
-        || kind === null && previouslyVerified?.subscriptionId === subscription.id;
+    if (kind === 'backup_vault' || BACKUP_VAULT_TIER_IDS.some(id => id === kind)) return true;
+    if (kind !== null || !previouslyVerified) return false;
+    return previouslyVerified.subscriptionId === undefined
+        ? isMonthlySubscription(subscription)
+        : previouslyVerified.subscriptionId === subscription.id;
 }
