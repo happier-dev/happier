@@ -1,7 +1,6 @@
 import { createWorkbenchAccountCollectionFixture, resolveWorkbenchAccountCollectionFixture } from './accountCollections.testkit.js';
-import { SavedDatabaseQueryV1Schema, type SavedDatabaseQueryV1 } from '@happier-dev/database-protocol/v1';
-import { createHash } from 'node:crypto';
-import { createCanonicalJsonSigningInput, definePlugin, PluginError } from '@happier-dev/plugin-sdk';
+import { computeSavedDatabaseQueryContentDigestV1, SavedDatabaseQueryV1Schema, type SavedDatabaseQueryV1 } from '@happier-dev/database-protocol/v1';
+import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
 import { decideDatabaseAccessV1 } from '@happier-dev/databases';
 import type { PluginAccountCollectionDefinition, PluginAccountCollectionForDefinition } from '@happier-dev/plugin-sdk/collections';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
@@ -37,7 +36,7 @@ type QueryCollection = PluginAccountCollectionForDefinition<typeof savedDatabase
 async function storeRevision(collection: QueryCollection, value: SavedDatabaseQueryV1) {
     const { certification, deprecatedAtMs, ...body } = value;
     const { connectionRef, sql, parameters } = body;
-    const contentDigest = createHash('sha256').update(createCanonicalJsonSigningInput({ connectionRef, sql, parameters })).digest('hex');
+    const contentDigest = computeSavedDatabaseQueryContentDigestV1({ connectionRef, sql, parameters });
     const events = [
         ...(certification ? [{ kind: 'verified', byAccountId: certification.certifierAccountId, at: certification.certifiedAtMs, contentDigest } as const] : []),
         ...(deprecatedAtMs === undefined ? [] : [{ kind: 'deprecated', byAccountId: body.ownerAccountId, at: deprecatedAtMs, contentDigest } as const]),
@@ -150,9 +149,9 @@ describe('saved database query read Action', () => {
             if (!row) throw new Error('Expected the saved revision');
             const { certification: _certification, ...rewritten } = value;
             await owner.put({ ...row.value, body: { ...rewritten, sql: 'SELECT 17' } }, { expectedRevision: row.revision });
-            const changedDigest = createHash('sha256').update(createCanonicalJsonSigningInput({
+            const changedDigest = computeSavedDatabaseQueryContentDigestV1({
                 connectionRef: value.connectionRef, sql: 'SELECT 17', parameters: value.parameters,
-            })).digest('hex');
+            });
             expect(changedDigest).not.toBe(contentDigest);
             await expect(read('viewer', false)).resolves.toMatchObject({ ...ref, status: 'draft', sql: 'SELECT 17', contentDigest: changedDigest });
         } finally { await ownerKit.dispose(); }

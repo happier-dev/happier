@@ -1,11 +1,11 @@
 import { createWorkbenchAccountCollectionFixture, resolveWorkbenchAccountCollectionFixture } from './accountCollections.testkit.js';
-import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
-import { createCanonicalJsonSigningInput, PluginError } from '@happier-dev/plugin-sdk';
+import { computeSavedDatabaseQueryContentDigestV1 } from '@happier-dev/database-protocol/v1';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -45,7 +45,7 @@ async function fixture(options: {
     const sql = 'SELECT 42 AS value UNION ALL SELECT 99';
     const body = { ...savedQuery, ownerAccountId: options.contentOwner ?? installedAccountId, queryId: 'analysis', label: 'Analysis',
         connectionRef, sql, parameters: [], visibility: 'private' as const };
-    const contentDigest = createHash('sha256').update(createCanonicalJsonSigningInput({ connectionRef, sql, parameters: [] })).digest('hex');
+    const contentDigest = computeSavedDatabaseQueryContentDigestV1({ connectionRef, sql, parameters: [] });
     const events = options.status ? [{ kind: options.status, contentDigest, byAccountId: options.certifier ?? installedAccountId, at: 100 }] : [];
     await queryRows.put({ rowId: savedQuery.rowId, body, events }, { expectedRevision: 'absent' });
     await connectionRows.put({ ...connectionRef, engine: 'sqlite', label: 'Analytics', savedSecretRef: 'opaque-ref',

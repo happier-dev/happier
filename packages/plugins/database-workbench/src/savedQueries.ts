@@ -1,10 +1,10 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import {
-    SavedDatabaseQueryReadResultV1Schema, SavedDatabaseQueryRefV1Schema,
+    computeSavedDatabaseQueryContentDigestV1, SavedDatabaseQueryReadResultV1Schema, SavedDatabaseQueryRefV1Schema,
     type SavedDatabaseQueryReadResultV1, type SavedDatabaseQueryRefV1, type SavedDatabaseQueryStatementOperandV1,
     type SavedDatabaseQueryTrustStatusV1, type SavedDatabaseQueryV1,
 } from '@happier-dev/database-protocol/v1';
-import { createCanonicalJsonSigningInput, PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import { defineAccountCollection, type PluginAccountCollectionForDefinition } from '@happier-dev/plugin-sdk/collections';
 import {
@@ -56,11 +56,6 @@ type QueryCollection = PluginAccountCollectionForDefinition<typeof savedDatabase
 type QueryRow = NonNullable<Awaited<ReturnType<QueryCollection['get']>>>;
 type AssembledRevision = Readonly<{ value: SavedDatabaseQueryV1; contentDigest: string }>;
 
-// Hosted consent and certification events bind these exact executable fields.
-function executableDigest({ connectionRef, sql, parameters }: SavedDatabaseQueryV1): string {
-    return createHash('sha256').update(createCanonicalJsonSigningInput({ connectionRef, sql, parameters })).digest('hex');
-}
-
 function queryAccount(context: PluginInvocationContext) {
     const owner = context.requesterAccount;
     if (!owner) throw new PluginError({ code: 'database_saved_queries_unavailable' });
@@ -89,7 +84,7 @@ function assembleRevision(row: QueryRow, attestedOwnerAccountId: string, request
         throw new PluginError({ code: 'database_saved_query_revision_unavailable' });
     }
     const value = { ...body, ownerAccountId: attestedOwnerAccountId, rowId: row.rowId };
-    const contentDigest = executableDigest(value);
+    const contentDigest = computeSavedDatabaseQueryContentDigestV1(value);
     for (let index = row.value.events.length - 1; index >= 0; index--) {
         const event = row.value.events[index]!;
         if (event.contentDigest !== contentDigest || event.byAccountId !== attestedOwnerAccountId) continue;
@@ -192,7 +187,7 @@ export const saveSavedDatabaseQueryAction = {
         const rowId = `${queryId}:${revision}`;
         const value: SavedDatabaseQueryV1 = { ...editable, parameters: [...editable.parameters], rowId, ownerAccountId, queryId, revision, visibility: 'private' };
         await collection.put({ rowId, body: value, events: [] }, { expectedRevision: 'absent', signal: context.signal });
-        return projectSavedDatabaseQuery({ value, contentDigest: executableDigest(value) });
+        return projectSavedDatabaseQuery({ value, contentDigest: computeSavedDatabaseQueryContentDigestV1(value) });
     },
 } satisfies PluginActionDefinition;
 
