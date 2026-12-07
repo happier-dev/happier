@@ -115,8 +115,8 @@ it('observes native Muse models through its published managed account declaratio
       listProviderConnectedAccountProfiles: async (_signal?: AbortSignal, demandedService?: typeof service) =>
         demandedService?.pluginId === service.pluginId && demandedService.localId === service.localId
           ? [QualifiedConnectedAccountProfileV4Schema.parse({ ref: account, status: 'connected', kind: 'oauth',
-            authenticationModeId: 'native', configurationReady: true, configurationRevision: '1',
-            revisionSemantics: 'legacy_unfenced', credentialRevision: null })]
+            authenticationModeId: 'native-import', configurationReady: false, configurationRevision: null,
+            revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS' })]
           : [],
     };
     const picker = await runtime.projectModelsForAccount(pickerRequest, requesterContext);

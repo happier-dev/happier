@@ -5,6 +5,9 @@ import { logProviderUnexpectedFailure } from '@/providers/diagnostics';
 import { isConnectedAccountSourceReconnectRequiredError, preserveConnectedAccountSourceHealthFailure } from '@/daemon/connectedServices/purposeBindings/sourceHealth';
 import { providerErrorFromRpcFailure } from '@happier-dev/protocol/providers/errors';
 import { readConnectedServiceCredentialKindRefusal } from '@happier-dev/protocol/connect/connectedServiceCredentialKind';
+import { isQualifiedConnectedAccountProfileUsableV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { readLeasedConnectedAccountService } from '@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
+import { connectedAccountProjectionFamily } from '@/plugins/projection/registry/connectedAccounts';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 
 import { createProviderErrorV1, ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
@@ -731,6 +734,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
           if (!purpose && adapter && listProfiles) {
             const inventories = new Map<string, ReturnType<typeof listProfiles>>();
             const discoveries: Array<Promise<(typeof sources)[number] | null>> = [];
+            let serviceEntries: ReturnType<typeof connectedAccountProjectionFamily.project>['entriesById'] | undefined;
+            const now = Date.now();
             for (const provider of registry.providersByContributionKey.values()) {
               for (const declaration of provider.connectedAccountDeclarations?.connectedAccounts ?? []) {
                 if (sources.some(source => source.provider === provider && source.sessionPurpose?.purpose === declaration.purpose)
@@ -740,12 +745,16 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
                 if (Object.hasOwn(request.connectedServices.bindingsByServiceId, serviceKey)) continue;
                 let inventory = inventories.get(serviceKey);
                 if (!inventory) {
-                  inventory = listProfiles(operationLifetime.signal, declaration.service);
+                  serviceEntries ??= connectedAccountProjectionFamily.project({ generation: 0, registry: lease.registry.contributes }).entriesById;
+                  const service = readLeasedConnectedAccountService(lease, declaration.service, serviceEntries);
+                  if (service?.availability !== 'available') continue;
+                  inventory = listProfiles(operationLifetime.signal, service.service).then(rows => rows.filter(profile =>
+                    isQualifiedConnectedAccountProfileUsableV4({ profile, authentication: service.authentication, now })));
                   inventories.set(serviceKey, inventory);
                 }
                 discoveries.push(inventory.then((rows): (typeof sources)[number] | null => {
-                  const profiles = rows.filter(profile => profile.status === 'connected' && profile.configurationReady
-                    && !readConnectedServiceCredentialKindRefusal(profile.kind, declaration.credentialKinds, 'provider'));
+                  const profiles = rows.filter(profile =>
+                    !readConnectedServiceCredentialKindRefusal(profile.kind, declaration.credentialKinds, 'provider'));
                   return profiles.length === 1
                     ? { provider, sessionPurpose: { consumer: provider.identity, purpose: declaration.purpose },
                         target: { kind: 'account', account: profiles[0]!.ref } }

@@ -659,6 +659,13 @@ describe('runtime provider model-management composition', () => {
     const release = new Promise<void>(resolve => { releaseFirst = resolve; });
     const entered = new Promise<void>(resolve => { firstStarted = resolve; });
     const registry = fixture.lease.registry;
+    const descriptors = registry.contributes.connectedAccountDescriptors ?? [];
+    const firstDescriptor = descriptors.find(({ pluginId, definition }) => pluginId === first.pluginId && definition.id === first.localId);
+    if (!firstDescriptor) throw new Error('Missing fixture Connected Account descriptor');
+    const connectedAccountDescriptors = [...descriptors, {
+      ...firstDescriptor,
+      definition: { ...firstDescriptor.definition, id: second.localId },
+    }];
     const providersByContributionKey = new Map([...registry.contributes.providersByContributionKey].map(([key, provider]) => {
       const connectedAccountDeclarations = provider.connectedAccountDeclarations;
       const upstream = connectedAccountDeclarations?.connectedAccounts.find(declaration => declaration.service.localId === first.localId);
@@ -670,7 +677,7 @@ describe('runtime provider model-management composition', () => {
     const services = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId,
       featureGate: { isEnabled: () => true },
       acquireRuntimeLease: async () => ({ ...fixture.lease, registry: { ...registry,
-        contributes: { ...registry.contributes, providersByContributionKey } } }),
+        contributes: { ...registry.contributes, connectedAccountDescriptors, providersByContributionKey } } }),
       getAccountSettingsSnapshot: () => fixture.snapshot,
       resolveManagedPurposeBindingIntentSelection: fixture.gateway!.purposeBindingOwner.resolveBindingIntentSelection,
       listProviderConnectedAccountProfiles: async (_signal, service) => {
