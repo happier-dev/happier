@@ -1,5 +1,6 @@
 import type { TransactionClient } from '@/storage/db';
 import type { Machine } from '@prisma/client';
+import type { ManagedActivityPresenceV1 } from '@happier-dev/protocol/machines/managed/activityDecisionV1';
 import { getDbProviderFromEnv, resolveDbSqlDialect } from '@/config/databaseProvider';
 import { prismaRuntime } from '@/storage/prisma';
 
@@ -39,10 +40,13 @@ export async function lockMachinePresenceInTx(
 /** Presence batches may settle after a newer heartbeat or daemon publication. */
 export async function persistMachinePresence(
     tx: Pick<TransactionClient, '$executeRaw'>,
-    presence: Readonly<{ accountId: string; machineId: string; timestamp: number }>,
+    presence: Readonly<{ accountId: string; machineId: string; timestamp: number; managedActivity?: ManagedActivityPresenceV1 | null }>,
     currentPublisher?: Readonly<{ installationId: string | null }>,
 ): Promise<number> {
     const lastActiveAt = new Date(presence.timestamp);
+    const activityKind = presence.managedActivity?.kind ?? null;
+    const activityIdleSince = presence.managedActivity?.kind === 'idle'
+        ? new Date(presence.managedActivity.since) : null;
     // Prisma's @updatedAt would turn this observation into a content edit.
     // Leave that column untouched in the same atomic, monotonic presence write;
     // reading and restoring its value could roll back a concurrent content edit.
@@ -53,6 +57,9 @@ export async function persistMachinePresence(
         const utcObservation = lastActiveAt.toISOString();
         return await tx.$executeRaw`
             UPDATE "Machine" SET "lastActiveAt" = CAST(${utcObservation} AS timestamp), "active" = true
+                ${presence.managedActivity === undefined ? prismaRuntime.empty : prismaRuntime.sql`,
+                    "managedActivityKind" = ${activityKind},
+                    "managedActivityIdleSince" = ${activityIdleSince === null ? null : activityIdleSince.toISOString()}::timestamp`}
             WHERE "accountId" = ${presence.accountId} AND "id" = ${presence.machineId}
                 AND "revokedAt" IS NULL AND "replacedByMachineId" IS NULL
                 AND "lastActiveAt" <= CAST(${utcObservation} AS timestamp)
@@ -62,6 +69,8 @@ export async function persistMachinePresence(
     } else if (dialect === 'mysql') {
         return await tx.$executeRaw`
             UPDATE \`Machine\` SET \`lastActiveAt\` = ${lastActiveAt}, \`active\` = true
+                ${presence.managedActivity === undefined ? prismaRuntime.empty : prismaRuntime.sql`,
+                    \`managedActivityKind\` = ${activityKind}, \`managedActivityIdleSince\` = ${activityIdleSince}`}
             WHERE \`accountId\` = ${presence.accountId} AND \`id\` = ${presence.machineId}
                 AND \`revokedAt\` IS NULL AND \`replacedByMachineId\` IS NULL
                 AND \`lastActiveAt\` <= ${lastActiveAt}
@@ -71,6 +80,8 @@ export async function persistMachinePresence(
     } else {
         return await tx.$executeRaw`
             UPDATE "Machine" SET "lastActiveAt" = ${lastActiveAt}, "active" = true
+                ${presence.managedActivity === undefined ? prismaRuntime.empty : prismaRuntime.sql`,
+                    "managedActivityKind" = ${activityKind}, "managedActivityIdleSince" = ${activityIdleSince}`}
             WHERE "accountId" = ${presence.accountId} AND "id" = ${presence.machineId}
                 AND "revokedAt" IS NULL AND "replacedByMachineId" IS NULL
                 AND "lastActiveAt" <= ${lastActiveAt}

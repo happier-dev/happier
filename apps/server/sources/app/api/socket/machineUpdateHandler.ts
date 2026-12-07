@@ -1,3 +1,4 @@
+import { ManagedActivityPresenceV1Schema } from '@happier-dev/protocol/machines/managed/activityDecisionV1';
 import { decodeMachineStoredContent, encodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
 import { registerMachineDaemonStateHandler } from './machineDaemonStateHandler';
 import {
@@ -84,6 +85,7 @@ export async function observeMachineAliveFromSocket(input: Readonly<{
     workSummaryChanged?: true;
     /** Non-persisted wake hint, never evidence of idle or effect admission. */
     managedActivityChanged?: true;
+    managedActivity?: unknown;
     isCurrent?: () => Promise<boolean>;
 }>): Promise<void> {
     const { userId, socket } = input;
@@ -98,7 +100,11 @@ export async function observeMachineAliveFromSocket(input: Readonly<{
     // unavailable ownership service cannot hold a Machine row lock.
     if (input.isCurrent && !await input.isCurrent()) return;
     if (!socket.connected) return;
-    const presence = await recordMachineAlive({ accountId: userId, machineId, timestamp }, async (tx, machine) => {
+    const projectedActivity = input.continuingBeat
+        ? ManagedActivityPresenceV1Schema.safeParse(input.managedActivity) : null;
+    const presence = await recordMachineAlive({ accountId: userId, machineId, timestamp,
+        managedActivity: projectedActivity?.success ? projectedActivity.data : null,
+    }, async (tx, machine) => {
         // A disconnect cancels locally while waiting for the recovery lock.
         if (!socket.connected) return null;
         if (machine.installationId === null) {
@@ -756,6 +762,7 @@ export function machineUpdateHandler(
         time: number;
         workSummaryChanged?: true;
         managedActivityChanged?: true;
+        managedActivity?: unknown;
     }) => {
         try {
             // Track metrics
@@ -767,6 +774,7 @@ export function machineUpdateHandler(
                 machineId: data.machineId, continuingBeat: true,
                 ...(data.workSummaryChanged === true ? { workSummaryChanged: true as const } : {}),
                 ...(data.managedActivityChanged === true ? { managedActivityChanged: true as const } : {}),
+                managedActivity: data.managedActivity,
                 isCurrent: options.isMachineSocketCurrent });
         } catch {
             log(

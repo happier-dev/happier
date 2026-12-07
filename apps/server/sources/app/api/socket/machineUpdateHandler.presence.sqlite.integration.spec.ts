@@ -579,10 +579,12 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
         vi.setSystemTime(base);
         try {
             const alive = getSocketHandler(publisher, 'machine-alive');
-            await alive({ machineId: machine.id, time: base });
+            await alive({ machineId: machine.id, time: base, managedActivity: { kind: 'busy' } });
             expect.soft(await db.machine.findUniqueOrThrow({ where: { id: machine.id },
-                select: { active: true, lastActiveAt: true, updatedAt: true } }))
-                .toEqual({ active: true, lastActiveAt: new Date(base), updatedAt: contentAt });
+                select: { active: true, lastActiveAt: true, updatedAt: true,
+                    managedActivityKind: true, managedActivityIdleSince: true } }))
+                .toEqual({ active: true, lastActiveAt: new Date(base), updatedAt: contentAt,
+                    managedActivityKind: 'busy', managedActivityIdleSince: null });
             expect(activities()).toEqual([{ type: 'machine-activity', id: machine.id, active: true, activeAt: base }]);
             await peerDeadlines.start();
             reader.emit.mockClear();
@@ -590,6 +592,9 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
             expect(activities()).toEqual([]);
             await vi.advanceTimersByTimeAsync(20_000);
             await alive({ machineId: machine.id, time: base + 20_000, workSummaryChanged: true });
+            expect(await db.machine.findUniqueOrThrow({ where: { id: machine.id }, select: {
+                managedActivityKind: true, managedActivityIdleSince: true,
+            } })).toEqual({ managedActivityKind: null, managedActivityIdleSince: null });
             expect(activities()).toEqual([]);
             expect(reader.emit.mock.calls.filter(([event, value]) => event === 'ephemeral'
                 && value?.type === 'machine-work-summary-changed').map(([, value]) => value))

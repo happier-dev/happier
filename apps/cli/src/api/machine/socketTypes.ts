@@ -4,6 +4,7 @@ import type { z } from 'zod/mini';
 import { SOCKET_RPC_EVENTS, type SocketRpcCancellationPayload } from '@happier-dev/protocol/rpc/socketTransport';
 import type { SocketRpcContinuationDeliveryV1Schema, SocketRpcContinuationFrameV1Schema } from '@happier-dev/protocol/socketRpc';
 import type { ExecutionRunMachineActivityV1 } from '@happier-dev/protocol/execution/runs/activityV1';
+import type { ManagedActivityPresenceV1 } from '@happier-dev/protocol/machines/managed/activityDecisionV1';
 import { TEAM_CREDENTIAL_EXTERNAL_PROVIDER_OPERATION_RETIRE_EVENT_V1 } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
 import type { TeamCredentialExternalProviderOperationRetireV1, TeamCredentialExternalProviderOperationRetireResponseV1 } from '@happier-dev/protocol/teams';
 import { EXTERNAL_SESSION_OPERATION_SOCKET_EVENT_V1 } from '@happier-dev/protocol/sessions/external/operationActionsV1';
@@ -58,7 +59,7 @@ export interface DaemonToServerEvents {
     data: TeamCredentialExternalProviderOperationRetireV1,
     cb: (answer: TeamCredentialExternalProviderOperationRetireResponseV1) => void,
   ) => void;
-  'machine-alive': (data: { machineId: string; time: number; workSummaryChanged?: true; managedActivityChanged?: true }) => void;
+  'machine-alive': (data: { machineId: string; time: number; workSummaryChanged?: true; managedActivityChanged?: true; managedActivity?: ManagedActivityPresenceV1 }) => void;
   'execution-run-updated': (data: ExecutionRunMachineActivityV1) => void;
   'session-end': (data: { sid: string; time: number; exit?: any }) => void;
   [ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1]: (data: ActionOperationRevisionEphemeralV1) => void;

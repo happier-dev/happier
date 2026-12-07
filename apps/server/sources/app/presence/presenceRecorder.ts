@@ -1,3 +1,4 @@
+import type { ManagedActivityPresenceV1 } from '@happier-dev/protocol/machines/managed/activityDecisionV1';
 import { afterTx, inTx, type Tx } from '@/storage/inTx';
 import { lockMachinePresenceInTx, persistMachinePresence, type MachinePresenceRow } from './persistMachinePresence';
 import { resolvePresenceTimeoutConfig, renewLocalMachinePresenceDeadline } from './timeout';
@@ -17,7 +18,7 @@ export interface MachineAliveAdmission {
 /** The containing semantic writer may share the same admitted observation. */
 export async function recordMachineAliveInTx(
     tx: Tx,
-    params: Readonly<{ accountId: string; machineId: string; timestamp: number }>,
+    params: Readonly<{ accountId: string; machineId: string; timestamp: number; managedActivity?: ManagedActivityPresenceV1 | null }>,
     admitInTx: (tx: Tx, machine: MachinePresenceRow) => Promise<MachineAliveAdmission | null>,
     alreadyLockedRow?: MachinePresenceRow,
 ): Promise<MachineAliveAdmission | null> {
@@ -43,7 +44,7 @@ export async function recordMachineAliveInTx(
 }
 
 export async function recordMachineAlive(
-    params: Readonly<{ accountId: string; machineId: string; timestamp: number }>,
+    params: Readonly<{ accountId: string; machineId: string; timestamp: number; managedActivity?: ManagedActivityPresenceV1 | null }>,
     admitInTx: (tx: Tx, machine: MachinePresenceRow) => Promise<MachineAliveAdmission | null>,
     currentPublisher?: Readonly<{ installationId: string | null }>,
 ): Promise<MachineAliveAdmission | null> {

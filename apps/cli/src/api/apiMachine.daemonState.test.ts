@@ -41,7 +41,7 @@ describe('daemon state publication cost contract', () => {
       version: write.expectedVersion + 1, daemonState: write.daemonState }));
     const count = 1024;
     const sources: MachineSetupSourceV1 = Array.from({ length: count }, (_, index) => ({
-      kind: 'accountPreset', presetId: `preset-${index}`, presetRevision: 1, contentEncryptionMode: 'plain' as const, setup: {},
+      kind: 'accountPreset', presetId: `preset-${index}`, presetRevision: 1, setupRevision: index % 3, contentEncryptionMode: 'plain' as const, setup: {},
     }));
     sources.splice(1, 0, { kind: 'direct', setup: {} }, { kind: 'bundledPreset',
       ref: { pluginId: 'example.machine', localId: 'base', revision: 'v2' }, setup: {} });
@@ -54,7 +54,7 @@ describe('daemon state publication cost contract', () => {
       const expected: unknown[] = [];
       for (const source of sources) {
         if (source.kind === 'accountPreset') expected.push({ kind: source.kind,
-          presetId: source.presetId, presetRevision: source.presetRevision });
+          presetId: source.presetId, presetRevision: source.presetRevision, setupRevision: source.setupRevision });
         if (source.kind === 'bundledPreset') expected.push({ kind: source.kind, ref: source.ref });
       }
       expect(boundary.machine.daemonState?.setup).toMatchObject({ attachedPresets: expected });
@@ -369,20 +369,27 @@ describe('daemon state publication cost contract', () => {
       for (const packet of packets) {
         expect(packet).toMatchObject({ workSummaryChanged: true, managedActivityChanged: true });
       }
+      expect(packets.map(packet => packet.managedActivity)).toEqual([
+        { kind: 'busy' }, { kind: 'idle', since: 3000 },
+        { kind: 'busy' }, { kind: 'idle', since: 5000 },
+        { kind: 'busy' }, { kind: 'idle', since: 7000 },
+      ]);
       expect(stateWrites.length - writesBefore).toBe(0);
       // A settled Session leaving changes the inventory without changing the idle decision.
       sessions.pop();
       source.notifyChanged('observation');
       await activity.read();
       expect(alivePackets().slice(packetsBefore + 6)).toEqual([
-        { machineId: machine.id, time: expect.any(Number), workSummaryChanged: true },
+        { machineId: machine.id, time: expect.any(Number), workSummaryChanged: true,
+          managedActivity: { kind: 'idle', since: 7000 } },
       ]);
       // A material invalidation resets the retention anchor without changing the empty inventory.
       now += 1;
       source.notifyChanged();
       expect(await activity.readDecision()).toEqual({ kind: 'idle', since: now });
       expect(alivePackets().slice(packetsBefore + 7)).toEqual([
-        { machineId: machine.id, time: expect.any(Number), managedActivityChanged: true },
+        { machineId: machine.id, time: expect.any(Number), managedActivityChanged: true,
+          managedActivity: { kind: 'idle', since: 7001 } },
       ]);
       expect(machine.daemonState).not.toHaveProperty('managedActivity');
     } finally { activity.dispose(); await client.shutdown(); }

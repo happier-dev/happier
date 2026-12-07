@@ -3107,6 +3107,9 @@ model Machine {
     presenceTransitions String? @db.Text
     active             Boolean     @default(true)
     lastActiveAt       DateTime    @default(now())
+    /// Accepted content-free daemon retention projection; null means unknown or pre-upgrade.
+    managedActivityKind String?
+    managedActivityIdleSince DateTime?
     revokedAt          DateTime?
     createdAt          DateTime    @default(now())
     updatedAt          DateTime    @updatedAt

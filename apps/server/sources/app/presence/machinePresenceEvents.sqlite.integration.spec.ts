@@ -107,6 +107,24 @@ it('retains the exact deadline decision and recovery, with no enrollment or hear
     } finally { await deadline.stop(); await stopLocalMachinePresenceTimeout(); vi.useRealTimers(); }
 });
 
+it('retains only the newest authenticated content-free managed activity beside Machine presence', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}', active: true } });
+    const observe = (timestamp: number, managedActivity: { kind: 'busy' } | { kind: 'idle'; since: number } | null) =>
+        recordMachineAlive({ accountId: owner.id, machineId: machine.id, timestamp, managedActivity },
+            async (_, row) => ({ recipientAccountIds: [], wasOffline: !row.active, lastActiveAt: row.lastActiveAt }));
+    const now = Date.now();
+    await observe(now + 1, { kind: 'busy' });
+    await observe(now, { kind: 'idle', since: now - 60_000 });
+    const read = () => db.$queryRaw<Array<{ managedActivityKind: string | null; managedActivityIdleSince: Date | null }>>`
+        SELECT "managedActivityKind", "managedActivityIdleSince" FROM "Machine" WHERE "id" = ${machine.id}`;
+    expect(await read()).toEqual([{ managedActivityKind: 'busy', managedActivityIdleSince: null }]);
+    await observe(now + 2, { kind: 'idle', since: now - 60_000 });
+    expect(await read()).toEqual([{ managedActivityKind: 'idle', managedActivityIdleSince: new Date(now - 60_000) }]);
+    await observe(now + 3, null);
+    expect(await read()).toEqual([{ managedActivityKind: null, managedActivityIdleSince: null }]);
+});
+
 it('exposes structural occurrences to the owner and current grantees, and refuses another Account', async () => {
     const account = () => db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     const [owner, viewer, other] = await Promise.all([account(), account(), account()]);

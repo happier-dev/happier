@@ -36,6 +36,7 @@ import type { QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/
 import { PluginDomainChangeEntrySchema } from '@happier-dev/protocol/changes/pluginDomain';
 import { ManagedMachinePolicyChangeHintV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { ManagedWakeTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
+import { projectManagedActivityPresenceV1 } from '@happier-dev/protocol/machines/managed/activityDecisionV1';
 import { createActionExecuteFailureError, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { isProjectWorkspaceSyncOpenActionV1, isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
@@ -2999,7 +3000,8 @@ export class ApiMachineClient {
         // rides the content-free beat. Readers fetch exact activity (signed RPC, work summary) on demand.
         this.managedActivityPublicationCleanup = activity.subscribeChanges(change => {
             if (this.projectionSchedulingClosed || !this.socket?.connected) return;
-            this.socket.emit('machine-alive', { machineId: this.machine.id, time: Date.now(), ...change });
+            this.socket.emit('machine-alive', { machineId: this.machine.id, time: Date.now(), ...change,
+                managedActivity: projectManagedActivityPresenceV1(activity.getCurrentDecision()) });
         });
     }
 
@@ -7106,7 +7108,9 @@ export class ApiMachineClient {
             }
             const payload = {
                 machineId: this.machine.id,
-                time: Date.now()
+                time: Date.now(),
+                ...(this.lifecycleDependencies.managedActivity ? { managedActivity: projectManagedActivityPresenceV1(
+                    this.lifecycleDependencies.managedActivity.activity.getCurrentDecision()) } : {}),
             };
             if (process.env.DEBUG) { // too verbose for production
                 logger.debugLargeJson(`[API MACHINE] Emitting machine-alive`, payload);
