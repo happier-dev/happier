@@ -1,6 +1,8 @@
 export {
     ConversationProviderMessageObservationSourcesInputV1Schema,
+    ConversationProviderMessageObservationSourcesInputV1JsonSchema,
     ConversationProviderMessageObservationSourcesResultV1Schema,
+    ConversationProviderMessageObservationSourcesResultV1JsonSchema,
 } from './automationEvents.js';
 export type { ConversationProviderMessageObservationSourcesResultV1 } from './automationEvents.js';
 
@@ -191,9 +193,13 @@ export type {
 export {
     NOTIFICATION_DESTINATION_INPUT_TYPE_V1,
     NotificationDestinationSelectionV1Schema,
+    NotificationDestinationSelectionV1JsonSchema,
     ConversationNotificationDestinationV1Schema,
+    ConversationNotificationDestinationV1JsonSchema,
     ConversationNotificationDestinationSetupInputV1Schema,
+    ConversationNotificationDestinationSetupInputV1JsonSchema,
     ConversationNotificationDestinationSetupResultV1Schema,
+    ConversationNotificationDestinationSetupResultV1JsonSchema,
 } from './notifications.js';
 export type {
     ConversationNotificationDestinationV1,

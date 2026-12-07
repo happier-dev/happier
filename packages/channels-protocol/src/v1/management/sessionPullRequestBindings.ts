@@ -88,6 +88,7 @@ export const SessionPullRequestRelationsInputV1Schema = defineProtocolUnion([
   }, { policy: 'closed' }),
 ]);
 export type SessionPullRequestRelationsInputV1 = ReturnType<typeof SessionPullRequestRelationsInputV1Schema.parse>;
+export const SessionPullRequestRelationsInputV1JsonSchema = /* @__PURE__ */ (() => SessionPullRequestRelationsInputV1Schema.jsonSchema)();
 export const SessionPullRequestBindingInputV1Schema = defineProtocolUnion([
   defineProtocolObject({
     ...sessionPullRequestAttachFieldsV1, pullRequest: ConversationPullRequestV1Schema,
@@ -184,6 +185,8 @@ export const SessionPullRequestLinksResultV1Schema = defineProtocolObject({
   kind: defineProtocolLiteral('links'), completionFailures,
   ...sessionPullRequestLinksFieldsV1,
 }, { policy: 'closed' });
+export const SessionPullRequestLinksInputV1JsonSchema = /* @__PURE__ */ (() => SessionPullRequestLinksInputV1Schema.jsonSchema)();
+export const SessionPullRequestLinksResultV1JsonSchema = /* @__PURE__ */ (() => SessionPullRequestLinksResultV1Schema.jsonSchema)();
 
 export const SessionPullRequestBindingResultV1Schema = defineProtocolUnion([
   defineProtocolObject({ kind: defineProtocolLiteral('attached'), bindingId: ConversationBindingIdV1ProtocolSchema, completionFailures }, { policy: 'closed' }),

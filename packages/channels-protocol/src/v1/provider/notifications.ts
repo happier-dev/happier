@@ -32,3 +32,8 @@ export const ConversationNotificationDestinationSetupResultV1Schema = defineProt
     defineProtocolObject({ kind: defineProtocolLiteral('unavailable'), reason: defineProtocolString({ minLength: 1 }) }, { policy: 'closed' }),
 ]);
 export type ConversationNotificationDestinationSetupResultV1 = ReturnType<typeof ConversationNotificationDestinationSetupResultV1Schema.parse>;
+
+export const ConversationNotificationDestinationV1JsonSchema = /* @__PURE__ */ (() => ConversationNotificationDestinationV1Schema.jsonSchema)();
+export const NotificationDestinationSelectionV1JsonSchema = /* @__PURE__ */ (() => NotificationDestinationSelectionV1Schema.jsonSchema)();
+export const ConversationNotificationDestinationSetupInputV1JsonSchema = /* @__PURE__ */ (() => ConversationNotificationDestinationSetupInputV1Schema.jsonSchema)();
+export const ConversationNotificationDestinationSetupResultV1JsonSchema = /* @__PURE__ */ (() => ConversationNotificationDestinationSetupResultV1Schema.jsonSchema)();

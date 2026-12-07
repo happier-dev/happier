@@ -162,6 +162,7 @@ import type {
     ConversationProviderSetupResultV1,
 } from '@happier-dev/channels-protocol/v1';
 import type { ContributionAdmittedEntry, TargetedContributionPointRef } from '@happier-dev/plugin-sdk/contributions';
+import { defineProtocolString, type ProtocolComposableSchema } from '@happier-dev/plugin-sdk/protocol';
 
 type AdmittedCompletion = ContributionAdmittedEntry<{}, {}>;
 type CompletionPoint = TargetedContributionPointRef<AdmittedCompletion>;
@@ -184,9 +185,11 @@ type V1ProviderContributionConformance = import('@happier-dev/channels-protocol/
 const json: ConversationJsonValueV1 = {
     consumer: ['only declared public dependencies'],
 };
+const schema: ProtocolComposableSchema<string | null | undefined> = defineProtocolString().nullable().optional();
 
 export type ChannelsProtocolExternalConsumerProof = readonly [
     typeof json,
+    typeof schema,
     ConversationProviderSetupResultV1,
     RootContributionPoint,
     V1ContributionProtocol,
@@ -202,7 +205,7 @@ export type ChannelsProtocolExternalConsumerProof = readonly [
 }
 
 describe('Channels SDK schema closure', () => {
-    it('consumes the emitted public SDK protocol boundary for isolated consumers', async () => {
+    it('omits retired authoring constructs from the emitted public SDK protocol boundary', async () => {
         const consumerRoot = await mkdtemp(join(tmpdir(), 'happier-channels-protocol-sdk-boundary-'));
         try {
             await installPublicSdkBoundary(consumerRoot);
@@ -216,9 +219,6 @@ describe('Channels SDK schema closure', () => {
                 'protocolFacade.d.ts',
             ), 'utf8');
 
-            expect(declaration).toContain('export interface ProtocolComposableSchema<');
-            expect(declaration).toContain('optional(): ProtocolComposableSchema<');
-            expect(declaration).toContain('nullable(): ProtocolComposableSchema<');
             for (const retired of [
                 'adoptProtocolSchema',
                 'defineProtocolSchema',

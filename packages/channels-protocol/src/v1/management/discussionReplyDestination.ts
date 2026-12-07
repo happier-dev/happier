@@ -11,3 +11,5 @@ export const DiscussionReplyDestinationResultV1Schema = defineProtocolUnion([
   }, { policy: 'closed' }),
 ]);
 export type DiscussionReplyDestinationResultV1 = ReturnType<typeof DiscussionReplyDestinationResultV1Schema.parse>;
+export const DiscussionReplyDestinationInputV1JsonSchema = /* @__PURE__ */ (() => DiscussionReplyDestinationInputV1Schema.jsonSchema)();
+export const DiscussionReplyDestinationResultV1JsonSchema = /* @__PURE__ */ (() => DiscussionReplyDestinationResultV1Schema.jsonSchema)();

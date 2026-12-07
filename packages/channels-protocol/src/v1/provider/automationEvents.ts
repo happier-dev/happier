@@ -28,6 +28,8 @@ export const ConversationProviderMessageObservationSourcesResultV1Schema = defin
 export type ConversationProviderMessageObservationSourcesResultV1 = ReturnType<
     typeof ConversationProviderMessageObservationSourcesResultV1Schema.parse
 >;
+export const ConversationProviderMessageObservationSourcesInputV1JsonSchema = /* @__PURE__ */ (() => ConversationProviderMessageObservationSourcesInputV1Schema.jsonSchema)();
+export const ConversationProviderMessageObservationSourcesResultV1JsonSchema = /* @__PURE__ */ (() => ConversationProviderMessageObservationSourcesResultV1Schema.jsonSchema)();
 
 const conversationOccurrenceIdV1 = defineProtocolUtf8String({
     maxUtf8Bytes: MAX_CONVERSATION_OCCURRENCE_ID_UTF8_BYTES,

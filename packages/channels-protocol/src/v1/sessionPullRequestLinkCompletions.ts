@@ -32,6 +32,7 @@ export const SessionPullRequestLinkCompletionResultV1Schema = defineProtocolUnio
 ]);
 export type SessionPullRequestLinkCompletionResultV1 = ReturnType<typeof SessionPullRequestLinkCompletionResultV1Schema.parse>;
 export const SessionPullRequestLinkCompletionInputV1JsonSchema = /* @__PURE__ */ (() => SessionPullRequestLinkCompletionInputV1Schema.jsonSchema)();
+export const SessionPullRequestLinkCompletionFailureV1JsonSchema = /* @__PURE__ */ (() => SessionPullRequestLinkCompletionFailureV1Schema.jsonSchema)();
 export const SessionPullRequestLinkCompletionResultV1JsonSchema = /* @__PURE__ */ (() => SessionPullRequestLinkCompletionResultV1Schema.jsonSchema)();
 
 const operations = {
