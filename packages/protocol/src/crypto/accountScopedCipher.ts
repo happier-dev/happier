@@ -202,7 +202,8 @@ const derivedMachineKeyByMaterial = new WeakMap<AccountScopedCryptoMaterial, Rea
  * zeroing the credential or the retained derivation other readers share.
  */
 export function resolveAccountContentSecretKey(material: AccountScopedCryptoMaterial): Uint8Array {
-  return resolveSharedAccountContentSecretKey(material).slice();
+  // Buffer.slice() returns a view into the credential. Always allocate a plain byte copy.
+  return new Uint8Array(resolveSharedAccountContentSecretKey(material));
 }
 
 function resolveSharedAccountContentSecretKey(material: AccountScopedCryptoMaterial): Uint8Array {
