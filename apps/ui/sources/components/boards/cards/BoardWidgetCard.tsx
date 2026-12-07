@@ -14,6 +14,7 @@ import { useWidgetFrameSurfaceDefault } from '@/components/widgets/frame/useWidg
 import { buildWidgetDefinitionActions, buildWidgetFrameStyleActions, buildWidgetInstanceActions, buildWidgetMoveActions, buildWidgetSizeActions, orderWidgetMenu, WIDGET_MENU_MAX_HEIGHT_PX } from '@/components/widgets/frame/widgetFrameMenu';
 import { renderWidgetSizeMenuSection, stepWidgetSizeControl, type WidgetSizeControl } from '@/components/widgets/frame/WidgetSizeControl';
 import { useWidgetInputsEditor } from '@/components/widgets/surface/useWidgetInputsEditor';
+import { widgetGroupSurfaceContext } from '@/components/widgets/surface/widgetSurfaceSetup';
 import { useWidgetDefinitionFlows } from '@/components/widgets/definitions/useWidgetDefinitionFlows';
 import { useWidgetInstanceBindingLabel } from '@/components/widgets/surface/useWidgetInstanceBindingLabel';
 import { WidgetSurface } from '@/components/widgets/surface/WidgetSurface';
@@ -41,6 +42,7 @@ const ALWAYS_OVERFLOW = Number.POSITIVE_INFINITY;
 export type BoardWidgetCardProps = Readonly<{
     boardId: string;
     placement: WorkBoardWidgetPlacementV1;
+    boardContext?: WidgetInputBindingsV1;
     /** Runtime routing from the Board's current binding, never its retained placement label. */
     scope: WidgetSurfaceRefV1 | null;
     admittedViewer?: ServerAccountScope;
@@ -84,8 +86,10 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
         if (outcome.status === 'pending') return { ok: true as const, approvalPending: true as const };
         return outcome.status === 'applied' ? { ok: true as const } : { ok: false as const, message: t('widgetAdd.saveFailed') };
     }, [edit]);
+    const surfaceContext = React.useMemo(() => widgetGroupSurfaceContext(NO_CONTEXT, props.boardContext, undefined, scope?.owner),
+        [props.boardContext, scope?.owner]);
     const inputs = useWidgetInputsEditor({
-        instance, candidate, scope, context: NO_CONTEXT, audience: 'personal', setInputs, testID: props.testID,
+        instance, candidate, scope, context: surfaceContext, audience: 'personal', setInputs, testID: props.testID,
     });
     const definition = useWidgetDefinitionFlows({ instance, scope, admittedViewer, anchorRef: inputs.anchorRef, editInputs: inputs.editInputs, testID: props.testID });
     const title = resolveWidgetInstanceTitle(instance, candidate);
@@ -148,7 +152,8 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
                 instance={instance}
                 descriptor={candidate}
                 providedContext={NO_CONTEXT}
-                recordRevision={stableJsonStringify(instance)}
+                groupBindings={props.boardContext}
+                recordRevision={stableJsonStringify({ instance, context: props.boardContext })}
                 presentation="content"
                 size={size}
                 appRuntime={appRuntime}
@@ -157,7 +162,7 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
                 testID={`${props.testID}.widget`}
             /></View>
         ) : <View testID={`${props.testID}.deferred`} style={{ minHeight: bodyHeight }} />,
-    }), [admittedViewer, othersCanWrite, appRuntime, bodyHeight, candidate, inputs.onRepairInputs, instance, onBodyLayout, onDefinitionRead, props.active, props.testID, scope, size]);
+    }), [admittedViewer, othersCanWrite, appRuntime, bodyHeight, candidate, inputs.onRepairInputs, instance, onBodyLayout, onDefinitionRead, props.active, props.testID, scope, size, props.boardContext]);
 
     return (
         <>

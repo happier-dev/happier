@@ -103,7 +103,8 @@ export function createWidgetInputActionDepsV1(account: LazyActionAccountContext 
         account.assertCurrent();
         request.signal?.throwIfAborted();
         return isCurrent() && read.success && sameStrictJsonValue(read.data.surface, request.ref.surface)
-            ? findWidgetLayoutParentV1(read.data.items ?? [], request.ref.instanceId)?.context : undefined;
+            ? (request.ref.surface.owner.kind === 'workBoard' ? read.data.context
+                : findWidgetLayoutParentV1(read.data.items ?? [], request.ref.instanceId)?.context) : undefined;
     };
     const readContext = (request: Request): Readonly<Record<string, readonly JsonValue[]>> => {
         account.assertCurrent();

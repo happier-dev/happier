@@ -21,10 +21,12 @@ import { AppShellPluginUiProjectionValueProvider, type AppShellPluginUiProjectio
 import { UniversalSearchRuntimeProvider } from '@/components/appShell/search/UniversalSearchRuntimeContext';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { NearViewportWindow } from '@/components/widgets/NearViewportWindow';
+import { WidgetSetupPopover } from '@/components/widgets/add/WidgetSetupPopover';
 
 import { BoardByStatus } from './byStatus/BoardByStatus';
 import { BoardCanvas, type BoardCanvasWidget, type BoardCanvasWidgetRender } from './canvas/BoardCanvas';
 import { BoardWidgetCard } from './cards/BoardWidgetCard';
+import { BoardWidgetFilters } from './header/BoardWidgetFilters';
 import type { BoardCard } from './model/boardCards';
 import { BOARD_CANVAS_METRICS } from './model/boardCanvasGeometry';
 import { projectBoardMembership } from './model/boardMembership';
@@ -136,6 +138,35 @@ function flatStyle(style: unknown): Record<string, unknown> {
 }
 
 describe('WorkBoard widgets', () => {
+    it('offers the Board filter value to a following widget input', async () => {
+        const placed = placement({ ...copy('filtered'), bindings: { branch: { kind: 'context', slot: 'branch' } } });
+        const b = boardStore(boardWith([placed]));
+        await b.store.refresh();
+        const screen = await renderScreen(<BoardWidgetCard boardId="b1" placement={placed} scope={surface}
+            boardContext={{ branch: { kind: 'value', value: 'release' } }} descriptor={CHECKS} size={placed.size}
+            index={0} count={1} dispatch={b.store.queue.dispatch} active={false} testID="board-widget:filtered" />, { wrapper: Wrapper });
+        const actions = (screen.tree.findAll(node => (node.props as { overflowTriggerTestID?: string }).overflowTriggerTestID === 'board-widget:filtered.menu')
+            .at(-1)?.props as { actions: ReadonlyArray<{ id: string; onPress: () => void }> }).actions;
+        await act(async () => { actions.find(action => action.id === 'editInputs')!.onPress(); });
+        const popover = screen.tree.findAll(node => node.type === WidgetSetupPopover).at(-1);
+        expect(popover).toBeDefined();
+        const setup = (popover!.props as React.ComponentProps<typeof WidgetSetupPopover>).setup();
+        expect(setup.resolve(setup.initial)).toMatchObject({ status: 'ready', input: { branch: 'release' } });
+    });
+    it('saves a Board filter through the Board Action writer without rewriting its widget', async () => {
+        const placed = placement({ ...copy('filtered'), bindings: { branch: { kind: 'context', slot: 'branch' } } });
+        const b = boardStore(boardWith([placed]));
+        await b.store.refresh();
+        const screen = await renderScreen(<BoardWidgetFilters board={b.board()} scope={surface} candidates={[CHECKS]}
+            dispatch={b.store.queue.dispatch} />, { wrapper: Wrapper });
+        await screen.pressByTestIdAsync('board-filters:b1.edit');
+        const popover = screen.tree.findAll(node => node.type === WidgetSetupPopover).at(-1);
+        expect(popover).toBeDefined();
+        const setup = (popover!.props as React.ComponentProps<typeof WidgetSetupPopover>).setup();
+        await act(async () => { expect(await setup.submit({ bindings: { branch: { kind: 'value', value: 'release' } } })).toMatchObject({ ok: true }); });
+        await vi.waitFor(() => expect(b.board().context).toEqual({ branch: { kind: 'value', value: 'release' } }));
+        expect(b.board().widgets?.[0]?.instance.bindings).toEqual(placed.instance.bindings);
+    });
     it.each(['canvas', 'status'] as const)('windows a data-sized widget body on the physical %s Board', async view => {
         const placed = placement(copy('windowed'));
         const board = boardWith([placed], { [keyOf(placed)]: { x: 0, y: 0 } });

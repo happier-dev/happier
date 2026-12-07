@@ -61,7 +61,8 @@ export function createCliWidgetInputActionDepsV1(input: Readonly<{
                 const read = WidgetSurfaceReadV1Schema.safeParse(admitted.read ?? await port.read(request.ref.surface, request.context, request.signal));
                 request.signal?.throwIfAborted();
                 return read.success && sameStrictJsonValue(read.data.surface, request.ref.surface)
-                    ? findWidgetLayoutParentV1(read.data.items ?? [], request.ref.instanceId)?.context : undefined;
+                    ? (request.ref.surface.owner.kind === 'workBoard' ? read.data.context
+                        : findWidgetLayoutParentV1(read.data.items ?? [], request.ref.instanceId)?.context) : undefined;
             })();
             groupBindings.set(request, pending);
         }

@@ -3491,19 +3491,6 @@ export type ActionDtoShape_108ed675a8d173e8 = [
 export type ActionDtoShape_1092bfefd556d52d = [
     undefined | ActionDtoShape_6dd10ee298105ca0
 ][0];
-export type ActionDtoShape_1099ae71ec2b3cb0 = [
-    {
-        id: string;
-        name: string;
-        source: Readonly<ActionDtoShape_a68cdb42e6946eff>;
-        mode: 'by_status' | 'canvas';
-        snap: boolean;
-        positionsByItemRef: Readonly<Record<string, Readonly<ActionDtoShape_0ae590b8e36ac85e>>>;
-        pinnedInSessions: boolean;
-        widgets?: ActionDtoShape_016ab76c387c3592;
-        itemOrder?: readonly string[] | undefined;
-    }
-][0];
 export type ActionDtoShape_109cfc41ac920f95 = [
     {
         path: string;
@@ -9538,6 +9525,20 @@ export type ActionDtoShape_2e2d2cf8c422452c = [
     {
         totalBytes: number;
         availableBytes: number;
+    }
+][0];
+export type ActionDtoShape_2e2dcad4eea4a7a9 = [
+    {
+        id: string;
+        name: string;
+        source: Readonly<ActionDtoShape_a68cdb42e6946eff>;
+        mode: 'by_status' | 'canvas';
+        snap: boolean;
+        positionsByItemRef: Readonly<Record<string, Readonly<ActionDtoShape_0ae590b8e36ac85e>>>;
+        pinnedInSessions: boolean;
+        widgets?: ActionDtoShape_016ab76c387c3592;
+        context?: ActionDtoShape_3c18fe90e8d54245;
+        itemOrder?: readonly string[] | undefined;
     }
 ][0];
 export type ActionDtoShape_2e34dc1a7472a43a = [

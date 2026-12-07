@@ -331,7 +331,7 @@ export const USE_CASES: UseCaseRecord[] = [
             {
                 slug: '/features/boards',
                 label: 'Boards & widgets',
-                why: 'Organize parallel branches on Kanban or freeform boards with live status cards.',
+                why: 'Organize parallel branches on Kanban or freeform boards with live status cards and shared widget filters.',
                 icon: 'apps',
             },
             {
@@ -1950,7 +1950,7 @@ export const USE_CASES: UseCaseRecord[] = [
                 title: 'Run the whole loop on your own machines.',
                 text: 'Design, Insights, and Growth are MIT-licensed and run on your own machines at no cost, with Insights and Growth history stored in local SQLite by default. Run schedules and crawls on your own always-on computer or server.',
                 points: [
-                    'Scheduled posts run from your chosen machine or, with your consent, from Home for a Cloud-placed site.',
+                    'Scheduled posts and Search Console sync can run from Home for a Cloud-placed site when you opt in, or from your chosen machine.',
                     'Search Console and DataForSEO use your own credentials.',
                     'Happier’s PostHog and Sentry integrations stay right beside Insights.',
                 ],

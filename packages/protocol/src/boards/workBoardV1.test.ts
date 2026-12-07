@@ -369,4 +369,27 @@ describe('WorkBoardV1', () => {
         expect(next.positionsByItemRef).toEqual({ [key]: { x: 10, y: 20 } });
     });
 
+    it('persists Board inputs and replays partial and reset edits through the Board owner', () => {
+        const base = boardsWith(createWorkBoardV1({ id: 'b1', name: 'Metrics' }));
+        const set = WorkBoardIntentV1Schema.parse({ kind: 'board_inputs', boardId: 'b1', bindings: {
+            period: { kind: 'value', value: 'last_30_days' }, environment: { kind: 'value', value: 'production' },
+        } });
+        const first = applied(applyWorkBoardIntentV1(base, set));
+        const persisted = WorkBoardsV1Schema.parse(JSON.parse(JSON.stringify(first)));
+        expect(persisted.boards[0]?.context).toEqual({
+            period: { kind: 'value', value: 'last_30_days' }, environment: { kind: 'value', value: 'production' },
+        });
+        const changed = applied(applyWorkBoardIntentV1(persisted, WorkBoardIntentV1Schema.parse({
+            kind: 'board_inputs', boardId: 'b1', bindings: { period: { kind: 'value', value: 'last_7_days' } }, paths: ['period'],
+        })));
+        expect(changed.boards[0]?.context).toEqual({
+            period: { kind: 'value', value: 'last_7_days' }, environment: { kind: 'value', value: 'production' },
+        });
+        const reset = applied(applyWorkBoardIntentV1(changed, WorkBoardIntentV1Schema.parse({
+            kind: 'board_inputs_reset', boardId: 'b1', paths: ['period'],
+        })));
+        expect(reset.boards[0]?.context).toEqual({ environment: { kind: 'value', value: 'production' } });
+        expect(WorkBoardsV1Schema.parse({ v: 1, boards: [createWorkBoardV1({ id: 'old', name: 'Old' })] }).boards[0]?.context).toBeUndefined();
+    });
+
 });

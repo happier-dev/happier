@@ -44,6 +44,7 @@ import { BoardCanvas, type BoardCanvasLayoutSnapshot, type BoardCanvasWidget, ty
 import { BoardWidgetCard } from './cards/BoardWidgetCard';
 import { AddToBoardButton, AddToBoardPopover } from './header/AddToBoardPopover';
 import { BoardSettingsButton } from './header/BoardSettingsPopover';
+import { BoardWidgetFilters } from './header/BoardWidgetFilters';
 import { countBoardCardsNeedingYou, describeBoardItemCount, describeBoardNeedYouCount, hasWorkBoardContent, type BoardCard } from './model/boardCards';
 import { describeBoardSources } from './model/boardSourcePresentation';
 import { resolveBoardPruneMembership, type BoardUndeterminedMembership } from './model/boardMembership';
@@ -362,6 +363,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
         <BoardWidgetCard
             boardId={board.id}
             placement={widget.placement}
+            boardContext={board.context}
             scope={widgetSurface}
             admittedViewer={admittedViewer}
             othersCanWrite={boardOthersCanWrite}
@@ -375,7 +377,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
             fresh={arrivals.arrived.has(widget.placement.instance.id)}
             testID={`board-widget:${widget.placement.instance.id}`}
         />
-    ), [admittedViewer, arrivals.arrived, board.id, boardOthersCanWrite, dispatchIntent, routeFocused, widgetDescriptors, widgetSurface, widgets]);
+    ), [admittedViewer, arrivals.arrived, board.id, board.context, boardOthersCanWrite, dispatchIntent, routeFocused, widgetDescriptors, widgetSurface, widgets]);
 
     const onRemoveItem = React.useCallback((ref: BoardItemRefV1) => {
         dispatch({
@@ -459,6 +461,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
                 open={addOpen}
                 onOpenChange={setAddOpen}
             />
+            <BoardWidgetFilters board={board} scope={widgetSurface} candidates={widgetDescriptors} dispatch={dispatchIntent} />
             {/* The Board's state lines stand on the cards' edge, one inset for all of them (F9). */}
             <View style={styles.lines}>
                 <BoardReadState boardId={board.id} retained />

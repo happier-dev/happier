@@ -265,6 +265,7 @@ export type WidgetPlacementV1 = z.infer<typeof WidgetPlacementV1Schema>;
 export const WidgetSurfaceReadV1Schema: z.ZodMiniObject<{
     surface: typeof WidgetSurfaceRefV1Schema;
     instances: z.ZodMiniArray<typeof WidgetPlacementV1Schema>;
+    context: z.ZodMiniOptional<typeof WidgetInputBindingsV1Schema>;
     canEdit: z.ZodMiniBoolean<boolean>;
     items: z.ZodMiniOptional<typeof WidgetLayoutItemsV1Schema>;
     preset: z.ZodMiniOptional<typeof WidgetAreaPresetStateV1Schema>;
@@ -279,6 +280,8 @@ export const WidgetSurfaceReadV1Schema: z.ZodMiniObject<{
     }, z.core.$strict>>;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   surface: WidgetSurfaceRefV1Schema, instances: z.array(WidgetPlacementV1Schema), canEdit: z.boolean(),
+  /** Shared group-style inputs supplied by a WorkBoard's admitted document. */
+  context: z.optional(WidgetInputBindingsV1Schema),
   items: z.optional(WidgetLayoutItemsV1Schema),
   preset: z.optional(WidgetAreaPresetStateV1Schema),
   state: z.optional(z.enum(['missing', 'present'])), isShared: z.optional(z.boolean()),

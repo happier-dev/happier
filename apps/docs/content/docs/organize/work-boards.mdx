@@ -38,6 +38,12 @@ save operations as work cards, with widths of one or two card columns.
 The unreleased layout-group contract applies to Home and personal page areas;
 WorkBoards continue to arrange individual widgets beside work cards.
 
+In current 0.3 development source, the filter bar above the Board lets you set
+inputs shared by its widgets. A widget input set to follow a Board input uses
+the value selected there; changing that filter updates every widget that follows
+it. A widget with its own input value keeps that value. Board filters are saved
+with the Board, so reopening it restores the selections.
+
 Sources can be combined. The same item appears once even if it matches a source
 and was also added by hand. Removing a hand-picked item does not remove it while
 an automatic source still includes it. Change that source or its filter if you
