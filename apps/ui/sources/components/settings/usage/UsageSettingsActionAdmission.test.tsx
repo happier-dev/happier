@@ -28,6 +28,7 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOrigin
 
 const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
 const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+const { useCurrentUiContextLocalCommands } = await import('@/components/appShell/currentUiContext/CurrentUiContextCommands');
 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
 const { ACTION_ID_FAMILIES_V1 } = await import('@happier-dev/protocol/actions/actionIds');
 const { renderHook } = await import('@/dev/testkit/hooks/renderHook');
@@ -81,6 +82,11 @@ let serverId: string;
 let raw: Record<string, unknown>;
 let version: number;
 let mountedReader: ReturnType<typeof useOptionalCurrentUiContextReader> = null;
+function ForegroundPickerControl() {
+    useCurrentUiContextLocalCommands([{ key: 'dismiss', title: 'Dismiss picker', invoke: () => {} }], { foregroundOverlay: true });
+    return null;
+}
+
 function CaptureCommands() {
     mountedReader = useOptionalCurrentUiContextReader();
     return null;
@@ -774,6 +780,36 @@ describe('Usage settings UI Action admission', () => {
             await invoke.unmount();
             await screen.unmount();
         }
+    });
+
+    it('opens the pool reason from the foreground model picker', async () => {
+        const entry = createResolvedAgentCatalogEntryFixture({ agentId: 'claude' });
+        const declaration = entry.connectedAccounts[0]!;
+        expect(entry.identity).toBeTruthy();
+        expect(declaration).toBeTruthy();
+        applyConnectedAccountCatalogSnapshot({ serverId, accountId: 'usage-account' }, 'purposes', {
+            status: 'ready', revision: 1,
+            record: { key: 'purposes', value: { v: 1, bindings: [{
+                purpose: { consumer: entry.identity!, purpose: declaration.purpose },
+                target: { kind: 'group', service: declaration.service, groupId: 'fallbacks' },
+            }] } },
+        }, true);
+        const credentials = await TokenStorage.getCredentialsForServerUrl('https://usage-settings.test');
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><ForegroundPickerControl /><SessionModelRoutingHint entry={entry} machineId={null} /></InjectedAuthProvider>);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('session-model-routing-hint.hide')).toBeTruthy());
+
+        const reason = t('usage.board.plans.pooledValueMissingWitness');
+        const details = 'session-model-routing-hint.pooledValueDetails-header';
+        const estimateSlots = () => screen.findAll(node => typeof node.type === 'string'
+            && /pooledUnusedValue|pooledEstimate/.test(node.props.testID ?? ''));
+        expect(estimateSlots()).toHaveLength(0);
+        expect(screen.getTextContent()).not.toContain(reason);
+        await screen.pressByTestIdAsync(details);
+        expect(screen.getTextContent()).toContain(reason);
+        expect(estimateSlots()).toHaveLength(0);
+        await screen.pressByTestIdAsync(details);
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(details)?.props.accessibilityState?.expanded).toBe(false));
+        await screen.unmount();
     });
 
     it('restores the picker hint after cancel and persists its hide only after confirmation', async () => {

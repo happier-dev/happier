@@ -734,7 +734,8 @@ export function UsagePlanDisclosure(
   React.useEffect(() => expanded && props.loadExactHistory ? acquireExactHistory?.() : undefined,
     [expanded, props.loadExactHistory, acquireExactHistory]);
   const name = props.name ?? props.title;
-  const toggle = useUsageDisclosureCommand(name, expanded, () => setExpanded(value => !value));
+  const toggle = () => setExpanded(value => !value);
+  useUsageDisclosureCommand(name, expanded, toggle);
   return (
     <ExpandableItem
       testID={props.testID}
