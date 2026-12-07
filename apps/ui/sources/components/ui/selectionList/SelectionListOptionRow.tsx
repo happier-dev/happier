@@ -558,6 +558,10 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
   const roster = React.useContext(SelectionListRosterContext);
   const rosterMark = roster && rowMark === 'check' && rightAccessory !== undefined && !isCard
     ? renderSelectionListAccessory(props.option.rosterMark) : undefined;
+  // A row's trailing facts and its selected check are never cut; the label gives way instead, until they would take
+  // more than their share of the row (a phone): then they move beneath the label (the shared row rule). A roster's
+  // columns stand under its header's captions, so they and the check keep the name's line at any width.
+  const accessoryLayout = !isCard && rightAccessory !== undefined && !roster ? 'adaptive' : undefined;
   const rowRightAccessory = rosterMark != null ? (
       <View style={selectedMarkStyles.accessoryWithMark}>
         {rightAccessory}
@@ -685,7 +689,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
           icon={icon}
           rightElement={itemRightElement}
           accessoryMaxWidth="row"
-          accessoryLayout={!isCard && rightAccessory !== undefined ? 'adaptive' : undefined}
+          accessoryLayout={accessoryLayout}
           rightElementOutsidePressable={
             !isCard && rightAccessoryOutsidePressable
           }
@@ -783,11 +787,8 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
         subtitleEllipsizeMode={props.option.subtitleEllipsizeMode}
         icon={icon}
         rightElement={itemRightElement}
-        // A row's trailing facts and its selected check are never cut; the label gives way instead, until they
-        // would take more than their share of the row (a phone): then they move beneath the label (the shared row
-        // rule), so the name and its facts keep their lines.
         accessoryMaxWidth="row"
-        accessoryLayout={!isCard && rightAccessory !== undefined ? 'adaptive' : undefined}
+        accessoryLayout={accessoryLayout}
         rightElementOutsidePressable={
           !isCard && rightAccessoryOutsidePressable
         }
