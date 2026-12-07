@@ -18,12 +18,12 @@ import { computeExternalActionRequestEnvelopeDigestV1, isExternalActionAuthoriza
 
 import { getActionDefinitionForCatalogSurface } from '../actionCatalog.js';
 import { DEPLOYMENT_ACTION_IDS_V1, DEPLOYMENT_SUGGESTION_ACTION_IDS_V1,
-  DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
+  DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, isDeploymentActionIdV1, isDeploymentTransportActionIdV1 } from '../../deployments/deploymentActionIdsV1.js';
+import { getActionRequiredServerFeatureId } from '../actionRequiredServerFeature.js';
 
 const DEPLOYMENT_DISCOVERY_ACTION_IDS = [
   ...DEPLOYMENT_ACTION_IDS_V1,
   ...DEPLOYMENT_SUGGESTION_ACTION_IDS_V1,
-  DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1,
 ] as const;
 
 describe('Deployment Action discovery', () => {
@@ -945,5 +945,113 @@ describe('Deployment Action front door', () => {
       expect(await executor.execute(id, input, { surface: 'ui', serverId: 'home',
         authority: 'present_user' })).toEqual({ ok: true, result: expected });
     }
+  });
+
+  it('includes deployments.targets.check in DEPLOYMENT_ACTION_IDS_V1 as a specialized non-transport action with inputHints', () => {
+    expect(DEPLOYMENT_ACTION_IDS_V1).toContain(DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1);
+    expect(isDeploymentActionIdV1(DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1)).toBe(true);
+    expect(isDeploymentTransportActionIdV1(DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1)).toBe(false);
+    expect(getActionRequiredServerFeatureId(DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1)).toBe('deployments');
+    const spec = getActionSpec(DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1);
+    const hintPaths = spec.inputHints?.fields.map(field => field.path) ?? [];
+    expect(hintPaths).toEqual(expect.arrayContaining([
+      'serverId', 'projectSourceId', 'environmentId', 'target', 'fields', 'controllerMachineId', 'credentialRef', 'hostedCredential',
+    ]));
+  });
+
+  it('surfaces permission-changing update fields and rollout deploy fields on approval review cards', () => {
+    const updateSpec = getActionSpec('deployments.environments.update');
+    const updateHintPaths = updateSpec.inputHints?.fields.map(field => field.path) ?? [];
+    expect(updateHintPaths).toEqual(expect.arrayContaining([
+      'patch.deployerMode',
+      'patch.deployerPrincipals',
+      'patch.dataEditorMode',
+      'patch.dataEditors',
+      'patch.dataAgentAccess',
+    ]));
+    const deploySpec = getActionSpec('deployments.deploy');
+    const deployHintPaths = deploySpec.inputHints?.fields.map(field => field.path) ?? [];
+    expect(deployHintPaths).toEqual(expect.arrayContaining([
+      'sha', 'onFailure', 'sourceMethod', 'whenBusy', 'services',
+    ]));
+
+    const updatePresentation = describeApprovalActionFields({
+      actionId: 'deployments.environments.update',
+      actionArgs: {
+        serverId: 'home',
+        environmentId: 'env-1',
+        expectedRevision: 2,
+        patch: {
+          deployerMode: 'selected',
+          deployerPrincipals: [{ kind: 'account', accountId: 'acc-2' }],
+          dataEditorMode: 'selected',
+          dataEditors: [{ kind: 'account', accountId: 'acc-3' }],
+          dataAgentAccess: 'write',
+        },
+      },
+    });
+    const updatePaths = updatePresentation.rows
+      .filter(row => row.kind === 'value' && row.technical !== true)
+      .map(row => row.path);
+    expect(updatePaths).toEqual(expect.arrayContaining([
+      'patch.deployerMode',
+      'patch.deployerPrincipals',
+      'patch.dataEditorMode',
+      'patch.dataEditors',
+      'patch.dataAgentAccess',
+    ]));
+
+    const deployPresentation = describeApprovalActionFields({
+      actionId: 'deployments.deploy',
+      actionArgs: {
+        serverId: 'home',
+        environmentId: 'env-1',
+        targetLinkId: 'link-1',
+        requestKey: 'req-1',
+        sha: 'a'.repeat(40),
+        onFailure: 'keepPartial',
+        sourceMethod: 'upload',
+        whenBusy: 'supersede',
+        services: ['web'],
+      },
+    });
+    const deployPaths = deployPresentation.rows
+      .filter(row => row.kind === 'value' && row.technical !== true)
+      .map(row => row.path);
+    expect(deployPaths).toEqual(expect.arrayContaining([
+      'sha', 'onFailure', 'sourceMethod', 'whenBusy', 'services',
+    ]));
+  });
+
+  it('uses provider-agnostic operationReentry and telemetry collector copy in core deployment specs', () => {
+    const linkSpec = getActionSpec('deployments.targets.link');
+    const baseSnapshot = {
+      v: 1,
+      operationId: 'op-1',
+      actionId: 'deployments.targets.link',
+      title: 'Link deployment target',
+      state: 'failed',
+      startedAtMs: 1,
+      updatedAtMs: 2,
+      cancellation: 'unsupported',
+      progress: { kind: 'indeterminate' },
+    } as unknown as Parameters<NonNullable<typeof linkSpec.operationReentry>>[0];
+    expect(linkSpec.operationReentry?.({
+      ...baseSnapshot,
+      error: { errorCode: 'provider_unavailable', error: 'Provider unavailable', effectAttempted: false },
+    })).toBe('freshEquivalentInput');
+    expect(linkSpec.operationReentry?.({
+      ...baseSnapshot,
+      error: { errorCode: 'provider_unavailable', error: 'Provider unavailable', effectAttempted: true },
+    })).toBe('replay');
+    expect(linkSpec.operationReentry?.({
+      ...baseSnapshot,
+      error: { errorCode: 'provider_unavailable', error: 'Provider unavailable' },
+    })).toBe('replay');
+
+    const telemetrySpec = getActionSpec('deployments.environments.telemetry.set');
+    const collectorDomainHint = telemetrySpec.inputHints?.fields.find(field => field.path === 'publicCollectorDomain');
+    expect(collectorDomainHint?.title).toBeDefined();
+    expect(collectorDomainHint?.title).not.toMatch(/Vercel|Cloudflare/i);
   });
 });

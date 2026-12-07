@@ -644,7 +644,7 @@ describe('deployment children retain their controller Action authority', () => {
 
     it('classifies every deployment root and admits its generated declared read demands only inside its scope', async () => {
         // Target Check is an Account-placed read with its own delegated preparation purpose.
-        expect([...DEPLOYMENT_ACTION_IDS_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1].sort())
+        expect([...DEPLOYMENT_ACTION_IDS_V1].sort())
             .toEqual(DEPLOYMENT_ACTION_SPECS_V1.map(spec => spec.id).sort());
         const f = await fixture('account', 'account', { templateRoot: true });
         const foreign = await fixture();

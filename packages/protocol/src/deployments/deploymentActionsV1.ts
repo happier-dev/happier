@@ -29,8 +29,10 @@ import { DeploymentTargetUnlinkInputV1Schema, DeploymentTeardownDispositionV1Sch
 export { DEPLOYMENT_TEARDOWN_STEPS_V1, DeploymentTeardownStepV1Schema, DeploymentTargetUnlinkInputV1Schema, DeploymentTeardownReasonV1Schema, DeploymentTeardownDispositionV1Schema, DeploymentTeardownInputV1Schema, DeploymentDataCreationReferenceV1Schema, DeploymentTeardownIntentInputV1Schema, DeploymentTeardownDetachInputV1Schema, DeploymentTeardownNothingDeployedInputV1Schema, DeploymentTeardownPreparedInputV1Schema, DeploymentTeardownAuthoredInputV1Schema, DeploymentTeardownActionInputV1Schema, DeploymentTeardownAdmissionInputV1Schema, DeploymentTeardownActionAdmissionInputV1Schema, type DeploymentTargetUnlinkInputV1, type DeploymentDataCreationReferenceV1, type DeploymentTeardownIntentInputV1, type DeploymentTeardownNothingDeployedInputV1, type DeploymentTeardownPreparedInputV1, type DeploymentTeardownAuthoredInputV1, type DeploymentTeardownActionInputV1, type DeploymentTeardownInputV1, type DeploymentTeardownAdmissionInputV1 } from './deploymentTeardownRequestV1.js';
 import { DeploymentEnvironmentCreateIntentInputV1Schema } from './deploymentTemplateInstantiationV1.js';
 export { DeploymentEnvironmentCreateIntentInputV1Schema, type DeploymentEnvironmentCreateIntentInputV1 } from './deploymentTemplateInstantiationV1.js';
+import { DeploymentTelemetryFunnelV1Schema } from './deploymentTelemetryV1.js';
 import { DeploymentFolderReviewRevisionV1Schema } from './deploymentFolderReviewRevisionV1.js';
 import { z } from '../zodRuntimePolicy.js';
+import { AlwaysOnLimitFailureV1Schema } from '../plans/accountPlanV1.js';
 import { DeploymentTargetVariablesReadResultV1Schema, DeploymentTargetVariablesSyncResultV1Schema } from '../plugins/contributions/deploymentTargetVariablesV1.js';
 import { DeploymentCreationDefaultsV1Schema, ResolvedDeploymentCreationDefaultsV1Schema, DeploymentConfigurationDefaultsForV1Schema } from '../projects/deploymentCreationDefaultsV1.js';
 import { DeploymentControllerAvailabilityV1Schema } from './deploymentControllerAvailabilityV1.js';
@@ -467,6 +469,10 @@ export const DeploymentActionFailureV1Schema = lazyZodSchema(() => z.union([
   DeploymentMachineUnavailableV1Schema,
 ]));
 export type DeploymentActionFailureV1 = z.infer<typeof DeploymentActionFailureV1Schema>;
+const DeploymentPlacementCapacityFailureV1Schema = lazyZodSchema(() => z.union([
+  AlwaysOnLimitFailureV1Schema,
+  z.strictObject({ ok: z.literal(false), error: z.literal('plan_config_unavailable') }),
+]));
 const result = { ok: z.literal(true), environmentId: DeploymentIdentifierV1Schema, revision: DeploymentRevisionV1Schema };
 export const DeploymentEnvironmentMaintenanceSetInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...home, environmentId: DeploymentIdentifierV1Schema, enabled: z.boolean(),
@@ -520,6 +526,7 @@ export const DeploymentEnvironmentCreateResultV1Schema = lazyZodSchema(() => z.u
     previewNativeData: z.optional(z.array(z.strictObject({ service: DeploymentIdentifierV1Schema,
       database: DeploymentIdentifierV1Schema }))),
   }), DeploymentActionFailureV1Schema,
+  DeploymentPlacementCapacityFailureV1Schema,
   z.strictObject({ ok: z.literal(false), error: z.literal('deployment_preview_not_enrolled') }),
 ]));
 export type DeploymentEnvironmentCreateResultV1 = z.infer<typeof DeploymentEnvironmentCreateResultV1Schema>;
@@ -546,8 +553,6 @@ export const DeploymentEnvironmentUpdateResultV1Schema = lazyZodSchema(() => z.u
 /** The preparing host returns its exact candidate for the Team Move sharing consumer. */
 export const DeploymentBindingsSetResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ...result, preparedArtifact: z.optional(DeploymentArtifactContentReferenceV1Schema),
-    /** Returned on creation or rotation. The Home retains only the digest. */
-    eventsPublicKey: z.optional(z.string().check(z.startsWith('pub_'))),
     providerVariables: z.optional(z.strictObject({ v: z.literal(1),
         variables: DeploymentTargetVariablesReadResultV1Schema.shape.variables,
         failures: DeploymentTargetVariablesSyncResultV1Schema.shape.failures,
@@ -635,6 +640,7 @@ export const DeploymentTargetLinkResultV1Schema = lazyZodSchema(() => z.union([
   DeploymentTargetLinkAlreadyLinkedResultV1Schema,
   DeploymentTargetLinkProvisionedResultV1Schema,
   DeploymentActionFailureV1Schema,
+  DeploymentPlacementCapacityFailureV1Schema,
 ]));
 export const DeploymentReceiptResultV1Schema = lazyZodSchema(() => z.union([
   ...DeploymentReceiptAcceptedResultV1Schema._zod.def.options,
@@ -655,6 +661,7 @@ export const DeploymentEnvironmentGetInputV1Schema = lazyZodSchema(() => z.stric
   ...deploymentEnvironmentReadAddress, includeRetainedTargetLinkCleanup: z.optional(z.literal(true)),
   /** Account-host-only demand for the selected plugin's live Links in this Environment. */
   linkCoordinatesForPlugin: z.optional(asProtocolZod(PluginIdSchema)),
+  includeTelemetryFunnel: z.optional(z.literal(true)),
   backupPolicy: z.optional(DeploymentBackupPolicyV1Schema),
 }));
 /** Host-private authority projection; no content availability or native-effect authority is implied. */
@@ -716,6 +723,7 @@ export const DeploymentEnvironmentGetResultV1Schema = lazyZodSchema(() => z.unio
     targetLinkCoordinates: z.optional(z.array(z.strictObject({
       targetLinkId: DeploymentIdentifierV1Schema, providerIdentity: DeploymentTargetProviderIdentityV1Schema,
     }))),
+    telemetryFunnel: z.optional(z.nullable(DeploymentTelemetryFunnelV1Schema)),
     retainedTargetLinkCleanupCompleteIds: z.optional(z.array(DeploymentIdentifierV1Schema)),
     pendingAdmission: z.optional(DeploymentPendingAdmissionV1Schema) }), DeploymentActionFailureV1Schema,
 ]));
@@ -973,6 +981,7 @@ export const DeploymentActionInputSchemasV1 = lazyDefinition(() => ({
   'deployments.environments.update': DeploymentEnvironmentUpdateInputV1Schema,
   'deployments.environments.controller.set': DeploymentEnvironmentControllerSetInputV1Schema,
   'deployments.targets.link': DeploymentTargetLinkActionInputV1Schema,
+  'deployments.targets.check': DeploymentTargetCheckInputV1Schema,
   'deployments.targets.unlink': DeploymentTargetUnlinkInputV1Schema,
   'deployments.environments.delete': DeploymentEnvironmentDeleteInputV1Schema,
   'deployments.deploy': DeploymentDeployActionInputV1Schema,
@@ -1050,6 +1059,7 @@ export const DeploymentActionOutputSchemasV1 = lazyDefinition(() => ({
   'deployments.environments.update': DeploymentEnvironmentUpdateResultV1Schema,
   'deployments.environments.controller.set': DeploymentEnvironmentCreateResultV1Schema,
   'deployments.targets.link': DeploymentTargetLinkResultV1Schema,
+  'deployments.targets.check': DeploymentTargetCheckResultV1Schema,
   'deployments.targets.unlink': DeploymentTargetUnlinkResultV1Schema,
   'deployments.environments.delete': DeploymentEnvironmentDeleteResultV1Schema,
   'deployments.deploy': DeploymentReceiptResultV1Schema,

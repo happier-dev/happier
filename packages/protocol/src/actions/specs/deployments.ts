@@ -21,7 +21,6 @@ import { DEPLOYMENT_TARGET_MACHINES_OPTIONS_SOURCE_ID_V1 } from '../../deploymen
 import { createDeploymentReadScopeV1, DEPLOYMENT_DATA_ROLE_CHILD_METADATA_READS_V1,
   DEPLOYMENT_DOMAIN_DISCOVERY_CHILD_METADATA_READS_V1, DEPLOYMENT_DOMAIN_DNS_CHILD_METADATA_READS_V1 } from './deploymentReadScope.js';
 
-const deploymentDeployActionCompletionV1 = createDeploymentDeployActionCompletionV1(DeploymentActionOutputSchemasV1[deploymentActionIds.DEPLOYMENT_DEPLOY_ACTION_ID_V1]);
 const deploymentDeployDescription = 'Deploy an existing saved Environment to a linked target. Discover the named Environment with deployments.environments.list, then use deployments.environments.get to choose its linked target. To deploy that saved definition, supply only serverId, environmentId and targetLinkId from those results. The Action prepares the exact deployment candidate, revisions and hashes for review. The contentArtifactId/contentHeaderVersion/contentBodyVersion input branch accepts an already prepared deployment candidate; Environment and target content Artifacts are not deployment candidates. No caller-authored candidate or shell hash calculation is needed.';
 const deploymentRollbackDescription = 'Roll back to a historical deployment. Discover the saved Environment with deployments.environments.list or deployments.environments.get, then select deploymentId from deployments.receipts.list. Supply serverId, environmentId and deploymentId; requestKey and restoreBackupId are optional. Review shows the return version, the serving version it will replace, the target and whether restoring a backup will replace data. The prepared contentArtifactId/contentHeaderVersion/contentBodyVersion branch is also accepted.';
 const deploymentTeardownDescription = 'Stop and remove a deployment from a saved Environment. Supply serverId, environmentId and reason: "manual" for an explicit request; the controller resolves the current target and exact runtime inventory. Set mode: "preview" to inspect the teardown first, and removeEnvironment: true to remove the saved Environment after teardown. targetLinkId, requestKey, volumes and machines are optional selections. Prepared content and revision fields are only needed when continuing an already prepared operation.';
@@ -65,7 +64,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
       { path: 'environmentId', title: 'Environment', widget: 'text', required: true },
       { path: 'expectedRevision', title: 'Environment revision', widget: 'number', required: true },
       { path: 'collector', title: 'Collector, or null to turn off', widget: 'json' },
-      { path: 'publicCollectorDomain', title: 'Public HTTPS Domain on the collector App (Vercel or Cloudflare Workers)', widget: 'json' },
+      { path: 'publicCollectorDomain', title: 'Public HTTPS Domain on the collector App', widget: 'json' },
       { path: 'rotate', title: 'Rotate the ingest token', widget: 'boolean' },
       { path: 'confirmDelete', title: 'Delete telemetry on the previous collector', widget: 'boolean' },
     ] } as const : deploymentActionIds.isDeploymentDomainDnsActionIdV1(id) ? { description: 'Create or inspect the DNS records already required by the retained Domain. Select a DNS Action, connected account, hosted zone and TTL. A configured match does not establish public propagation, route readiness or application health.', fields: [
@@ -258,8 +257,27 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
         ? [{ path: 'expectedRevision', title: 'Environment revision', widget: 'number' as const, required: true },
           { path: 'controllerMachineId', title: 'Controller Machine', widget: 'text' as const, required: true }] : []),
       ...(id === deploymentActionIds.DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1
-        ? [{ path: 'patch.buildMachineId', title: 'Build Machine', widget: 'text' as const, required: false },
-          { path: 'patch.protection', title: 'Protection', widget: 'text' as const, required: false }] : []),
+        ? [{ path: 'expectedRevision', title: 'Environment revision', widget: 'number' as const, required: true },
+          { path: 'mode', title: 'Preview without saving', widget: 'text' as const },
+          { path: 'patch.buildMachineId', title: 'Build Machine', widget: 'text' as const, required: false },
+          { path: 'patch.protection', title: 'Protection', widget: 'text' as const, required: false },
+          { path: 'patch.deployerMode', title: 'Who can deploy', widget: 'text' as const },
+          { path: 'patch.deployerPrincipals', title: 'Allowed deployers', widget: 'json' as const },
+          { path: 'patch.dataEditorMode', title: 'Who can edit data', widget: 'text' as const },
+          { path: 'patch.dataEditors', title: 'Allowed data editors', widget: 'json' as const },
+          { path: 'patch.dataAgentAccess', title: 'Agent data access', widget: 'text' as const },
+          { path: 'patch.ingress', title: 'Ingress', widget: 'json' as const },
+          { path: 'patch.ownServer', title: 'Own-server release policy', widget: 'json' as const },
+          { path: 'patch.definition', title: 'Deployment definition', widget: 'json' as const },
+          { path: 'patch.railpack', title: 'Build overrides', widget: 'json' as const },
+          { path: 'patch.bindings', title: 'Variable bindings', widget: 'json' as const },
+          { path: 'patch.retainPreviousDeployments', title: 'Retained previous deployments', widget: 'number' as const },
+          { path: 'patch.telemetryFunnel', title: 'Telemetry funnel', widget: 'json' as const },
+          { path: 'patch.previewTemplate', title: 'Pull request preview settings', widget: 'json' as const },
+          { path: 'previewWatcher', title: 'Preview watcher', widget: 'json' as const },
+          { path: 'defaultsFor', title: 'Configuration defaults scope', widget: 'text' as const },
+          { path: 'creationDefaults', title: 'Creation defaults', widget: 'json' as const },
+          { path: 'cloudflareWorkerBuilds', title: 'Provider build trigger', widget: 'json' as const }] : []),
       ...(id === deploymentActionIds.DEPLOYMENT_TARGET_UNLINK_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_ENVIRONMENT_DELETE_ACTION_ID_V1 ? [
         { path: 'expectedRevision', title: 'Environment revision', widget: 'number' as const, required: true },
         { path: 'requestKey', title: 'Request identity', widget: 'text' as const, required: true },
@@ -287,7 +305,23 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
         description: 'Resolve choices to get an installed Machine reference. Use the returned array for one Machine or combine its entries for several. Use an empty array for provider targets.',
         optionsSourceId: DEPLOYMENT_TARGET_MACHINES_OPTIONS_SOURCE_ID_V1,
       }] : []),
-      ...(id === deploymentActionIds.DEPLOYMENT_DEPLOY_ACTION_ID_V1 ? [{ path: 'targetLinkId', title: 'Deployment target', widget: 'text' as const, required: true }] : []),
+      ...(id === deploymentActionIds.DEPLOYMENT_DEPLOY_ACTION_ID_V1 ? [
+        { path: 'targetLinkId', title: 'Deployment target', widget: 'text' as const },
+        { path: 'sha', title: 'Commit SHA', widget: 'text' as const },
+        { path: 'sourceIntent', title: 'Source selection', widget: 'json' as const },
+        { path: 'sourceMethod', title: 'Source method', widget: 'text' as const },
+        { path: 'onFailure', title: 'On failure', widget: 'text' as const },
+        { path: 'whenBusy', title: 'When another deployment is running', widget: 'text' as const },
+        { path: 'services', title: 'Selected services', widget: 'json' as const },
+        { path: 'branch', title: 'Branch', widget: 'text' as const },
+        { path: 'commitSha', title: 'Commit SHA', widget: 'text' as const },
+        { path: 'reason', title: 'Deployment reason', widget: 'text' as const },
+        { path: 'hostedCredential', title: 'Hosted credential', widget: 'json' as const },
+        { path: 'requestKey', title: 'Request identity', widget: 'text' as const },
+        { path: 'contentArtifactId', title: 'Prepared content', widget: 'text' as const },
+        { path: 'contentHeaderVersion', title: 'Content header revision', widget: 'number' as const },
+        { path: 'contentBodyVersion', title: 'Content body revision', widget: 'number' as const },
+      ] : []),
       ...(id === deploymentActionIds.DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 ? [
         { path: 'content', title: 'Authored Domain routing', widget: 'json' as const },
       ] : []),
@@ -390,7 +424,9 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
       const serverId = readRecord(input).serverId;
       return typeof serverId === 'string' ? serverId : undefined;
     }),
-    ...(id === deploymentActionIds.DEPLOYMENT_DEPLOY_ACTION_ID_V1 ? { completion: deploymentDeployActionCompletionV1 } : {}),
+    ...(id === deploymentActionIds.DEPLOYMENT_DEPLOY_ACTION_ID_V1 ? {
+      completion: createDeploymentDeployActionCompletionV1(DeploymentActionOutputSchemasV1[deploymentActionIds.DEPLOYMENT_DEPLOY_ACTION_ID_V1]),
+    } : {}),
     // The retry key, target link and prepared-content pins say which request and bytes, not what it does; the
     // request's summary and the host's deploy review say that. Approval reads them under Technical details.
     ...(rollout ? { approvalPresentation: { summary: () => null,
@@ -521,7 +557,7 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, 'Link deployment target', '/v1/deployments/environments/:environmentId/targets', 'Link a reviewed runtime or data target to an Environment at its expected revision. Use the target catalog to obtain the target’s supported placement and operands.'),
     deploymentPreparationScope: declareDeploymentPreparationScopeV1('link'),
     // The operation runner requires identical intent and a recorded no-effect failure before opening a fresh attempt.
-    operationReentry: snapshot => snapshot.error?.errorCode === 'railway_options_unavailable' ? 'freshEquivalentInput' : 'replay',
+    operationReentry: snapshot => snapshot.state === 'failed' && snapshot.error?.effectAttempted === false ? 'freshEquivalentInput' : 'replay',
     requesterAccountContentDemandForInput: (input: unknown) => {
       const link = readRecord(input);
       return !('hostedProvider' in link) && (!('contentArtifactId' in link) || link.role === 'runtime' && readRecord(link.source).kind === 'plugin');
@@ -564,6 +600,18 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     deploymentPreparationScope: declareDeploymentPreparationScopeV1('targetCheck'),
     inputSchema: DeploymentTargetCheckInputV1Schema, outputSchema: DeploymentTargetCheckResultV1Schema,
+    inputHints: {
+      fields: [
+        { path: 'serverId', title: 'Home', widget: 'text', required: true },
+        { path: 'projectSourceId', title: 'Project source', widget: 'text', required: true },
+        { path: 'environmentId', title: 'Environment', widget: 'text' },
+        { path: 'target', title: 'Deployment target', widget: 'json', required: true },
+        { path: 'fields', title: 'Target inspection fields', widget: 'json', required: true },
+        { path: 'controllerMachineId', title: 'Controller Machine', widget: 'text' },
+        { path: 'credentialRef', title: 'Connected account', widget: 'json' },
+        { path: 'hostedCredential', title: 'Hosted credential', widget: 'json' },
+      ],
+    },
     bindings: { mcpToolName: 'deployments_targets_check' },
     cli: { acceptsServerId: true, commands: [{ path: ['deployments', 'targets', 'check'], visibility: 'canonical' }] },
   },

@@ -8174,6 +8174,15 @@ export type ActionDtoShape_269e20b4d85353d4 = [
         containerRecordId: string;
     }
 ][0];
+export type ActionDtoShape_26c499c3697e0474 = [
+    {
+        ok: false;
+        error: 'managed_server_limit' | 'server_monitor_limit';
+        included: number;
+        current: number;
+        pricePreview: ActionDtoShape_8cd940cba536a85a;
+    }
+][0];
 export type ActionDtoShape_26c8a9184ae8460d = [
     undefined | ActionDtoShape_4ef60f2d4f7a3b1a[]
 ][0];
@@ -8688,6 +8697,13 @@ export type ActionDtoShape_29aa49ca51e2dcb4 = [
 ][0];
 export type ActionDtoShape_29b121716997f5ff = [
     undefined | ActionDtoShape_5a54c60b94bc0a7b
+][0];
+export type ActionDtoShape_29b7b2b329df813c = [
+    {
+        id: string;
+        name: string;
+        steps: ActionDtoShape_9365c35e46088372[];
+    }
 ][0];
 export type ActionDtoShape_29bcf4c9196cfebd = [
     {
@@ -20216,6 +20232,14 @@ export type ActionDtoShape_66dee612b616e4d4 = [
         attachment: ActionDtoShape_a7da5270eba2627a;
     }
 ][0];
+export type ActionDtoShape_66eaf73e896883f7 = [
+    {
+        amountMinor: number;
+        currency: string;
+        interval: 'month';
+        unitsPerPack: number;
+    }
+][0];
 export type ActionDtoShape_66f03e132ca93cb5 = [
     {
         kind: 'bot' | 'human';
@@ -27795,6 +27819,9 @@ export type ActionDtoShape_8cd567fae6694f21 = [
 ][0];
 export type ActionDtoShape_8cd57edc7896dbe8 = [
     undefined | ActionDtoShape_4f583d0566479d18 | ActionDtoShape_8f32e883af819650 | ActionDtoShape_9b32ed795a718c52
+][0];
+export type ActionDtoShape_8cd940cba536a85a = [
+    null | ActionDtoShape_66eaf73e896883f7
 ][0];
 export type ActionDtoShape_8cda2d3d4158d509 = [
     {
@@ -39396,6 +39423,9 @@ export type ActionDtoShape_c87fa2b174965556 = [
         kind: 'bot' | 'person' | 'process' | 'unknown';
         label?: string;
     }
+][0];
+export type ActionDtoShape_c87fe0fe11d398ef = [
+    undefined | ActionDtoShape_29b7b2b329df813c[]
 ][0];
 export type ActionDtoShape_c881610df27482f4 = [
     undefined | ActionDtoShape_2bfedeaed900e4c2
