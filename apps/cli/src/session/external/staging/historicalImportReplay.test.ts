@@ -1506,4 +1506,88 @@ describe('historical import replay', () => {
         // Validate + publish each pack the 60-item split group; binary search stays O(log B) per pass (<= 25 total vs ~122 linear).
         expect(limitChecks).toBeLessThanOrEqual(30);
     });
+
+    it('validates Unicode well-formedness via native String.prototype.isWellFormed instead of per-character charCodeAt loops', async () => {
+        const staging = await createStore();
+        await staging.beginOperation({
+            operationId: 'operation-unicode-fast-path',
+            representation: 'content',
+            capturedSource,
+        });
+        const largePayload = `${'A'.repeat(16_000)}😀${'B'.repeat(16_000)}`;
+        const largeItem = Object.freeze({
+            localId: 'history:large-unicode-item',
+            sidechainId: null,
+            messageRole: 'user',
+            content: Object.freeze({
+                t: 'plain',
+                v: Object.freeze({ role: 'user', text: largePayload }),
+            }),
+        });
+        await staging.appendPageGroup({
+            operationId: 'operation-unicode-fast-path',
+            captureIndex: 0,
+            groupId: 'large-text-page',
+            items: [largeItem],
+            sourceRead: finalSourcePage,
+        });
+        await staging.completeCapture({ operationId: 'operation-unicode-fast-path' });
+
+        const replay = createExternalSessionHistoricalImportReplay({
+            staging,
+            sourceGeneration: 'source-generation-1',
+            maxBatchItems: 10,
+            isBatchWithinSerializedByteLimit: () => true,
+            writeHistoricalBatch: async (batch) => ({
+                ok: true as const,
+                batchId: batch.batchId,
+                acceptedThroughServerSeq: 1,
+            }),
+        });
+
+        const isWellFormedSpy = vi.spyOn(String.prototype, 'isWellFormed');
+        const charCodeAtSpy = vi.spyOn(String.prototype, 'charCodeAt');
+        try {
+            const outcome = await replay.resume('operation-unicode-fast-path');
+            expect(outcome).toEqual({ status: 'completed', acceptedThroughServerSeq: 1 });
+            expect(isWellFormedSpy).toHaveBeenCalled();
+            // Must not walk every UTF-16 code unit of the 64 KB payload in JS (validate + publish would be >= 128k calls).
+            expect(charCodeAtSpy.mock.calls.length).toBeLessThan(1_000);
+        } finally {
+            isWellFormedSpy.mockRestore();
+            charCodeAtSpy.mockRestore();
+        }
+
+        // Lone surrogates must still be rejected as record failures.
+        const badStaging = await createStore();
+        await badStaging.beginOperation({
+            operationId: 'operation-lone-surrogate',
+            representation: 'content',
+            capturedSource,
+        });
+        await badStaging.appendPageGroup({
+            operationId: 'operation-lone-surrogate',
+            captureIndex: 0,
+            groupId: 'bad-unicode-page',
+            items: [item('broken\uD800surrogate')],
+            sourceRead: finalSourcePage,
+        });
+        await badStaging.completeCapture({ operationId: 'operation-lone-surrogate' });
+        const badReplay = createExternalSessionHistoricalImportReplay({
+            staging: badStaging,
+            sourceGeneration: 'source-generation-1',
+            maxBatchItems: 10,
+            isBatchWithinSerializedByteLimit: () => true,
+            writeHistoricalBatch: vi.fn(),
+        });
+        const badOutcome = await badReplay.resume('operation-lone-surrogate');
+        expect(badOutcome).toMatchObject({
+            status: 'awaiting_user_resume',
+            reason: 'required_items_failed',
+            requiredItemFailures: {
+                total: 1,
+                record: 1,
+            },
+        });
+    });
 });

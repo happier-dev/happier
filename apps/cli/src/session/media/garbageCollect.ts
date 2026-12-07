@@ -6,11 +6,14 @@ import {
   normalizeSessionMediaWorkspaceRelativeDir,
   type SessionMediaTransferConfig,
 } from '@/transfers/targets/resolveSessionMediaTransferTarget';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 
 import {
   type GarbageCollectSessionMediaResult,
 } from './budget';
 import { normalizeWorkspaceRelativeMediaPath } from './paths';
+
+const UNCOMMITTED_GC_CONCURRENCY = 16;
 
 type LoggerLike = Readonly<{
   debug: (message: string, details?: unknown) => void;
@@ -97,13 +100,18 @@ export async function garbageCollectUncommittedSessionMedia(params: Readonly<{
   }
 
   try {
+    const results = await mapWithConcurrency(
+      Array.from(candidates),
+      UNCOMMITTED_GC_CONCURRENCY,
+      (workspaceRelativePath) =>
+        deleteCandidateFile({
+          workingDirectory: params.workingDirectory,
+          workspaceRelativePath,
+        }),
+    );
     let deletedFiles = 0;
     let deletedBytes = 0;
-    for (const workspaceRelativePath of candidates) {
-      const result = await deleteCandidateFile({
-        workingDirectory: params.workingDirectory,
-        workspaceRelativePath,
-      });
+    for (const result of results) {
       deletedFiles += result.deletedFiles;
       deletedBytes += result.deletedBytes;
     }

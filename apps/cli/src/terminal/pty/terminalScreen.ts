@@ -45,21 +45,29 @@ export function loadTerminalScreenModel(): Promise<XtermModule> {
 }
 
 function sgr(cell: IBufferCell): string {
-  const codes = ['0'];
-  if (cell.isBold()) codes.push('1');
-  if (cell.isDim()) codes.push('2');
-  if (cell.isItalic()) codes.push('3');
-  if (cell.isUnderline()) codes.push('4');
-  if (cell.isBlink()) codes.push('5');
-  if (cell.isInverse()) codes.push('7');
-  if (cell.isInvisible()) codes.push('8');
-  if (cell.isStrikethrough()) codes.push('9');
-  const rgb = (value: number) => `${(value >> 16) & 255};${(value >> 8) & 255};${value & 255}`;
-  if (cell.isFgRGB()) codes.push(`38;2;${rgb(cell.getFgColor())}`);
-  else if (cell.isFgPalette()) codes.push(`38;5;${cell.getFgColor()}`);
-  if (cell.isBgRGB()) codes.push(`48;2;${rgb(cell.getBgColor())}`);
-  else if (cell.isBgPalette()) codes.push(`48;5;${cell.getBgColor()}`);
-  return codes.join(';');
+  if (cell.isAttributeDefault()) return '0';
+  let codes = '0';
+  if (cell.isBold()) codes += ';1';
+  if (cell.isDim()) codes += ';2';
+  if (cell.isItalic()) codes += ';3';
+  if (cell.isUnderline()) codes += ';4';
+  if (cell.isBlink()) codes += ';5';
+  if (cell.isInverse()) codes += ';7';
+  if (cell.isInvisible()) codes += ';8';
+  if (cell.isStrikethrough()) codes += ';9';
+  if (cell.isFgRGB()) {
+    const value = cell.getFgColor();
+    codes += `;38;2;${(value >> 16) & 255};${(value >> 8) & 255};${value & 255}`;
+  } else if (cell.isFgPalette()) {
+    codes += `;38;5;${cell.getFgColor()}`;
+  }
+  if (cell.isBgRGB()) {
+    const value = cell.getBgColor();
+    codes += `;48;2;${(value >> 16) & 255};${(value >> 8) & 255};${value & 255}`;
+  } else if (cell.isBgPalette()) {
+    codes += `;48;5;${cell.getBgColor()}`;
+  }
+  return codes;
 }
 
 /** Trailing whitespace per row and trailing blank rows dropped, like `capture-pane` output once normalized. */
@@ -92,16 +100,23 @@ export function createTerminalScreen(model: XtermModule, params: Readonly<{ cols
       textRows.push(line.translateToString(true));
       let row = '';
       let current = '0';
-      let blanks = '';
+      let blanks = 0;
       for (let x = 0; x < terminal.cols; x += 1) {
         line.getCell(x, cell);
         // The second cell of a wide character.
         if (cell.getWidth() === 0) continue;
-        const chars = cell.getChars() || ' ';
+        const rawChars = cell.getChars();
+        if (cell.isAttributeDefault()) {
+          if (rawChars === '' || rawChars === ' ') { blanks += 1; continue; }
+          if (blanks > 0) { row += ' '.repeat(blanks); blanks = 0; }
+          if (current !== '0') { row += '\u001b[0m'; current = '0'; styled = true; }
+          row += rawChars;
+          continue;
+        }
+        const chars = rawChars || ' ';
         const attributes = sgr(cell);
-        if (chars === ' ' && attributes === '0') { blanks += ' '; continue; }
-        row += blanks;
-        blanks = '';
+        if (chars === ' ' && attributes === '0') { blanks += 1; continue; }
+        if (blanks > 0) { row += ' '.repeat(blanks); blanks = 0; }
         if (attributes !== current) { row += `\u001b[${attributes}m`; current = attributes; styled = true; }
         row += chars;
       }

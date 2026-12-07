@@ -57,26 +57,28 @@ type HistoricalImportBatch = Readonly<{
 }>;
 
 function isWellFormedUnicode(value: string): boolean {
-    for (let index = 0; index < value.length; index += 1) {
-        const codeUnit = value.charCodeAt(index);
-        if (codeUnit >= 0xD800 && codeUnit <= 0xDBFF) {
-            const next = value.charCodeAt(index + 1);
-            if (!(next >= 0xDC00 && next <= 0xDFFF)) return false;
-            index += 1;
-            continue;
-        }
-        if (codeUnit >= 0xDC00 && codeUnit <= 0xDFFF) return false;
-    }
-    return true;
+    return value.isWellFormed();
 }
 
 function containsOnlyWellFormedUnicode(value: unknown): boolean {
     if (typeof value === 'string') return isWellFormedUnicode(value);
-    if (Array.isArray(value)) return value.every(containsOnlyWellFormedUnicode);
+    if (Array.isArray(value)) {
+        for (let index = 0; index < value.length; index += 1) {
+            if (!containsOnlyWellFormedUnicode(value[index])) return false;
+        }
+        return true;
+    }
     if (value === null || typeof value !== 'object') return true;
-    return Object.entries(value).every(
-        ([key, entry]) => isWellFormedUnicode(key) && containsOnlyWellFormedUnicode(entry),
-    );
+    for (const key in value) {
+        if (!Object.hasOwn(value, key)) continue;
+        if (
+            !isWellFormedUnicode(key)
+            || !containsOnlyWellFormedUnicode((value as Record<string, unknown>)[key])
+        ) {
+            return false;
+        }
+    }
+    return true;
 }
 
 type PreparedHistoricalImportItemResult =

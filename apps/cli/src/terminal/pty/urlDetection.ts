@@ -4,21 +4,27 @@ export type DetectedTerminalUrl = Readonly<{
   suggestOpen?: boolean;
 }>;
 
+const OSC_SEQUENCE_RE = /\u001b\][^\u0007]*(?:\u0007|\u001b\\)/g;
+const CSI_SEQUENCE_RE = /\u001b\[[0-?]*[ -/]*[@-~]/g;
+const TRAILING_PUNCT_RE = /[),.;:!?\\\]\}]+$/g;
+const TAIL_SEPARATOR_RE = /[\s<>"'`]/;
+
 function stripOscSequences(input: string): string {
-  return input.replace(/\u001b\][^\u0007]*(?:\u0007|\u001b\\)/g, '');
+  return input.replace(OSC_SEQUENCE_RE, '');
 }
 
 function stripCsiSequences(input: string): string {
-  return input.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '');
+  return input.replace(CSI_SEQUENCE_RE, '');
 }
 
 function stripAnsi(input: string): string {
+  if (!input.includes('\u001b')) return input;
   return stripCsiSequences(stripOscSequences(input));
 }
 
 function trimUrlPunctuation(raw: string): string {
   let out = raw.trim();
-  out = out.replace(/[),.;:!?\\\]\}]+$/g, '');
+  out = out.replace(TRAILING_PUNCT_RE, '');
   return out.trim();
 }
 
@@ -56,10 +62,21 @@ function classifyUrl(url: string, context: string): { kind: 'auth' | 'generic'; 
 }
 
 function retainIncompleteTail(input: string): string {
-  const separator = /[\s<>"'`]/;
   // Only the unfinished token can carry into the next chunk.
   let start = input.length;
-  while (start > 0 && !separator.test(input[start - 1]!)) start--;
+  while (start > 0) {
+    const code = input.charCodeAt(start - 1);
+    if (
+      code === 0x20 || code === 0x0a || code === 0x0d || code === 0x09
+      || code === 0x3c || code === 0x3e || code === 0x22 || code === 0x27 || code === 0x60
+    ) {
+      break;
+    }
+    if ((code < 0x20 || code > 0x7e) && TAIL_SEPARATOR_RE.test(input[start - 1]!)) {
+      break;
+    }
+    start--;
+  }
   return input.slice(start);
 }
 
@@ -73,21 +90,19 @@ export function createTerminalUrlDetector(params: Readonly<{ bufferLimit: number
   const seenLimit = Math.max(1, Math.trunc(params.seenLimit ?? 1024));
   let buffer = '';
   const seen = new Set<string>();
-  const seenOrder: string[] = [];
 
   const remember = (url: string): void => {
     if (seen.has(url)) return;
     seen.add(url);
-    seenOrder.push(url);
-    while (seenOrder.length > seenLimit) {
-      const removed = seenOrder.shift();
-      if (removed) {
-        seen.delete(removed);
-      }
+    while (seen.size > seenLimit) {
+      const oldest = seen.values().next().value;
+      if (oldest === undefined) break;
+      seen.delete(oldest);
     }
   };
 
   const extractUrls = (allowBufferEnd: boolean, context: string): readonly DetectedTerminalUrl[] => {
+    if (!buffer.includes('://')) return [];
     const out: DetectedTerminalUrl[] = [];
     const regex = /(https?:\/\/[^\s<>"'`]+)/g;
     let match: RegExpExecArray | null = null;

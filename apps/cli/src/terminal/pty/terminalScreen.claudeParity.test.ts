@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { buildTerminalControlCapture } from '@/integrations/terminalHost/controlCapture';
 import {
@@ -107,5 +107,27 @@ describe('PTY host screen model: Claude unified decisions equal tmux on recorded
     expect(capture.text).toBe('❯ Try "fix lint"');
     expect(capture.styledText).toBe('❯ \u001b[0;2mTry "fix lint"\u001b[0m');
     screen.dispose();
+  });
+
+  it('skips per-cell SGR attribute extraction for default-attribute cells on a large screen', async () => {
+    const model = await loadTerminalScreenModel();
+    const probe = new model.Terminal({ cols: 4, rows: 2, scrollback: 0, allowProposedApi: true });
+    const cellProto = Object.getPrototypeOf(probe.buffer.active.getNullCell()) as { isBold: () => number };
+    probe.dispose();
+
+    const screen = createTerminalScreen(model, { cols: 200, rows: 60 });
+    screen.write('Plain header line\r\n❯ \u001b[2mplaceholder\u001b[0m\r\nPlain footer');
+
+    const isBoldSpy = vi.spyOn(cellProto, 'isBold');
+    try {
+      const capture = await screen.capture();
+      expect(capture.text).toBe('Plain header line\n❯ placeholder\nPlain footer');
+      expect(capture.styledText).toBe('Plain header line\n❯ \u001b[0;2mplaceholder\u001b[0m\nPlain footer');
+      // 200x60 = 12,000 cells, only 11 cells carry non-default SGR attributes.
+      expect(isBoldSpy.mock.calls.length).toBeLessThanOrEqual(20);
+    } finally {
+      isBoldSpy.mockRestore();
+      screen.dispose();
+    }
   });
 });

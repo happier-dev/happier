@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/mini';
+import type { JsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
+import { compactToolJsonSchema } from './compactToolJsonSchema';
 import { prepareHappierMcpToolInventory } from './registerHappierMcpBuiltInTools';
 
 describe('Session MCP input schema preparation cost', () => {
@@ -24,5 +26,56 @@ describe('Session MCP input schema preparation cost', () => {
         expect(z.toJSONSchema(unbound).required).toContain('sessionId');
         expect(z.toJSONSchema(prepare('four')).required ?? []).not.toContain('sessionId');
         expect(conversions).toBe(2);
+    });
+
+    it('compacts nested schemas in O(1) whole-document JSON.stringify calls instead of O(N^2) per-node serialization', () => {
+        const repeatedSubschema = {
+            type: 'object',
+            description: 'Reusable nested filter predicate describing target entity matching constraints',
+            additionalProperties: false,
+            properties: {
+                field: { type: 'string', minLength: 1, maxLength: 128 },
+                operator: { type: 'string', enum: ['eq', 'neq', 'contains', 'prefix', 'suffix'] },
+                value: { anyOf: [{ type: 'string' }, { type: 'number' }, { type: 'boolean' }] },
+            },
+            required: ['field', 'operator', 'value'],
+        };
+        const repeatedSchema: JsonSchemaObject = {
+            type: 'object',
+            properties: Object.fromEntries(
+                Array.from({ length: 24 }, (_, idx) => [`filter_${idx}`, structuredClone(repeatedSubschema)]),
+            ),
+        };
+        const nonCompactableSchema: JsonSchemaObject = {
+            type: 'object',
+            properties: Object.fromEntries(
+                Array.from({ length: 24 }, (_, idx) => [
+                    `unique_${idx}`,
+                    { type: 'object', description: `Unique field ${idx}`, properties: { [`k_${idx}`]: { type: 'string' } } },
+                ]),
+            ),
+        };
+
+        const originalSize = JSON.stringify(repeatedSchema).length;
+        const stringifySpy = vi.spyOn(JSON, 'stringify');
+        try {
+            const compacted = compactToolJsonSchema(repeatedSchema);
+            // At most 2 document-level JSON.stringify calls (original + compacted size comparison), not 2*N per-node calls.
+            expect(stringifySpy.mock.calls.length).toBeLessThanOrEqual(2);
+            expect(compacted.$defs).toBeDefined();
+            expect(Object.keys(compacted.$defs as Record<string, unknown>).length).toBeGreaterThan(0);
+            expect(JSON.stringify(compacted).length).toBeLessThan(originalSize);
+            const props = compacted.properties as Record<string, { $ref?: string }>;
+            expect(props.filter_0?.$ref).toMatch(/^#\/\$defs\/tool\d+$/);
+            expect(props.filter_23?.$ref).toBe(props.filter_0?.$ref);
+
+            stringifySpy.mockClear();
+            const unchanged = compactToolJsonSchema(nonCompactableSchema);
+            expect(unchanged).toBe(nonCompactableSchema);
+            // When nothing is extracted into $defs, no second JSON.stringify is needed.
+            expect(stringifySpy.mock.calls.length).toBe(1);
+        } finally {
+            stringifySpy.mockRestore();
+        }
     });
 });
