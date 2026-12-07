@@ -83,6 +83,7 @@ export async function writeVerifiedAccountPlanAddOnsInTx(tx: Tx, accountId: stri
 
 const VerifiedBackupVaultSchema = z.object({
     productId: z.string(),
+    subscriptionId: z.optional(z.string()),
     tierId: z.enum(BACKUP_VAULT_TIER_IDS),
     storageBytes: z.int().check(z.positive()),
 });

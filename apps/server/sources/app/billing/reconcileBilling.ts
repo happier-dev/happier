@@ -125,7 +125,8 @@ export function readPolarBackupVaultSubscription(
         const tier = resolveBackupVaultTierByProductId(config, subscription.product_id);
         if (!tier) continue;
         if (!best || tier.storageBytes > best.storageBytes) {
-            best = { productId: subscription.product_id, tierId: tier.id, storageBytes: tier.storageBytes };
+            best = { productId: subscription.product_id, subscriptionId: subscription.id,
+                tierId: tier.id, storageBytes: tier.storageBytes };
         }
     }
     return best;
@@ -445,11 +446,11 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     ? await readAccountBackupVaultInTx(tx, account.id, backupVaultConfig) : null;
                 const verifiedVaultStillLive = previousVault && backupVaultConfig && subscriptions.some(subscription =>
                     isMonthlySubscription(subscription)
-                    && isPossibleActiveBackupVaultSubscription(subscription, backupVaultConfig, previousVault.productId));
+                    && isPossibleActiveBackupVaultSubscription(subscription, backupVaultConfig, previousVault));
                 const effectiveBackupVault = verifiedVaultStillLive ? previousVault : backupVault;
                 const backupVaultChanged = effectiveBackupVault !== undefined
                     && await writeVerifiedAccountBackupVaultInTx(tx, account.id, effectiveBackupVault);
-                if (effectiveBackupVault === null && await markBackupVaultLapsedInTx(tx, account.id, now)) {
+                if (effectiveBackupVault === null && await markBackupVaultLapsedInTx(tx, account.id, now, previousVault ?? undefined)) {
                     lapsedBackupVaultAccountIds.push(account.id);
                 }
                 if (effectiveBackupVault) await clearBackupVaultLapseInTx(tx, account.id);

@@ -11,6 +11,7 @@ import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { log } from '@/utils/logging/log';
+import { lapsePurchaseKey, parseBackupVaultLapsePurchase } from './lapsePurchase';
 
 const DAY_MS = 86_400_000;
 const logModule = 'backup-vault-notices';
@@ -34,11 +35,18 @@ async function readMailRecipient(accountId: string, env: NodeJS.ProcessEnv,
     polar?: Pick<PolarClient, 'listOrdersForRef'>): Promise<ReturnType<typeof normalizeVerifiedEmail>> {
     const verified = await inReadSnapshot(tx => readAccountVerifiedMailboxInTx(tx, accountId));
     if (verified) return verified;
+    const purchaseRow = await inReadSnapshot(tx => tx.simpleCache.findUnique({
+        where: { key: lapsePurchaseKey(accountId) }, select: { value: true },
+    }), { singleStatementRead: true });
+    const purchase = parseBackupVaultLapsePurchase(purchaseRow?.value);
+    if (!purchase) return null;
     const polarConfig = readPolarConfig(env);
     const provider = polar ?? (polarConfig ? createPolarClient(polarConfig) : null);
     if (!provider) return null;
     const orders = await provider.listOrdersForRef(accountId);
-    const receipt = orders.filter(order => (order.paid === true || order.status === 'paid' || order.status === 'partially_refunded') && order.email)
+    const receipt = orders.filter(order => (order.paid === true || order.status === 'paid' || order.status === 'partially_refunded')
+        && order.email && order.product_id === purchase.productId
+        && (!purchase.subscriptionId || order.subscription_id === purchase.subscriptionId))
         .sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
     return receipt?.email ? normalizeVerifiedEmail(receipt.email) : null;
 }
@@ -61,7 +69,7 @@ export async function deliverBackupVaultLapseNotices(input: Readonly<{
     const phases: Phase[] = ['read_only', ...(input.now.getTime() >= lapsedMs + 23 * DAY_MS ? ['deletion_warning' as const] : [])];
     const deletionAt = new Date(lapsedMs + 30 * DAY_MS);
     for (const phase of phases) {
-        const title = phase === 'read_only' ? 'Your Backup Vault is now read-only' : 'Your Backup Vault backups will be deleted in 7 days';
+        const title = phase === 'read_only' ? 'Your Backup Vault is now read-only' : 'Your Backup Vault backups are scheduled for deletion';
         const body = phase === 'read_only'
             ? `Your Vault subscription has lapsed. Backups are read-only and scheduled for deletion on ${deletionAt.toISOString()}.`
             : `Your Vault subscription is still inactive. Backups are scheduled for deletion on ${deletionAt.toISOString()}.`;

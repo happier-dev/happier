@@ -150,7 +150,7 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             subscriptions.push(vault100);
             expect((await deliverWebhook()).statusCode).toBe(200);
             expect(await readVault()).toEqual({
-                productId: VAULT_100GB_PRODUCT_ID, tierId: "vault_100gb", storageBytes: 100 * GB,
+                productId: VAULT_100GB_PRODUCT_ID, subscriptionId: 'sub_vault_100', tierId: "vault_100gb", storageBytes: 100 * GB,
             });
             expect((await readPlan()).limits.artifactStorageBytes).toBe(BASE_STORAGE_BYTES);
             const artifactOverBase = await inTx(tx => checkArtifactStorageBudgetInTx(tx, {
@@ -162,7 +162,7 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             vault100.product_id = "33333333-3333-4333-8333-333333333301";
             expect((await deliverWebhook()).statusCode).toBe(200);
             expect(await readVault()).toEqual({
-                productId: VAULT_100GB_PRODUCT_ID, tierId: "vault_100gb", storageBytes: 100 * GB,
+                productId: VAULT_100GB_PRODUCT_ID, subscriptionId: 'sub_vault_100', tierId: "vault_100gb", storageBytes: 100 * GB,
             });
             vault100.product_id = VAULT_100GB_PRODUCT_ID;
             expect((await deliverWebhook()).statusCode).toBe(200);
@@ -182,7 +182,7 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             if (!changedConfig.ok || !changedConfig.config) throw new Error("expected changed vault config");
             expect((await deliverWebhook()).statusCode).toBe(200);
             expect(await inTx(tx => readAccountBackupVaultInTx(tx, account.id, changedConfig.config))).toEqual({
-                productId: VAULT_100GB_PRODUCT_ID, tierId: "vault_100gb", storageBytes: 100 * GB,
+                productId: VAULT_100GB_PRODUCT_ID, subscriptionId: 'sub_vault_100', tierId: "vault_100gb", storageBytes: 100 * GB,
             });
             // A declared legacy product also grants the original tier to a new subscriber.
             env.HAPPIER_BACKUP_VAULT__CONFIG = JSON.stringify({
@@ -199,7 +199,7 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             if (!legacyConfig.ok || !legacyConfig.config) throw new Error("expected valid legacy vault config");
             expect((await deliverWebhook()).statusCode).toBe(200);
             expect(await inTx(tx => readAccountBackupVaultInTx(tx, account.id, legacyConfig.config))).toEqual({
-                productId: VAULT_100GB_PRODUCT_ID, tierId: "vault_100gb", storageBytes: 100 * GB,
+                productId: VAULT_100GB_PRODUCT_ID, subscriptionId: 'sub_vault_100', tierId: "vault_100gb", storageBytes: 100 * GB,
             });
             env.HAPPIER_BACKUP_VAULT__CONFIG = originalVaultConfig;
             expect((await deliverWebhook()).statusCode).toBe(200);
@@ -212,13 +212,16 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             subscriptions.push(vault500);
             expect((await deliverWebhook()).statusCode).toBe(200);
             expect(await readVault()).toEqual({
-                productId: VAULT_500GB_PRODUCT_ID, tierId: "vault_500gb", storageBytes: 500 * GB,
+                productId: VAULT_500GB_PRODUCT_ID, subscriptionId: 'sub_vault_500', tierId: "vault_500gb", storageBytes: 500 * GB,
             });
             expect((await readPlan()).limits.artifactStorageBytes).toBe(BASE_STORAGE_BYTES);
 
             // 5. Canceling Backup Vault clears dedicated vault entitlement immediately
             vault100.status = "canceled";
             vault500.status = "canceled";
+            subscriptions.push({ id: "sub_unrelated_unknown", status: "active",
+                product_id: "55555555-5555-4555-8555-555555555501", recurring_interval: "month",
+                metadata: { reference_id: account.id } });
             subscriptions.push({ id: "sub_plan_pro", status: "active",
                 product_id: "44444444-4444-4444-8444-444444444401", recurring_interval: "month",
                 metadata: { reference_id: account.id }, product: { metadata: { happier_kind: "pro" } } });

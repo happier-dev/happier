@@ -22,11 +22,12 @@ export function isMonthlySubscription(item: PolarSubscription): boolean {
 export function isPossibleActiveBackupVaultSubscription(
     subscription: PolarSubscription,
     config: BackupVaultConfig,
-    previouslyVerifiedProductId?: string,
+    previouslyVerified?: Readonly<{ productId: string; subscriptionId?: string }>,
 ): boolean {
     if (!LIVE_SUBSCRIPTION_STATUSES.has(subscription.status)) return false;
-    if (subscription.product_id === previouslyVerifiedProductId) return true;
+    if (subscription.product_id === previouslyVerified?.productId) return true;
     if (resolveBackupVaultTierByProductId(config, subscription.product_id)) return true;
     const kind = productKind(subscription);
-    return kind === null || kind === 'backup_vault' || BACKUP_VAULT_TIER_IDS.some(id => id === kind);
+    return kind === 'backup_vault' || BACKUP_VAULT_TIER_IDS.some(id => id === kind)
+        || kind === null && previouslyVerified?.subscriptionId === subscription.id;
 }

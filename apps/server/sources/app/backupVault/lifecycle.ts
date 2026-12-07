@@ -6,6 +6,7 @@ import { readBackupVaultConfig } from '@/app/plans/backupVaultConfig';
 import { warn } from '@/utils/logging/log';
 import { backupVaultPrefix, openBackupVaultB2, readBackupVaultB2Config } from './b2';
 import { deliverBackupVaultLapseNotices } from './lapseNotices';
+import { lapsePurchaseKey, parseBackupVaultLapsePurchase, type BackupVaultLapsePurchase } from './lapsePurchase';
 
 const markerKey = (accountId: string) => `backup-vault.b2-attached.v1:${accountId}`;
 const lapsePrefix = 'backup-vault.lapsed-at.v1:';
@@ -37,12 +38,19 @@ export async function readBackupVaultLapsesInTx(tx: Tx, accountIds: readonly str
     }));
 }
 
-export async function markBackupVaultLapsedInTx(tx: Tx, accountId: string, now: Date): Promise<boolean> {
+export async function markBackupVaultLapsedInTx(tx: Tx, accountId: string, now: Date,
+    lastVerified?: BackupVaultLapsePurchase): Promise<boolean> {
     const attached = await tx.simpleCache.findUnique({ where: { key: markerKey(accountId) }, select: { key: true } });
     if (!attached) return false;
     const key = lapseKey(accountId);
     const alreadyLapsed = await tx.simpleCache.findUnique({ where: { key }, select: { key: true } });
     await tx.simpleCache.upsert({ where: { key }, create: { key, value: now.toISOString() }, update: {} });
+    if (lastVerified) {
+        const purchaseKey = lapsePurchaseKey(accountId);
+        const value = JSON.stringify({ productId: lastVerified.productId,
+            ...(lastVerified.subscriptionId ? { subscriptionId: lastVerified.subscriptionId } : {}) });
+        await tx.simpleCache.upsert({ where: { key: purchaseKey }, create: { key: purchaseKey, value }, update: { value } });
+    }
     if (!alreadyLapsed) afterTx(tx, () => {
         void deliverBackupVaultLapseNotices({ accountId, lapsedAt: now.toISOString(), now, env: process.env })
             .catch(() => warn({ module: 'backup-vault', reason: 'lapse_notice_delivery_failed' }, 'Vault notice delivery pending'));
@@ -54,6 +62,7 @@ export async function clearBackupVaultLapseInTx(tx: Tx, accountId: string): Prom
     const deleting = await tx.simpleCache.findUnique({ where: { key: deletingKey(accountId) }, select: { key: true } });
     if (deleting) throw new Error('backup_vault_cleanup_in_progress');
     await tx.simpleCache.deleteMany({ where: { key: lapseKey(accountId) } });
+    await tx.simpleCache.deleteMany({ where: { key: lapsePurchaseKey(accountId) } });
     await tx.simpleCache.deleteMany({ where: { key: { startsWith: `backup-vault.notice.v1:${accountId}:` } } });
 }
 
@@ -111,9 +120,10 @@ export async function eraseExpiredBackupVaultForAccount(accountId: string, env: 
     now = new Date(), polar?: Pick<PolarClient, 'listSubscriptionsForRef' | 'listOrdersForRef'>): Promise<boolean | null> {
     const claimId = randomUUID();
     const claimed = await inTx(async tx => {
-        const [lapse, active] = await Promise.all([
+        const [lapse, active, purchase] = await Promise.all([
             tx.simpleCache.findUnique({ where: { key: lapseKey(accountId) }, select: { value: true } }),
             tx.simpleCache.findUnique({ where: { key: `billing.polar-backup-vault.v1:${accountId}` }, select: { key: true } }),
+            tx.simpleCache.findUnique({ where: { key: lapsePurchaseKey(accountId) }, select: { value: true } }),
         ]);
         if (!lapse || active) return null;
         const lapsedAt = new Date(lapse.value).getTime();
@@ -121,7 +131,7 @@ export async function eraseExpiredBackupVaultForAccount(accountId: string, env: 
         const key = deletingKey(accountId);
         const claim = await tx.simpleCache.upsert({ where: { key }, create: { key, value: claimId },
             update: {}, select: { value: true } });
-        return claim.value === claimId ? lapse.value : null;
+        return claim.value === claimId ? { lapsedAt: lapse.value, purchase: parseBackupVaultLapsePurchase(purchase?.value) } : null;
     }, { isolationLevel: 'Serializable' });
     if (!claimed) return null;
     let erased = false;
@@ -133,13 +143,13 @@ export async function eraseExpiredBackupVaultForAccount(accountId: string, env: 
         const vaultConfig = catalog.config;
         try {
             const subscriptions = await provider.listSubscriptionsForRef(accountId);
-            if (subscriptions.some(subscription => isPossibleActiveBackupVaultSubscription(subscription, vaultConfig))) return null;
+            if (subscriptions.some(subscription => isPossibleActiveBackupVaultSubscription(subscription, vaultConfig, claimed.purchase ?? undefined))) return null;
         } catch {
             warn({ module: 'backup-vault', reason: 'polar_cleanup_proof_unavailable' }, 'Vault cleanup deferred');
             return false;
         }
         try {
-            await deliverBackupVaultLapseNotices({ accountId, lapsedAt: claimed, now, env, polar });
+            await deliverBackupVaultLapseNotices({ accountId, lapsedAt: claimed.lapsedAt, now, env, polar });
         } catch {
             warn({ module: 'backup-vault', reason: 'lapse_notice_delivery_failed' }, 'Vault notice delivery pending');
         }

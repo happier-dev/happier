@@ -113,7 +113,7 @@ export async function renderAuthEmailV1(message: AuthEmailMessage): Promise<Rend
         case "backup_vault_lapse_notice": {
             const heading = message.phase === "read_only"
                 ? "Your Backup Vault is now read-only"
-                : "Your Backup Vault backups will be deleted in 7 days";
+                : "Your Backup Vault backups are scheduled for deletion";
             const document = renderDocument({
                 heading,
                 paragraphs: [
