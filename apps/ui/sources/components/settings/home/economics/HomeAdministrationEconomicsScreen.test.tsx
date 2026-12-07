@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /** Own testkit modules, not the barrel: the barrel binds the real transports before the Home boundaries exist. */
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { homeGovernanceProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
+import { homeAccountRowFixture, homeGovernanceProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 import {
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
@@ -36,14 +36,13 @@ const { HomeAdministrationEconomicsScreen } =
   await import('./HomeAdministrationEconomicsScreen');
 
 const GOVERNANCE_PATH = '/v1/home/governance/get';
-const PERIOD_PATH = '/v1/home/economics/period';
+const PERIOD_PATH = '/v1/home/economics/overview';
 /** 14 June 2027: June reads through today. */
 const NOW = Date.UTC(2027, 5, 14, 9);
 
 const JUNE = {
   revenue: [
     {
-      accountId: 'a1',
       currency: 'usd',
       grossCents: 926_460,
       feeCents: 92_140,
@@ -51,9 +50,7 @@ const JUNE = {
       feeEstimated: true,
     },
   ],
-  costs: [
-    {
-      accountId: 'a1',
+  costs: {
       voiceCents: 90_000,
       analyticsCents: 0,
       growthCents: 0,
@@ -63,22 +60,8 @@ const JUNE = {
       relayCents: 0,
       resetsEstimatedCents: 0,
       totalCents: 131_450,
-      measuredMask: 3,
-    },
-    {
-      accountId: 'a2',
-      voiceCents: 0,
-      analyticsCents: 0,
-      growthCents: 0,
-      alwaysOnCents: 0,
-      sandboxCents: 0,
-      storageCents: 0,
-      relayCents: 0,
-      resetsEstimatedCents: 0,
-      totalCents: 0,
       measuredMask: 0,
-    },
-  ],
+  },
   fixedCosts: [
     {
       monthKey: '2027-06',
@@ -141,6 +124,81 @@ afterEach(() => {
 });
 
 describe('HomeAdministrationEconomicsScreen', () => {
+  it('lets an owner save a new rate version against the version read from the Home', async () => {
+    const home = await addHome();
+    harness.answer(home, PERIOD_PATH, { body: JUNE });
+    const rates = { v: 1, storageUsdPerGiBMonth: 2, voice: {
+      inputPerMillionTokens: 1, cachedInputPerMillionTokens: 1, outputPerMillionTokens: 1,
+      sttPerMinute: 0.1, ttsPerMillionCharacters: 3,
+    } };
+    const versions = [{ version: 1, effectiveAt: '2027-06-01T10:00:00.000Z', rates }];
+    const applyPath = '/v1/home/economics/rates/apply';
+    harness.answer(home, '/v1/home/economics/rates/read', { body: { versions } });
+    harness.answer(home, applyPath, { body: { versions: [...versions, {
+      version: 2, effectiveAt: '2027-06-14T09:00:00.000Z', rates: { ...rates, storageUsdPerGiBMonth: 4.5 },
+    }] } });
+    const screen = await renderEconomics(home);
+    await waitForHomeGovernance(() => {
+      expect(ids(screen)).toContain('home-economics-tab:rates');
+    });
+    await act(async () => screen.findByTestId('home-economics-tab:rates').props.onPress());
+    await waitForHomeGovernance(() => {
+      expect(ids(screen)).toContain('home-economics-rate:storageUsdPerGiBMonth');
+    });
+    await act(async () => screen.findByTestId('home-economics-rate:storageUsdPerGiBMonth').props.onChangeText('4.5'));
+    await act(async () => screen.findByTestId('home-economics-rates-save').props.onPress());
+    await waitForHomeGovernance(() => {
+      expect(ids(screen)).toContain('home-economics-rate-version:2');
+    });
+    expect(harness.requestsFor(applyPath).map(request => request.input))
+      .toEqual([{ expectedVersion: 1, rates: { ...rates, storageUsdPerGiBMonth: 4.5 } }]);
+  });
+
+  it('reads the month for the selected account only when its drill-down opens', async () => {
+    const home = await addHome();
+    harness.answer(home, PERIOD_PATH, { body: JUNE });
+    const accountId = 'unopened-account';
+    const detailPath = '/v1/home/economics/period';
+    harness.answer(home, '/v1/home/accounts/list', {
+      body: { items: [homeAccountRowFixture(accountId)], nextCursor: null, total: 1 },
+    });
+    harness.answer(home, detailPath, {
+      body: { revenue: [{ ...JUNE.revenue[0], accountId }], costs: [{ ...JUNE.costs, accountId }], fixedCosts: [] },
+    });
+    const screen = await renderEconomics(home);
+    await waitForHomeGovernance(() => {
+      expect(ids(screen)).toContain('home-economics-tab:accounts');
+    });
+    await act(async () => screen.findByTestId('home-economics-tab:accounts').props.onPress());
+    await waitForHomeGovernance(() => {
+      expect(ids(screen)).toContain(`home-economics-account:${accountId}`);
+    });
+    expect(harness.requestsFor(detailPath)).toHaveLength(0);
+    await act(async () => screen.findByTestId(`home-economics-account:${accountId}`).props.onPress());
+    await waitForHomeGovernance(() => {
+      expect(ids(screen)).toContain('home-economics-line:gross-profit');
+    });
+    expect(harness.requestsFor(detailPath).map(request => request.input))
+      .toEqual([{ fromDay: '2027-06-01', toDay: '2027-06-15', accountId }]);
+  });
+
+  it('exports the selected month using the owner’s Home', async () => {
+    const home = await addHome();
+    harness.answer(home, PERIOD_PATH, { body: JUNE });
+    const exportPath = '/v1/home/economics/csv';
+    harness.answer(home, exportPath, { status: 500, body: {} });
+    const screen = await renderEconomics(home);
+    await waitForHomeGovernance(() => {
+      expect(ids(screen)).toContain('home-economics-export');
+    });
+    await act(async () => screen.findByTestId('home-economics-export').props.onPress());
+    await waitForHomeGovernance(() => {
+      expect(ids(screen)).toContain('home-economics-export-failed');
+    });
+    expect(harness.requestsFor(exportPath).map(request => request.input))
+      .toEqual([{ fromDay: '2027-06-01', toDay: '2027-06-15' }]);
+  });
+
   it('reads this month once when an owner opens it and shows its statement, saying which costs are not counted yet', async () => {
     const home = await addHome();
     harness.answer(home, PERIOD_PATH, { body: JUNE });

@@ -310,6 +310,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "home.billing.reset.grant",
   "home.billing.reset.token.issue",
   "home.billing.resync",
+  "home.economics.rates.apply",
   "home.governance.claim",
   "home.hub.layout.update",
   "home.identity.connections.test.consume",
@@ -2003,6 +2004,10 @@ export type GeneratedActions = Readonly<{
     readonly economics: Readonly<{
       readonly period: Readonly<{
         readonly read: (input: PublicActionInputById["home.economics.period.read"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.economics.period.read">>;
+      }> ;
+      readonly rates: Readonly<{
+        readonly apply: (input: PublicActionInputById["home.economics.rates.apply"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.economics.rates.apply">>;
+        readonly read: (input: PublicActionInputById["home.economics.rates.read"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.economics.rates.read">>;
       }> ;
     }> ;
     readonly emptiness: Readonly<{
@@ -5240,6 +5245,10 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
       economics: {
         period: {
           read: (input: PublicActionInputById["home.economics.period.read"], options?: ActionExecutionOptions) => execute("home.economics.period.read", input, options),
+        },
+        rates: {
+          apply: (input: PublicActionInputById["home.economics.rates.apply"], options?: ActionExecutionOptions) => execute("home.economics.rates.apply", input, options),
+          read: (input: PublicActionInputById["home.economics.rates.read"], options?: ActionExecutionOptions) => execute("home.economics.rates.read", input, options),
         },
       },
       emptiness: {

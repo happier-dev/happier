@@ -9346,6 +9346,35 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `toDay` (text, required): To day
 - `accountId` (text): Account ID
 
+## `home.economics.rates.apply`
+
+**Save Home cost rates** — Append a new cost rate card after checking its previous version.
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+
+### Input guidance
+
+- `expectedVersion` (json, required): Expected version
+- `rates` (json, required): Rates
+
+## `home.economics.rates.read`
+
+**Read Home cost rates** — Read the Home’s cost rate card and its previous versions.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+
+### Input guidance
+
+No field hints are published. Use the typed input accepted by `execute`.
+
 ## `home.emptiness.get`
 
 **Check whether this Home is empty** — Read whether this Home has any sessions, other people, Teams or invitations.

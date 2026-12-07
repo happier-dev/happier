@@ -601,18 +601,21 @@ renewals even when their transaction IDs match; transaction IDs remain correlati
 fields. Financial rows keep their amounts after Account erasure, while the Account
 foreign key is set to null.
 
-`OperatorCostRateVersion` is the persisted rate authority. Operator deployment
-configuration may seed version 1 once; changing that configuration does not
-rewrite a stored card. The existing retention worker cadence
-materializes `AccountDailyCostRollup` in the background from saved Voice usage,
-Artifact bytes and Account-prefix Backup Vault byte listings. The owner period
-read at `/v1/home/economics/period` uses indexed provider movements, fixed costs
-and saved daily costs. It prices Voice source rows on days without a rollup using
-the rate version effective at the conversation time; missing daily snapshots
-mark the period estimate incomplete. Account erasure flushes saved Voice usage before
-the source rows cascade, removes the personal rollup key and retains period
-totals. The route requires an active Home owner and returns aggregates only;
-rate values and provider cost configuration stay on the server.
+`OperatorCostRateVersion` is the persisted rate authority. Deployment configuration
+can seed version 1 once. An active Home owner can inspect rate history and append a
+card based on the version they read. A saved card takes effect when the server
+commits it, and the same transaction records its version in Activity.
+
+The retention worker records Artifact and Account-prefix Backup Vault bytes on
+the UTC day it observes them. It can also settle late Voice usage on the preceding
+day using the storage amounts already recorded for that day.
+
+Economics Overview returns period totals without Account rows. Overview,
+Account detail, and CSV reconcile indexed Voice usage with daily costs using
+the rate effective at the conversation time. Missing daily snapshots mark costs as
+incomplete. Account erasure flushes saved Voice usage before the source rows
+cascade, removes the personal rollup key and retains amounts in period totals
+and exports. Economics reads and rate edits require an active Home owner.
 
 ### Transactions and retries
 

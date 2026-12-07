@@ -79,7 +79,8 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { homeAccountApprovalReferenceForField, homeDomainActionRow, homeDomainApprovalField as approvalField } from './homeDomainRow.js';
 import { HomePublicProfileModerationInputV1Schema, HomePublicProfileModerationResultV1Schema } from '../../home/governance/publicProfiles.js';
-import { HomeEconomicsPeriodInputV1Schema, HomeEconomicsPeriodV1Schema } from '../../home/economics.js';
+import { HomeEconomicsPeriodInputV1Schema, HomeEconomicsPeriodV1Schema, HomeEconomicsRatesApplyInputV1Schema,
+  HomeEconomicsRatesReadInputV1Schema, HomeEconomicsRatesV1Schema } from '../../home/economics.js';
 import { HomePlansEditorReadInputV1Schema, HomePlansEditorReadV1Schema, HomePlansEditorPreviewInputV1Schema,
   HomePlansEditorPreviewV1Schema, HomePlansEditorApplyInputV1Schema } from '../../home/governance/plansEditor.js';
 import { SERVER_CONFIG_REGISTRY_BASE } from '../../serverConfig/registry.js';
@@ -269,6 +270,20 @@ function createHomeGovernanceActionSpecs() {
       { path: 'toDay', title: 'To day', widget: 'text', required: true },
       { path: 'accountId', title: 'Account ID', widget: 'text' },
     ] },
+  }),
+  homeDomainActionRow({
+    id: 'home.economics.rates.read', approval: { result: 'required' },
+    title: 'Read Home cost rates', description: 'Read the Home’s cost rate card and its previous versions.',
+    safety: 'safe', sideEffectClass: 'read',
+    cliPath: ['home', 'economics', 'rates', 'read'], path: '/v1/home/economics/rates/read',
+    inputSchema: HomeEconomicsRatesReadInputV1Schema, outputSchema: HomeEconomicsRatesV1Schema,
+  }),
+  homeDomainActionRow({
+    id: 'home.economics.rates.apply', approval: { result: 'required' },
+    title: 'Save Home cost rates', description: 'Append a new cost rate card after checking its previous version.',
+    safety: 'danger', sideEffectClass: 'write',
+    cliPath: ['home', 'economics', 'rates', 'apply'], path: '/v1/home/economics/rates/apply',
+    inputSchema: HomeEconomicsRatesApplyInputV1Schema, outputSchema: HomeEconomicsRatesV1Schema,
   }),
   homeDomainActionRow({
     id: 'home.plans.editor.read', approval: { result: 'required' },

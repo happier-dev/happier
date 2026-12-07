@@ -295,6 +295,12 @@ function describe(event: HomeAdministrationEventV1, viewer: string | null, names
                 area: t('homeGovernance.activity.areaPeople'),
                 changes: [],
             };
+        case 'economics.rates.apply':
+            return {
+                verb: t('homeGovernance.economics.costRatesChanged', { version: event.summary.version }),
+                area: t('homeGovernance.economics.title'),
+                changes: [],
+            };
         case 'billing.plan.set':
         case 'billing.plan.cancel':
         case 'billing.credits.adjust':

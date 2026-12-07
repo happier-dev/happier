@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
+import type { HomeEconomicsPeriodV1 } from '@happier-dev/protocol/home/economics';
 import {
   AlignedStatementList,
   AlignedStatementRow,
@@ -9,18 +10,23 @@ import {
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { HomeAdministrationSection } from '@/components/settings/home/governance/HomeAdministrationSection';
 import type { HomeAdministrationContext } from '@/components/settings/home/governance/homeAdministrationContext';
+import { deliverUsageTextDocument } from '@/components/settings/usage/usageExportFile';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { FactStrip, type FactStripFact } from '@/components/ui/lists/FactStrip';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SelectionListFilterChip } from '@/components/ui/selectionList/SelectionListFilterChips';
 import type { SelectionListFilter } from '@/components/ui/selectionList/_types';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Typography } from '@/constants/Typography';
 import {
-  fetchHomeEconomicsPeriod,
-  type HomeEconomicsPeriodRead,
+  fetchHomeEconomicsCsv,
+  fetchHomeEconomicsOverview,
+  type HomeEconomicsOverviewRead,
 } from '@/sync/api/home/apiHomeEconomics';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
@@ -32,10 +38,14 @@ import {
   type HomeEconomicsLine,
   type HomeEconomicsMonth,
 } from './homeEconomicsStatement';
+import { HomeEconomicsAccounts } from './HomeEconomicsAccounts';
+import { HomeEconomicsRates } from './HomeEconomicsRates';
+
+type EconomicsTab = 'overview' | 'accounts' | 'rates';
 
 type PeriodState = Readonly<{
   status: 'loading' | 'settled';
-  read: HomeEconomicsPeriodRead | null;
+  read: HomeEconomicsOverviewRead | null;
 }>;
 const LOADING: PeriodState = { status: 'loading', read: null };
 
@@ -43,7 +53,7 @@ const LOADING: PeriodState = { status: 'loading', read: null };
  * One month's read, when the page opens or the month changes; nothing polls. A month read before keeps its answer
  * while it is read again (Retry), so the figures never flash away.
  */
-function useHomeEconomicsPeriod(
+function useHomeEconomicsOverview(
   scope: ServerAccountScope,
   month: HomeEconomicsMonth,
   enabled: boolean,
@@ -62,12 +72,12 @@ function useHomeEconomicsPeriod(
         read: previous.get(key)?.read ?? null,
       }),
     );
-    fetchHomeEconomicsPeriod({
+    fetchHomeEconomicsOverview({
       scope,
       period: { fromDay, toDay },
       signal: controller.signal,
     })
-      .catch((): HomeEconomicsPeriodRead => ({ kind: 'failed' }))
+      .catch((): HomeEconomicsOverviewRead => ({ kind: 'failed' }))
       .then((read) => {
         if (controller.signal.aborted) return;
         setByMonth((previous) => {
@@ -100,6 +110,7 @@ export const HomeAdministrationEconomicsScreen = React.memo(
       [props.nowMs],
     );
     const [monthKey, setMonthKey] = React.useState(months[0]!.key);
+    const [tab, setTab] = React.useState<EconomicsTab>('overview');
     const month = months.find((entry) => entry.key === monthKey) ?? months[0]!;
     const monthFilter = React.useMemo<SelectionListFilter>(
       () => ({
@@ -118,7 +129,7 @@ export const HomeAdministrationEconomicsScreen = React.memo(
         title={t('homeGovernance.economics.title')}
         description={t('homeGovernance.pages.economics')}
         pageActions={(context) =>
-          context.projection.capabilities.manageHomeSettings
+          context.projection.capabilities.manageHomeSettings && tab !== 'rates'
             ? {
                 // The month is what the whole page reads; a phone keeps it under the title, not in the bar's overflow.
                 actionsPlacement: 'page',
@@ -133,7 +144,7 @@ export const HomeAdministrationEconomicsScreen = React.memo(
         }
         renderLoading={() => <EconomicsPlaceholder month={month} />}
       >
-        {(context) => <EconomicsBody context={context} month={month} />}
+        {(context) => <EconomicsBody context={context} month={month} tab={tab} onSelectTab={setTab} />}
       </HomeAdministrationSection>
     );
   },
@@ -143,11 +154,13 @@ const EconomicsBody = React.memo(function EconomicsBody(
   props: Readonly<{
     context: HomeAdministrationContext;
     month: HomeEconomicsMonth;
+    tab: EconomicsTab;
+    onSelectTab: (tab: EconomicsTab) => void;
   }>,
 ) {
-  const { context, month } = props;
+  const { context, month, tab, onSelectTab } = props;
   const isOwner = context.projection.capabilities.manageHomeSettings;
-  const { state, retry } = useHomeEconomicsPeriod(
+  const { state, retry } = useHomeEconomicsOverview(
     context.scope,
     month,
     isOwner,
@@ -201,12 +214,86 @@ const EconomicsBody = React.memo(function EconomicsBody(
   }
   if (read?.kind !== 'ready') return <EconomicsPlaceholder month={month} />;
   return (
-    <EconomicsStatement
-      month={month}
-      statement={buildHomeEconomicsStatement(read.period)}
-    />
+    <>
+      <ItemGroup surface="none">
+        <SegmentedTabBar
+          testIDPrefix="home-economics-tab"
+          tabs={[
+            { id: 'overview', label: t('homeGovernance.economics.overviewTab') },
+            { id: 'accounts', label: t('homeGovernance.economics.accountsTab') },
+            { id: 'rates', label: t('homeGovernance.economics.ratesTab') },
+          ]}
+          activeTabId={tab}
+          onSelectTab={onSelectTab}
+        />
+        {tab !== 'rates' ? <EconomicsExport key={month.key} context={context} month={month} /> : null}
+      </ItemGroup>
+      {tab === 'overview' ? <EconomicsStatement month={month} statement={buildHomeEconomicsStatement(read.period)} /> : null}
+      {tab === 'accounts' ? <HomeEconomicsAccounts context={context} month={month} renderPeriod={renderAccountPeriod} /> : null}
+      {tab === 'rates' ? <HomeEconomicsRates context={context} /> : null}
+    </>
   );
 });
+
+function EconomicsExport({ context, month }: Readonly<{ context: HomeAdministrationContext; month: HomeEconomicsMonth }>) {
+  const inFlight = React.useRef<AbortController | null>(null);
+  const [state, setState] = React.useState<'idle' | 'working' | 'failed'>('idle');
+  React.useEffect(() => () => inFlight.current?.abort(), []);
+
+  async function download() {
+    if (inFlight.current) return;
+    const controller = new AbortController();
+    inFlight.current = controller;
+    const isCurrent = () => !controller.signal.aborted && context.credentialLifetime?.isCurrent() !== false;
+    setState('working');
+    try {
+      const read = await fetchHomeEconomicsCsv({
+        scope: context.scope, period: { fromDay: month.fromDay, toDay: month.toDay }, signal: controller.signal,
+      });
+      if (!isCurrent()) return;
+      if (read.kind !== 'ready') {
+        setState('failed');
+        return;
+      }
+      const outcome = await deliverUsageTextDocument({
+        content: read.period.csv, fileName: read.period.fileName, mimeType: 'text/csv;charset=utf-8', isCurrent,
+      });
+      if (isCurrent()) setState(outcome.kind === 'failed' || outcome.kind === 'unavailable' ? 'failed' : 'idle');
+    } catch {
+      if (isCurrent()) setState('failed');
+    } finally {
+      inFlight.current = null;
+    }
+  }
+
+  return (
+    <SectionButtonRow footnote={state === 'failed' ? t('homeGovernance.economics.exportFailed') : null}
+      footnoteTone="danger" footnoteTestID="home-economics-export-failed">
+      <RoundButton size="small" title={t('homeGovernance.economics.exportCsv')}
+        testID="home-economics-export" loading={state === 'working'} onPress={() => void download()} />
+    </SectionButtonRow>
+  );
+}
+
+function renderAccountPeriod(period: HomeEconomicsPeriodV1): React.ReactNode {
+  const statement = buildHomeEconomicsStatement({
+    revenue: period.revenue,
+    costs: period.costs[0] ?? null,
+    fixedCosts: [],
+  });
+  return (
+    <>
+      {statement.incomplete ? <AttentionBanner tone="neutral"
+        title={t('homeGovernance.economics.incompleteTitle')}
+        description={t('homeGovernance.economics.incompleteBody')} /> : null}
+      <BreakdownGroup testID="home-economics-account-statement"
+        title={t('homeGovernance.economics.accountGrossProfit')}
+        lines={statement.lines.filter(line => line.id !== 'operating-profit')} />
+      {statement.costLines.length > 0 ? <BreakdownGroup testID="home-economics-account-costs"
+        title={t('homeGovernance.economics.costByFeature')} lines={statement.costLines} /> : null}
+    </>
+  );
+}
 
 /** The page's known slots, held while the month is read: the facts, the statement's lines and nothing more. */
 function EconomicsPlaceholder(props: Readonly<{ month: HomeEconomicsMonth }>) {
@@ -386,7 +473,7 @@ function BreakdownGroup(
   props: Readonly<{
     testID: string;
     title: string;
-    description: string;
+    description?: string;
     aux?: string;
     lines: readonly HomeEconomicsLine[];
   }>,

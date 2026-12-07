@@ -29,6 +29,8 @@ export const HOME_GOVERNANCE_ACTION_IDS_V1 = [
   'home.billing.bulk.preview',
   'home.billing.bulk.apply',
   'home.economics.period.read',
+  'home.economics.rates.read',
+  'home.economics.rates.apply',
   'home.plans.editor.read',
   'home.plans.editor.preview',
   'home.plans.editor.apply',

@@ -1,11 +1,11 @@
-import type { HomeEconomicsPeriodV1 } from '@happier-dev/protocol/home/economics';
+import type { HomeEconomicsOverviewV1 } from '@happier-dev/protocol/home/economics';
 
 import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
 import { getPreferredLanguage, t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 /**
- * Economics › one month's statement, read from the owner period source (`POST /v1/home/economics/period`). Every
+ * Economics › one month's statement, read from the owner Overview totals. Every
  * figure is a sum of the fields the Home returned; a figure the source cannot give (a profit across currencies, a
  * margin without revenue) is an em dash, never a zero.
  */
@@ -142,7 +142,7 @@ function sumBy<T>(rows: readonly T[], read: (row: T) => number): number {
 }
 
 export function buildHomeEconomicsStatement(
-  period: HomeEconomicsPeriodV1,
+  period: HomeEconomicsOverviewV1,
   locale = getPreferredLanguage(),
 ): HomeEconomicsStatement {
   const money = (cents: number, currency = USD) =>
@@ -200,8 +200,8 @@ export function buildHomeEconomicsStatement(
   const oneCurrency = currencies.every((currency) => currency === USD);
   const multiple = currencies.length > 1;
 
-  const costTotal = sumBy(period.costs, (row) => row.totalCents);
-  const incomplete = period.costs.some((row) => row.measuredMask === 0);
+  const costTotal = period.costs?.totalCents ?? 0;
+  const incomplete = period.costs?.measuredMask === 0;
   const usd = revenueByCurrency.get(USD) ?? {
     gross: 0,
     fee: 0,
@@ -314,7 +314,7 @@ export function buildHomeEconomicsStatement(
 
   const costLines: HomeEconomicsLine[] = COST_PARTS.map((entry) => ({
     ...entry,
-    cents: sumBy(period.costs, (row) => row[entry.part]),
+    cents: period.costs?.[entry.part] ?? 0,
   }))
     .filter((entry) => entry.cents !== 0)
     .sort((a, b) => b.cents - a.cents)

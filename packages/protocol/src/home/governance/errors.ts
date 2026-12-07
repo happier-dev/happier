@@ -22,6 +22,7 @@ export const HomeGovernanceErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'home_policy_revision_conflict',
   /** Home settings changed since the editor loaded them. */
   'home_settings_revision_conflict',
+  'operator_cost_rate_version_conflict',
   /** A retention sweep holds the sweep lock; a dry run can start once it finishes. */
   'retention_sweep_in_progress',
   /** Direct (Iroh) connections are not composed on this Home, or the deployment fixes their mode. */
@@ -184,6 +185,7 @@ export function homeGovernanceErrorHttpStatusV1(
     case 'home_policy_revision_conflict':
     case 'home_policy_widening_unconfirmed':
     case 'home_settings_revision_conflict':
+    case 'operator_cost_rate_version_conflict':
     case 'retention_sweep_in_progress':
     case 'home_iroh_not_available':
     case 'home_iroh_needs_public_address':

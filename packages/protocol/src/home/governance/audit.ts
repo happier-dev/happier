@@ -116,6 +116,7 @@ const DETAIL_SHAPES = {
   'billing.reset.grant': z.strictObject({ meter: z.string(), amount: z.number().check(z.int(), z.positive()), reason: z.optional(z.string()) }),
   'billing.reset.token.issue': z.strictObject({ meter: z.string(), amount: z.number().check(z.int(), z.positive()), reason: z.optional(z.string()), grantId: z.string() }),
   'billing.bulk.apply': z.strictObject({ meter: z.string(), amount: z.number().check(z.int(), z.positive()), affectedCount: z.number().check(z.int(), z.minimum(0)), note: z.optional(z.string()) }),
+  'economics.rates.apply': z.strictObject({ version: z.number().check(z.int(), z.minimum(1)) }),
   /** One ended Team membership lifetime; the Account target is its subject. */
   'teams.members.remove': z.strictObject({ teamId: z.string().check(z.minLength(1)), membershipId: z.string().check(z.minLength(1)), teamName: z.string().check(z.minLength(1)) }),
   // Home-owned identity providers and GitHub Apps (Sign-in providers). The summary names the
@@ -177,6 +178,7 @@ export const HomeAdministrationEventV1Schema = lazyZodSchema(() => z.discriminat
   eventOption('billing.reset.grant'),
   eventOption('billing.reset.token.issue'),
   eventOption('billing.bulk.apply'),
+  eventOption('economics.rates.apply'),
   eventOption('teams.members.remove'),
   eventOption('identity_provider.create'),
   eventOption('identity_provider.update'),

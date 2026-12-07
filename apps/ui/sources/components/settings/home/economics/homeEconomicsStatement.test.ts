@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { HomeEconomicsPeriodV1 } from '@happier-dev/protocol/home/economics';
+import type { HomeEconomicsOverviewV1 } from '@happier-dev/protocol/home/economics';
 
 import {
   buildHomeEconomicsStatement,
@@ -7,11 +7,9 @@ import {
 } from './homeEconomicsStatement';
 
 const cost = (
-  accountId: string | null,
-  parts: Partial<HomeEconomicsPeriodV1['costs'][number]>,
-): HomeEconomicsPeriodV1['costs'][number] => {
+  parts: Partial<NonNullable<HomeEconomicsOverviewV1['costs']>>,
+): NonNullable<HomeEconomicsOverviewV1['costs']> => {
   const row = {
-    accountId,
     voiceCents: 0,
     analyticsCents: 0,
     growthCents: 0,
@@ -70,7 +68,6 @@ describe('Economics statement', () => {
       {
         revenue: [
           {
-            accountId: 'a1',
             currency: 'usd',
             grossCents: 600_000,
             feeCents: 30_000,
@@ -78,7 +75,6 @@ describe('Economics statement', () => {
             feeEstimated: false,
           },
           {
-            accountId: null,
             currency: 'usd',
             grossCents: 400_000,
             feeCents: 20_000,
@@ -86,10 +82,7 @@ describe('Economics statement', () => {
             feeEstimated: true,
           },
         ],
-        costs: [
-          cost('a1', { voiceCents: 50_000, storageCents: 10_000 }),
-          cost('a2', { voiceCents: 25_000, storageCents: 15_000 }),
-        ],
+        costs: cost({ voiceCents: 75_000, storageCents: 25_000 }),
         fixedCosts: [
           {
             monthKey: '2027-06',
@@ -170,7 +163,6 @@ describe('Economics statement', () => {
       {
         revenue: [
           {
-            accountId: 'a1',
             currency: 'usd',
             grossCents: 1_000,
             feeCents: 0,
@@ -178,7 +170,7 @@ describe('Economics statement', () => {
             feeEstimated: true,
           },
         ],
-        costs: [cost('a1', { voiceCents: 5_000, measuredMask: 0 })],
+        costs: cost({ voiceCents: 5_000, measuredMask: 0 }),
         fixedCosts: [],
       },
       'en-US',
@@ -203,7 +195,6 @@ describe('Economics statement', () => {
       {
         revenue: [
           {
-            accountId: 'a1',
             currency: 'usd',
             grossCents: 1_000,
             feeCents: 0,
@@ -211,7 +202,6 @@ describe('Economics statement', () => {
             feeEstimated: false,
           },
           {
-            accountId: 'a2',
             currency: 'EUR',
             grossCents: 2_000,
             feeCents: 0,
@@ -219,7 +209,7 @@ describe('Economics statement', () => {
             feeEstimated: false,
           },
         ],
-        costs: [],
+        costs: null,
         fixedCosts: [],
       },
       'en-US',
@@ -242,7 +232,7 @@ describe('Economics statement', () => {
   it('is empty when nothing was earned or spent', () => {
     expect(
       buildHomeEconomicsStatement(
-        { revenue: [], costs: [], fixedCosts: [] },
+        { revenue: [], costs: null, fixedCosts: [] },
         'en-US',
       ).empty,
     ).toBe(true);

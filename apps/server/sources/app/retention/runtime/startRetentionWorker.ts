@@ -6,7 +6,7 @@ import { hasRetentionRulesThatRunWhenGlobalPolicyIsDisabled } from '@/app/retent
 import { resolveEffectiveRetentionEnabled } from '@/app/retention/config/retentionPolicyState';
 import { eraseExpiredBackupVaults } from '@/app/backupVault/lifecycle';
 import { finishPendingAccountErasures } from '@/app/plugins/data/accountDataErase';
-import { materializeDailyAccountCosts } from '@/app/economics/operatorCosts';
+import { materializeDailyAccountCosts, refreshPriorDayVoiceCosts } from '@/app/economics/operatorCosts';
 
 import { runRetentionSweep } from './runRetentionSweep';
 import { logRetentionSweepCompleted, logRetentionSweepFailed } from './retentionRunLogging';
@@ -44,8 +44,8 @@ export function startRetentionWorker(params: Readonly<{
             if (!lock) return;
             try {
                 const today = new Date();
-                await materializeDailyAccountCosts(env, new Date(today.getTime() - 86_400_000).toISOString().slice(0, 10));
                 await materializeDailyAccountCosts(env, today.toISOString().slice(0, 10));
+                await refreshPriorDayVoiceCosts(env, new Date(today.getTime() - 86_400_000).toISOString().slice(0, 10));
             } catch (error) {
                 logRetentionSweepFailed({ reason, error });
             }
