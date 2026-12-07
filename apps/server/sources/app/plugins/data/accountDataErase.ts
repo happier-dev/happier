@@ -1,6 +1,7 @@
 import { refreshTeamCredentialUsageCountersInTx } from '@/app/teams/credentials/teamCredentialUsageCounters';
 import { recordHomeAdministrationEventInTx } from "@/app/home/audit/homeAdministrationEvents";
 import { AccountErasureRequestV1Schema } from '@happier-dev/protocol/auth/accountErasure';
+import { z } from 'zod';
 import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import { type ManagedResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import type { AccountErasureDeploymentBlockerV1, HomeGovernanceErrorV1 } from "@happier-dev/protocol/home/governance";
@@ -730,6 +731,31 @@ async function publishAccountNativeCredentialPolicyChangesInTx(tx: Tx, accountId
 }
 
 const pendingSelfErasurePrefix = "account-erasure.self.v1:";
+const pendingAdminErasurePrefix = "account-erasure.home_administration.v1:";
+const pendingAdminErasureSchema = z.object({
+    actorAccountId: z.string().min(1),
+    managedResourceDispositions: AccountErasureRequestV1Schema.shape.managedResourceDispositions,
+});
+
+function pendingErasureKey(accountId: string, actor: AccountErasureActor): string {
+    return (actor.kind === "self" ? pendingSelfErasurePrefix : pendingAdminErasurePrefix) + accountId;
+}
+
+function readPendingErasure(row: Readonly<{ key: string; value: string }>): AccountErasureRequest {
+    if (row.key.startsWith(pendingSelfErasurePrefix)) {
+        return {
+            accountId: row.key.slice(pendingSelfErasurePrefix.length),
+            actor: { kind: "self" },
+            managedResourceDispositions: AccountErasureRequestV1Schema.shape.managedResourceDispositions.parse(JSON.parse(row.value)),
+        };
+    }
+    const stored = pendingAdminErasureSchema.parse(JSON.parse(row.value));
+    return {
+        accountId: row.key.slice(pendingAdminErasurePrefix.length),
+        actor: { kind: "home_administration", actorAccountId: stored.actorAccountId },
+        managedResourceDispositions: stored.managedResourceDispositions,
+    };
+}
 
 type AccountErasureRequest = Readonly<{
     accountId: string;
@@ -747,36 +773,40 @@ export async function deleteAccountForErasure(input: AccountErasureRequest): Pro
     return await eraseAccount(input, "request");
 }
 
-/** Resumes admitted self-erasure on the existing retention sweep cadence. */
-export async function finishPendingSelfAccountErasures(): Promise<void> {
+/** Resumes admitted Account erasures on the existing retention sweep cadence. */
+export async function finishPendingAccountErasures(): Promise<void> {
     const pending = await inReadSnapshot(tx => tx.simpleCache.findMany({
-        where: { key: { startsWith: pendingSelfErasurePrefix } },
-        select: { key: true },
+        where: { OR: [
+            { key: { startsWith: pendingSelfErasurePrefix } },
+            { key: { startsWith: pendingAdminErasurePrefix } },
+        ] },
+        select: { key: true, value: true },
     }), { singleStatementRead: true });
     if (pending.length === 0) return;
 
     let deleted = 0;
-    for (const { key } of pending) {
+    for (const row of pending) {
         try {
-            const result = await eraseAccount({ accountId: key.slice(pendingSelfErasurePrefix.length) }, "resume");
+            const result = await eraseAccount(readPendingErasure(row), "resume");
             if (result.status === "deleted") {
                 deleted++;
             } else if (result.status !== "already-deleted") {
                 const reason = result.status === "failed" ? result.code : result.status;
-                warn({ module: "account-erasure", reason }, "Self-erasure is still pending");
+                warn({ module: "account-erasure", reason }, "Account erasure is still pending");
             }
         } catch {
             // Keep custody for a later sweep and let other Accounts proceed.
-            warn({ module: "account-erasure", reason: "completion_error" }, "Self-erasure completion failed");
+            warn({ module: "account-erasure", reason: "completion_error" }, "Account erasure completion failed");
         }
     }
-    log({ module: "account-erasure", examined: pending.length, deleted }, "Self-erasure completion sweep ran");
+    log({ module: "account-erasure", examined: pending.length, deleted }, "Account erasure completion sweep ran");
 }
 
 /** Owns retirement, idempotent external cleanup, and the fenced database purge. */
 async function eraseAccount(input: AccountErasureRequest, invocation: "request" | "resume"): Promise<DeleteAccountForErasureResult> {
-    const pendingKey = pendingSelfErasurePrefix + input.accountId;
     const actor: AccountErasureActor = input.actor ?? { kind: "self" };
+    const pendingKey = pendingErasureKey(input.accountId, actor);
+    const pendingKeys = [pendingSelfErasurePrefix + input.accountId, pendingAdminErasurePrefix + input.accountId];
     const fenceAccounts = async (tx: Tx, admittingActorAccountId: string | null) => {
         const captured = await readAccountErasureScopeInTx(tx, input.accountId);
         await acquireAccountLifecycleAdmissionInTx(tx, {
@@ -825,12 +855,12 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
                 await tx.simpleCache.delete({ where: { key: pendingKey } });
                 return { status: "rejected" as const, code: "account_erasure_incomplete" as const };
             }
-            dispositions = AccountErasureRequestV1Schema.shape.managedResourceDispositions.parse(JSON.parse(intent.value));
+            dispositions = readPendingErasure({ key: pendingKey, value: intent.value }).managedResourceDispositions;
         }
-        // The actor's authority is decided from current database state, before
-        // anything is retired or deleted. A demotion that landed after the
-        // request was admitted is honored here.
-        const actorRejection = await admitAccountErasureActorInTx(tx, { actor, accountId: input.accountId });
+        // Decide authority for each new request before retirement. The durable
+        // marker carries the admitted actor through a later cleanup sweep.
+        const actorRejection = invocation === "request"
+            ? await admitAccountErasureActorInTx(tx, { actor, accountId: input.accountId }) : null;
         if (actorRejection) return { status: "rejected" as const, code: actorRejection };
         // Lifecycle admission already excludes competing Home/Team ownership
         // changes through the complete existing exclusive Account cohort.
@@ -906,9 +936,14 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
                 ? { status: "rejected" as const, code: "home_owner_transfer_required" as const }
                 : { status: "already-deleted" as const };
         }
-        if (actor.kind === "self" && retired.status === "applied") {
-            await tx.simpleCache.create({
-                data: { key: pendingKey, value: JSON.stringify(dispositions ?? []) },
+        if (invocation === "request") {
+            const value = actor.kind === "self"
+                ? JSON.stringify(dispositions ?? [])
+                : JSON.stringify({ actorAccountId: actor.actorAccountId, managedResourceDispositions: dispositions ?? [] });
+            await tx.simpleCache.upsert({
+                where: { key: pendingKey },
+                create: { key: pendingKey, value },
+                update: { value },
             });
         }
         // Public disclosure retires with access, not with retryable physical IO.
@@ -990,7 +1025,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         });
         if (!lifecycle) return { status: "already-deleted" };
         if (lifecycle.status !== "disabled") {
-            await tx.simpleCache.deleteMany({ where: { key: pendingKey } });
+            await tx.simpleCache.deleteMany({ where: { key: { in: pendingKeys } } });
             return { status: "failed", code: "account_erasure_incomplete" };
         }
         // Ownership is rechecked defensively: another transaction may have
@@ -1134,7 +1169,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             await publicationTx.hostedUsageBucket.deleteMany({ where: { ownerKind: 'account', ownerId: deletedAccountId } });
             await anonymizeAccountDailyCostsInTx(publicationTx, deletedAccountId);
             await eraseSessionRetentionNoticeInTx(publicationTx, deletedAccountId);
-            await publicationTx.simpleCache.deleteMany({ where: { key: pendingKey } });
+            await publicationTx.simpleCache.deleteMany({ where: { key: { in: pendingKeys } } });
             await publicationTx.account.delete({ where: { id: deletedAccountId } });
             await refreshTeamCredentialUsageCountersInTx(publicationTx, {
                 resourceIds: usageResources.flatMap(row => row.teamCredentialResourceId ? [row.teamCredentialResourceId] : []),

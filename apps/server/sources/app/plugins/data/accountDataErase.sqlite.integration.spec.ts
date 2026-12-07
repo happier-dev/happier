@@ -25,7 +25,7 @@ import {
     readMaterializedPluginCollectionContract,
 } from "@/app/plugins/data/collections/contracts";
 import { buildPluginCollectionIndexValues } from "./collections/mutation";
-import { deleteAccountForErasure } from "./accountDataErase";
+import { deleteAccountForErasure, finishPendingAccountErasures } from "./accountDataErase";
 import { recordDeliveredSessionRetentionNotice } from "@/app/retention/sessionRetentionNoticeDelivery";
 import {
     buildPluginAccountStoragePhysicalKey,
@@ -284,8 +284,45 @@ describe("plugin Account data erasure", () => {
         });
         expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'disabled_pending_completion' });
         expect(await db.account.findUnique({ where: { id: accountId } })).not.toBeNull();
-        expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'deleted' });
+        await finishPendingAccountErasures();
+        expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'already-deleted' });
         expect(revoked.sort()).toEqual(['plan-monthly', 'vault-monthly']);
+    });
+
+    it('resumes an admitted Home-admin erasure after Polar cancellation fails', async () => {
+        const accountId = 'polar-admin-erasure-target';
+        const administratorId = 'polar-admin-erasure-owner';
+        await createPlainAccount(accountId);
+        await createPlainAccount(administratorId);
+        await db.account.update({ where: { id: administratorId }, data: { homeRole: 'owner' } });
+        process.env.POLAR_ACCESS_TOKEN = 'polar_oat_erasure_test';
+        const subscriptions = [{ id: 'admin-plan', status: 'active', product_id: 'plan-product',
+            recurring_interval: 'month', metadata: { reference_id: accountId } }];
+        let revokeAttempts = 0;
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v1/subscriptions/') return Response.json({ items: subscriptions,
+                pagination: { total_count: subscriptions.length, max_page: 1 } });
+            if (init?.method === 'DELETE' && url.pathname === '/v1/subscriptions/admin-plan') {
+                revokeAttempts++;
+                if (revokeAttempts === 1) return new Response('{}', { status: 503 });
+                subscriptions[0]!.status = 'canceled';
+                return new Response(null, { status: 204 });
+            }
+            throw new Error(`unexpected Polar request: ${url.pathname}`);
+        });
+
+        expect(await deleteAccountForErasure({ accountId,
+            actor: { kind: 'home_administration', actorAccountId: administratorId },
+        })).toEqual({ status: 'disabled_pending_completion' });
+        expect(await db.account.findUniqueOrThrow({ where: { id: accountId } })).toMatchObject({ status: 'disabled' });
+
+        await finishPendingAccountErasures();
+        expect(revokeAttempts).toBe(2);
+        expect(await db.account.findUnique({ where: { id: accountId } })).toBeNull();
+        expect(await db.homeAdministrationEvent.count({ where: {
+            actorAccountId: administratorId, targetId: accountId, action: 'account.delete',
+        } })).toBeGreaterThanOrEqual(1);
     });
 
     it.each([

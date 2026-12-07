@@ -5,7 +5,7 @@ import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetention
 import { hasRetentionRulesThatRunWhenGlobalPolicyIsDisabled } from '@/app/retention/config/retentionDomains';
 import { resolveEffectiveRetentionEnabled } from '@/app/retention/config/retentionPolicyState';
 import { eraseExpiredBackupVaults } from '@/app/backupVault/lifecycle';
-import { finishPendingSelfAccountErasures } from '@/app/plugins/data/accountDataErase';
+import { finishPendingAccountErasures } from '@/app/plugins/data/accountDataErase';
 import { materializeDailyAccountCosts } from '@/app/economics/operatorCosts';
 
 import { runRetentionSweep } from './runRetentionSweep';
@@ -55,7 +55,7 @@ export function startRetentionWorker(params: Readonly<{
                 intervalMs: policy.intervalMs,
                 run: async () => {
                     // A committed erasure request has its own deletion authority.
-                    await finishPendingSelfAccountErasures();
+                    await finishPendingAccountErasures();
                     if (!resolveEffectiveRetentionEnabled(policy) && !hasRetentionRulesThatRunWhenGlobalPolicyIsDisabled()) return;
                     if (!policy.dryRun) await eraseExpiredBackupVaults(env);
                     const result = await runRetentionSweep({ policy, env });
