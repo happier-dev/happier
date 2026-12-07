@@ -21,8 +21,8 @@ This reference describes 0.3 development source. It does not establish released
 availability or verify a loaded runtime.
 
 At the time this page was generated: **73 of 73 contribution families**,
-**29 of 29 services**, **10 of 13 host-access capabilities**
-and **57 of 57 SDK entrypoints** are implemented.
+**32 of 32 services**, **10 of 13 host-access capabilities**
+and **61 of 61 SDK entrypoints** are implemented.
 
 ## Contribution families available in Developer Preview
 
@@ -119,6 +119,7 @@ Reached through `context.services` inside a plugin invocation.
 | `context.services.composerContent` | `available` | `ComposerContentService` | `.` | invocation-scoped |
 | `context.services.connectedAccounts` | `available` | `ConnectedAccountsService` | `./connected-accounts` | invocation-scoped |
 | `context.services.databaseEngines` | `available` | `DatabaseEnginesServiceV1` | `.` | invocation-scoped |
+| `context.services.decideCanvasEditProposal` | `available` | `DecideCanvasEditProposalService` | `.` | invocation-scoped |
 | `context.services.deploymentDatabases` | `available` | `DeploymentDatabasesServiceV1` | `.` | invocation-scoped |
 | `context.services.deploymentExecEnv` | `preview` | `DeploymentExecEnvPortV1` | `./exec` | invocation-scoped |
 | `context.services.deploymentSource` | `preview` | `DeploymentSourceMaterializationPortV1` | `.` | invocation-scoped |
@@ -126,6 +127,7 @@ Reached through `context.services` inside a plugin invocation.
 | `context.services.events` | `available` | `EventsService` | `./events` | invocation-scoped |
 | `context.services.exec` | `available` | `ExecService` | `./exec` | invocation-scoped |
 | `context.services.fs` | `available` | `FileSystemService` | `./fs` | invocation-scoped |
+| `context.services.growthPlacement` | `available` | `GrowthPlacementService` | `.` | invocation-scoped |
 | `context.services.healthChecks` | `available` | `HealthChecksService` | `.` | invocation-scoped |
 | `context.services.http` | `available` | `HttpService` | `./http` | invocation-scoped |
 | `context.services.interactions` | `available` | `InteractionsService` | `./interactions` | invocation-scoped |
@@ -136,6 +138,7 @@ Reached through `context.services` inside a plugin invocation.
 | `context.services.mcp` | `available` | `McpService` | `./mcp` | invocation-scoped |
 | `context.services.notifications` | `available` | `NotificationsService` | `./notifications` | invocation-scoped |
 | `context.services.providers` | `available` | `ProvidersService` | `./providers` | invocation-scoped |
+| `context.services.reportAutomationReplyDelivered` | `available` | `ReportAutomationReplyDeliveredService` | `.` | invocation-scoped |
 | `context.services.resources` | `available` | `ResourcesService` | `./resources` | invocation-scoped |
 | `context.services.secrets` | `available` | `SecretsService` | `./secrets` | invocation-scoped |
 | `context.services.sessions` | `available` | `SessionsService` | `./sessions` | invocation-scoped |
@@ -182,6 +185,8 @@ names suggest.
 | `.` | `available` | any |
 | `./access-providers` | `available` | any |
 | `./actions` | `available` | any |
+| `./actions/external-action-limits` | `available` | any |
+| `./actions/input-hints` | `available` | any |
 | `./agents` | `available` | any |
 | `./agents/runtime` | `available` | daemon |
 | `./async` | `available` | any |
@@ -231,6 +236,8 @@ names suggest.
 | `./ui` | `available` | any |
 | `./ui/build` | `available` | daemon |
 | `./ui/client` | `available` | browser |
+| `./ui/icon-tokens` | `available` | any |
+| `./ui/theme-surfaces` | `available` | any |
 | `./usage` | `available` | any |
 | `./voice` | `available` | any |
 | `./voice/client` | `available` | client |

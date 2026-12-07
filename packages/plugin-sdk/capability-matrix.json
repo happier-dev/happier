@@ -2237,6 +2237,14 @@
       "availabilityDisposition": "available"
     },
     {
+      "specifier": "./actions/external-action-limits",
+      "sourceModule": "src/actions/external-action-limits/index.ts",
+      "realm": "any",
+      "producer": "src/actions/external-action-limits/index.ts",
+      "lifecycle": "published",
+      "availabilityDisposition": "available"
+    },
+    {
       "specifier": "./actions/input-hints",
       "sourceModule": "src/actions/input-hints/index.ts",
       "realm": "any",

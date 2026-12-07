@@ -156,6 +156,7 @@ export const CAPABILITY_MATRIX_DECLARATIONS_V1 = Object.freeze({
   subpaths: Object.freeze({
     '.': available(),
     './actions': available(),
+    './actions/external-action-limits': available(),
     './actions/input-hints': available(),
     './access-providers': available(),
     './agents': available(),

@@ -970,6 +970,11 @@
 | `./actions` | `seedInputByFieldHints` | value | any |
 | `./actions` | `waitForMachineSetupOperationV1` | value | any |
 | `./actions` | `writeInputPath` | value | any |
+| `./actions/external-action-limits` | `EXTERNAL_ACTION_ACTION_ID_MAX_LENGTH` | value | any |
+| `./actions/external-action-limits` | `EXTERNAL_ACTION_REQUEST_ID_MAX_LENGTH_V1` | value | any |
+| `./actions/external-action-limits` | `EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES` | value | any |
+| `./actions/external-action-limits` | `isExternalActionResultWithinResponseEnvelopeLimitV1` | value | any |
+| `./actions/external-action-limits` | `measureExternalActionResultResponseEnvelopeUtf8BytesV1` | value | any |
 | `./actions/input-hints` | `ActionFormFieldHint` | type | any |
 | `./actions/input-hints` | `ActionFormHints` | type | any |
 | `./actions/input-hints` | `ActionInputFieldHint` | type | any |

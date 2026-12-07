@@ -35,6 +35,11 @@
       "types": "./dist/actions/index.d.ts",
       "default": "./dist/actions/index.js"
     },
+    "./actions/external-action-limits": {
+      "happier-source": "./src/actions/external-action-limits/index.ts",
+      "types": "./dist/actions/external-action-limits/index.d.ts",
+      "default": "./dist/actions/external-action-limits/index.js"
+    },
     "./actions/input-hints": {
       "happier-source": "./src/actions/input-hints/index.ts",
       "types": "./dist/actions/input-hints/index.d.ts",
