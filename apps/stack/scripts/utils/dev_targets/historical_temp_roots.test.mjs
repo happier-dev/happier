@@ -158,6 +158,58 @@ test('procfs ESRCH completes custody census while unreadable live processes reta
   }
 });
 
+test('unreadable ssh sessions require a root ssh parent and preserve other processes references', async t => {
+  for (const [comm, parentComm, parentUid, code, skip] of [
+    ['sshd', 'sshd', 0, 'EACCES', true],
+    ['sshd-session', 'sshd-session', 0, 'EPERM', true],
+    ['node', 'sshd', 0, 'EACCES', false],
+    ['sshd-session', 'sshd', process.getuid() || 1000, 'EACCES', false],
+    ['sshd-session', 'node', 0, 'EACCES', false],
+    ['sshd-session', 'sshd', 0, 'EIO', false],
+    ['sshd-session', null, 0, 'EACCES', false],
+  ]) {
+    await t.test(`${comm}/${parentComm}/${parentUid}/${code}`, async t => {
+      const { root } = await createTempFixture(t, { prefix: 'hstack-ssh-reference-' });
+      const temp = join(root, 'tmp'), proc = join(root, 'proc');
+      const uidLine = uid => `Uid:\t${Array(4).fill(uid).join('\t')}\n`;
+      for (const pid of ['41', '42', '43']) await mkdir(join(proc, pid, 'fd'), { recursive: true });
+      await writeFile(join(proc, '41', 'status'), uidLine(parentUid));
+      if (parentComm !== null) await writeFile(join(proc, '41', 'comm'), `${parentComm}\n`);
+      await writeFile(join(proc, '42', 'status'), `PPid:\t41\n${uidLine(process.getuid())}`);
+      await writeFile(join(proc, '42', 'comm'), `${comm}\n`);
+      await writeFile(join(proc, '43', 'status'), uidLine(process.getuid()));
+      for (const pid of ['41', '43']) {
+        await writeFile(join(proc, pid, 'environ'), '');
+        await writeFile(join(proc, pid, 'cmdline'), '');
+        await writeFile(join(proc, pid, 'maps'), '');
+        await symlink(root, join(proc, pid, 'cwd'));
+      }
+      const old = new Date(Date.now() - 48 * 3600000);
+      for (const name of ['hstack-unused', 'hstack-held']) {
+        await mkdir(join(temp, name), { recursive: true });
+        await utimes(join(temp, name), old, old);
+      }
+      await symlink(join(temp, 'hstack-held'), join(proc, '43', 'fd', '3'));
+      const read = fs.readFileSync;
+      // Only the procfs permission boundary is mocked; all reference and
+      // candidate decisions run through the production collector and reaper.
+      t.mock.method(fs, 'readFileSync', (path, ...args) => {
+        if (path === join(proc, '42', 'environ')) throw Object.assign(new Error('procfs denied'), { code });
+        return read(path, ...args);
+      });
+      syncBuiltinESMExports();
+      t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+      const result = reapHistoricalTempRoots(temp, proc, { dryRun: true });
+      assert.equal(result.observationUnavailable === null, skip);
+      assert.equal(result.reclaimableRoots, skip ? 1 : 0);
+      assert.equal(result.retainedRoots, skip ? 1 : 2);
+      assert.equal(result.reclaimedRoots, 0);
+      await access(join(temp, 'hstack-unused'));
+      await access(join(temp, 'hstack-held'));
+    });
+  }
+});
+
 test('privileged collector entry skips procfs ESRCH without suppressing live permission denial', { skip: process.platform !== 'linux' }, async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-collector-exit-' });
   const proc = join(root, 'proc');

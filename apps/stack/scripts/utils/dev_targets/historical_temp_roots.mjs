@@ -39,6 +39,18 @@ function inspectTree(path, countedInodes = new Set(), ownerUid = process.getuid(
   return { info, newestMtimeMs, bytes, identities, ownedRootActive };
 }
 
+function isSshSessionProcess(processRoot, status) {
+  const isSsh = comm => /^(?:sshd|sshd-session)\n?$/.test(comm);
+  try {
+    if (!isSsh(readFileSync(join(processRoot, 'comm'), 'utf8'))) return false;
+    const parentPid = /^PPid:[ \t]+([1-9]\d*)[ \t]*$/m.exec(status)?.[1];
+    if (!parentPid) return false;
+    const parent = join(dirname(processRoot), parentPid);
+    return /^Uid:[ \t]+0[ \t]/m.test(readFileSync(join(parent, 'status'), 'utf8'))
+      && isSsh(readFileSync(join(parent, 'comm'), 'utf8'));
+  } catch { return false; }
+}
+
 function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, processIds } = {}) {
   const paths = [], identities = new Set();
   // One census reads every same-UID process; most map the same runtime libraries many times. A path's
@@ -47,8 +59,9 @@ function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, pr
   for (const pid of processIds ?? readdirSync(procRoot).filter(name => /^\d+$/.test(name))) {
     const processRoot = join(procRoot, pid);
     let matchingOwnerUid = false;
+    let status;
     try {
-      const status = readFileSync(join(processRoot, 'status'), 'utf8');
+      status = readFileSync(join(processRoot, 'status'), 'utf8');
       // Procfs inode ownership changes with dumpability; status owns actual
       // process UIDs. Skip only known foreign users, not unknown visibility.
       const uids = /^Uid:[ \t]+(\d+)[ \t]+(\d+)[ \t]+(\d+)[ \t]+(\d+)[ \t]*$/m.exec(status);
@@ -106,6 +119,11 @@ function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, pr
       // Exiting tasks can retain /proc entries after losing their address
       // space/descriptors. ESRCH is an exited observation, not unreadable use.
       if (error.code === 'ESRCH' || !existsSync(processRoot)) continue;
+      // The root ssh daemon's dropped-privilege session is nondumpable. Its
+      // children own command/temp references and are censused independently
+      // (Systemic ruling 2026-12-07); every other unreadable task stays closed.
+      if (matchingOwnerUid && ['EACCES', 'EPERM'].includes(error.code)
+        && isSshSessionProcess(processRoot, status)) continue;
       const unavailable = new Error(`live process ${pid} references unavailable (${error.code ?? error.message})`);
       unavailable.canRetryPrivilegedReferences = matchingOwnerUid && ['EACCES', 'EPERM'].includes(error.code);
       throw unavailable;
