@@ -1,4 +1,3 @@
-import { isMultiplexerTerminalHost } from '@happier-dev/agents';
 import type { TerminalHostKind } from './_types';
 import { TerminalHostUnavailableSpawnErrorDetailSchema } from '@happier-dev/protocol/spawnSession';
 import type { TerminalHostUnavailableSpawnErrorDetail } from '@happier-dev/protocol';
@@ -84,6 +83,10 @@ export class TerminalHostStartupError extends Error {
   }
 }
 
+function isTerminalHostKind(value: unknown): value is TerminalHostKind {
+  return value === 'tmux' || value === 'zellij' || value === 'herdr';
+}
+
 function isTerminalHostStartupFailureReason(value: unknown): value is TerminalHostStartupFailureReason {
   return value === 'installation_unavailable'
     || value === 'startup_action_timeout'
@@ -99,7 +102,7 @@ export function isTerminalHostStartupError(error: unknown): error is TerminalHos
     reason?: unknown;
   }>;
   return candidate.code === TERMINAL_HOST_STARTUP_ERROR_CODE
-    && isMultiplexerTerminalHost(candidate.hostKind)
+    && isTerminalHostKind(candidate.hostKind)
     && isTerminalHostStartupFailureReason(candidate.reason);
 }
 
