@@ -4,6 +4,7 @@ import { installPackage } from './installPackage.js';
 import { googleChrome } from './googleChrome.js';
 import { browserBot } from './browserBot.js';
 import { BACKUP_RECEIVER_RECIPE } from './backupReceiver.js';
+import { REPAIR_ACCESS_RECIPE } from './repairAccess.js';
 import { JOURNAL_READER_RECIPE } from './journalReader.js';
 import { dockerEngine } from './dockerEngine.js';
 import { railpack } from './railpack.js';
@@ -44,6 +45,7 @@ export const MACHINE_RECIPES_PLUGIN = definePlugin({
     firewall,
     'binfmt-qemu': binfmtQemu,
     'backup-receiver': BACKUP_RECEIVER_RECIPE,
+    'repair-access': REPAIR_ACCESS_RECIPE,
     'journal-reader': JOURNAL_READER_RECIPE,
     'install-package': installPackage,
     'google-chrome': googleChrome,
