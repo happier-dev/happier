@@ -1,5 +1,5 @@
 import tweetnacl from 'tweetnacl';
-import { runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
+import { HostedPresetRecoveryExhausted, runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { digestManagedControllerPresetContentV1, projectManagedOpaquePresetAcquireResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -221,6 +221,23 @@ export function startHostedPresetWorker(options: Readonly<{
                 if (!binding.bound) throw new ManagedMachineError('admission_unavailable');
             });
         } catch (error) {
+            if (error instanceof HostedPresetRecoveryExhausted) {
+                onError(error);
+                try {
+                    // The resource may exist, so leave its managed recovery
+                    // record intact while settling the Run's visible failure.
+                    await inTx(tx => failAutomationRunWithoutContentInTx({
+                        tx, runId: candidate.runId, accountId: candidate.requesterAccountId,
+                        previousState: 'queued', errorCode: error.code, settleWorkflowCustody: true,
+                        where: { revision: candidate.revision, claimedByMachineId: null, assignments: { none: {} } },
+                        now: new Date(),
+                    }));
+                    return;
+                } catch (settlementError) { onError(settlementError); }
+                retryPending = true;
+                scheduleRecovery();
+                return;
+            }
             onError(error);
             retryPending = true;
             scheduleRecovery();

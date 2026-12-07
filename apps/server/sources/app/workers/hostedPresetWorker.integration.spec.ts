@@ -367,7 +367,7 @@ it('drains past an older non-hosted window and a full page of failed hosted jobs
     }
 });
 
-it.each(['consented', 'unreported', 'unresolved', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'pool-disabled', 'pool-enabled-without-lease'] as const)(
+it.each(['consented', 'unreported', 'unresolved-transient', 'unresolved-exhausted', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'pool-disabled', 'pool-enabled-without-lease'] as const)(
     'uses the bundled E2B provider with a %s Saved Secret binding', async scenario => {
         delete process.env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL;
         if (scenario === 'pool-enabled-without-lease') process.env.HAPPIER_CLOUD_SANDBOX_POOL_ENABLED = 'true';
@@ -423,7 +423,7 @@ it.each(['consented', 'unreported', 'unresolved', 'edited-after-admission', 'int
             recipeFeaturePolicy: { workflowsEnabled: true } }));
         expect(admitted.kind).toBe('admitted');
         if (admitted.kind !== 'admitted') throw new Error('Run admission failed');
-        if (scenario === 'unreported' || scenario === 'unresolved') {
+        if (scenario === 'unreported' || scenario === 'unresolved-transient' || scenario === 'unresolved-exhausted') {
             const job = await transactions.inReadSnapshot(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
                 homeId, requesterAccountId: account.id, requestId: admitted.run.id, presetId,
             }));
@@ -459,12 +459,14 @@ it.each(['consented', 'unreported', 'unresolved', 'edited-after-admission', 'int
             header.writeUInt32BE(bytes.length, 1);
             return Buffer.concat([header, bytes]);
         };
+        let recoverReads = 0;
         const fakeE2bFetch = vi.fn<typeof fetch>(async (url, init) => {
             const location = new URL(String(url));
             calls.push(location.href);
-            if ((scenario === 'unreported' || scenario === 'unresolved') && location.origin === 'https://api.e2b.app'
+            if ((scenario === 'unreported' || scenario === 'unresolved-transient' || scenario === 'unresolved-exhausted') && location.origin === 'https://api.e2b.app'
                 && location.pathname === '/v2/sandboxes' && init?.method === 'GET') {
-                if (scenario === 'unresolved') return Response.json([]);
+                recoverReads++;
+                if (scenario === 'unresolved-exhausted' || scenario === 'unresolved-transient' && recoverReads === 1) return Response.json([]);
                 const row = await db.managedMachine.findFirstOrThrow({ where: { presetId }, select: { id: true } });
                 return Response.json([{ sandboxID: 'sandbox-1', metadata: { 'happier-managed-id': row.id } }]);
             }
@@ -541,7 +543,7 @@ it.each(['consented', 'unreported', 'unresolved', 'edited-after-admission', 'int
                 return;
             }
             await worker.settled();
-            if (scenario === 'unresolved') {
+            if (scenario === 'unresolved-exhausted') {
                 const row = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
                 expect(row.allocation).toBe('may-exist');
                 expect(readStoredOpaquePresetLaunch(row.launch).content).toMatchObject({
@@ -549,9 +551,16 @@ it.each(['consented', 'unreported', 'unresolved', 'edited-after-admission', 'int
                 });
                 worker.wake();
                 await worker.settled();
-                expect(calls.filter(url => new URL(url).pathname === '/v2/sandboxes')).toHaveLength(1);
+                expect(recoverReads).toBe(3);
                 expect(await db.automationRunAssignment.count({ where: { runId: admitted.run.id } })).toBe(0);
+                expect(await db.automationRun.findUniqueOrThrow({ where: { id: admitted.run.id },
+                    select: { state: true, errorCode: true } })).toEqual({ state: 'failed', errorCode: 'provider_unavailable' });
                 return;
+            }
+            if (scenario === 'unresolved-transient') {
+                expect(recoverReads).toBe(2);
+                expect(await db.automationRunAssignment.count({ where: { runId: admitted.run.id } })).toBe(1);
+                expect(calls.filter(url => url === 'https://api.e2b.app/v2/sandboxes')).toHaveLength(0);
             }
             if (scenario === 'unreported') {
                 expect(calls.filter(url => new URL(url).pathname === '/v2/sandboxes')).toHaveLength(1);
@@ -581,7 +590,8 @@ it.each(['consented', 'unreported', 'unresolved', 'edited-after-admission', 'int
                 }).toEqual({ cliReused: true, keysMatch: true });
                 return;
             }
-            if (scenario !== 'consented' && scenario !== 'unreported' && scenario !== 'edited-after-admission') {
+            if (scenario !== 'consented' && scenario !== 'unreported' && scenario !== 'unresolved-transient'
+                && scenario !== 'edited-after-admission') {
                 expect(onError).toHaveBeenCalledWith(expect.objectContaining({
                     code: scenario === 'pool-disabled' || scenario === 'pool-enabled-without-lease'
                         ? 'acquisition_disabled' : 'provider_unavailable',
@@ -595,7 +605,8 @@ it.each(['consented', 'unreported', 'unresolved', 'edited-after-admission', 'int
             }
             const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id },
                 include: { assignments: true } });
-            if (scenario !== 'unreported') expect(calls).toContain('https://api.e2b.app/v2/sandboxes');
+            if (scenario !== 'unreported' && scenario !== 'unresolved-transient')
+                expect(calls).toContain('https://api.e2b.app/v2/sandboxes');
             expect(run.assignments).toHaveLength(1);
             const enrolled = await db.machine.findFirstOrThrow({ where: { accountId: account.id } });
             const payload = { version: 1 as const, machineId: enrolled.id, installationId: enrolled.installationId!,
@@ -612,7 +623,8 @@ it.each(['consented', 'unreported', 'unresolved', 'edited-after-admission', 'int
             expect(readStoredOpaquePresetLaunch(row.launch).content).toMatchObject({
                 t: 'plain', v: { nativeResult: { kind: 'bound', resource: { value: { sandboxId: 'sandbox-1' } } } },
             });
-            if (scenario !== 'unreported') expect(calls).toContain('https://api.e2b.app/v2/sandboxes');
+            if (scenario !== 'unreported' && scenario !== 'unresolved-transient')
+                expect(calls).toContain('https://api.e2b.app/v2/sandboxes');
         } finally {
             releaseInterruptedBootstrap.resolve();
             await Promise.all([worker.stop(), competingWorker?.stop()]);

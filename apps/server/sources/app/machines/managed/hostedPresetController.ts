@@ -19,8 +19,7 @@ import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGua
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import type { Tx } from '@/storage/inTx';
 import { admitManagedAcquire } from './managedAcquire';
-import { ManagedMachineError, invalidateManagedMachineInTx, readManagedOpaquePresetContent,
-    readStoredOpaquePresetLaunch, sameManagedInput } from './managedRows';
+import { ManagedMachineError, invalidateManagedMachineInTx, readManagedOpaquePresetContent, sameManagedInput } from './managedRows';
 import {
     bindPresetAcquiredMachineToAutomationRunInTx,
     bindPresetAcquiredMachineToWebhookDeliveryInTx,
@@ -102,24 +101,11 @@ export async function readHostedPresetAutomationRunJobsInTx(tx: Tx, input: Reado
         orderBy: [{ dueAt: 'asc' }, { id: 'asc' }],
         take: hostedPresetPageSize,
     });
-    const candidates = rows.flatMap(row => {
+    const jobs = rows.flatMap(row => {
         const placement = readAutomationRunPresetPlacement(row);
         if (!placement || placement.homeId !== input.homeId || placement.controllerMachineId !== undefined) return [];
         return [{ runId: row.id, requesterAccountId: row.accountId, presetId: placement.presetId, revision: row.revision }];
     });
-    // The Run is linked only after enrollment. Read unresolved acquisitions by
-    // their admitted request identity once for this page, before any provider call.
-    const submitted = candidates.length ? await tx.managedMachine.findMany({ where: {
-        homeId: input.homeId, admittedActionRequestId: { in: candidates.map(candidate => candidate.runId) },
-        allocation: 'may-exist',
-    }, select: { admittedActionRequestId: true, launch: true } }) : [];
-    const unresolved = new Set(submitted.flatMap(row => {
-        const content = ManagedMachinePresetStoredContentV1Schema.safeParse(
-            readStoredOpaquePresetLaunch(row.launch).content);
-        return content.success && content.data.t === 'plain' && content.data.v.nativeResult?.kind === 'unknown'
-            ? [row.admittedActionRequestId] : [];
-    }));
-    const jobs = candidates.filter(candidate => !unresolved.has(candidate.runId));
     const last = rows.length === hostedPresetPageSize ? rows.at(-1) : undefined;
     return { jobs, next: last && { dueAt: last.dueAt, id: last.id } };
 }
