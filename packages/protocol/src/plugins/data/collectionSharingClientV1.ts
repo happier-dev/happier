@@ -126,7 +126,7 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
     if (!dataKey || resource.encryptionMode !== 'e2ee' || resource.access === 'view') return;
     const target = address(resource.ownerAccountId, resource.rowId);
     try {
-      await runResourceRecipientKeyPreparationV1({ dataKey, openedDataEncryptionKey: resource.encryptedDataKey,
+      await runResourceRecipientKeyPreparationV1({ purpose: 'collection', dataKey, openedDataEncryptionKey: resource.encryptedDataKey,
         randomBytes: options.crypto.randomBytes,
         readCensus: async () => parse(PluginCollectionSharingCensusResponseV1Schema, await request(paths.census, target)),
         validateIdentity: census => validateIdentity(census, target),
@@ -205,7 +205,7 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
           await request(paths.census, { ...target, principal: input.principal }));
         validateIdentity(census, target);
         const dataKey = current.dataKey ?? options.crypto.randomBytes(ENCRYPTED_DATA_KEY_V1_BYTES);
-        const prepared = prepareResourceRecipientKeyEnvelopesV1({ dataKey, recipients: census.recipients,
+        const prepared = prepareResourceRecipientKeyEnvelopesV1({ purpose: 'collection', dataKey, recipients: census.recipients,
           randomBytes: options.crypto.randomBytes, replaceExisting: !current.dataKey });
         if (current.dataKey) body.recipientKeyEnvelopes = prepared;
         else {

@@ -41,12 +41,12 @@ export function prepareWorkflowRunDataKeyV1(params: Readonly<{
   if (runDataKey.length !== 32) throw new Error('workflow_run_key_unavailable');
   const owner: WorkflowRunRecipientKeyEnvelopeV1 = {
     recipientAccountId: params.accountId,
-    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'workflow-run', dataKey: runDataKey,
+    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy', dataKey: runDataKey,
       recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey(params.encryption)).publicKey,
       randomBytes: params.randomBytes })),
     recipientContentPublicKeyFingerprint: params.encryption.material.contentPublicKeyFingerprint,
   };
-  const recipients = prepareResourceRecipientKeyEnvelopesV1({ dataKey: runDataKey,
+  const recipients = prepareResourceRecipientKeyEnvelopesV1({ purpose: 'workflow-run', dataKey: runDataKey,
     // A fresh Run/transition key requires fresh envelopes even for existing recipients.
     recipients: (params.census?.recipients ?? []).filter(item => item.recipientAccountId !== params.accountId)
       .map(item => ({ ...item, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null })),
@@ -99,7 +99,7 @@ export async function runWorkflowRecipientKeyPreparationV1(params: Readonly<{
     || !census.callerDataEncryptionKey || census.callerDataEncryptionKey !== params.openedDataEncryptionKey) {
     throw Object.assign(new Error('workflow_run_key_changed'), { code: 'currentness_conflict' });
   }
-  const recipientKeyEnvelopes = prepareResourceRecipientKeyEnvelopesV1({ dataKey: params.runCrypto.runDataKey,
+  const recipientKeyEnvelopes = prepareResourceRecipientKeyEnvelopesV1({ purpose: 'workflow-run', dataKey: params.runCrypto.runDataKey,
     recipients: census.recipients.filter(item => item.recipientAccountId !== census.ownerAccountId), randomBytes: params.randomBytes });
   if (!recipientKeyEnvelopes.length) return empty;
   params.signal?.throwIfAborted();

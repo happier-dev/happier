@@ -58,7 +58,7 @@ export async function buildAccountEncryptionTodosDirective(input: Readonly<{
             const recipientKeyEnvelopes = targetKey.mode === 'plain' ? [] : [
                 { recipientAccountId: resource.ownerAccountId, encryptedDataKey: targetKey.dataEncryptionKey,
                     recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(input.targetEncryption!.contentDataKey) },
-                ...prepareResourceRecipientKeyEnvelopesV1({ dataKey: targetKey.dataKey,
+                ...prepareResourceRecipientKeyEnvelopesV1({ purpose: 'task', dataKey: targetKey.dataKey,
                     recipients: row.resource.recipients.filter(recipient => recipient.recipientAccountId !== resource.ownerAccountId),
                     randomBytes: getRandomBytes, replaceExisting: true }),
             ];

@@ -118,6 +118,7 @@ export async function buildAccountEncryptionDiscussionsDirective(input: Readonly
             dataEncryptionKey: targetKey.dataEncryptionKey ?? ARTIFACT_PLAIN_DATA_KEY_MARKER,
             expectedTitleContent: row.titleContent, titleContent: await convert(row.titleContent), messages,
             recipientKeyEnvelopes: targetKey.mode === 'plain' || !recipients ? [] : prepareResourceRecipientKeyEnvelopesV1({
+                purpose: 'discussion',
                 dataKey: targetKey.dataKey, recipients: recipients.recipients.filter(recipient => recipient.recipientAccountId !== input.scope.scope.accountId),
                 randomBytes: getRandomBytes, replaceExisting: true,
             }) });

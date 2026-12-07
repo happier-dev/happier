@@ -96,7 +96,7 @@ export function createArtifactSignedInLinkJoinActionV1(params: Readonly<{
       if (read.recipientContentKey.status === 'unavailable') throw Object.assign(new Error('recipient_key_unavailable'), { code: 'recipient_key_unavailable', reason: read.recipientContentKey.reason });
       if (!recipient.contentPublicKey || encodeBase64(recipient.contentPublicKey) !== read.recipientContentKey.contentPublicKey)
         throw Object.assign(new Error('recipient_key_unavailable'), { code: 'recipient_key_unavailable' });
-      keyEnvelope = prepareResourceRecipientKeyEnvelopesV1({ dataKey, randomBytes: params.randomBytes, recipients: [{
+      keyEnvelope = prepareResourceRecipientKeyEnvelopesV1({ purpose: 'artifact', dataKey, randomBytes: params.randomBytes, recipients: [{
         recipientAccountId: read.recipientAccountId, contentKey: read.recipientContentKey,
         contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(decodeBase64(read.recipientContentKey.contentPublicKey)),
         encryptedDataKey: null, recipientContentPublicKeyFingerprint: null,

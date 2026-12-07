@@ -143,6 +143,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
     return result;
   };
   const prepareOpened = (current: Pick<OpenedTaskResourceV1, 'resource' | 'dataKey'>) => runResourceRecipientKeyPreparationV1({
+    purpose: 'task',
     dataKey: current.dataKey, openedDataEncryptionKey: current.resource.encryptedDataKey,
     randomBytes: options.crypto.randomBytes, readCensus: () => census(current.resource),
     validateIdentity: () => {}, signal: options.signal,
@@ -159,7 +160,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
     const prospective = await census(resource, principal);
     const dataKey = options.crypto.randomBytes(ENCRYPTED_DATA_KEY_V1_BYTES);
     try {
-      const prepared = prepareResourceRecipientKeyEnvelopesV1({ dataKey, recipients: prospective.recipients,
+      const prepared = prepareResourceRecipientKeyEnvelopesV1({ purpose: 'task', dataKey, recipients: prospective.recipients,
         randomBytes: options.crypto.randomBytes, replaceExisting: true });
       const ownerKeyEnvelope = prepared.find(item => item.recipientAccountId === resource.ownerAccountId);
       if (!ownerKeyEnvelope) fail('resource_encryption_material_unavailable');
@@ -214,7 +215,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
       if (dataKey?.length !== ENCRYPTED_DATA_KEY_V1_BYTES) return;
       const address = { ownerAccountId: owed.ownerAccountId, taskId: owed.taskId };
       try {
-        await runResourceRecipientKeyPreparationV1({ dataKey, openedDataEncryptionKey: owed.callerDataEncryptionKey,
+        await runResourceRecipientKeyPreparationV1({ purpose: 'task', dataKey, openedDataEncryptionKey: owed.callerDataEncryptionKey,
           randomBytes: options.crypto.randomBytes, readCensus: async () => owed, validateIdentity: () => {}, signal: options.signal,
           dataKeyChangedError: () => new TaskResourceClientErrorV1('task_data_key_changed'),
           commit: async body => TaskRecipientKeyEnvelopeCommitResponseV1Schema.parse(await request('POST', `${bindTaskResourcePathV1(address)}/recipients/commit`, body)),

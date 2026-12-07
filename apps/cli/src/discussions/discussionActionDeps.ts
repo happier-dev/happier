@@ -346,6 +346,7 @@ export function createDiscussionActionDeps(options: Readonly<{
       if (discussion.encryptionMode === 'plain') return;
       const path = (template: string) => template.replace(':discussionId', encodeURIComponent(discussion.id));
       await runResourceRecipientKeyPreparationV1({
+        purpose: 'discussion',
         dataKey: key?.dataKey ?? null, openedDataEncryptionKey: key?.dataEncryptionKey ?? null, randomBytes: getRandomBytes, signal,
         readCensus: async () => DiscussionAccessRecipientCensusResponseV1Schema.parse(await request({
           method: 'GET', path: path(DISCUSSION_HTTP_PATHS_V1.recipientCensus), body: undefined,

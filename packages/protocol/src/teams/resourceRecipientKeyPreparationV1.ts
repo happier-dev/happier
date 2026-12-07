@@ -131,7 +131,8 @@ export async function prepareOwedResourceRecipientKeysV1<Census>(params: Readonl
  */
 export function prepareVerifiedResourceRecipientEnvelopesV1<Recipient extends ResourceRecipientCensusRowV1, Keys extends { encryptedDataKey: string }>(
   params: Readonly<{ recipients: readonly Recipient[]; randomBytes: (length: number) => Uint8Array; replaceExisting?: boolean }>,
-  prepare: (recipient: Recipient, current: boolean, seal: (dataKey: Uint8Array) => string) => Keys | null,
+  prepare: (recipient: Recipient, current: boolean,
+    seal: (dataKey: Uint8Array, purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'>) => string) => Keys | null,
 ): (Keys & Pick<ResourceRecipientKeyEnvelopeInputV1, 'recipientAccountId' | 'recipientContentPublicKeyFingerprint'>)[] {
   const prepared: (Keys & Pick<ResourceRecipientKeyEnvelopeInputV1, 'recipientAccountId' | 'recipientContentPublicKeyFingerprint'>)[] = [];
   for (const recipient of params.recipients) {
@@ -152,10 +153,10 @@ export function prepareVerifiedResourceRecipientEnvelopesV1<Recipient extends Re
     let binding = current ? null : verifyBinding();
     if (!current && !binding) continue;
     let unverifiable = false;
-    const keys = prepare(recipient, current, dataKey => {
+    const keys = prepare(recipient, current, (dataKey, purpose) => {
       binding ??= verifyBinding();
       if (!binding) { unverifiable = true; return ''; }
-      return encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', dataKey, recipientPublicKey: binding.contentPublicKey, randomBytes: params.randomBytes }));
+      return encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose, dataKey, recipientPublicKey: binding.contentPublicKey, randomBytes: params.randomBytes }));
     });
     if (keys && !unverifiable) prepared.push({ ...keys, recipientAccountId: recipient.recipientAccountId,
       recipientContentPublicKeyFingerprint: recipient.contentPublicKeyFingerprint! });
@@ -165,16 +166,18 @@ export function prepareVerifiedResourceRecipientEnvelopesV1<Recipient extends Re
 
 export function prepareResourceRecipientKeyEnvelopesV1(params: Readonly<{
   dataKey: Uint8Array; recipients: readonly ResourceRecipientCensusRowV1[];
+  purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'>;
   randomBytes: (length: number) => Uint8Array; replaceExisting?: boolean;
 }>): ResourceRecipientKeyEnvelopeInputV1[] {
   return prepareVerifiedResourceRecipientEnvelopesV1(params, (recipient, _current, seal) =>
-    !params.replaceExisting && !isResourceRecipientEnvelopeOwedV1(recipient) ? null : { encryptedDataKey: seal(params.dataKey) });
+    !params.replaceExisting && !isResourceRecipientEnvelopeOwedV1(recipient) ? null : { encryptedDataKey: seal(params.dataKey, params.purpose) });
 }
 
 /** Resource address validation and additional key channels remain in the resource adapter. */
 export async function runResourceRecipientKeyPreparationV1<Census extends ResourceAccessRecipientCensusV1>(params: Readonly<{
   dataKey: Uint8Array | null;
   openedDataEncryptionKey: string | null;
+  purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'>;
   randomBytes: (length: number) => Uint8Array;
   readCensus: () => Promise<Census>;
   validateIdentity: (census: Census) => void;
@@ -195,7 +198,7 @@ export async function runResourceRecipientKeyPreparationV1<Census extends Resour
   }
   const input = { dataKey: params.dataKey, recipients: census.recipients.filter(recipient => recipient.recipientAccountId !== census.ownerAccountId) };
   const recipientKeyEnvelopes = params.prepare ? params.prepare(input, census)
-    : prepareResourceRecipientKeyEnvelopesV1({ ...input, randomBytes: params.randomBytes });
+    : prepareResourceRecipientKeyEnvelopesV1({ ...input, purpose: params.purpose, randomBytes: params.randomBytes });
   if (!recipientKeyEnvelopes.length) return empty;
   params.signal?.throwIfAborted();
   return params.commit({ expectedDataEncryptionKey: census.dataEncryptionKey, recipientKeyEnvelopes }, census);

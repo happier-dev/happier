@@ -36,9 +36,9 @@ export function prepareArtifactRecipientKeyEnvelopesV1(params: Readonly<{
   return prepareVerifiedResourceRecipientEnvelopesV1(params, (recipient, current, seal) => {
     if (!params.replaceExisting && !isResourceRecipientEnvelopeOwedV1(recipient, { provenance: !!params.provenanceDataKey })) return null;
     return {
-      encryptedDataKey: current && recipient.encryptedDataKey ? recipient.encryptedDataKey : seal(params.dataKey),
+      encryptedDataKey: current && recipient.encryptedDataKey ? recipient.encryptedDataKey : seal(params.dataKey, 'artifact'),
       ...(params.provenanceDataKey ? { encryptedProvenanceDataKey: current && recipient.encryptedProvenanceDataKey
-        ? recipient.encryptedProvenanceDataKey : seal(params.provenanceDataKey) } : {}),
+        ? recipient.encryptedProvenanceDataKey : seal(params.provenanceDataKey, 'artifact-provenance') } : {}),
     };
   });
 }
@@ -55,7 +55,7 @@ export async function runArtifactRecipientKeyPreparationV1(params: Readonly<{
   commit: (input: ArtifactRecipientKeyEnvelopeCommitInputV1) => Promise<ArtifactRecipientKeyEnvelopeCommitResponseV1>;
   signal?: AbortSignal;
 }>): Promise<ArtifactRecipientKeyEnvelopeCommitResponseV1> {
-  return runResourceRecipientKeyPreparationV1<ArtifactAccessRecipientCensusResponseV1>({ ...params,
+  return runResourceRecipientKeyPreparationV1<ArtifactAccessRecipientCensusResponseV1>({ purpose: 'artifact', ...params,
     validateIdentity: census => {
       if (census.artifactId !== params.artifactId) throw Object.assign(new Error('artifact_not_found'), { code: 'artifact_not_found' });
     },
