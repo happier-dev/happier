@@ -34,13 +34,14 @@ import { join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { resolveTypeScriptApiExecutable } from './resolveTypeScriptApiExecutable.mjs';
-import { diagnosticHunks, diagnosticMessageText, newDiagnostics } from './commitTypeCoherenceDiagnostics.mjs';
+import { diagnosticHunks, diagnosticMessageText, diagnosticPositionAfter, newDiagnostics } from './commitTypeCoherenceDiagnostics.mjs';
 import { uiTypedRoutesDeclaration } from '../../apps/ui/scripts/uiTypedRoutesDeclaration.mjs';
-import { commitProducerClosure } from './commitProducerClosure.mjs';
+import { commitChangedPaths, commitProducerClosure, gitIn } from './commitProducerClosure.mjs';
 import { kickRollingHeadTypecheck } from './commitPackageTypecheck.mjs';
 import { commitExtensionBoundaries } from './commitExtensionBoundaries.mjs';
 import { readStaleServerGeneratedClients, resolveServerGeneratedClients } from '../../apps/stack/scripts/build/server_generated_clients.mjs';
 import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
+import { getForegroundCommandResult, spawnForegroundCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 
 // The textual producer-closure scan (missing modules/exports, untracked lockfile importers) runs
 // before any compiler or admission on every commit path, including the fast private-index path.
@@ -471,7 +472,7 @@ await deriveRevisionGeneratedInputs({ captureDir: ${JSON.stringify(scratch)}, so
   };
 }
 
-export function checkCommitTypeCoherence({ repo, base, tree, onlyGroups, beforeCompiler }) {
+export function checkCommitTypeCoherence({ repo, base, tree, onlyGroups, rootPaths, beforeCompiler }) {
   const started = Date.now();
   const git = repository(repo);
   base = git.gitText(['rev-parse', '--verify', base]).trim();
@@ -479,10 +480,11 @@ export function checkCommitTypeCoherence({ repo, base, tree, onlyGroups, beforeC
   const slice = git.sliceOf(base, tree);
   const changed = slice.filter(({ path }) => TYPESCRIPT_SOURCE.test(path));
   const result = { base, tree, changed: changed.length, roots: 0, unowned: [], fresh: [], groups: [], candidates: [] };
-  if (changed.length === 0) return { ...result, ms: Date.now() - started };
+  if (changed.length === 0 && !rootPaths?.length) return { ...result, ms: Date.now() - started };
   const treeIndex = git.treeEntries(tree);
-  const present = changed.filter(({ status }) => status !== 'D').map(({ path }) => path);
-  const discovery = git.importerCandidates(tree, changed);
+  const present = rootPaths ? rootPaths.filter(path => TYPESCRIPT_SOURCE.test(path) && treeIndex.has(path))
+    : changed.filter(({ status }) => status !== 'D').map(({ path }) => path);
+  const discovery = rootPaths ? { candidates: [] } : git.importerCandidates(tree, changed);
   // The admission identity's project set: the owner programs of the changed files and of every
   // candidate importer, from Git's grep alone (no blob reads or parser before admission). A
   // candidate that verification later drops can only add a program, so the reservation is never
@@ -491,7 +493,7 @@ export function checkCommitTypeCoherence({ repo, base, tree, onlyGroups, beforeC
     ...discovery.candidates.map(({ importer }) => importer)])], treeIndex).groups.keys()].sort());
   ts ??= require('typescript');
   const { API } = require('@typescript/native/sync');
-  let roots = [...new Set([...present, ...git.importersOf(tree, changed, discovery)])];
+  let roots = rootPaths ? present : [...new Set([...present, ...git.importersOf(tree, changed, discovery)])];
   const { groups, unowned } = git.groupRoots(roots, treeIndex);
   result.candidates = [...groups].map(([id, files]) => ({ id, roots: files }));
   if (onlyGroups) for (const dir of groups.keys()) if (!onlyGroups.has(dir)) groups.delete(dir);
@@ -570,7 +572,7 @@ export function checkCommitTypeCoherence({ repo, base, tree, onlyGroups, beforeC
     });
     dependencies.dispose();
     const headRows = git.collect(headSnapshot, head.configs);
-    if (headRows.length === 0) return { ...result, ms: Date.now() - started };
+    if (headRows.length === 0 && !rootPaths) return { ...result, ms: Date.now() - started };
 
     // The base is the same snapshot with only the slice reverted, so unchanged files are reused.
     const baseIndex = git.treeEntries(base);
@@ -645,16 +647,62 @@ export function checkCommitTypeCoherence({ repo, base, tree, onlyGroups, beforeC
     const diagnosticFiles = new Set(baseRows.map(row => row.file));
     const hunksByFile = new Map(slice
       .filter(({ status, path }) => status === 'M' && diagnosticFiles.has(path))
-      .map(({ path }) => [path, diagnosticHunks(git.gitText([
-        'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '--unified=0', base, tree, '--', path,
-      ]))]));
+      .map(({ path }) => [path, typeDiagnosticHunks(git.gitText, base, tree, path)]));
     result.fresh = newDiagnostics(baseRows, headRows, hunksByFile);
+    if (rootPaths) {
+      const reverse = new Map([...hunksByFile].map(([path, hunks]) => [path, hunks.map(hunk => ({
+        oldStart: hunk.newStart, oldCount: hunk.newCount, newStart: hunk.oldStart, newCount: hunk.oldCount,
+      }))]));
+      result.resolved = newDiagnostics(headRows, baseRows, reverse);
+    }
     for (const group of result.groups)
       group.fresh = result.fresh.filter(row => group.roots.includes(row.file) || row.file === '<global>');
     return { ...result, ms: Date.now() - started };
   } finally {
     api.close();
   }
+}
+
+function typeDiagnosticHunks(git, base, tree, path) {
+  return diagnosticHunks(git(['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '--unified=0', base, tree, '--', path]));
+}
+
+async function compileDiagnostics({ repo, base, tree, paths }) {
+  const checker = fileURLToPath(import.meta.url);
+  return await new Promise((resolve, reject) => {
+    const child = spawnForegroundCommand(process.execPath, [checker, `--base=${base}`, `--tree=${tree}`,
+      `--diagnostic-roots=${JSON.stringify(paths)}`], { cwd: repo, env: process.env,
+      stdio: ['ignore', 'pipe', 'inherit'], ownedProcessGroup: true });
+    let output = '';
+    child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });
+    child.once('error', reject);
+    child.once('close', (nativeCode, nativeSignal) => {
+      try {
+        const { status, signal } = getForegroundCommandResult(child, nativeCode, nativeSignal);
+        if (status !== 0) throw new Error(`compiler comparison exited (${signal ?? status})`);
+        resolve(JSON.parse(output));
+      } catch (error) { reject(error); }
+    });
+  });
+}
+
+/** Prove the named commit introduced the same compiler diagnostic the exact packet removes. */
+export async function verifyCommitTypeRestoration({ repo, breaking, head, tree }) {
+  const changed = commitChangedPaths({ repo, base: head, tree });
+  if (!changed.length || changed.some(({ path, status }) => status !== 'M' || !TYPESCRIPT_SOURCE.test(path))) return;
+  const paths = changed.map(({ path }) => path);
+  const introduced = await compileDiagnostics({ repo, base: `${breaking}^`, tree: breaking, paths });
+  if (introduced.unowned.length || !introduced.fresh.some(row => paths.includes(row.file))) return;
+  const repaired = await compileDiagnostics({ repo, base: head, tree, paths });
+  if (repaired.unowned.length || repaired.roots !== paths.length || repaired.fresh.length) return;
+  const git = gitIn(repo);
+  const verified = paths.flatMap(path => {
+    const hunks = typeDiagnosticHunks(git, breaking, head, path);
+    return repaired.resolved.filter(row => row.file === path && introduced.fresh.some(original => original.file === path
+      && original.code === row.code && original.column === row.column && original.text === row.text
+      && diagnosticPositionAfter(original.line, hunks).line === row.line));
+  });
+  if (paths.every(path => verified.some(row => row.file === path))) return verified;
 }
 
 /** Publish the frozen packet through the same exact-tree gate as every other writer. */
@@ -681,6 +729,9 @@ async function main(argv) {
     argv.find((arg) => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
   const targets = [];
   const messageFile = option('message-file');
+  const diagnosticRoots = option('diagnostic-roots');
+  if (diagnosticRoots && (!option('base') || !option('tree') || messageFile || argv.some(arg => !arg.startsWith('--'))))
+    throw new Error('--diagnostic-roots requires one explicit --base and --tree comparison');
   if (messageFile && (!option('tree') || !option('base') || argv.some(arg => !arg.startsWith('--'))))
     throw new Error('--message-file requires one explicit --base and --tree packet');
   if (option('tree'))
@@ -736,6 +787,12 @@ async function main(argv) {
       '--compiler-admitted', ...argv], process.env);
   };
   for (const target of targets) {
+    if (diagnosticRoots) {
+      const { fresh, resolved = [], unowned, roots } = checkCommitTypeCoherence({ repo, ...target, beforeCompiler,
+        rootPaths: JSON.parse(diagnosticRoots) });
+      console.log(JSON.stringify({ fresh, resolved, unowned, roots }));
+      return 0;
+    }
     const result = checkCommitTypeCoherence({ repo, ...target, beforeCompiler });
     // Blocking producer closure (owner 2026-11-15). TS packets reach it after admission, because
     // the CLI does no work before its queued process image is replaced; zero-TS packets need none.

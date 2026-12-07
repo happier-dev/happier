@@ -25,6 +25,45 @@ import { FIXTURE_MACHINE_SCHEMA, generateServerClients, installServerGeneratorFi
 // The commit lock is flock(1); hosts without it (native Windows, stock macOS) run no commit wrapper and take a plain CAS.
 const hasFlock = process.platform !== 'win32' && spawnSync('flock', ['--version']).error?.code !== 'ENOENT';
 
+test('publication priority requires an exact compile repair introduced by the named commit',
+  { skip: !hasFlock }, async t => {
+    const { repo, write, commitOnly, git } = await checkout(t);
+    const native = await installWorkspaceAdmissionProcessFixture(t, repo);
+    const valid = 'export const value = 1;\n';
+    const broken = 'export const value = attachments;\n';
+    await write('consumer.ts', valid);
+    const healthy = commitOnly('consumer.ts');
+    await write('consumer.ts', broken);
+    const breaking = commitOnly('consumer.ts');
+    const shifted = '// a later independent edit\n' + broken;
+    await write('consumer.ts', shifted);
+    const head = commitOnly('consumer.ts');
+    const ref = 'refs/heads/repair';
+    const gate = fileURLToPath(new URL('./commitGate.mjs', import.meta.url));
+    const packet = join(repo, 'packet.patch');
+    const message = join(repo, 'message.txt');
+    const run = async (claimed, content) => {
+      git('update-ref', ref, head);
+      await write('consumer.ts', content);
+      git('add', '--', 'consumer.ts');
+      const tree = git('write-tree').trim();
+      const claim = `fix: repair compile error\n\nRestores-HEAD: ${claimed}\n`;
+      const candidate = git('commit-tree', tree, '-p', head, '-m', claim).trim();
+      await write('message.txt', claim);
+      await write('packet.patch', git('diff', '--binary', head, tree));
+      const result = spawnSync(process.execPath, [gate, `--ref=${ref}`, `--candidate=${candidate}`,
+        `--packet=${packet}`, `--message=${message}`], { cwd: repo, env: native.env, encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stderr;
+    };
+    assert.match(await run(breaking, '// a later independent edit\n' + valid),
+      /verified compile repair.*TS2304/u);
+    assert.doesNotMatch(await run(head, '// a later independent edit\n' + valid), /verified compile repair/u);
+    assert.doesNotMatch(await run(healthy, '// a later independent edit\n' + valid), /verified compile repair/u);
+    assert.doesNotMatch(await run(breaking, shifted + '// candidate leaves the error in place\n'), /verified compile repair/u);
+    assert.doesNotMatch(await run(breaking, 'export const value: number = "invalid";\n'), /verified compile repair/u);
+  });
+
 async function checkout(t) {
   const repo = await mkdtemp(join(tmpdir(), 'happier-commit-coherence-'));
   t.after(() => rm(repo, { recursive: true, force: true }));

@@ -227,7 +227,7 @@ async function checkPreparedPacket({ repo, git, head, packet, exact, message, pr
   if (priority?.dependencyInputs && !await clearsWorkingDependencyInputDrift({ repoDir: repo, head, tree: exact.tree })) {
     return { priorityExpired: true };
   }
-  if (priority?.breaking && head !== priority.head && !isHeadRestoration(repo, priority.breaking, head, exact.tree)) {
+  if (priority?.breaking && head !== priority.head && !priorityStillApplies({ repo, git, head, priority, tree: exact.tree })) {
     return { priorityExpired: true };
   }
   if (head !== packet.base && message !== undefined) {
@@ -283,6 +283,14 @@ function isHeadRestoration(repo, breaking, head, tree) {
   return verifyHeadImportRepair({ repo, breaking, head, tree });
 }
 
+function priorityStillApplies({ repo, git, head, priority, tree }) {
+  if (!priority.compile) return isHeadRestoration(repo, priority.breaking, head, tree);
+  // The compiler proof names both exact snapshots. A metadata-only advance
+  // preserves them. Ordinary publication can replay any other advance.
+  return tree === priority.compile.repairedTree && (
+    head === priority.head || git(['rev-parse', `${head}^{tree}`]).trim() === priority.compile.headTree);
+}
+
 async function identifyHeadRestoration({ repo, git, ref, packet, message, replayScratchRoot }) {
   const claimsImportRepair = message && /^Restores-HEAD:/imu.test(message);
   const dependencyInputs = git(['diff', '--name-only', '--no-renames', '-z', packet.base, packet.tree,
@@ -306,9 +314,19 @@ async function identifyHeadRestoration({ repo, git, ref, packet, message, replay
   if (!requested) return;
   try {
     const breaking = git(['rev-parse', '--verify', `${requested}^{commit}`]).trim();
+    try { git(['merge-base', '--is-ancestor', breaking, head]); }
+    catch (error) { if (error.status === 1) return; throw error; }
     const exact = await composePacketAgainstHead({ git, head, packet, replayScratchRoot });
-    if (isHeadRestoration(repo, breaking, head, exact.tree)) return { breaking, head };
-    console.error('commit gate: Restores-HEAD claim did not match the current missing imports');
+    if (verifyHeadImportRepair({ repo, breaking, head, tree: exact.tree })) return { breaking, head };
+    const { verifyCommitTypeRestoration } = await import('./checkCommitTypeCoherence.mjs');
+    const verified = await verifyCommitTypeRestoration({ repo, breaking, head, tree: exact.tree });
+    const current = git(['rev-parse', '--verify', ref]).trim();
+    const priority = { breaking, head, compile: { headTree: git(['rev-parse', `${head}^{tree}`]).trim(), repairedTree: exact.tree } };
+    if (verified && priorityStillApplies({ repo, git, head: current, priority, tree: exact.tree })) {
+      console.error(`commit gate: Restores-HEAD verified compile repair: ${verified.map(row => `${row.file}:${row.line} TS${row.code}`).join(', ')}`);
+      return priority;
+    }
+    console.error('commit gate: Restores-HEAD claim did not match a current import or compile fault');
   } catch (error) {
     console.error(`commit gate: Restores-HEAD claim uses ordinary publication (${error.message})`);
   }
@@ -331,6 +349,7 @@ function reusableFreshnessInputs({ repo, head, tree, previous }) {
 async function refreshPreparedPacket({ repo, git, head, packet, message, priority, replayScratchRoot, previous: prepared, timing,
   fastOnly = false, allowFreshness = false }) {
   // Only a passing preparation from this gate version can be reused.
+  if (priority?.compile && !priorityStillApplies({ repo, git, head, priority, tree: prepared.tree })) return { head, priorityExpired: true };
   if (!prepared.inputs) return;
   try { git(['merge-base', '--is-ancestor', prepared.head, head]); }
   catch (error) { if (error.status === 1) return; throw error; }

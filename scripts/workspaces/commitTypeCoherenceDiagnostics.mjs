@@ -22,26 +22,26 @@ export function diagnosticHunks(patch) {
   }));
 }
 
+export function diagnosticPositionAfter(line, hunks) {
+  let offset = 0;
+  for (const [index, hunk] of hunks.entries()) {
+    if (line < hunk.oldStart || (line === hunk.oldStart && hunk.oldCount === 0)) break;
+    if (line < hunk.oldStart + hunk.oldCount) return { replacement: index };
+    offset += hunk.newCount - hunk.oldCount;
+  }
+  return { line: line + offset };
+}
+
 /** Compare occurrences, not sets: an additional identical diagnostic is still new. */
 export function newDiagnostics(baseRows, headRows, hunksByFile) {
   const located = new Map();
   const ambiguous = new Map();
   for (const row of baseRows) {
-    let offset = 0;
-    let replaced = false;
-    const hunks = hunksByFile.get(row.file) ?? [];
-    for (const [index, hunk] of hunks.entries()) {
-      if (hunk.oldCount > 0 && row.line >= hunk.oldStart && row.line < hunk.oldStart + hunk.oldCount) {
-        // Only this replacement can inherit its ambiguous old diagnostic. A different
-        // inserted hunk cannot spend it to hide a newly introduced identical error.
-        increment(ambiguous, JSON.stringify([index, messageOf(row)]));
-        replaced = true;
-        break;
-      }
-      if (row.line < hunk.oldStart || (hunk.oldCount === 0 && row.line === hunk.oldStart)) break;
-      offset += hunk.newCount - hunk.oldCount;
-    }
-    if (!replaced) increment(located, locationOf({ ...row, line: row.line + offset }));
+    const position = diagnosticPositionAfter(row.line, hunksByFile.get(row.file) ?? []);
+    // Only this replacement can inherit its ambiguous old diagnostic. A different
+    // inserted hunk cannot spend it to hide a newly introduced identical error.
+    if ('replacement' in position) increment(ambiguous, JSON.stringify([position.replacement, messageOf(row)]));
+    else increment(located, locationOf({ ...row, line: position.line }));
   }
   // Exact remapped occurrences take priority over ambiguous message matches.
   return headRows.filter(row => !consume(located, locationOf(row))).filter(row => {
