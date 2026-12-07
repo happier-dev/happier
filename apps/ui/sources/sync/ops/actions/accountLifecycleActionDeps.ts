@@ -88,7 +88,8 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
             }
             return { ok: true, result: { status: completed
                 ? actionId === 'account.signOut' ? 'signed_out' : 'forgotten' : 'cancelled',
-            ...(homeSignOut ? { homeSignOut } : {}) } };
+            // Forget-all reports a partial Home sign-out through the alert above; its output has no such field.
+            ...(homeSignOut && actionId === 'account.signOut' ? { homeSignOut } : {}) } };
         }
         // The Action front door already confirmed or waived this exact deletion.
         // Newly discovered resource responsibility uses that same user's policy.

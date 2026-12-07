@@ -413,10 +413,15 @@ describe('AuthContext with the production connection manager', () => {
         const { createManagedResourceDependencyFixture } = await import('@/dev/testkit/fixtures/managedResourceDependencyFixtures');
         let retainedResources: ReturnType<typeof createManagedResourceDependencyFixture>[] = [];
         const erasureRequests: import('@happier-dev/protocol/auth/accountErasure').AccountErasureRequestV1[] = [];
+        // Bearers each Home was asked to sign out with; the Home is the network boundary.
+        const homeSignOutBearers: string[] = [];
         const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
         setRuntimeFetch(async (input, init) => {
             const url = new URL(String(input));
-            if (url.pathname === ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1) return Response.json({ status: 'signed_out' });
+            if (url.pathname === ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1) {
+                homeSignOutBearers.push(new Headers(init?.headers).get('authorization') ?? '');
+                return Response.json({ status: 'signed_out' });
+            }
             if (url.pathname === ACCOUNT_ERASURE_HTTP_PATH_V1) {
                 erasureRequests.push(AccountErasureRequestV1Schema.parse(JSON.parse(String(init?.body))));
                 return erasureRequests.length <= retainedResources.length
@@ -703,6 +708,9 @@ describe('AuthContext with the production connection manager', () => {
             expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toBeNull();
             expect(await TokenStorage.getCredentialsForServerUrl(otherHome.serverUrl, { serverId: otherHome.id })).toEqual(forgetting ? null : other);
             expect(approved).toMatchObject({ ok: true, result: { status: forgetting ? 'forgotten' : 'signed_out' } });
+            // Forgetting every credential signs this device out of every Home it held, as focused sign-out does for one.
+            expect([...homeSignOutBearers].sort()).toEqual((forgetting
+                ? [credentials.token, other.token] : [credentials.token]).map(token => `Bearer ${token}`).sort());
         } finally {
             for (const confirmation of confirmations) confirmation.resolve(false);
             for (const presentation of presentations) {
