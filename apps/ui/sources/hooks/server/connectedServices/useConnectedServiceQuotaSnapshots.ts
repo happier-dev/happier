@@ -106,16 +106,9 @@ export type ConnectedServiceQuotaSnapshotsResult = Readonly<{
     refresh(keys?: readonly string[]): Promise<void>;
 }>;
 
-type LegacyConnectedServiceQuotaSnapshotsResult = Readonly<{
+type LegacyConnectedServiceQuotaSnapshotsResult = Omit<ConnectedServiceQuotaSnapshotsResult, 'profiles' | 'snapshotsByKey'> & Readonly<{
     profiles: ReadonlyArray<NormalizedLegacyConnectedServiceQuotaProfileRef>;
     snapshotsByKey: Readonly<Record<string, ConnectedServiceQuotaSnapshotV1 | null>>;
-    usageRecordIdsByKey: Readonly<Record<string, ProviderAccountUsageRecordId | null>>;
-    loadingByKey: Readonly<Record<string, boolean>>;
-    readByKey: Readonly<Record<string, boolean>>;
-    refreshingByKey: Readonly<Record<string, boolean>>;
-    errorsByKey: Readonly<Record<string, string | null>>;
-    refreshableKeys: readonly string[];
-    refresh(keys?: readonly string[]): Promise<void>;
 }>;
 
 /**
