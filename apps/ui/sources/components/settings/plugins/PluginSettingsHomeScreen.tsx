@@ -225,7 +225,8 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
         filtering: installedQuery.trim().length > 0 || installedFilter.active,
     });
     // Where each plugin runs across the Account, from the one plugin/machine matrix owner.
-    const machineMatrix = usePluginMachineMatrix();
+    const installedPresented = isFocused && layoutPresented && !legacyDiscoveryHandoff && activeView === 'installed';
+    const machineMatrix = usePluginMachineMatrix({ enabled: installedPresented });
     const machineCoverageByPluginId = React.useMemo(
         () => resolvePluginMachineCoverageLabels(machineMatrix),
         [machineMatrix],
@@ -329,7 +330,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
           */}
         <PendingPluginChangesSection
             pendingChanges={state.pendingPluginChanges}
-            active={isFocused && layoutPresented && !legacyDiscoveryHandoff && activeView === 'installed'}
+            active={installedPresented}
             target={state.administrationTargetSelection.selectedTarget ? {
                 serverId: state.administrationTargetSelection.selectedTarget.serverIdentityId,
                 machineId: state.administrationTargetSelection.selectedTarget.machineId,

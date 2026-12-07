@@ -20,13 +20,14 @@ const UNLOADED: PluginMachineMaterializationAdmission = Object.freeze({
  * machine inventory. It adds no fetch, refresh, or cache of its own.
  */
 export function usePluginMachineMatrix(params: Readonly<{
+    enabled?: boolean;
     pluginId?: string;
     /** Plugins that ship inside Happier (see `buildPluginMachineMatrix`). */
     includedWithHappierPluginIds?: ReadonlySet<string>;
 }> = {}): PluginMachineMatrixV1 {
-    const { pluginId, includedWithHappierPluginIds } = params;
-    const reader = useActivePluginAccountAvailabilityReader(pluginId);
-    const machineSnapshots = useAllProfileMachineInventorySnapshots();
+    const { enabled = true, pluginId, includedWithHappierPluginIds } = params;
+    const reader = useActivePluginAccountAvailabilityReader(pluginId, { enabled });
+    const machineSnapshots = useAllProfileMachineInventorySnapshots(enabled);
     const classifyRelease = reader?.classifyRelease ?? classifyUnavailablePluginRelease;
     const admission = React.useMemo(
         () => reader?.readMaterializations() ?? UNLOADED,

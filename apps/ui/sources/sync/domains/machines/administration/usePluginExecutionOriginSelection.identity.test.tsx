@@ -8,6 +8,7 @@ import { createPackageAssetArchiveV1, normalizePluginReleaseFactsV1, PluginAccou
 
 import { createMachineFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { usePluginMachineMatrix } from '@/components/settings/plugins/machines/usePluginMachineMatrix';
 import { useAppPaneScope, type AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { countStoreNotifications } from '@/dev/testkit/performance/counts';
 import { installSessionOpsNetworkBoundary, type SessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
@@ -454,6 +455,39 @@ describe('execution-origin plugin identity with real Account and machine owners'
         expect(snapshot()).toMatchObject({ settled: true, executionEligibleMachineIds: [machine.id] });
         expect(resolveFreshMachineAdministrationExecutionTarget({ serverIdentityId, machineId: machine.id })?.machine).toBe(machine);
         await hook.unmount();
+    });
+
+    it('releases fleet matrix demand while hidden and reads current inventory when presented again', async () => {
+        const url = 'https://inventory-readiness.example.test';
+        const home = await adoptHomeProfile({ descriptor: { v: 1, homeServerIdentityId: 'srv_inventory_readiness',
+            canonicalServerUrl: url, revision: 1, endpoints: [{ kind: 'https', url }] }, source: 'manual' });
+        await setActiveServerId(home.id);
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        const scope = { serverId: home.id, accountId: FIXTURE_ACCOUNT_ID };
+        const machine = createMachineFixture({ id: 'matrix-visible-machine', active: true, activeAt: Date.now() });
+        replacePluginAccountAvailabilityProjection({ scope,
+            snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+        await publishMachineSnapshot({
+            profileScope: scope, settingsScope: scope, isDataReady: true,
+            machines: { [machine.id]: machine },
+            machineListByServerId: { [home.id]: [machine] },
+            machineListStatusByServerId: { [home.id]: 'idle' },
+        });
+        let renders = 0;
+        const matrix = await renderHook((enabled: boolean) => {
+            renders += 1;
+            return usePluginMachineMatrix({ enabled });
+        }, { initialProps: true });
+        await vi.waitFor(() => expect(matrix.getCurrent()).toMatchObject({ kind: 'available', machineCount: 1 }));
+        await matrix.rerender(false);
+        const hiddenRenders = renders;
+        await act(() => publishMachineSnapshot({
+            machines: {}, machineListByServerId: { [home.id]: [] },
+        }));
+        expect(renders).toBe(hiddenRenders);
+        await matrix.rerender(true);
+        expect(matrix.getCurrent()).toMatchObject({ kind: 'available', machineCount: 0 });
+        await matrix.unmount();
     });
 
     it('says it is loading until Account availability is admitted, then answers from it', async () => {
