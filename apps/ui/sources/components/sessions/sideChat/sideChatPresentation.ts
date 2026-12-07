@@ -134,9 +134,11 @@ export function createSideChatPresentation(
             if (existing && existing !== chats.at(-1)) update([...chats.filter(entry => entry !== existing), existing]);
         },
         collapse(sessionId: string) {
-            update(chats.map(entry => entry.address.sessionId === sessionId && !entry.collapsed ? { ...entry, collapsed: true } : entry));
+            if (!chats.some(entry => entry.address.sessionId === sessionId && !entry.collapsed)) return;
+            update(chats.map(entry => entry.address.sessionId === sessionId ? { ...entry, collapsed: true } : entry));
         },
         close(sessionId: string) {
+            if (!chats.some(entry => entry.address.sessionId === sessionId)) return;
             update(chats.filter(entry => entry.address.sessionId !== sessionId));
         },
         place(sessionId: string, placement: SideChatPlacement) {

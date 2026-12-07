@@ -117,6 +117,16 @@ describe('Side Chat presentation', () => {
         presentation.commitGeometry('missing-session', { x: 10, y: 20, width: 320, height: 300 });
         expect(saves).toBe(1);
         expect(notifications).toBe(1);
+
+        // No-op collapse (unknown or already collapsed) and no-op close (unknown) must emit 0 subscriber wakes.
+        presentation.collapse('missing-session');
+        expect(notifications).toBe(1);
+        presentation.collapse(a.sessionId);
+        expect(notifications).toBe(2);
+        presentation.collapse(a.sessionId);
+        expect(notifications).toBe(2);
+        presentation.close('missing-session');
+        expect(notifications).toBe(2);
         unsubscribe();
     });
 

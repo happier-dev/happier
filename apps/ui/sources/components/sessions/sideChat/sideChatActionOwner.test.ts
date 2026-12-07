@@ -68,4 +68,52 @@ describe('mounted Side Chat Actions', () => {
         }
         expect(await executor.execute(SIDE_CHAT_ACTION_IDS.list, {}, context)).toEqual(unavailable);
     });
+
+    it('propagates abort and returns schema-valid unavailable when ui.side_chat.switch cannot apply', async () => {
+        const scope = { serverId: 'home', accountId: 'account' };
+        const target = { serverId: scope.serverId, sessionId: 'one' };
+        const presentation = createSideChatPresentation(scope.serverId, true);
+        presentation.open(target);
+
+        let receivedIsCurrent: (() => boolean) | undefined;
+        const release = registerSideChatActionOwner({
+            lifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+            presentation,
+            isWindowPresented: () => true,
+            open: async (_target, _recordRef, isCurrent) => {
+                receivedIsCurrent = isCurrent;
+                return { status: 'unavailable', reason: 'side_chat_scope_retired' };
+            },
+            close: presentation.close,
+        });
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }),
+            appShellAction: ({ actionId, input, context }) => {
+                if (!isSideChatActionId(actionId)) throw new Error('Unexpected app-shell Action');
+                return Promise.resolve(invokeSideChatAction(actionId, input, context));
+            },
+        }));
+        const controller = new AbortController();
+        try {
+            const outcome = await executor.execute(
+                SIDE_CHAT_ACTION_IDS.switch,
+                { target },
+                {
+                    surface: 'agent',
+                    authority: 'account_automation',
+                    serverId: scope.serverId,
+                    runtimeAccountId: scope.accountId,
+                    bypassApprovals: true,
+                    signal: controller.signal,
+                },
+            );
+            expect(receivedIsCurrent).toBeTypeOf('function');
+            expect(receivedIsCurrent?.()).toBe(true);
+            controller.abort();
+            expect(receivedIsCurrent?.()).toBe(false);
+            expect(outcome).toEqual({ ok: true, result: { status: 'unavailable' } });
+        } finally {
+            release();
+        }
+    });
 });

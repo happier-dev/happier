@@ -1,3 +1,4 @@
+import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { z } from '../zodRuntimePolicy.js';
 
 function mcpMethodLiteral<T extends string>(method: T) {
@@ -189,3 +190,60 @@ export const McpUntrustedExternalEventEnvelopeV1Schema = z.object({
   receivedAtMs: z.number(),
 });
 export type McpUntrustedExternalEventEnvelopeV1 = z.infer<typeof McpUntrustedExternalEventEnvelopeV1Schema>;
+
+function normalizeJsonValueForCanonicalIdentity(value: unknown): unknown {
+  if (value === undefined) return null;
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.map(item => normalizeJsonValueForCanonicalIdentity(item));
+  }
+  const normalized: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (entry !== undefined) {
+      normalized[key] = normalizeJsonValueForCanonicalIdentity(entry);
+    }
+  }
+  return normalized;
+}
+
+/**
+ * Canonical SEP-3415 event source identity shared by CLI/Daemon and Server:
+ * `(serverId, eventName, canonicalInputArgs)`.
+ */
+export function buildSep3415EventSourceIdentityV1(params: Readonly<{
+  serverId: string;
+  eventName: string;
+  input?: Readonly<Record<string, unknown>>;
+}>): string {
+  const serverId = params.serverId.trim();
+  const eventName = params.eventName.trim();
+  if (!serverId) {
+    throw new Error('MCP event sourceIdentity requires a non-empty serverId');
+  }
+  if (!eventName) {
+    throw new Error('MCP event sourceIdentity requires a non-empty eventName');
+  }
+  return createCanonicalJsonSigningInput({
+    serverId,
+    eventName,
+    input: params.input ? normalizeJsonValueForCanonicalIdentity(params.input) : {},
+  });
+}
+
+/**
+ * Canonical SEP-3415 deduplication key: strictly `(sourceIdentity, eventId)` — NEVER cursor.
+ */
+export function buildSep3415EventDedupeKeyV1(sourceIdentity: string, eventId: string): string {
+  const normalizedSource = sourceIdentity.trim();
+  const normalizedEventId = eventId.trim();
+  if (!normalizedSource) {
+    throw new Error('MCP event dedupe key requires a non-empty sourceIdentity');
+  }
+  if (!normalizedEventId) {
+    throw new Error('MCP event dedupe key requires a non-empty eventId');
+  }
+  return createCanonicalJsonSigningInput({
+    sourceIdentity: normalizedSource,
+    eventId: normalizedEventId,
+  });
+}

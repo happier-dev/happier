@@ -83,8 +83,20 @@ interface RemoteMcpToolEntry {
     }>;
 }
 
+interface RemoteMcpWireTool {
+    readonly name: string;
+    readonly description: string;
+    readonly inputSchema: Readonly<Record<string, unknown>>;
+    readonly annotations: Readonly<{
+        title?: string;
+        readOnlyHint: boolean;
+        destructiveHint: boolean;
+    }>;
+}
+
 interface RemoteMcpCatalog {
     readonly tools: readonly RemoteMcpToolEntry[];
+    readonly wireTools: readonly RemoteMcpWireTool[];
     readonly byToolName: ReadonlyMap<string, RemoteMcpToolEntry>;
 }
 
@@ -156,8 +168,19 @@ function getStandaloneRemoteMcpCatalog(): RemoteMcpCatalog {
         tools.push(entry);
         byToolName.set(toolName, entry);
     }
+    const wireTools = Object.freeze(
+        tools.map((tool) =>
+            Object.freeze({
+                name: tool.name,
+                description: tool.description,
+                inputSchema: tool.inputSchema,
+                annotations: tool.annotations,
+            }),
+        ),
+    );
     cachedCatalog = Object.freeze({
         tools: Object.freeze(tools),
+        wireTools,
         byToolName,
     });
     return cachedCatalog;
@@ -643,12 +666,7 @@ export function registerRemoteMcpRoutes(
             if (message.method === "tools/list") {
                 const catalog = getStandaloneRemoteMcpCatalog();
                 return sendJsonRpcResult(reply, fallbackVersion, requestId, {
-                    tools: catalog.tools.map((tool) => ({
-                        name: tool.name,
-                        description: tool.description,
-                        inputSchema: tool.inputSchema,
-                        annotations: tool.annotations,
-                    })),
+                    tools: catalog.wireTools,
                 });
             }
 

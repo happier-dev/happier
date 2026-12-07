@@ -576,4 +576,54 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     });
     expect(AutomationEligibleEventsCatalogV1Schema.parse(catalog)).toEqual([]);
   });
+
+  it('starts multiple subscriptions concurrently during reconcileSubscriptions without serializing handshakes', async () => {
+    const checkpointStore = createInMemoryCheckpointStore();
+    let inFlightOpens = 0;
+    let maxConcurrentOpens = 0;
+    const releaseOpens: Array<() => void> = [];
+
+    const transport: Sep3415ClientTransport = {
+      async listEvents() {
+        return { events: [] };
+      },
+      async pollEvents() {
+        return { events: [], cursor: null, hasMore: false };
+      },
+      async openEventStream() {
+        inFlightOpens += 1;
+        maxConcurrentOpens = Math.max(maxConcurrentOpens, inFlightOpens);
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 25);
+          releaseOpens.push(() => {
+            clearTimeout(timer);
+            resolve();
+          });
+          if (releaseOpens.length === 3) {
+            for (const fn of releaseOpens) fn();
+          }
+        });
+        inFlightOpens -= 1;
+        return { close() {} };
+      },
+    };
+
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => transport,
+      checkpointStore,
+      admitOccurrence: async () => {},
+    });
+
+    try {
+      await manager.reconcileSubscriptions([
+        { subscriptionId: 'sub-a', serverId: 'srv', eventName: 'ev.a', mode: 'stream' },
+        { subscriptionId: 'sub-b', serverId: 'srv', eventName: 'ev.b', mode: 'stream' },
+        { subscriptionId: 'sub-c', serverId: 'srv', eventName: 'ev.c', mode: 'stream' },
+      ]);
+      expect(maxConcurrentOpens).toBe(3);
+      expect(manager.getActiveSubscriptionCount()).toBe(3);
+    } finally {
+      await manager.dispose();
+    }
+  });
 });

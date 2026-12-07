@@ -147,6 +147,7 @@ export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTr
       const cleanup = () => {
         if (closed) return;
         closed = true;
+        signal.removeEventListener('abort', cleanup);
         eventListeners.get(params.event)?.delete(handlers.onEvent);
         if (eventListeners.get(params.event)?.size === 0) {
           eventListeners.delete(params.event);
@@ -379,7 +380,10 @@ export function createSep3415EventObserverManager(
     const initialBackoffMs = spec.initialBackoffMs ?? DEFAULT_INITIAL_BACKOFF_MS;
     const maxBackoffMs = spec.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS;
 
-    async function processInboundEvent(rawEvent: McpEventEnvelopeV1): Promise<void> {
+    async function processInboundEvent(
+      rawEvent: McpEventEnvelopeV1,
+      processOptions?: Readonly<{ deferCursorSave?: boolean }>,
+    ): Promise<void> {
       if (signal.aborted) return;
       const event = McpEventEnvelopeV1Schema.parse(rawEvent);
       const dedupeKey = buildMcpEventDedupeKey(sourceIdentity, event.eventId);
@@ -394,6 +398,7 @@ export function createSep3415EventObserverManager(
             event,
             receivedAtMs,
             maxPayloadBytes: options.maxPayloadBytes,
+            eventAlreadyValidated: true,
           });
         } catch (error) {
           if (error instanceof McpEventPayloadTooLargeError) {
@@ -427,7 +432,9 @@ export function createSep3415EventObserverManager(
       // never overwrites an existing valid checkpoint.
       if (event.cursor !== undefined && event.cursor !== null && event.cursor !== lastCursor) {
         lastCursor = event.cursor;
-        await options.checkpointStore.saveCursor(spec.subscriptionId, lastCursor);
+        if (!processOptions?.deferCursorSave) {
+          await options.checkpointStore.saveCursor(spec.subscriptionId, lastCursor);
+        }
       }
     }
 
@@ -475,8 +482,6 @@ export function createSep3415EventObserverManager(
         let backoffMs = initialBackoffMs;
         while (!signal.aborted) {
           const attemptAbort = new AbortController();
-          const onParentAbort = () => attemptAbort.abort();
-          signal.addEventListener('abort', onParentAbort, { once: true });
 
           let resolveStreamEnded!: () => void;
           const streamEnded = new Promise<void>((resolve) => {
@@ -490,6 +495,9 @@ export function createSep3415EventObserverManager(
             attemptAbort.abort();
             resolveStreamEnded();
           };
+          const onParentAbort = () => endStream();
+          signal.addEventListener('abort', onParentAbort, { once: true });
+          if (signal.aborted) endStream();
 
           const armHeartbeatWatchdog = () => {
             if (!spec.heartbeatTimeoutMs || spec.heartbeatTimeoutMs <= 0) return;
@@ -547,13 +555,7 @@ export function createSep3415EventObserverManager(
             signalInitialReady();
             armHeartbeatWatchdog();
 
-            await Promise.race([
-              streamEnded,
-              new Promise<void>((resolve) => {
-                if (signal.aborted) resolve();
-                else signal.addEventListener('abort', () => resolve(), { once: true });
-              }),
-            ]);
+            await streamEnded;
           } catch {
             signalInitialReady();
           } finally {
@@ -626,19 +628,25 @@ export function createSep3415EventObserverManager(
                 });
               }
 
-              for (const event of result.events) {
-                if (signal.aborted) break;
-                await processInboundEvent(event);
-              }
+              const persistedCursor = lastCursor;
+              try {
+                for (const event of result.events) {
+                  if (signal.aborted) break;
+                  await processInboundEvent(event, { deferCursorSave: true });
+                }
 
-              if (
-                !signal.aborted
-                && result.cursor !== undefined
-                && result.cursor !== null
-                && result.cursor !== lastCursor
-              ) {
-                lastCursor = result.cursor;
-                await options.checkpointStore.saveCursor(spec.subscriptionId, lastCursor);
+                if (
+                  !signal.aborted
+                  && result.cursor !== undefined
+                  && result.cursor !== null
+                  && result.cursor !== lastCursor
+                ) {
+                  lastCursor = result.cursor;
+                }
+              } finally {
+                if (lastCursor !== null && lastCursor !== persistedCursor) {
+                  await options.checkpointStore.saveCursor(spec.subscriptionId, lastCursor);
+                }
               }
 
               const nextDelayMs = result.hasMore
@@ -716,10 +724,13 @@ export function createSep3415EventObserverManager(
       }
       await Promise.all(toStop.map(entry => entry.stop()));
 
-      // Start newly enabled or reconfigured subscriptions.
-      for (const [id, desired] of desiredById.entries()) {
-        if (active.has(id)) continue;
-        const started = await startSubscription(desired.spec);
+      // Start newly enabled or reconfigured subscriptions concurrently so slow
+      // stream handshakes do not serialize across independent subscriptions.
+      const toStart = [...desiredById.entries()].filter(([id]) => !active.has(id));
+      const startedEntries = await Promise.all(
+        toStart.map(async ([id, desired]) => [id, await startSubscription(desired.spec)] as const),
+      );
+      for (const [id, started] of startedEntries) {
         if (started) {
           active.set(id, started);
         }

@@ -13,8 +13,8 @@ import type { AutomationRunPluginEventTriggerEvidenceV1 } from "@happier-dev/pro
 import { AutomationTriggerIdSchema } from "@happier-dev/protocol/automations/automationTriggerIdentity";
 import { createCanonicalJsonSigningInput } from "@happier-dev/protocol/crypto/canonicalJson";
 import {
+    buildSep3415EventSourceIdentityV1 as buildCanonicalSep3415EventSourceIdentityV1,
     McpEventEnvelopeV1Schema,
-    McpUntrustedExternalEventEnvelopeV1Schema,
     type McpEventEnvelopeV1,
     type McpUntrustedExternalEventEnvelopeV1,
 } from "@happier-dev/protocol/mcp/protocol2026V1";
@@ -31,9 +31,18 @@ import {
 } from "./verifiers/catalog";
 
 const DEFAULT_SEP3415_RENEWAL_LEAD_MS_V1 = 15 * 60_000;
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+
+function normalizeLowercaseHeaders(headers: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
+    const normalized: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(headers)) {
+        normalized[key.toLowerCase()] = value;
+    }
+    return normalized;
+}
 
 function readSingleHeader(headers: Readonly<Record<string, unknown>>, name: string): string | null {
-    const value = headers[name] ?? headers[name.toLowerCase()];
+    const value = headers[name];
     return typeof value === "string" ? value : null;
 }
 
@@ -49,7 +58,8 @@ function parseEventOccurredAtMs(timestamp: string, fallback: Date): number {
 }
 
 /**
- * Canonical SEP-3415 event source identity: `(serverId, eventName, canonicalInputArgs)`.
+ * Canonical SEP-3415 event source identity delegated to the Protocol owner:
+ * `(serverId, eventName, canonicalInputArgs)`.
  * Used as the first half of the `(sourceIdentity, eventId)` deduplication key.
  */
 export function buildSep3415EventSourceIdentityV1(params: Readonly<{
@@ -57,11 +67,11 @@ export function buildSep3415EventSourceIdentityV1(params: Readonly<{
     eventName: string;
     inputArgs?: Readonly<Record<string, unknown>>;
 }>): string {
-    return createCanonicalJsonSigningInput([
-        params.serverId,
-        params.eventName,
-        params.inputArgs ?? null,
-    ]);
+    return buildCanonicalSep3415EventSourceIdentityV1({
+        serverId: params.serverId,
+        eventName: params.eventName,
+        input: params.inputArgs,
+    });
 }
 
 /**
@@ -73,16 +83,20 @@ export function wrapSep3415UntrustedExternalEventV1(params: Readonly<{
     event: McpEventEnvelopeV1;
     receivedAtMs: number;
 }>): McpUntrustedExternalEventEnvelopeV1 {
-    return McpUntrustedExternalEventEnvelopeV1Schema.parse({
+    const sourceIdentity = params.sourceIdentity.trim();
+    if (!sourceIdentity) {
+        throw new Error("MCP untrusted external event requires a non-empty sourceIdentity");
+    }
+    return {
         trust: "untrustedExternalEvent",
-        sourceIdentity: params.sourceIdentity,
+        sourceIdentity,
         eventId: params.event.eventId,
         name: params.event.name,
         timestamp: params.event.timestamp,
         data: params.event.data,
         ...(params.event.cursor !== undefined ? { cursor: params.event.cursor } : {}),
         receivedAtMs: params.receivedAtMs,
-    });
+    };
 }
 
 export type Sep3415WebhookAdmissionResultV1 =
@@ -144,7 +158,8 @@ export async function admitSep3415StandardWebhookV1(params: Readonly<{
     now?: Date;
 }>): Promise<Sep3415WebhookAdmissionResultV1> {
     const now = params.now ?? new Date();
-    const timestampHeader = readSingleHeader(params.headers, "webhook-timestamp");
+    const headers = normalizeLowercaseHeaders(params.headers);
+    const timestampHeader = readSingleHeader(headers, "webhook-timestamp");
     if (
         !timestampHeader
         || !/^[0-9]+$/u.test(timestampHeader)
@@ -157,9 +172,9 @@ export async function admitSep3415StandardWebhookV1(params: Readonly<{
     if (!signedVerifier) {
         return { kind: "rejected", statusCode: 401, code: "webhook_signature_invalid" };
     }
-    const signatureHeader = readSingleHeader(params.headers, signedVerifier.signatureHeader);
+    const signatureHeader = readSingleHeader(headers, signedVerifier.signatureHeader);
     const verified = params.signingSecrets.some((secret) => {
-        const verifier = signedVerifier.createVerifier(secret, { headers: params.headers, now });
+        const verifier = signedVerifier.createVerifier(secret, { headers, now });
         verifier.update(params.rawBody);
         return verifier.verify(signatureHeader);
     });
@@ -169,7 +184,7 @@ export async function admitSep3415StandardWebhookV1(params: Readonly<{
 
     let decodedJson: unknown;
     try {
-        decodedJson = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(params.rawBody));
+        decodedJson = JSON.parse(UTF8_DECODER.decode(params.rawBody));
     } catch {
         return { kind: "rejected", statusCode: 400, code: "invalid_mcp_event_payload" };
     }

@@ -565,4 +565,29 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             await app.close();
         }
     });
+
+    it("rejects an invalid resource URL before issuing an outbound CIMD fetch", async () => {
+        const fetchClientMetadata = vi.fn(async () => VALID_CIMD_DOCUMENT);
+        const app = createTestApp({ oauth: { fetchClientMetadata } });
+        await app.ready();
+        try {
+            const { codeChallenge } = createPkcePair();
+            const res = await app.inject({
+                method: "GET",
+                url: `/oauth/mcp/authorize?${new URLSearchParams({
+                    response_type: "code",
+                    client_id: VALID_CLIENT_ID,
+                    redirect_uri: VALID_REDIRECT_URI,
+                    code_challenge: codeChallenge,
+                    code_challenge_method: "S256",
+                    resource: "not-a-valid-url",
+                }).toString()}`,
+            });
+            expect(res.statusCode).toBe(400);
+            expect(res.json()).toMatchObject({ error: "invalid_target" });
+            expect(fetchClientMetadata).not.toHaveBeenCalled();
+        } finally {
+            await app.close();
+        }
+    });
 });

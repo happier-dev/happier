@@ -261,17 +261,22 @@ export function registerRemoteMcpOAuthRoutes(
                 return sendOAuthError(reply, 400, "invalid_request", "Invalid PKCE code_challenge");
             }
 
-            const cimd = await fetchAndValidateMcpOAuthCimd(query.client_id, dependencies.fetchClientMetadata);
+            const resource = normalizeOptionalResource(query.resource);
+            if (query.resource !== undefined && resource === null) {
+                return sendOAuthError(reply, 400, "invalid_target", "Requested resource does not match this Home MCP endpoint");
+            }
+
+            const [cimd, publicBaseUrl] = await Promise.all([
+                fetchAndValidateMcpOAuthCimd(query.client_id, dependencies.fetchClientMetadata),
+                resolveRemoteMcpPublicBaseUrl(request, dependencies.resolvePublicBaseUrl),
+            ]);
             if (!cimd.ok) {
                 return sendOAuthError(reply, 400, cimd.error, cimd.description);
             }
             if (!isRedirectUriRegistered(cimd.metadata, query.redirect_uri)) {
                 return sendOAuthError(reply, 400, "invalid_request", "redirect_uri is not registered in client metadata");
             }
-
-            const publicBaseUrl = await resolveRemoteMcpPublicBaseUrl(request, dependencies.resolvePublicBaseUrl);
-            const resource = normalizeOptionalResource(query.resource);
-            if (query.resource !== undefined && (resource === null || !isResourceAllowedForHome(resource, publicBaseUrl))) {
+            if (query.resource !== undefined && !isResourceAllowedForHome(resource, publicBaseUrl)) {
                 return sendOAuthError(reply, 400, "invalid_target", "Requested resource does not match this Home MCP endpoint");
             }
 
@@ -317,17 +322,22 @@ export function registerRemoteMcpOAuthRoutes(
                 return sendOAuthError(reply, 400, "invalid_request", "Invalid PKCE code_challenge");
             }
 
-            const cimd = await fetchAndValidateMcpOAuthCimd(body.client_id, dependencies.fetchClientMetadata);
+            const resource = normalizeOptionalResource(body.resource);
+            if (body.resource !== undefined && resource === null) {
+                return sendOAuthError(reply, 400, "invalid_target", "Requested resource does not match this Home MCP endpoint");
+            }
+
+            const [cimd, publicBaseUrl] = await Promise.all([
+                fetchAndValidateMcpOAuthCimd(body.client_id, dependencies.fetchClientMetadata),
+                resolveRemoteMcpPublicBaseUrl(request, dependencies.resolvePublicBaseUrl),
+            ]);
             if (!cimd.ok) {
                 return sendOAuthError(reply, 400, cimd.error, cimd.description);
             }
             if (!isRedirectUriRegistered(cimd.metadata, body.redirect_uri)) {
                 return sendOAuthError(reply, 400, "invalid_request", "redirect_uri is not registered in client metadata");
             }
-
-            const publicBaseUrl = await resolveRemoteMcpPublicBaseUrl(request, dependencies.resolvePublicBaseUrl);
-            const resource = normalizeOptionalResource(body.resource);
-            if (body.resource !== undefined && (resource === null || !isResourceAllowedForHome(resource, publicBaseUrl))) {
+            if (body.resource !== undefined && !isResourceAllowedForHome(resource, publicBaseUrl)) {
                 return sendOAuthError(reply, 400, "invalid_target", "Requested resource does not match this Home MCP endpoint");
             }
 

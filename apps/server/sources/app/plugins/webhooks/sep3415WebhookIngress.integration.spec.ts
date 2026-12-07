@@ -417,4 +417,47 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             warningCode: "mcp_webhook_subscription_expiring_machine_required",
         });
     });
+
+    it("produces the canonical protocol sourceIdentity shared with CLI and accepts mixed-case Standard Webhooks headers", async () => {
+        const fixture = await seedOfflineAutomationTriggerFixture();
+        const now = new Date("2026-12-06T12:10:00.000Z");
+        const webhookTimestamp = String(Math.floor(now.getTime() / 1_000));
+        const sourceIdentity = buildSep3415EventSourceIdentityV1({
+            serverId: "  linear-server ",
+            eventName: " issues.opened ",
+            inputArgs: { b: 2, a: 1, ignored: undefined },
+        });
+        expect(sourceIdentity).toBe('{"eventName":"issues.opened","input":{"a":1,"b":2},"serverId":"linear-server"}');
+
+        const rawBody = Buffer.from(
+            JSON.stringify({
+                eventId: "evt_mixed_case_1",
+                name: "issues.opened",
+                timestamp: now.toISOString(),
+                data: { issueId: "LIN-99" },
+            }),
+            "utf8",
+        );
+        const webhookId = "msg_mixed_case_1";
+        const signature = signStandardWebhook({ webhookId, webhookTimestamp, rawBody });
+
+        const result = await admitSep3415StandardWebhookV1({
+            headers: {
+                "Webhook-Id": webhookId,
+                "Webhook-Timestamp": webhookTimestamp,
+                "Webhook-Signature": signature,
+            },
+            rawBody,
+            signingSecrets: [SIGNING_SECRET],
+            sourceIdentity,
+            accountId: fixture.account.id,
+            automationId: fixture.automation.id,
+            triggerId: fixture.triggerId,
+            triggerRevision: 1,
+            eventRef: fixture.eventRef,
+            sourceSelectorId: fixture.sourceSelectorId,
+            now,
+        });
+        expect(result.kind).toBe("admitted");
+    });
 });
