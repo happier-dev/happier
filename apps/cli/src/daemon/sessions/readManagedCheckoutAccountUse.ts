@@ -1,16 +1,69 @@
+type ActiveSession = Readonly<{ id: string; computerMachineBinding?: Readonly<{ machineId: string }> | null }>;
+type ActiveSessionPage = Readonly<{
+  sessions: readonly ActiveSession[];
+  hasNext: boolean;
+  nextCursor?: string | null;
+  membershipUnavailableReason?: string;
+}>;
+type ActiveSessionUse = Readonly<{ id: string; managedId: string | null }>;
+
+/** One reconnect pass owns these completed Account snapshots; archive wakes use fresh reads. */
+export type ManagedCheckoutAccountUsePass = Map<string, Promise<readonly ActiveSessionUse[] | null>>;
+
+export function createManagedCheckoutAccountUsePass(): ManagedCheckoutAccountUsePass {
+  return new Map();
+}
+
+async function readCompleteAccountUse(input: Readonly<{
+  machineId: string;
+  readManagedId?: (sessionId: string) => Promise<string | null>;
+  fetchPage(cursor?: string): Promise<ActiveSessionPage>;
+}>): Promise<readonly ActiveSessionUse[] | null> {
+  let cursor: string | undefined;
+  const seen = new Set<string>();
+  const uses: ActiveSessionUse[] = [];
+  try {
+    for (;;) {
+      const page = await input.fetchPage(cursor);
+      if (page.membershipUnavailableReason) return null;
+      for (const session of page.sessions) {
+        if (!session.computerMachineBinding) uses.push({ id: session.id, managedId: null });
+        else if (session.computerMachineBinding.machineId === input.machineId) {
+          uses.push({ id: session.id, managedId: input.readManagedId ? await input.readManagedId(session.id) : null });
+        }
+      }
+      if (!page.hasNext) return uses;
+      if (!page.nextCursor || seen.has(page.nextCursor)) return null;
+      cursor = page.nextCursor;
+      seen.add(cursor);
+    }
+  } catch {
+    return null;
+  }
+}
+
 /** A complete active Account inventory is required before retiring a checkout. */
 export async function readManagedCheckoutAccountUse(input: Readonly<{
   sessionId: string;
   machineId: string;
   managedId?: string;
   readManagedId?(sessionId: string): Promise<string | null>;
-  fetchPage(cursor?: string): Promise<Readonly<{
-    sessions: readonly Readonly<{ id: string; computerMachineBinding?: Readonly<{ machineId: string }> | null }>[];
-    hasNext: boolean;
-    nextCursor?: string | null;
-    membershipUnavailableReason?: string;
-  }>>;
+  fetchPage(cursor?: string): Promise<ActiveSessionPage>;
+  /** Exact requester Home/account/token scope; never share a partial-visibility result. */
+  scopeKey?: string;
+  pass?: ManagedCheckoutAccountUsePass;
 }>): Promise<boolean> {
+  if (input.pass) {
+    if (!input.scopeKey) return true;
+    let completed = input.pass.get(input.scopeKey);
+    if (!completed) {
+      completed = readCompleteAccountUse(input);
+      input.pass.set(input.scopeKey, completed);
+    }
+    const uses = await completed;
+    return uses === null || uses.some(use => use.id !== input.sessionId
+      && (!input.managedId || !use.managedId || use.managedId === input.managedId));
+  }
   let cursor: string | undefined;
   const seen = new Set<string>();
   try {

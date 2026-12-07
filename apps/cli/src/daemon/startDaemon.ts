@@ -6,7 +6,7 @@ import { readSessionTargetHolderArtifacts } from '@/subprocess/supervision/sessi
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { resolveExistingSessionAttachContext } from './sessionEncryption/resolveExistingSessionAttachContext';
 import { fetchSessionByIdCompat, fetchSessionListQueryPage } from '@/session/transport/http/sessionsHttp';
-import { readManagedCheckoutAccountUse } from './sessions/readManagedCheckoutAccountUse';
+import { readManagedCheckoutAccountUse, type ManagedCheckoutAccountUsePass } from './sessions/readManagedCheckoutAccountUse';
 import { readManagedTargetWorkspaceUse } from './sessions/sessionTargetWorkspaces';
 import { createArchivedManagedCheckoutExitRetry } from './sessions/subscribeArchivedManagedCheckoutCleanup';
 import { retireManagedSessionCheckout } from '@/scm/workspace/retireManagedSessionCheckout';
@@ -3895,7 +3895,7 @@ export async function startDaemon(
         ...request, lifetime: AbortSignal.any([request.lifetime, homeTransportCancellation.signal]),
         holder: { version: configuration.currentCliVersion, resolveArtifacts: readSessionTargetHolderArtifacts },
       });
-    const cleanupArchivedManagedCheckout = async (sessionId: string): Promise<void> => {
+    const cleanupArchivedManagedCheckout = async (sessionId: string, pass?: ManagedCheckoutAccountUsePass): Promise<void> => {
       const requester = await resolveRequesterSessionRuntimeContext(sessionId);
       if (!requester) return;
       const lifetime = new AbortController();
@@ -3921,6 +3921,8 @@ export async function startDaemon(
         }
         const accountHasOtherControllerSession = await readManagedCheckoutAccountUse({
           sessionId, machineId, managedId: workspace.managedId,
+          ...(pass ? { pass, scopeKey: JSON.stringify([requester.bootstrap.serverHttpBaseUrl,
+            requester.bootstrap.attribution.accountId, token]) } : {}),
           readManagedId: async otherSessionId => {
             const other = await runWithServerHttpBaseUrl(requester.bootstrap.serverHttpBaseUrl,
               () => resolveExistingSessionAttachContext({ sessionId: otherSessionId, token,
