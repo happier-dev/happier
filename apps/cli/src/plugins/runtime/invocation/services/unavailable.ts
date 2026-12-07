@@ -451,6 +451,7 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
                     ? {
                         accountStorage: params.accountStorage,
                         accountStorageRequester: {
+                            accountId: seed.admittedRequesterAccountId,
                             approvalContext: seed.approvalContext,
                             externalActionContext: seed.externalActionContext,
                             sessionAccount: seed.requesterAccount,

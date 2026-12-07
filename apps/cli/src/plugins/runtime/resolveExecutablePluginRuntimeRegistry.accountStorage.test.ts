@@ -310,7 +310,7 @@ async function seedAccountCollectionsActionFixture(params: Readonly<{
                     expectedRevision: 1, value: { id: 'connection-1', marker: 'edited' } })
                 : await collection.sharing.get({ ownerAccountId: ${JSON.stringify(params.sharedRowOwner)}, rowId: 'connection-1' })`
             : `await collection.get('connection-1')`};
-        return { marker: row?.value?.marker ?? null };
+        return { marker: row?.value?.marker ?? null${params.sharedRowOwner ? ', requesterAccountId: context.requesterAccount?.accountId ?? null' : ''} };
     }
     export function activate(api) {
         ${params.includeNestedAction ? `api.actions.register('poll-provider', async (input, context) => {
@@ -820,12 +820,7 @@ describe('executable plugin Account Collections binding', () => {
         }
     }, 60_000);
 
-    it.each([
-        { caller: 'person editing a shared row', surface: 'cli', hasCustody: true, edit: true, homeRefuses: false },
-        { caller: 'Session reading a shared row', surface: 'agent', hasCustody: true, edit: false, homeRefuses: false },
-        { caller: 'person without a grant', surface: 'cli', hasCustody: true, edit: false, homeRefuses: true },
-        { caller: 'cross-person without custody', surface: 'agent', hasCustody: false, edit: false, homeRefuses: false },
-    ] as const)('binds Collection sharing to the admitted $caller requester', async ({ surface, hasCustody, edit, homeRefuses }) => {
+    it('uses the same admitted requester for daemon Actions and shared Collection access', async () => {
         const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-collection-requester-home-'));
         const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-collection-requester-plugin-'));
         const credentialsFor = (accountId: string): StoredCredentials => ({
@@ -843,16 +838,19 @@ describe('executable plugin Account Collections binding', () => {
         const installationId = 'installation';
         const serverIdentityId = 'home';
         const sessionId = 'requester-session';
-        const sessionActionOrigin = surface === 'agent' ? {
+        const sessionActionOrigin = {
             v: 1 as const, caller: { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 },
             sourceTurnId: 'turn', callerPermissionMode: null, requestId,
-        } : undefined;
-        const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted', binding: {
-            accountId: 'requester', custodianAccountId: 'installed', authentication: { kind: 'account', tokenEpoch: 0 },
-            serverIdentityId, machineId, installationId, accountEncryptionMode: 'plain',
-            actionId: 'action.invoke', requestId, requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
-            ...(sessionActionOrigin ? { sessionActionOrigin, sessionActionSource: { machineId, installationId } } : {}),
-        } });
+        };
+        const authorizationFor = (surface: 'cli' | 'agent') => ExternalActionExecutionAuthorizationV1Schema.parse({
+            v: 1, token: 'home-admitted', binding: {
+                accountId: 'requester', custodianAccountId: 'installed', authentication: { kind: 'account', tokenEpoch: 0 },
+                serverIdentityId, machineId, installationId, accountEncryptionMode: 'plain',
+                actionId: 'action.invoke', requestId, requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
+                ...(surface === 'agent' ? { sessionActionOrigin, sessionActionSource: { machineId, installationId } } : {}),
+            },
+        });
+        let homeRefuses = false;
         const currentness = {
             mode: 'plain', version: 1, settingsVersion: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
             recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
@@ -860,14 +858,6 @@ describe('executable plugin Account Collections binding', () => {
         accountDataBoundary.get.mockResolvedValue({ status: 200, data: currentness });
         let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
         try {
-            const authorization = hasCustody ? await projectRequesterAccountActionAuthorization({
-                authorization: root, serverIdentityId, bootstrap: {
-                    credentials: requester, serverHttpBaseUrl: requesterHome,
-                    attribution: { serverId: 'requester-profile', accountId: 'requester', machineId, installationId },
-                    getBoundSessionId: () => sessionId, isCurrent: async () => true,
-                },
-            }) : root;
-            if (!authorization) throw new Error('Expected the admitted requester transport');
             await seedAccountCollectionsActionFixture({ happyHomeDir, pluginRoot, sharedRowOwner: 'collection-owner' });
             const installedDependencies = createFixtureAccountStorageDependencies(installed);
             runtime = await resolveExecutablePluginRuntimeRegistry({
@@ -890,7 +880,7 @@ describe('executable plugin Account Collections binding', () => {
                             }
                             return { status: 200, data: {
                                 ownerAccountId: 'collection-owner', pluginId: PLUGIN_ID, collectionId: COLLECTION_ID,
-                                rowId: 'connection-1', access: edit ? 'edit' : 'view', encryptionMode: 'plain', encryptedDataKey: null,
+                                rowId: 'connection-1', access: 'edit', encryptionMode: 'plain', encryptedDataKey: null,
                                 row: { rowId: 'connection-1', revision: put ? 2 : 1, content: { t: 'plain', v: {} },
                                     projection: { id: 'connection-1',
                                         marker: put ? 'edited' : url.startsWith(installedHome) ? 'installed-row' : 'requester-row' } },
@@ -901,26 +891,49 @@ describe('executable plugin Account Collections binding', () => {
             });
             await expect(runtime.activateContributionsOnDemand([{ pluginId: PLUGIN_ID, family: 'actions', localId: 'read-channel-state' }]))
                 .resolves.toEqual([expect.objectContaining({ pluginId: PLUGIN_ID, diagnostics: [] })]);
-            const result = await runtime.targetActionInvocations?.invoke({
-                pluginId: PLUGIN_ID, localId: 'read-channel-state', input: edit ? { edit } : {}, surface,
-                ...(sessionActionOrigin ? { sessionId } : {}),
-                approvalContext: { surface, externalActionExecutionAuthorization: authorization,
-                    ...(sessionActionOrigin ? { sessionActionOrigin } : {}) },
+            const invocations = runtime.targetActionInvocations;
+            if (!invocations) throw new Error('Expected daemon Action invocations');
+            const invoke = async (surface: 'cli' | 'agent', edit: boolean, custody: 'projected' | 'signed' | 'missing') => {
+                const authorization = custody === 'projected' ? await projectRequesterAccountActionAuthorization({
+                    authorization: authorizationFor(surface), serverIdentityId, bootstrap: {
+                        credentials: requester, serverHttpBaseUrl: requesterHome,
+                        attribution: { serverId: 'requester-profile', accountId: 'requester', machineId, installationId },
+                        getBoundSessionId: () => sessionId, isCurrent: async () => true,
+                    },
+                }) : custody === 'signed' ? authorizationFor(surface) : undefined;
+                if (custody === 'projected' && !authorization) throw new Error('Expected the admitted requester transport');
+                const result = await invocations.invoke({
+                    pluginId: PLUGIN_ID, localId: 'read-channel-state', input: { edit }, surface,
+                    ...(surface === 'agent' ? { sessionId } : {}),
+                    approvalContext: { surface,
+                        ...(authorization ? { externalActionExecutionAuthorization: authorization } : {}),
+                        ...(surface === 'agent' ? { sessionActionOrigin } : {}),
+                    },
+                });
+                return { result, requests: collectionRequests.splice(0) };
+            };
+            const personRead = await invoke('cli', false, 'projected');
+            const personWrite = await invoke('cli', true, 'projected');
+            const sessionRead = await invoke('agent', false, 'projected');
+            const sessionWrite = await invoke('agent', true, 'projected');
+            homeRefuses = true;
+            const ungrantedRead = await invoke('cli', false, 'projected');
+            const noCustody = await invoke('agent', true, 'signed');
+            const unknown = await invoke('agent', true, 'missing');
+
+            const request = (path: string, ceiling?: string) => ({ url: requesterHome + path, principal: 'requester', ceiling });
+            const executed = (marker: string) => ({ status: 'executed', value: { marker, requesterAccountId: 'requester' } });
+            expect(personRead).toEqual({ result: executed('requester-row'), requests: [request(getPath)] });
+            expect(personWrite).toEqual({ result: executed('edited'), requests: [request(getPath), request(putPath)] });
+            expect(sessionRead).toEqual({ result: executed('requester-row'), requests: [request(getPath, 'account_automation')] });
+            expect(sessionWrite).toEqual({ result: executed('edited'), requests: [request(getPath, 'account_automation'), request(putPath, 'account_automation')] });
+            expect(ungrantedRead).toMatchObject({
+                result: { status: 'failed', code: 'collection_access_forbidden' }, requests: [request(getPath)],
             });
-            if (hasCustody) {
-                expect(collectionRequests).toEqual((edit ? [getPath, putPath] : [getPath]).map(path => ({
-                    url: requesterHome + path,
-                    principal: 'requester',
-                    ceiling: surface === 'agent' ? 'account_automation' : undefined,
-                })));
-                if (homeRefuses) {
-                    expect(result).toMatchObject({ status: 'failed', code: 'collection_access_forbidden' });
-                } else {
-                    expect(result).toEqual({ status: 'executed', value: { marker: edit ? 'edited' : 'requester-row' } });
-                }
-            } else {
-                expect(collectionRequests).toEqual([]);
-                expect(result).toMatchObject({ status: 'failed', code: 'plugin_account_storage_unavailable' });
+            for (const refusal of [noCustody, unknown]) {
+                expect(refusal).toMatchObject({
+                    result: { status: 'failed', code: 'plugin_account_storage_unavailable' }, requests: [],
+                });
             }
         } finally {
             await runtime?.dispose();

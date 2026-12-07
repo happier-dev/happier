@@ -83,7 +83,8 @@ export type CreatePluginStorageOwnerParams = Readonly<{
 
 /** Host-private authority already attached to this invocation by its admitting owner. */
 export type PluginAccountStorageRequester = Readonly<{
-    accountId?: string;
+    /** Null records an Action admission without an attributed requester. */
+    accountId?: string | null;
     approvalContext?: RpcActionExecutorContext;
     externalActionContext?: PluginExternalActionContext;
     sessionAccount?: SavedSecretOperationContextV1;

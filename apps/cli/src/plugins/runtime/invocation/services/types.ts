@@ -58,6 +58,8 @@ export type PluginExternalActionContext = Readonly<{
 }>;
 
 export type PluginInvocationServicesSeed = Readonly<{
+    /** Action admission result. Null means the Action has no attributed requester. */
+    admittedRequesterAccountId?: string | null;
     /** Account custody retained by the Session admission; never an SDK operand. */
     requesterAccount?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
     /** Exact host-admitted managed data role; no role, link, or ref reaches plugin input. */

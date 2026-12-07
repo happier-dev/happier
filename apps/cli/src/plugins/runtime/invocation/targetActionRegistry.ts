@@ -8,6 +8,7 @@ import { createMachineProvisionersInvocationService } from './services/machinePr
 import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
 import { runTracedExternalActionInnerStage } from '@/daemon/externalActions/externalActionPhase';
+import { readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerContext';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
@@ -602,6 +603,10 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
         sharedSaveAdmission?: PluginSharedSaveAdmission,
     ): Promise<TargetActionInvocationResult> {
         const { registration } = indexed;
+        const admittedContext = invocation.approvalContext;
+        const requesterAccountId = readAdmittedActionRequesterAccountId(
+            admittedContext, invocation.externalActionContext?.externalActionExecutionAuthorization,
+        );
         const readCurrentPluginOccurrenceId = params.readCurrentPluginOccurrenceId;
         let actionHandlerInvocation: PluginActionHandlerInvocation | undefined = 'notStarted';
         const operationProgress = registration.definition.operation
@@ -728,6 +733,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                 const operationAcceptance = invocation.operationAcceptance ?? invocation.approvalContext?.operationAcceptance;
                 const operationOwnerUpdate = invocation.operationOwnerUpdate ?? invocation.approvalContext?.operationOwnerUpdate;
                 const seed = Object.freeze({
+                    admittedRequesterAccountId: requesterAccountId ?? null,
                     ...(invocation.machineConnectorSecrets ? { machineConnectorSecrets: invocation.machineConnectorSecrets } : {}),
                     ...(deploymentSource ? { deploymentSource } : {}),
                     ...(managedWorkloads ? { managedWorkloads } : {}),
@@ -910,11 +916,8 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         })
                         : serviceBinding;
                     const services = params.createServices(seed, effectiveServiceBinding);
-                    const admittedContext = invocation.approvalContext;
                     const localCustody = admittedContext?.authenticatedLocalRootCustody;
                     const savedHealthCheck = admittedContext?.admittedSavedHealthCheck;
-                    const requesterAccountId = savedHealthCheck?.accountId ?? admittedContext?.machineAdmission?.actorAccountId
-                        ?? localCustody?.accountId ?? admittedContext?.runtimeAccountId;
                     const chosenMachine = savedHealthCheck?.observer ?? admittedContext?.machineAdmission
                         ?? localCustody ?? invocation.approvalReplayMachine;
                     const context: PluginInvocationContext = Object.freeze({
@@ -925,7 +928,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         invocationId: seed.correlationId,
                         ...(seed.requestId === undefined ? {} : { requestId: seed.requestId }),
                         ...(seed.caller ? { caller: seed.caller } : {}),
-                        ...(requesterAccountId ? { requesterAccount: Object.freeze({ accountId: requesterAccountId }) } : {}),
+                        ...(seed.admittedRequesterAccountId ? { requesterAccount: Object.freeze({ accountId: seed.admittedRequesterAccountId }) } : {}),
                         ...(chosenMachine ? { chosenMachine: Object.freeze({ machineId: chosenMachine.machineId,
                             installationId: chosenMachine.installationId }) } : {}),
                         ...(admittedContext ? { agentCaller: isAgentCaller(admittedContext),

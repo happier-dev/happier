@@ -82,7 +82,7 @@ import { computePluginManifestDigestV2 } from '@happier-dev/protocol/plugins/man
 import type { AccountPluginWriterClaim, AccountPluginWriterClaims, PendingAccountPluginWriterClaim } from './accountWriterClaims';
 import { runTracedExternalActionInnerStage, traceExternalActionInnerStage, type ExternalActionInnerDiagnostic } from '@/daemon/externalActions/externalActionPhase';
 
-import { canUseLocalRuntimeAccount, carriesNonLocalRequesterAuthority, projectRpcRequesterWorkAttribution } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { canUseLocalRuntimeAccount, carriesNonLocalRequesterAuthority, readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerContext';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -804,9 +804,9 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             || authorization?.binding.sessionActionOrigin || (context && isAgentCaller(context)));
         const automation = sessionCaller || external?.authority === 'account_automation'
             || context?.authority === 'account_automation' || requester?.authority === 'account_automation';
-        const expectedAccountId = requester?.accountId ?? context?.admittedSavedHealthCheck?.accountId
-            ?? authorization?.binding.accountId ?? context?.machineAdmission?.actorAccountId
-            ?? projectRpcRequesterWorkAttribution(context, requesterServerId)?.accountId ?? context?.runtimeAccountId;
+        const expectedAccountId = requester?.accountId === undefined
+            ? readAdmittedActionRequesterAccountId(context, external?.externalActionExecutionAuthorization)
+            : requester.accountId ?? undefined;
         const needsLocalAdmission = expectedAccountId !== undefined || sessionCaller
             || carriesNonLocalRequesterAuthority(context) || external !== undefined;
         const accountBaseUrl = () => transport?.serverHttpBaseUrl ?? resolveBaseUrl();
@@ -817,7 +817,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             requestConfig(credentials, signal, automation)
         );
         const transportAccountId = transport ? readAccountIdFromToken(transport.credentials.token) : null;
-        const permitsTransportCustody = transportAccountId !== null
+        const permitsTransportCustody = requester?.accountId !== null && transportAccountId !== null
             && (!expectedAccountId || expectedAccountId === transportAccountId)
             && !external?.externalActionCredential && !context?.externalActionCredential
             && authorizations.every(proof => (

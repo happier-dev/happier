@@ -41,6 +41,22 @@ export function projectRpcRequesterWorkAttribution(context: Readonly<Partial<Pic
   return parsed.success ? Object.freeze(parsed.data) : undefined;
 }
 
+/** Project the Account from host-admitted Action authority. Transport custody is checked separately. */
+export function readAdmittedActionRequesterAccountId(
+  context: import('@/rpc/handlers/_actionDispatchAdapter').RpcActionExecutorContext | undefined,
+  externalAuthorization?: ActionExecutorContext['externalActionExecutionAuthorization'],
+): string | undefined {
+  return context?.admittedSavedHealthCheck?.accountId
+    ?? externalAuthorization?.binding.accountId
+    ?? context?.externalActionExecutionAuthorization?.binding.accountId
+    ?? context?.callerInputAuthorization?.binding.accountId
+    ?? context?.machineAdmission?.actorAccountId
+    ?? context?.admittedHostWorkflowRequester?.actorAccountId
+    ?? context?.authenticatedLocalRootCustody?.accountId
+    ?? projectRpcRequesterWorkAttribution(context, context?.serverId ?? undefined)?.accountId
+    ?? (carriesNonLocalRequesterAuthority(context) ? undefined : context?.runtimeAccountId);
+}
+
 /** Principal equality only; the caller must still verify the admission's currentness. */
 export function isCustodianMachineAdmission(admission: Pick<NonNullable<RpcHandlerContext['machineAdmission']>,
   'actorAccountId' | 'custodianAccountId'>): boolean {

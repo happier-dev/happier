@@ -7578,11 +7578,12 @@ owner, preserving its projection, index, relation and quota contracts. Revocatio
 takes effect on the next request.
 
 In 0.3 development source, a daemon Action binds Account storage to its admitted
-requester. When the invocation carries requester Account custody, the binding
-uses that Account's credentials, encryption currentness and Home for reads and
-writes. An admitted agent Session carries the existing Account automation
-ceiling. Home evaluates Collection grants and revisions. Missing or retired
-requester custody returns `plugin_account_storage_unavailable` when the
+requester. The handler's `requesterAccount` and the storage binding use the
+same admitted Account ID. When the invocation carries requester Account
+custody, the binding uses that Account's credentials, encryption currentness
+and Home for reads and writes. An admitted agent Session carries the existing
+Account automation ceiling. Home evaluates Collection grants and revisions.
+Missing or retired requester custody returns `plugin_account_storage_unavailable` when the
 invocation cannot use its own installed Account. Requester-bound finite
 operations use fresh reads and cannot attach to the installed Account's
 Collection watch feed. A mounted Resource that declares `storage.account`
