@@ -301,7 +301,7 @@ function reconcileMemberRuntimeStateWithQuotaEvidence(params: Readonly<{
   const lastFailureWasUsage = state.lastFailureKind === 'usage_limit';
   const lastFailureWasRate = state.lastFailureKind === 'rate_limit';
   const noFailureKind = state.lastFailureKind === undefined || state.lastFailureKind === null;
-  const hasUsageBlocker = numberOrNull(state.quotaExhaustedUntilMs) !== null;
+  const quotaRetryAtMs = numberOrNull(state.quotaExhaustedUntilMs);
   const hasRateBlocker = numberOrNull(state.rateLimitedUntilMs) !== null;
   // Judge a probe at capture. An observation made during cooldown may still reflect the prior allowance.
   const capturedDuringCooldown = lastObservedAtMs !== null && lastObservedAtMs <= params.nowMs
@@ -310,10 +310,13 @@ function reconcileMemberRuntimeStateWithQuotaEvidence(params: Readonly<{
   const failureLimitId = lastFailureWasUsage ? state.lastFailureProviderLimitId?.trim() : null;
   const matchingQuotaMeters = (quotaSnapshot.meters ?? []).filter(meter => isQuotaMeter(meter)
     && (!failureLimitId || meter.providerLimitId === failureLimitId));
-  const quotaUsable = lastFailureWasUsage || (lastFailureWasRate && hasUsageBlocker)
+  // Once the usage observation loses its window, a partial quota snapshot cannot replace its deadline.
+  const quotaUsable = lastFailureWasUsage
     ? !capturedDuringCooldown && matchingQuotaMeters.length > 0
       && matchingQuotaMeters.every(meter => meter.reliable !== false && meterHasRemainingQuota(meter))
-    : noFailureKind && snapshotProvesQuotaUsable(quotaSnapshot);
+    : (noFailureKind || (lastFailureWasRate && quotaRetryAtMs !== null))
+      && (quotaRetryAtMs === null || quotaSnapshot.capturedAtMs >= quotaRetryAtMs)
+      && snapshotProvesQuotaUsable(quotaSnapshot);
   const rateUsable = (lastFailureWasRate || noFailureKind || (lastFailureWasUsage && hasRateBlocker))
     && snapshotProvesRateLimitUsable(quotaSnapshot);
 
@@ -336,7 +339,7 @@ function reconcileMemberRuntimeStateWithQuotaEvidence(params: Readonly<{
     changed = true;
   }
 
-  if (quotaUsable && (hasUsageBlocker || lastFailureWasUsage)) {
+  if (quotaUsable && (quotaRetryAtMs !== null || lastFailureWasUsage)) {
     delete next.quotaExhaustedUntilMs;
     delete next.providerResetsAtMs;
     if (lastFailureWasUsage) {
