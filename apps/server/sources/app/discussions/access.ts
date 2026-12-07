@@ -371,9 +371,13 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
         rows = await readRows();
         const lockedMemberIds = new Set(lockedMembers.map(member => member.id));
         const lockedGroupKeys = new Set(lockedGroupMembers.map(member => JSON.stringify([member.teamGroupId, member.teamMembershipId])));
-        if (rows.some(row => row.teamGrants.some(grant => grant.team.memberships.some(member => !lockedMemberIds.has(member.id)))
-            || row.groupGrants.some(grant => grant.teamGroup.memberships.some(member => !lockedMemberIds.has(member.teamMembership.id)
-                || !lockedGroupKeys.has(JSON.stringify([member.teamGroupId, member.teamMembershipId])))))) {
+        // The lock protects the posting Account. The same rows can include
+        // other readers for the publication audience.
+        if (rows.some(row => row.teamGrants.some(grant => grant.team.memberships.some(member =>
+            member.accountId === params.accountId && !lockedMemberIds.has(member.id)))
+            || row.groupGrants.some(grant => grant.teamGroup.memberships.some(member =>
+                member.teamMembership.accountId === params.accountId && (!lockedMemberIds.has(member.teamMembership.id)
+                    || !lockedGroupKeys.has(JSON.stringify([member.teamGroupId, member.teamMembershipId]))))))) {
             // A newly created lifetime was never locked by this attempt.
             // Replay the prepared transaction rather than borrowing its access.
             throw new TransactionReplayRequiredError('transaction-account-audience-changed');
