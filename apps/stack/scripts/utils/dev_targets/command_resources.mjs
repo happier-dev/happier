@@ -2,6 +2,8 @@
 export const LEGACY_VALIDATION_ADMISSION_CLASSES = Object.freeze(['targeted-validation', 'full-validation']);
 export const SOURCE_WEB_EXPORT_ADMISSION_CLASS = 'source-web-export';
 export const COMMIT_TYPE_COHERENCE_ADMISSION_CLASS = 'gate-type-coherence';
+// Qualifies the reservation without changing the historical project identity.
+export const COMMIT_TYPE_COHERENCE_SCOPED_PROJECT = '@scoped';
 export const SOURCE_WEB_EXPORT_MEMORY = Object.freeze({ serialKiB: 8236000, parallelKiB: 32907788,
   intermediateKiB: 12711296, intermediateThreads: 8, parallelThreads: 47,
   gibKiB: 1024 * 1024 });

@@ -4,7 +4,7 @@ import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, 
 import { createConnection, createServer } from 'node:net';
 import { dirname, isAbsolute, join, posix, relative } from 'node:path';
 import { availableParallelism, hostname } from 'node:os';
-import { COLD_ADMISSION_CPU_CORES, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY, resolveSourceWebExportMemoryFloorKiB, resolveColdAdmissionCpuCost, usesElasticAdmissionWorkers, isTypeScriptCompilationClass } from '../dev_targets/command_resources.mjs';
+import { COLD_ADMISSION_CPU_CORES, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY, resolveSourceWebExportMemoryFloorKiB, resolveColdAdmissionCpuCost, usesElasticAdmissionWorkers, isTypeScriptCompilationClass } from '../dev_targets/command_resources.mjs';
 import { createInterface } from 'node:readline';
 import { appendExecutionProvenance, DURATION_WINDOW, nearestRankP99 } from '../dev_targets/execution_provenance.mjs';
 import { pathToFileURL } from 'node:url';
@@ -126,9 +126,14 @@ function readLinuxHostRunnable() {
 
 const IDENTITY_DURATIONS_FILENAME = 'identity-durations.json';
 const IDENTITY_DURATION_CLASS = 'identity-history';
+const isCoherence = item => (item.resourceClass ?? item.className) === COMMIT_TYPE_COHERENCE_ADMISSION_CLASS;
+const isScopedCoherence = item => isCoherence(item) && item.projects?.includes(COMMIT_TYPE_COHERENCE_SCOPED_PROJECT);
+const identityProjects = item => isScopedCoherence(item)
+  ? item.projects.filter(project => project !== COMMIT_TYPE_COHERENCE_SCOPED_PROJECT) : item.projects;
+
 // Systemic 20:31Z: class + component + script/entry + sorted projects, never argv.
 const identityKey = item => typeof item.entry === 'string' && item.entry && typeof item.component === 'string'
-  ? JSON.stringify([item.resourceClass ?? item.className, item.component, item.entry, [...(item.projects ?? [])].sort()]) : null;
+  ? JSON.stringify([item.resourceClass ?? item.className, item.component, item.entry, [...(identityProjects(item) ?? [])].sort()]) : null;
 
 const safeDiagnosticPath = value => /^[A-Za-z0-9_.@-][A-Za-z0-9_.@/-]*$/.test(value)
   && !value.split('/').includes('..');
@@ -341,7 +346,7 @@ export function createAdmissionBroker({ root,
     if (own) return nearestRank(own, 0.95);
 
     const resourceClass = item.resourceClass ?? item.className;
-    const projects = [...(item.projects ?? [])].sort();
+    const projects = [...(identityProjects(item) ?? [])].sort();
     const projectSet = JSON.stringify(projects);
     const supersets = [];
     const family = [];
@@ -382,7 +387,11 @@ export function createAdmissionBroker({ root,
   }
   function recordedIdentityFloorKiB(item, peak = recordedIdentityPeakKiB(item)) {
     const floor = peak === undefined ? requestedColdFloorKiB(item) : roundPeak(peak);
-    if ((item.resourceClass ?? item.className) === COMMIT_TYPE_COHERENCE_ADMISSION_CLASS) {
+    if (isCoherence(item)) {
+      if (isScopedCoherence(item)) {
+        const peaks = recordedIdentityPeaks().get(identityKey(item));
+        if (peaks?.length) return roundPeak(Math.max(...peaks) * 1.5);
+      }
       return Math.max(floor, HEAVYWEIGHT_COMMAND_RESOURCES[COMMIT_TYPE_COHERENCE_ADMISSION_CLASS].memoryKiB);
     }
     return floor;
@@ -979,12 +988,15 @@ export function createAdmissionBroker({ root,
     // Reuse event/catch-up observations only. These are sampled lower bounds,
     // not kernel lifetime peaks or proof that the payload succeeded. Recovered
     // slots lack a class and full lifetime, so they cannot calibrate a floor.
-    if (slot.admitted && slot.samples && Object.hasOwn(HEAVYWEIGHT_COMMAND_RESOURCES, slot.className)) {
+    if (slot.admitted && (slot.samples || isCoherence(slot)) && Object.hasOwn(HEAVYWEIGHT_COMMAND_RESOURCES, slot.className)) {
       const now = Date.now();
       try {
         appendFileSync(join(root, 'completed-slot-memory.jsonl'), JSON.stringify({
-          className: slot.className, resourceClass: slot.resourceClass, projects: slot.projects, floorKiB: slot.floorKiB, peakRssKiB: slot.peakRssKiB,
-          samples: slot.samples, maxGapMs: Math.max(slot.maxGapMs, now - slot.lastSampleAt),
+          className: slot.className, resourceClass: slot.resourceClass, projects: identityProjects(slot),
+          floorKiB: slot.floorKiB, peakRssKiB: slot.peakRssKiB ?? null,
+          ...(isCoherence(slot) ? { coherenceScope: isScopedCoherence(slot) ? 'scoped' : 'full',
+            peakWorkingSetKiB: slot.peakWorkingSetKiB ?? null } : {}),
+          samples: slot.samples ?? 0, maxGapMs: Math.max(slot.maxGapMs ?? 0, now - slot.lastSampleAt),
           completedAt: new Date(now).toISOString(), method: 'broker-event-sampled-tree-rss',
         }) + '\n', { mode: 0o600 });
       } catch (error) { recordFailure(error); }
@@ -1341,13 +1353,16 @@ export function createAdmissionBroker({ root,
           if (slot.recovered) {
             slot.className = metadata.className;
             slot.resourceClass = metadata.resourceClass;
+            slot.projects = metadata.projects;
             slot.memoryWarmupMs = recordedMemoryWarmupMs(key);
             const duration = recordedIdentityDuration(metadata);
             if (duration.p99DurationMs > 0) slot.identityDuration = duration;
           }
           const peaks = recordedIdentityPeaks().get(key);
           const peak = peaks && nearestRank(peaks, 0.95);
-          if (peak !== undefined) slot.floorKiB = Math.max(slot.floorKiB, roundPeak(peak));
+          if (slot.recovered && isCoherence(metadata)) {
+            slot.floorKiB = Math.max(slot.floorKiB, recordedIdentityFloorKiB({ ...metadata, floorKiB: slot.floorKiB }, peak));
+          } else if (peak !== undefined) slot.floorKiB = Math.max(slot.floorKiB, roundPeak(peak));
           if (slot.missingCpuCharge && Object.hasOwn(COLD_ADMISSION_CPU_CORES, metadata.resourceClass ?? metadata.className)) {
             slot.cpuCores = hostCpuCores(metadata);
             slot.missingCpuCharge = false;

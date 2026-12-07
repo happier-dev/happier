@@ -9,8 +9,9 @@
 //   node scripts/workspaces/checkCommitTypeCoherence.mjs <commit>...     (each against its first parent)
 //
 // Exit status: 0 coherent, 1 new diagnostics or unowned sources, 2 usage or runtime failure. It reads Git objects, so it
-// runs directly on the machine that owns the repository. The changed-source owner returns before
-// compiler loading or admission for zero-TS packets, including finalization. For TS packets the
+// resolves the exact source objects on the machine that owns the repository. A full comparison
+// transfers those objects to a worker. The changed-source owner returns before compiler loading or
+// admission for zero-TS packets. For measured local TS packets the
 // Unix CLI replaces itself with canonical shell admission before loading compiler modules or blobs, once it
 // knows the owner programs it may compile (changed files plus Git-grep importer candidates): they are
 // the admission identity's project set, so the broker reserves that set's measured kernel peak. The
@@ -26,7 +27,7 @@
 // tsconfig `paths` into packages/*/dist redirected to src), which is what CI type-checks after it
 // builds those packages at the commit. This is a fast slice check, not a package typecheck verdict:
 // importers reached only through barrels are not roots, and the rolling package typecheck checks the full program after landing.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -37,10 +38,10 @@ import { resolveTypeScriptApiExecutable } from './resolveTypeScriptApiExecutable
 import { diagnosticHunks, diagnosticMessageText, diagnosticPositionAfter, newDiagnostics } from './commitTypeCoherenceDiagnostics.mjs';
 import { uiTypedRoutesDeclaration } from '../../apps/ui/scripts/uiTypedRoutesDeclaration.mjs';
 import { commitChangedPaths, commitProducerClosure, gitIn } from './commitProducerClosure.mjs';
-import { kickRollingHeadTypecheck } from './commitPackageTypecheck.mjs';
-import { commitExtensionBoundaries } from './commitExtensionBoundaries.mjs';
+import { COMMIT_COHERENCE_RESULT, commitPackageTypecheckStateDir, kickRollingHeadTypecheck, workerCommitTypeCoherence } from './commitPackageTypecheck.mjs';
+import { commitExtensionBoundaries, parseJsonc } from './commitExtensionBoundaries.mjs';
 import { readStaleServerGeneratedClients, resolveServerGeneratedClients } from '../../apps/stack/scripts/build/server_generated_clients.mjs';
-import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
+import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, HEAVYWEIGHT_COMMAND_RESOURCES } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { getForegroundCommandResult, spawnForegroundCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 
 // The textual producer-closure scan (missing modules/exports, untracked lockfile importers) runs
@@ -473,7 +474,27 @@ await deriveRevisionGeneratedInputs({ captureDir: ${JSON.stringify(scratch)}, so
   };
 }
 
-export function checkCommitTypeCoherence({ repo, base, tree, onlyGroups, rootPaths, beforeCompiler }) {
+// Qualify an application packet from the exact tree. Shared source, declaration
+// files, project metadata and configurations whose emit settings cannot be
+// determined from this tree alone retain the full coherence reservation.
+function coherenceScope(git, slice, treeIndex) {
+  if (!slice.length || slice.some(({ path, status }) => status !== 'M' || !TYPESCRIPT_SOURCE.test(path)
+    || /\.d\.[cm]?ts$/u.test(path) || !path.startsWith('apps/'))) return 'full';
+  const owners = git.groupRoots(slice.map(({ path }) => path), treeIndex);
+  if (!owners.groups.size || owners.unowned.length) return 'full';
+  for (const dir of owners.groups.keys()) {
+    if (!dir.startsWith('apps/')) return 'full';
+    try {
+      const config = parseJsonc(git.gitText(['cat-file', 'blob', treeIndex.get(`${dir}/tsconfig.json`).oid]));
+      const options = config.compilerOptions;
+      if (config.extends || config.references?.length || options?.declaration || options?.composite
+        || options?.emitDeclarationOnly) return 'full';
+    } catch { return 'full'; }
+  }
+  return 'scoped';
+}
+
+function prepareCoherence({ repo, base, tree, rootPaths }) {
   const started = Date.now();
   const git = repository(repo);
   base = git.gitText(['rev-parse', '--verify', base]).trim();
@@ -481,7 +502,7 @@ export function checkCommitTypeCoherence({ repo, base, tree, onlyGroups, rootPat
   const slice = git.sliceOf(base, tree);
   const changed = slice.filter(({ path }) => TYPESCRIPT_SOURCE.test(path));
   const result = { base, tree, changed: changed.length, roots: 0, unowned: [], fresh: [], groups: [], candidates: [] };
-  if (changed.length === 0 && !rootPaths?.length) return { ...result, ms: Date.now() - started };
+  if (changed.length === 0 && !rootPaths?.length) return { result, started, projects: [] };
   const treeIndex = git.treeEntries(tree);
   const present = rootPaths ? rootPaths.filter(path => TYPESCRIPT_SOURCE.test(path) && treeIndex.has(path))
     : changed.filter(({ status }) => status !== 'D').map(({ path }) => path);
@@ -490,8 +511,38 @@ export function checkCommitTypeCoherence({ repo, base, tree, onlyGroups, rootPat
   // candidate importer, from Git's grep alone (no blob reads or parser before admission). A
   // candidate that verification later drops can only add a program, so the reservation is never
   // sized for fewer programs than the check compiles.
-  beforeCompiler?.([...git.groupRoots([...new Set([...present,
-    ...discovery.candidates.map(({ importer }) => importer)])], treeIndex).groups.keys()].sort());
+  const projects = [...git.groupRoots([...new Set([...present,
+    ...discovery.candidates.map(({ importer }) => importer)])], treeIndex).groups.keys()].sort();
+  const toolingOnly = slice.length && slice.every(({ path }) => path.startsWith('scripts/'))
+    && projects.every(project => project.startsWith('scripts/'));
+  const scope = toolingOnly ? 'tooling' : coherenceScope(git, slice, treeIndex);
+  return { git, result, started, slice, changed, treeIndex, present, discovery, projects, scope };
+}
+
+export function checkCommitTypeCoherence({ repo, base, tree, onlyGroups, rootPaths, beforeCompiler }) {
+  const request = prepareCoherence({ repo, base, tree, rootPaths });
+  if (request.scope) beforeCompiler?.(request.projects, request.scope);
+  return compileCoherence(request, { repo, onlyGroups, rootPaths });
+}
+
+function openCompiler(API, repo, scope) {
+  const marker = 'HAPPIER_COMMIT_TYPE_COHERENCE_TOOLING';
+  const previous = process.env[marker];
+  if (scope === 'tooling') process.env[marker] = '1';
+  else delete process.env[marker];
+  try {
+    return new API({ cwd: repo, tsserverPath: process.platform === 'win32'
+      ? resolveTypeScriptApiExecutable()
+      : fileURLToPath(new URL('./runCommitTypeCoherenceApi.mjs', import.meta.url)) });
+  } finally {
+    if (previous === undefined) delete process.env[marker];
+    else process.env[marker] = previous;
+  }
+}
+
+function compileCoherence({ git, result, started, slice, changed, treeIndex, present, discovery, scope }, { repo, onlyGroups, rootPaths }) {
+  if (!git) return { ...result, ms: Date.now() - started };
+  const { base, tree } = result;
   ts ??= require('typescript');
   const { API } = require('@typescript/native/sync');
   let roots = rootPaths ? present : [...new Set([...present, ...git.importersOf(tree, changed, discovery)])];
@@ -499,9 +550,8 @@ export function checkCommitTypeCoherence({ repo, base, tree, onlyGroups, rootPat
   result.candidates = [...groups].map(([id, files]) => ({ id, roots: files }));
   if (onlyGroups) for (const dir of groups.keys()) if (!onlyGroups.has(dir)) groups.delete(dir);
   Object.assign(result, { roots: roots.length, unowned });
-  const api = new API({ cwd: repo, tsserverPath: process.platform === 'win32'
-    ? resolveTypeScriptApiExecutable()
-    : fileURLToPath(new URL('./runCommitTypeCoherenceApi.mjs', import.meta.url)) });
+  if (scope === 'tooling' && !groups.size) return { ...result, ms: Date.now() - started };
+  const api = openCompiler(API, repo, scope);
   try {
     const layer = git.layerFor(tree, treeIndex);
     const treeClients = git.generatedClientsFor(tree, treeIndex);
@@ -722,6 +772,19 @@ export async function finalizeCommitTypeCoherence({ repo, checked, message, ref 
   return { commit: result.commit, checked: { ...checked, base: result.head ?? original.base, tree: result.tree ?? original.tree, gate: result.gate } };
 }
 
+function hasScopedCoherenceFloor(launcher, admission, checker) {
+  const sample = spawnSync(launcher, ['--heavyweight-memory-sample', ...admission,
+    `--identity-arg=${process.execPath}`, `--identity-arg=${checker}`], { encoding: 'utf8' });
+  if (sample.status !== 0) return false;
+  try {
+    const { identityFloorKiB } = JSON.parse(sample.stdout);
+    return Number.isSafeInteger(identityFloorKiB) && identityFloorKiB > 0
+      && identityFloorKiB < HEAVYWEIGHT_COMMAND_RESOURCES[COMMIT_TYPE_COHERENCE_ADMISSION_CLASS].memoryKiB;
+  } catch {
+    return false;
+  }
+}
+
 async function main(argv) {
   const repo = execFileSync('git', ['rev-parse', '--show-toplevel'], {
     encoding: 'utf8',
@@ -777,24 +840,64 @@ async function main(argv) {
     console.log(kickRollingHeadTypecheck({ repo }));
     return 0;
   }
+  const checker = fileURLToPath(import.meta.url);
+  // A local admission is scoped to one comparison. Historical multi-commit
+  // invocations retain their output and run each target under its own lease.
+  if (targets.length > 1) {
+    const shared = argv.filter(arg => arg.startsWith('--') && !arg.startsWith('--base=') && !arg.startsWith('--tree='));
+    const selectors = [
+      ...(option('tree') ? [argv.filter(arg => arg.startsWith('--base=') || arg.startsWith('--tree='))] : []),
+      ...argv.filter(arg => !arg.startsWith('--')).map(spec => [spec]),
+    ];
+    let status = 0;
+    for (const selector of selectors) {
+      const child = spawnSync(process.execPath, [...process.execArgv, checker, ...shared, ...selector], { stdio: 'inherit' });
+      if (child.error) throw child.error;
+      status = Math.max(status, child.status ?? 2);
+    }
+    return status;
+  }
+
   let incoherent = 0;
-  // This marker selects the re-entered CLI body; the API launcher still owns admission.
-  // Replacing the process releases its heap while the canonical launcher queues.
-  const beforeCompiler = process.platform === 'win32' || argv.includes('--compiler-admitted') ? undefined : projects => {
-    const launcher = fileURLToPath(new URL('../../apps/stack/bin/hstack-exec', import.meta.url));
-    process.execve(launcher, [launcher, '--heavyweight-admission', `--class=${COMMIT_TYPE_COHERENCE_ADMISSION_CLASS}`, `--projects=${projects.join('\n')}`,
-      `--machine=${process.env.HAPPIER_DEV_TARGET_EXECUTION === '1' ? 'worker' : 'local'}`,
-      '--exec-admitted', '--', process.execPath, ...process.execArgv, fileURLToPath(import.meta.url),
-      '--compiler-admitted', ...argv], process.env);
-  };
+  const launcher = fileURLToPath(new URL('../../apps/stack/bin/hstack-exec', import.meta.url));
+  const rootPaths = diagnosticRoots ? JSON.parse(diagnosticRoots) : undefined;
+  const onWorker = process.env.HAPPIER_DEV_TARGET_EXECUTION === '1';
+  const compilerAdmitted = argv.includes('--compiler-admitted');
+  const remoteResult = argv.includes('--worker-coherence-result');
   for (const target of targets) {
+    const request = prepareCoherence({ repo, ...target, rootPaths });
+    let result;
+    const needsAdmission = request.scope && (request.scope !== 'tooling' || request.projects.length);
+    if (needsAdmission && process.platform !== 'win32' && !compilerAdmitted) {
+      const admissionProjects = request.scope === 'scoped'
+        ? [COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, ...request.projects] : request.projects;
+      const admissionClass = request.scope === 'tooling' ? 'compilation' : COMMIT_TYPE_COHERENCE_ADMISSION_CLASS;
+      const admission = [`--class=${admissionClass}`, `--projects=${admissionProjects.join('\n')}`];
+      const controller = process.platform === 'linux' && !onWorker && existsSync(join(repo, 'apps/stack/bin/hstack-exec'));
+      const measuredScope = controller && request.scope === 'scoped' && hasScopedCoherenceFloor(launcher, admission, checker);
+      if (controller && request.scope !== 'tooling' && !measuredScope) {
+        const compare = workerCommitTypeCoherence({ repo, state: commitPackageTypecheckStateDir(repo) });
+        result = await compare({ base: request.result.base, tree: request.result.tree, rootPaths, projects: request.projects });
+      } else {
+        // Release discovery's heap while the local broker queues, then keep
+        // the compiler child in the same reservation.
+        process.execve(launcher, [launcher, '--heavyweight-admission', ...admission,
+          `--machine=${onWorker ? 'worker' : 'local'}`, '--exec-admitted', '--', process.execPath,
+          ...process.execArgv, checker, '--compiler-admitted', ...argv], process.env);
+      }
+    }
+    result ??= compileCoherence(request, { repo, rootPaths });
+    if (remoteResult) {
+      if (!onWorker || !compilerAdmitted) throw new Error('Remote coherence verdict requires worker admission');
+      const { fresh, resolved = [], unowned, roots, base, tree, changed, ms } = result;
+      console.log(COMMIT_COHERENCE_RESULT + JSON.stringify({ fresh, resolved, unowned, roots, base, tree, changed, ms }));
+      return 0;
+    }
     if (diagnosticRoots) {
-      const { fresh, resolved = [], unowned, roots } = checkCommitTypeCoherence({ repo, ...target, beforeCompiler,
-        rootPaths: JSON.parse(diagnosticRoots) });
+      const { fresh, resolved = [], unowned, roots } = result;
       console.log(JSON.stringify({ fresh, resolved, unowned, roots }));
       return 0;
     }
-    const result = checkCommitTypeCoherence({ repo, ...target, beforeCompiler });
     // Blocking producer closure (owner 2026-11-15). TS packets reach it after admission, because
     // the CLI does no work before its queued process image is replaced; zero-TS packets need none.
     const closure = commitProducerClosure({ repo, base: result.base, tree: result.tree }).findings;

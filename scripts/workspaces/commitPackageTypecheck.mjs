@@ -33,7 +33,7 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { constants as osConstants, homedir, setPriority, tmpdir } from 'node:os';
 import { basename, dirname, join, posix, relative, resolve } from 'node:path';
@@ -42,6 +42,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CompilerDiagnosticOutsideRepositoryError, compilerDiagnosticFromLine } from '../testing/lib/compilerBaseline.mjs';
 import { TEST_FILE_RE } from '../testing/lib/testFileNames.mjs';
+import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { redactFailureDiagnostic } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { diagnosticHunks, newDiagnostics } from './commitTypeCoherenceDiagnostics.mjs';
 import { WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE, isWorkspaceBundleLockActive, withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
@@ -74,6 +75,10 @@ export const ROLLING_APP_SCOPES = Object.freeze(['apps/server', 'apps/cli', 'app
 const BROAD_SCOPE = 'broad';
 const RUNTIME_ENTRY_LANE = 'entryloads';
 const CHANGED_TESTS_LANE = 'changed-tests';
+const COHERENCE_LANE = 'coherence';
+const COHERENCE_CHECKER = 'scripts/workspaces/checkCommitTypeCoherence.mjs';
+export const COMMIT_COHERENCE_RESULT = 'HAPPIER_COMMIT_COHERENCE ';
+const COHERENCE_TOOL_PATHS = ['apps/ui/scripts/uiTypedRoutesDeclaration.mjs', 'apps/server/scripts/prismaInstallLayout.mjs'];
 const CHANGED_TESTS_RESULT = 'HAPPIER_ROLLING_CHANGED_TESTS ';
 const ROLLING_TURN_SCOPES = [...ROLLING_APP_SCOPES, BROAD_SCOPE];
 const isAppScope = dir => ROLLING_APP_SCOPES.includes(dir);
@@ -1916,7 +1921,7 @@ export const GIT_WORKER_TOOL_PATHS = [
 ];
 
 export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, entry, args, cwd, env, worker = ssh.alias,
-  log = console.error, spawnWorker = spawn, signal }) {
+  log = console.error, spawnWorker = spawn, signal, toolPaths = GIT_WORKER_TOOL_PATHS }) {
   const { buildSshWorkerArgs, posixQuote, wrapRemoteScript } = await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
   const target = { ...ssh, ssh: ssh.alias, platform: 'posix' };
   const execution = `commit-typecheck-${randomUUID()}`;
@@ -1928,7 +1933,7 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
     `repository="$HOME/"${posixQuote(remoteRepo)}`,
     'runner=$(mktemp -d "${repository%/*}/git-worker.XXXXXXXX")',
     `trap 'rm -rf -- "$runner"' EXIT`,
-    `git --git-dir "$repository" archive ${posixQuote(controllerTree)} -- ${GIT_WORKER_TOOL_PATHS.map(posixQuote).join(' ')} | tar -xf - -C "$runner"`,
+    `git --git-dir "$repository" archive ${posixQuote(controllerTree)} -- ${toolPaths.map(posixQuote).join(' ')} | tar -xf - -C "$runner"`,
     'cd "$runner"',
     'export HAPPIER_DEV_TARGET_EXECUTION=1',
     `export HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB=${ssh.hostMemoryFloorKiB}`,
@@ -1979,7 +1984,7 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
 }
 
 /** Ship exact trees through the executor's Git-object transport to the worker's warm worktree. */
-function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, transport, resourceClass, workerOffset = 0, publicationScope = '', rollingWorker }) {
+function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, transport, resourceClass, workerOffset = 0, publicationScope = '', rollingWorker, toolPaths }) {
   const slug = basename(state);
   const remoteRepo = `${WORKER_STATE}/${slug}/repo.git`;
   if (!/^[A-Za-z0-9._-]+$/u.test(slug) || slug === '.' || slug === '..') throw new Error('Invalid commit typecheck state name');
@@ -1999,7 +2004,7 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
         { cwd: repo, encoding: 'utf8', env: { ...gitEnv(), GIT_SSH_COMMAND: sshCommandOf(ssh) } });
     },
     dispatch: (worker, args, ssh, controllerTree, signal) => runGitTypecheckWorker({
-      ssh, remoteRepo, controllerTree, entry, args, cwd: repo, env, worker, log, signal,
+      ssh, remoteRepo, controllerTree, entry, args, cwd: repo, env, worker, log, signal, toolPaths,
     }),
   };
   const refSuffix = lane || publicationScope;
@@ -2060,6 +2065,46 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
       if (!retry?.(lastFailure)) return lastFailure;
     }
     return lastFailure;
+  };
+}
+
+/** Run full coherence on a worker against both unpublished Git trees. */
+export function workerCommitTypeCoherence({ repo, state, env = process.env,
+  workers = ['nl3', 'nl1'], transport, log = console.error }) {
+  const dispatch = gitTreeWorker({ repo, state, env, log, workers, transport,
+    lane: COHERENCE_LANE, entry: 'scripts/workspaces/commitPackageTypecheck.mjs',
+    resourceClass: COMMIT_TYPE_COHERENCE_ADMISSION_CLASS,
+    toolPaths: [...GIT_WORKER_TOOL_PATHS, ...COHERENCE_TOOL_PATHS] });
+  const git = gitAt(repo);
+  return async ({ base, tree, rootPaths, projects = [], toolingTree, signal }) => {
+    const baseTree = git(['rev-parse', '--verify', base + '^{tree}']).trim();
+    mkdirSync(state, { recursive: true });
+    const readVerdict = run => {
+      if (run.status !== 0 || run.failure) return;
+      const line = run.stdout?.split('\n').find(row => row.startsWith(COMMIT_COHERENCE_RESULT));
+      if (!line) return;
+      try {
+        const result = JSON.parse(line.slice(COMMIT_COHERENCE_RESULT.length));
+        if (result?.base === baseTree && result.tree === tree && Number.isSafeInteger(result.changed)
+          && Number.isSafeInteger(result.roots) && Number.isFinite(result.ms) && Array.isArray(result.fresh)
+          && Array.isArray(result.resolved) && Array.isArray(result.unowned)) return result;
+      } catch {
+        // A missing or malformed worker verdict is incomplete.
+      }
+    };
+    const run = await dispatch([baseTree, tree], { label: 'commit coherence ' + tree, toolingTree, signal,
+      unavailable: (code, worker) => ({ failure: { code }, worker }),
+      args: ['--worker-coherence', `--base=${baseTree}`, `--tree=${tree}`, `--projects=${projects.join('\n')}`,
+        ...(rootPaths === undefined ? [] : [`--diagnostic-roots=${JSON.stringify(rootPaths)}`])],
+      retry: attempt => {
+        if (readVerdict(attempt)) return false;
+        log(`[commit-coherence] ${attempt.worker} returned no exact verdict; trying another eligible worker`);
+        return true;
+      },
+    });
+    const result = readVerdict(run);
+    if (!result) throw new Error(`Full coherence unavailable on ${run.worker ?? 'eligible workers'} (${run.failure?.code ?? run.status ?? 'missing exact verdict'})`);
+    return { ...result, base };
   };
 }
 
@@ -2402,6 +2447,64 @@ async function workerRuntimeEntryLoads(argv, entry) {
     }
     const child = spawn(process.execPath, [join(worktree, 'scripts/workspaces/commitTreeEntryLoads.mjs'),
       '--rolling-runtime', '--repo', repo, '--base', base, '--tree', tree, '--graphs', graphs, '--install-dir', worktree],
+    { cwd: worktree, stdio: 'inherit' });
+    const [status] = await once(child, 'close');
+    return status ?? 75;
+  }, { lockPath: join(state, 'worktree.lock'), timeoutMs: null });
+}
+
+async function workerCoherence(argv, entry) {
+  if (process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1') return 75;
+  const option = name => argv.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
+  const slug = option('slug');
+  const ref = option('ref');
+  const base = option('base');
+  const tree = option('tree');
+  const roots = option('diagnostic-roots');
+  const projects = option('projects') ?? '';
+  if (!slug || !/^[A-Za-z0-9._-]+$/u.test(slug) || slug === '.' || slug === '..' || ref !== `rolling-${COHERENCE_LANE}`
+    || ![base, tree].every(value => /^[a-f0-9]{40,64}$/u.test(value ?? ''))) return 75;
+  if (roots !== undefined) {
+    const paths = JSON.parse(roots);
+    if (!Array.isArray(paths) || !paths.every(path => typeof path === 'string')) return 75;
+  }
+
+  const slugState = join(homedir(), WORKER_STATE, slug);
+  const repo = join(slugState, 'repo.git');
+  const state = join(slugState, `lane-${COHERENCE_LANE}`);
+  const worktree = join(state, 'worktree');
+  mkdirSync(state, { recursive: true });
+  return await withWorkspaceBundleLock(async () => {
+    const { assertCommitGateDisk } = await import('./commitGateScratch.mjs');
+    assertCommitGateDisk(process.env, state);
+    const git = gitAt(repo);
+    for (const id of [base, tree]) {
+      if (git(['cat-file', '-t', id]).trim() !== 'tree') throw new Error(`Missing requested coherence tree ${id}`);
+    }
+    const prepare = treeDependencyPreparer({ repo, state, worktreeRev: ref });
+    if (!prepare.prepared(tree)) {
+      const request = { repo, trees: [tree], ref };
+      const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state,
+        HAPPIER_COMMIT_TYPECHECK_WORKER_REQUEST: JSON.stringify(request) };
+      const command = admittedCommand(state, [process.execPath, entry, '--prepare-dependencies'],
+        false, undefined, 'dependency-install');
+      const prepared = spawnSync(command[0], command.slice(1), { env, stdio: ['ignore', 'ignore', 'inherit'] });
+      if (prepared.error) throw prepared.error;
+      if (prepared.status !== 0) return prepared.status ?? 75;
+    }
+    if (readFileSync(join(state, 'worktree-tree'), 'utf8') !== tree) {
+      moveWorktree({ repo, state, worktreeRev: ref, log: console.error }, tree);
+    }
+    // The disposable runner supplies trusted controller tools. The warm
+    // checkout supplies the candidate's installation and source filesystem.
+    const runner = resolve(dirname(entry), '../..');
+    symlinkSync(join(worktree, 'node_modules'), join(runner, 'node_modules'), 'dir');
+    const launcher = join(runner, 'apps/stack/bin/hstack-exec');
+    const child = spawn(launcher, ['--heavyweight-admission', `--class=${COMMIT_TYPE_COHERENCE_ADMISSION_CLASS}`,
+      '--machine=worker', '--no-wait', `--projects=${projects}`, `--repo-dir=${worktree}`,
+      `--identity-arg=${process.execPath}`, `--identity-arg=${COHERENCE_CHECKER}`,
+      '--exec-admitted', '--', process.execPath, join(runner, COHERENCE_CHECKER), '--compiler-admitted', '--worker-coherence-result',
+      `--base=${base}`, `--tree=${tree}`, ...(roots === undefined ? [] : [`--diagnostic-roots=${roots}`])],
     { cwd: worktree, stdio: 'inherit' });
     const [status] = await once(child, 'close');
     return status ?? 75;
@@ -3262,6 +3365,7 @@ export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(imp
   for (const name of ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete process.env[name];
   if (argv.includes('--worker-rows')) return await workerRows(argv, entry);
   if (argv.includes('--worker-runtime-entry-loads')) return await workerRuntimeEntryLoads(argv, entry);
+  if (argv.includes('--worker-coherence')) return await workerCoherence(argv, entry);
   if (argv.includes('--worker-changed-tests')) return await workerChangedTests(argv, entry);
   if (argv.includes('--changed-tests-admitted') && process.env.HAPPIER_DEV_TARGET_EXECUTION === '1') {
     const request = JSON.parse(process.env.HAPPIER_ROLLING_TEST_REQUEST);

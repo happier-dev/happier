@@ -16,6 +16,8 @@ import * as diagnosticMessages from './commitTypeCoherenceDiagnostics.mjs';
 import { resolveTypeScriptCliInvocation } from './resolveTypeScriptCliInvocation.mjs';
 import { installUiTypecheckFixtureDependencies } from '../testing/lib/typecheckProjectFixture.mjs';
 import { resolveHeavyweightMemoryFloorKiB } from '../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
+import { createAdmissionBroker, readAdmissionMemorySample } from '../../apps/stack/scripts/utils/proc/admission_broker.mjs';
+import { runAdmittedTask } from '../../apps/stack/scripts/utils/proc/admission_client.mjs';
 import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { holdNativeAdmissionFixtureMemory, installNativeAdmissionControllerFixture, installWorkspaceAdmissionProcessFixture } from '../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
 import { FIXTURE_MACHINE_SCHEMA, generateServerClients, installServerGeneratorFixture, writeServerSchemas } from '../../apps/stack/scripts/testkit/core/server_generator_fixture.mjs';
@@ -189,6 +191,120 @@ test('compiler admission names the owner programs the packet compiles, importers
   assert.deepEqual(requested('pkg/alone.ts'), ['pkg']);
   await write('pkg/inner.ts', 'export const inner = 2;\n');
   assert.deepEqual(requested('pkg/inner.ts'), ['.', 'pkg'], 'a root importer adds the root program');
+});
+
+test('only application source packets with no declaration inputs qualify for scoped admission', async t => {
+  const { repo, write, git } = await checkout(t);
+  for (const [dir, declaration] of [['apps/server', false], ['packages/protocol', true]]) {
+    await mkdir(join(repo, dir), { recursive: true });
+    await write(dir + '/tsconfig.json', JSON.stringify({ compilerOptions: { declaration } }));
+    await write(dir + '/one.ts', 'export const one = 1;\n');
+  }
+  git('add', '-A');
+  git('commit', '-qm', 'declaration and application projects');
+  for (const [dir, scoped] of [['apps/server', true], ['packages/protocol', false]]) {
+    const path = dir + '/one.ts';
+    await write(path, 'export const one = 2;\n');
+    git('commit', '-qm', 'one-file change', '--', path);
+    let request;
+    assert.throws(() => checkCommitTypeCoherence({ repo, base: 'HEAD^', tree: 'HEAD', beforeCompiler: (projects, scope) => {
+      request = { projects, scope };
+      throw new Error('admission requested');
+    } }), /admission requested/u);
+    assert.deepEqual(request, { projects: [dir], scope: scoped ? 'scoped' : 'full' });
+  }
+});
+
+test('a scripts-only packet uses tooling coherence unless an application imports it', async t => {
+  const { repo, write, git } = await checkout(t);
+  for (const dir of ['scripts/testing', 'apps/server']) {
+    await mkdir(join(repo, dir), { recursive: true });
+    await write(dir + '/tsconfig.json', '{"compilerOptions":{"strict":true}}');
+  }
+  await write('scripts/testing/tool.ts', 'export const value = 1;\n');
+  await write('apps/server/consumer.ts', 'export const consumer = 1;\n');
+  git('add', '-A');
+  git('commit', '-qm', 'tool and application projects');
+
+  const scopes = [];
+  for (const [value, consumer] of [[2, false], [3, true]]) {
+    if (consumer) {
+      await write('apps/server/consumer.ts', "export { value } from '../../scripts/testing/tool';\n");
+      git('commit', '-qm', 'add an application importer', '--', 'apps/server/consumer.ts');
+    }
+    await write('scripts/testing/tool.ts', 'export const value = ' + value + ';\n');
+    git('commit', '-qm', 'update tooling only', '--', 'scripts/testing/tool.ts');
+    assert.throws(() => checkCommitTypeCoherence({ repo, base: 'HEAD^', tree: 'HEAD', beforeCompiler: (projects, scope) => {
+      scopes.push({ projects, scope });
+      throw new Error('admission requested');
+    } }), /admission requested/u);
+  }
+  assert.deepEqual(scopes, [
+    { projects: ['scripts/testing'], scope: 'tooling' },
+    { projects: ['apps/server', 'scripts/testing'], scope: 'full' },
+  ]);
+});
+
+test('scoped coherence is admitted below the full floor using the maximum exact project peak', { skip: process.platform !== 'linux' }, async t => {
+  const gib = 1024 * 1024;
+  const root = await mkdtemp(join(tmpdir(), 'happier-scoped-coherence-'));
+  const broker = createAdmissionBroker({ root, oldLockPath: join(root, 'old-admission.lock'),
+    sampleResources: ({ slots }) => readAdmissionMemorySample({ slots, readProcesses: () => new Map(),
+      readMemory: () => ({ availableMemoryKiB: 34 * gib, totalMemoryKiB: 128 * gib }) }),
+    readCpuCapacity: () => 128, readSlotWorkingSetKiB: () => null,
+    admitDisk: () => ({ admitted: true }), checkDisk: () => ({ admitted: true }),
+  });
+  await broker.start();
+  t.after(async () => { await broker.close(); await rm(root, { recursive: true, force: true }); });
+  const entry = 'node scripts/workspaces/checkCommitTypeCoherence.mjs';
+  const base = { root, className: 'gate-type-coherence', floorKiB: 36 * gib, entry, component: '.',
+    machine: 'fixture', repoDir: root, cacheBaseDir: root, env: {}, noWait: true, readJobPeakKiB: () => null };
+  await writeFile(join(root, 'identity-kernel-peaks.json'), JSON.stringify({
+    [JSON.stringify(['gate-type-coherence', '.', entry, ['apps/server']])]: [12 * gib, 10 * gib],
+    [JSON.stringify(['gate-type-coherence', '.', entry, ['packages/protocol']])]: [5 * gib],
+  }));
+  assert.equal(await runAdmittedTask({ ...base, projects: ['@scoped', 'apps/server'] }, () =>
+    broker.status().reservedMemoryKiB), 18 * gib);
+  await assert.rejects(runAdmittedTask({ ...base, projects: ['packages/protocol'] },
+    () => assert.fail('a declaration input must stay on the full floor')), { code: 'HSTACK_MEMORY_BUSY' });
+  await assert.rejects(runAdmittedTask({ ...base, projects: ['@scoped', 'apps/other'] },
+    () => assert.fail('an unmeasured project set must retain the full floor')), { code: 'HSTACK_MEMORY_BUSY' });
+});
+
+test('full coherence transfers both unpublished trees and rejects a verdict for another candidate', async t => {
+  const { repo, write, git } = await checkout(t);
+  const state = await mkdtemp(join(tmpdir(), 'happier-worker-coherence-'));
+  t.after(() => rm(state, { recursive: true, force: true }));
+  const base = git('rev-parse', 'HEAD^{tree}').trim();
+  await write('producer.ts', 'export const original = 2;\n');
+  git('add', '--', 'producer.ts');
+  const tree = git('write-tree').trim();
+  const calls = [];
+  const diagnostic = { file: 'producer.ts', line: 1, column: 1, code: 2322, text: 'fixture diagnostic' };
+  const transport = {
+    ssh: worker => ({ alias: worker }),
+    listRefs: () => '',
+    push: (ssh, commit, ref) => {
+      assert.match(ref, /coherence/u);
+      assert.equal(git('rev-parse', commit + '^{tree}').trim(), tree);
+      assert.equal(git('rev-parse', commit + '^^{tree}').trim(), base);
+      return { status: 0 };
+    },
+    dispatch: (worker, args) => {
+      calls.push(worker);
+      assert.ok(args.includes('--base=' + base));
+      assert.ok(args.includes('--tree=' + tree));
+      const result = { base, tree: worker === 'nl3' ? base : tree, changed: 1, roots: 1,
+        fresh: [diagnostic], resolved: [], unowned: [], ms: 1 };
+      return { status: 0, stdout: 'HAPPIER_COMMIT_COHERENCE ' + JSON.stringify(result) + '\n' };
+    },
+  };
+  const { workerCommitTypeCoherence } = await import('./commitPackageTypecheck.mjs');
+  const compare = workerCommitTypeCoherence({ repo, state, workers: ['nl3', 'nl1'], transport, log: () => {} });
+  const result = await compare({ base, tree, rootPaths: ['producer.ts'] });
+  assert.deepEqual(calls, ['nl3', 'nl1']);
+  assert.deepEqual(result.fresh, [diagnostic]);
+  assert.equal(git('rev-parse', 'HEAD^{tree}').trim(), base);
 });
 
 test('verdict dependencies omit unrelated modules while retaining configured global and module augmentations', async t => {

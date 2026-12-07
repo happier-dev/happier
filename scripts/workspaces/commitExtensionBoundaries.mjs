@@ -100,7 +100,7 @@ const TESTS_UI_FINDING = 'packages/tests program imports apps/ui source (use a .
 const SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*)(['"])([^'"\n]+)\1/gu;
 
 // tsconfig is JSONC: drop comments outside strings, then trailing commas.
-function parseJsonc(text) {
+export function parseJsonc(text) {
   let out = '';
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
