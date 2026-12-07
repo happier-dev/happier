@@ -137,7 +137,7 @@ export function createField(canvas, initial = {}) {
 
   let width = 0, height = 0, dpr = 1, f = null, atlas = null, tones = buildTheme(o.theme, o.marks);
   let timer = 0, raf = 0, lastDraw = 0, lastActive = -1e6, reveal0 = null, built = false, lastW = 0, maxH = 0, builtDpr = 1, dead = false;
-  let planet = null, quiet = [], ripples = [], segments = [];
+  let planet = null, quiet = [], quietDirty = true, ripples = [], segments = [];
   let scrollY = window.scrollY, pageH = 1;
   const pointer = { x: 0, y: 0, t: 0, on: false };
   const wake = { cols: 0, rows: 0, trail: null, level: 0, last: 0, travel: 0 };
@@ -180,6 +180,7 @@ export function createField(canvas, initial = {}) {
     wake.cols = Math.ceil(width / WAKE_CELL) + 2; wake.rows = Math.ceil(height / WAKE_CELL) + 2;
     wake.trail = new Float32Array(wake.cols * wake.rows); wake.level = 0;
     pageH = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+    quietDirty = true;
     reveal0 = null; built = true;
   }
 
@@ -292,7 +293,7 @@ export function createField(canvas, initial = {}) {
     const pl = planet, rx = pl ? pl.x : width / 2, ry = pl ? pl.y : height / 2;
     const lx = pl && pl.light ? pl.light[0] : -0.45, ly = pl && pl.light ? pl.light[1] : -0.55;
     const useQuiet = quiet.length > 0;
-    if (useQuiet) fillQuiet();
+    if (useQuiet && quietDirty) { fillQuiet(); quietDirty = false; }
     const sw = (cellW * FIELD_STEP) / dpr, sh = (cellH * FIELD_STEP) / dpr;
     // Palette follows the page: a slow slide along the daybreak ramp from the top of the page to the bottom.
     const drift = scrollP * 0.34 + t * 0.006;
@@ -452,16 +453,25 @@ export function createField(canvas, initial = {}) {
     const sel = window.getSelection(); if (sel && !sel.isCollapsed) return;
     api.ripple(e.clientX, e.clientY);
   };
-  const onScroll = () => { scrollY = window.scrollY; lastActive = performance.now(); if (!still()) wakeUp(); };
+  const onScroll = () => {
+    const nextScrollY = window.scrollY;
+    if (nextScrollY !== scrollY) { scrollY = nextScrollY; quietDirty = true; }
+    lastActive = performance.now(); if (!still()) wakeUp();
+  };
   const onVisibility = () => { wake.last = 0; lastDraw = 0; wakeUp(); };
   const onResize = () => {
     // A phone's address bar changes the height while scrolling; a taller canvas already covers it.
     const widthSame = window.innerWidth === lastW && (window.devicePixelRatio || 1) === builtDpr;
     pageH = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+    quietDirty = true;
     if (widthSame && window.innerHeight <= maxH) return;
     build(); wakeUp();
   };
   const onMotionChange = () => { lastDraw = 0; wakeUp(); };
+  const bodyObserver = typeof ResizeObserver === 'function' && document.body
+    ? new ResizeObserver(() => { quietDirty = true; pageH = Math.max(1, document.documentElement.scrollHeight - window.innerHeight); })
+    : null;
+  bodyObserver?.observe(document.body);
   window.addEventListener('pointermove', onMove, { passive: true });
   document.documentElement.addEventListener('pointerleave', onLeave);
   window.addEventListener('pointerdown', onDown, { passive: true });
@@ -496,6 +506,7 @@ export function createField(canvas, initial = {}) {
     /** Elements whose running text the field dims behind. `level` is the alpha kept at the centre, `feather` the soft edge in px. */
     setQuiet(elements, { level = 0.28, feather = 56 } = {}) {
       quiet = [...elements].map((el) => ({ el, level, feather }));
+      quietDirty = true;
       lastDraw = 0; wakeUp();
     },
     /** Send a ripple from a viewport point (clicks do this on their own). */
@@ -515,6 +526,7 @@ export function createField(canvas, initial = {}) {
     },
     destroy() {
       dead = true; clearTimeout(startTimer); clearTimeout(timer); cancelAnimationFrame(raf);
+      bodyObserver?.disconnect();
       window.removeEventListener('pointermove', onMove); document.documentElement.removeEventListener('pointerleave', onLeave);
       window.removeEventListener('pointerdown', onDown); window.removeEventListener('pointerup', onUp);
       window.removeEventListener('scroll', onScroll); window.removeEventListener('resize', onResize);

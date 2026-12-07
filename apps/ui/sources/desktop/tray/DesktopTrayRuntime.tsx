@@ -20,6 +20,7 @@ import { UPDATES_ROUTE } from '@/components/updates/updatesRoute';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { readAppHomeSessionCount } from '@/desktop/thisComputer/thisComputerSessionVisibility';
 import { projectThisComputerServiceRowsForApp } from '@/sync/domains/server/relayDrift/thisComputerConnection';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { useSharedUpdatesSummary } from '@/updates/useUpdatesSummary';
 import { t } from '@/text';
@@ -116,36 +117,47 @@ function TauriDesktopTrayRuntime(): React.ReactElement | null {
         [activeServer.serverUrl],
     );
 
-    const trayState = React.useMemo(() => ({
-        ...buildDesktopTrayState({
-            health: {
-                kind: connectionHealth.kind,
-                machineCount: connectionHealth.machineCount,
-                onlineCount: connectionHealth.onlineCount,
-                statusLabelKey: connectionHealth.statusLabelKey,
-                machineLabelKey: connectionHealth.machineLabelKey,
-            },
-            relayDriftBannerTitle: relayDriftBanner?.title ?? null,
-            updates: updatesLabel ? { label: updatesLabel, enabled: updatesEnabled } : null,
-            t,
-        }),
-        ...buildDesktopTrayMenuState({
-            services: projectThisComputerServiceRowsForApp({
-                status,
-                activeRelayUrl: activeServer.serverUrl,
-                activeLocalRelayUrl: activeServer.activeLocalRelayUrl ?? null,
-                appAccountId: accountId,
-                appHomeActiveSessionCount: appHomeSessionCount,
+    const openDestinationRef = React.useRef(openDestination);
+    openDestinationRef.current = openDestination;
+
+    const previousTrayStateRef = React.useRef<ReturnType<typeof buildDesktopTrayState> & ReturnType<typeof buildDesktopTrayMenuState> | undefined>(undefined);
+    const trayState = React.useMemo(() => {
+        const next = {
+            ...buildDesktopTrayState({
+                health: {
+                    kind: connectionHealth.kind,
+                    machineCount: connectionHealth.machineCount,
+                    onlineCount: connectionHealth.onlineCount,
+                    statusLabelKey: connectionHealth.statusLabelKey,
+                    machineLabelKey: connectionHealth.machineLabelKey,
+                },
+                relayDriftBannerTitle: relayDriftBanner?.title ?? null,
+                updates: updatesLabel ? { label: updatesLabel, enabled: updatesEnabled } : null,
+                t,
             }),
-            // The tray's "Start at login" is the one setting: every managed service's common mode (A13-02).
-            serviceAutostart: status?.serviceAutostart ?? null,
-            // Forwarded unchanged: a positive count proves a managed service runs even where rows hide it.
-            runningManagedServiceCount: status?.runningManagedServiceCount ?? null,
-            taskParams,
-            homeNameFor: resolveHomeDisplayNameForRelayUrl,
-            t,
-        }),
-    }), [
+            ...buildDesktopTrayMenuState({
+                services: projectThisComputerServiceRowsForApp({
+                    status,
+                    activeRelayUrl: activeServer.serverUrl,
+                    activeLocalRelayUrl: activeServer.activeLocalRelayUrl ?? null,
+                    appAccountId: accountId,
+                    appHomeActiveSessionCount: appHomeSessionCount,
+                }),
+                // The tray's "Start at login" is the one setting: every managed service's common mode (A13-02).
+                serviceAutostart: status?.serviceAutostart ?? null,
+                // Forwarded unchanged: a positive count proves a managed service runs even where rows hide it.
+                runningManagedServiceCount: status?.runningManagedServiceCount ?? null,
+                taskParams,
+                homeNameFor: resolveHomeDisplayNameForRelayUrl,
+                t,
+            }),
+        };
+        // Native tray updates rebuild the OS menu on every IPC push; retain the previous payload
+        // identity across unchanged refreshes so identical facts trigger zero IPC round-trips.
+        const retained = retainDeep(previousTrayStateRef.current, next);
+        previousTrayStateRef.current = retained;
+        return retained;
+    }, [
         accountId,
         activeServer.activeLocalRelayUrl,
         activeServer.serverUrl,
@@ -165,11 +177,11 @@ function TauriDesktopTrayRuntime(): React.ReactElement | null {
     React.useEffect(() => {
         fireAndForget(applyTauriTrayState(trayState).then((destination) => {
             // A tray item that rebuilt this window (menu-bar mode) asked for this.
-            if (destination) openDestination(destination);
+            if (destination) openDestinationRef.current(destination);
         }), {
             tag: 'DesktopTrayRuntime.applyTauriTrayState',
         });
-    }, [openDestination, trayState]);
+    }, [trayState]);
 
     // A native Start / Restart / Stop, or the login-start item, changed the services: every
     // surface describing this computer re-reads. A row's Open with the window up picks its Home.

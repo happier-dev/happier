@@ -28,7 +28,7 @@ const desat = (r, g, b, k) => { const l = 0.2126 * r + 0.7152 * g + 0.0722 * b; 
 
 export function createSky(canvas, { theme = 'dark', motion = true, gain = 1, paper = 1, sat = 1, others = 1 } = {}) {
   const ctx = canvas.getContext('2d');
-  let anchors = [], dark = theme !== 'light', live = motion, timer = 0;
+  let anchors = [], dark = theme !== 'light', live = motion, timer = 0, paintRaf = 0, measureRaf = 0;
   const tone = { gain, paper, sat, others };
   function measure() {
     anchors = [];
@@ -38,7 +38,8 @@ export function createSky(canvas, { theme = 'dark', motion = true, gain = 1, pap
     });
     if (!anchors.length) anchors.push({ y: 0, m: MOODS.calm });
     anchors.sort((a, b) => a.y - b.y);
-    canvas.width = 96; canvas.height = Math.max(32, Math.round(96 * innerHeight / Math.max(1, innerWidth)));
+    const nextH = Math.max(32, Math.round(96 * innerHeight / Math.max(1, innerWidth)));
+    if (canvas.width !== 96 || canvas.height !== nextH) { canvas.width = 96; canvas.height = nextH; }
     paint();
   }
   function paint() {
@@ -65,10 +66,23 @@ export function createSky(canvas, { theme = 'dark', motion = true, gain = 1, pap
       ctx.fillStyle = grad; ctx.fillRect(0, 0, cw, ch);
     }
   }
-  const loop = () => { clearInterval(timer); if (live) timer = setInterval(() => { if (!document.hidden) paint(); }, 250); };
-  addEventListener('scroll', () => requestAnimationFrame(paint), { passive: true });
-  addEventListener('resize', measure);
-  new ResizeObserver(() => measure()).observe(document.body);
+  const queuePaint = () => {
+    if (!paintRaf) paintRaf = requestAnimationFrame(() => { paintRaf = 0; paint(); });
+  };
+  const queueMeasure = () => {
+    if (!measureRaf) measureRaf = requestAnimationFrame(() => { measureRaf = 0; measure(); });
+  };
+  const loop = () => {
+    clearInterval(timer); timer = 0;
+    if (live && !document.hidden) timer = setInterval(paint, 250);
+  };
+  document.addEventListener('visibilitychange', () => {
+    loop();
+    if (!document.hidden) queuePaint();
+  });
+  addEventListener('scroll', queuePaint, { passive: true });
+  addEventListener('resize', queueMeasure);
+  new ResizeObserver(queueMeasure).observe(document.body);
   measure(); loop();
   return {
     measure, paint,

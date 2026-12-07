@@ -58,11 +58,11 @@ describe('maybeInstallTauriMcpBridge native platform resolution', () => {
         expect(nativeSource).not.toContain('defaultActionExecutor');
     });
 
-    it('resolves the native no-op on native platforms and the desktop implementation on web/desktop', () => {
+    it('resolves the native no-op on native platforms and the desktop implementation on web/desktop', async () => {
         expect(typeof installTauriMcpBridgeOnce).toBe('function');
         const { windowObj, documentObj } = createBridgeTestHost();
 
-        maybeInstallTauriMcpBridge({
+        await maybeInstallTauriMcpBridge({
             isDesktopShell: true,
             isDevBuild: true,
             windowObj,
@@ -74,5 +74,15 @@ describe('maybeInstallTauriMcpBridge native platform resolution', () => {
         } else {
             expect(typeof windowObj.__MCP__?.resolveRef).toBe('function');
         }
+    });
+
+    it('keeps installTauriMcpWebviewDriverScripts out of the static import graph and skips dynamic loading off desktop or in production', () => {
+        const webSource = readFileSync(resolve(here, 'maybeInstallTauriMcpBridge.ts'), 'utf8');
+        expect(webSource).not.toMatch(/^\s*import\s+.*from\s+['"]\.\/installTauriMcpWebviewDriverScripts['"]/m);
+
+        const { windowObj, documentObj } = createBridgeTestHost();
+        expect(maybeInstallTauriMcpBridge({ isDesktopShell: false, isDevBuild: true, windowObj, documentObj })).toBeUndefined();
+        expect(maybeInstallTauriMcpBridge({ isDesktopShell: true, isDevBuild: false, windowObj, documentObj })).toBeUndefined();
+        expect(windowObj.__MCP__?.resolveRef).toBeUndefined();
     });
 });

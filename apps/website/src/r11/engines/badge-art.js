@@ -68,18 +68,37 @@ export function planetDots({ r, pitch, light, surface, cut = null, scheme = 'nig
 }
 
 function drawDots(c, dots, cx, cy, gain = null) {
+  const byFill = new Map();
   for (const d of dots) {
-    const g = gain ? gain(d) : 1;
-    c.fillStyle = `rgba(${d.rgb[0]},${d.rgb[1]},${d.rgb[2]},${d.a})`;
-    c.beginPath(); c.arc(cx + d.x, cy + d.y, d.r * g, 0, TAU); c.fill();
+    const fill = d._fill ?? (d._fill = `rgba(${d.rgb[0]},${d.rgb[1]},${d.rgb[2]},${d.a})`);
+    let bucket = byFill.get(fill);
+    if (!bucket) { bucket = []; byFill.set(fill, bucket); }
+    bucket.push(d);
+  }
+  for (const [fill, bucket] of byFill) {
+    c.fillStyle = fill;
+    c.beginPath();
+    for (const d of bucket) {
+      const r = d.r * (gain ? gain(d) : 1);
+      const x = cx + d.x, y = cy + d.y;
+      c.moveTo(x + r, y); c.arc(x, y, r, 0, TAU);
+    }
+    c.fill();
   }
 }
 
 /** A canvas ready to draw on in CSS pixels. */
 export function prep(canvas, w, h = w, { css = true } = {}) {
   const dpr = Math.min(3, window.devicePixelRatio || 1);
-  canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
-  if (css) { canvas.style.width = w + 'px'; canvas.style.height = h + 'px'; }
+  const bw = Math.round(w * dpr), bh = Math.round(h * dpr);
+  if (canvas.width !== bw || canvas.height !== bh) {
+    canvas.width = bw; canvas.height = bh;
+  }
+  if (css) {
+    const sw = w + 'px', sh = h + 'px';
+    if (canvas.style.width !== sw) canvas.style.width = sw;
+    if (canvas.style.height !== sh) canvas.style.height = sh;
+  }
   const c = canvas.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, w, h);
   return c;
 }
@@ -153,11 +172,40 @@ export function liveBadge(canvas, dir, opts = {}) {
   };
   paint(0.9); // the rest pose, a touch left of centre
   if (reduce.matches) return { stop() {} };
-  let raf = 0, on = false, last = 0;
-  const tick = (now) => { raf = 0; if (!on || document.hidden) return; if (now - last > 66) { last = now; paint(now / 1000); } raf = requestAnimationFrame(tick); };
-  const io = new IntersectionObserver((es) => { on = es.some((e) => e.isIntersecting); if (on && !raf) raf = requestAnimationFrame(tick); }, { threshold: 0.05 });
+  let raf = 0, timer = 0, on = false, last = 0, stopped = false;
+  const schedule = () => {
+    if (stopped || raf || timer || !on || document.hidden) return;
+    const wait = Math.max(0, last + 66 - performance.now());
+    if (wait <= 4) raf = requestAnimationFrame(tick);
+    else timer = setTimeout(() => { timer = 0; if (!stopped && on && !document.hidden && !raf) raf = requestAnimationFrame(tick); }, wait);
+  };
+  const tick = (now) => {
+    raf = 0;
+    if (stopped || !on || document.hidden) return;
+    last = performance.now();
+    paint(now / 1000);
+    schedule();
+  };
+  const onVis = () => {
+    if (document.hidden) {
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      if (timer) { clearTimeout(timer); timer = 0; }
+    } else {
+      schedule();
+    }
+  };
+  document.addEventListener('visibilitychange', onVis);
+  const io = new IntersectionObserver((es) => { on = es.some((e) => e.isIntersecting); schedule(); }, { threshold: 0.05 });
   io.observe(canvas);
-  return { stop() { on = false; io.disconnect(); } };
+  return {
+    stop() {
+      stopped = true; on = false;
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      if (timer) { clearTimeout(timer); timer = 0; }
+      document.removeEventListener('visibilitychange', onVis);
+      io.disconnect();
+    },
+  };
 }
 
 /* ── Tiny tier: 16 to 22 px. Plain vector, always static. ───────────────────────────────────────────────── */

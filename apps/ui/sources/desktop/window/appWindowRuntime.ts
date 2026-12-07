@@ -69,7 +69,18 @@ type PlacedTab = Readonly<{ windowId: string; serverId: string; accountId: strin
 let placedTabs: readonly PlacedTab[] = [];
 let focusedDestinationWindowId: string | null = null;
 
-function sourceLayouts(): readonly Readonly<{ key: string; serverId: string; accountId: string; layoutId: string; state: WorkspaceState }>[] {
+type SourceLayout = Readonly<{ key: string; serverId: string; accountId: string; layoutId: string; state: WorkspaceState }>;
+
+function readSourceLayout(serverId: string, accountId: string, layoutId: string): SourceLayout | null {
+    const key = workspaceLayoutScopeKey({ serverId, accountId, windowId: layoutId });
+    const owner = workspace;
+    const current = owner?.scope.serverId === serverId && owner.scope.accountId === accountId
+        && (owner.layoutId ?? owner.windowId) === layoutId;
+    const state = current ? owner.getState() : parseWorkspaceLayout(workspaceLayoutsState.readStrict(key, value => value));
+    return state ? { key, serverId, accountId, layoutId, state } : null;
+}
+
+function sourceLayouts(): readonly SourceLayout[] {
     // Native records supply live window identities; tab placement stays in its source layout.
     for (const record of records.values()) if (record.sourceLayoutId) workspaceLayoutsState.read(workspaceLayoutScopeKey({
         serverId: record.homeId, accountId: record.accountId, windowId: record.sourceLayoutId,
@@ -85,57 +96,91 @@ function sourceLayouts(): readonly Readonly<{ key: string; serverId: string; acc
         try { scope = JSON.parse(key); } catch { return []; }
         if (!Array.isArray(scope) || scope.length !== 3 || !scope.every(part => typeof part === 'string')) return [];
         const [serverId, accountId, layoutId] = scope as string[];
-        const owner = workspace;
-        const current = owner?.scope.serverId === serverId && owner.scope.accountId === accountId
-            && (owner.layoutId ?? owner.windowId) === layoutId;
-        const state = current ? owner.getState() : parseWorkspaceLayout(workspaceLayoutsState.readStrict(key, value => value));
-        return state ? [{ key, serverId, accountId, layoutId, state }] : [];
+        const layout = readSourceLayout(serverId, accountId, layoutId);
+        return layout ? [layout] : [];
     });
 }
 
-function clearPlacement(windowId: string, address?: DesktopAppWindowTabAddress): void {
-    if (!address) workspace?.panes?.clearPresentations(windowId);
-    for (const layout of sourceLayouts()) {
+function clearPlacements(windowIds: ReadonlySet<string>, address?: DesktopAppWindowTabAddress): void {
+    if (windowIds.size === 0) return;
+    if (!address) {
+        for (const windowId of windowIds) workspace?.panes?.clearPresentations(windowId);
+    }
+    const layouts = address?.layoutId
+        ? (() => {
+            const direct = readSourceLayout(address.serverId, address.accountId, address.layoutId);
+            return direct ? [direct] : [];
+        })()
+        : sourceLayouts();
+    for (const layout of layouts) {
         if (address && (layout.serverId !== address.serverId || layout.accountId !== address.accountId
             || (address.layoutId && layout.layoutId !== address.layoutId))) continue;
         const owner = workspace;
         const current = owner?.scope.serverId === layout.serverId && owner.scope.accountId === layout.accountId
             && (owner.layoutId ?? owner.windowId) === layout.layoutId;
         let state = layout.state;
-        for (const tab of Object.values(state.tabs)) if (tab.presentation?.windowId === windowId && (!address || tab.id === address.tabId)) {
-            const action = { type: 'setPresentation', tabId: tab.id, presentation: null } as const;
-            if (current) owner.dispatch(action);
-            else state = reduceWorkspaceState(state, action);
+        for (const tab of Object.values(state.tabs)) {
+            const tabWindowId = tab.presentation?.windowId;
+            if (tabWindowId && windowIds.has(tabWindowId) && (!address || tab.id === address.tabId)) {
+                const action = { type: 'setPresentation', tabId: tab.id, presentation: null } as const;
+                if (current) owner.dispatch(action);
+                else state = reduceWorkspaceState(state, action);
+            }
         }
         if (!current && state !== layout.state) workspaceLayoutsState.set(layout.key, serializeWorkspaceLayout(state));
     }
 }
 
+function clearPlacement(windowId: string, address?: DesktopAppWindowTabAddress): void {
+    clearPlacements(new Set([windowId]), address);
+}
+
+function samePlacedTabs(left: readonly PlacedTab[], right: readonly PlacedTab[]): boolean {
+    if (left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i += 1) {
+        const a = left[i]!;
+        const b = right[i]!;
+        if (a.windowId !== b.windowId || a.serverId !== b.serverId || a.accountId !== b.accountId
+            || a.layoutId !== b.layoutId || a.tabId !== b.tabId) return false;
+    }
+    return true;
+}
+
 function adoptRecords(snapshot: readonly AppWindowRecord[]): void {
-    const retired = [...records.keys()].filter(id => !snapshot.some(record => record.windowId === id));
-    if (focusedDestinationWindowId && retired.includes(focusedDestinationWindowId)) focusedDestinationWindowId = null;
-    for (const id of retired) clearPlacement(id);
+    const nextIds = new Set(snapshot.map(record => record.windowId));
+    const retired = new Set<string>();
+    for (const id of records.keys()) if (!nextIds.has(id)) retired.add(id);
+    if (focusedDestinationWindowId && retired.has(focusedDestinationWindowId)) focusedDestinationWindowId = null;
+    if (retired.size > 0) clearPlacements(retired);
     records.clear();
     for (const record of snapshot) records.set(record.windowId, record);
     publishRecords();
 }
 
 function publishRecords(): void {
+    if (records.size === 0) {
+        if (placedTabs.length > 0) placedTabs = [];
+        for (const subscriber of subscribers) subscriber();
+        return;
+    }
     const nextPlacedTabs: PlacedTab[] = [];
+    const seenFull = new Set<string>();
+    const seenWindowTab = new Set<string>();
     for (const layout of sourceLayouts()) for (const tab of Object.values(layout.state.tabs)) {
         const windowId = tab.presentation?.windowId;
-        if (windowId && records.has(windowId) && !nextPlacedTabs.some(placed => placed.windowId === windowId
-            && placed.tabId === tab.id && placed.serverId === layout.serverId && placed.accountId === layout.accountId
-            && placed.layoutId === layout.layoutId)) {
-            nextPlacedTabs.push({ windowId, serverId: layout.serverId, accountId: layout.accountId, layoutId: layout.layoutId, tabId: tab.id });
-        }
+        if (!windowId || !records.has(windowId)) continue;
+        const fullKey = `${windowId}\0${layout.serverId}\0${layout.accountId}\0${layout.layoutId}\0${tab.id}`;
+        if (seenFull.has(fullKey)) continue;
+        seenFull.add(fullKey);
+        seenWindowTab.add(`${windowId}\0${tab.id}`);
+        nextPlacedTabs.push({ windowId, serverId: layout.serverId, accountId: layout.accountId, layoutId: layout.layoutId, tabId: tab.id });
     }
-    for (const record of records.values()) if (record.sourceTabId && !nextPlacedTabs.some(placed =>
-        placed.windowId === record.windowId && placed.tabId === record.sourceTabId)) {
+    for (const record of records.values()) if (record.sourceTabId && !seenWindowTab.has(`${record.windowId}\0${record.sourceTabId}`)) {
+        seenWindowTab.add(`${record.windowId}\0${record.sourceTabId}`);
         nextPlacedTabs.push({ windowId: record.windowId, serverId: record.homeId, accountId: record.accountId,
             layoutId: record.sourceLayoutId ?? record.layoutId, tabId: record.sourceTabId });
     }
-    if (JSON.stringify(nextPlacedTabs) !== JSON.stringify(placedTabs)) placedTabs = nextPlacedTabs;
+    if (!samePlacedTabs(nextPlacedTabs, placedTabs)) placedTabs = nextPlacedTabs;
     for (const subscriber of subscribers) subscriber();
 }
 
@@ -265,8 +310,7 @@ function destinationForRecord(record: AppWindowRecord): DestinationRef | null {
     } };
     if (record.selectedAddress.kind !== 'workspaceTab' || !record.sourceLayoutId) return null;
     const tabId = record.selectedAddress.tabId;
-    return sourceLayouts().find(layout => layout.serverId === record.homeId && layout.accountId === record.accountId
-        && layout.layoutId === record.sourceLayoutId)?.state.tabs[tabId]?.target ?? null;
+    return readSourceLayout(record.homeId, record.accountId, record.sourceLayoutId)?.state.tabs[tabId]?.target ?? null;
 }
 
 function sameWindowDestination(record: AppWindowRecord, destination: DestinationRef, scope: Readonly<{ serverId: string; accountId: string }>): boolean {
@@ -300,8 +344,10 @@ export async function focusDesktopAppWindowTab(address: DesktopAppWindowTabAddre
         });
         return result.ok && await focusDesktopAppWindow(record.windowId, address);
     }
-    const tab = sourceLayouts().find(layout => layout.serverId === address.serverId && layout.accountId === address.accountId
-        && (!address.layoutId || layout.layoutId === address.layoutId) && layout.state.tabs[address.tabId])?.state.tabs[address.tabId];
+    const tab = (address.layoutId
+        ? readSourceLayout(address.serverId, address.accountId, address.layoutId)
+        : sourceLayouts().find(layout => layout.serverId === address.serverId && layout.accountId === address.accountId
+            && layout.state.tabs[address.tabId]))?.state.tabs[address.tabId];
     const sessionId = tab?.target.kind === 'session' ? tab.target.params.id
         : record.selectedAddress.kind === 'session' ? record.selectedAddress.sessionId : null;
     if (!sessionId) {
@@ -360,9 +406,11 @@ export async function closeDesktopAppWindowTab(address: DesktopAppWindowTabAddre
     }
     const record = placedWindow(address);
     if (!record) return false;
-    const source = sourceLayouts().find(layout => layout.serverId === address.serverId && layout.accountId === address.accountId
-        && (!address.layoutId || layout.layoutId === address.layoutId)
-        && layout.state.tabs[address.tabId]?.presentation?.windowId === record.windowId)?.state.tabs[address.tabId];
+    const directSource = address.layoutId ? readSourceLayout(address.serverId, address.accountId, address.layoutId) : null;
+    const source = (directSource
+        ? (directSource.state.tabs[address.tabId]?.presentation?.windowId === record.windowId ? directSource : null)
+        : sourceLayouts().find(layout => layout.serverId === address.serverId && layout.accountId === address.accountId
+            && layout.state.tabs[address.tabId]?.presentation?.windowId === record.windowId))?.state.tabs[address.tabId];
     const target = source ? { ...source.target, params: { ...source.target.params,
         serverId: source.target.params.serverId ?? address.serverId, accountId: source.target.params.accountId ?? address.accountId } } : null;
     const destination = getDesktopAppWindowWorkspaceTabs(address).find(tab => tab.presentation?.windowId === record.windowId
@@ -388,8 +436,8 @@ export async function moveDesktopAppWindowTab(address: WorkspaceTabAddress, targ
         if (!record) return false;
         return await workspace?.panes?.move(address, targetGroupId, () => returnWindow(record.windowId)) ?? false;
     }
-    const source = sourceLayouts().find(layout => layout.serverId === address.serverId && layout.accountId === address.accountId
-        && layout.layoutId === address.layoutId && layout.state.tabs[address.tabId]);
+    const sourceCandidate = readSourceLayout(address.serverId, address.accountId, address.layoutId);
+    const source = sourceCandidate?.state.tabs[address.tabId] ? sourceCandidate : undefined;
     if (!source?.state.groups[targetGroupId]) return false;
     const record = placedWindow(address);
     if (record?.layoutId === address.layoutId && record.windowId !== workspace?.windowId) {
@@ -665,7 +713,7 @@ async function openWindow(input: DesktopWindowsOpenInput,
     if (paneAddress && !paneTarget) throw unsupported();
     const tabs = Object.values(owner.getState().tabs);
     const addressedLayout = target.kind === 'workspaceTab' && target.layoutId
-        ? sourceLayouts().find(layout => layout.serverId === target.serverId && layout.accountId === target.accountId && layout.layoutId === target.layoutId) : undefined;
+        ? readSourceLayout(target.serverId, target.accountId, target.layoutId) ?? undefined : undefined;
     const hrefDestination = target.kind === 'destination' ? resolveDestinationRefFromHref(owner.catalog, target.href) : null;
     const tab = input.chrome === 'full' ? undefined : target.kind === 'workspaceTab' ? addressedLayout?.state.tabs[target.tabId] ?? tabs.find(tab => tab.id === target.tabId)
         : target.kind === 'session' ? tabs.find(tab => {

@@ -25,25 +25,34 @@ function parse(markup) {
   return out;
 }
 
-/**
- * Paint `markup` into `canvas` as dots. Options: size (css px), theme, pitch (css px between dots), depth (units the
- * back face is pushed), weight (stroke width in icon units), accent (0..1 warm tint on the lit face).
- */
-export function paintDotIcon(canvas, markup, opts = {}) {
-  const { size = 64 } = opts; const dpr = Math.min(2, window.devicePixelRatio || 1);
-  const dots = dotIconDots(markup, opts);
-  canvas.width = Math.round(size * dpr); canvas.height = Math.round(size * dpr);
-  canvas.style.width = size + 'px'; canvas.style.height = size + 'px';
-  const c = canvas.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, size, size);
-  for (const d of dots) { c.fillStyle = d.fill; c.beginPath(); c.arc(d.x, d.y, d.r, 0, Math.PI * 2); c.fill(); }
+const geomCache = new Map();
+const dotsCache = new Map();
+let scratchCanvas = null;
+let scratchCtx = null;
+
+function getScratchContext(N) {
+  if (!scratchCanvas) {
+    scratchCanvas = document.createElement('canvas');
+    scratchCtx = scratchCanvas.getContext('2d', { willReadFrequently: true });
+  }
+  if (scratchCanvas.width !== N || scratchCanvas.height !== N) {
+    scratchCanvas.width = N;
+    scratchCanvas.height = N;
+  }
+  return scratchCtx;
 }
-/** The dots paintDotIcon draws, as data: [{ x, y, r, fill, v }] in css px of a `size` square. engines/stepmorph.js flies glyphs to them. */
-export function dotIconDots(markup, { size = 64, theme = 'dark', pitch = 2.5, depth = 1.4, weight = 1.9, accent = 0 } = {}) {
+
+function sampleDotIconGeometry(markup, { size, pitch, depth, weight }) {
+  const key = `${markup}|${size}|${pitch}|${depth}|${weight}`;
+  const cached = geomCache.get(key);
+  if (cached) return cached;
   const shapes = parse(markup);
   // Value map at 4 samples per dot.
-  const N = Math.ceil((size / pitch) * 4); const map = document.createElement('canvas'); map.width = N; map.height = N;
-  const m = map.getContext('2d'); const k = N / 26; // 1 unit of margin around the 24-unit icon
+  const N = Math.ceil((size / pitch) * 4);
+  const m = getScratchContext(N);
+  m.setTransform(1, 0, 0, 1, 0, 0);
   m.fillStyle = '#000'; m.fillRect(0, 0, N, N);
+  const k = N / 26; // 1 unit of margin around the 24-unit icon
   m.setTransform(k, 0, 0, k, k * 1, k * 1); m.lineCap = 'round'; m.lineJoin = 'round';
   // back face: the shapes pushed by `depth`, a few steps so the extrusion reads as a solid side
   const steps = 8;
@@ -59,12 +68,8 @@ export function dotIconDots(markup, { size = 64, theme = 'dark', pitch = 2.5, de
   m.strokeStyle = '#fff'; m.lineWidth = weight;
   for (const sh of shapes) m.stroke(sh.p);
   const px = m.getImageData(0, 0, N, N).data;
-  const out = [];
-  const dark = theme !== 'light';
-  const ink = dotInk(theme);
-  const warm = dark ? [255, 186, 112] : ink; // light: icons stay the text colour, no warm accent (owner, round 12)
-  const alphaFloor = dark ? 0.42 : 0.72; // light: dense enough to read as the text ink rather than grey
   const cols = Math.floor(size / pitch);
+  const cells = [];
   for (let j = 0; j < cols; j++) for (let i = 0; i < cols; i++) {
     // average the 4x4 samples under this dot
     let v = 0; const x0 = i * 4, y0 = j * 4;
@@ -73,10 +78,55 @@ export function dotIconDots(markup, { size = 64, theme = 'dark', pitch = 2.5, de
     // halftone: radius follows the value; the faintest tones dither so a side never turns into grey fog
     if (v < 0.3 && (BAYER[(j & 3) * 4 + (i & 3)] + 0.5) / 16 > v / 0.3) continue;
     const r = pitch * 0.5 * Math.max(0.42, Math.sqrt(v));
-    const w = accent * Math.max(0, (v - 0.5) * 2) * (1 - (i + j) / (2 * cols));
-    const col = ink.map((x, q) => Math.round(x + (warm[q] - x) * w));
-    out.push({ x: (i + 0.5) * pitch, y: (j + 0.5) * pitch, r, v, fill: `rgba(${col[0]},${col[1]},${col[2]},${(alphaFloor + (1 - alphaFloor) * v).toFixed(3)})` });
+    cells.push({ i, j, x: (i + 0.5) * pitch, y: (j + 0.5) * pitch, r, v });
   }
+  const entry = { cols, cells };
+  geomCache.set(key, entry);
+  return entry;
+}
+
+/**
+ * Paint `markup` into `canvas` as dots. Options: size (css px), theme, pitch (css px between dots), depth (units the
+ * back face is pushed), weight (stroke width in icon units), accent (0..1 warm tint on the lit face).
+ */
+export function paintDotIcon(canvas, markup, opts = {}) {
+  const { size = 64 } = opts; const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const dots = dotIconDots(markup, opts);
+  const w = Math.round(size * dpr), h = Math.round(size * dpr);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  canvas.style.width = size + 'px'; canvas.style.height = size + 'px';
+  const c = canvas.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, size, size);
+  const byFill = new Map();
+  for (const d of dots) {
+    let bucket = byFill.get(d.fill);
+    if (!bucket) { bucket = []; byFill.set(d.fill, bucket); }
+    bucket.push(d);
+  }
+  for (const [fill, bucket] of byFill) {
+    c.fillStyle = fill;
+    c.beginPath();
+    for (const d of bucket) { c.moveTo(d.x + d.r, d.y); c.arc(d.x, d.y, d.r, 0, Math.PI * 2); }
+    c.fill();
+  }
+}
+/** The dots paintDotIcon draws, as data: [{ x, y, r, fill, v }] in css px of a `size` square. engines/stepmorph.js flies glyphs to them. */
+export function dotIconDots(markup, { size = 64, theme = 'dark', pitch = 2.5, depth = 1.4, weight = 1.9, accent = 0 } = {}) {
+  const cacheKey = `${markup}|${size}|${pitch}|${depth}|${weight}|${theme}|${accent}`;
+  const hit = dotsCache.get(cacheKey);
+  if (hit) return hit;
+  const { cols, cells } = sampleDotIconGeometry(markup, { size, pitch, depth, weight });
+  const dark = theme !== 'light';
+  const ink = dotInk(theme);
+  const warm = dark ? [255, 186, 112] : ink; // light: icons stay the text colour, no warm accent (owner, round 12)
+  const alphaFloor = dark ? 0.42 : 0.72; // light: dense enough to read as the text ink rather than grey
+  const out = cells.map(({ i, j, x, y, r, v }) => {
+    const w = accent * Math.max(0, (v - 0.5) * 2) * (1 - (i + j) / (2 * cols));
+    const rCol = Math.round(ink[0] + (warm[0] - ink[0]) * w);
+    const gCol = Math.round(ink[1] + (warm[1] - ink[1]) * w);
+    const bCol = Math.round(ink[2] + (warm[2] - ink[2]) * w);
+    return { x, y, r, v, fill: `rgba(${rCol},${gCol},${bCol},${(alphaFloor + (1 - alphaFloor) * v).toFixed(3)})` };
+  });
+  dotsCache.set(cacheKey, out);
   return out;
 }
 

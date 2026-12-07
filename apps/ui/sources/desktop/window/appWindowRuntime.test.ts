@@ -816,3 +816,53 @@ describe('Open in Happier (session.open presentation main)', () => {
         } finally { host.events.get('desktopAppWindow://records')?.([]); owner.dispose(); }
     });
 });
+
+describe('desktop app-window runtime cost contracts', () => {
+    it('does zero persisted layout reads/parses when adopting empty window snapshots with many stored layouts', async () => {
+        host.listen.mockImplementation(async (event: string, handler: (payload: unknown) => void) => {
+            host.events.set(event, handler); return () => host.events.delete(event);
+        });
+        host.invoke.mockImplementation(async () => []);
+
+        const seededKeys: string[] = [];
+        for (let i = 0; i < 40; i += 1) {
+            const key = workspaceLayoutScopeKey({ serverId: `home-${i}`, accountId: 'account', windowId: `layout-${i}` });
+            const state = createWorkspaceState({ id: `tab-${i}`, target: { kind: 'session', params: { id: `sess-${i}` } }, pinned: false, preview: false });
+            workspaceLayoutsState.set(key, serializeWorkspaceLayout(state));
+            seededKeys.push(key);
+        }
+
+        const owner = mountWorkspace();
+        try {
+            await vi.waitFor(() => expect(host.events.has('desktopAppWindow://records')).toBe(true));
+            const readAllSpy = vi.spyOn(workspaceLayoutsState, 'readAll');
+            const readStrictSpy = vi.spyOn(workspaceLayoutsState, 'readStrict');
+
+            for (let i = 0; i < 10; i += 1) {
+                host.events.get('desktopAppWindow://records')?.([]);
+            }
+
+            expect(readAllSpy).toHaveBeenCalledTimes(0);
+            expect(readStrictSpy).toHaveBeenCalledTimes(0);
+
+            // Retiring multiple windows in one snapshot scans source layouts at most once, not once per retired window.
+            const tenRecords = Array.from({ length: 10 }, (_, i) => ({
+                windowId: `win-${i}`,
+                accountId: 'account',
+                homeId: `home-${i}`,
+                layoutId: `win-${i}`,
+                selectedAddress: { kind: 'session' as const, sessionId: `sess-${i}` },
+            }));
+            host.events.get('desktopAppWindow://records')?.(tenRecords);
+            readAllSpy.mockClear();
+            readStrictSpy.mockClear();
+
+            host.events.get('desktopAppWindow://records')?.([]);
+            expect(readAllSpy).toHaveBeenCalledTimes(1);
+        } finally {
+            host.events.get('desktopAppWindow://records')?.([]);
+            for (const key of seededKeys) workspaceLayoutsState.remove(key);
+            owner.dispose();
+        }
+    });
+});

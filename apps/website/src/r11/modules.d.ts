@@ -19,6 +19,10 @@ declare module '*.js' {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     export function paintDotIcon(...args: any[]): any;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function dotIconDots(...args: any[]): any;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function liveBadge(...args: any[]): any;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     export function paintMarks(...args: any[]): any;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     export function paintPlate(...args: any[]): any;

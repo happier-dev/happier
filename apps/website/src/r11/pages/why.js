@@ -64,7 +64,11 @@ function whileVisible(el, start, stop, margin = '0px') {
 
 /* ── Signs: each reason's own dot icon lit like the planet ────────────────────────────────────────────────── */
 const { PLANET_PALETTES, shadePlanetDot } = PLANET_SAMPLER;
+const iconMaskCache = new Map();
 function iconMask(name, css) {
+  const key = `${name}|${css}`;
+  const hit = iconMaskCache.get(key);
+  if (hit) return hit;
   const m = document.createElement('canvas'); m.width = m.height = css; const g = m.getContext('2d', { willReadFrequently: true });
   const k = css / 26; g.setTransform(k, 0, 0, k, k, k); g.lineCap = 'round'; g.lineJoin = 'round'; g.lineWidth = 2.3;
   const re = /<(path|rect|circle)\b([^>]*)\/?>/g, at = (a, n) => { const r = new RegExp(`\\b${n}="([^"]*)"`).exec(a); return r ? r[1] : null; }; let x;
@@ -76,7 +80,10 @@ function iconMask(name, css) {
     if (closed) { g.fillStyle = 'rgba(255,255,255,.42)'; g.fill(path); }
     g.strokeStyle = '#fff'; g.stroke(path);
   }
-  const d = g.getImageData(0, 0, css, css).data; return (X, Y) => d[((Math.min(css - 1, Y | 0) * css) + Math.min(css - 1, X | 0)) * 4 + 3] / 255;
+  const d = g.getImageData(0, 0, css, css).data;
+  const fn = (X, Y) => d[((Math.min(css - 1, Y | 0) * css) + Math.min(css - 1, X | 0)) * 4 + 3] / 255;
+  iconMaskCache.set(key, fn);
+  return fn;
 }
 function paintSign(c) {
   const css = c.clientWidth || +c.dataset.size || 72, sign = c.dataset.sign, p = +(c.dataset.p || 0.6), t = theme(), dark = t !== 'light';
@@ -239,11 +246,26 @@ const TERM = [
 
 /* ── Dotted connectors ─────────────────────────────────────────────────────────────────────────────────────── */
 function dotLine(x, a, b, { pitch = 7, r = 1.3, color, phase = null, hot = 'rgba(255,177,74,1)', span = 3 } = {}) {
-  const d = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.max(1, Math.round(d / pitch));
+  const dx = b[0] - a[0], dy = b[1] - a[1], d = Math.hypot(dx, dy), n = Math.max(1, Math.round(d / pitch));
+  const rHot = r * 1.5;
+  let hasIdle = false, hasHot = false;
+  x.beginPath();
   for (let i = 0; i <= n; i++) {
-    const t = i / n, on = phase != null && Math.abs(i - phase * n) <= span;
-    x.fillStyle = on ? hot : color;
-    x.beginPath(); x.arc(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, on ? r * 1.5 : r, 0, 7); x.fill();
+    const on = phase != null && Math.abs(i - phase * n) <= span;
+    if (on) { hasHot = true; continue; }
+    hasIdle = true;
+    const t = i / n, px = a[0] + dx * t, py = a[1] + dy * t;
+    x.moveTo(px + r, py); x.arc(px, py, r, 0, 7);
+  }
+  if (hasIdle) { x.fillStyle = color; x.fill(); }
+  if (hasHot) {
+    x.beginPath();
+    for (let i = 0; i <= n; i++) {
+      if (Math.abs(i - phase * n) > span) continue;
+      const t = i / n, px = a[0] + dx * t, py = a[1] + dy * t;
+      x.moveTo(px + rHot, py); x.arc(px, py, rHot, 0, 7);
+    }
+    x.fillStyle = hot; x.fill();
   }
 }
 const inkFor = () => (isDark() ? 'rgba(242,239,233,0.2)' : 'rgba(25,23,20,0.2)');
@@ -251,29 +273,41 @@ const hotFor = () => (isDark() ? 'rgba(255,177,74,1)' : 'rgba(197,106,0,1)');
 function sizeCanvas(c) {
   const r = c.getBoundingClientRect(), k = dprOf(), W = Math.round(r.width * k), H = Math.round(r.height * k);
   if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
-  const x = c.getContext('2d'); x.setTransform(k, 0, 0, k, 0, 0); return { x, w: r.width, h: r.height, r };
+  const x = c.getContext('2d'); x.setTransform(k, 0, 0, k, 0, 0); return { x, w: r.width, h: r.height, r, k };
 }
 const rel = (el, r) => { const b = el.getBoundingClientRect(); return { l: b.left - r.left, r: b.right - r.left, t: b.top - r.top, b: b.bottom - r.top, cx: b.left + b.width / 2 - r.left, cy: b.top + b.height / 2 - r.top }; };
 
 /* ── The same action (#actions) ────────────────────────────────────────────────────────────────────────────── */
 {
   const root = $('#same'), c = $('#sameLines'), rows = $$('.same__from li', root), one = $('.same__one', root), to = $('.same__to', root);
-  const CYCLE = 3400; let raf = 0, live = false;
+  const CYCLE = 3400; let raf = 0, live = false, lastActive = -2, layout = null;
   const wide = matchMedia('(min-width: 1081px)');
+  const measureLayout = () => {
+    if (!wide.matches) { layout = null; return null; }
+    const sized = sizeCanvas(c);
+    layout = { ...sized, O: rel(one, sized.r), T: rel(to, sized.r), Rs: rows.map((row) => rel(row, sized.r)) };
+    return layout;
+  };
   function frame(now) {
+    raf = 0;
     const k = reduced() ? null : (now / CYCLE) % rows.length, active = k == null ? -1 : Math.floor(k), f = k == null ? 0 : k - active;
-    rows.forEach((r, i) => r.toggleAttribute('data-on', i === active));
+    if (active !== lastActive) { lastActive = active; rows.forEach((r, i) => r.toggleAttribute('data-on', i === active)); }
     if (wide.matches) {
-      const { x, w, h, r } = sizeCanvas(c); x.clearRect(0, 0, w, h);
-      const O = rel(one, r), T = rel(to, r), color = inkFor(), hot = hotFor();
-      rows.forEach((row, i) => { const R = rel(row, r); dotLine(x, [R.r + 4, R.cy], [O.l - 4, O.cy], { color, hot, phase: i === active && f < 0.55 ? f / 0.55 : null }); });
-      dotLine(x, [O.r + 4, O.cy], [T.l - 8, O.cy], { color, hot, phase: f >= 0.55 && f < 0.95 ? (f - 0.55) / 0.4 : null });
+      const L = layout ?? measureLayout();
+      if (L) {
+        L.x.setTransform(L.k, 0, 0, L.k, 0, 0); L.x.clearRect(0, 0, L.w, L.h);
+        const color = inkFor(), hot = hotFor();
+        L.Rs.forEach((R, i) => { dotLine(L.x, [R.r + 4, R.cy], [L.O.l - 4, L.O.cy], { color, hot, phase: i === active && f < 0.55 ? f / 0.55 : null }); });
+        dotLine(L.x, [L.O.r + 4, L.O.cy], [L.T.l - 8, L.O.cy], { color, hot, phase: f >= 0.55 && f < 0.95 ? (f - 0.55) / 0.4 : null });
+      }
     }
-    if (live && !reduced()) raf = requestAnimationFrame(frame);
+    if (live && !reduced() && !document.hidden) raf = requestAnimationFrame(frame);
   }
-  const paintStill = () => { if (reduced() || !live) { const was = live; live = false; frame(performance.now()); live = was; } };
-  whileVisible(root, () => { if (live) return; live = true; raf = requestAnimationFrame(frame); }, () => { live = false; cancelAnimationFrame(raf); }, '80px');
-  addEventListener('resize', paintStill); world.onRepaint(paintStill);
+  const kick = () => { if (live && !document.hidden && !raf) raf = requestAnimationFrame(frame); };
+  const paintStill = () => { layout = null; if (reduced() || !live) { const was = live; live = false; frame(performance.now()); live = was; } };
+  whileVisible(root, () => { if (live) return; live = true; kick(); }, () => { live = false; cancelAnimationFrame(raf); raf = 0; }, '80px');
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { cancelAnimationFrame(raf); raf = 0; } else kick(); });
+  addEventListener('resize', paintStill); document.fonts?.ready.then(paintStill); world.onRepaint(paintStill);
 }
 
 /* ── One setup (#once) ─────────────────────────────────────────────────────────────────────────────────────── */
@@ -290,27 +324,40 @@ const rel = (el, r) => { const b = el.getBoundingClientRect(); return { l: b.lef
     { say: 'A session on MacBook Pro starts a subagent on Mac Studio', ms: 3000 },
     { say: 'The subagent reports back', ms: 2600 },
   ];
-  let raf = 0, live = false, t0 = 0;
+  let raf = 0, live = false, t0 = 0, lastPhase = -1, layout = null;
   const total = PHASES.reduce((a, p) => a + p.ms, 0);
+  const measureLayout = () => {
+    const sized = sizeCanvas(c);
+    layout = { ...sized, A: rel(planet, sized.r), M: ms.map((m) => rel($('canvas', m), sized.r)) };
+    return layout;
+  };
   function draw(now) {
-    const { x, w, h, r } = sizeCanvas(c); x.clearRect(0, 0, w, h);
-    const color = inkFor(), hot = hotFor(); const A = rel(planet, r), M = ms.map((m) => rel($('canvas', m), r));
+    raf = 0;
+    const L = layout ?? measureLayout();
+    L.x.setTransform(L.k, 0, 0, L.k, 0, 0); L.x.clearRect(0, 0, L.w, L.h);
+    const color = inkFor(), hot = hotFor(); const { A, M } = L;
     let t = reduced() ? total - 1 : (now - t0) % total, p = 0; while (t >= PHASES[p].ms) { t -= PHASES[p].ms; p++; }
     const f = t / PHASES[p].ms;
-    if (!reduced() && says.textContent !== PHASES[p].say) says.textContent = PHASES[p].say;
-    M.forEach((m) => { dotLine(x, [A.cx, A.b + 26], [m.cx, m.t - 2], { color, hot, phase: p === 0 && !reduced() ? Math.min(1, f * 1.25) : null }); });
-    ms.forEach((li) => li.toggleAttribute('data-on', p === 1));
+    if (p !== lastPhase) {
+      lastPhase = p;
+      if (!reduced() && says.textContent !== PHASES[p].say) says.textContent = PHASES[p].say;
+      ms.forEach((li) => li.toggleAttribute('data-on', p === 1));
+    }
+    M.forEach((m) => { dotLine(L.x, [A.cx, A.b + 26], [m.cx, m.t - 2], { color, hot, phase: p === 0 && !reduced() ? Math.min(1, f * 1.25) : null }); });
     const a = M[0], b = M[1], y = a.b + 40;
     if (p >= 2 && !reduced()) {
       const q = p === 2 ? f : 1 - f;
-      dotLine(x, [a.cx, a.b + 30], [a.cx, y], { color, pitch: 5 }); dotLine(x, [a.cx, y], [b.cx, y], { color, hot, phase: q, pitch: 5 }); dotLine(x, [b.cx, y], [b.cx, b.b + 30], { color, pitch: 5 });
-    } else if (reduced()) { dotLine(x, [a.cx, a.b + 30], [a.cx, y], { color, pitch: 5 }); dotLine(x, [a.cx, y], [b.cx, y], { color, pitch: 5 }); dotLine(x, [b.cx, y], [b.cx, b.b + 30], { color, pitch: 5 }); }
-    if (live && !reduced()) raf = requestAnimationFrame(draw);
+      dotLine(L.x, [a.cx, a.b + 30], [a.cx, y], { color, pitch: 5 }); dotLine(L.x, [a.cx, y], [b.cx, y], { color, hot, phase: q, pitch: 5 }); dotLine(L.x, [b.cx, y], [b.cx, b.b + 30], { color, pitch: 5 });
+    } else if (reduced()) { dotLine(L.x, [a.cx, a.b + 30], [a.cx, y], { color, pitch: 5 }); dotLine(L.x, [a.cx, y], [b.cx, y], { color, pitch: 5 }); dotLine(L.x, [b.cx, y], [b.cx, b.b + 30], { color, pitch: 5 }); }
+    if (live && !reduced() && !document.hidden) raf = requestAnimationFrame(draw);
   }
-  paintPlanet(); world.onRepaint(() => { paintPlanet(); if (reduced() || !live) { const was = live; live = false; t0 = 0; draw(performance.now()); live = was; } });
-  addEventListener('resize', () => { if (!live) { draw(performance.now()); } });
+  const kick = () => { if (live && !reduced() && !document.hidden && !raf) raf = requestAnimationFrame(draw); };
+  const onLayout = () => { layout = null; if (!live) draw(performance.now()); };
+  paintPlanet(); world.onRepaint(() => { layout = null; paintPlanet(); if (reduced() || !live) { const was = live; live = false; t0 = 0; draw(performance.now()); live = was; } });
+  addEventListener('resize', onLayout); document.fonts?.ready.then(onLayout);
   if (reduced()) { says.textContent = 'A session on MacBook Pro can start a subagent on Mac Studio'; requestAnimationFrame(() => draw(0)); }
-  whileVisible(root, () => { if (live || reduced()) return; live = true; t0 = performance.now(); raf = requestAnimationFrame(draw); }, () => { live = false; cancelAnimationFrame(raf); });
+  whileVisible(root, () => { if (live || reduced()) return; live = true; t0 = performance.now(); kick(); }, () => { live = false; cancelAnimationFrame(raf); raf = 0; });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { cancelAnimationFrame(raf); raf = 0; } else kick(); });
 }
 
 /* ── #secrets-plugins uses a static real-screenshot plate + 3-beat caption strip ───────────────────────────── */

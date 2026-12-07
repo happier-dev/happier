@@ -480,7 +480,7 @@ describe('installTauriMcpWebviewDriverScripts', () => {
         expect(native.presentationRequests).toHaveLength(0);
     });
 
-    it('maybeInstallTauriMcpBridge installs scripts only on desktop', () => {
+    it('maybeInstallTauriMcpBridge installs scripts only on desktop', async () => {
         const element = { tagName: 'BUTTON' } as unknown as Element;
         const reverseRefs = new Map<string, Element>([['e1', element]]);
         const windowObj = {
@@ -494,14 +494,14 @@ describe('installTauriMcpWebviewDriverScripts', () => {
             evaluate: () => ({ singleNodeValue: element, snapshotLength: 1, snapshotItem: () => element }),
         } as unknown as Document;
 
-        maybeInstallTauriMcpBridge({ isDesktopShell: false, windowObj, documentObj });
+        await maybeInstallTauriMcpBridge({ isDesktopShell: false, windowObj, documentObj });
         expect((windowObj as unknown as { __MCP__?: { resolveRef?: unknown } }).__MCP__?.resolveRef).toBeUndefined();
 
-        maybeInstallTauriMcpBridge({ isDesktopShell: true, windowObj, documentObj });
+        await maybeInstallTauriMcpBridge({ isDesktopShell: true, windowObj, documentObj });
         expect(typeof (windowObj as unknown as { __MCP__?: { resolveRef?: unknown } }).__MCP__?.resolveRef).toBe('function');
     });
 
-    it('installs no QA driver surface in a production desktop build', () => {
+    it('installs no QA driver surface in a production desktop build', async () => {
         const element = { tagName: 'BUTTON' } as unknown as Element;
         const windowObj = {
             __MCP__: { reverseRefs: new Map<string, Element>([['e1', element]]) },
@@ -512,7 +512,7 @@ describe('installTauriMcpWebviewDriverScripts', () => {
             evaluate: () => ({ singleNodeValue: element, snapshotLength: 1, snapshotItem: () => element }),
         } as unknown as Document;
 
-        maybeInstallTauriMcpBridge({ isDesktopShell: true, isDevBuild: false, windowObj, documentObj });
+        await maybeInstallTauriMcpBridge({ isDesktopShell: true, isDevBuild: false, windowObj, documentObj });
 
         // Every command this bridge publishes drives real machine state — a five-minute hold on a
         // durable Personal Home bootstrap mutation, stopping the daemon, uninstalling the runtime.

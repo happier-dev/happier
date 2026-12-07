@@ -317,7 +317,13 @@ Promise.all([appImg, appPhoneImg].map(arrived)).then(() => {
   if (motionOn()) { appstage.dataset.arrive = ''; setTimeout(() => delete appstage.dataset.arrive, 900); }
   peekK = 1; paintHero(heroP ?? clamp(scrollY / range));
 });
-setInterval(syncPlanet, 500); // the planet's light moves too
+let planetSyncTimer = 0;
+const syncPlanetLoop = () => {
+  clearInterval(planetSyncTimer); planetSyncTimer = 0;
+  if (!document.hidden) planetSyncTimer = setInterval(syncPlanet, 500); // the planet's light moves too
+};
+document.addEventListener('visibilitychange', () => { syncPlanetLoop(); if (!document.hidden) syncPlanet(); });
+syncPlanetLoop();
 
 // ── The headline's first line: Round 2's scramble, in a line that cannot jiggle. Its height is fixed and the lead ("Run",
 // "Review") and the varying words are placed by transform alone, so a swap lays nothing out. Each part's box eases to its new
@@ -757,20 +763,30 @@ const PLAY = '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor
 const PAUSE = '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6.5" y="5" width="3.6" height="14" rx="1"/><rect x="13.9" y="5" width="3.6" height="14" rx="1"/></svg>';
 // The steps are the site's one step rail (engines/step-rail.js): the current stop, its caption and the diagram follow one chapter.
 function createChapters({ root: el, rail: railEl, caps, play, durations, onChapter, label }) {
-  let ch = 0, auto = motionOn(), visible = false, elapsed = 0, start = 0, f = 0;
+  let ch = 0, auto = motionOn(), visible = false, elapsed = 0, start = 0, timer = 0;
   const rail = armStepRail(railEl, { onPick: (i) => { setAuto(false); go(i, { instant: true }); } });
-  function go(n, opts) { ch = n; rail.select(n); rail.walk(n); caps.forEach((c, i) => c.toggleAttribute('data-on', i === n)); elapsed = 0; start = performance.now(); onChapter(n, opts || {}); }
-  function loop() {
-    if (f) cancelAnimationFrame(f); f = 0;
+  const pauseTimer = () => {
+    if (!timer) return;
+    clearTimeout(timer); timer = 0;
+    elapsed = Math.min(durations[ch], performance.now() - start);
+  };
+  function schedule() {
+    clearTimeout(timer); timer = 0;
     if (!auto || !visible || document.hidden) return;
     start = performance.now() - elapsed;
-    const step = (now) => { f = 0; if (!auto || !visible) return; elapsed = now - start; if (elapsed >= durations[ch]) go((ch + 1) % durations.length); f = requestAnimationFrame(step); };
-    f = requestAnimationFrame(step);
+    const remaining = Math.max(0, durations[ch] - elapsed);
+    timer = setTimeout(() => {
+      timer = 0;
+      if (!auto || !visible || document.hidden) return;
+      go((ch + 1) % durations.length);
+      schedule();
+    }, remaining);
   }
-  function setAuto(on) { auto = on && motionOn(); play.innerHTML = auto ? PAUSE : PLAY; play.setAttribute('aria-label', `${auto ? 'Pause' : 'Play'} the ${label}`); if (!auto && f) { cancelAnimationFrame(f); f = 0; } else loop(); }
+  function go(n, opts) { ch = n; rail.select(n); rail.walk(n); caps.forEach((c, i) => c.toggleAttribute('data-on', i === n)); elapsed = 0; start = performance.now(); onChapter(n, opts || {}); if (auto && visible && !document.hidden) schedule(); }
+  function setAuto(on) { auto = on && motionOn(); play.innerHTML = auto ? PAUSE : PLAY; play.setAttribute('aria-label', `${auto ? 'Pause' : 'Play'} the ${label}`); if (!auto) pauseTimer(); else schedule(); }
   play.addEventListener('click', () => setAuto(!auto));
-  new IntersectionObserver(([e]) => { const was = visible; visible = e.isIntersecting; if (visible && !was) loop(); }, { threshold: 0.35 }).observe(el);
-  document.addEventListener('visibilitychange', loop);
+  new IntersectionObserver(([e]) => { const was = visible; visible = e.isIntersecting; if (visible && !was) schedule(); else if (!visible && was) pauseTimer(); }, { threshold: 0.35 }).observe(el);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) pauseTimer(); else schedule(); });
   return { go, setAuto, get auto() { return auto; } };
 }
 const CIPHER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
