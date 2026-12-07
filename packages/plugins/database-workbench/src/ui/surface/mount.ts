@@ -18,7 +18,7 @@ import { createHostWorkbenchClient } from './hostClient.js';
 import { bindMountedWorkbench } from './openWorkbench.js';
 import type { WorkbenchTargetDisplay } from './subPath.js';
 import { workbenchTargetKey } from '../workbench.js';
-import { readWorkbenchLaunchInput, type WorkbenchLaunchInput } from './launch.js';
+import type { WorkbenchLaunchInput } from './launch.js';
 import { useWorkbenchMountLifetime } from './mountLifetime.js';
 
 /**
@@ -112,8 +112,6 @@ export function useLinkedWorkbench(
   context: RenderContext, target: DatabaseTargetV1, display: WorkbenchTargetDisplay | undefined, pageLocation = true,
 ): LinkedWorkbench {
   const { hostApi } = context;
-  const launchInput = pageLocation && target.kind === 'worktree' && target.source.kind === 'sqlite_file'
-    ? context.launchInput ?? context.launch?.input : undefined;
   const targetKey = workbenchTargetKey(target);
   const { pending, revision } = usePluginHostReadiness(target.kind === 'worktree');
   const [attempt, setAttempt] = React.useState(0);
@@ -123,7 +121,6 @@ export function useLinkedWorkbench(
     targetKey: string;
     attempt: number;
     revision: number;
-    launchInput: typeof launchInput;
     result: LinkedWorkbenchFailure | LinkedWorkbenchReady;
   }>();
   React.useEffect(() => {
@@ -133,18 +130,12 @@ export function useLinkedWorkbench(
     let active = true;
     const request = new AbortController();
     const settle = (result: LinkedWorkbenchFailure | LinkedWorkbenchReady) => {
-      if (active) setSettled({ hostApi, targetKey, attempt, revision, launchInput, result });
+      if (active) setSettled({ hostApi, targetKey, attempt, revision, result });
     };
-    const described = launchInput === undefined ? undefined : readWorkbenchLaunchInput(context)?.descriptor;
-    if (described && workbenchTargetKey(described.target) === targetKey) {
-      // The connect Action already described this file. Content reads still acquire their mounted connection demand.
-      settle({ status: 'ready', descriptor: described, client });
-    } else {
-      void client.describe(target, request.signal).then(
-        ({ descriptor }) => settle({ status: 'ready', descriptor, client }),
-        error => settle({ status: 'unavailable', error }),
-      );
-    }
+    void client.describe(target, request.signal).then(
+      ({ descriptor }) => settle({ status: 'ready', descriptor, client }),
+      error => settle({ status: 'unavailable', error }),
+    );
     return () => {
       active = false;
       request.abort();
@@ -152,9 +143,9 @@ export function useLinkedWorkbench(
     };
     // The target key keeps the same demand when only the relation changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hostApi, targetKey, attempt, pageLocation, pending, revision, launchInput]);
+  }, [hostApi, targetKey, attempt, pageLocation, pending, revision]);
   if (pending || settled?.hostApi !== hostApi || settled.targetKey !== targetKey
-    || settled.attempt !== attempt || settled.revision !== revision || settled.launchInput !== launchInput)
+    || settled.attempt !== attempt || settled.revision !== revision)
     return { status: 'loading' };
   return settled.result.status === 'unavailable' ? { ...settled.result, retry } : settled.result;
 }

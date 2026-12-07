@@ -171,7 +171,7 @@ function SQLiteFileConnection({ scope, onOpened, onCancel }: Readonly<{ scope: W
           }
           if (result.operation === 'describe') {
             setExecution({ status: 'pending' });
-            void openWorkbenchPage(host, { described: { scope, descriptor: result.descriptor } }).then(onOpened, error => {
+            void openWorkbenchPage(host, result.descriptor).then(onOpened, error => {
               setExecution(projectPluginActionRejectionV1(error, t));
             });
           }

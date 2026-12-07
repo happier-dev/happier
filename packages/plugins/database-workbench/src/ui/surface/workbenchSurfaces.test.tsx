@@ -3560,7 +3560,17 @@ describe('Database workbench surfaces', () => {
       return { ok: true, result: projectNativeJsonValueForTransport({ ok: true, operation: 'describe', descriptor: selected }) };
     });
     const control = createPluginUiActionControlTestHost(dispatch);
-    const openSurface = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSurface']>>(async () => {});
+    const pageLocation = encodeWorkbenchRootSubPath(target, { engine: 'sqlite', label: path, origin: path });
+    const { serverId, machineId, installationId } = selected.placement;
+    const navigations: string[] = [];
+    const openSurface: NonNullable<PluginUiTestkitHostHandlers['openSurface']> = async request => {
+      const route = request.subPath;
+      expect(request.view).toMatchObject({ localId: WORKBENCH_PAGE_VIEW_ID });
+      expect(route).toBe(`~run-on/${serverId}/${machineId}/${installationId}/${pageLocation}`);
+      // The app Host does not accept launch input for Machine-qualified Page routes.
+      if (request.input !== undefined) throw new PluginError({ code: 'plugin_surface_open_launch_input_unsupported' });
+      navigations.push(route!.slice(`~run-on/${serverId}/${machineId}/${installationId}/`.length));
+    };
     const presentActionFailure = vi.fn<NonNullable<PluginUiTestkitHostHandlers['presentActionFailure']>>(async ({ failure }) => ({
       reason: failure.error ?? failure.errorCode, nextStep: null, technicalDetails: [],
     }));
@@ -3594,48 +3604,32 @@ describe('Database workbench surfaces', () => {
         errorCode: 'database_file_unavailable', details: expect.objectContaining({ cause: { source: 'engine', code: 'SQLITE_CANTOPEN',
           message: 'SQLite could not open the database file.' } }),
       }) }));
-      expect(openSurface).not.toHaveBeenCalled();
+      expect(navigations).toHaveLength(0);
       dispatch.mockClear();
       denied = false;
       await act(async () => control.press('Open SQLite file'));
       expect(dispatch).toHaveBeenCalledTimes(1);
-      expect(openSurface).toHaveBeenCalledWith(expect.objectContaining({
-        view: expect.objectContaining({ localId: WORKBENCH_PAGE_VIEW_ID }),
-        subPath: expect.stringContaining(encodeWorkbenchRootSubPath(target, { engine: 'sqlite', label: path, origin: path })),
-      }));
-      const request = openSurface.mock.calls[0]![0];
-      const subPath = request.subPath?.split('/').slice(4).join('/');
-      for (const [visit, launchInput] of [['connected', request.input], ['cold', undefined]] as const) {
-        const resource = connectionResourceHandlers(selected);
-        let releaseRead!: () => void;
-        const reading = new Promise<void>(resolve => { releaseRead = resolve; });
-        const readResource = vi.fn(async () => {
-          await reading;
-          return resource.readResource();
-        });
-        const executeAction = vi.fn(daemonAnswers([selected]));
-        const page = await createPluginUiTestkit({
-          identity: { instanceId: `${container}-${visit}`, mountNonce: 'sqlite-workbench-page' },
-          authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage, subPath, launchInput,
-          surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
-            pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID,
-          }, container: 'appPage' }, target: { kind: 'app' } }),
-          adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-          handlers: { ...resource, readResource, executeAction },
-        });
-        try {
-          await settle();
-          // A connected page can show its database before the tables' live Resource answers. A cold link needs that
-          // Resource to describe the database for the first time, before the same rail can render.
-          expect(Boolean(await page.queryByRole('button', { name: 'Console' })), visit).toBe(visit === 'connected');
-          releaseRead();
-          await page.findByRole('button', { name: 'invoices' });
-          expect(readResource).toHaveBeenCalledTimes(1);
-          expect(executeAction.mock.calls.filter(([call]) => call.action === describe)).toHaveLength(0);
-        } finally {
-          releaseRead();
-          await page.dispose();
-        }
+      expect(navigations).toHaveLength(1);
+      const resource = connectionResourceHandlers(selected);
+      const readResource = vi.fn(resource.readResource);
+      const executeAction = vi.fn(daemonAnswers([selected]));
+      const page = await createPluginUiTestkit({
+        identity: { instanceId: `${container}-connected`, mountNonce: 'sqlite-workbench-page' },
+        authorPlugin: { id: 'happier.database', version: '0.0.0' },
+        surface: renderPage,
+        subPath: navigations[0]!,
+        surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+          pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID,
+        }, container: 'appPage' }, target: { kind: 'app' } }),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+        handlers: { ...resource, readResource, executeAction },
+      });
+      try {
+        await page.findByRole('button', { name: 'invoices' });
+        expect(readResource).toHaveBeenCalledTimes(1);
+        expect(executeAction.mock.calls.filter(([call]) => call.action === describe)).toHaveLength(0);
+      } finally {
+        await page.dispose();
       }
     } finally { await fixture.dispose(); }
   });
