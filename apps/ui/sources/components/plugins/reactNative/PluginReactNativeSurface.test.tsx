@@ -78,6 +78,55 @@ afterAll(() => {
 });
 
 describe('PluginReactNativeSurface', () => {
+    it('starts one read per cold widget, keeps it through later updates and cancels it on unmount', async () => {
+        const { PluginReactNativeSurface } = await import('./PluginReactNativeSurface');
+        const readMetrics = vi.fn((_widget: string, _signal: AbortSignal) => {});
+        const updaters = new Map<string, (value: string) => void>();
+        function Widget({ id }: Readonly<{ id: string }>) {
+            const [value, setValue] = React.useState('first');
+            updaters.set(id, setValue);
+            React.useEffect(() => {
+                const read = new AbortController();
+                readMetrics(id, read.signal);
+                return () => read.abort();
+            }, [id]);
+            return React.createElement('WidgetContent', { testID: id, value });
+        }
+        const element = (id: string) => <PluginReactNativeSurface
+            surfaceId={id}
+            cacheKey={id}
+            renderContext={defaultRenderContext}
+            decision={{ state: 'load', reason: 'compatible', diagnostics: [] }}
+            load={async () => ({ renderSurface: () => <Widget id={id} /> })}
+            loadPolicy={{ source: 'installedArtifact' }}
+        />;
+        const readsFor = (id: string) => readMetrics.mock.calls
+            .filter(([widget]) => widget === id)
+            .map(([, signal]) => signal.aborted ? 'aborted' : 'active');
+        const screen = await renderScreen(<>{element('cold-vitals-a')}{element('cold-vitals-b')}</>);
+        let mounted = true;
+        try {
+            await vi.waitFor(() => {
+                expect(screen.findByTestId('cold-vitals-a')).toBeTruthy();
+                expect(screen.findByTestId('cold-vitals-b')).toBeTruthy();
+            });
+            await flushHookEffects();
+            expect({ a: readsFor('cold-vitals-a'), b: readsFor('cold-vitals-b') })
+                .toEqual({ a: ['active'], b: ['active'] });
+
+            await act(async () => { updaters.get('cold-vitals-a')?.('updated'); });
+            expect(screen.findByTestId('cold-vitals-a')?.props.value).toBe('updated');
+            expect(readsFor('cold-vitals-a')).toEqual(['active']);
+
+            mounted = false;
+            await screen.unmount();
+            expect({ a: readsFor('cold-vitals-a'), b: readsFor('cold-vitals-b') })
+                .toEqual({ a: ['aborted'], b: ['aborted'] });
+        } finally {
+            if (mounted) await screen.unmount();
+        }
+    });
+
     it.each([
         {
             code: 'load_error',

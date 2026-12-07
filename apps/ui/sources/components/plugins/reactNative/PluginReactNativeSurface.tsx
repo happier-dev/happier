@@ -293,16 +293,21 @@ function withCurrentPresentation(
     return { ...retained, surface: { ...retained.surface, ...facts } };
 }
 
+/** `onReady` promotes a pending module from the tree that rendered it, after its first commit. */
 function PluginReactNativeSurfaceRenderer({
     module,
     renderContext,
     privateHostBindings,
-}: PluginReactNativeSurfaceRendererProps): React.ReactElement | null {
+    onReady,
+}: PluginReactNativeSurfaceRendererProps & Readonly<{ onReady?: () => void }>): React.ReactElement | null {
     const element = React.useMemo(
         () => module.renderSurface(renderContext),
         [module, renderContext],
     );
     const bindings = useNativeResourceHostBindings(privateHostBindings, renderContext, element);
+    React.useLayoutEffect(() => {
+        onReady?.();
+    }, [onReady]);
     return React.useMemo(
         () => installPluginUiPrivateHostBindings(element, bindings),
         [element, bindings],
@@ -337,15 +342,6 @@ function useNativeResourceHostBindings(
     const resourceStore = useWidgetFrameResourceStoreActivity(bindings?.resourceStore ?? fallback);
     return React.useMemo(() => resourceStore && resourceStore !== bindings?.resourceStore
         ? { ...bindings, resourceStore } : bindings, [bindings, resourceStore]);
-}
-
-function PluginReactNativeCandidateRenderer(props: PluginReactNativeSurfaceRendererProps & Readonly<{
-    onReady: () => void;
-}>): React.ReactElement | null {
-    const element = props.module.renderSurface(props.renderContext);
-    const bindings = useNativeResourceHostBindings(props.privateHostBindings, props.renderContext, element);
-    React.useLayoutEffect(props.onReady, [props.onReady]);
-    return installPluginUiPrivateHostBindings(element, bindings);
 }
 
 /**
@@ -730,7 +726,7 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
                 fallback={null}
                 onCrash={failPendingModule}
             >
-                <PluginReactNativeCandidateRenderer
+                <PluginReactNativeSurfaceRenderer
                     module={pendingModule}
                     renderContext={renderContext}
                     privateHostBindings={privateHostBindings}
@@ -739,6 +735,14 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
             </PluginUiBoundary>
         </View>
     ) : null;
+    // The hidden probe protects an incumbent tree from a replacement that
+    // cannot render. With no incumbent, the pending module renders in the
+    // visible tree and promotes there, so its author tree mounts once.
+    const incumbentModule = isPluginReactNativeSurfaceModule(props.module)
+        ? props.module
+        : cachedModule ?? retainedModule;
+    const promotesInPlace = incumbentModule === null && pendingModule !== null;
+    const replacementProbe = promotesInPlace ? null : candidateProbe;
 
     if (canonicalRenderContextDiagnostic) {
         return (
@@ -776,19 +780,13 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
         );
     }
 
-    const module = isPluginReactNativeSurfaceModule(props.module)
-        ? props.module
-        : cachedModule ?? retainedModule;
+    const module = incumbentModule ?? pendingModule;
     if (!module) {
-        // The first load (or a candidate still proving itself) is not a failure:
-        // show the destination-shaped placeholder, not an "unavailable" card. A
-        // user-pressed retry keeps its acknowledgement on the card it came from.
-        // The host owns loader readiness. Machine readiness describes a different phase.
-        const initialLoadInFlight = !retrying && (
-            props.loaderPending === true
-            || hasLoader
-            || pendingModule !== null
-        );
+        // The first load is not a failure: show the destination-shaped
+        // placeholder, not an "unavailable" card. A user-pressed retry keeps
+        // its acknowledgement on the card it came from. The host owns loader
+        // readiness. Machine readiness describes a different phase.
+        const initialLoadInFlight = !retrying && (props.loaderPending === true || hasLoader);
         return (
             <>
             {initialLoadInFlight ? (
@@ -813,7 +811,6 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
                     offline={props.interactionEnabled === false}
                 />
             )}
-            {candidateProbe}
             </>
         );
     }
@@ -835,7 +832,7 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
                     subjectName={props.subjectName}
                 />
             ) : props.targetedFallback}
-            onCrash={handleCrash}
+            onCrash={promotesInPlace ? failPendingModule : handleCrash}
         >
             <PluginSurfaceInteractionBoundary
                 surfaceId={props.surfaceId}
@@ -850,12 +847,13 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
                         module={module}
                         renderContext={renderContext}
                         privateHostBindings={privateHostBindings}
+                        onReady={promotesInPlace ? commitPendingModule : undefined}
                     />
                 </Animated.View>
             </PluginSurfaceInteractionBoundary>
         </PluginUiBoundary>
     );
-    if (!loadFailed || !retainedModule) return <>{surface}{candidateProbe}</>;
+    if (!loadFailed || !retainedModule) return <>{surface}{replacementProbe}</>;
 
     const retainedPresentation = resolvePluginSurfaceStatePresentation({
         state: 'failedRetry',
