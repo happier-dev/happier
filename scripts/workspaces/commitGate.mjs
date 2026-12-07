@@ -9,7 +9,7 @@ import { commitLane, commitMessageLane } from '../board/postBoardEntry.mjs';
 import { commitSourceSyntax } from './commitSourceSyntax.mjs';
 import { commitPluginManifests } from './commitPluginManifests.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from './commitLockfile.mjs';
-import { COMMIT_SOURCE_PATH, commitChangedPaths, commitImportsOverlap, commitLocalImportClosure, commitProducerClosure, createRevisionViewReader, gitIn, restoresHeadImports as verifyHeadImportRepair } from './commitProducerClosure.mjs';
+import { COMMIT_SOURCE_PATH, commitChangedPaths, commitImportsOverlap, commitLocalImportClosure, commitProducerClosure, createRevisionViewReader, gitIn, observeCommitImportClosure, restoresHeadImports as verifyHeadImportRepair, reuseCommitImportClosure } from './commitProducerClosure.mjs';
 import { commitPrismaRuntimeImports } from './commitPrismaRuntimeImports.mjs';
 import { commitExtensionBoundaries } from './commitExtensionBoundaries.mjs';
 import { commitImportCycles, RESOLUTION_INPUT } from './commitImportCycles.mjs';
@@ -52,21 +52,23 @@ export async function runCommitGate({ repo, base, tree, env = process.env, phase
   return await runFastCommitGate({ repo, base, tree, phase, cacheDir, env });
 }
 
-async function runFastCommitGate({ repo, base, tree, phase = 'commit', cacheDir = process.env.P03_GATE_CACHE, env = process.env }) {
+async function runFastCommitGate({ repo, base, tree, phase = 'commit', cacheDir = process.env.P03_GATE_CACHE, env = process.env,
+  observe, freshInputs }) {
   const scratch = cacheDir ? undefined : allocateRegisteredScratch('commit-scratch', commitGateScratchRoot(), 'happier-commit-gate-');
   try {
-    return await judgeFastCommit({ repo, base, tree, cacheDir: resolve(cacheDir ?? scratch), phase, env });
+    return await judgeFastCommit({ repo, base, tree, cacheDir: resolve(cacheDir ?? scratch), phase, env, observe, freshInputs });
   } finally {
     if (scratch) await removeHappierTempDirAsync(scratch);
   }
 }
 
-async function judgeFastCommit({ repo, base, tree, cacheDir, phase, env }) {
+async function judgeFastCommit({ repo, base, tree, cacheDir, phase, env, observe, freshInputs }) {
   const notes = [];
-  const inputs = new Set();
+  let inputs = freshInputs ?? [];
+  let publicationGate;
   const judge = (check, run) => measureCheck(notes, check, run);
   const refused = (check, findings) => ({ verdict: 'refused', check, findings, notes });
-  const readView = createRevisionViewReader(repo, { trackedOnly: phase === 'commit' });
+  const readView = createRevisionViewReader(repo, { trackedOnly: phase === 'commit', observe });
   const baselinePath = 'scripts/testing/lib/rawUiStyleBaseline.json';
   const baselineGrowth = await judge('UI style literal baseline', () => {
     if (!commitChangedPaths({ repo, base, tree }).some(entry => entry.path === baselinePath)) return [];
@@ -92,7 +94,7 @@ async function judgeFastCommit({ repo, base, tree, cacheDir, phase, env }) {
   }
   const syntax = await judge('syntax', () => commitSourceSyntax({ repo, base, tree }));
   if (syntax.findings.length) return refused('syntax', syntax.findings);
-  const imports = await judge('local import closure', () => commitLocalImportClosure({ repo, base, tree, readView }));
+  const imports = await judge('local import closure', () => commitLocalImportClosure({ repo, base, tree, readView, observe }));
   if (imports.findings.length) return refused('local import closure', imports.findings);
   const cycles = await judge('import cycles', () => commitImportCycles({ repo, base, tree, cacheDir: join(cacheDir, 'import-cycles'), readView }));
   if (cycles.findings.length) return refused('eager import cycle through a changed module (a TDZ at load)', cycles.findings);
@@ -105,18 +107,37 @@ async function judgeFastCommit({ repo, base, tree, cacheDir, phase, env }) {
     const paths = commitChangedPaths({ repo, base, tree });
     const prisma = await judge('Prisma runtime imports', () => commitPrismaRuntimeImports({ tree, paths, readView }));
     if (prisma.findings.length) return refused('Prisma runtime imports', prisma.findings);
-    const freshness = { repo, tree, paths: paths.map(({ path }) => path), env,
-      recordInputs: captured => captured.forEach(path => inputs.add(path)) };
-    const manifests = await judge('bundled plugin manifest freshness',
-      () => checkCommitBundledPluginManifestFreshness(freshness));
-    if (manifests.length) return refused('bundled plugin manifest freshness', manifests);
-    const generated = await judge('generated output freshness', () => checkCommitGeneratedOutputFreshness(freshness));
-    if (generated.length) return refused('generated output freshness', [
-      ...generated, 'Run the owning generator and include the updated files in the candidate.',
-    ]);
+    if (freshInputs === undefined) {
+      const fresh = await judgeGeneratedFreshness({ repo, tree, paths, env, notes });
+      if (fresh.gate) return fresh.gate;
+      inputs = fresh.inputs;
+    }
+    if (observe) {
+      // The former disjoint-publication path also checked this broader closure.
+      // Establish that verdict in the same initial read view before reusing it.
+      const closure = await judge('producer closure', () => commitProducerClosure({ repo, base, tree, readView, paths, observe }));
+      if (closure.findings.length) publicationGate = refused('producer closure', closure.findings);
+      await judge('import reuse inputs', () => observeCommitImportClosure({ paths, view: readView(tree) }));
+    }
   }
 
-  return { verdict: 'pass', check: null, findings: [], notes, inputs: [...inputs] };
+  return { verdict: 'pass', check: null, findings: [], notes, inputs, publicationGate };
+}
+
+async function judgeGeneratedFreshness({ repo, tree, paths, env, notes }) {
+  const inputs = new Set();
+  const freshness = { repo, tree, paths: paths.map(({ path }) => path), env,
+    recordInputs: captured => captured.forEach(path => inputs.add(path)) };
+  const judge = (check, run) => measureCheck(notes, check, run);
+  const refused = (check, findings) => ({ gate: { verdict: 'refused', check, findings, notes } });
+  const manifests = await judge('bundled plugin manifest freshness',
+    () => checkCommitBundledPluginManifestFreshness(freshness));
+  if (manifests.length) return refused('bundled plugin manifest freshness', manifests);
+  const generated = await judge('generated output freshness', () => checkCommitGeneratedOutputFreshness(freshness));
+  if (generated.length) return refused('generated output freshness', [
+    ...generated, 'Run the owning generator and include the updated files in the candidate.',
+  ]);
+  return { inputs: [...inputs] };
 }
 
 export function formatCommitGateIncomplete(result) {
@@ -202,7 +223,7 @@ function composePacketAgainstHead({ git, head, packet, replayScratchRoot }) {
   return head === packet.base ? packet : composeReplayedPacket({ git, packet, head, scratchRoot: replayScratchRoot });
 }
 
-async function checkPreparedPacket({ repo, git, head, packet, exact, message, priority, readView }) {
+async function checkPreparedPacket({ repo, git, head, packet, exact, message, priority, readView, observe, freshInputs, reuse, refreshFreshness }) {
   if (priority?.dependencyInputs && !await clearsWorkingDependencyInputDrift({ repoDir: repo, head, tree: exact.tree })) {
     return { priorityExpired: true };
   }
@@ -219,6 +240,19 @@ async function checkPreparedPacket({ repo, git, head, packet, exact, message, pr
     } };
   }
   const basis = { repo, base: head, tree: exact.tree };
+  if (reuse) {
+    if (reuse.publicationGate) return { gate: reuse.publicationGate };
+    const notes = [];
+    const { findings } = await measureCheck(notes, 'plugin import boundary', () => commitExtensionBoundaries(basis));
+    console.error(`commit gate: publication ${notes[0]}`);
+    if (findings.length) return { gate: { verdict: 'refused', check: 'plugin import boundary', findings, notes } };
+    if (!refreshFreshness) return { inputs: reuse.inputs };
+    const freshnessNotes = [];
+    const result = await judgeGeneratedFreshness({ repo, tree: exact.tree, paths: commitChangedPaths(basis), env: process.env,
+      notes: freshnessNotes });
+    for (const note of freshnessNotes) console.error(`commit gate: ${note}`);
+    return result;
+  }
   if (readView) {
     const guards = [
       ['local import closure', () => commitLocalImportClosure({ ...basis, readView })],
@@ -233,9 +267,9 @@ async function checkPreparedPacket({ repo, git, head, packet, exact, message, pr
     }
     return {};
   }
-  const gate = await runFastCommitGate(basis);
+  const gate = await runFastCommitGate({ ...basis, observe, freshInputs });
   for (const note of gate.notes) console.error(`commit gate: ${note}`);
-  return gate.verdict === 'pass' ? { inputs: gate.inputs } : { gate };
+  return gate.verdict === 'pass' ? { inputs: gate.inputs, publicationGate: gate.publicationGate } : { gate };
 }
 
 function frozenCandidate(git, candidate) {
@@ -282,7 +316,20 @@ async function identifyHeadRestoration({ repo, git, ref, packet, message, replay
 
 const PREPARED_PACKET = 'HAPPIER_COMMIT_GATE_PREPARED ';
 
-async function refreshPreparedPacket({ repo, git, head, packet, message, priority, replayScratchRoot, previous: prepared, timing }) {
+const touchesGeneratedInputs = (path, inputs) => inputs.some(input => path === input || path.startsWith(`${input}/`));
+
+function reusableFreshnessInputs({ repo, head, tree, previous }) {
+  if (!previous?.inputs || commitChangedPaths({ repo, base: previous.tree, tree })
+    .some(({ path }) => DEPENDENCY_INPUT.test(path) || touchesGeneratedInputs(path, previous.inputs))) return;
+  // Generator selection depends on the paths in the packet as well as the
+  // captured inputs. A replay can change the packet's effective path set.
+  const selected = commitChangedPaths({ repo, base: previous.head, tree: previous.tree });
+  const next = commitChangedPaths({ repo, base: head, tree });
+  if (selected.length === next.length && selected.every(({ path }, index) => next[index].path === path)) return previous.inputs;
+}
+
+async function refreshPreparedPacket({ repo, git, head, packet, message, priority, replayScratchRoot, previous: prepared, timing,
+  fastOnly = false, allowFreshness = false }) {
   // Only a passing preparation from this gate version can be reused.
   if (!prepared.inputs) return;
   try { git(['merge-base', '--is-ancestor', prepared.head, head]); }
@@ -290,21 +337,35 @@ async function refreshPreparedPacket({ repo, git, head, packet, message, priorit
   const intervening = commitChangedPaths({ repo, base: prepared.head, tree: head });
   const paths = commitChangedPaths({ repo, base: prepared.head, tree: prepared.tree });
   const selected = new Set(paths.map(({ path }) => path));
+  if (fastOnly && packet.base !== prepared.head) {
+    // A frozen path that was already present can reappear when replayed after
+    // a later removal. Its import verdict was not part of this preparation.
+    for (const { path } of commitChangedPaths({ repo, base: packet.base, tree: packet.tree })) selected.add(path);
+  }
   const sourcePacket = paths.some(({ path }) => COMMIT_SOURCE_PATH.test(path) || RESOLUTION_INPUT.test(path));
   const resolutionPacket = paths.some(({ path }) => RESOLUTION_INPUT.test(path));
   const dependencyPacket = paths.some(({ path }) => DEPENDENCY_INPUT.test(path));
+  const refreshFreshness = intervening.some(({ path }) => touchesGeneratedInputs(path, prepared.inputs));
+  if (refreshFreshness && !allowFreshness) return;
   if (intervening.some(({ path }) => selected.has(path)
-    || prepared.inputs.some(input => path === input || path.startsWith(`${input}/`))
     || (sourcePacket || dependencyPacket || prepared.inputs.length) && DEPENDENCY_INPUT.test(path)
     || sourcePacket && RESOLUTION_INPUT.test(path)
     || resolutionPacket && COMMIT_SOURCE_PATH.test(path))) return;
+  if (fastOnly && (!prepared.importClosure || !reuseCommitImportClosure({ repo, head, intervening, previous: prepared.importClosure }))) return;
 
   const applyAt = performance.now();
   const exact = await composePacketAgainstHead({ git, head, packet, replayScratchRoot });
   timing.applyMs += performance.now() - applyAt;
-  const readView = createRevisionViewReader(repo, { trackedOnly: true });
   const checkAt = performance.now();
   try {
+    if (fastOnly) {
+      const result = await checkPreparedPacket({ repo, git, head, packet, exact, message, priority, reuse: prepared, refreshFreshness });
+      if (result.gate || result.priorityExpired) return { head, ...result };
+      console.error(refreshFreshness ? 'commit gate: reused import checks after refreshing generated outputs'
+        : 'commit gate: reused preparation after disjoint ref advance');
+      return { head, tree: exact.tree, inputs: result.inputs, importClosure: prepared.importClosure, reused: true };
+    }
+    const readView = createRevisionViewReader(repo, { trackedOnly: true });
     if (commitImportsOverlap({ paths, intervening, preparedTree: prepared.tree, replayedTree: exact.tree, readView })) return;
     const result = await checkPreparedPacket({ repo, git, head, packet, exact, message, priority, readView });
     if (result.gate || result.priorityExpired) return { head, ...result };
@@ -313,7 +374,7 @@ async function refreshPreparedPacket({ repo, git, head, packet, message, priorit
   } finally { timing.recheckMs += performance.now() - checkAt; }
 }
 
-async function preparePacket({ repo, ref, packet, message, priority, replayScratchRoot, submitted, previous }) {
+async function preparePacket({ repo, ref, packet, message, priority, replayScratchRoot, submitted, previous, offQueue }) {
   const started = Date.now();
   const git = gitIn(repo);
   const head = git(['rev-parse', '--verify', ref]).trim();
@@ -321,7 +382,8 @@ async function preparePacket({ repo, ref, packet, message, priority, replayScrat
   try {
     assertCommitGateDisk(process.env, repo, replayScratchRoot, process.env.P03_GATE_CACHE);
     if (previous) {
-      const refreshed = await refreshPreparedPacket({ repo, git, head, packet, message, priority, replayScratchRoot, previous, timing });
+      const refreshed = await refreshPreparedPacket({ repo, git, head, packet, message, priority, replayScratchRoot, previous, timing,
+        fastOnly: offQueue, allowFreshness: offQueue });
       if (refreshed) return { ...refreshed, timing };
     }
     const applyAt = performance.now();
@@ -329,8 +391,12 @@ async function preparePacket({ repo, ref, packet, message, priority, replayScrat
     timing.applyMs += performance.now() - applyAt;
     const checkAt = performance.now();
     try {
-      const result = await checkPreparedPacket({ repo, git, head, packet, exact, message, priority });
-      return { head, tree: exact.tree, timing, ...result };
+      const observe = offQueue ? { files: new Set(), missingDirectories: new Set(), workingSources: new Map(), reverseTerms: new Set() } : undefined;
+      const freshInputs = offQueue ? reusableFreshnessInputs({ repo, head, tree: exact.tree, previous }) : undefined;
+      const result = await checkPreparedPacket({ repo, git, head, packet, exact, message, priority, observe, freshInputs });
+      const importClosure = observe && Object.fromEntries(Object.entries(observe).map(([name, value]) =>
+        [name, typeof value === 'boolean' ? value : [...value]]));
+      return { head, tree: exact.tree, timing, importClosure, ...result };
     } finally { timing.recheckMs += performance.now() - checkAt; }
   } catch (error) {
     return { head, timing, unavailable: error.message };
@@ -429,11 +495,11 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
       for (const [phase, elapsed] of Object.entries(prepared.timing)) timing[phase] += elapsed;
       return recordResult(prepared);
     };
-    const refresh = async (previous, head, { lockHeld = true } = {}) => {
+    const refresh = async (previous, head, { lockHeld = true, fastOnly = false } = {}) => {
       if (!lockHeld) return await plan({ previous, offQueue: true });
       const phase = { applyMs: 0, recheckMs: 0 };
       try {
-        return recordResult(await refreshPreparedPacket({ ...request, git, head, previous, timing: phase }));
+        return recordResult(await refreshPreparedPacket({ ...request, git, head, previous, timing: phase, fastOnly }));
       } finally {
         timing.publicationApplyMs += phase.applyMs;
         timing.publicationChecksMs += phase.recheckMs;

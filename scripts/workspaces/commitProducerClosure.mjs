@@ -2,6 +2,7 @@
 // packet's own tree. Use AST and Git-object resolution, with a small type probe for dirty producers.
 // Post-commit reports attribute only findings added relative to the exact parent.
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, posix, relative, resolve, sep } from 'node:path';
@@ -50,20 +51,39 @@ function readBlobs(git, oids) {
   return contents;
 }
 
+const workingTreeChanges = git => new Set(nul(git(['diff', '--name-only', '-z', 'HEAD', '--'])));
+
+function readWorkingSource(repo, checkoutRoot, file) {
+  try {
+    const path = resolve(repo, file);
+    if (lstatSync(path).isFile() && realpathSync(path) === resolve(checkoutRoot, file)) return readFileSync(path, 'utf8');
+  } catch (error) {
+    if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+  }
+}
+
+const sourceDigest = text => text === undefined ? null : createHash('sha256').update(text).digest('hex');
+function observeWorkingSource(observe, file, digest) {
+  if (!observe) return;
+  const previous = observe.workingSources.get(file);
+  if (previous !== undefined && previous !== digest) observe.unstable = true;
+  observe.workingSources.set(file, digest);
+}
+
 /** Share Git-tree files, resolutions and export tables for one gate attempt. */
-export function createRevisionViewReader(repo, { trackedOnly = false } = {}) {
+export function createRevisionViewReader(repo, { trackedOnly = false, observe } = {}) {
   const git = gitIn(repo);
   const views = new Map();
   let checkoutChanges;
-  const changedOnDisk = file => (checkoutChanges ??= new Set(nul(git(['diff', '--name-only', '-z', 'HEAD', '--'])))).has(file);
+  const changedOnDisk = file => (checkoutChanges ??= workingTreeChanges(git)).has(file);
   return rev => {
     const tree = git(['rev-parse', '--verify', `${rev}^{tree}`]).trim();
-    if (!views.has(tree)) views.set(tree, buildRevisionView(repo, git, tree, trackedOnly, changedOnDisk));
+    if (!views.has(tree)) views.set(tree, buildRevisionView(repo, git, tree, trackedOnly, changedOnDisk, observe));
     return views.get(tree);
   };
 }
 
-function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk) {
+function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) {
   ts ??= require('typescript');
   const blobs = new Map();
   for (const record of nul(git(['ls-tree', '-r', '-z', '--full-tree', rev]))) {
@@ -72,7 +92,12 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk) {
     if (mode !== '160000') blobs.set(record.slice(tab + 1), oid);
   }
   const contents = new Map();
+  const hasFile = file => {
+    observe?.files.add(file);
+    return blobs.has(file);
+  };
   const read = file => {
+    observe?.files.add(file);
     const oid = blobs.get(file);
     if (!oid) return undefined;
     if (!contents.has(oid)) contents.set(oid, git(['cat-file', 'blob', oid]));
@@ -113,11 +138,13 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk) {
     return name;
   };
   const host = {
-    fileExists: value => blobs.has(repoPath(value)),
+    fileExists: value => hasFile(repoPath(value)),
     readFile: value => read(repoPath(value)),
     directoryExists: value => {
       const name = repoPath(value);
-      return directories.has(name) || name.endsWith('node_modules') || /node_modules\/@[^/]+$/u.test(name);
+      const exists = directories.has(name) || name.endsWith('node_modules') || /node_modules\/@[^/]+$/u.test(name);
+      if (!exists) observe?.missingDirectories.add(name);
+      return exists;
     },
     getCurrentDirectory: () => repo,
     realpath: value => resolve(repo, repoPath(value)),
@@ -157,7 +184,7 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk) {
     // spelling to a declaration sidecar that describes only its typed consumers.
     if (isNativeMjsImport(file, specifier)) {
       const path = posix.join(posix.dirname(file), specifier);
-      if (blobs.has(path)) return { kind: 'file', path, extension: ts.Extension.Mjs };
+      if (hasFile(path)) return { kind: 'file', path, extension: ts.Extension.Mjs };
     }
     const key = `${posix.dirname(file)}\0${specifier}`;
     if (resolutions.has(key)) return resolutions.get(key);
@@ -174,7 +201,7 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk) {
       if (resolved) {
         const target = repoPath(resolved.resolvedFileName);
         if (!nodeModulesPackage.test(target)) {
-          if (blobs.has(target)) result = { kind: 'file', path: target, extension: resolved.extension };
+          if (hasFile(target)) result = { kind: 'file', path: target, extension: resolved.extension };
           else if (trackedOnly) result = { kind: 'missing' };
         }
       } else {
@@ -228,7 +255,7 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk) {
       const middle = star < 0 ? '' : specifier.slice(head.length, specifier.length - tail.length);
       for (const target of targets) candidates.push(repoPath(resolve(base, target.replace('*', middle))));
     }
-    return candidates.find(path => blobs.has(path));
+    return candidates.find(hasFile);
   };
   // Build output (generated routes, dist) is ignored by Git and never a committed producer.
   const ignoredOnDisk = (file, specifier, options) => {
@@ -423,15 +450,13 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk) {
   const checkoutText = new Map();
   const checkoutRoot = realpathSync(repo);
   const dirtyText = file => {
-    if (!changedOnDisk(file)) return undefined;
+    if (!changedOnDisk(file)) {
+      observeWorkingSource(observe, file, null);
+      return undefined;
+    }
     if (!checkoutText.has(file)) {
-      let text;
-      try {
-        const path = resolve(repo, file);
-        if (lstatSync(path).isFile() && realpathSync(path) === resolve(checkoutRoot, file)) text = readFileSync(path, 'utf8');
-      } catch (error) {
-        if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
-      }
+      let text = readWorkingSource(repo, checkoutRoot, file);
+      if (observe) observeWorkingSource(observe, file, sourceDigest(text));
       if (text === read(file)) text = undefined;
       const diagnostic = text === undefined || !EXPORT_PARSED.test(file) ? undefined : sourceFile(file, text).parseDiagnostics[0];
       checkoutText.set(file, { text, diagnostic });
@@ -655,25 +680,16 @@ export function commitChangedPaths({ repo, base, tree }) {
  * Walk the producer resolver's transitive imports from the packet. A newly
  * added file can shadow a resolved path or satisfy a previously missing edge.
  */
-export function commitImportsOverlap({ paths, intervening, preparedTree, replayedTree, readView }) {
+function visitCommitImports(paths, view, affected = () => false) {
   let frontier = paths.filter(({ status, path }) => status !== 'D' && COMMIT_SOURCE_PATH.test(path)).map(({ path }) => path);
-  if (!frontier.length || !intervening.length) return false;
-  const before = readView(preparedTree);
-  const addedOrRetyped = intervening.some(({ status }) => status === 'A' || status === 'T');
-  const after = addedOrRetyped ? readView(replayedTree) : before;
-  const changed = new Set(intervening.map(({ path }) => path));
   const seen = new Set(frontier);
   while (frontier.length) {
-    before.prefetch(frontier);
+    view.prefetch(frontier);
     const next = [];
     for (const file of frontier) {
-      for (const { specifier } of before.importsOf(file).imports) {
-        const target = before.resolveImport(file, specifier);
-        if (changed.has(target.path)) return true;
-        if (addedOrRetyped) {
-          const replayed = after.resolveImport(file, specifier);
-          if (target.kind !== replayed.kind || target.path !== replayed.path || target.extension !== replayed.extension) return true;
-        }
+      for (const { specifier } of view.importsOf(file).imports) {
+        const target = view.resolveImport(file, specifier);
+        if (affected(file, specifier, target)) return true;
         if (target.kind !== 'file' || seen.has(target.path) || !COMMIT_SOURCE_PATH.test(target.path)) continue;
         seen.add(target.path);
         next.push(target.path);
@@ -684,8 +700,55 @@ export function commitImportsOverlap({ paths, intervening, preparedTree, replaye
   return false;
 }
 
+export function commitImportsOverlap({ paths, intervening, preparedTree, replayedTree, readView }) {
+  if (!intervening.length || !paths.some(({ status, path }) => status !== 'D' && COMMIT_SOURCE_PATH.test(path))) return false;
+  const changed = new Set(intervening.map(({ path }) => path));
+  const after = intervening.some(({ status }) => status === 'A' || status === 'T') ? readView(replayedTree) : undefined;
+  return visitCommitImports(paths, readView(preparedTree), (file, specifier, target) => {
+    if (changed.has(target.path)) return true;
+    if (!after) return false;
+    const replayed = after.resolveImport(file, specifier);
+    return target.kind !== replayed.kind || target.path !== replayed.path || target.extension !== replayed.extension;
+  });
+}
+
+export function observeCommitImportClosure({ paths, view }) {
+  visitCommitImports(paths, view);
+}
+
+export function reuseCommitImportClosure({ repo, head, intervening, previous }) {
+  if (previous.unstable) return false;
+  const files = new Set(previous.files);
+  const missingDirectories = new Set(previous.missingDirectories);
+  for (const { path, status } of intervening) {
+    if (files.has(path)) return false;
+    if (status === 'A' || status === 'T') {
+      for (let dir = posix.dirname(path); dir !== '.'; dir = posix.dirname(dir)) {
+        if (missingDirectories.has(dir)) return false;
+      }
+    }
+  }
+  const git = gitIn(repo);
+  const sourceChanges = intervening.filter(({ path, status }) => status !== 'D' && COMMIT_SOURCE_PATH.test(path));
+  if (previous.reverseTerms.length && sourceChanges.length) {
+    const patterns = previous.reverseTerms.flatMap(term => ['-e', term]);
+    try {
+      git(['grep', '-l', '-z', '-I', '-F', ...patterns, head, '--',
+        ...sourceChanges.map(({ path }) => `:(literal)${path}`)]);
+      return false;
+    } catch (error) {
+      if (error.status !== 1) throw error;
+    }
+  }
+  if (!previous.workingSources.length) return true;
+  const changes = workingTreeChanges(git);
+  const checkoutRoot = realpathSync(repo);
+  return previous.workingSources.every(([file, digest]) => digest === (changes.has(file)
+    ? sourceDigest(readWorkingSource(repo, checkoutRoot, file)) : null));
+}
+
 /** Check packet sources and importers of exports the packet removes from the resulting tree. */
-export function commitLocalImportClosure({ repo, base, tree, readView = createRevisionViewReader(repo, { trackedOnly: true }) }) {
+export function commitLocalImportClosure({ repo, base, tree, readView = createRevisionViewReader(repo, { trackedOnly: true }), observe }) {
   const paths = commitChangedPaths({ repo, base, tree });
   const faults = localImportFaults({ repo, base, tree, readView, paths, checkUncommitted: true });
   const sources = paths.filter(({ status, path }) => status !== 'A' && COMMIT_SOURCE_PATH.test(path));
@@ -698,7 +761,7 @@ export function commitLocalImportClosure({ repo, base, tree, readView = createRe
     };
     const before = readView(base);
     const after = readView(tree);
-    const { roots, names, deleted } = reverseImportCandidates({ repo, sources, before, after, warn });
+    const { roots, names, deleted } = reverseImportCandidates({ repo, sources, before, after, warn, observe });
     for (const [key, finding] of after.findings(roots, { reverse: { names, deleted, before, warn } }))
       faults.keys.set(key, finding);
   }
@@ -784,7 +847,7 @@ export function restoresHeadImports({ repo, breaking, head, tree, readView = cre
 
 // A repository scan is needed only for a removed module or a name absent from the new export
 // table. Git grep supplies candidates; the shared parser and resolver establish the import edges.
-function reverseImportCandidates({ repo, sources, before, after, warn }) {
+function reverseImportCandidates({ repo, sources, before, after, warn, observe }) {
   const terms = new Set();
   const names = new Set();
   const deleted = new Set();
@@ -801,11 +864,15 @@ function reverseImportCandidates({ repo, sources, before, after, warn }) {
     }
     if (!before.read(path)?.includes('export')) continue;
     const previous = before.exportsOf(path);
-    if (previous.unparsed) warn?.(previous.unparsed);
+    if (previous.unparsed) {
+      if (observe) observe.unstable = true;
+      warn?.(previous.unparsed);
+    }
     if (!previous.names.size) continue;
     const current = status === 'D' ? null : after.exportsOf(path);
     const removed = [...previous.names].filter(name => !current?.names.has(name));
     if (current?.unknown) {
+      if (observe && (current.unparsed || removed.length)) observe.unstable = true;
       if (current.unparsed) warn?.(current.unparsed);
       else if (removed.length) warn?.(path, 'could not resolve all exports');
       continue;
@@ -818,6 +885,7 @@ function reverseImportCandidates({ repo, sources, before, after, warn }) {
   }
   const roots = [];
   if (terms.size) {
+    if (observe) for (const term of terms) observe.reverseTerms.add(term);
     try {
       const git = gitIn(repo);
       const args = [...terms].flatMap(term => ['-e', term]);
@@ -830,7 +898,7 @@ function reverseImportCandidates({ repo, sources, before, after, warn }) {
   return { roots, names, deleted };
 }
 
-export function commitProducerClosure({ repo, base, tree, readView = createRevisionViewReader(repo), paths }) {
+export function commitProducerClosure({ repo, base, tree, readView = createRevisionViewReader(repo), paths, observe }) {
   const started = Date.now();
   const slice = paths ?? commitChangedPaths({ repo, base, tree });
   const sources = slice.filter(({ path }) => COMMIT_SOURCE_PATH.test(path));
@@ -844,7 +912,7 @@ export function commitProducerClosure({ repo, base, tree, readView = createRevis
   if (sources.length) {
     const roots = new Set(sources.filter(({ status }) => status !== 'D').map(({ path }) => path));
     const producers = sources.filter(({ status }) => status !== 'A');
-    if (producers.length) for (const file of reverseImportCandidates({ repo, sources: producers, before: prior(), after }).roots)
+    if (producers.length) for (const file of reverseImportCandidates({ repo, sources: producers, before: prior(), after, observe }).roots)
       roots.add(file);
     result.roots = roots.size;
     const fresh = after.findings([...roots]);

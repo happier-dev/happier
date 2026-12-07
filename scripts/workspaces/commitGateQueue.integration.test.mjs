@@ -125,7 +125,7 @@ test('the controller runs at most two off-queue preparations per repository',
     }
   });
 
-test('a packet preparing off queue leaves publication available and reuses disjoint preparation',
+test('a packet with affected off-queue preparation leaves publication available during its recheck',
   { skip: !hasFlock, timeout: 10_000 }, async t => {
     const { git, start } = await writerFixture(t);
     const entered = Promise.withResolvers();
@@ -139,7 +139,9 @@ test('a packet preparing off queue leaves publication available and reuses disjo
       return release.promise;
     }, {
       prepareBeforeQueue: true,
-      async refresh(_prepared, head) {
+      async refresh(_prepared, head, { fastOnly, lockHeld = true } = {}) {
+        if (fastOnly) return;
+        assert.equal(lockHeld, false);
         refreshing.resolve();
         await releaseRefresh.promise;
         return { head };
@@ -373,8 +375,9 @@ for (const dependencySucceeds of [false, true]) {
 }
 
 
-for (const [overlap, offQueue] of [[false, false], [true, false], [false, true]]) {
-  test(offQueue ? 'an off-queue stale-parent recheck takes a second admission reservation' : overlap
+for (const [overlap, offQueue] of [[false, false], [true, false], [false, true], [true, true]]) {
+  test(offQueue && !overlap ? 'an off-queue packet publishes after a disjoint advance without rerunning import closure'
+    : offQueue ? 'an off-queue transitive producer change reruns closure before reuse' : overlap
     ? 'a transitive producer change allows three disjoint publications during the full recheck'
     : 'unrelated ref advances during preparation do not send a frozen packet back through admission', { skip: !hasFlock }, async t => {
     const repo = await mkdtemp(join(tmpdir(), 'happier-moving-commit-gate-'));
@@ -488,6 +491,7 @@ fi
     }
     assert.equal(git('show', 'HEAD:selected.mjs'), selected);
     assert.match(await readFile(join(repo, 'selected.mjs'), 'utf8'), /other lane working bytes/u);
-    assert.equal(await readFile(join(repo, 'admissions'), 'utf8'), overlap || offQueue ? 'admitted\nadmitted\n' : 'admitted\n');
+    if (offQueue) assert.equal(output.match(/(?:publication )?local import closure:/gu)?.length, overlap ? 2 : 1, output);
+    assert.equal(await readFile(join(repo, 'admissions'), 'utf8'), overlap ? 'admitted\nadmitted\n' : 'admitted\n');
   });
 }

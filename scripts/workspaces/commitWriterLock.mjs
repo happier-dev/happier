@@ -190,8 +190,13 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
         const head = plan && currentHead();
         if (plan && prepared.head !== head) {
           if (initialPreparation) {
-            // Exact-tree reuse checks can cost as much as the initial preparation.
-            // Release both locks while checking the new basis, then compare again.
+            const reused = refresh && await refresh(prepared, head, { fastOnly: true });
+            if (reused) {
+              prepared = reused;
+              break;
+            }
+            // An affected preparation can take as long as the initial check.
+            // Release both locks before rechecking, then compare again.
             closeSync(lock);
             lock = undefined;
             lockedAt = undefined;
