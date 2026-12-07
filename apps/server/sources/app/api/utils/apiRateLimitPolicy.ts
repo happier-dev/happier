@@ -3,13 +3,13 @@ import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfi
 import { parseIntEnv } from "@/config/env";
 
 import { API_RATE_LIMIT_GLOBAL_SERVER_CONFIG as RATE_LIMIT_CONFIG } from "./apiRateLimitDefaults";
-import { auth } from "@/app/auth/auth";
+import { verifyRequestTokenDispositionOnce } from "./verifyRequestPrincipal";
 import { isRestrictedAuthTokenKind } from "@/app/api/utils/apiTokenRouteAdmission";
 
 export type ApiRateLimitRequest = Readonly<{
     ip?: unknown;
     headers?: Readonly<{ authorization?: unknown }>;
-    routeOptions?: Readonly<{ config?: Readonly<{ allowApiToken?: unknown }> }>;
+    routeOptions?: Readonly<{ config?: Readonly<{ allowApiToken?: unknown; allowAccountDirectoryToken?: unknown }> }>;
 }>;
 
 export type ApiRouteRateLimitConfig =
