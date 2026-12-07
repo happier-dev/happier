@@ -11,7 +11,18 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import { defaultRepeatKeyExpiresAt, fetchRepeatKey, saveRepeatKey } from '@/storage/queue/repeatKey';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
-import { admitDeploymentDefinitionMachinesInTx, projectDeploymentDefinitionMachines, deploymentFailure, canAdmitHostedDeployment, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
+import { admitDeploymentDefinitionMachinesInTx, projectDeploymentDefinitionMachines, deploymentFailure, canAdmitHostedDeployment, projectDeploymentSourceAdmissionRead, type DeploymentAuthentication, type DeploymentFailure, type DeploymentSourceAdmission } from './deploymentAdmission';
+import {
+    capturePostgresTargetLinkWriteContextInTx,
+    evaluateCapturedDeploymentContent,
+    isPostgresDeploymentDialect,
+    lockAndReadPostgresDeploymentEnvironmentInTx,
+    resolveKnownPersonalSourceAudience,
+} from './deploymentPg17Capture';
+import { readCachedServerIdentityIdForHotPath } from '@/app/serverIdentity/serverIdentity';
+import type { ArtifactPageReadCapture } from '@/app/artifacts/artifactPageReadCapture';
+import type { ProjectSourceAccessResult } from '@/app/projects/sources/projectSourceService';
+import type { AccountStatus } from '@/storage/enums.generated';
 import { admitDeploymentStoredContentInTx, createHostedDeploymentStoredContentInTx, deploymentContentReference } from './deploymentStoredContent';
 import { deploymentIntentDigest, loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx, type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
 import type { DeploymentContentReference } from './deploymentStoredContent';
@@ -316,6 +327,50 @@ export async function migrateTargetLinkArtifactGrantsInTx(
 export async function linkDeploymentTargetInTx(tx: Tx, actorAccountId: string, input: DeploymentTargetLinkInputV1 | DeploymentHostedTargetLinkInputV1,
     authentication: DeploymentAuthentication = {},
 ) {
+    if (isPostgresDeploymentDialect()) {
+        const lockedEnv = await lockAndReadPostgresDeploymentEnvironmentInTx(tx, input.environmentId);
+        if (!lockedEnv) {
+            return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.load', causeKind: 'not_found' });
+        }
+        const cachedServerId = readCachedServerIdentityIdForHotPath(process.env);
+        if (cachedServerId !== null && cachedServerId !== input.serverId) {
+            return deploymentFailure('deployment_unavailable', { phase: 'deployment.source.admission.server', causeKind: 'server_mismatch' });
+        }
+        const captured = await capturePostgresTargetLinkWriteContextInTx(tx, {
+            actorAccountId,
+            environment: lockedEnv,
+            repeatKey: `deployments.targets.link:${actorAccountId}:${input.environmentId}:${input.requestKey}`,
+            role: input.role,
+            replacesLinkId: input.replacesLinkId,
+            contentArtifactId: 'contentArtifactId' in input ? input.contentArtifactId : undefined,
+            authentication,
+        });
+        if (captured.serverIdentity !== input.serverId) {
+            return deploymentFailure('deployment_unavailable', { phase: 'deployment.source.admission.server', causeKind: 'server_mismatch' });
+        }
+        const rawSource = captured.sources.get(lockedEnv.projectSourceId);
+        const source = projectDeploymentSourceAdmissionRead(rawSource);
+        if (!source.ok) return source;
+        const loaded: AdmittedDeploymentEnvironment = { ok: true as const, row: captured.environment, admission: source.admission };
+        if (loaded.row.deletedAt || !loaded.admission.canManage) return deploymentFailure('deployment_access_denied');
+        const denied = loaded.row.controllerMachineId ? await admitDeploymentDefinitionMachinesInTx(tx, actorAccountId, loaded.admission.owner, [
+            ...projectDeploymentDefinitionMachines(loaded.row, captured.activeLinks),
+            ...input.machines, ...(input.machineId ? [{ machineId: input.machineId, installationId: input.installationId }] : []),
+        ]) : null;
+        if (denied) return denied;
+        return linkDeploymentTargetForAdmittedEnvironmentInTx(tx, actorAccountId, input, loaded, authentication, {
+            activeLinks: captured.activeLinks,
+            pg17: {
+                now: captured.now,
+                repeatValue: captured.repeatValue,
+                unlinkedPredecessor: captured.unlinkedPredecessor,
+                busyDeploymentId: captured.busyDeploymentId,
+                artifact: captured.artifact,
+                actorStatus: captured.actorStatus,
+                admittedSource: rawSource?.ok ? rawSource : null,
+            },
+        });
+    }
     await lockDeploymentEnvironmentInTx(tx, input.environmentId);
     const loaded = await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
     if (!loaded.ok) return loaded;
@@ -338,6 +393,15 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
     preparation?: Readonly<{
         creatingEnvironment?: true;
         activeLinks?: readonly Prisma.DeploymentTargetLinkGetPayload<{ include: { machines: true } }>[];
+        pg17?: Readonly<{
+            now: Date;
+            repeatValue: string | null;
+            unlinkedPredecessor: Readonly<{ id: string; contentArtifactId: string }> | null;
+            busyDeploymentId: string | null;
+            artifact: ArtifactPageReadCapture | null;
+            actorStatus: AccountStatus;
+            admittedSource: Extract<ProjectSourceAccessResult, { ok: true }> | null;
+        }>;
     }>,
 ) {
     const plugin = input.source?.kind === 'plugin' ? input.source : null;
@@ -353,18 +417,41 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
         if (authored && (placement.principal.target.kind !== 'hosted' || !await admitHostedDeploymentCredentialPinInTx(
             tx, actorAccountId, placement.principal.target.hostedCredential))) return deploymentFailure('deployment_access_denied');
     }
-    const contentFailure = !preparation?.creatingEnvironment && loaded.row.controllerMachineId && 'contentArtifactId' in input
-        ? await admitDeploymentStoredContentInTx(tx, actorAccountId, loaded.admission.owner, input,
-            DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, 'write', undefined, true) : null;
+    let contentFailure: DeploymentFailure | null = null;
+    if (!preparation?.creatingEnvironment && loaded.row.controllerMachineId && 'contentArtifactId' in input) {
+        if (preparation?.pg17) {
+            const evaluated = evaluateCapturedDeploymentContent({
+                capture: preparation.pg17.artifact,
+                actorAccountId,
+                actorStatus: preparation.pg17.actorStatus,
+                projectSourceId: loaded.row.projectSourceId,
+                admittedSource: preparation.pg17.admittedSource,
+                owner: loaded.admission.owner,
+                reference: input,
+                expectedStoredKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
+                access: 'write',
+                preserveOwnerMode: true,
+            });
+            if (evaluated.status === 'failure') contentFailure = evaluated.failure;
+            else if (evaluated.status === 'fallback') {
+                contentFailure = await admitDeploymentStoredContentInTx(tx, actorAccountId, loaded.admission.owner, input,
+                    DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, 'write', undefined, true);
+            }
+        } else {
+            contentFailure = await admitDeploymentStoredContentInTx(tx, actorAccountId, loaded.admission.owner, input,
+                DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, 'write', undefined, true);
+        }
+    }
     if (contentFailure) return contentFailure;
     // The Environment create intent already records these first links atomically with the new row.
     const standaloneRepeat = preparation?.creatingEnvironment ? null : {
-        now: await readTransactionDatabaseTime(tx),
+        now: preparation?.pg17?.now ?? await readTransactionDatabaseTime(tx),
         key: `deployments.targets.link:${actorAccountId}:${input.environmentId}:${input.requestKey}`,
         digest: deploymentIntentDigest(input),
     };
     if (standaloneRepeat) {
-        const repeated = await fetchRepeatKey(tx, standaloneRepeat.key, standaloneRepeat.now);
+        const repeated = preparation?.pg17 ? preparation.pg17.repeatValue
+            : await fetchRepeatKey(tx, standaloneRepeat.key, standaloneRepeat.now);
         if (repeated) {
             const [originalDigest, targetLinkId] = repeated.split(':');
             if (originalDigest !== standaloneRepeat.digest || !targetLinkId) return deploymentFailure('deployment_conflict');
@@ -398,8 +485,10 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
         // Teardown/unlink prove physical removal after Move has verified its destination.
         if (!plugin && previous.sourceKind === 'host' && previous.hostTargetId !== input.targetId)
             return deploymentFailure('deployment_conflict');
-        const busy = await tx.deployment.findFirst({ where: { environmentId: input.environmentId,
-            state: { in: deploymentInProgressStates() } }, select: { id: true } });
+        const busy = preparation?.pg17
+            ? (preparation.pg17.busyDeploymentId ? { id: preparation.pg17.busyDeploymentId } : null)
+            : await tx.deployment.findFirst({ where: { environmentId: input.environmentId,
+                state: { in: deploymentInProgressStates() } }, select: { id: true } });
         if (busy) return { ok: false as const, error: 'deployment_in_progress' as const, deploymentId: busy.id,
             href: `/deployments/environments/${encodeURIComponent(input.environmentId)}/deployments/${encodeURIComponent(busy.id)}` };
     }
@@ -426,18 +515,20 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
         }
     } else if (input.drainedDeploymentId !== undefined) return deploymentFailure('deployment_conflict');
     const unlinkedPredecessor = input.role === 'runtime' && previous === null && !preparation?.creatingEnvironment
-        ? await tx.deploymentTargetLink.findFirst({
-            where: {
-                environmentId: input.environmentId,
-                role: 'runtime',
-                OR: [{ deletedAt: { not: null } }, { detachedAt: { not: null } }],
-                // Restrict to true runtime chain heads so retiring an older superseded
-                // predecessor after Move + Unlink never eclipses the latest head.
-                successorTargetLinks: { none: { role: 'runtime' } },
-            },
-            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-            select: { id: true, contentArtifactId: true },
-        })
+        ? (preparation?.pg17
+            ? preparation.pg17.unlinkedPredecessor
+            : await tx.deploymentTargetLink.findFirst({
+                where: {
+                    environmentId: input.environmentId,
+                    role: 'runtime',
+                    OR: [{ deletedAt: { not: null } }, { detachedAt: { not: null } }],
+                    // Restrict to true runtime chain heads so retiring an older superseded
+                    // predecessor after Move + Unlink never eclipses the latest head.
+                    successorTargetLinks: { none: { role: 'runtime' } },
+                },
+                orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+                select: { id: true, contentArtifactId: true },
+            }))
         : null;
     const predecessorForLineage = previous ?? unlinkedPredecessor;
     const content = 'hostedProvider' in input
@@ -464,7 +555,14 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
     const willPublishTelemetry = !preparation?.creatingEnvironment
         && input.role === 'runtime' && Boolean(loaded.row.telemetryMachineId) && loaded.row.telemetryPendingTokenHash !== null;
     const sourcePublicationAccountIds = !preparation?.creatingEnvironment
-        ? await resolveProjectSourceAudienceInTx(tx, [loaded.admission.source])
+        ? (preparation?.pg17
+            ? resolveKnownPersonalSourceAudience(
+                loaded.admission.source,
+                loaded.admission.owner,
+                actorAccountId,
+                preparation.pg17.actorStatus === 'active',
+            ) ?? await resolveProjectSourceAudienceInTx(tx, [loaded.admission.source])
+            : await resolveProjectSourceAudienceInTx(tx, [loaded.admission.source]))
         : undefined;
     const telemetryAudiences = willPublishTelemetry
         ? await readDeploymentTelemetryMachineAudiencesInTx(tx, [loaded.row.telemetryMachineId])
