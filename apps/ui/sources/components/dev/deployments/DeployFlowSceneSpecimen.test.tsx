@@ -117,11 +117,28 @@ describe('DeployFlowSceneSpecimen', () => {
     const restartItems = restartsMenu?.props.items as Array<{ id: string; subtitle?: string }>;
     expect(restartItems.find((item) => item.id === 'alwaysOn')?.subtitle).toContain('never stops on its own');
     expect(restartItems.find((item) => item.id === 'keep')?.subtitle).toContain('down while the machine is stopped');
-    // Looked after by selects maya-mbp as a Machine (laptop glyph), not as the Home (R7 fix 2).
-    const { LookedAfterByField } = await import('@happier-dev/plugin-ui/components');
+    // Looked after by selects maya-mbp as a Machine (laptop glyph), not as the Home (R7 fix 2),
+    // and derives Happier Cloud pricing from the canonical HAPPIER_CLOUD_PLANS_CATALOG_V1 (R10 item 3).
+    const { LookedAfterByField, Dropdown } = await import('@happier-dev/plugin-ui/components');
+    const { HAPPIER_CLOUD_PLANS_CATALOG_V1 } = await import('@happier-dev/protocol/plans/happierCloudPlansCatalog');
+    const proPlan = HAPPIER_CLOUD_PLANS_CATALOG_V1.config.plans.find((plan) => plan.id === 'pro')!;
+    const proMonthlyPrice = proPlan.prices.find((price) => price.interval === 'month')!;
     const lookedAfterField = setup.findByType(LookedAfterByField);
     expect(lookedAfterField.props.value).toEqual({ kind: 'machine', machineId: 'machine-maya-mbp' });
     expect(lookedAfterField.props.offer.homeName).toBe('Happier Cloud');
+    expect(lookedAfterField.props.offer.kind).toBe('hosted');
+    if (lookedAfterField.props.offer.kind === 'hosted') {
+      expect(lookedAfterField.props.offer.price?.amountMinor).toBe(proMonthlyPrice.amountMinor);
+      expect(lookedAfterField.props.offer.extraServerPrice?.amountMinor).toBe(
+        HAPPIER_CLOUD_PLANS_CATALOG_V1.addOns.extraManagedServer.amountMinor,
+      );
+    }
+    const lookedAfterDropdown = lookedAfterField.findByType(Dropdown);
+    const homeGroup = (lookedAfterDropdown.props.groups as Array<{ id: string; items: Array<{ id: string; price?: string }> }>)
+      .find((group) => group.id === 'home');
+    const homeItem = homeGroup?.items.find((item) => item.id === 'home');
+    expect(homeItem?.price).toBe('+$4/mo');
+    expect(homeItem?.price).not.toBe('$12/mo');
     expect(setChrome).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'card',
       header: 'question',
@@ -185,8 +202,9 @@ describe('DeployFlowSceneSpecimen', () => {
     const { decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
     const { t } = await import('@/text');
 
-    // Step B title matches lab f-b1 (R9 fix 4).
+    // Step B title and subtitle match lab f-b1 (R9 fix 5, R10 item 2).
     expect(t('newApp.startTitle')).toBe('What do you want to deploy?');
+    expect(t('newApp.startDescription')).toBe('Your code, something already built, or an app from the catalog.');
 
     const accountId = 'account-e2ee-owner';
     const credentials = {

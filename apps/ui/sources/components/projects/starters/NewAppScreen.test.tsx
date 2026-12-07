@@ -11,10 +11,12 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 
 Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true);
 
+// Wide by default; the phone footer case sets a phone's width.
+const viewport = vi.hoisted(() => ({ width: 1440, height: 1000, scale: 1, fontScale: 1 }));
 vi.mock('react-native', async () => {
   const { createReactNativeWebMock } =
     await import('@/dev/testkit/mocks/reactNative');
-  return createReactNativeWebMock({});
+  return createReactNativeWebMock({ useWindowDimensions: () => viewport, Dimensions: { get: () => viewport } });
 });
 vi.mock('react-native-unistyles', async () => {
   const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
@@ -47,6 +49,37 @@ describe('New app registry gallery', () => {
     expect(screen.findByTestId('newApp.continue')?.props.disabled).toBe(true);
     expect(screen.findByTestId('newApp.description')).toBeNull();
     expect(screen.findByTestId('newApp.create')).toBeNull();
+  });
+});
+
+describe('the start subtitle and footer (lab f-b1)', () => {
+  it('shows the f-b1 subtitle and "Nothing is created yet" footer note at both wide and phone widths', async () => {
+    const wide = await renderScreen(<NewAppScreen onClose={() => {}} />);
+    expect(wide.getTextContent()).toContain('Your code, something already built, or an app from the catalog.');
+    expect(wide.getTextContent()).toContain('Nothing is created yet');
+    expect(wide.getTextContent()).not.toContain('Pick one to continue');
+    await wide.unmount();
+
+    viewport.width = 390;
+    viewport.height = 844;
+    try {
+      const phone = await renderScreen(<NewAppScreen onClose={() => {}} />);
+      expect(phone.findByTestId('newApp.continue')).toBeTruthy();
+      expect(phone.getTextContent()).toContain('Your code, something already built, or an app from the catalog.');
+      expect(phone.getTextContent()).toContain('Nothing is created yet');
+      expect(phone.getTextContent()).not.toContain('Pick one to continue');
+      await phone.unmount();
+
+      const setChrome = vi.fn();
+      const phoneDialog = await renderScreen(<NewAppScreen onClose={() => {}} setChrome={setChrome} />);
+      const lastChrome = setChrome.mock.calls.at(-1)?.[0];
+      expect(lastChrome?.subtitle).toBe('Your code, something already built, or an app from the catalog.');
+      expect(lastChrome?.footer?.props?.note).toBe('Nothing is created yet');
+      await phoneDialog.unmount();
+    } finally {
+      viewport.width = 1440;
+      viewport.height = 1000;
+    }
   });
 });
 

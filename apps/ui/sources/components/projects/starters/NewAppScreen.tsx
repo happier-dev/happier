@@ -789,10 +789,9 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     deployStep === 'configure' && deployFrame && !deployFrame.created
       ? deployFrame.primary.disabled ? null : t('newApp.deploy.nothingChangesUntil', { action: deployFrame.primary.title }) :
     making ? t('newApp.keepsGoing') :
-    // A phone's start footer has room for its actions only (lab jdF-srcp), like the auto step's.
-    // Once something is chosen it says what the lab's step 1 says: nothing exists until Setup's press (dt10-what-repo).
-    step === 'start' && !phone
-      ? !starter && codeSourceId === null && door === null && pastedRepository === null ? t('newApp.startPick') : t('newApp.deploy.nothingCreated')
+    // Step B footer note matches lab f-b1 at both wide and phone widths ("Nothing is created yet").
+    step === 'start'
+      ? t('newApp.deploy.nothingCreated')
       : step === 'describe'
         ? createNeed ? t(`newApp.createNeeds.${createNeed}`) : t('newApp.reviewNote')
         : null;

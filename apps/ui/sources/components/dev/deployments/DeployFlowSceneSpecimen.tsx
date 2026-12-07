@@ -25,7 +25,11 @@ import {
   managedMachineActionEndpointPathV1,
 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { AccountPlanResponseV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
+import {
+  AccountPlanResponseV1Schema,
+  SERVER_MONITOR_ADD_ON_PACK_SIZE,
+} from '@happier-dev/protocol/plans/accountPlanV1';
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
@@ -937,46 +941,66 @@ function PartialSceneModal(props: CustomModalInjectedProps) {
 }
 
 function createSetupAlwaysOnPlanFixture() {
+  const proPlan = HAPPIER_CLOUD_PLANS_CATALOG_V1.config.plans.find((plan) => plan.id === 'pro')!;
+  const proMonthlyPrice = proPlan.prices.find((price) => price.interval === 'month')!;
+  const extraManagedServer = HAPPIER_CLOUD_PLANS_CATALOG_V1.addOns.extraManagedServer;
+  const includedManagedServers = proPlan.limits.includedManagedServers ?? 0;
+  const includedServerMonitors = proPlan.limits.includedServerMonitors ?? 0;
+  const currency = proMonthlyPrice.currency.toUpperCase();
   return AccountPlanResponseV1Schema.parse({
-    plan: null,
+    plan: {
+      id: proPlan.id,
+      name: proPlan.name,
+      via: 'account',
+      source: 'polar',
+      endsAt: null,
+      renews: true,
+      graceEndsAt: null,
+      overdue: false,
+    },
     limits: {
-      connectedMachines: null,
-      concurrentAgents: null,
-      pinnedSessions: null,
-      artifactStorageBytes: null,
-      sessionRetentionDays: 90,
-      subagentRetentionDays: 30,
-      toolOutputRetentionDays: 30,
-      managedServers: 1,
-      serverMonitors: 0,
+      ...proPlan.limits,
+      managedServers: includedManagedServers,
+      serverMonitors: includedServerMonitors,
     },
     usage: {
       pinnedSessions: 0,
       artifactStorageBytes: 0,
-      managedServers: 0,
+      managedServers: includedManagedServers,
       serverMonitors: 0,
     },
     supporter: { active: false, since: null, number: null, recurringSince: null },
     supporterRing: false,
     offers: {
-      baseLimits: null,
-      graceDays: 0,
-      plans: [],
+      baseLimits: { ...HAPPIER_CLOUD_PLANS_CATALOG_V1.free.limits },
+      graceDays: HAPPIER_CLOUD_PLANS_CATALOG_V1.config.graceDays,
+      plans: [...HAPPIER_CLOUD_PLANS_CATALOG_V1.config.plans],
       teams: null,
       supporter: null,
       portalUrl: null,
       alwaysOn: {
         homeKind: 'cloud',
         homeName: 'Happier Cloud',
-        alwaysOn: { status: 'available', monthlyPriceCents: 1200, currency: 'USD' },
+        alwaysOn: {
+          status: 'active',
+          planId: proPlan.id,
+          monthlyPriceCents: proMonthlyPrice.amountMinor,
+          currency,
+        },
         managedServers: {
-          active: 0,
-          included: 1,
+          active: includedManagedServers,
+          included: includedManagedServers,
           addOnUnits: 0,
-          unitPriceCents: 400,
+          unitPriceCents: extraManagedServer.amountMinor,
           enrolledMachines: [],
         },
-        serverMonitors: { active: 0, included: 0, addOnUnits: 0, addOnPackSize: 25, packPriceCents: null },
+        serverMonitors: {
+          active: 0,
+          included: includedServerMonitors,
+          addOnUnits: 0,
+          addOnPackSize: SERVER_MONITOR_ADD_ON_PACK_SIZE,
+          packPriceCents: null,
+        },
       },
     },
   });
