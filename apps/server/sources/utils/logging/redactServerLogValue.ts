@@ -1,10 +1,7 @@
 import { redactPublicShareCapabilityUrl } from '@happier-dev/protocol/crypto/publicShareCapabilityUrl';
 
 const REDACTED = '[redacted]';
-const CREDENTIAL_KEY =
-    /^(?:authorization|cookie|set-cookie|password|passwd|token|secret|(?:api|private)[_-]?key|(?:access|refresh|bot)[_-]?token|client[_-]?secret|x-public-share-messages-access-token)$/iu;
-
-const CREDENTIAL_KEY_LOWERCASE_SET: ReadonlySet<string> = new Set([
+const CREDENTIAL_KEY_VARIANTS = [
     'authorization',
     'cookie',
     'set-cookie',
@@ -31,7 +28,9 @@ const CREDENTIAL_KEY_LOWERCASE_SET: ReadonlySet<string> = new Set([
     'client_secret',
     'client-secret',
     'x-public-share-messages-access-token',
-]);
+] as const;
+const CREDENTIAL_KEY_LOWERCASE_SET: ReadonlySet<string> = new Set(CREDENTIAL_KEY_VARIANTS);
+const CREDENTIAL_KEY = new RegExp(`^(?:${CREDENTIAL_KEY_VARIANTS.join('|')})$`, 'iu');
 
 function isCredentialKey(key: string): boolean {
     const len = key.length;

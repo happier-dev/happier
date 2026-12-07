@@ -61,7 +61,7 @@ export function accessKeysRoutes(app: Fastify) {
                 }
             });
         } catch (error) {
-            log({ module: 'api', level: 'error' }, `Failed to get access key: ${error}`);
+            log({ module: 'api', level: 'error', error }, 'Failed to get access key');
             return reply.code(500).send({ error: 'Failed to get access key' });
         }
     });
@@ -124,7 +124,7 @@ export function accessKeysRoutes(app: Fastify) {
                 }
             });
         } catch (error) {
-            log({ module: 'api', level: 'error' }, `Failed to create access key: ${error}`);
+            log({ module: 'api', level: 'error', error }, 'Failed to create access key');
             return reply.code(500).send({ error: 'Failed to create access key' });
         }
     });
@@ -193,7 +193,7 @@ export function accessKeysRoutes(app: Fastify) {
                 version: updated.version
             });
         } catch (error) {
-            log({ module: 'api', level: 'error' }, `Failed to update access key: ${error}`);
+            log({ module: 'api', level: 'error', error }, 'Failed to update access key');
             return reply.code(500).send({
                 success: false,
                 error: 'Failed to update access key'

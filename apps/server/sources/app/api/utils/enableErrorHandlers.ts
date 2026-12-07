@@ -87,27 +87,15 @@ export function enableErrorHandlers(app: Fastify) {
                 message: 'An unexpected error occurred', statusCode,
             });
         }
-        const method = request.method;
-        const url = redactHttpRequestUrlForLog(request.url);
         const errorMessage = schemaMismatch?.message ?? redactPublicShareCapabilityUrl(error.message);
-        const stack = typeof error.stack === "string"
-            ? redactPublicShareCapabilityUrl(error.stack)
-            : error.stack;
-        const userAgent = request.headers['user-agent'] || 'unknown';
-        const ip = request.ip || 'unknown';
-
-        // Log the error with comprehensive context
+        // Keep the Error structured until the logger has removed credential
+        // fields and their values from its message, stack, and causes.
         log({
-            module: 'fastify-error',
+            ...correlation,
             level: 'error',
-            method,
-            url,
-            userAgent,
-            ip,
-            statusCode: error.statusCode || 500,
-            errorCode: error.code,
-            stack
-        }, `Unhandled error: ${errorMessage}`);
+            statusCode,
+            error,
+        }, 'Unhandled client error');
 
         // Return appropriate error response
         if (statusCode === 400 && isFastifyValidationError(error)) {
@@ -187,12 +175,10 @@ export function enableErrorHandlers(app: Fastify) {
         }
 
         // Never log full headers (Authorization/cookies/etc).
-        const userAgent = request.headers['user-agent'] || 'unknown';
-        const contentType = request.headers['content-type'] || 'unknown';
         const hasAuthorization = typeof request.headers.authorization === 'string' && request.headers.authorization.length > 0;
         const safeUrl = redactHttpRequestUrlForLog(request.url);
         log(
-            { module: '404-handler', method: request.method, path: safeUrl, userAgent, contentType, hasAuthorization },
+            { module: '404-handler', method: request.method, path: safeUrl, hasAuthorization },
             '404 - Not found'
         );
         return reply.code(404).send({ error: 'Not found', path: safeUrl, method: request.method });
@@ -202,22 +188,16 @@ export function enableErrorHandlers(app: Fastify) {
     app.addHook('onError', async (request, reply, error) => {
         // The global owner emits one content-free diagnostic for unexpected failures.
         if ((error.statusCode || 500) >= 500) return;
-        const method = request.method;
-        const url = redactHttpRequestUrlForLog(request.url);
-        const errorMessage = readSharedQaSchemaMismatchDiagnostic(error)?.message
-            ?? redactPublicShareCapabilityUrl(error.message);
         const duration = (Date.now() - (request.startTime || Date.now())) / 1000;
 
         log({
             module: 'fastify-hook-error',
             level: 'error',
-            method,
-            url,
+            method: request.method,
             duration,
             statusCode: reply.statusCode || error.statusCode || 500,
-            errorName: error.name,
-            errorCode: error.code
-        }, `Request error: ${errorMessage}`);
+            error,
+        }, 'Request error');
     });
 
     // Fastify forwards response serialization failures to this same global handler.

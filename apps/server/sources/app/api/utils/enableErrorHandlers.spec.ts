@@ -17,6 +17,27 @@ import { Readable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 
 describe('enableErrorHandlers', () => {
+    it('does not log a credential repeated in a client-error message', async () => {
+        const records: Record<string, unknown>[] = [];
+        const stream = Reflect.get(logger, symbols.streamSym) as DestinationStream;
+        const sink = vi.spyOn(stream, 'write').mockImplementation(chunk => { records.push(JSON.parse(String(chunk))); });
+        const app = Fastify({ logger: false });
+        enableErrorHandlers(app as Parameters<typeof enableErrorHandlers>[0]);
+        const credential = 'secret-client-error-value';
+        app.get('/credential-error', async () => {
+            throw Object.assign(new Error(`Invalid credential ${credential}`), { statusCode: 400, token: credential });
+        });
+        try {
+            const response = await app.inject({ method: 'GET', url: '/credential-error', headers: { 'user-agent': credential } });
+            expect(response.statusCode).toBe(400);
+            expect(JSON.stringify(records)).not.toContain(credential);
+            expect(records.some(record => record.module === 'fastify-error')).toBe(true);
+        } finally {
+            await app.close();
+            sink.mockRestore();
+        }
+    });
+
     it.each([true, false])('classifies a native premature stream close by whether the HTTP peer cancelled (%s)', async cancelled => {
         const records: Record<string, unknown>[] = [];
         const stream = Reflect.get(logger, symbols.streamSym) as DestinationStream;

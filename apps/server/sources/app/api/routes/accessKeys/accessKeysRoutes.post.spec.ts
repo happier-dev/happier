@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { log } from '@/utils/logging/log';
+import { redactServerLogValue } from '@/utils/logging/redactServerLogValue';
 
 import { createDbMocks, createDbTransactionMock, installDbModuleMock, inTxPostgresControlStatementMock } from "../../testkit/dbMocks";
 import { createRouteTestBuilder } from "../../testkit/routeTestBuilder";
@@ -37,6 +39,23 @@ describe("accessKeysRoutes POST /v1/access-keys/:sessionId/:machineId", () => {
             revokedAt: null,
             replacedByMachineId: null,
         });
+    });
+
+    it('does not log access-key material from a failed create', async () => {
+        const credential = 'secret-access-key-value';
+        dbMocks.db.session.findFirst.mockResolvedValue({ accountId: 'u1', originKind: 'user', originRunId: null });
+        dbMocks.db.accessKey.findUnique.mockResolvedValue(null);
+        dbMocks.db.accessKey.create.mockRejectedValue(Object.assign(new Error(`Storage rejected ${credential}`), { token: credential }));
+        const route = createRouteTestBuilder({
+            method: 'POST', path: '/v1/access-keys/:sessionId/:machineId',
+            registerRoutes(app) { accessKeysRoutes(app as any); },
+        });
+        const { reply } = await route.invoke({
+            userId: 'u1', params: { sessionId: 's1', machineId: 'm1' }, body: { data: credential },
+        });
+        expect(reply.statusCode).toBe(500);
+        const logged = vi.mocked(log).mock.calls.map(([fields, ...args]) => redactServerLogValue({ fields, args }));
+        expect(JSON.stringify(logged)).not.toContain(credential);
     });
 
     it("reports the existing binding after replaying a unique creation race", async () => {
