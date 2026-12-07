@@ -117,7 +117,7 @@ export function useUsagePlanAction(expectedServerId?: string): Readonly<{
   state: UsagePlanActionState;
   failureMessage: string | null;
   failure: ActionExecuteFailure | null;
-  run(actionId: UsagePlanWriteActionId, input: unknown, onSettled: () => void): Promise<void>;
+  run(actionId: UsagePlanWriteActionId, input: unknown, onSettled: (result: unknown) => void): Promise<void>;
 }> {
   const viewer = useActiveServerAccountScope();
   const scopeKey = JSON.stringify([viewer?.serverId ?? null, viewer?.accountId ?? null]);
@@ -128,7 +128,7 @@ export function useUsagePlanAction(expectedServerId?: string): Readonly<{
   const onApprovalPending = React.useCallback(() => setPresentation({ scopeKey, state: 'approval' }), [scopeKey]);
   const { execute, isCurrent } = useMountedActionExecution(expectedServerId ?? viewer?.serverId ?? null,
     { onApprovalPending });
-  const run = React.useCallback(async (actionId: UsagePlanWriteActionId, input: unknown, onSettled: () => void) => {
+  const run = React.useCallback(async (actionId: UsagePlanWriteActionId, input: unknown, onSettled: (result: unknown) => void) => {
     const setState = (next: UsagePlanActionState, failure?: ActionExecuteFailure) => setPresentation({ scopeKey, state: next, failure });
     if (!isCurrent()) { setState('failed'); return; }
     setState('pending');
@@ -139,7 +139,7 @@ export function useUsagePlanAction(expectedServerId?: string): Readonly<{
       const result = await execute(actionId, input, { signal: controller.signal });
       if (controller.signal.aborted) return;
       if (!isCurrent()) { setState('idle'); return; }
-      if (result.ok) { setState('idle'); onSettled(); return; }
+      if (result.ok) { setState('idle'); onSettled(result.result); return; }
       setState('failed', result);
     } catch { if (!controller.signal.aborted && isCurrent()) setState('failed'); }
     finally { if (pending.current === controller) pending.current = null; }

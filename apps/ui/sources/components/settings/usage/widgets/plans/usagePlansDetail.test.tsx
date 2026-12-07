@@ -10,13 +10,13 @@ import { OverlayPortalProvider, OverlayPortalHost } from '@/components/ui/popove
 import { installRealActionExecutorModuleLoader, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { PENDING_INPUT_PROTOCOL_VERSION_V4 } from '@happier-dev/protocol/clientCompatibility/primitives';
-import { PENDING_RESET_STARTS_READ_BATCH_PATH, PendingRequestedActionV1Schema, PendingResetStartsReadBatchInputV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { PENDING_RESET_STARTS_READ_BATCH_PATH, PendingRequestedActionV1Schema, PendingResetStartsReadBatchInputV1Schema, type PendingResetStartCancelResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { ConnectedServiceAuthGroupStrategyV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { ConnectedServicePoolSelectionGetRequestV1Schema, type ConnectedServicePoolSelectionV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { getPreferredLanguage, preloadTranslationsForSettings, setPreferredLanguageFromSettings, t } from '@/text';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
-import { ModalProvider } from '@/modal';
+import { Modal, ModalProvider } from '@/modal';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -122,8 +122,9 @@ afterEach(async () => {
 });
 
 async function serveResetStartHome(serverUrl: string, options?: Readonly<{
-  profile: ReturnType<typeof AccountProfileSchema.parse>;
+  profile?: ReturnType<typeof AccountProfileSchema.parse>;
   missingSummaryFor?: Readonly<{ id: string; observedAtMs: number }>;
+  withdrawal?: PendingResetStartCancelResultV1;
 }>) {
   let reading: ConnectedServiceQuotaGetResultV1 | null = null;
   const frontier = options?.missingSummaryFor;
@@ -136,6 +137,7 @@ async function serveResetStartHome(serverUrl: string, options?: Readonly<{
     pendingInput: { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V4 } } } });
   const settings = { actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: {
     'session.pending.resetStart.set': { approvalRequiredSurfaces: ['ui'] },
+    'session.pending.resetStart.cancel': { approvalRequiredSurfaces: ['ui'] },
   } }) };
   comparisonHome = await serveAccountHomes({ homes: [{ key: 'reset', serverUrl, accountId: 'account-a', profile: options?.profile, currentAccount: true, settings }],
     route: async request => {
@@ -175,6 +177,10 @@ async function serveResetStartHome(serverUrl: string, options?: Readonly<{
             record: { ...record, content: { t: 'plain', v: entry.snapshot } },
           })), nextCursor: null });
         }
+      }
+      if (options?.withdrawal && request.method === 'POST' && /^\/v2\/sessions\/[^/]+\/pending\/[^/]+\/withdraw$/.test(path)) {
+        writes.push({ path, accountId: request.accountId, body: request.body });
+        return Response.json({ ok: true, ...options.withdrawal });
       }
       if (request.method === 'PATCH' && /^\/v2\/sessions\/[^/]+\/pending\/[^/]+\/action$/.test(path)) {
         const body = request.body;
@@ -2639,6 +2645,49 @@ it("binds one Session's pending message to a reset with the exact witnessed inpu
       profileScope: previous.profileScope,
       sessionPending: previous.sessionPending,
     });
+  }
+});
+
+it.each([
+  ['removed', null],
+  ['already_delivered', 'session.askRecord.sent'],
+  ['delivery_unknown', 'session.askRecord.unsureHint'],
+] as const)('settles Pending reset cancellation as %s even when the refreshed row is gone', async (outcome, messageKey) => {
+  const alert = vi.mocked(Modal.alert);
+  alert.mockClear();
+  const now = Date.now();
+  const { server, credentials, requests } = await serveResetStartHome('https://usage-cancel-reset.test', {
+    withdrawal: { outcome },
+  });
+  const previous = storage.getState();
+  storage.setState({ profileScope: { serverId: server.id, accountId: 'account-a' } });
+  const bare = quotaRead('work', now, [{ meterId: 'weekly', label: 'Weekly', usedPct: 80,
+    resetAtMs: now + 2 * DAY, windowDurationMs: 7 * DAY }]);
+  const entry = { sessionId: 's1', localId: 'local-1', recordId: bare.current!.recordId, meterId: 'weekly', readiness: { status: 'ready' } };
+  const { UsageResetPlannerWidget } = await import('../UsageResetPlannerWidget');
+  function Planner() {
+    const [waiting, setWaiting] = React.useState(true);
+    const read = ConnectedServiceQuotaGetResultV1Schema.parse({ ...bare,
+      waitingWork: { status: 'available', entries: waiting ? [entry] : [] } });
+    const props = bodyProps([read]);
+    return <UsageResetPlannerWidget {...props} model={{ ...props.model, refresh: async () => { setWaiting(false); } }}
+      serverId={server.id} id="usage_resets" testID="reset" />;
+  }
+  const screen = await renderScreen(wrap(<Planner />, credentials));
+  try {
+    const row = 'reset.waiting.local-1';
+    expect(screen.findByTestId(row)).toBeTruthy();
+    await screen.pressByTestIdAsync(`${row}.cancel`);
+    const approve = 'actions.confirmation-review.decision-approve';
+    await vi.waitFor(() => expect(screen.findByTestId(approve)).toBeTruthy());
+    expect(requests()).toEqual([]);
+    await screen.pressByTestIdAsync(approve);
+    await vi.waitFor(() => expect(screen.findByTestId(row)).toBeNull());
+    expect(requests()).toEqual([{ path: '/v2/sessions/s1/pending/local-1/withdraw', accountId: 'account-a', body: {} }]);
+    expect(alert.mock.calls).toEqual(messageKey ? [[t('usage.board.plans.waitingCancelFailed'), t(messageKey)]] : []);
+  } finally {
+    await screen.unmount();
+    storage.setState({ profileScope: previous.profileScope });
   }
 });
 

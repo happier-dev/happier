@@ -3,12 +3,14 @@ import { usageResetStartFailureMessage } from './plans/usageResetStartFailure';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
+import { PendingResetStartCancelResultV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { ChartDatum, HAPPIER_DATA_METRICS, IntervalTimeline, formatHappierDataExactShare, type HappierChartDatum } from '@happier-dev/plugin-ui/presentation';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { AccountUsageResetsLine } from '@/components/settings/connectedServices/usage/AccountUsageFacts';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
+import { Modal } from '@/modal';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
@@ -465,7 +467,21 @@ function WaitingRow(
   const { sessionId, localId, serverId, onSettled } = props;
   const run = action.run;
   const cancel = React.useCallback(
-    () => run('session.pending.resetStart.cancel', { sessionId, localId, serverId }, onSettled),
+    () => run('session.pending.resetStart.cancel', { sessionId, localId, serverId }, (result) => {
+      const { outcome } = PendingResetStartCancelResultV1Schema.parse(result);
+      // The refresh can remove this row, so report unresolved cancellation through the modal host.
+      switch (outcome) {
+        case 'removed':
+          break;
+        case 'already_delivered':
+          Modal.alert(t('usage.board.plans.waitingCancelFailed'), t('session.askRecord.sent'));
+          break;
+        case 'delivery_unknown':
+          Modal.alert(t('usage.board.plans.waitingCancelFailed'), t('session.askRecord.unsureHint'));
+          break;
+      }
+      onSettled();
+    }),
     [run, sessionId, localId, serverId, onSettled],
   );
   const status =
