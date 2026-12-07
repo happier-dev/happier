@@ -49,7 +49,8 @@ describe('registerMachineDiagnosticsRpcHandlers', () => {
 
       const manager = new RpcHandlerManager({ scopePrefix: 'target', encryptionMode: 'plain' });
       registerMachineDiagnosticsRpcHandlers({ rpcHandlerManager: manager,
-        filesystemEffectAdmission: createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => 'home' }) });
+        filesystemEffectAdmission: createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => 'home',
+          readAgentIsolation: () => ({ enabled: false }) }) });
       const receivingAdmission: RpcHandlerContext = { signal: new AbortController().signal, callerAuthority: 'account_automation',
         machineAdmission: { actorAccountId: 'requester', custodianAccountId: privateIdentity, machineId: 'target',
           installationId: 'installation', role: 'use', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => true };
@@ -62,12 +63,16 @@ describe('registerMachineDiagnosticsRpcHandlers', () => {
       const context = { surface: 'agent' as const, authority: 'account_automation' as const, serverId: 'home',
         externalActionTarget: { kind: 'machine' as const, machineId: 'target' }, actionsSettings: settings };
       let ingress: RpcHandlerContext | undefined = receivingAdmission;
+      let legacyDaemon = false;
       // The authenticated network hop is the boundary. Keep the Action executor,
       // receiving registrar and Doctor inventory builder real.
       const transport = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async request => {
         expect(request.credentials).toEqual(credentials);
         expect(request.machineId).toBe('target');
         expect(request.method).toBe(doctor);
+        if (legacyDaemon && request.request && typeof request.request === 'object' && 'scope' in request.request) {
+          return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+        }
         return await manager.invokeLocal(doctor, request.request, { rpcContext: ingress });
       });
       try {
@@ -75,11 +80,19 @@ describe('registerMachineDiagnosticsRpcHandlers', () => {
           daemonLogPath: logPath, machineControlReady: false });
         const first = await executor.execute(doctor, { machineId: 'target', serverId: 'home' }, context);
         expect(first, first.ok ? undefined : first.errorCode).toMatchObject({ ok: true, result: { daemon: { running: true, healthy: false } } });
-        for (const privateValue of [privateIdentity, homeDir, configuration.serverUrl, 'PRIVATE_DOCTOR_LOG_BYTES']) {
+        for (const privateValue of [privateIdentity, homeDir, 'PRIVATE_DOCTOR_LOG_BYTES']) {
           expect(JSON.stringify(first)).not.toContain(privateValue);
         }
-        expect(first).not.toHaveProperty('result.settings');
+        expect(first).toHaveProperty('result.doctorSnapshot.settings.knownAccountIds', []);
         expect(first).not.toHaveProperty('result.daemon.pid');
+        expect(first).not.toHaveProperty('result.doctorSnapshot.installations');
+        await expect(manager.invokeLocal(doctor, { machineId: 'target', serverId: 'home' }, { rpcContext: receivingAdmission }))
+          .resolves.not.toHaveProperty('doctorSnapshot');
+        legacyDaemon = true;
+        const legacy = await executor.execute(doctor, { machineId: 'target', serverId: 'home' }, context);
+        expect(legacy).toMatchObject({ ok: true, result: { daemon: { running: true, healthy: false } } });
+        expect(legacy).not.toHaveProperty('result.doctorSnapshot');
+        legacyDaemon = false;
 
         writeDaemonState({ pid: process.pid, httpPort: 1, startedAt: 1, startedWithCliVersion: 'fixture', daemonLogPath: logPath });
         await expect(executor.execute(doctor, { machineId: 'target', serverId: 'home' }, context))

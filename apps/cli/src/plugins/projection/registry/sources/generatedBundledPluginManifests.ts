@@ -2577,6 +2577,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
       "metadata",
       "daemon",
       "remove",
+      "cli",
       "replacement",
       "terminal",
       "vitals",

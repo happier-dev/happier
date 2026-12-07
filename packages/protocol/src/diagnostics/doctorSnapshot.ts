@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { readRpcErrorCode } from '../rpc/errorIdentity.js';
 
 import { sanitizeBugReportUrl } from '../bugs/reports/sanitize.js';
 import { MachineVitalsSampleV1Schema } from '../machines/vitals/machineVitalsSampleV1.js';
@@ -363,9 +364,10 @@ export const DoctorSnapshotSchema = lazyZodSchema(() => z.object({
 
 export type DoctorSnapshot = z.infer<typeof DoctorSnapshotSchema>;
 
-/** Machine health for Action callers. Open diagnostics never cross this boundary. */
+/** The existing health fields remain readable from predecessors. */
 export const MachineDoctorSnapshotActionResultV1Schema = lazyZodSchema(() => z.strictObject({
   capturedAt: NonEmptyString,
+  doctorSnapshot: z.optional(DoctorSnapshotSchema),
   daemon: z.nullable(z.strictObject({ running: z.boolean(), healthy: z.nullable(z.boolean()) })),
   backgroundService: z.nullable(z.strictObject({
     installed: z.boolean(), running: z.boolean(), healthy: z.nullable(z.boolean()),
@@ -511,4 +513,25 @@ export function parseDoctorSnapshotSafe(raw: string): { ok: true; snapshot: Doct
   }
 
   return { ok: true, snapshot: sanitizeDoctorSnapshotUrls(result.data) };
+}
+
+/** Pre-scope daemons rejected unknown fields and still serve the original health reply. */
+export function isMachineDoctorScopeUnsupported(response: unknown): boolean {
+  const code = response && typeof response === 'object' && 'errorCode' in response
+    ? response.errorCode : readRpcErrorCode(response);
+  return code === 'invalid_parameters';
+}
+
+export async function readMachineDoctorActionReply<T>(
+  request: (scope?: 'doctor') => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  try {
+    const reply = await request('doctor');
+    if (!isMachineDoctorScopeUnsupported(reply)) return reply;
+  } catch (error) {
+    if (!isMachineDoctorScopeUnsupported(error)) throw error;
+  }
+  signal?.throwIfAborted();
+  return await request();
 }

@@ -6,8 +6,8 @@ import { collectBugReportMachineDiagnosticsSnapshotForBugReport } from '@/diagno
 import { BugReportDiagnosticsRequestSchema } from '@happier-dev/protocol/bugs/reports/machineDiagnostics';
 import type { BugReportMachineDiagnosticsSnapshot } from '@happier-dev/protocol';
 import { projectIdentityFreeDiagnosticLogTail, projectIdentityFreeDoctorSnapshot, projectIdentityFreeMachineDiagnostics } from '@/diagnostics/identityFreeMachineDiagnostics';
-import { projectMachineDoctorSnapshotForAction } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
-import { MachineDoctorSnapshotActionInputV1Schema } from '@happier-dev/protocol/actions/specs/machineConnection';
+import { projectMachineDoctorSnapshotForAction, sanitizeDoctorSnapshotUrls } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
+import { MachineDoctorSnapshotRpcInputV1Schema } from '@happier-dev/protocol/actions/specs/machineConnection';
 import { configuration } from '@/configuration';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
@@ -136,6 +136,13 @@ function createBugReportDiagnosticsRpcActionExecutor(): RpcActionExecutor {
   };
 }
 
+async function readAdmittedMachineDoctorSnapshot(signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const snapshot = await collectMachineDoctorSnapshot();
+  signal?.throwIfAborted();
+  return snapshot ? sanitizeDoctorSnapshotUrls(snapshot) : null;
+}
+
 export function registerMachineDiagnosticsRpcHandlers(params: Readonly<{
   rpcHandlerManager: RpcHandlerManager;
   actionExecutor?: RpcActionExecutor;
@@ -146,7 +153,7 @@ export function registerMachineDiagnosticsRpcHandlers(params: Readonly<{
   const executor = params.actionExecutor ?? createBugReportDiagnosticsRpcActionExecutor();
 
   rpcHandlerManager.registerHandler(RPC_METHODS.MACHINES_DOCTOR_SNAPSHOT, async (rawParams, context) => {
-    const request = MachineDoctorSnapshotActionInputV1Schema.safeParse(rawParams);
+    const request = MachineDoctorSnapshotRpcInputV1Schema.safeParse(rawParams);
     if (!request.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
     if (!context?.machineAdmission) {
       return { ok: false, errorCode: 'machine_access_denied', error: 'machine_access_denied' };
@@ -154,11 +161,18 @@ export function registerMachineDiagnosticsRpcHandlers(params: Readonly<{
     if (context.machineAdmission.machineId !== request.data.machineId) {
       return { ok: false, errorCode: 'machine_target_mismatch', error: 'machine_target_mismatch' };
     }
-    context.signal.throwIfAborted();
-    const { buildDoctorSnapshot } = await import('@/ui/doctorSnapshot');
-    const snapshot = await buildDoctorSnapshot();
-    context.signal.throwIfAborted();
-    return projectMachineDoctorSnapshotForAction(snapshot);
+    if (request.data.scope === 'doctor') {
+      const failure = await admission.rpc(context);
+      if (failure) return { ok: false, ...failure };
+    }
+    const snapshot = await readAdmittedMachineDoctorSnapshot(context.signal);
+    if (!snapshot) return { ok: false, errorCode: 'doctor_snapshot_unavailable', error: 'doctor_snapshot_unavailable' };
+    return {
+      ...projectMachineDoctorSnapshotForAction(snapshot),
+      ...(request.data.scope === 'doctor'
+        ? { doctorSnapshot: context.machineAdmission.role === 'use' ? projectIdentityFreeDoctorSnapshot(snapshot) : snapshot }
+        : {}),
+    };
   });
 
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_SESSION_LOG_TAIL, async (rawParams: any, context) => {
@@ -243,9 +257,7 @@ export function registerMachineDiagnosticsRpcHandlers(params: Readonly<{
       }
       if (actionId === RPC_METHODS.BUGREPORT_COLLECT_DIAGNOSTICS
         && input !== null && typeof input === 'object' && 'scope' in input && input.scope === 'doctor') {
-        context?.signal?.throwIfAborted();
-        const snapshot = await collectMachineDoctorSnapshot();
-        context?.signal?.throwIfAborted();
+        const snapshot = await readAdmittedMachineDoctorSnapshot(context?.signal);
         return { ok: true, result: { doctorSnapshot: use ? projectIdentityFreeDoctorSnapshot(snapshot) : snapshot } };
       }
       // This daemon resolves a selected Session with its custodian's credentials

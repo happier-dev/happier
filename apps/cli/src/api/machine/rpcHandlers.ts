@@ -92,6 +92,7 @@ import {
   registerMachineDirectTransferExportRpcHandlers,
   type DirectTransferExportPrepareRequest,
 } from './rpcHandlers.directTransferExports';
+import { registerMachineCliUpdateRpcHandler } from './rpcHandlers.cliUpdate';
 import { registerMachineDiagnosticsRpcHandlers } from './rpcHandlers.diagnostics';
 import { createMachineExecutionRunAgentStartContextResolver } from './resolveExecutionRunAgentStartContext';
 import {
@@ -629,6 +630,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
       ? { activatePurposeBindings: params.deps.activateCapabilitiesPurposeBindings }
       : {}),
   });
+  registerMachineCliUpdateRpcHandler(rpcHandlerManager, hostCapabilities.invokeRpc);
   registerMachineAgentInstallJobRpcHandlers({ rpcHandlerManager, deps: {
     agentIsolation: params.deps?.agentIsolation,
     nativeOperationRuntime: params.deps?.nativeOperationRuntime,

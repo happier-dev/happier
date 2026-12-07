@@ -1,3 +1,4 @@
+import { readMachineDoctorActionReply } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import {
@@ -5,6 +6,7 @@ import {
     HOME_FORGET_ACTION_ID_V1,
     MACHINE_CAPABILITIES_DETECT_ACTION_ID,
     MACHINE_DOCTOR_SNAPSHOT_ACTION_ID,
+    MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1,
     MACHINE_RUN_MARKERS_LIST_ACTION_ID,
     MACHINE_SECURITY_INSPECT_ACTION_ID_V1,
 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
@@ -137,10 +139,19 @@ export function createMachineConnectionActionDeps(options: Readonly<{ runner?: S
         machinePageAction: async ({ actionId, input, context }) => {
             const serverId = input.serverId ?? context.serverId ?? getActiveServerId();
             if (actionId === MACHINE_DOCTOR_SNAPSHOT_ACTION_ID || actionId === MACHINE_SECURITY_INSPECT_ACTION_ID_V1) {
-                return readMachineActionRpcResult(await machineRpcWithServerScope({ machineId: input.machineId,
+                const request = (scope?: 'doctor') => machineRpcWithServerScope({ machineId: input.machineId,
                     serverId, accountId: options.account?.accountId ?? context.runtimeAccountId,
                     method: actionId === MACHINE_SECURITY_INSPECT_ACTION_ID_V1 ? RPC_METHODS.MACHINES_SECURITY_INSPECT : RPC_METHODS.MACHINES_DOCTOR_SNAPSHOT,
-                    payload: input, ...(context.signal ? { signal: context.signal } : {}) }));
+                    payload: scope ? { ...input, scope } : input,
+                    ...(context.signal ? { signal: context.signal } : {}) });
+                return readMachineActionRpcResult(await (actionId === MACHINE_DOCTOR_SNAPSHOT_ACTION_ID
+                    ? readMachineDoctorActionReply(request, context.signal) : request()));
+            }
+            if (actionId === MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1) {
+                return readMachineActionRpcResult(await machineRpcWithServerScope({
+                    machineId: input.machineId, serverId, accountId: options.account?.accountId ?? context.runtimeAccountId,
+                    method: RPC_METHODS.MACHINES_CLI_UPDATE_REMOTE, payload: input, signal: context.signal,
+                }));
             }
             if (actionId === MACHINE_RUN_MARKERS_LIST_ACTION_ID) {
                 return readMachineActionRpcResult(await machineRpcWithServerScope({ machineId: input.machineId,

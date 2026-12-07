@@ -30,7 +30,7 @@ import { HomeConnectAndFocusInputSchema, HomeForgetOnClientInputSchema, HomeSwit
 import { HOME_CONNECT_AND_FOCUS_ACTION_ID_V1, HOME_FORGET_ACTION_ID_V1, isHomeClientSelectionActionId } from '../../specs/machineConnectionActionIdsV1.js';
 import { MachineManagedInstallationRespondInputSchema } from '../../specs/machineConnection.js';
 import type { PersonalHomeCreateInputSchema } from '../../specs/machineConnection.js';
-import { MACHINE_ACTIVITY_LIST_ACTION_ID, MACHINE_DOCTOR_SNAPSHOT_ACTION_ID, MACHINE_PAIRING_CANCEL_ACTION_ID_V1, PERSONAL_HOME_CREATE_ACTION_ID_V1 } from '../../specs/machineConnectionActionIdsV1.js';
+import { MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1, MACHINE_ACTIVITY_LIST_ACTION_ID, MACHINE_DOCTOR_SNAPSHOT_ACTION_ID, MACHINE_PAIRING_CANCEL_ACTION_ID_V1, PERSONAL_HOME_CREATE_ACTION_ID_V1 } from '../../specs/machineConnectionActionIdsV1.js';
 import { MACHINE_SECURITY_INSPECT_ACTION_ID_V1 } from '../../specs/machineConnectionActionIdsV1.js';
 import { MachineAddLocalStartInputSchema } from '../../specs/machineConnection.js';
 import { isMachineTerminalActionId, MACHINE_TERMINAL_ACTION_INPUT_SCHEMAS } from '../../specs/machineTerminal.js';
@@ -345,7 +345,7 @@ export async function dispatchMachineControls3(inv: Pick<CoreInvocation, 'action
           return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
         }
         if (!deps.machinePageAction) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
-        if ((id === MACHINE_DOCTOR_SNAPSHOT_ACTION_ID || id === MACHINE_SECURITY_INSPECT_ACTION_ID_V1) && ctx.externalActionTarget?.kind === 'machine'
+        if ((id === MACHINE_DOCTOR_SNAPSHOT_ACTION_ID || id === MACHINE_SECURITY_INSPECT_ACTION_ID_V1 || id === MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1) && ctx.externalActionTarget?.kind === 'machine'
           && input.machineId !== ctx.externalActionTarget.machineId) {
           return { ok: false, errorCode: 'machine_target_mismatch', error: 'machine_target_mismatch' };
         }

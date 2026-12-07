@@ -1,5 +1,6 @@
+import { readMachineDoctorActionReply } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 import type { CliActionDepsParams } from './types';
-import { MACHINE_CAPABILITIES_DETECT_ACTION_ID, MACHINE_DOCTOR_SNAPSHOT_ACTION_ID, MACHINE_RUN_MARKERS_LIST_ACTION_ID } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
+import { MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1, MACHINE_CAPABILITIES_DETECT_ACTION_ID, MACHINE_DOCTOR_SNAPSHOT_ACTION_ID, MACHINE_RUN_MARKERS_LIST_ACTION_ID } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { MACHINE_SECURITY_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import type { CliMachineActionCall, CliMachineActionServerScopeCurrent } from './machineTransport';
 import axios from '@/api/client/credentialAxios';
@@ -133,11 +134,17 @@ export function createCliMachineActionDeps(
     },
     machinePageAction: async ({ actionId, input, context }) => {
       if (actionId === MACHINE_DOCTOR_SNAPSHOT_ACTION_ID || actionId === MACHINE_SECURITY_INSPECT_ACTION_ID_V1) {
-        return callMachineAction({ machineId: input.machineId, serverId: input.serverId,
+        const request = (scope?: 'doctor') => callMachineAction({ machineId: input.machineId, serverId: input.serverId,
           method: actionId === MACHINE_SECURITY_INSPECT_ACTION_ID_V1 ? RPC_METHODS.MACHINES_SECURITY_INSPECT : RPC_METHODS.MACHINES_DOCTOR_SNAPSHOT,
-          request: input, context,
+          request: scope ? { ...input, scope } : input, context,
           effectActionId: actionId, authority: context.authority, exactMachine: true,
           ...(context.signal ? { signal: context.signal } : {}) });
+        return actionId === MACHINE_DOCTOR_SNAPSHOT_ACTION_ID ? readMachineDoctorActionReply(request, context.signal) : request();
+      }
+      if (actionId === MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1) {
+        return callMachineAction({ machineId: input.machineId, serverId: input.serverId,
+          method: RPC_METHODS.MACHINES_CLI_UPDATE_REMOTE, request: input, context,
+          effectActionId: actionId, authority: context.authority, exactMachine: true, signal: context.signal });
       }
       if (actionId === MACHINE_CAPABILITIES_DETECT_ACTION_ID) {
         const { machineId, serverId } = input;

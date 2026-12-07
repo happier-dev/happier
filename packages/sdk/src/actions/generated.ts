@@ -386,6 +386,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "machines.alwaysOn.enrollment.set",
   "machines.capabilities.install",
   "machines.cli.update",
+  "machines.cli.updateRemote",
   "machines.command.run",
   "machines.daemon.stop",
   "machines.guard.activity.undo",
@@ -974,6 +975,10 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "ui.prompts.picker.apply",
   "ui.prompts.picker.open",
   "ui.prompts.picker.select",
+  "ui.side_chat.close",
+  "ui.side_chat.focus",
+  "ui.side_chat.open",
+  "ui.side_chat.switch",
   "ui.voice_agent.teleport",
   "ui.voice_global.brief.close",
   "ui.voice_global.brief.request",
@@ -2236,6 +2241,7 @@ export type GeneratedActions = Readonly<{
     }> ;
     readonly cli: Readonly<{
       readonly update: (input: PublicActionInputById["machines.cli.update"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.cli.update">>;
+      readonly updateRemote: (input: PublicActionInputById["machines.cli.updateRemote"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.cli.updateRemote">>;
     }> ;
     readonly command: Readonly<{
       readonly run: (input: PublicActionInputById["machines.command.run"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.command.run">>;
@@ -3989,6 +3995,13 @@ export type GeneratedActions = Readonly<{
         readonly select: (input: PublicActionInputById["ui.prompts.picker.select"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"ui.prompts.picker.select">>;
       }> ;
     }> ;
+    readonly sideChat: Readonly<{
+      readonly close: (input: PublicActionInputById["ui.side_chat.close"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"ui.side_chat.close">>;
+      readonly focus: (input: PublicActionInputById["ui.side_chat.focus"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"ui.side_chat.focus">>;
+      readonly list: (input: PublicActionInputById["ui.side_chat.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"ui.side_chat.list">>;
+      readonly open: (input: PublicActionInputById["ui.side_chat.open"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"ui.side_chat.open">>;
+      readonly switch: (input: PublicActionInputById["ui.side_chat.switch"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"ui.side_chat.switch">>;
+    }> ;
     readonly voiceAgent: Readonly<{
       readonly teleport: (input: PublicActionInputById["ui.voice_agent.teleport"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"ui.voice_agent.teleport">>;
     }> ;
@@ -5462,6 +5475,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
       },
       cli: {
         update: (input: PublicActionInputById["machines.cli.update"], options?: ActionExecutionOptions) => execute("machines.cli.update", input, options),
+        updateRemote: (input: PublicActionInputById["machines.cli.updateRemote"], options?: ActionExecutionOptions) => execute("machines.cli.updateRemote", input, options),
       },
       command: {
         run: (input: PublicActionInputById["machines.command.run"], options?: ActionExecutionOptions) => execute("machines.command.run", input, options),
@@ -7214,6 +7228,13 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           open: (input: PublicActionInputById["ui.prompts.picker.open"], options?: ActionExecutionOptions) => execute("ui.prompts.picker.open", input, options),
           select: (input: PublicActionInputById["ui.prompts.picker.select"], options?: ActionExecutionOptions) => execute("ui.prompts.picker.select", input, options),
         },
+      },
+      sideChat: {
+        close: (input: PublicActionInputById["ui.side_chat.close"], options?: ActionExecutionOptions) => execute("ui.side_chat.close", input, options),
+        focus: (input: PublicActionInputById["ui.side_chat.focus"], options?: ActionExecutionOptions) => execute("ui.side_chat.focus", input, options),
+        list: (input: PublicActionInputById["ui.side_chat.list"], options?: ActionExecutionOptions) => execute("ui.side_chat.list", input, options),
+        open: (input: PublicActionInputById["ui.side_chat.open"], options?: ActionExecutionOptions) => execute("ui.side_chat.open", input, options),
+        switch: (input: PublicActionInputById["ui.side_chat.switch"], options?: ActionExecutionOptions) => execute("ui.side_chat.switch", input, options),
       },
       voiceAgent: {
         teleport: (input: PublicActionInputById["ui.voice_agent.teleport"], options?: ActionExecutionOptions) => execute("ui.voice_agent.teleport", input, options),

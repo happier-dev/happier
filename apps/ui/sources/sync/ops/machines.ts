@@ -8,6 +8,7 @@ import type {
     SpawnSessionNonceResolution,
 } from '@happier-dev/protocol/sessions/spawnSessionNonce';
 import { BugReportMachineDiagnosticsSnapshotSchema, MachineDoctorDiagnosticsSnapshotSchema, type BugReportDiagnosticsRequest, type BugReportLogSelection } from '@happier-dev/protocol/bugs/reports/machineDiagnostics';
+import { isMachineDoctorScopeUnsupported } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 import { MACHINE_RPC_POLL_INTERVAL_MS } from './machineRpcPollInterval';
 import { normalizeSpawnSessionNonceResolution, settleSpawnSessionNonce } from '@happier-dev/protocol/sessions/spawnSessionNonce';
 import { RPC_ERROR_CODES, RPC_METHODS, isRpcMethodNotFoundResult } from '@happier-dev/protocol/rpc';
@@ -17,7 +18,7 @@ import { readSpawnSessionRpcTimeoutMsFromEnv } from '../domains/session/spawn/sp
 import { storage } from '../domains/state/storage';
 import { isPlainObject } from './_shared';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
-import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { isRpcMethodNotFoundError, isRpcMethodNotAvailableError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { stopSessionViaDaemonMachineRpc } from './sessionStopStrategy';
 import { getActiveServerAccountScope, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
@@ -422,10 +423,26 @@ export async function machineCollectDoctorDiagnostics(
         ?? readCurrentServerCredentialAccountScopeLifetime(options.serverId)?.scope.accountId;
     const requestOptions = { ...options, accountId };
     const deadline = Date.now() + options.timeoutMs;
+    // The full projection uses the same daemon owner as the Machine Doctor Action.
+    // Predecessors either lack this method or explicitly reject the added scope.
+    try {
+        const response = await machineRpcWithServerScope({
+            ...requestOptions, accountId: accountId ?? null, machineId,
+            method: RPC_METHODS.MACHINES_DOCTOR_SNAPSHOT,
+            payload: { machineId, serverId: options.serverId, scope: 'doctor' },
+        });
+        const parsed = MachineDoctorDiagnosticsSnapshotSchema.safeParse(response);
+        if (parsed.success && parsed.data.doctorSnapshot) return parsed.data.doctorSnapshot;
+        if (!isMachineDoctorScopeUnsupported(response) && !isRpcMethodNotFoundResult(response)) return null;
+    } catch (error) {
+        if (!isRpcMethodNotFoundError(error) && !isRpcMethodNotAvailableError(error) && !isMachineDoctorScopeUnsupported(error)) return null;
+    }
+    const legacyTimeoutMs = deadline - Date.now();
+    if (options.signal?.aborted || legacyTimeoutMs <= 0) return null;
     let response: unknown;
     let errorCode: unknown;
     try {
-        response = await requestMachineDiagnostics(machineId, { scope: 'doctor' }, requestOptions);
+        response = await requestMachineDiagnostics(machineId, { scope: 'doctor' }, { ...requestOptions, timeoutMs: legacyTimeoutMs });
         errorCode = response && typeof response === 'object' && 'errorCode' in response ? response.errorCode : undefined;
     } catch (error) {
         errorCode = readRpcErrorCode(error);

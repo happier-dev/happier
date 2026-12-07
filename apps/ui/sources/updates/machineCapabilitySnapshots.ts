@@ -1,3 +1,4 @@
+import { REMOTE_CLI_UPDATE_SYSTEM_TASK_KIND_V1 } from '@happier-dev/protocol/system/tasks/spec';
 import * as React from 'react';
 import { areSnapshotProjectionsEquivalent, retainIfEqual } from '@/sync/domains/state/structuralSharing';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
@@ -105,5 +106,5 @@ export function readCapabilityResultData(snapshot: MachineCapabilitiesSnapshot |
 export function readRemoteCliUpdateAdvertised(snapshot: MachineCapabilitiesSnapshot | null): boolean | null {
     const data = readCapabilityResultData(snapshot, 'tool.systemTasks');
     if (!data) return null;
-    return Array.isArray(data.kinds) && data.kinds.includes('cli.update.v1');
+    return Array.isArray(data.kinds) && data.kinds.includes(REMOTE_CLI_UPDATE_SYSTEM_TASK_KIND_V1);
 }

@@ -8067,13 +8067,17 @@ mixed 0.2/0.3 stack support or rollback reader.
 
 ### Doctor and Home diagnostics projections (v0.3 development)
 
-The UI requests `scope: 'doctor'` on `bugreport.collectDiagnostics` for
-Machine Doctor, System Status and Diagnosis. The existing daemon admission
-and role-based disclosure apply before returning just `doctorSnapshot`.
-Earlier daemons that ignore the scope return their full response, which the UI
-opens as a Doctor projection. An explicit input-validation refusal permits one
-retry on the same Account within the original timeout, using the original request
-shape. Requests with the original shape still receive the full Bug Report response.
+The Machine Doctor UI and Action request `scope: 'doctor'` on
+`machines.doctor.snapshot`. Its health-only request and response remain
+available to earlier Action callers. The daemon applies filesystem admission
+and the existing role-based Doctor projection to the scoped request.
+If an earlier daemon has no Doctor method or refuses the scoped input, the
+UI uses `bugreport.collectDiagnostics` on the same Account within the original
+timeout. The legacy Doctor scope uses the same collector and role projection
+on current daemons. Earlier daemons that ignore the scope return their full
+Bug Report response, which the UI opens as a Doctor projection. An explicit
+input-validation refusal on that legacy route permits one retry using the
+original Bug Report request shape.
 
 Diagnosis adds `scope=status` to its authenticated GET of
 `/v1/diagnostics/bug-report-snapshot`. A current Home runs the same access

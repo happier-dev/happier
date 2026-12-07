@@ -7,7 +7,7 @@ import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRi
 
 import { readUpdaterAdmission, UPDATER_ADMISSION_FD_ENV } from '@/cli/runtime/update/updaterAdmission';
 
-export const CLI_UPDATE_SYSTEM_TASK_KIND = 'cli.update.v1';
+export { REMOTE_CLI_UPDATE_SYSTEM_TASK_KIND_V1 as CLI_UPDATE_SYSTEM_TASK_KIND } from '@happier-dev/protocol/system/tasks/spec';
 
 /** Start this program detached so it outlives the daemon, with its admission pipe (`spawnDetachedNode`). */
 export type DetachedUpdaterSpawn = (params: Readonly<{

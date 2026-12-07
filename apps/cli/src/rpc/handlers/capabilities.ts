@@ -1,5 +1,5 @@
 import type { CliProbeDependencies, CliProbeRequestContext } from '@/capabilities/probes/agentPreflight';
-import type { RpcHandlerRegistrar } from '@/api/rpc/types';
+import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
 import type { InstalledPluginCapabilityEntryV1 } from '@happier-dev/protocol/capabilities';
 import { createCapabilityChecklists } from '@/capabilities/checklists';
@@ -596,7 +596,9 @@ export function registerCapabilitiesHandlers(
          */
         warmOnRegister?: boolean;
     }> = {},
-): Pick<import('@/capabilities/service').CapabilitiesService, 'invoke'> {
+): Pick<import('@/capabilities/service').CapabilitiesService, 'invoke'> & Readonly<{
+    invokeRpc: (request: CapabilitiesInvokeRequest, context?: RpcHandlerContext) => Promise<CapabilitiesInvokeResponse>;
+}> {
     const admission = dependencies.filesystemEffectAdmission ?? createFilesystemEffectAdmission();
     let servicePromise: Promise<ReturnType<typeof createCapabilitiesService>> | null = null;
     let servicePluginReloadGeneration: number | null = null;
@@ -677,7 +679,7 @@ export function registerCapabilitiesHandlers(
         }
     });
 
-    rpcHandlerManager.registerHandler<CapabilitiesInvokeRequest, CapabilitiesInvokeResponse>(RPC_METHODS.CAPABILITIES_INVOKE, async (data, context) => {
+    async function invokeRpc(data: CapabilitiesInvokeRequest, context?: RpcHandlerContext): Promise<CapabilitiesInvokeResponse> {
         const service = await getService();
         const managed = ManagedInstallationServerOriginV1Schema.safeParse(context?.authorization);
         const response = await service.invoke(
@@ -693,7 +695,8 @@ export function registerCapabilitiesHandlers(
         );
         return context?.machineAdmission?.role === 'use' && data?.id === 'tool.systemTasks'
             ? projectIdentityFreeSystemTaskResponse(response, data.method) : response;
-    });
+    }
+    rpcHandlerManager.registerHandler(RPC_METHODS.CAPABILITIES_INVOKE, invokeRpc);
 
     function effectExecution(method: string, data: unknown,
         context?: import('@/api/rpc/types').RpcHandlerContext): CapabilityEffectExecution {
@@ -755,6 +758,6 @@ export function registerCapabilitiesHandlers(
             return await execute();
         };
     }
-    return { invoke: async (request, context) => (await getService()).invoke(request, context) };
+    return { invokeRpc, invoke: async (request, context) => (await getService()).invoke(request, context) };
 
 }

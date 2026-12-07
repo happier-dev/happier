@@ -370,6 +370,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDecl
   {"actionId":"machines.metadata.update","path":["machines","metadata","update"],"visibility":"canonical","pattern":["machines","metadata","update"]},
   {"actionId":"machines.daemon.stop","path":["machines","daemon","stop"],"visibility":"canonical","pattern":["machines","daemon","stop"]},
   {"actionId":"machines.remove","path":["machines","remove"],"visibility":"canonical","pattern":["machines","remove"]},
+  {"actionId":"machines.cli.updateRemote","path":["machines","cli","update"],"visibility":"canonical","pattern":["machines","cli","update"]},
   {"actionId":"machines.capabilities.install","path":["machines","capabilities","install"],"visibility":"canonical","pattern":["machines","capabilities","install"]},
   {"actionId":"machines.replacement.set","path":["machines","replacement","set"],"visibility":"canonical","pattern":["machines","replacement","set"]},
   {"actionId":"machines.replacement.clear","path":["machines","replacement","clear"],"visibility":"canonical","pattern":["machines","replacement","clear"]},

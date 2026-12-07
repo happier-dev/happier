@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_0812ae71a217b97a, ActionDtoShape_09f37c5c79ff72ba, ActionDtoShape_0bb4e311ac3b0b4a, ActionDtoShape_103e11c72879e016, ActionDtoShape_10fab732fb908174, ActionDtoShape_14d50a2d324f7ad6, ActionDtoShape_16fb9acc9411fc89, ActionDtoShape_1e00cda677c8e326, ActionDtoShape_1eafb77fe1af6783, ActionDtoShape_203f9f5493740f9c, ActionDtoShape_2983a694706de750, ActionDtoShape_2e835d0637e6fa6e, ActionDtoShape_67a511c17c683b6d, ActionDtoShape_6b88f77fbe370482, ActionDtoShape_867615f406d9aa68, ActionDtoShape_86847a7011a05f99, ActionDtoShape_86a72727ea6bcd5e, ActionDtoShape_8cd57edc7896dbe8, ActionDtoShape_945bcd99afe89436, ActionDtoShape_afb582e46612fcd1, ActionDtoShape_b096c57da1710da6, ActionDtoShape_b8634ca7a1b41c3c, ActionDtoShape_b8c38a293e038cdd, ActionDtoShape_babd38950fcc407b, ActionDtoShape_baebcdda3c2ee712, ActionDtoShape_ca15d2ccdd1fb1e4, ActionDtoShape_cbedfff30e60db8b, ActionDtoShape_d4eae54b9b1320d0, ActionDtoShape_ded7596faeff18ca, ActionDtoShape_e300c55ad38f6703, ActionDtoShape_fdb9a9e112dcfd08 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_0812ae71a217b97a, ActionDtoShape_09f37c5c79ff72ba, ActionDtoShape_0bb4e311ac3b0b4a, ActionDtoShape_103e11c72879e016, ActionDtoShape_10fab732fb908174, ActionDtoShape_14d50a2d324f7ad6, ActionDtoShape_16fb9acc9411fc89, ActionDtoShape_1e00cda677c8e326, ActionDtoShape_1eafb77fe1af6783, ActionDtoShape_203f9f5493740f9c, ActionDtoShape_2983a694706de750, ActionDtoShape_2be191103b117fe3, ActionDtoShape_2e835d0637e6fa6e, ActionDtoShape_3a8ae1f519901524, ActionDtoShape_67a511c17c683b6d, ActionDtoShape_6b88f77fbe370482, ActionDtoShape_867615f406d9aa68, ActionDtoShape_86847a7011a05f99, ActionDtoShape_86a72727ea6bcd5e, ActionDtoShape_8cd57edc7896dbe8, ActionDtoShape_945bcd99afe89436, ActionDtoShape_a54f914c5d980d2a, ActionDtoShape_afb582e46612fcd1, ActionDtoShape_b096c57da1710da6, ActionDtoShape_b8634ca7a1b41c3c, ActionDtoShape_b8c38a293e038cdd, ActionDtoShape_babd38950fcc407b, ActionDtoShape_baebcdda3c2ee712, ActionDtoShape_ca15d2ccdd1fb1e4, ActionDtoShape_cbedfff30e60db8b, ActionDtoShape_d4eae54b9b1320d0, ActionDtoShape_ded7596faeff18ca, ActionDtoShape_e300c55ad38f6703, ActionDtoShape_fdb9a9e112dcfd08 } from './pluginActionDtoShapes.generated.js';
 
 export type MachineConnectionActionInputById = {
     readonly "machines.terminal.open": ActionDtoShape_e300c55ad38f6703;
@@ -101,6 +101,7 @@ export type MachineConnectionActionInputById = {
     };
     readonly "machines.daemon.stop": ActionDtoShape_09f37c5c79ff72ba;
     readonly "machines.remove": ActionDtoShape_09f37c5c79ff72ba;
+    readonly "machines.cli.updateRemote": ActionDtoShape_09f37c5c79ff72ba;
     readonly "machines.capabilities.install": {
         capabilityId: `dep.${string}`;
         method: 'install' | 'upgrade';
@@ -385,6 +386,221 @@ export type MachineConnectionActionResultById = {
             running: boolean;
             healthy: boolean | null;
         };
+        doctorSnapshot?: undefined | {
+            capturedAt: string;
+            server: {
+                activeServerId: string;
+                serverUrl: string;
+                publicServerUrl: string;
+                webappUrl: string;
+            };
+            accountId: null | string;
+            settings: {
+                activeServerId: null | string;
+                servers: {
+                    id: string;
+                    name: string;
+                    serverUrl: string;
+                    webappUrl: string;
+                    createdAt: number;
+                    updatedAt: number;
+                    lastUsedAt: number;
+                    publicServerUrl?: string | undefined;
+                }[];
+                knownAccountIds: string[];
+            };
+            daemonStatus?: undefined | {
+                server: {
+                    activeServerId: string;
+                    serverUrl: string;
+                    localServerUrl: null | string;
+                    publicServerUrl: string;
+                    webappUrl: string;
+                    comparableKey: null | string;
+                };
+                daemon: {
+                    running: boolean;
+                    pid: null | number;
+                    httpPort: null | number;
+                    healthy?: boolean | null | undefined;
+                    startedWithCliVersion?: string | undefined;
+                    startedWithPublicReleaseChannel?: 'dev' | 'preview' | 'stable' | null | undefined;
+                    runtimeId?: string | undefined;
+                    startupSource?: string | undefined;
+                    serviceManaged?: boolean | null | undefined;
+                    serviceLabel?: null | string | undefined;
+                };
+                service: {
+                    installed: boolean;
+                    running: boolean;
+                    autostart?: 'at-login' | 'on-demand' | null | undefined;
+                };
+                auth: {
+                    authenticated: boolean;
+                    machineRegistered: boolean;
+                    machineId: null | string;
+                    needsAuth: boolean;
+                    accountId: null | string;
+                    credentialState?: 'invalid' | 'missing' | 'unknown' | 'valid' | undefined;
+                    machineRegistrationState?: 'local-only' | 'no-local-id' | 'server-confirmed' | undefined;
+                    accountLabel?: null | string | undefined;
+                };
+            };
+            resourceVitals?: undefined | {
+                sample: ActionDtoShape_2be191103b117fe3;
+                attention: null | ActionDtoShape_3a8ae1f519901524;
+                self: {
+                    sampledAt: number;
+                    eventLoopBusyFraction: null | number;
+                    rssBytes: number;
+                    heapUsedBytes: number;
+                    heapTotalBytes: number;
+                    activeHandleCount: null | number;
+                    unavailableReason?: 'runtime_not_reported' | undefined;
+                };
+            };
+            installations?: undefined | {
+                happier?: undefined | {
+                    activeInvocation: null | {
+                        path: string;
+                        realPath: null | string;
+                        invokerName: null | string;
+                        ring: 'dev' | 'preview' | 'stable' | null;
+                        version: null | string;
+                        installationId: null | string;
+                    };
+                    installations: {
+                        id: string;
+                        source: 'firstPartyManaged' | 'fromSource' | 'npmGlobal' | 'pathBinary' | 'selfHostManaged' | 'stackManaged' | 'unknown';
+                        components: string[];
+                        ring: 'dev' | 'preview' | 'stable' | null;
+                        version: null | string;
+                        path: string;
+                        realPath: null | string;
+                        shimName: null | string;
+                        onPath: boolean;
+                        managedRoot: null | string;
+                    }[];
+                };
+            };
+            services?: undefined | {
+                happier?: undefined | {
+                    services: {
+                        id: string;
+                        serviceType: string;
+                        platform: 'darwin' | 'linux' | 'win32';
+                        backend: 'launchd' | 'schtasks-system' | 'schtasks-user' | 'systemd-system' | 'systemd-user';
+                        label: string;
+                        verification: 'candidate' | 'verified';
+                        ring: 'dev' | 'preview' | 'stable' | null;
+                        instanceId: null | string;
+                        scope: 'system' | 'user';
+                        definitionPath: string;
+                        executablePath: null | string;
+                        installed: boolean;
+                        running: boolean;
+                        targetMode?: 'default-following' | 'pinned' | undefined;
+                        serverUrl?: null | string | undefined;
+                        publicServerUrl?: null | string | undefined;
+                    }[];
+                };
+            };
+            repairSummary?: undefined | {
+                [x: string]: unknown;
+                schemaVersion?: number | undefined;
+                status?: 'blocked' | 'needs_attention' | 'ok' | 'unknown' | undefined;
+                findingCounts?: undefined | {
+                    total: number;
+                    info?: number | undefined;
+                    warning?: number | undefined;
+                    error?: number | undefined;
+                    actionable?: number | undefined;
+                    autoRepairable?: number | undefined;
+                };
+                findingKinds?: string[] | undefined;
+                generatedAt?: string | undefined;
+            };
+            localRelays?: undefined | {
+                [x: string]: unknown;
+                relays: {
+                    [x: string]: unknown;
+                    id: string;
+                    releaseChannel: 'dev' | 'preview' | 'stable';
+                    relayUrl: null | string;
+                    version: null | string;
+                    installed: boolean;
+                    running: boolean | null;
+                    healthy: boolean | null;
+                    serviceEnabled?: boolean | null | undefined;
+                    port?: null | number | undefined;
+                    installRoot?: null | string | undefined;
+                }[];
+            };
+            automaticStartup?: undefined | {
+                [x: string]: unknown;
+                entries: {
+                    [x: string]: unknown;
+                    id: string;
+                    label: string;
+                    scope: 'system' | 'user';
+                    installed: boolean;
+                    running: boolean | null;
+                    releaseChannel?: 'dev' | 'preview' | 'stable' | null | undefined;
+                    targetMode?: 'default-following' | 'legacy-pinned' | 'pinned' | undefined;
+                    definitionPath?: null | string | undefined;
+                    relayUrl?: null | string | undefined;
+                }[];
+                defaultFollowingCount?: number | undefined;
+                pinnedCount?: number | undefined;
+            };
+            activeStack?: undefined | {
+                [x: string]: unknown;
+                activeServerId: string;
+                relayUrl: string;
+                releaseChannel?: 'dev' | 'preview' | 'stable' | null | undefined;
+                publicRelayUrl?: string | undefined;
+                localRelayUrl?: null | string | undefined;
+                source?: string | undefined;
+            };
+            serviceHealth?: undefined | {
+                [x: string]: unknown;
+                backgroundService?: undefined | {
+                    [x: string]: unknown;
+                    installed: boolean;
+                    running: boolean;
+                    healthy: boolean | null;
+                    serviceLabel?: null | string | undefined;
+                    releaseChannel?: 'dev' | 'preview' | 'stable' | null | undefined;
+                    relayUrl?: null | string | undefined;
+                };
+            };
+            homeTransports?: undefined | {
+                homeServerIdentityId: string;
+                state: 'connected' | 'connecting' | 'disconnected' | 'reconnecting' | 'unavailable' | 'unknown';
+                remoteEndpointId?: string | undefined;
+                effectiveConfiguration?: undefined | {
+                    policy: 'automatic' | 'disabled';
+                    relayUrls: string[];
+                    directAddressCount: number;
+                    relayUrlCount?: number | undefined;
+                    relayUrlsTruncated?: boolean | undefined;
+                };
+                current?: ActionDtoShape_a54f914c5d980d2a;
+                lastKnown?: ActionDtoShape_a54f914c5d980d2a;
+                lastTransitionAtMs?: number | undefined;
+                diagnosticError?: undefined | {
+                    code: string;
+                    atMs: number;
+                    message?: string | undefined;
+                };
+            }[];
+            warnings?: undefined | {
+                code: string;
+                severity: 'error' | 'info' | 'warning';
+                message: string;
+                repairCommands: string[];
+            }[];
+        };
     };
     readonly "machines.activity.list": {
         items: readonly ({
@@ -518,6 +734,9 @@ export type MachineConnectionActionResultById = {
         providerCleanup: 'complete' | 'not_needed';
     } | {
         status: 'revoked' | 'revoked_cleanup_pending';
+    };
+    readonly "machines.cli.updateRemote": {
+        status: 'accepted';
     };
     readonly "machines.capabilities.install": {
         supported: false;

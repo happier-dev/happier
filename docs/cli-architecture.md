@@ -11152,10 +11152,19 @@ reported as stale or dead; Machine RPC readiness remains separately true, false,
 The former diagnostic environment flags no longer bypass Machine sync or Automation worker startup.
 
 In 0.3 development, the `machines.doctor.snapshot` Action reaches the exact
-Machine through its authenticated Home route. The receiving daemon collects
-the existing Doctor snapshot and projects its collection time, daemon health
-and service health at the Action boundary. The full snapshot stays with the
-local diagnostics surface.
+Machine through its authenticated Home route. The Action and the Machine Doctor
+UI read the same role-filtered snapshot. The Action retains collection time,
+daemon health and service health alongside the snapshot. Shared Use receives
+the identity-free projection. Earlier health-only RPC callers retain their
+original response shape.
+
+The Machine-placed `machines.cli.updateRemote` Action uses the installed
+daemon's `cli.update.v1` system task through the existing capability admission.
+It works through CLI, Agent and MCP without an answering Updates view. It takes
+a Machine ID and updates the managed CLI on the Machine's existing release
+channel. An accepted result records updater admission. The Machine publishes
+the activation or rollback outcome in its update facts after reconnecting.
+The existing Updates UI and Action retain their local and managed-guest choices.
 
 The Account-placed `machines.activity.list` Action reads through the Session
 requester's Home and the Account's exact Machine routes. CLI and app adapters

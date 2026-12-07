@@ -2,7 +2,7 @@ import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { HOME_CONNECT_AND_FOCUS_ACTION_ID_V1, HOME_FORGET_ACTION_ID_V1, HOME_SWITCH_ACTION_ID_V1 } from './machineConnectionActionIdsV1.js';
 import { MACHINE_SECURITY_INSPECT_ACTION_ID_V1 } from './machineConnectionActionIdsV1.js';
 import { MachineSecurityInspectInputV1Schema, MachineSecurityInspectResultV1Schema } from '../../machines/security/machineSecurityInspectV1.js';
-import { MACHINE_ADD_SSH_ACTION_IDS, MACHINE_PAGE_ACTION_IDS, MACHINE_DOCTOR_SNAPSHOT_ACTION_ID, MACHINE_ACTIVITY_LIST_ACTION_ID, MACHINE_PAIRING_CANCEL_ACTION_ID_V1, PERSONAL_HOME_CREATE_ACTION_ID_V1 } from './machineConnectionActionIdsV1.js';
+import { MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1, MACHINE_ADD_SSH_ACTION_IDS, MACHINE_PAGE_ACTION_IDS, MACHINE_DOCTOR_SNAPSHOT_ACTION_ID, MACHINE_ACTIVITY_LIST_ACTION_ID, MACHINE_PAIRING_CANCEL_ACTION_ID_V1, PERSONAL_HOME_CREATE_ACTION_ID_V1 } from './machineConnectionActionIdsV1.js';
 export { MACHINE_ADD_SSH_ACTION_IDS, MACHINE_PAGE_ACTION_IDS, MACHINE_MANAGED_INSTALLATION_ACTION_IDS } from './machineConnectionActionIdsV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
@@ -27,6 +27,11 @@ const machineTarget = { serverId: z.optional(id), machineId: id };
 export const MachineDoctorSnapshotActionInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...machineTarget, refresh: z.optional(z.boolean()),
 }));
+/** An omitted scope preserves the original health-only reply for earlier callers. */
+export const MachineDoctorSnapshotRpcInputV1Schema = lazyZodSchema(() =>
+  z.extend(MachineDoctorSnapshotActionInputV1Schema, { scope: z.optional(z.literal('doctor')) }));
+export const MachineCliUpdateRemoteInputV1Schema = lazyZodSchema(() => z.strictObject(machineTarget));
+const MachineCliUpdateRemoteOutputV1Schema = lazyZodSchema(() => z.strictObject({ status: z.literal('accepted') }));
 export const MachineActivityListActionInputV1Schema = lazyZodSchema(() => z.extend(DeploymentActivityQueryV1Schema, {
   serverId: z.optional(id),
 }));
@@ -91,6 +96,7 @@ export const MachineReplacementOutputSchema = lazyZodSchema(() => z.union([
 ]));
 export const MACHINE_PAGE_ACTION_INPUT_SCHEMAS = {
   [MACHINE_DOCTOR_SNAPSHOT_ACTION_ID]: MachineDoctorSnapshotActionInputV1Schema,
+  [MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1]: MachineCliUpdateRemoteInputV1Schema,
   [MACHINE_SECURITY_INSPECT_ACTION_ID_V1]: MachineSecurityInspectInputV1Schema,
   'machines.metadata.update': MachineMetadataUpdateInputSchema,
   'machines.daemon.stop': MachineStopDaemonInputSchema,
@@ -103,6 +109,7 @@ export const MACHINE_PAGE_ACTION_INPUT_SCHEMAS = {
 } as const;
 export const MACHINE_PAGE_ACTION_OUTPUT_SCHEMAS = {
   [MACHINE_DOCTOR_SNAPSHOT_ACTION_ID]: MachineDoctorSnapshotActionResultV1Schema,
+  [MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1]: MachineCliUpdateRemoteOutputV1Schema,
   [MACHINE_SECURITY_INSPECT_ACTION_ID_V1]: MachineSecurityInspectResultV1Schema,
   'machines.runs.list': DaemonExecutionRunListResponseSchema,
   'machines.metadata.update': lazyZodSchema(() => z.strictObject({ version: z.number().check(z.int(), z.nonnegative()) })),
@@ -248,7 +255,7 @@ function createMachineConnectionActionSpecs() {
   },
   {
     id: MACHINE_DOCTOR_SNAPSHOT_ACTION_ID, title: 'Read Machine Doctor',
-    description: 'Read fresh Machine Doctor health for one Machine without logs, paths, or Account identity.',
+    description: 'Read the fresh Machine Doctor snapshot for one Machine. Shared Machine Use omits private inventory and Account identity.',
     approvalPolicy: { agentDefault: 'authority' }, approval: { result: 'required' },
     safety: 'safe', sideEffectClass: 'read', executionPlacement: 'machine', placements: [],
     surfaces: clientSurfaces,
@@ -339,6 +346,21 @@ function createMachineConnectionActionSpecs() {
     projectAccountAuthorityRetirementStatus: projectMachineRemovalRetirementStatus,
     invocationServerIdForInput: actionInputServerId(MACHINE_PAGE_ACTION_INPUT_SCHEMAS['machines.remove'], input => input.serverId),
     inputHints: { fields: [{ path: 'serverId', title: 'Home ID', widget: 'text' }, { path: 'machineId', title: 'Machine ID', widget: 'text', required: true }] },
+  },
+  {
+    id: MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1, title: 'Update Happier CLI on a Machine',
+    description: 'Ask the exact Machine to update its managed Happier CLI on its current release channel. Acceptance means the updater started. The Machine reports activation or rollback after reconnecting.',
+    approval: { result: 'required' }, approvalScope: 'machine', approvalPolicy: { uiConfirmation: 'policy' },
+    confirmVerb: { key: 'common.update', fallback: 'Update' },
+    safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'machine', placements: [],
+    surfaces: clientSurfaces,
+    bindings: { mcpToolName: 'machines_cli_update_remote', rpcMethod: RPC_METHODS.MACHINES_CLI_UPDATE_REMOTE },
+    cli: { acceptsServerId: true, commands: [{ path: ['machines', 'cli', 'update'], visibility: 'canonical' }] },
+    toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
+    inputSchema: MachineCliUpdateRemoteInputV1Schema, outputSchema: MachineCliUpdateRemoteOutputV1Schema,
+    invocationServerIdForInput: actionInputServerId(MachineCliUpdateRemoteInputV1Schema, input => input.serverId),
+    inputHints: { fields: [{ path: 'serverId', title: 'Home ID', widget: 'text' },
+      { path: 'machineId', title: 'Machine ID', widget: 'text', required: true }] },
   },
   {
     id: 'machines.capabilities.install', approval: {result: 'required'}, title: 'Install machine capability',

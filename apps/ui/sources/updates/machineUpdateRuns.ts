@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { SystemTaskResultSchema } from '@happier-dev/protocol/system/tasks/spec';
+import { runRemoteCliUpdateTask } from '@happier-dev/protocol/system/tasks/spec';
 
 import { getInstallablesRegistryEntries } from '@/capabilities/installablesRegistry';
 import { buildMachineUpdateFactsRequest } from '@/capabilities/requests';
@@ -284,60 +284,9 @@ function describeInstallFailure(code: string | undefined): string {
 /** Five minutes: the existing installer invoke budget (`InstallableDepInstaller`). */
 const INSTALL_INVOKE_TIMEOUT_MS = 5 * 60_000;
 
-type RemoteTaskOutcome =
-    | Readonly<{ kind: 'started' }>
-    | Readonly<{ kind: 'failed'; code: string | undefined }>
-    /** The machine stopped answering before the task said whether it admitted the update. */
-    | Readonly<{ kind: 'unknown' }>;
-
-function readTaskOutcome(value: unknown, taskId: string): RemoteTaskOutcome | null {
-    const terminal = SystemTaskResultSchema.safeParse(value);
-    if (!terminal.success || terminal.data.taskId !== taskId) return null;
-    return terminal.data.ok ? { kind: 'started' } : { kind: 'failed', code: terminal.data.error.code };
-}
-
-/**
- * `tool.systemTasks` `start` only returns a task id; the task's own outcome (it started the
- * detached updater, or a named refusal) comes from the task's settlement.
- */
-async function awaitRemoteTaskOutcome(scope: ServerAccountScope, machineId: string, taskId: string): Promise<RemoteTaskOutcome> {
-    const waited = await machineCapabilitiesInvoke(machineId, {
-        id: 'tool.systemTasks',
-        method: 'wait',
-        params: { taskId },
-    }, scope);
-    if (!waited.supported) return { kind: 'unknown' };
-    if (waited.response.ok) return readTaskOutcome(waited.response.result, taskId) ?? { kind: 'unknown' };
-    return waited.response.error.code === 'unsupported-method'
-        ? { kind: 'unknown' }
-        : { kind: 'failed', code: waited.response.error.code };
-}
-
 async function runRemoteCliUpdate(scope: ServerAccountScope, itemId: string, machineId: string, lastUpdateSignature: string): Promise<void> {
     const serverId = scope.serverId;
-    const started = await machineCapabilitiesInvoke(machineId, {
-        id: 'tool.systemTasks',
-        method: 'start',
-        params: { spec: { protocolVersion: 1, kind: 'cli.update.v1', params: {} } },
-    }, scope);
-    if (!started.supported) {
-        // A transport loss may still have reached the machine: unknown (Retry), not a refusal.
-        setRecord(serverId, itemId, {
-            status: 'failed',
-            message: started.reason === 'error' ? t('updates.row.outcomeUnknown') : describeRemoteFailure(undefined),
-        });
-        return;
-    }
-    if (!started.response.ok) {
-        setRecord(serverId, itemId, { status: 'failed', message: describeRemoteFailure(started.response.error.code) });
-        return;
-    }
-    const taskId = (started.response.result as { taskId?: unknown } | null)?.taskId;
-    if (typeof taskId !== 'string' || !taskId) {
-        setRecord(serverId, itemId, { status: 'failed', message: describeRemoteFailure(undefined) });
-        return;
-    }
-    const outcome = await awaitRemoteTaskOutcome(scope, machineId, taskId);
+    const outcome = await runRemoteCliUpdateTask(request => machineCapabilitiesInvoke(machineId, request, scope));
     if (outcome.kind === 'unknown') {
         setRecord(serverId, itemId, { status: 'failed', message: t('updates.row.outcomeUnknown') });
         return;
