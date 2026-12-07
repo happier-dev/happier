@@ -59,7 +59,17 @@ function retainedDomainTeardownFailure() {
             remedy: "Remove this Environment's Domains first, then tear down" },
         failureCause: projectActionFailureCauseV1(new Error('unsupported_action'), 'deployment.teardown.admission') };
 }
-export function projectDeploymentReceiptHeader(row: Receipt) {
+export type DeploymentReceiptHeaderRow = Pick<
+    Receipt,
+    | 'id' | 'environmentId' | 'targetLinkId' | 'revision' | 'operation' | 'state'
+    | 'requestKey' | 'requestedByAccountId' | 'actionOperationId' | 'contentArtifactId'
+    | 'contentHeaderVersion' | 'contentBodyVersion' | 'originRunId' | 'approvalProfileId'
+    | 'acceptedControllerMachineId' | 'acceptedControllerInstallationId'
+    | 'acceptedBuildMachineId' | 'acceptedBuildInstallationId'
+    | 'predecessorDeploymentId' | 'restoreBackupId' | 'rollbackOfDeploymentId'
+    | 'promotedFromDeploymentId' | 'cancelRequestedAt' | 'requestedAt' | 'startedAt' | 'settledAt'
+>;
+export function projectDeploymentReceiptHeader(row: DeploymentReceiptHeaderRow) {
     const acceptedExecution = readDeploymentAcceptedExecution(row);
     return DeploymentReceiptHeaderV1Schema.parse({
         v: 1, id: row.id, environmentId: row.environmentId, targetLinkId: row.targetLinkId, revision: row.revision,

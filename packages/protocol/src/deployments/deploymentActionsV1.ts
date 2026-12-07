@@ -866,6 +866,34 @@ export const DeploymentReceiptListResultV1Schema = lazyZodSchema(() => z.union([
   DeploymentActionFailureV1Schema,
 ]));
 
+export const DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1 = '/v1/deployments/environments/deployments/read-batch' as const;
+/** Batched newest-first receipt headers across selected Environments without private content. */
+export const DeploymentReceiptReadBatchInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...home,
+  environmentIds: z.array(DeploymentIdentifierV1Schema),
+  limitPerEnvironment: z.optional(ProjectSourcesListInputV1Schema.shape.limit),
+  state: z.optional(DeploymentReceiptMetadataV1Schema.shape.state),
+  actorAccountId: z.optional(DeploymentIdentifierV1Schema),
+  requestedAtFromMs: z.optional(DeploymentTimestampV1Schema),
+  requestedAtToMs: z.optional(DeploymentTimestampV1Schema),
+  operation: z.optional(DeploymentReceiptMetadataV1Schema.shape.operation),
+  orderBy: z.optional(z.enum(['requestedAt', 'settledAt'])),
+  inProgressOnly: z.optional(z.literal(true)),
+  attemptsOnly: z.optional(z.literal(true)),
+}));
+export const DeploymentReceiptReadBatchItemV1Schema = lazyZodSchema(() => z.strictObject({
+  environmentId: DeploymentIdentifierV1Schema,
+  items: z.array(DeploymentReceiptHeaderV1Schema),
+  nextCursor: z.nullable(DeploymentIdentifierV1Schema),
+}));
+export const DeploymentReceiptReadBatchResultV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({
+    ok: z.literal(true),
+    results: z.array(DeploymentReceiptReadBatchItemV1Schema),
+  }),
+  DeploymentActionFailureV1Schema,
+]));
+
 /** Admit an entire Home history page before a reader consumes any of its rows. */
 export function decodeDeploymentReceiptHistoryPageV1(value: unknown, environmentId: string) {
   const parsed = DeploymentReceiptListResultV1Schema.safeParse(value);
@@ -1204,6 +1232,9 @@ export async function resolveDeploymentEnvironmentExecutionMachineIdV1(
 }
 
 export type DeploymentReceiptListInputV1 = z.infer<typeof DeploymentReceiptListInputV1Schema>;
+export type DeploymentReceiptReadBatchInputV1 = z.infer<typeof DeploymentReceiptReadBatchInputV1Schema>;
+export type DeploymentReceiptReadBatchItemV1 = z.infer<typeof DeploymentReceiptReadBatchItemV1Schema>;
+export type DeploymentReceiptReadBatchResultV1 = z.infer<typeof DeploymentReceiptReadBatchResultV1Schema>;
 export type DeploymentActionInputV1 = z.infer<typeof DeploymentActionInputSchemasV1[DeploymentTransportActionIdV1]>;
 export type DeploymentActionOutputV1 = z.infer<typeof DeploymentActionOutputSchemasV1[DeploymentTransportActionIdV1]>;
 

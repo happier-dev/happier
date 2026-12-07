@@ -8,9 +8,10 @@ import { DEPLOYMENT_TELEMETRY_ORIGIN_DOMAIN_STATE, deploymentTelemetryCandidateS
 import { type DeploymentReceiptGetResultV1Schema, projectDeploymentControllerAvailabilityV1, hasDeploymentReceiptContentV1,
     type DeploymentEnvironmentAccessInputV1, type DeploymentEnvironmentAccessResultV1, type DeploymentEnvironmentControllerResultV1,
     type DeploymentEnvironmentGetInputV1, type DeploymentEnvironmentGetResultV1, type DeploymentReceiptGetInputV1,
-    type DeploymentEnvironmentListInputV1, type DeploymentReceiptListInputV1, DeploymentStateV1Schema } from '@happier-dev/protocol';
+    type DeploymentEnvironmentListInputV1, type DeploymentReceiptListInputV1, type DeploymentReceiptReadBatchInputV1,
+    type DeploymentReceiptReadBatchResultV1, DeploymentStateV1Schema } from '@happier-dev/protocol';
 import { canTransitionDeploymentV1, projectDeploymentReceiptActivityV1 } from '@happier-dev/deployments/contracts/v1';
-import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
+import { getActivePrismaRuntime, getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
@@ -29,7 +30,7 @@ import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protoco
 import { readCompleteTeardownTargetLinkIdsInTx } from './deploymentDispositionService';
 import { openDeploymentReadCursor, refuseDeploymentReadCursor, sealDeploymentReadCursor } from './deploymentReadCursor';
 import { projectDeploymentListRow, projectDeploymentSourcePresentation } from './deploymentListProjection';
-import { projectDeploymentReceiptHeader, readDeploymentReceiptByRequestKeyInTx } from './deploymentService';
+import { projectDeploymentReceiptHeader, readDeploymentReceiptByRequestKeyInTx, type DeploymentReceiptHeaderRow } from './deploymentService';
 import { readLiveReferencedDeploymentIdsInTx } from './deploymentLiveReferences';
 import { admitDeploymentStoredContentInTx, admitDeploymentStoredContentReadsInTx, admitDeploymentStoredContentsInTx, deploymentContentReference, projectPlainDeploymentStoredContent } from './deploymentStoredContent';
 import { readDeploymentPendingContent } from './deploymentPendingService';
@@ -960,4 +961,234 @@ export async function listDeploymentReceiptsInTx(tx: Tx, actorAccountId: string,
         ? [...await readLiveReferencedDeploymentIdsInTx(tx, environmentId, selected.map(row => row.id))] : undefined;
     return { ok: true as const, items, nextCursor: hasNext ? selected.at(-1)!.id : null,
         ...(liveReferencedDeploymentIds ? { liveReferencedDeploymentIds } : {}) };
+}
+
+type RawDeploymentReceiptRow = Omit<DeploymentReceiptHeaderRow, 'cancelRequestedAt' | 'requestedAt' | 'startedAt' | 'settledAt'> & Readonly<{
+    cancelRequestedAt: Date | string | number | bigint | null;
+    requestedAt: Date | string | number | bigint;
+    startedAt: Date | string | number | bigint | null;
+    settledAt: Date | string | number | bigint | null;
+}>;
+
+const toReceiptDate = (value: Date | string | number | bigint): Date =>
+    value instanceof Date ? value : new Date(typeof value === 'bigint' ? Number(value) : value);
+
+/** Batched newest-first receipt headers across authorized Environments in O(1) SQL queries. */
+export async function readDeploymentReceiptsBatchInTx(
+    tx: Tx,
+    actorAccountId: string,
+    input: DeploymentReceiptReadBatchInputV1,
+    authentication: DeploymentAuthentication = {},
+): Promise<DeploymentReceiptReadBatchResultV1> {
+    const environmentIds = [...new Set(input.environmentIds)];
+    if (!environmentIds.length) return { ok: true as const, results: [] };
+    if (await readCurrentServerIdentityId(process.env, tx) !== input.serverId) {
+        return deploymentFailure('deployment_unavailable', { phase: 'deployment.receipt.batch.server', causeKind: 'server_mismatch' });
+    }
+    const environments = new Map<string, Readonly<{ id: string; projectSourceId: string }>>();
+    for (const ids of portableQueryChunks({ values: environmentIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.deploymentEnvironment.findMany({
+            where: { id: { in: [...ids] } },
+            select: { id: true, projectSourceId: true },
+        });
+        for (const row of rows) environments.set(row.id, row);
+    }
+    if (!environments.size) return { ok: true as const, results: [] };
+
+    const sources = await resolveProjectSourcesAccessInTx(
+        tx,
+        actorAccountId,
+        [...new Set([...environments.values()].map(row => row.projectSourceId))],
+        authentication,
+        { includeDeleted: true },
+    );
+
+    const envIdsNeedingLinkGrants: string[] = [];
+    for (const row of environments.values()) {
+        const source = sources.get(row.projectSourceId);
+        if (!source?.ok || !projectDeploymentSourceAdmission(source).canDeployMember) {
+            envIdsNeedingLinkGrants.push(row.id);
+        }
+    }
+    const envLinkGrantees = envIdsNeedingLinkGrants.length > 0
+        ? await readEnvironmentReceiptLinkGranteesInTx(tx, envIdsNeedingLinkGrants, actorAccountId, authentication)
+        : new Map<string, Map<string, ReadonlySet<string>>>();
+
+    const unsourcedCandidateIds: string[] = [];
+    const unsourcedSourceIds = new Set<string>();
+    for (const environmentId of envIdsNeedingLinkGrants) {
+        const row = environments.get(environmentId)!;
+        if (sources.get(row.projectSourceId)?.ok) continue;
+        const links = envLinkGrantees.get(environmentId);
+        const hasGrant = links !== undefined && [...links.values()].some(accounts => accounts.has(actorAccountId));
+        if (hasGrant) {
+            unsourcedCandidateIds.push(environmentId);
+            unsourcedSourceIds.add(row.projectSourceId);
+        }
+    }
+    const unsourcedCustodies = unsourcedSourceIds.size > 0
+        ? await readProjectSourcesCustodyInTx(tx, [...unsourcedSourceIds], { includeDeleted: true })
+        : new Map<string, unknown>();
+
+    // Missing, malformed, and unauthorized Environments disclose the same absence (omitted from results).
+    const authorizedEnvironments: Array<Readonly<{ environmentId: string; allowedLinkIds: ReadonlySet<string> | undefined }>> = [];
+    const unrestrictedEnvIds: string[] = [];
+    const linkScopedEnvIds: string[] = [];
+    const allowedLinkIdsByEnv = new Map<string, ReadonlySet<string>>();
+    const allAllowedLinkIds = new Set<string>();
+
+    for (const environmentId of environmentIds) {
+        const row = environments.get(environmentId);
+        if (!row) continue;
+        const source = sources.get(row.projectSourceId);
+        if (source?.ok) {
+            const admission = projectDeploymentSourceAdmission(source);
+            if (admission.canDeployMember) {
+                authorizedEnvironments.push({ environmentId, allowedLinkIds: undefined });
+                unrestrictedEnvIds.push(environmentId);
+            } else {
+                const links = envLinkGrantees.get(environmentId);
+                const granted = new Set(links ? [...links].flatMap(([linkId, accounts]) => accounts.has(actorAccountId) ? [linkId] : []) : []);
+                authorizedEnvironments.push({ environmentId, allowedLinkIds: granted });
+                if (granted.size > 0) {
+                    linkScopedEnvIds.push(environmentId);
+                    allowedLinkIdsByEnv.set(environmentId, granted);
+                    for (const linkId of granted) allAllowedLinkIds.add(linkId);
+                }
+            }
+            continue;
+        }
+        if (!unsourcedCustodies.has(row.projectSourceId)) continue;
+        const links = envLinkGrantees.get(environmentId);
+        const granted = new Set(links ? [...links].flatMap(([linkId, accounts]) => accounts.has(actorAccountId) ? [linkId] : []) : []);
+        if (granted.size === 0) continue;
+        authorizedEnvironments.push({ environmentId, allowedLinkIds: granted });
+        linkScopedEnvIds.push(environmentId);
+        allowedLinkIdsByEnv.set(environmentId, granted);
+        for (const linkId of granted) allAllowedLinkIds.add(linkId);
+    }
+
+    if (!authorizedEnvironments.length) return { ok: true as const, results: [] };
+
+    const orderBy = input.orderBy ?? 'requestedAt';
+    const limit = input.inProgressOnly
+        ? 1
+        : Math.min(input.limitPerEnvironment ?? ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ARTIFACT_LIST_PAGE_MAX_ITEMS_V1);
+    const takePerEnv = input.inProgressOnly ? 1 : limit + 1;
+
+    const { sql, raw, join, empty } = getActivePrismaRuntime();
+    const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'sqlite'));
+    const quote = dialect === 'mysql' ? '`' : '"';
+    const col = (name: string) => raw(`${quote}${name}${quote}`);
+    const tbl = col('Deployment');
+    const inProgressStates = input.inProgressOnly ? deploymentInProgressStates() : [];
+    const fromDate = input.requestedAtFromMs !== undefined ? new Date(input.requestedAtFromMs) : undefined;
+    const toDate = input.requestedAtToMs !== undefined ? new Date(input.requestedAtToMs) : undefined;
+    const fixedBindings = 1 // takePerEnv
+        + (input.state !== undefined ? 1 : 0)
+        + (input.attemptsOnly ? 1 : 0)
+        + (input.actorAccountId !== undefined ? 1 : 0)
+        + (fromDate !== undefined ? 1 : 0)
+        + (toDate !== undefined ? 1 : 0)
+        + (input.operation !== undefined ? 1 : 0)
+        + inProgressStates.length;
+
+    const orderClause = orderBy === 'settledAt'
+        ? sql`${col('settledAt')} DESC, ${col('id')} DESC`
+        : sql`${col('requestedAt')} DESC, ${col('id')} DESC`;
+    const filterClauses = sql`
+        ${input.state !== undefined ? sql`AND ${col('state')} = ${input.state}` : empty}
+        ${input.attemptsOnly ? sql`AND ${col('state')} <> ${DEPLOYMENT_SKIPPED_STATE_V1}` : empty}
+        ${input.actorAccountId !== undefined ? sql`AND ${col('requestedByAccountId')} = ${input.actorAccountId}` : empty}
+        ${fromDate !== undefined ? sql`AND ${col('requestedAt')} >= ${fromDate}` : empty}
+        ${toDate !== undefined ? sql`AND ${col('requestedAt')} < ${toDate}` : empty}
+        ${input.operation !== undefined ? sql`AND ${col('operation')} = ${input.operation}` : empty}
+        ${input.inProgressOnly ? sql`AND ${col('state')} IN (${join([...inProgressStates])})` : empty}
+        ${orderBy === 'settledAt' && !input.inProgressOnly ? sql`AND ${col('settledAt')} IS NOT NULL` : empty}
+    `;
+
+    const rowsByEnvironment = new Map<string, DeploymentReceiptHeaderRow[]>();
+    const appendRows = (rawRows: readonly RawDeploymentReceiptRow[], enforceLinkGrant: boolean) => {
+        for (const rawRow of rawRows) {
+            if (enforceLinkGrant && !allowedLinkIdsByEnv.get(rawRow.environmentId)?.has(rawRow.targetLinkId)) continue;
+            const normalized: DeploymentReceiptHeaderRow = {
+                ...rawRow,
+                cancelRequestedAt: rawRow.cancelRequestedAt === null ? null : toReceiptDate(rawRow.cancelRequestedAt),
+                requestedAt: toReceiptDate(rawRow.requestedAt),
+                startedAt: rawRow.startedAt === null ? null : toReceiptDate(rawRow.startedAt),
+                settledAt: rawRow.settledAt === null ? null : toReceiptDate(rawRow.settledAt),
+            };
+            const list = rowsByEnvironment.get(normalized.environmentId);
+            if (list) list.push(normalized);
+            else rowsByEnvironment.set(normalized.environmentId, [normalized]);
+        }
+    };
+
+    const queryChunk = async (envIds: readonly string[], linkIds?: readonly string[]) => {
+        const rows = await tx.$queryRaw<RawDeploymentReceiptRow[]>(sql`
+            SELECT ranked.${col('id')}, ranked.${col('environmentId')}, ranked.${col('targetLinkId')},
+                ranked.${col('revision')}, ranked.${col('operation')}, ranked.${col('state')},
+                ranked.${col('requestKey')}, ranked.${col('requestedByAccountId')}, ranked.${col('actionOperationId')},
+                ranked.${col('contentArtifactId')}, ranked.${col('contentHeaderVersion')}, ranked.${col('contentBodyVersion')},
+                ranked.${col('originRunId')}, ranked.${col('approvalProfileId')},
+                ranked.${col('acceptedControllerMachineId')}, ranked.${col('acceptedControllerInstallationId')},
+                ranked.${col('acceptedBuildMachineId')}, ranked.${col('acceptedBuildInstallationId')},
+                ranked.${col('predecessorDeploymentId')}, ranked.${col('restoreBackupId')},
+                ranked.${col('rollbackOfDeploymentId')}, ranked.${col('promotedFromDeploymentId')},
+                ranked.${col('cancelRequestedAt')}, ranked.${col('requestedAt')},
+                ranked.${col('startedAt')}, ranked.${col('settledAt')}
+            FROM (
+                SELECT ${col('id')}, ${col('environmentId')}, ${col('targetLinkId')},
+                    ${col('revision')}, ${col('operation')}, ${col('state')},
+                    ${col('requestKey')}, ${col('requestedByAccountId')}, ${col('actionOperationId')},
+                    ${col('contentArtifactId')}, ${col('contentHeaderVersion')}, ${col('contentBodyVersion')},
+                    ${col('originRunId')}, ${col('approvalProfileId')},
+                    ${col('acceptedControllerMachineId')}, ${col('acceptedControllerInstallationId')},
+                    ${col('acceptedBuildMachineId')}, ${col('acceptedBuildInstallationId')},
+                    ${col('predecessorDeploymentId')}, ${col('restoreBackupId')},
+                    ${col('rollbackOfDeploymentId')}, ${col('promotedFromDeploymentId')},
+                    ${col('cancelRequestedAt')}, ${col('requestedAt')},
+                    ${col('startedAt')}, ${col('settledAt')},
+                    ROW_NUMBER() OVER (PARTITION BY ${col('environmentId')} ORDER BY ${orderClause}) AS env_rank
+                FROM ${tbl}
+                WHERE ${col('environmentId')} IN (${join([...envIds])})
+                    ${linkIds ? sql`AND ${col('targetLinkId')} IN (${join([...linkIds])})` : empty}
+                    ${filterClauses}
+            ) ranked
+            WHERE ranked.env_rank <= ${takePerEnv}
+            ORDER BY ranked.${col('environmentId')} ASC, ranked.env_rank ASC
+        `);
+        appendRows(rows, linkIds !== undefined);
+    };
+
+    for (const chunk of portableQueryChunks({ values: unrestrictedEnvIds, bindingsPerValue: 1, fixedBindings })) {
+        await queryChunk(chunk);
+    }
+    if (linkScopedEnvIds.length > 0 && allAllowedLinkIds.size > 0) {
+        const linkList = [...allAllowedLinkIds];
+        for (const envChunk of portableQueryChunks({ values: linkScopedEnvIds, bindingsPerValue: 1, fixedBindings: fixedBindings + Math.min(linkList.length, 50) })) {
+            const scopedLinks = [...new Set(envChunk.flatMap(envId => [...(allowedLinkIdsByEnv.get(envId) ?? [])]))];
+            if (!scopedLinks.length) continue;
+            for (const linkChunk of portableQueryChunks({ values: scopedLinks, bindingsPerValue: 1, fixedBindings: fixedBindings + envChunk.length })) {
+                await queryChunk(envChunk, linkChunk);
+            }
+        }
+    }
+
+    const results = authorizedEnvironments.map(({ environmentId }) => {
+        const rows = rowsByEnvironment.get(environmentId) ?? [];
+        const hasNext = !input.inProgressOnly && rows.length > limit;
+        const selected = rows.slice(0, limit);
+        const items = selected.flatMap(row => {
+            const projected = projectDeploymentListRow(() => projectDeploymentReceiptHeader(row));
+            return projected ? [projected] : [];
+        });
+        return {
+            environmentId,
+            items,
+            nextCursor: hasNext ? selected.at(-1)!.id : null,
+        };
+    });
+
+    return { ok: true as const, results };
 }

@@ -32,6 +32,8 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
+import { readDeploymentReceiptsBatch, type ReadDeploymentReceiptsBatchParams } from '@/sync/api/deployments/deploymentReceiptsBatchApi';
+import type { DeploymentReceiptReadBatchItemV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { HappyError } from '@/utils/errors/errors';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
@@ -196,6 +198,9 @@ type UiDeploymentReadTransport = Omit<DeploymentReadTransportV1, 'readEnvironmen
     listEnvironmentHeaders: (scope: DeploymentReadScopeV1,
         query: Omit<Parameters<DeploymentReadTransportV1['listEnvironments']>[1], 'includeDatabaseMoveCandidates'>,
         options: DeploymentReadOptionsV1) => Promise<DeploymentReadResultV1<DeploymentEnvironmentHeaderPage>>;
+    listReceiptHeadersBatch: (scope: DeploymentReadScopeV1,
+        query: Omit<ReadDeploymentReceiptsBatchParams, 'account' | 'signal'>,
+        options: DeploymentReadOptionsV1) => Promise<DeploymentReadResultV1<readonly DeploymentReceiptReadBatchItemV1[]>>;
     openReceiptHeaders: (scope: DeploymentReadScopeV1,
         receipts: readonly DeploymentReceiptHeaderV1[],
         options: DeploymentReadOptionsV1) => Promise<DeploymentReadResultV1<ReturnType<typeof projectDeploymentReceiptHistoryPageV1>>>;
@@ -1161,6 +1166,13 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                 return { ok: true, value: { items: page.items, nextCursor: page.nextCursor,
                     ...(page.currentDeployments === undefined ? {} : { currentDeployments: page.currentDeployments }),
                     ...(page.coverage === undefined ? {} : { coverage: page.coverage }) } };
+            }),
+        listReceiptHeadersBatch: (scope, query, options) => query.environmentIds.length === 0
+            ? Promise.resolve({ ok: true, value: [] })
+            : scoped(scope, options, async account => {
+                const batch = await readDeploymentReceiptsBatch({ ...query, account, signal: options.signal });
+                if (!batch.ok) return failure(batch.error);
+                return { ok: true, value: batch.results };
             }),
         openReceiptHeaders: (scope, receipts, options) => receipts.length === 0
             ? Promise.resolve({ ok: true, value: { ok: true, items: [], nextCursor: null } })

@@ -17,6 +17,7 @@ import {
     DeploymentPendingCancelInputV1Schema, DeploymentEnvironmentCreateResultV1Schema,
     DeploymentTimestampV1Schema,
     DeploymentTelemetryAssignmentsInputV1Schema, DeploymentTelemetryAssignmentsV1Schema,
+    DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1, DeploymentReceiptReadBatchInputV1Schema, DeploymentReceiptReadBatchResultV1Schema,
 } from '@happier-dev/protocol';
 import { DeploymentDeployStorageInputV1Schema, DeploymentRollbackStorageInputV1Schema, DeploymentHostedTargetLinkInputV1Schema,
     DeploymentTargetLinkInputV1Schema, DeploymentTargetLinkStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -45,7 +46,7 @@ import { promoteDeploymentInTx } from '@/app/deployments/deploymentPromotionServ
 import { readDeploymentExecutionBindingFromRequest, readDeploymentExecutionEffectFromRequest } from '@/app/deployments/deploymentAcceptedExecution';
 import { readDeploymentEnvironmentInTx, readDeploymentReceiptInTx, readDeploymentEnvironmentAccessInTx, readDeploymentApprovalEnvironmentInTx,
     readDeploymentEnvironmentControllerInTx,
-    listDeploymentEnvironmentsInTx, listDeploymentReceiptsInTx, readDeploymentMachineReferencesInTx, readDeploymentTelemetryAssignmentsInTx } from '@/app/deployments/deploymentReadService';
+    listDeploymentEnvironmentsInTx, listDeploymentReceiptsInTx, readDeploymentReceiptsBatchInTx, readDeploymentMachineReferencesInTx, readDeploymentTelemetryAssignmentsInTx } from '@/app/deployments/deploymentReadService';
 import type { Fastify } from '../../types';
 import { registerEnvironmentSecretLaunchAdmissionRoute } from './environmentSecretLaunchAdmissionRoute';
 import { registerDeploymentDomainRoutes } from './deploymentDomainRoutes';
@@ -68,7 +69,8 @@ function status(result: { ok: boolean; error?: string }) {
         : result.error === 'deployment_access_denied' ? 403
         : result.error === 'deployment_conflict' || result.error === 'telemetry_bearer_in_use'
             || result.error === 'deployment_in_progress' || result.error === 'deployment_preview_not_enrolled'
-            || result.error === 'deployment_content_unavailable' || result.error === 'deployment_teardown_required' ? 409
+            || result.error === 'deployment_content_unavailable' || result.error === 'deployment_teardown_required'
+            || result.error === 'managed_server_limit' ? 409
         : result.error === 'machine_unavailable' || result.error === 'plan_config_unavailable' ? 503 : result.error === 'quota_exceeded' || result.error === 'hosted_ingress_events_limit' ? 413 : 400;
 }
 
@@ -440,6 +442,15 @@ export function registerDeploymentRoutes(app: Fastify): void {
         }));
         if (binding?.actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1 && stopAccepted && result.ok)
             reply.header(DEPLOYMENT_STOP_ACCEPTED_HEADER_V1, '1');
+        return reply.code(status(result)).send(result);
+    });
+    app.post(DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1, {
+        preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
+        schema: { body: DeploymentReceiptReadBatchInputV1Schema, response: responses(DeploymentReceiptReadBatchResultV1Schema) },
+    }, async (request, reply) => {
+        if (request.validationError) return reply.code(400).send(invalid);
+        const result = await inReadSnapshot(tx => readDeploymentReceiptsBatchInTx(tx, request.userId, request.body,
+            readTeamOperationAuthenticationFromRequest(request)));
         return reply.code(status(result)).send(result);
     });
     app.get('/v1/deployments/environments/:environmentId/deployments', { preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
