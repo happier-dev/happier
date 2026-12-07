@@ -103,8 +103,14 @@ export async function observeMachineAliveFromSocket(input: Readonly<{
     if (!socket.connected) return;
     const projectedActivity = input.continuingBeat
         ? ManagedActivityPresenceV1Schema.safeParse(input.managedActivity) : null;
+    const managedActivity = projectedActivity?.success ? projectedActivity.data : null;
+    // Both daemon timestamps share one clock. Preserve their elapsed idle time,
+    // while storing the anchor on the Home clock used by hosted retention.
+    const serverActivity = managedActivity?.kind === 'idle'
+        ? { kind: 'idle' as const, since: timestamp - Math.max(0, input.timestamp - managedActivity.since) }
+        : managedActivity;
     const presence = await recordMachineAlive({ accountId: userId, machineId, timestamp,
-        managedActivity: projectedActivity?.success ? projectedActivity.data : null,
+        managedActivity: serverActivity,
     }, async (tx, machine) => {
         // A disconnect cancels locally while waiting for the recovery lock.
         if (!socket.connected) return null;

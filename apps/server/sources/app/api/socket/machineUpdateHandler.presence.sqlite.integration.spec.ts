@@ -549,6 +549,43 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
         }
     });
 
+    it.each([-3_600_000, 3_600_000])('anchors idle activity to Home time when the daemon clock differs by %i ms', async clockSkew => {
+        const owner = await db.account.create({ data: { publicKey: `presence-clock-${randomUUID()}`, encryptionMode: 'plain' } });
+        const machine = await createMachine(owner.id);
+        const socket = createFakeSocket({ data: { clientType: 'machine-scoped', machineId: machine.id,
+            [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: machine.installationId } });
+        const base = Date.now();
+        const now = vi.spyOn(Date, 'now').mockReturnValue(base);
+        try {
+            await observeMachineAliveFromSocket({ userId: owner.id, socket: socket as unknown as Socket,
+                timestamp: base + clockSkew, continuingBeat: false });
+            await observeMachineAliveFromSocket({ userId: owner.id, socket: socket as unknown as Socket,
+                timestamp: base + clockSkew, continuingBeat: true,
+                managedActivity: { kind: 'idle', since: base + clockSkew - 60_000 } });
+            expect((await db.machine.findUniqueOrThrow({ where: { id: machine.id } })).managedActivityIdleSince)
+                .toEqual(new Date(base - 60_000));
+
+            // A later beat with different network delay must retain the first Home-time anchor.
+            now.mockReturnValue(base + 20_000);
+            await observeMachineAliveFromSocket({ userId: owner.id, socket: socket as unknown as Socket,
+                timestamp: base + clockSkew + 15_000, continuingBeat: true,
+                managedActivity: { kind: 'idle', since: base + clockSkew - 60_000 } });
+            expect((await db.machine.findUniqueOrThrow({ where: { id: machine.id } })).managedActivityIdleSince)
+                .toEqual(new Date(base - 60_000));
+
+            now.mockReturnValue(base + 30_000);
+            await observeMachineAliveFromSocket({ userId: owner.id, socket: socket as unknown as Socket,
+                timestamp: base + clockSkew + 30_000, continuingBeat: true,
+                managedActivity: { kind: 'busy' } });
+            now.mockReturnValue(base + 40_000);
+            await observeMachineAliveFromSocket({ userId: owner.id, socket: socket as unknown as Socket,
+                timestamp: base + clockSkew + 40_000, continuingBeat: true,
+                managedActivity: { kind: 'idle', since: base + clockSkew + 35_000 } });
+            expect((await db.machine.findUniqueOrThrow({ where: { id: machine.id } })).managedActivityIdleSince)
+                .toEqual(new Date(base + 35_000));
+        } finally { now.mockRestore(); }
+    });
+
     it.each(['all', 'api-memory', 'api-redis', 'all-redis'] as const)('commits each admitted observation before returning and expires at its actual 60-second deadline (%s)', async mode => {
         const redis = mode.endsWith('redis') ? await resolveRedisAdapterValidationRedisUrl({ env: {} }) : null;
         redisMemory = redis?.redisMemory ?? null;

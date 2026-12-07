@@ -58,8 +58,11 @@ export async function persistMachinePresence(
         return await tx.$executeRaw`
             UPDATE "Machine" SET "lastActiveAt" = CAST(${utcObservation} AS timestamp), "active" = true
                 ${presence.managedActivity === undefined ? prismaRuntime.empty : prismaRuntime.sql`,
-                    "managedActivityKind" = ${activityKind},
-                    "managedActivityIdleSince" = ${activityIdleSince === null ? null : activityIdleSince.toISOString()}::timestamp`}
+                    "managedActivityIdleSince" = CASE WHEN ${activityKind} = 'idle'
+                        AND "managedActivityKind" = 'idle' AND "managedActivityIdleSince" IS NOT NULL
+                        THEN "managedActivityIdleSince"
+                        ELSE ${activityIdleSince === null ? null : activityIdleSince.toISOString()}::timestamp END,
+                    "managedActivityKind" = ${activityKind}`}
             WHERE "accountId" = ${presence.accountId} AND "id" = ${presence.machineId}
                 AND "revokedAt" IS NULL AND "replacedByMachineId" IS NULL
                 AND "lastActiveAt" <= CAST(${utcObservation} AS timestamp)
@@ -70,7 +73,10 @@ export async function persistMachinePresence(
         return await tx.$executeRaw`
             UPDATE \`Machine\` SET \`lastActiveAt\` = ${lastActiveAt}, \`active\` = true
                 ${presence.managedActivity === undefined ? prismaRuntime.empty : prismaRuntime.sql`,
-                    \`managedActivityKind\` = ${activityKind}, \`managedActivityIdleSince\` = ${activityIdleSince}`}
+                    \`managedActivityIdleSince\` = CASE WHEN ${activityKind} = 'idle'
+                        AND \`managedActivityKind\` = 'idle' AND \`managedActivityIdleSince\` IS NOT NULL
+                        THEN \`managedActivityIdleSince\` ELSE ${activityIdleSince} END,
+                    \`managedActivityKind\` = ${activityKind}`}
             WHERE \`accountId\` = ${presence.accountId} AND \`id\` = ${presence.machineId}
                 AND \`revokedAt\` IS NULL AND \`replacedByMachineId\` IS NULL
                 AND \`lastActiveAt\` <= ${lastActiveAt}
@@ -81,7 +87,10 @@ export async function persistMachinePresence(
         return await tx.$executeRaw`
             UPDATE "Machine" SET "lastActiveAt" = ${lastActiveAt}, "active" = true
                 ${presence.managedActivity === undefined ? prismaRuntime.empty : prismaRuntime.sql`,
-                    "managedActivityKind" = ${activityKind}, "managedActivityIdleSince" = ${activityIdleSince}`}
+                    "managedActivityIdleSince" = CASE WHEN ${activityKind} = 'idle'
+                        AND "managedActivityKind" = 'idle' AND "managedActivityIdleSince" IS NOT NULL
+                        THEN "managedActivityIdleSince" ELSE ${activityIdleSince} END,
+                    "managedActivityKind" = ${activityKind}`}
             WHERE "accountId" = ${presence.accountId} AND "id" = ${presence.machineId}
                 AND "revokedAt" IS NULL AND "replacedByMachineId" IS NULL
                 AND "lastActiveAt" <= ${lastActiveAt}
