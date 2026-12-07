@@ -3951,11 +3951,27 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         const proof = { binding: authorization.binding, effectiveAuthority: 'present_user' as const,
             effectActionId: actionId, sessionRpcTarget: { sessionId, machineId: target.machineId } };
         await expect(admitSessionRpc({ ...admission, verifiedExternalAction: proof })).resolves.toMatchObject({ status: 'allowed' });
-        await expect(admitSessionRpc(admission)).resolves.toMatchObject({ status: 'unavailable' });
+        // A terminal sign-in is a person-class credential that keeps its fixed automation floor.
+        const terminalBinding = { ...authorization.binding, authentication: { kind: 'terminal' as const, tokenEpoch: 1 } };
+        await expect(admitSessionRpc({ ...admission, verifiedExternalAction: { ...proof, binding: terminalBinding,
+            effectiveAuthority: 'account_automation' } })).resolves.toMatchObject({ status: 'allowed' });
+        await expect(admitSessionRpc(admission)).resolves.toEqual({ status: 'unavailable' });
+        const presentUserRequired = { status: 'unavailable', refusal: 'present_user_required' };
+        // An Account credential narrowed to automation attributes an agent or plugin, not the person.
         await expect(admitSessionRpc({ ...admission, verifiedExternalAction: { ...proof, effectiveAuthority: 'account_automation' } }))
-            .resolves.toMatchObject({ status: 'unavailable' });
+            .resolves.toEqual(presentUserRequired);
+        const sessionActionOrigin = { v: 1, caller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 },
+            sourceTurnId: 'agent-turn', callerPermissionMode: 'read-only', workspaceWrites: 'deny', requestId: 'side-question-control' } as const;
+        await expect(admitSessionRpc({ ...admission, verifiedExternalAction: { ...proof, effectiveAuthority: 'account_automation',
+            binding: { ...terminalBinding, sessionActionOrigin } } })).resolves.toEqual(presentUserRequired);
+        const apiTokenPrincipal = { accountId: 'user-1', principalId: 'user-1', credentialId: '00000000-0000-4000-8000-000000000002',
+            authority: 'account_automation' as const, expiresAt: null, parentTokenId: null, embedConfig: null,
+            grant: { v: 1 as const, actions: { families: [], ids: [actionId] }, targets: { sessions: [sessionId], machines: [] },
+                approve: false, origins: [], models: null, permissionModes: null, create: null } };
+        await expect(admitSessionRpc({ ...admission, viewerPrincipal: apiTokenPrincipal, verifiedExternalAction: proof }))
+            .resolves.toEqual(presentUserRequired);
         await expect(admitSessionRpc({ ...admission, actorAccountId: 'another-member', verifiedExternalAction: proof }))
-            .resolves.toMatchObject({ status: 'unavailable' });
+            .resolves.toEqual({ status: 'unavailable' });
         await expect(admitSessionRpc({ ...admission, verifiedExternalAction: { ...proof, effectActionId: 'execution.run.cancel_turn' } }))
             .resolves.toMatchObject({ status: 'unavailable' });
     });

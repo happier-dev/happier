@@ -142,7 +142,9 @@ import { readSocketRoomSnapshot } from '../socketRoomDiscovery';
 import { readRegisteredRpcTargetPresence } from './rpcTargetDiscovery';
 import { resolveSessionBrowserRpcCapabilityV1, type SocketRpcSessionBrowserAuthorizationContext } from '@happier-dev/protocol/socketRpc';
 import { resolveSessionBrowserAdmission } from './sessionBrowserAdmission';
-import { admitSessionRpc } from './admitSessionRpc';
+import { admitSessionRpc, type SessionRpcAdmissionDecision } from './admitSessionRpc';
+
+type SessionRpcCredentialRefusal = Extract<SessionRpcAdmissionDecision, { refusal: unknown }>['refusal'];
 
 const MAX_RPC_METHOD_NAME_LENGTH = 512;
 const MACHINE_VISIBLE_CLIENT_RPC_METHODS = new Set<string>([
@@ -743,7 +745,7 @@ function writeSocketRegisteredRpcMethods(socket: Socket, methods: ReadonlySet<st
 type RpcExecutionRefusalReason = ExternalActionAuthorizationRefusalPhase | 'deployment_archive_sender' | 'execution_sender';
 
 function buildForbiddenRpcResponse(
-    reason?: MachineAccessRefusalCode, phase?: string, nativeErrorReason?: RpcExecutionRefusalReason,
+    reason?: MachineAccessRefusalCode | SessionRpcCredentialRefusal, phase?: string, nativeErrorReason?: RpcExecutionRefusalReason,
     machineAvailabilityDiagnostic?: MachineAvailabilityDiagnosticV1,
 ): Readonly<{
     ok: false; error: string; errorCode: string; failureCause?: ActionFailureCauseV1; effectAttempted?: false;
@@ -2006,8 +2008,10 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         durationMs: Date.now() - startedAt,
                         result: "error",
                     });
-                    callback?.(buildSessionAccessRpcRefusal(decision.status, sessionAuthorization.method === RPC_METHODS.STOP_SESSION
-                        ? "rpc.admission.session_access" : undefined));
+                    callback?.('refusal' in decision
+                        ? buildForbiddenRpcResponse(decision.refusal, "rpc.admission.session_credential")
+                        : buildSessionAccessRpcRefusal(decision.status, sessionAuthorization.method === RPC_METHODS.STOP_SESSION
+                            ? "rpc.admission.session_access" : undefined));
                     return;
                 }
                 if (sessionAuthorization.routeToSessionOwnerDaemon) {

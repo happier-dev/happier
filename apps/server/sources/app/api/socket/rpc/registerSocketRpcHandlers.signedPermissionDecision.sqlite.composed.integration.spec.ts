@@ -292,6 +292,29 @@ describe('signed Session permission decision RPC admission', () => {
     },
   );
 
+  it('routes the Session owner\'s terminal-signed Side Question start and refuses it after revocation or Machine withdrawal', async () => {
+    // A CLI sign-in is a terminal credential: person-class, with its fixed automation floor.
+    const f = await fixture('terminal', 'execution.run.start');
+    const admitted = vi.fn();
+    await triggerSocketHandler(f.caller, SOCKET_RPC_EVENTS.CALL, f.signedPacket(), admitted);
+    expect(admitted).toHaveBeenCalledWith({ ok: true, result: { ok: true } });
+    expect(f.forwarded.map(packet => packet.method)).toEqual([`${f.session.id}:${SESSION_RPC_METHODS.SIDE_QUESTION_START_V1}`]);
+
+    await db.accessKey.deleteMany({ where: { sessionId: f.session.id } });
+    const withdrawn = vi.fn();
+    await triggerSocketHandler(f.caller, SOCKET_RPC_EVENTS.CALL, f.signedPacket(), withdrawn);
+    expect(withdrawn).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: 'RPC_FORBIDDEN' }));
+
+    expect(f.forwarded).toHaveLength(1);
+
+    const g = await fixture('terminal', 'execution.run.start');
+    await db.account.update({ where: { id: g.account.id }, data: { tokenEpoch: { increment: 1 } } });
+    const revoked = vi.fn();
+    await triggerSocketHandler(g.caller, SOCKET_RPC_EVENTS.CALL, g.signedPacket(), revoked);
+    expect(revoked).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
+    expect(g.forwarded).toEqual([]);
+  });
+
   it.each(['present_user', 'terminal'] as const)(
     'routes the approved %s replay to the Session publisher once',
     async (requester) => {
