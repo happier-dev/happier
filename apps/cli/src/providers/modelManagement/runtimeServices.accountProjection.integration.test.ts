@@ -23,7 +23,6 @@ import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/provide
 import { createAccountScopedProviderModelProjectionReader } from './remoteProjection';
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
-import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createMachineSharedProviderGatewayResolver } from '@/daemon/machine/bootstrapMachineSyncRuntime';
 import { createRuntimeProviderServices } from '@/providers/probe/runtimeServices';
@@ -638,7 +637,7 @@ it('reports missing packaged Agent factory activation as internal failure in bot
   } finally { await fixture.cleanup(); }
 });
 
-it('admits a cold peer catalog through the real hub projection before optional history cleanup', () => withConfiguredDaemonTestHome({ prefix: 'cold-peer-catalog-' }, async ({ homeDir }) => {
+it('admits a cold peer through the real hub without scanning history when there is no legacy source', () => withConfiguredDaemonTestHome({ prefix: 'cold-peer-catalog-' }, async ({ homeDir }) => {
   const fixture = await createManagedRunLaunchFixture({ physicalGateway: true, probeCatalog: true,
     directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
     controller: pluginReloadController, catalogModels: [{ id: 'peer-only-probed', connectedAccountPurposes: [{
@@ -686,22 +685,19 @@ it('admits a cold peer catalog through the real hub projection before optional h
     });
     const modelSelection = { v: 1 as const, updatedAt: 1, ref: { agentTargetKey: fixture.agentTargetKey,
       providerConnectionId: ProviderConnectionIdSchema.parse('run-gateway'), modelId: 'peer-only-probed' } };
-    // A peer's invocation starts with no Provider row loaded. Exercise the real
-    // catalog store, publication and remote hub projection while the Home's
-    // optional history maintenance remains pending at its HTTP boundary.
+    // The peer starts without a Provider row loaded. The Home has a published
+    // catalog and no legacy settings source to clean up.
     const { providerConnectionsCatalog: _catalog, ...coldSnapshot } = snapshot;
     const operationContext = createInvocationSavedSecretOperationContextV1({
       credentials: { token: 'run-account', encryption: null }, snapshot: coldSnapshot,
       serverHttpBaseUrl: 'https://peer-catalog-home.invalid', isCurrent: async () => true,
     });
-    let enterHistory = () => {};
-    let releaseHistory = () => {};
-    const historyEntered = new Promise<void>(resolve => { enterHistory = resolve; });
-    const historyReleased = new Promise<void>(resolve => { releaseHistory = resolve; });
+    const accountReads: string[] = [];
     const originalGet = axios.get.bind(axios);
     const http = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       const endpoint = new URL(String(url));
       if (endpoint.origin !== operationContext.serverHttpBaseUrl) return originalGet(url, config);
+      accountReads.push(endpoint.pathname);
       if (endpoint.pathname === '/v1/account/encryption/currentness') return { status: 200, data: {
         mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
       } };
@@ -711,19 +707,11 @@ it('admits a cold peer catalog through the real hub projection before optional h
       if (endpoint.pathname === '/v2/account/settings') return { status: 200, data: {
         version: 1, content: { t: 'plain', v: {} },
       } };
-      if (endpoint.pathname === '/v2/account/settings/history') {
-        enterHistory(); await historyReleased;
-        return { status: 200, data: { snapshots: [] } };
-      }
-      const history = emptyAccountSettingsHistoryCaptureResponse(endpoint.pathname);
-      if (history) return history;
       throw new Error(`Unexpected peer catalog HTTP boundary: ${endpoint.pathname}`);
     });
-    let coldPreparation: Promise<Awaited<ReturnType<typeof createRuntimeProviderSpawnAuthorizationAttempt>>> | undefined;
     let projectedOnHub = false;
     try {
-      let coldAdmission: Awaited<ReturnType<typeof createRuntimeProviderSpawnAuthorizationAttempt>> | undefined;
-      coldPreparation = createRuntimeProviderSpawnAuthorizationAttempt({
+      const admission = await createRuntimeProviderSpawnAuthorizationAttempt({
         selection: modelSelection, machineId: peerMachineId, agentTargetKey: fixture.agentTargetKey,
         agentId: fixture.agentId, lease: fixture.lease,
         getAccountSettingsSnapshot: operationContext.readSnapshot, savedSecretOperationContext: operationContext,
@@ -736,20 +724,14 @@ it('admits a cold peer catalog through the real hub projection before optional h
           projectedOnHub = true;
           return response;
         },
-      }).then(result => { coldAdmission = result; return result; });
-      await historyEntered;
-      await vi.waitFor(() => expect(coldAdmission, JSON.stringify(coldAdmission)).toMatchObject({ ok: true }));
+      });
+      if (admission.ok) admission.attempt.cleanupOnFailure();
+      expect(admission, JSON.stringify(admission)).toMatchObject({ ok: true });
       expect(projectedOnHub).toBe(true);
-      expect(operationContext.readSnapshot()?.providerConnectionsCatalog).toMatchObject({ status: 'ready', revision: 2 });
-    } finally {
-      releaseHistory();
-      try {
-        const result = await coldPreparation;
-        if (result?.ok) result.attempt.cleanupOnFailure();
-        await vi.waitFor(() => expect(operationContext.readSnapshot()?.providerConnectionsCatalog)
-          .toMatchObject({ status: 'ready', cleanup: { status: 'complete' } }));
-      } finally { http.mockRestore(); }
-    }
+      await vi.waitFor(() => expect(operationContext.readSnapshot()?.providerConnectionsCatalog)
+        .toMatchObject({ status: 'ready', revision: 2, cleanup: { status: 'complete' } }));
+      expect(accountReads.some(path => path.startsWith('/v2/account/settings/history'))).toBe(false);
+    } finally { http.mockRestore(); }
   } finally { await fixture.cleanup(); }
 }));
 
