@@ -99,6 +99,22 @@ describe('DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V1', () => {
 });
 
 describe('selectConnectedServiceAuthGroupCandidate', () => {
+  it('reports the active failed member’s reset without selecting it on initial recovery', () => {
+    const result = selectConnectedServiceAuthGroupCandidate({
+      activeProfileId: 'active',
+      nowMs: 1_000,
+      switchReason: 'usage_limit', quotaFreshnessMs: 60_000,
+      policy: { ...basePolicy, strategy: 'priority' },
+      members: [member('active', 0, 0), member('backup', 1, 1)],
+      memberStatesByProfileId: new Map([
+        ['active', { quotaExhaustedUntilMs: 120_000 }],
+        ['backup', { quotaExhaustedUntilMs: 240_000 }],
+      ]),
+    });
+    expect(result.selected).toBeNull();
+    expect(result.excluded).toContainEqual({ profileId: 'active', reason: 'current_active', retryAtMs: 120_000 });
+  });
+
   it.each(['usage_limit', 'manual_adoption'] as const)('ages only elapsed exhausted allowances to unknown for %s', (reason) => {
     const expired = { meterId: 'short', providerLimitId: 'five_hour', limitCategory: 'usage_limit' as const,
       remainingPct: 0, resetAtMs: 500_000 };

@@ -501,11 +501,6 @@ export function createDaemonConnectedServiceAuthGroupSwitchCoordinator(params: R
       // restart the member's limiter cooldown and block the very account it is waiting for.
       const observedAtMs = input.replayedFailureObservedAtMs ?? params.nowMs();
       for (let attempt = 0; attempt < 2; attempt += 1) {
-        // Already recorded, or newer evidence exists: the replay has nothing to add.
-        if (
-          input.replayedFailureObservedAtMs !== undefined
-          && (existingState?.lastObservedAtMs ?? -1) >= observedAtMs
-        ) return;
         try {
           const nextMemberState = buildObservedFailureMemberRuntimeState({
             existing: existingState,

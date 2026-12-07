@@ -23,14 +23,14 @@ describe('resolveConnectedServiceAuthGroupPreTurnQuotaProbeProfileIds', () => {
   });
 
   it('probes a recently captured snapshot whose exhausted allowance has since reset', () => {
-    const resolve = (nowMs: number) => resolveConnectedServiceAuthGroupPreTurnQuotaProbeProfileIds({
+    const resolve = (nowMs: number, capturedAtMs = 1_000) => resolveConnectedServiceAuthGroupPreTurnQuotaProbeProfileIds({
       activeProfileId: 'active',
       members: [{ profileId: 'active', priority: 1, createdAtMs: 1, enabled: true }],
       memberStatesByProfileId: new Map([[
         'active',
         {
           quotaSnapshot: {
-            capturedAtMs: 1_000,
+            capturedAtMs,
             effectiveMeterId: 'session',
             effectiveRemainingPercent: 0,
             exhausted: true,
@@ -45,5 +45,7 @@ describe('resolveConnectedServiceAuthGroupPreTurnQuotaProbeProfileIds', () => {
     });
     expect(resolve(4_000)).toEqual([]);
     expect(resolve(5_000)).toEqual(['active']);
+    expect(resolve(5_000, 5_000)).toEqual([]);
+    expect(resolve(7_000, 6_000)).toEqual([]);
   });
 });

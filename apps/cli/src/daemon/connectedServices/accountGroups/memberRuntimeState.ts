@@ -414,6 +414,7 @@ export function buildObservedFailureMemberRuntimeState(input: Readonly<{
   observedAtMs: number;
 }>): ConnectedServiceAuthGroupMemberRuntimeState {
   const existing = input.existing ?? {};
+  const newerObservation = (existing.lastObservedAtMs ?? -1) > input.observedAtMs;
   const state: ConnectedServiceAuthGroupMemberRuntimeState = {
     ...(existing.cooldownUntilMs === undefined ? {} : { cooldownUntilMs: existing.cooldownUntilMs }),
     ...(existing.exhaustedUntilMs === undefined ? {} : { exhaustedUntilMs: existing.exhaustedUntilMs }),
@@ -427,11 +428,19 @@ export function buildObservedFailureMemberRuntimeState(input: Readonly<{
     ...(existing.validationBlockedUntilMs === undefined ? {} : { validationBlockedUntilMs: existing.validationBlockedUntilMs }),
     ...(existing.autoDisabledReason === undefined ? {} : { autoDisabledReason: existing.autoDisabledReason }),
     ...(existing.lastFailureCode === undefined ? {} : { lastFailureCode: existing.lastFailureCode }),
-    lastFailureKind: input.reason,
-    ...((input.reason === 'usage_limit' || input.reason === 'rate_limit') && input.providerLimitId?.trim()
-      ? { lastFailureProviderLimitId: input.providerLimitId.trim() } : {}),
-    lastObservedAtMs: input.observedAtMs,
-    ...(input.planType ? { lastObservedPlanType: input.planType } : {}),
+    ...(newerObservation ? {
+      lastFailureKind: existing.lastFailureKind,
+      ...(existing.lastFailureProviderLimitId === undefined ? {}
+        : { lastFailureProviderLimitId: existing.lastFailureProviderLimitId }),
+      lastObservedAtMs: existing.lastObservedAtMs,
+      ...(existing.lastObservedPlanType === undefined ? {} : { lastObservedPlanType: existing.lastObservedPlanType }),
+    } : {
+      lastFailureKind: input.reason,
+      ...((input.reason === 'usage_limit' || input.reason === 'rate_limit') && input.providerLimitId?.trim()
+        ? { lastFailureProviderLimitId: input.providerLimitId.trim() } : {}),
+      lastObservedAtMs: input.observedAtMs,
+      ...(input.planType ? { lastObservedPlanType: input.planType } : {}),
+    }),
   };
   const providerLimitId = input.providerLimitId?.trim();
   if (

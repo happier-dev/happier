@@ -393,6 +393,12 @@ export async function createConnectedServicePoolRecoveryFixture(input: Readonly<
     sessions, applied, prompts, providerRequests, providerCompletions, diagnostics, results, registry,
     reports, turnMutations, rawSessions, continuationIdentities,
     failedProfile, resetAt, group: () => group, scheduler: () => scheduler,
+    async replaceFailedMemberState(state: ConnectedServiceAuthGroupV1['members'][number]['state']) {
+      await api.updateConnectedServiceAuthGroupRuntimeState!({
+        serviceId, groupId, expectedGeneration: group.generation, expectedRuntimeStateRevision: group.runtimeStateRevision,
+        memberStates: [{ profileId: failedProfile, state }],
+      });
+    },
     async fail() {
       await writeFile(join(root, '.claude.json'), JSON.stringify({ oauthAccount: {
         accountUuid: `account-${failedProfile}`, organizationUuid: `org-${failedProfile}` } }));

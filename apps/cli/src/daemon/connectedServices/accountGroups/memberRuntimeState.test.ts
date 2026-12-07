@@ -14,6 +14,18 @@ import {
   reconcileMemberRuntimeStateWithPositiveEvidence,
 } from './memberRuntimeState';
 
+it('restores a missing usage limiter without replacing a newer rate-limit observation', () => {
+    const existing = { lastFailureKind: 'rate_limit', lastFailureProviderLimitId: 'session',
+        lastObservedAtMs: 20_000, rateLimitedUntilMs: 40_000 };
+    const failure = {
+        reason: 'usage_limit', providerLimitId: 'weekly', planType: null,
+        observedAtMs: 10_000, retryAtMs: 30_000, policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V1,
+    };
+    const recovered = buildObservedFailureMemberRuntimeState({ ...failure, existing });
+    expect(recovered).toMatchObject({ ...existing, quotaExhaustedUntilMs: 30_000 });
+    expect(buildObservedFailureMemberRuntimeState({ ...failure, existing: recovered })).toEqual(recovered);
+});
+
 describe('buildObservedFailureMemberRuntimeState', () => {
   it('keeps the failing usage window with its blocker', () => {
     expect(buildObservedFailureMemberRuntimeState({

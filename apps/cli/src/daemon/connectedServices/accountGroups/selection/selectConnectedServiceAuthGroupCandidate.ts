@@ -280,7 +280,7 @@ function elapsedExhaustedMeters(
 ) {
   return (snapshot.meters ?? []).filter((meter) => (
     (isQuotaMeter(meter) || isRateLimitMeter(meter)) && meterIsExhausted(meter)
-    && meter.resetAtMs !== null && meter.resetAtMs <= nowMs
+    && meter.resetAtMs !== null && meter.resetAtMs > snapshot.capturedAtMs && meter.resetAtMs <= nowMs
   ));
 }
 
@@ -717,11 +717,15 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
       continue;
     }
     if (!params.allowCurrentProfileRetry && params.activeProfileId === member.profileId) {
-      excluded.push({ profileId: member.profileId, reason: 'current_active' });
+      const retryAtMs = hardLimitRecovery ? resolveQuotaRuntimeExhaustion(effectiveState, params.nowMs)
+        ?? resolveRecentLimiterRetry({ state: effectiveState, policy: params.policy, nowMs: params.nowMs })?.retryAtMs : undefined;
+      excluded.push({ profileId: member.profileId, reason: 'current_active',
+        ...(retryAtMs == null ? {} : { retryAtMs }) });
       decisionTraceCandidates.push({
         profileId: member.profileId,
         decision: 'excluded',
         exclusionReason: 'current_active',
+        ...(retryAtMs == null ? {} : { retryAtMs }),
         quotaEvidence,
       });
       continue;
