@@ -129,8 +129,9 @@ export function UsageModelPricesLine(props: Readonly<{
   return (
     <View style={styles.provenance} testID={props.testID}>
       {/* On a phone "8 models without a price" wraps under the source line instead of being cut off. It stays ink: the
-          editor beside it is the next step, and the Unpriced card already says those tokens are never $0 (clarity #21). */}
-      {props.basis ? <View style={styles.grow}>{props.basis}</View> : <Text style={[styles.quiet, text.detail, styles.grow]} numberOfLines={2}>
+          editor beside it is the next step, and the Unpriced card already says those tokens are never $0 (clarity #21).
+          No line cap: beside the button at 390 a dated source line took both lines and cut the count again (C93-13). */}
+      {props.basis ? <View style={styles.grow}>{props.basis}</View> : <Text style={[styles.quiet, text.detail, styles.grow]}>
         {asOf}
         {unpriced ? ` · ${t('usage.board.page.pricesUnpriced', { count: unpriced })}` : null}
       </Text>}

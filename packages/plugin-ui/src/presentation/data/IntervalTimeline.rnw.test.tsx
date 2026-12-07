@@ -73,6 +73,23 @@ describe('a narrow rows timeline (a phone waterfall)', () => {
   });
 });
 
+describe('a wide rows timeline\'s label column', () => {
+  // C93-18: two "Turn 1" rows started their bars 250 px into the card, under charts that start at its edge.
+  it('is as wide as its longest label, up to the waterfall column a long label fills', () => {
+    const axisInset = (labels: readonly string[]) => {
+      const mount = mountThroughReactNativeWeb(<IntervalTimeline theme={theme} label="Phases" size="full" testID="timeline"
+        domain={{ start: 0, end: 100 }} intervals={labels.map((label, index) => ({ id: `row-${index}`, label, start: index * 10, end: index * 10 + 20 }))} />);
+      try { return parseFloat(query(mount.container, 'timeline-axis')!.style.marginLeft); } finally { mount.unmount(); }
+    };
+    const short = axisInset(['Turn 1', 'Turn 2']);
+    const long = axisInset(['Turn 1', 'select id, total from invoices where account_id = $1 and created_at > now() - interval']);
+    expect(short).toBeGreaterThan(0);
+    expect(short).toBeLessThan(long / 2);
+    // The cap is the waterfall's column: the longest label never takes the plot's room.
+    expect(long).toBe(axisInset(['a label long enough to pass the cap of the label column on its own, whatever follows it here']));
+  });
+});
+
 describe('a tile rows timeline', () => {
   // Usage lab fidelity D11: a 6 s span read "7 min · 7 min · 6 s" because its end labelled the same as its start.
   it('says a span\'s end only when it reads differently from its start', () => {

@@ -772,7 +772,12 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     if (!value || value.value === null) return [];
     const x = geometry.xAt(bucketIndex);
     const y = inset + geometry.yAt(value.upper, props.series[seriesIndex]?.axis);
-    return [{ mark, x, y, color: value.color ?? color(seriesIndex) }];
+    // A mark on the last drawn point of a line that rose into it ("30% now"): other ink continues up and to the right
+    // from that dot (a projection), so its label stands above-left of it instead of straddling the dot (C93-12).
+    const drawn = (bucket: (typeof geometry.buckets)[number] | undefined) => bucket?.values[seriesIndex]?.value ?? null;
+    const before = geometry.buckets.slice(0, bucketIndex).reverse().map(drawn).find((entry) => entry !== null);
+    const risingEnd = before != null && before <= value.value && !geometry.buckets.slice(bucketIndex + 1).some((bucket) => drawn(bucket) !== null);
+    return [{ mark, x, y, risingEnd, color: value.color ?? color(seriesIndex) }];
   }) : [];
   const markInk = placedMarks.length ? <View pointerEvents="none" aria-hidden importantForAccessibility="no-hide-descendants"
     style={{ position: 'absolute', left: 0, top: 0, width: plotWidth, height }}>
@@ -782,8 +787,8 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
         cx={Math.min(plotWidth - 4, Math.max(4, x))} cy={y} r={3.5} fill={mark.hollow ? props.theme.colors.surface : ink}
         stroke={mark.hollow ? ink : props.theme.colors.surface} strokeWidth={mark.hollow ? 1.6 : HAPPIER_DATA_METRICS.barSeamPx} />)}
     </Svg>
-    {placedMarks.map(({ mark, x, y }) => {
-      const align = x > plotWidth * 2 / 3 ? 'right' : x < plotWidth / 3 ? 'left' : 'center';
+    {placedMarks.map(({ mark, x, y, risingEnd }) => {
+      const align = x > plotWidth * 2 / 3 || (risingEnd && x >= markLabelPx) ? 'right' : x < plotWidth / 3 ? 'left' : 'center';
       const left = align === 'right' ? x - markLabelPx : align === 'left' ? x : Math.min(plotWidth - markLabelPx, Math.max(0, x - markLabelPx / 2));
       const below = y < 22;
       return <HappierText key={`${mark.seriesId}:${mark.bucketId}`} numberOfLines={1}

@@ -51,6 +51,8 @@ const styles = StyleSheet.create((theme) => ({
         // width; fixed-size children are unaffected (they keep their own width,
         // stretch only governs the otherwise-auto cross size).
         alignSelf: 'stretch',
+        // The focus ring follows the control's radius: a square ring on a figure read as a selection box (C93-17).
+        borderRadius: theme.borderRadius.sm,
     },
     tooltipContent: {
         minWidth: 156,

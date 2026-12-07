@@ -21381,7 +21381,7 @@ const enUsage = {
       fitNoneEnded: "no ended window recorded yet",
       fitNoneEndedOnce: "No ended window recorded yet",
       fitUsedUp: ({ count, total }: { count: string | number; total: string | number }) => `${count} of ${total} ${plural({ count: Number(total), singular: 'ended window', plural: 'ended windows' })} fully used`,
-      fitNeverRanOut: ({ total }: { total: string | number }) => `never ran out in ${total} resets`,
+      fitNeverRanOut: ({ total }: { total: string | number }) => `never ran out in ${total} ${plural({ count: Number(total), singular: 'reset', plural: 'resets' })}`,
       fitRanOut: ({ count, total }: { count: string | number; total: string | number }) => `ran out in ${count} of ${total} ${plural({ count: Number(total), singular: 'reset', plural: 'resets' })}`,
       fitLeftUnused: ({ count, total }: { count: string | number; total: string | number }) => `${count} of ${total} ended with allowance unused`,
       fitAboveTarget: ({ count, total, percent }: { count: string | number; total: string | number; percent: string | number }) => `${count} of ${total} ended above your ${percent}% target`,

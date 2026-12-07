@@ -129,7 +129,12 @@ export function CompositionStrip(props: CompositionStripProps) {
           <HappierText style={props.size === 'inline' ? { ...text.caption, marginLeft: 'auto' }
             : { ...text.caption, color: props.theme.colors.secondaryText }} tabularNumbers>{segment.value !== null && Number.isFinite(segment.value) ? props.valueFormatter?.(segment.value) ?? exact : exact}</HappierText>
         </View>;
-        return <View key={segment.id} style={keyed ? { width: '100%' } : props.appearance ? { maxWidth: '100%' } : { width: props.size === 'inline' ? '100%' : '50%', paddingRight: props.theme.spacing.small }}>
+        // One or two entries are one row and pack from the leading edge, beside each other; the two-column grid is for a
+        // legend that wraps, where its columns line up. In it "Output 2%" stood at mid-row, far from "Input" (C93-19).
+        const packed = props.size !== 'inline' && props.segments.length <= 2;
+        return <View key={segment.id} style={keyed ? { width: '100%' } : props.appearance ? { maxWidth: '100%' }
+          : packed ? { maxWidth: '100%', paddingRight: props.theme.spacing.medium }
+            : { width: props.size === 'inline' ? '100%' : '50%', paddingRight: props.theme.spacing.small }}>
           {props.renderSegment?.(segment, visual, share) ?? visual}
         </View>;
       })}

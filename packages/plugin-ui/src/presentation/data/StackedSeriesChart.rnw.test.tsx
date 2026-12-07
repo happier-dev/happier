@@ -1296,4 +1296,21 @@ describe('labelled points inside a line chart', () => {
       expect(mount.container.querySelectorAll('[data-testid^="burn-mark-dot-"]')).toHaveLength(2);
     } finally { mount.unmount(); }
   });
+
+  it('stands a mark at the rising end of its series above-left of its dot, clear of the line that continues from it (C93-12)', () => {
+    const burn = [
+      { id: 'used', label: 'Used', points: [{ id: 't0', x: 0, y: 10 }, { id: 't1', x: 50, y: 30 }] },
+      { id: 'pace', label: 'At this pace', lineStyle: 'dashed' as const, points: [{ id: 't1', x: 50, y: 30 }, { id: 't2', x: 100, y: 60 }] },
+    ];
+    const mount = mountThroughReactNativeWeb(<BurnUpChart theme={theme} label="Weekly" width={600} viewportHeight={150} size="full"
+      series={burn} minimumMaximum={100} testID="burn" marks={[{ seriesId: 'used', bucketId: 't1', label: '30% now' }]} />);
+    try {
+      const dotX = Number(find(mount.container, 'burn-mark-dot-used-t1').getAttribute('cx'));
+      const label = find(mount.container, 'burn-mark-used-t1');
+      expect(dotX).toBeGreaterThan(0);
+      // The projection rises to the right of the dot, so the label's ink ends at the dot instead of straddling it.
+      expect(label.style.textAlign).toBe('right');
+      expect(parseFloat(label.style.left) + parseFloat(label.style.width)).toBeLessThanOrEqual(dotX + 0.5);
+    } finally { mount.unmount(); }
+  });
 });

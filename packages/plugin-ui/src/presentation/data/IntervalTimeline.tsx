@@ -247,6 +247,14 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
   const axisEnd = axisLabel(props.domain.end) ?? '';
   const captionWidth = (text.caption.fontSize ?? props.theme.typography.caption.fontSize) * HAPPIER_DATA_METRICS.averageCharacterEm;
   const axisFits = width === null || Number.isFinite(width) && width >= (axisStart.length + axisEnd.length) * captionWidth + HAPPIER_DATA_METRICS.columnGapPx;
+  // Beside its bar a row's label column is as wide as its longest label, up to the waterfall's column: two "Turn 1" rows
+  // start their bars beside their names, not a third of the way across the card (C93-18). A row that leads with a
+  // glyph, a flag or an identifier in the code face keeps the full column, whose ink this estimate cannot measure.
+  const rowLabelWidth = props.intervals.some((interval) => interval.glyph || interval.flag || interval.identifier)
+    ? HAPPIER_DATA_METRICS.intervalRowLabelWidthPx
+    : Math.min(HAPPIER_DATA_METRICS.intervalRowLabelWidthPx, Math.ceil(Math.max(0, ...props.intervals.map((interval) =>
+      (interval.depth ?? 0) * HAPPIER_DATA_METRICS.blockGapPx + `${interval.labelLead ? `${interval.labelLead} ` : ''}${interval.label}`.length
+        * (text.body.fontSize ?? props.theme.typography.body.fontSize) * HAPPIER_DATA_METRICS.averageCharacterEm)) + HAPPIER_DATA_METRICS.columnGapPx));
   // Consumer ticks between the ends, dropped where their label would crowd an end or the previous tick.
   const axisTicks = (() => {
     if (!validDomainFor(props.domain) || !props.ticks) return [];
@@ -254,7 +262,7 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
     const room = (label: string) => label.length * captionWidth + HAPPIER_DATA_METRICS.columnGapPx * 2;
     const axisWidth = width === null ? null : width < HAPPIER_DATA_METRICS.laneSideLabelMinWidthPx ? width
       : props.layout === 'lanes' ? width - HAPPIER_DATA_METRICS.laneLabelWidthPx - HAPPIER_DATA_METRICS.blockGapPx
-      : width - HAPPIER_DATA_METRICS.intervalRowLabelWidthPx - HAPPIER_DATA_METRICS.blockGapPx
+      : width - rowLabelWidth - HAPPIER_DATA_METRICS.blockGapPx
         - (props.intervals.some((interval) => interval.value !== undefined) ? HAPPIER_DATA_METRICS.intervalRowValueWidthPx + HAPPIER_DATA_METRICS.blockGapPx : 0);
     const kept: { value: number; fraction: number; label: string; width: number }[] = [];
     let previousEdge = axisWidth === null ? 0 : room(axisStart);
@@ -430,7 +438,7 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
         // Wide: label | bar | value on one line (a waterfall). Narrow: the label line (value at its end) above the bar.
         const labelLine = <View style={{ flexDirection: 'row', alignItems: 'center', gap: HAPPIER_DATA_METRICS.axisGapPx * 1.5, minWidth: 0,
           ...(interval.depth ? { paddingLeft: interval.depth * HAPPIER_DATA_METRICS.blockGapPx } : {}),
-          ...(sideLabels ? { width: HAPPIER_DATA_METRICS.intervalRowLabelWidthPx } : { alignSelf: 'stretch' }) }}>
+          ...(sideLabels ? { width: rowLabelWidth } : { alignSelf: 'stretch' }) }}>
             {interval.glyph ? <View aria-hidden importantForAccessibility="no-hide-descendants" style={{ flexShrink: 0 }}>{interval.glyph}</View> : null}
             <HappierText style={{ ...(sideLabels ? text.body : text.caption), flexShrink: 1,
               ...(interval.identifier && props.theme.typography?.code?.fontFamily ? { fontFamily: props.theme.typography.code.fontFamily } : {}) }}
@@ -484,7 +492,7 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
           ...(!sideLabels && !lanesLayout ? { marginTop: HAPPIER_DATA_METRICS.axisGapPx } : {}),
           // The axis spans the bars only: past the lane or row labels, and short of a rows timeline's values.
           marginLeft: !sideLabels ? 0 : lanesLayout ? HAPPIER_DATA_METRICS.laneLabelWidthPx + HAPPIER_DATA_METRICS.blockGapPx
-            : HAPPIER_DATA_METRICS.intervalRowLabelWidthPx + HAPPIER_DATA_METRICS.blockGapPx,
+            : rowLabelWidth + HAPPIER_DATA_METRICS.blockGapPx,
           marginRight: sideLabels && !lanesLayout && rowValuesShown ? HAPPIER_DATA_METRICS.intervalRowValueWidthPx + HAPPIER_DATA_METRICS.blockGapPx : 0 }}>
         <HappierText style={text.caption} tabularNumbers>{axisStart}</HappierText>
         {/* Centred on its position: a label box of its own width, pulled back by half (a zero-width box clips the text). */}

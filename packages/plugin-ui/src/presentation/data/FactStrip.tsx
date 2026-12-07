@@ -187,7 +187,9 @@ export const HappierFactStrip = memo(function HappierFactStrip(
           ) : (
             <Text
               role="detail"
-              {...(columns && !props.narrow ? { numberOfLines: 1 } : {})}
+              // A quiet line that outgrows its column wraps once rather than being cut mid-word (C93-13); a strip that
+              // holds one line of room per fact keeps exactly that line.
+              {...(columns && !props.narrow ? { numberOfLines: props.reserveDetail === true ? 1 : 2 } : {})}
             >
               {fact.detail}
             </Text>

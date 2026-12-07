@@ -22,6 +22,18 @@ it('holds a quiet line for a late detail side by side, and on a phone ends no ca
   } finally { wide.unmount(); phone.unmount(); }
 });
 
+// C93-13: "at least $68.54 · Partly estimat…" was cut to one line beside free width in the Recap facts row.
+it('wraps a column fact\'s quiet line onto a second line instead of cutting it, except where its room is held', () => {
+  const LinesText = (props: HappierFactStripTextProps) => <span data-role={props.role} data-lines={props.numberOfLines}>{props.children}</span>;
+  const lines = (reserveDetail: boolean) => {
+    const mount = mountThroughReactNativeWeb(<HappierFactStrip facts={facts} Text={LinesText} ruleColor="#ccc" layout="columns" reserveDetail={reserveDetail} />);
+    try { return mount.container.querySelector('[data-role="detail"]')?.getAttribute('data-lines'); } finally { mount.unmount(); }
+  };
+  expect(lines(false)).toBe('2');
+  // A strip that holds one quiet line per fact for late details keeps exactly that line, so arrival moves nothing.
+  expect(lines(true)).toBe('1');
+});
+
 // 77B Recap fact row: an abbreviated figure ("8M") keeps its exact reading, opened from the value where the host can.
 it('opens a fact\'s exact reading from its value', () => {
   const mount = mountThroughReactNativeWeb(<ChartInteractionProvider renderDatum={(datum, visual, testID) =>
