@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, mkdir, open, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, open, writeFile } from 'node:fs/promises';
+import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
 import { join } from 'node:path';
 import { BrowserUploadFileV1Schema, type BrowserInteractionStateV1 } from '@happier-dev/protocol/browser/input/v1';
 import type { BrowserAutomationActionKindV1, BrowserInteractionResultV1 } from '@happier-dev/protocol/browser/automation/v1';
@@ -92,7 +92,7 @@ const selectedTextExpression = `(cut => {
 
 /** One byte-staging owner for selector and intercepted-chooser uploads. */
 export async function stageBrowserUploadFiles(files: readonly Readonly<{ name: string; bytes: Uint8Array }>[]) {
-    const path = await mkdtemp(join(tmpdir(), 'happier-browser-upload-'));
+    const path = createHappierTempDir({ purpose: 'browser-upload' });
     try {
         const paths: string[] = [];
         for (const [index, file] of files.entries()) {
@@ -103,9 +103,9 @@ export async function stageBrowserUploadFiles(files: readonly Readonly<{ name: s
             await writeFile(filePath, file.bytes);
             paths.push(filePath);
         }
-        return { paths, dispose: () => rm(path, { recursive: true, force: true }) };
+        return { paths, dispose: () => removeHappierTempDirAsync(path) };
     } catch (error) {
-        await rm(path, { recursive: true, force: true });
+        await removeHappierTempDirAsync(path).catch(() => undefined);
         throw error;
     }
 }
@@ -140,7 +140,7 @@ export function createBrowserSidecarInteractions(input: Readonly<{
         if (disposed || views.get(key(live.view)) !== live || live.state.unavailable?.[capability]) return;
         update(live, { ...live.state, unavailable: { ...live.state.unavailable, [capability]: 'runtime_unavailable' } });
     };
-    const downloadDirectory = () => directory ??= mkdtemp(join(tmpdir(), 'happier-browser-download-'));
+    const downloadDirectory = () => directory ??= Promise.resolve().then(() => createHappierTempDir({ purpose: 'browser-download' }));
     const setDownloadBehavior = async (enabled: boolean) => {
         const downloadPath = enabled ? await downloadDirectory() : undefined;
         if (enabled && (disposed || views.size === 0)) return;
@@ -352,7 +352,7 @@ export function createBrowserSidecarInteractions(input: Readonly<{
             await Promise.allSettled([...work]);
             await Promise.all(uploads.map((upload) => upload.dispose()));
             // Completed bytes remain private until this connection's natural disposal boundary.
-            if (directory) await rm(await directory, { recursive: true, force: true });
+            if (directory) await removeHappierTempDirAsync(await directory);
         },
     };
 }

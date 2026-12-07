@@ -1,8 +1,10 @@
 import { PassThrough } from 'node:stream';
 import { readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
+import { getHappierTempDirOwnerPath, readHappierTempDirOwner } from '@happier-dev/cli-common/tempDirs';
+import { createStorageCategoryCatalog } from '@/storage/categoryCatalog';
 import { BrowserInteractionStateV1Schema } from '@happier-dev/protocol';
 import { createBrowserSidecarCdpControlAdapterFactory } from './controlAdapterFactory';
 import type { BrowserSidecarCdpEventSubscriber } from './controlAdapter';
@@ -139,7 +141,9 @@ describe('managed browser human interactions', () => {
       },
       async dispatchBrowserCommand(command: (typeof commands)[number]) {
         commands.push(command);
-        if (command.method === 'Browser.setDownloadBehavior') downloadPath = String(command.params?.downloadPath);
+        if (command.method === 'Browser.setDownloadBehavior' && typeof command.params?.downloadPath === 'string') {
+          downloadPath = command.params.downloadPath;
+        }
         return { success: true };
       },
       subscribeCdpEvents(listener: BrowserSidecarCdpEventSubscriber) {
@@ -174,6 +178,12 @@ describe('managed browser human interactions', () => {
       expect(drops.map(command => command.params?.type)).toEqual(['dragEnter', 'dragOver', 'drop']);
       const data = drops.at(-1)?.params?.data as { files: string[] };
       expect(await readFile(data.files[0])).toEqual(Buffer.from([0, 255, 128]));
+      const uploadRoot = dirname(dirname(data.files[0]));
+      const catalog = createStorageCategoryCatalog({ happyHomeDir: uploadRoot, activeServerDir: uploadRoot,
+        tempRoot: dirname(dirname(downloadPath)) });
+      const classify = async (path: string) => (await catalog.discover()).find(item => item.path === path);
+      expect(await classify(downloadPath)).toMatchObject({ categoryId: 'temporary', verdict: 'keep', reason: { code: 'in_use' } });
+      expect(await classify(uploadRoot)).toMatchObject({ categoryId: 'temporary', verdict: 'keep', reason: { code: 'in_use' } });
       expect(drops.at(-1)?.params).toMatchObject({ x: 120, y: 80 });
       emit('Page.fileChooserOpened', { backendNodeId: 44, mode: 'selectSingle' });
       const chooserId = owner.getState(view)?.fileChooser?.chooserId;
@@ -218,6 +228,12 @@ describe('managed browser human interactions', () => {
       expect(listeners.size).toBe(0);
       expect(owner.getState(view)).toBeNull();
       expect(commands).toContainEqual(expect.objectContaining({ method: 'Browser.setDownloadBehavior', params: { behavior: 'default', eventsEnabled: false } }));
+      const holder = readHappierTempDirOwner(downloadPath);
+      expect(holder).toBeTruthy();
+      await writeFile(getHappierTempDirOwnerPath(downloadPath), JSON.stringify({
+        ...holder, processInstanceFingerprint: 'exited-connection-owner',
+      }));
+      expect(await classify(downloadPath)).toMatchObject({ categoryId: 'temporary', verdict: 'safe', reason: { code: 'stopped' } });
       const count = commands.length;
       emit('Page.javascriptDialogOpening', { type: 'alert', message: 'stale' });
       expect(commands).toHaveLength(count);
