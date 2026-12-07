@@ -146,3 +146,158 @@ it('loads deployment environment titles once a receipt row is present in fleet a
     await screen.unmount();
   }
 });
+
+it('stays O(1) on deployment receipt reads and artifacts/read across a 60-Environment fleet on mount', async () => {
+  const serverId = await homes.addHome({
+    name: 'Activity large fleet',
+    serverUrl: 'https://fleet-activity-large-fleet.test',
+    serverIdentityId: 'srv_fleet_activity_large_fleet',
+    accountId: 'account-owner',
+    currentAccount: true,
+    accountEncryptionMode: 'plain',
+  });
+  const scope = { serverId, accountId: 'account-owner' };
+  publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
+  storage.getState().activateProfileScope(scope);
+  const machines = Array.from({ length: 10 }, (_, index) =>
+    createMachineFixture({ id: `fleet-machine-${index}`, active: index === 0, activeAt: index === 0 ? Date.now() : 1 }),
+  );
+  await publishMachineInventoryForTest(scope, machines);
+
+  const envCount = 60;
+  const deployedCount = 40;
+  const details = Array.from({ length: envCount }, (_, index) =>
+    createDeploymentEnvironmentDetailV1({
+      environment: createDeploymentEnvironmentHeaderV1({
+        id: `fleet-env-${index}`,
+        serverId,
+        projectSourceId: `fleet-src-${index}`,
+        contentArtifactId: `fleet-env-art-${index}`,
+      }),
+    }),
+  );
+  const receipts = Array.from({ length: deployedCount }, (_, index) => {
+    const base = createDeploymentReceiptDetailV1();
+    const env = details[index]!.environment;
+    const at = 1_700_000_000_000 + index * 1_000;
+    return {
+      ...base,
+      deployment: {
+        ...base.deployment,
+        id: `fleet-dep-${index}`,
+        environmentId: env.id,
+        requestedAtMs: at,
+        startedAtMs: at + 1,
+        settledAtMs: at + 2,
+        actionOperationId: `fleet-op-${index}`,
+        contentArtifactId: `fleet-dep-art-${index}`,
+      },
+    };
+  });
+
+  const account = await captureLazyActionAccountContext(serverId);
+  try {
+    for (let index = 0; index < envCount; index++) {
+      const detail = details[index]!;
+      await account.createArtifactDocument({
+        artifactId: detail.environment.contentArtifactId,
+        header: {
+          kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
+          title: `Service ${index}`,
+        },
+        body: JSON.stringify({ ...detail.content, name: `Service ${index}` }),
+      });
+    }
+    for (let index = 0; index < deployedCount; index++) {
+      const receipt = receipts[index]!;
+      await account.createArtifactDocument({
+        artifactId: receipt.deployment.contentArtifactId!,
+        header: {
+          kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
+          title: `Deploy ${index}`,
+          steps: receipt.content.steps,
+        },
+        body: JSON.stringify(receipt.content),
+      });
+    }
+  } finally {
+    account.dispose();
+  }
+
+  homes.answer(serverId, '/v1/deployments/environments', {
+    select: (_input, request) => {
+      const url = new URL(request.url);
+      const requestedIds = url.searchParams.getAll('environmentIds');
+      if (requestedIds.length > 0) {
+        const wanted = new Set(requestedIds);
+        return {
+          body: {
+            ok: true,
+            items: details.map((d) => d.environment).filter((env) => wanted.has(env.id)),
+            nextCursor: null,
+          },
+        };
+      }
+      return {
+        body: {
+          ok: true,
+          items: details.map((d) => d.environment),
+          currentDeployments: receipts.map((r) => r.deployment),
+          nextCursor: null,
+        },
+      };
+    },
+  });
+  for (let index = 0; index < envCount; index++) {
+    const env = details[index]!.environment;
+    const receipt = receipts[index];
+    homes.answer(serverId, `/v1/deployments/environments/${env.id}/deployments`, {
+      body: { ok: true, items: receipt ? [receipt.deployment] : [], nextCursor: null },
+    });
+  }
+  machineRpc.mockResolvedValue({ items: [], nextCursor: null });
+  // Reset recorded requests after fixture setup so we only measure screen mount traffic.
+  homes.requests.length = 0;
+
+  const screen = await renderScreen(
+    <PluginSurfaceFocusEligibilityProvider active={true}>
+      <MachineFleetActivityView />
+    </PluginSurfaceFocusEligibilityProvider>,
+  );
+  try {
+    const newestReceipt = receipts[deployedCount - 1]!;
+    await vi.waitFor(() => {
+      expect(screen.findByTestId(`machines.activity.receipt.${newestReceipt.deployment.id}`)).toBeTruthy();
+      expect(screen.findByTestId('machines.activity.older')).toBeTruthy();
+      // Wait for the scoped visible-row Environment title read to complete as well.
+      const envReads = homes.requests.filter(
+        (request) => request.method === 'GET' && request.path.split('?')[0] === '/v1/deployments/environments',
+      );
+      expect(envReads).toHaveLength(2);
+    });
+
+    const perEnvDeploymentReads = homes.requests.filter(
+      (request) =>
+        request.method === 'GET' &&
+        /^\/v1\/deployments\/environments\/[^/]+\/deployments$/.test(request.path.split('?')[0] ?? ''),
+    );
+    const artifactReads = homes.requests.filter(
+      (request) => request.path.split('?')[0] === '/v1/artifacts/read',
+    );
+    const titleEnvRead = homes.requests
+      .filter((request) => request.method === 'GET' && request.path.split('?')[0] === '/v1/deployments/environments')
+      .at(1);
+    const titleEnvIds = titleEnvRead
+      ? new URL(titleEnvRead.path, 'https://fleet-activity-large-fleet.test').searchParams.getAll('environmentIds')
+      : [];
+
+    // Zero per-Environment /deployments fan-out across the 60-Environment fleet!
+    expect(perEnvDeploymentReads).toHaveLength(0);
+    // Bounded O(1) batched artifact reads: 1 for <=30 visible receipts + 1 header-only read for visible Environment titles.
+    expect(artifactReads.length).toBeLessThanOrEqual(2);
+    // Title inventory lookup is strictly scoped to the 30 visible receipt Environments, not the full 60-Environment fleet.
+    expect(titleEnvIds).toHaveLength(30);
+  } finally {
+    await screen.unmount();
+  }
+});

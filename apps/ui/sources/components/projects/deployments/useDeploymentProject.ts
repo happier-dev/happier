@@ -188,6 +188,7 @@ export function useDeploymentInventory(lifetime: ServerAccountScopeLifetime | nu
     query: DeploymentCollectionQueryV1 & Readonly<{ projectSourceId?: string }> = {}, visibleHealthOnly = false) {
     const { controller } = useDeploymentOwner(lifetime, query.projectSourceId, true, demand);
     const read = useDeploymentCollection(controller, demand, { machineId: query.machineId, cursor: query.cursor, environmentIds: query.environmentIds,
+        namesOnly: query.namesOnly,
         previewRepositoryId: query.previewRepositoryId, previewPullRequestIds: query.previewPullRequestIds,
         previewTemplateEnvironmentId: query.previewTemplateEnvironmentId, includeDeleted: query.includeDeleted }, visibleHealthOnly);
     return React.useMemo(() => ({ ...read, controller }), [read, controller]);

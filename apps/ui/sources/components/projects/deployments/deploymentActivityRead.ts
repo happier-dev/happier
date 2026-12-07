@@ -36,6 +36,9 @@ export async function readDeploymentActivityPage(lifetime: ServerAccountScopeLif
                 return DeploymentReceiptHistoryV1Schema.parse(unwrap(await transport.listHistory(scope, environmentId,
                     { cursor, ...filters }, readOptions)));
             },
+            async openReceipts(receipts) {
+                return DeploymentReceiptHistoryV1Schema.parse(unwrap(await transport.openReceiptHeaders(scope, receipts, readOptions)));
+            },
             async listOperations(machineId, cursor, filters) {
                 const machine = resolveServerScopedMachine(storage.getState(), lifetime.scope.serverId, machineId);
                 // Operations live on the daemon. Keep unavailable history explicit without

@@ -190,12 +190,15 @@ export type PublicCollectorDomainPage = Readonly<{
     nextCursor: string | null;
 }>;
 
-export type DeploymentEnvironmentHeaderPage = Readonly<Pick<EnvironmentPage, 'items' | 'nextCursor' | 'coverage'>>;
+export type DeploymentEnvironmentHeaderPage = Readonly<Pick<EnvironmentPage, 'items' | 'nextCursor' | 'coverage' | 'currentDeployments'>>;
 
 type UiDeploymentReadTransport = Omit<DeploymentReadTransportV1, 'readEnvironment'> & Readonly<{
     listEnvironmentHeaders: (scope: DeploymentReadScopeV1,
         query: Omit<Parameters<DeploymentReadTransportV1['listEnvironments']>[1], 'includeDatabaseMoveCandidates'>,
         options: DeploymentReadOptionsV1) => Promise<DeploymentReadResultV1<DeploymentEnvironmentHeaderPage>>;
+    openReceiptHeaders: (scope: DeploymentReadScopeV1,
+        receipts: readonly DeploymentReceiptHeaderV1[],
+        options: DeploymentReadOptionsV1) => Promise<DeploymentReadResultV1<ReturnType<typeof projectDeploymentReceiptHistoryPageV1>>>;
     listPublicCollectorDomains: (scope: DeploymentReadScopeV1, input: Readonly<{
         serverId: string;
         machineId: string;
@@ -1156,7 +1159,16 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                 if (!metadata.ok) return metadata;
                 const page = metadata.value;
                 return { ok: true, value: { items: page.items, nextCursor: page.nextCursor,
+                    ...(page.currentDeployments === undefined ? {} : { currentDeployments: page.currentDeployments }),
                     ...(page.coverage === undefined ? {} : { coverage: page.coverage }) } };
+            }),
+        openReceiptHeaders: (scope, receipts, options) => receipts.length === 0
+            ? Promise.resolve({ ok: true, value: { ok: true, items: [], nextCursor: null } })
+            : scoped(scope, options, async account => {
+                const contents = await readArtifactsByRow(receipts.map(row => row.contentArtifactId),
+                    ids => readAccountArtifactContents(account, ids, { signal: options.signal }));
+                const documents = contents.map(read => read?.status === 'fulfilled' ? read.value : null);
+                return { ok: true, value: projectDeploymentReceiptHistoryPageV1({ items: receipts, nextCursor: null }, documents) };
             }),
         readEnvironmentTargetIdentity: (scope, environmentId, targetLinkId, options) => scoped(scope, options, async account => {
             const metadata = await readEnvironmentMetadata(scope, environmentId, options);

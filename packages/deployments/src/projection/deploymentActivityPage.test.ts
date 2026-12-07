@@ -175,4 +175,100 @@ describe('deployment Activity history read', () => {
         const page = await pending;
         expect(page.items.map(item => item.id)).toEqual(['receipt:new', 'operation:machine-a:backup', 'receipt:old']);
     });
+    it('reads O(1) receipt batches from currentDeployments across a 100-Environment fleet without per-Environment fan-out', async () => {
+        const environments = Array.from({ length: 100 }, (_, index) =>
+            createDeploymentEnvironmentHeaderV1({ id: `env-${index}`, projectSourceId: `src-${index}` }),
+        );
+        const currentDeployments = environments.slice(0, 60).map((env, index) => {
+            const at = 1_000 + index * 10;
+            return createDeploymentReceiptHeaderV1({
+                id: `dep-${index}`,
+                environmentId: env.id,
+                requestedAtMs: at,
+                startedAtMs: at + 1,
+                settledAtMs: at + 2,
+                actionOperationId: `op-${index}`,
+            });
+        });
+        const openReceipts = vi.fn(async (headers: readonly ReturnType<typeof createDeploymentReceiptHeaderV1>[]) => ({
+            items: headers.map((header) => ({ ...header, machineIds: ['machine-a'] })),
+        }));
+        const listReceipts = vi.fn<DeploymentActivityReadOwnersV1['listReceipts']>(async () => ({
+            items: [],
+            nextCursor: null,
+        }));
+        const source = {
+            listEnvironments: vi.fn(async () => ({ items: environments, currentDeployments, nextCursor: null })),
+            listReceipts,
+            openReceipts,
+            listOperations: vi.fn<DeploymentActivityReadOwnersV1['listOperations']>(async () => ({ items: [], nextCursor: null })),
+        };
+
+        const first = await readDeploymentActivityPageV1({
+            scope,
+            owners: source,
+            machineIds: [],
+            query: { limit: 30 },
+        });
+        expect(listReceipts).toHaveBeenCalledTimes(0);
+        expect(openReceipts).toHaveBeenCalledTimes(1);
+        expect(openReceipts.mock.calls[0]?.[0]).toHaveLength(30);
+        expect(first.items).toHaveLength(30);
+        expect(first.items[0]?.id).toBe('receipt:dep-59');
+        expect(first.items[29]?.id).toBe('receipt:dep-30');
+        expect(first.nextCursor).toEqual({ requestedAtMs: 1_300, id: 'receipt:dep-30' });
+
+        const second = await readDeploymentActivityPageV1({
+            scope,
+            owners: source,
+            machineIds: [],
+            query: { limit: 30, cursor: first.nextCursor! },
+        });
+        expect(listReceipts).toHaveBeenCalledTimes(0);
+        expect(openReceipts).toHaveBeenCalledTimes(2);
+        expect(second.items).toHaveLength(30);
+        expect(second.items[0]?.id).toBe('receipt:dep-29');
+        expect(second.items[29]?.id).toBe('receipt:dep-0');
+        expect(second.nextCursor).toBeNull();
+    });
+    it('suppresses receipt-backed operations using currentDeployments without opening receipt artifacts on operation-only reads', async () => {
+        const environments = Array.from({ length: 50 }, (_, index) =>
+            createDeploymentEnvironmentHeaderV1({ id: `env-op-${index}`, projectSourceId: `src-op-${index}` }),
+        );
+        const currentDeployments = environments.slice(0, 10).map((env, index) => {
+            const at = 2_000 + index * 10;
+            return createDeploymentReceiptHeaderV1({
+                id: `dep-op-${index}`,
+                environmentId: env.id,
+                requestedAtMs: at,
+                startedAtMs: at + 1,
+                settledAtMs: at + 2,
+                actionOperationId: `op-backed-${index}`,
+            });
+        });
+        const openReceipts = vi.fn(async () => ({ items: [] }));
+        const listReceipts = vi.fn<DeploymentActivityReadOwnersV1['listReceipts']>(async () => ({ items: [], nextCursor: null }));
+        const source = {
+            listEnvironments: vi.fn(async () => ({ items: environments, currentDeployments, nextCursor: null })),
+            listReceipts,
+            openReceipts,
+            listOperations: vi.fn<DeploymentActivityReadOwnersV1['listOperations']>(async () => ({
+                items: [
+                    operation('op-backed-0', 2_500),
+                    operation('op-standalone', 2_400),
+                ],
+                nextCursor: null,
+            })),
+        };
+
+        const page = await readDeploymentActivityPageV1({
+            scope,
+            owners: source,
+            machineIds: ['machine-a'],
+            query: { limit: 30, kind: 'operation' },
+        });
+        expect(listReceipts).toHaveBeenCalledTimes(0);
+        expect(openReceipts).toHaveBeenCalledTimes(0);
+        expect(page.items.map((item) => item.id)).toEqual(['operation:machine-a:op-standalone']);
+    });
 });
