@@ -6173,8 +6173,10 @@ describe('SessionView (direct sessions)', () => {
     ['restart_required', true, false],
     ['armed', true, false],
     ['reconciliation_required', false, false],
+    ['reconciliation_required', false, false, true],
+    ['reconciliation_required', false, false, false],
     ['restart_required', false, true],
-  ] as const)('keeps %s in the runner’s next-input custody (empty Continue: %s, Connected Account: %s)', async (status, emptyContinue, connectedAccount) => {
+  ] as const)('presents %s (empty Continue: %s, Connected Account: %s, retryable: %s)', async (status, emptyContinue, connectedAccount, retryable?: boolean) => {
     const { directSessionV1: _direct, ...metadata } = storageState.sessions.s1.metadata;
     storageState.sessions.s1 = { ...storageState.sessions.s1,
       latestTurnStatus: 'completed',
@@ -6213,13 +6215,16 @@ describe('SessionView (direct sessions)', () => {
       return SessionModelTransitionResultV1Schema.parse({ ok: transitionStatus === 'armed', ...{
           status: transitionStatus,
           activeSelection: transitionStatus === 'reconciliation_required'
-            ? null
+            ? retryable === false ? requestedSelection : null
             : {
                 agentTargetKey: 'agent:happier.agent.codex/codex',
                 providerConnectionId: ProviderConnectionIdSchema.parse('pc_work'),
                 modelId: 'gpt-6-luna',
               },
           requestedSelection,
+          ...(retryable === undefined ? {} : { failureCause: {
+            phase: 'turn_start', failureReason: 'unknown', retryable, httpStatus: retryable ? 503 : 403,
+          } }),
         } });
     };
     getSessionRunnerRuntimeStatusSpy.mockResolvedValue({
@@ -6259,6 +6264,21 @@ describe('SessionView (direct sessions)', () => {
     });
     await settleDirectSessionView();
 
+    if (retryable === false) {
+      expect(findAgentInput(screen).props.armedRouteContinuation).toBeFalsy();
+      expect((await mountSessionModelPicker(screen)).props.reportedModel).toMatchObject({
+        ref: requestedSelection, status: 'running',
+      });
+      const recovery = findAgentInput(screen).props.connectionStatus?.action;
+      expect(recovery).toMatchObject({ label: expect.stringMatching(/restart/i), onPress: expect.any(Function) });
+      await act(async () => { await recovery.onPress(); });
+      expect(transitions).toHaveLength(1);
+      expect(actionExecuteSpy).toHaveBeenCalledWith('session.runtime.refresh', expect.objectContaining({
+        sessionId: 's1', machineId: 'machine-1', mode: 'force_current_cli',
+      }), expect.objectContaining({ surface: 'ui' }));
+      expect(actionExecuteSpy.mock.calls.some(([actionId]) => actionId === 'session.message.send')).toBe(false);
+      return;
+    }
     expect(findAgentInput(screen).props.armedRouteContinuation).toBeTruthy();
     expect(findProviderBindingLine(screen)).toBeNull();
     if (!emptyContinue) await act(async () => { findAgentInput(screen).props.onChangeText('Continue on this route'); });

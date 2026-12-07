@@ -330,7 +330,7 @@ import type { ComposerSnapshotV1, ComposerTransactionResultV1 } from "@happier-d
 import { SESSION_RUNNER_RUNTIME_METADATA_KEY } from "@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1";
 import { isHiddenSystemSession } from '@happier-dev/protocol/sessions/metadata/systemSessionV1';
 import { readSessionProviderBindingMetadataV1 } from "@happier-dev/protocol/providers/sessions/bindingMetadataV1";
-import { SessionModelTransitionResultV1Schema } from "@happier-dev/protocol/sessions/control/modelTransitionV1";
+import { SessionModelTransitionResultV1Schema, type SessionModelTransitionResultV1 } from "@happier-dev/protocol/sessions/control/modelTransitionV1";
 import { sameStrictJsonValue, StrictJsonValueSchema } from "@happier-dev/protocol/json/strictJsonValue";
 import type { ProviderBoundModelRef } from "@happier-dev/protocol/providers/model-selection";
 import { useProviderSettings } from "@/providers/hooks/useProviderSettings";
@@ -1077,6 +1077,8 @@ export function useSessionComposerController({
         status: 'armed' | 'restart_required' | 'reconciliation_required';
         requestedSelection: NonNullable<SessionModelPickerOptionValue>;
         intentBaselineUpdatedAt: number;
+        failureCause?: Extract<SessionModelTransitionResultV1, { status: 'reconciliation_required' }>['failureCause'];
+        activeSelection?: ProviderBoundModelRef | null;
     }> | null>(null);
     const [modelTransitionFailure, setModelTransitionFailure] = React.useState<Readonly<{
         sessionId: string;
@@ -1182,6 +1184,11 @@ export function useSessionComposerController({
     const effectiveModelTransitionActionRequired =
         visibleLocalModelTransitionActionRequired
         ?? persistedModelTransitionActionRequired;
+    const modelPublicationRequiresRestart = visibleLocalModelTransitionActionRequired?.status === 'reconciliation_required'
+        && visibleLocalModelTransitionActionRequired.failureCause?.retryable === false;
+    const observedSelectionAfterPublicationRefusal = modelPublicationRequiresRestart && session.active === true
+        ? visibleLocalModelTransitionActionRequired.activeSelection
+        : null;
     React.useEffect(() => {
         setModelTransitionActionRequired(null);
     }, [sessionId]);
@@ -1193,10 +1200,12 @@ export function useSessionComposerController({
         ) {
             return;
         }
+        // A durable intent echo cannot settle the active-model publication refusal.
+        if (modelPublicationRequiresRestart && modelSelectionDisposition?.selectionTransitionPending) return;
         // Once the durable echo arrives, the disposition owns whether the
         // requested personal or Team route still needs a transition.
         setModelTransitionActionRequired(null);
-    }, [durableModelSelectionIntentUpdatedAt, modelTransitionActionRequired]);
+    }, [durableModelSelectionIntentUpdatedAt, modelPublicationRequiresRestart, modelSelectionDisposition?.selectionTransitionPending, modelTransitionActionRequired]);
     const scmSessionAutoRefreshIntervalMsSetting = useSetting('scmSessionAutoRefreshIntervalMs' as any);
     const scmSessionAutoRefreshIntervalMs =
         typeof scmSessionAutoRefreshIntervalMsSetting === 'number' && Number.isFinite(scmSessionAutoRefreshIntervalMsSetting) && scmSessionAutoRefreshIntervalMsSetting >= 5_000
@@ -4177,6 +4186,10 @@ export function useSessionComposerController({
                     status: transition.data.status,
                     requestedSelection: ref && 'source' in ref ? ref : transition.data.requestedSelection,
                     intentBaselineUpdatedAt,
+                    ...(transition.data.status === 'reconciliation_required' ? {
+                        failureCause: transition.data.failureCause,
+                        activeSelection: transition.data.activeSelection,
+                    } : {}),
                 });
                 return true;
             }
@@ -4329,6 +4342,9 @@ export function useSessionComposerController({
     ), [armedLegacyModelRef, modelMode, providerAgentTargetKey, providerModelSelection?.ref]);
     const boundProviderModel = modelSelectionDisposition?.boundProviderModel;
     const existingSessionReportedModel = React.useMemo(() => {
+        if (observedSelectionAfterPublicationRefusal) {
+            return { ref: observedSelectionAfterPublicationRefusal, status: 'running' as const };
+        }
         const reportedSelection = modelSelectionDisposition?.reportedSelection ?? null;
         const reportedStatus = modelSelectionDisposition?.reportedSelectionStatus ?? null;
         if (!reportedStatus) return null;
@@ -4352,6 +4368,7 @@ export function useSessionComposerController({
         existingSessionNativeModels,
         modelSelectionDisposition,
         boundProviderModel,
+        observedSelectionAfterPublicationRefusal,
     ]);
     const providerSettings = useProviderSettings(sessionAccountScope);
     const existingSessionHiddenNativeModelKeys = React.useMemo(() => hiddenModelVisibilityKeys(
@@ -5717,9 +5734,7 @@ export function useSessionComposerController({
             const requestedTeamResourceName = requestedTeamSelection
                 ? teamCredentialCatalog.displayNames[requestedTeamSelection.resourceId] ?? null
                 : null;
-            // Active Sessions already present this exact selection as the D15 arm.
-            // Binding drift and unavailable bindings retain their own recovery below.
-            const transitionBanner = requestedTransitionSelection && session.active !== true
+            const transitionBanner = requestedTransitionSelection && (session.active !== true || modelPublicationRequiresRestart)
                 ? {
                     kind: 'changed' as const,
                     action: 'restart' as const,
@@ -5796,6 +5811,7 @@ export function useSessionComposerController({
             activeModelTransitionFailure,
             agentId,
             effectiveModelTransitionActionRequired,
+            modelPublicationRequiresRestart,
             pendingProviderSwitchBanner,
             providerBindingPresentation?.banner,
             providerLaunchBinding?.displaySnapshot.connectionName,
@@ -6056,7 +6072,7 @@ export function useSessionComposerController({
                 // Ask the same transition owner to apply at Send. Live model changes
                 // settle here; a restart refusal or a still-armed result needs runner restart.
                 const requested = effectiveModelTransitionActionRequired?.requestedSelection;
-                if (requested && !isTeamCredentialProviderModelPickerValue(requested)) {
+                if (!modelPublicationRequiresRestart && requested && !isTeamCredentialProviderModelPickerValue(requested)) {
                     const result = await actionExecutor.execute('session.model.set', buildExistingSessionModelActionInput({
                         sessionId,
                         ...('source' in requested ? { modelSelection: requested }
@@ -6125,6 +6141,7 @@ export function useSessionComposerController({
         }, [
             actionExecutor,
             effectiveModelTransitionActionRequired,
+            modelPublicationRequiresRestart,
             openSessionModelPicker,
             presentMachineAgentRefusal,
             presentUnavailableModelTransition,
@@ -6186,7 +6203,7 @@ export function useSessionComposerController({
         // D15: a route or model picked while the session runs is armed for the next message, exactly
         // like an Agent switch — the send control names it and the send applies it before dispatch.
         // The arm IS the session's pending model selection; its explicit cancel is the un-arm Action below.
-        const routeChangeArmed = Boolean(effectiveModelTransitionActionRequired) && session.active === true;
+        const routeChangeArmed = Boolean(effectiveModelTransitionActionRequired) && session.active === true && !modelPublicationRequiresRestart;
         // A model picked from the source the session already runs through changes only the model:
         // the send control names that model, never the unchanged source as if it were switching.
         const armedRequestedSelection = effectiveModelTransitionActionRequired?.requestedSelection ?? null;

@@ -10,7 +10,7 @@ import { createAgentRuntimeDaemonServiceAuthorityFixture } from '@/agent/runtime
 import { publishAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
 import { authorizeCurrentAgentRuntimeDaemonModelTransition } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
 import { AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
-import { createAuthenticationHttpStatusError } from '@/api/client/httpStatusError';
+import { createAuthenticationHttpStatusError, createHttpStatusError } from '@/api/client/httpStatusError';
 
 import {
   projectAgentSessionProviderBindingV1,
@@ -1074,7 +1074,7 @@ describe('createSessionModelTransitionCoordinator', () => {
     expect(harness.publishActive).toHaveBeenLastCalledWith(expect.objectContaining({ selection: next }), 'runtime_readback');
     await harness.coordinator.dispose();
   });
-  it('returns the observed model and Home refusal after asynchronous active-model publication fails', async () => {
+  it.each([{ status: 403, retryable: false }, { status: 503, retryable: true }])('returns the observed model and Home $status refusal after asynchronous active-model publication fails', async ({ status, retryable }) => {
     let runtimeModelId = 'old';
     let observe!: (modelId: string) => void;
     const old = provider('pc_work', 'old');
@@ -1087,7 +1087,9 @@ describe('createSessionModelTransitionCoordinator', () => {
     harness.applyRuntime.mockResolvedValue({ status: 'deferred' });
     harness.publishActive.mockImplementation(async (target, evidence) => {
       if (target.selection.modelId === next.modelId && evidence === 'runtime_readback') {
-        throw createAuthenticationHttpStatusError(403, 'Unauthorized (403)', { error: 'Forbidden' });
+        throw status === 403
+          ? createAuthenticationHttpStatusError(status, 'Unauthorized (403)', { error: 'Forbidden' })
+          : createHttpStatusError(status, 'Model publication unavailable');
       }
     });
     try {
@@ -1102,7 +1104,7 @@ describe('createSessionModelTransitionCoordinator', () => {
       }));
       expect(await harness.coordinator.submit(next, { source: 'command' })).toMatchObject({
         ok: false, status: 'reconciliation_required', activeSelection: next, requestedSelection: next,
-        reason: 'runtime_readback_publication_failed', failureCause: { phase: 'turn_start', httpStatus: 403 },
+        reason: 'runtime_readback_publication_failed', failureCause: { phase: 'turn_start', httpStatus: status, retryable },
       });
       expect(harness.applyRuntime).toHaveBeenCalledOnce();
     } finally {

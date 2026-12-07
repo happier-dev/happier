@@ -11,7 +11,8 @@ import type { SessionModelSelectionV2 } from '@happier-dev/protocol/providers/se
 import type { SessionRouteModelTransitionDividerV2 } from '@happier-dev/protocol/sessions/agentTransitionDivider';
 import { projectPluginFailureMessage } from '@/plugins/runtime/lifecycle/utils';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
-import { projectSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
+import { projectSessionRuntimeFailureCause, readSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import {
   isRuntimeConfigUpdateOutcomeApplied,
   isRuntimeConfigUpdateOutcomeDeferred,
@@ -78,6 +79,14 @@ function projectSessionModelTransitionReason(
 ): string {
   if (typeof value !== 'string' || value.trim().length === 0) return fallback;
   return projectPluginFailureMessage(value);
+}
+
+function projectActiveModelPublicationFailureCause(error: unknown): SessionRuntimeIssueV1['failureCause'] {
+  const typedCause = readSessionRuntimeFailureCause(error, 'turn_start');
+  if (typedCause) return typedCause;
+  const cause = projectSessionRuntimeFailureCause(error, 'turn_start');
+  if (!cause || cause.httpStatus === undefined) return cause;
+  return { ...cause, retryable: classifyServerEndpointError(error).retryable };
 }
 
 export function mapRuntimeConfigUpdateOutcomeToSessionModelTransitionApplyResult(
@@ -1021,7 +1030,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         reconciliationActiveSelection,
         proposal.selection,
         'runtime_readback_publication_failed',
-        projectSessionRuntimeFailureCause(error, 'turn_start') ?? failureCause,
+        projectActiveModelPublicationFailureCause(error) ?? failureCause,
       ));
       return { recovered: true };
     }
@@ -1602,7 +1611,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
           error instanceof Error ? error.message : null,
           'active_fact_publication_failed',
         ),
-        projectSessionRuntimeFailureCause(error, 'turn_start'),
+        projectActiveModelPublicationFailureCause(error),
       ));
       return;
     }
@@ -1742,7 +1751,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         reconciliationRequired = true;
         reconciliationActiveSelection = target.selection;
         reconciliationTargets = [target];
-        reconciliationReadbackRefusal = { failureCause: projectSessionRuntimeFailureCause(error, 'turn_start') };
+        reconciliationReadbackRefusal = { failureCause: projectActiveModelPublicationFailureCause(error) };
         try {
           await ensureActiveFence();
         } catch {
