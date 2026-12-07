@@ -10,6 +10,8 @@ import { rejoinAutomationOccurrenceInsertRace } from "./automationOccurrencePers
 import { admitDueAutomationScheduleTriggersTx } from "./automationRunQueueService";
 import { AUTOMATION_RUN_TERMINAL_STATES } from "./automationTypes";
 import { subscribeAutomationScheduleWake } from "./automationScheduleWake";
+import { resolveAutomationPresetPoolSelections } from './automationPresetPoolSelection';
+import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
 
 /** Retain the existing database-failure recovery cadence; healthy idle has no timer. */
 const AUTOMATION_SCHEDULE_DATABASE_RECOVERY_MS = 10_000;
@@ -52,7 +54,7 @@ async function findScheduleTriggerCandidates(
         },
         orderBy: [{ nextRunAt: "asc" }, { id: "asc" }],
         take: AUTOMATION_SCHEDULE_SCAN_PAGE_SIZE,
-        select: { id: true, revision: true, nextRunAt: true, automation: { select: { accountId: true } } },
+        select: { id: true, revision: true, nextRunAt: true, automation: { select: { id: true, accountId: true } } },
     });
 }
 
@@ -103,6 +105,8 @@ async function findEligibleScheduleTriggerPage(params: Readonly<{
 
 export async function runAutomationScheduleWorkerPass(params: Readonly<{
     now: Date;
+    io?: MachineDaemonPresenceSocketServer;
+    forwardRpcForUser?: Parameters<typeof resolveAutomationPresetPoolSelections>[0]['forwardRpcForUser'];
     scanCursor?: AutomationScheduleScanCursor | null;
     shouldStop?: () => boolean;
 }>): Promise<Readonly<{
@@ -118,13 +122,14 @@ export async function runAutomationScheduleWorkerPass(params: Readonly<{
         scanCursor: params.scanCursor,
         shouldStop: params.shouldStop,
     });
-    type DueScheduleCandidate = Readonly<{ id: string; revision: number; nextRunAt: Date }>;
+    type DueScheduleCandidate = Readonly<{ id: string; automationId: string; revision: number; nextRunAt: Date }>;
     const candidatesByAccount = new Map<string, DueScheduleCandidate[]>();
     for (const candidate of page.eligible) {
         if (!candidate.nextRunAt) continue;
         const accountId = candidate.automation.accountId;
         const entry: DueScheduleCandidate = {
             id: candidate.id,
+            automationId: candidate.automation.id,
             revision: candidate.revision,
             nextRunAt: candidate.nextRunAt,
         };
@@ -136,6 +141,12 @@ export async function runAutomationScheduleWorkerPass(params: Readonly<{
         accountId: string,
         candidates: readonly DueScheduleCandidate[],
     ): Promise<boolean> => {
+        const presetPoolSelections = params.io && params.forwardRpcForUser ? await resolveAutomationPresetPoolSelections({
+            accountId, io: params.io, forwardRpcForUser: params.forwardRpcForUser, requests: candidates.map(candidate => ({
+                automationId: candidate.automationId,
+                requestKey: `${candidate.id}:${candidate.nextRunAt.getTime()}`,
+            })),
+        }) : undefined;
         const admitted = await rejoinAutomationOccurrenceInsertRace(async () => await inTx(async (tx) => {
             await acquireWorkflowPublicationLocksInTx(tx, {
                 accountId,
@@ -152,6 +163,7 @@ export async function runAutomationScheduleWorkerPass(params: Readonly<{
                     expectedNextRunAt: candidate.nextRunAt,
                 })),
                 now: params.now,
+                ...(presetPoolSelections ? { presetPoolSelections } : {}),
                 shouldStop: params.shouldStop,
             });
         }, { transactionClass: "automation-schedule-admit" }));
@@ -203,7 +215,8 @@ export async function runAutomationScheduleWorkerPass(params: Readonly<{
     };
 }
 
-export function startAutomationScheduleWorker(): Readonly<{ stop: () => Promise<void> }> {
+export function startAutomationScheduleWorker(io?: MachineDaemonPresenceSocketServer,
+    forwardRpcForUser?: Parameters<typeof resolveAutomationPresetPoolSelections>[0]['forwardRpcForUser']): Readonly<{ stop: () => Promise<void> }> {
     let stopped = false;
     let cancelTimer: (() => void) | null = null;
     let active: Promise<void> | null = null;
@@ -246,6 +259,8 @@ export function startAutomationScheduleWorker(): Readonly<{ stop: () => Promise<
             try {
                 pass = await runAutomationScheduleWorkerPass({
                     now: new Date(),
+                    ...(io ? { io } : {}),
+                    ...(forwardRpcForUser ? { forwardRpcForUser } : {}),
                     scanCursor,
                     shouldStop: () => stopped,
                 });

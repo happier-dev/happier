@@ -424,7 +424,7 @@ export async function startApi(params: Readonly<{
     onShutdown('automation-reply-handoff-worker', async () => {
         await automationReplyHandoffWorker.stop();
     });
-    const automationScheduleWorker = startAutomationScheduleWorker();
+    const automationScheduleWorker = startAutomationScheduleWorker(typed.machineDaemonPresence, typed.forwardRpcForUser);
     onShutdown('automation-schedule-worker', async () => {
         await automationScheduleWorker.stop();
     });

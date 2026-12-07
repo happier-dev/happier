@@ -17,11 +17,12 @@ import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/wo
 import { afterTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { publishManagedPresetAcquisitionWakeInTx, publishManagedRunWakeInTx, type AdmittedManagedPresetTarget } from '@/app/machines/managed/managedWake';
+import { ManagedMachineError } from '@/app/machines/managed/managedRows';
+import type { AutomationPresetPoolSelection } from './automationPresetPoolSelection';
 import { projectAdmittedAutomationPresetPlacement } from './automationRunPresetPlacement';
 import { getSessionReviewProjectionIdForRun, invalidateSessionReviewProjectionForRunInTx } from './sessionReviewProjectionInvalidation';
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { classifyMachinePresenceAtInstant } from "@/app/presence/machinePresenceAtInstant";
-import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { resolveMachineAdmissionsInTx, type WorkflowMachineAdmission } from '@/app/machines/machineAccess';
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { publishWorkflowRunMachineWakeInTx } from '@/app/workflows/workflowRunMachineRouting';
@@ -65,6 +66,7 @@ import {
 } from "./automationChangePublisher";
 
 export type AutomationRunAdmissionIneligibleReason =
+    | ManagedMachineError['code']
     | "automationNotFound"
     | "automationDisabled"
     | "noEnabledAssignment"
@@ -453,7 +455,8 @@ function prepareAutomationRunAdmission(params: Readonly<{
     manualAssignmentAccessDenied: boolean;
     pausedBotSessionIds: ReadonlySet<string>;
     parsedTemplate?: ParsedAutomationTemplate;
-    presetPlacement?: Readonly<{ kind: "admitted"; target: AdmittedManagedPresetTarget } | { kind: "unavailable" }>;
+    presetPlacement?: Readonly<{ kind: "admitted"; target: AdmittedManagedPresetTarget }
+        | { kind: "unavailable"; reason: AutomationRunAdmissionIneligibleReason }>;
     cloudPlacementReady: boolean;
 }>): PreparedAutomationRunAdmissionResult {
     const cause = params.cause;
@@ -523,15 +526,13 @@ function prepareAutomationRunAdmission(params: Readonly<{
     const targetAssignments = target?.kind === 'admitted' && target.availability === 'available'
         ? [{ machineId: target.machineId, priority: 0, admittedMachineRole: target.role,
             machine: { accountId: target.custodianAccountId, installationId: target.installationId } }] : [];
+    const usePresetTarget = params.request.runTargetMachineId === undefined && params.presetPlacement !== undefined;
     const admissionAutomation: PreparedAutomationRunAdmission['automation'] = {
         ...automation,
-        assignments: params.request.runTargetMachineId === undefined
+        assignments: usePresetTarget ? [] : params.request.runTargetMachineId === undefined
             ? missedReason !== null ? availableAssignments : onTimeAssignments
             : targetAssignments,
     };
-    const usePresetTarget = params.request.runTargetMachineId === undefined
-        && admissionAutomation.assignments.length === 0
-        && params.presetPlacement !== undefined;
     // The select loads only enabled assignments. Replayable causes freeze only
     // presently available machines; every Session-lifecycle occurrence is
     // non-replayable and may retain a reversibly replaced machine so undo can
@@ -541,7 +542,8 @@ function prepareAutomationRunAdmission(params: Readonly<{
     if (!cloud && !botPaused && admissionAutomation.assignments.length === 0) {
         if (usePresetTarget) {
             if (admittedPreset === undefined) {
-                return { kind: "ineligible", reason: "target_unavailable" };
+                return { kind: "ineligible", reason: params.presetPlacement?.kind === 'unavailable'
+                    ? params.presetPlacement.reason : 'target_unavailable' };
             }
         } else {
             if (cause.kind === "manual" && params.manualAssignmentAccessDenied) {
@@ -823,6 +825,8 @@ export async function admitAutomationRunsTx(params: Readonly<{
     tx: Tx;
     accountId: string;
     admissions: readonly AutomationRunAdmissionRequest[];
+    /** Pool selection captured before this write transaction; exact controller is re-admitted below. */
+    presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>;
     /** Action matching uses current trigger routing only for occurrences that have no retained Run. */
     qualifyNew?: QualifyNewAutomationRuns;
     recipeFeaturePolicy?: AutomationRecipeFeaturePolicy;
@@ -1107,32 +1111,50 @@ export async function admitAutomationRunsTx(params: Readonly<{
             scopedTrigger: request.scopedConversationTrigger,
         }));
     }
-    const hasPresetTargets = [...workflowRecipes.values()].some(recipe => recipe.presetTarget !== undefined);
-    const presetControllerIds = [...new Set([...workflowRecipes.values()].flatMap(recipe =>
-        recipe.presetTarget?.controllerMachineId ? [recipe.presetTarget.controllerMachineId] : []))];
-    const currentHomeId = hasPresetTargets
-        ? await readCurrentServerIdentityId(process.env, params.tx)
-        : null;
-    const presetControllerAdmissions = presetControllerIds.length > 0
-        ? await resolveMachineAdmissionsInTx(params.tx, {
-            actorAccountId: params.accountId,
-            requiredRole: 'manage',
-            machineIds: presetControllerIds,
-        })
-        : new Map<string, Awaited<ReturnType<typeof resolveMachineAdmissionsInTx>> extends ReadonlyMap<string, infer V> ? V : never>();
+    const managedPresetOwner = [...workflowRecipes.values()].some(recipe => recipe.presetTarget !== undefined)
+        ? await import('@/app/machines/managed/machinePresetService') : null;
+    const presetPlacements = new Map<string, NonNullable<Parameters<typeof prepareAutomationRunAdmission>[0]['presetPlacement']>>();
+    for (const [automationId, recipe] of workflowRecipes) {
+        const target = recipe.presetTarget;
+        if (!target || !managedPresetOwner) continue;
+        const selection = params.presetPoolSelections?.get(automationId);
+        if (selection?.kind === 'unavailable' && selection.homeId === target.homeId
+            && selection.presetId === target.presetId) {
+            presetPlacements.set(automationId, { kind: 'unavailable', reason: selection.code });
+            continue;
+        }
+        try {
+            const boundController = selection?.kind === 'resolved' && selection.homeId === target.homeId
+                && selection.presetId === target.presetId
+                ? { machineId: selection.controllerMachineId, installationId: selection.controllerInstallationId }
+                : undefined;
+            const result = await managedPresetOwner.resolveMachinePresetForAcquireInTx(params.tx, {
+                accountId: params.accountId, homeId: target.homeId, id: target.presetId,
+                checkCapacity: false,
+                ...(boundController && selection?.kind === 'resolved' ? { revision: selection.presetRevision } : {}),
+                ...(boundController ? { boundController } : {}),
+            });
+            if (result.kind !== 'ready') {
+                presetPlacements.set(automationId, { kind: 'unavailable', reason: result.kind === 'refused'
+                    ? result.code : 'request_conflict' });
+                continue;
+            }
+            const controller = result.preset.controller;
+            presetPlacements.set(automationId, { kind: 'admitted', target: controller
+                ? { homeId: target.homeId, presetId: target.presetId, controller: {
+                    ...controller, custodianAccountId: result.custodianAccountId,
+                } }
+                : { homeId: target.homeId, presetId: target.presetId, hostedAccountId: params.accountId } });
+        } catch (error) {
+            if (!(error instanceof ManagedMachineError)) throw error;
+            presetPlacements.set(automationId, { kind: 'unavailable', reason: error.code });
+        }
+    }
     const prepared = placedAdmissions.map(({ request, cause, invocationPlacement }, index) => {
         const cloudSiteId = automationsById.get(request.automationId)?.cloudSiteId;
         const presetTarget = workflowRecipes.get(request.automationId)?.presetTarget;
-        const controllerAdmission = presetTarget?.controllerMachineId
-            ? presetControllerAdmissions.get(presetTarget.controllerMachineId)
-            : undefined;
         const presetPlacement = !presetTarget ? undefined
-            : presetTarget.homeId !== currentHomeId ? { kind: "unavailable" as const }
-            : presetTarget.controllerMachineId === undefined
-                ? { kind: "admitted" as const, target: { homeId: presetTarget.homeId, presetId: presetTarget.presetId, hostedAccountId: params.accountId } }
-                : controllerAdmission?.kind === "admitted"
-                    ? { kind: "admitted" as const, target: { homeId: presetTarget.homeId, presetId: presetTarget.presetId, controller: controllerAdmission } }
-                    : { kind: "unavailable" as const };
+            : presetPlacements.get(request.automationId) ?? { kind: 'unavailable' as const, reason: 'target_unavailable' as const };
         return prepareAutomationRunAdmission({
             request,
             cause,
@@ -1188,6 +1210,7 @@ export async function admitAutomationRunTx(params: Readonly<{
     accountId: string;
     recipeFeaturePolicy?: AutomationRecipeFeaturePolicy;
     knownAbsentOccurrences?: boolean;
+    presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>;
 }> & AutomationRunAdmissionRequest): Promise<AutomationRunAdmissionResult> {
     const [result] = await admitAutomationRunsTx({
         tx: params.tx,
@@ -1195,6 +1218,7 @@ export async function admitAutomationRunTx(params: Readonly<{
         admissions: [params],
         ...(params.recipeFeaturePolicy ? { recipeFeaturePolicy: params.recipeFeaturePolicy } : {}),
         ...(params.knownAbsentOccurrences !== undefined ? { knownAbsentOccurrences: params.knownAbsentOccurrences } : {}),
+        ...(params.presetPoolSelections ? { presetPoolSelections: params.presetPoolSelections } : {}),
     });
     if (!result) throw new Error("Automation admission produced no result");
     return result;

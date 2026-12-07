@@ -15,11 +15,17 @@ import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkf
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 
 import { claimAutomationRun } from "./automationClaimService";
-import { createAutomation, updateAutomationTrigger } from "./automationCrudService";
+import { createAutomation, runAutomationNow, updateAutomationTrigger } from "./automationCrudService";
 import { runAutomationScheduleWorkerPass, startAutomationScheduleWorker } from "./automationScheduleWorker";
 import { emitAutomationScheduleWake } from "./automationScheduleWake";
 import { ensureAutomationScheduleCursorsTx } from "./automationRunQueueService";
 import { toAutomationDefinitionListItemApiDto } from "./automationApiProjection";
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
+import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
+import tweetnacl from 'tweetnacl';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
 
 const MACHINE_ID = "machine-schedule-firing";
 
@@ -79,6 +85,7 @@ describe("Automation schedule trigger firing (integration)", () => {
             () => db.automationAssignment.deleteMany(),
             () => db.automationTrigger.deleteMany(),
             () => db.automation.deleteMany(),
+            () => db.managedMachinePreset.deleteMany(),
             () => db.session.deleteMany(),
             () => db.machine.deleteMany(),
             () => db.account.deleteMany(),
@@ -204,6 +211,95 @@ describe("Automation schedule trigger firing (integration)", () => {
         await inTx(tx => ensureAutomationScheduleCursorsTx({ tx, automationId, now: new Date(dueAt.getTime() + 120_000) }));
         await runAutomationScheduleWorkerPass({ now: new Date(dueAt.getTime() + 120_000) });
         await expect(readRuns()).resolves.toHaveLength(1);
+    });
+
+    it('schedules a preset sandbox on its controller while the original laptop is offline', async () => {
+        const homeId = await getOrCreateServerIdentityId();
+        const requester = await db.account.create({ data: { id: `requester-${randomUUID()}`, encryptionMode: 'plain' } });
+        const controller = await db.machine.create({ data: { id: `controller-${randomUUID()}`,
+            accountId: requester.id, metadata: encodePlainMachineStoredContent({}),
+            dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), installationId: randomUUID() } });
+        const laptop = await db.machine.create({ data: { id: `laptop-${randomUUID()}`,
+            accountId: requester.id, metadata: '{}', installationId: randomUUID() } });
+        const preset = await db.managedMachinePreset.create({ data: { homeId, custodianAccountId: requester.id,
+            name: 'Cloud', controllerMachineId: controller.id, controllerInstallationId: controller.installationId,
+            launch: { contentEncryptionMode: 'plain', content: { t: 'plain', v: { v: 1, name: 'Cloud',
+                launch: { provider: { pluginId: 'fixture.machine', localId: 'sandbox' }, schemaVersion: 1,
+                    name: 'Cloud', choices: {} } } }, recipients: [] } } });
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const recipe = { ...executionRecipe(), presetTarget: { homeId, presetId: preset.id } };
+        const automation = await createAutomation({ accountId: requester.id, input: {
+            automationId: randomUUID(), name: 'Cloud repository', enabled: true, executionRecipe: recipe,
+            assignments: [{ machineId: laptop.id }],
+            triggers: [{ triggerId, trigger: { kind: 'schedule', enabled: true,
+                schedule: { kind: 'once', scheduledAt: dueAt.getTime() } } }],
+        } });
+        await runAutomationScheduleWorkerPass({ now: dueAt });
+        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id },
+            include: { assignments: true } });
+        expect(run.state).toBe('queued');
+        expect(run.assignments).toHaveLength(0);
+        expect(run.admittedPresetPlacement).toMatchObject({ kind: 'controller', homeId, presetId: preset.id,
+            controllerMachineId: controller.id, controllerInstallationId: controller.installationId });
+    });
+
+    it('schedules a delegated Team pool preset for its requester and refuses an outsider', async () => {
+        const homeId = await getOrCreateServerIdentityId();
+        const owner = await db.account.create({ data: { id: `pool-owner-${randomUUID()}`, encryptionMode: 'plain' } });
+        const requester = await db.account.create({ data: { id: `pool-requester-${randomUUID()}`, encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { id: `pool-outsider-${randomUUID()}`, encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Automation pool Team' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: 'admin' },
+            { teamId: team.id, accountId: requester.id, role: 'member' },
+        ] });
+        const controller = await db.machine.create({ data: { id: `pool-controller-${randomUUID()}`,
+            accountId: owner.id, metadata: encodePlainMachineStoredContent({}),
+            dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+            installationId: randomUUID(), installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            pluginMaterializationRevision: BigInt(1) } });
+        const poolId = randomUUID();
+        await db.machinePool.create({ data: { id: poolId, accountId: owner.id, teamId: team.id,
+            name: storedPlainPrivateLabel('Automation pool'),
+            members: { create: { machineId: controller.id, priorityTier: 0 } } } });
+        const preset = await db.managedMachinePreset.create({ data: { homeId, teamId: team.id,
+            teamAcquireDelegated: true, name: 'Pool',
+            launch: { contentEncryptionMode: 'plain', content: { t: 'plain', v: { v: 1, name: 'Pool',
+                launch: { provider: { pluginId: 'fixture.machine', localId: 'sandbox' }, schemaVersion: 1,
+                    name: 'Pool', choices: {} } } }, recipients: [], controllerPoolId: poolId } } });
+        const recipe = { ...executionRecipe(), presetTarget: { homeId, presetId: preset.id } };
+        const make = async (accountId: string) => createAutomation({ accountId, input: {
+            automationId: randomUUID(), name: 'Pool repository', enabled: true, executionRecipe: recipe,
+            assignments: [], triggers: [{ triggerId: AutomationTriggerIdSchema.parse(randomUUID()),
+                trigger: { kind: 'schedule', enabled: true,
+                    schedule: { kind: 'once', scheduledAt: dueAt.getTime() } } }],
+        } });
+        const allowed = await make(requester.id);
+        const denied = await make(outsider.id);
+        const io = { in: () => ({ fetchSockets: async () => [{ data: {
+            clientType: 'machine-scoped', userId: owner.id, machineId: controller.id,
+        } }] }) };
+        const forwardRpcForUser = async () => { throw new Error('No repository locality request expected'); };
+        await runAutomationScheduleWorkerPass({ now: dueAt, io,
+            forwardRpcForUser });
+        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: allowed.id } });
+        expect(run).toMatchObject({ state: 'queued', accountId: requester.id,
+            admittedPresetPlacement: { kind: 'controller', homeId, presetId: preset.id,
+                controllerMachineId: controller.id, controllerInstallationId: controller.installationId } });
+        expect(await db.automationRun.count({ where: { automationId: denied.id, state: 'queued' } })).toBe(0);
+        await db.machinePoolMember.updateMany({ where: { poolId }, data: { enabled: false } });
+        await expect(runAutomationNow({ accountId: requester.id, automationId: allowed.id, io,
+            forwardRpcForUser })).rejects.toMatchObject({ code: 'pool_no_available_machine' });
+        await withAuthenticatedTestApp((app) => {
+            app.decorate('machineDaemonPresence', io);
+            app.decorate('forwardRpcForUser', forwardRpcForUser);
+            return automationRoutes(app);
+        }, async app => {
+            const response = await app.inject({ method: 'POST', url: `/v3/automations/${allowed.id}/run-now`,
+                headers: { 'x-test-user-id': requester.id, 'idempotency-key': randomUUID() } });
+            expect(response.statusCode).toBe(409);
+            expect(response.json()).toEqual({ error: 'pool_no_available_machine' });
+        });
     });
 
     it("records a paused Bot's absolute occurrence as skipped and never replays it after resume", async () => {

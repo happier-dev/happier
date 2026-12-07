@@ -10,14 +10,24 @@ import { admitAutomationRunsTx, type AutomationRunAdmissionRequest, type Automat
 import { decodeAutomationActionTriggerConfiguration } from './automationActionTriggerConfiguration';
 import { readAutomationRunCauseChainTx } from './automationTriggerCauseChain';
 import { rejoinAutomationOccurrenceInsertRace } from './automationOccurrencePersistence';
+import { resolveAutomationPresetPoolSelections } from './automationPresetPoolSelection';
+import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
 
 /** Selected occurrences enter ordinary actor-owned Run admission in one batch. */
 export async function admitAutomationActionOccurrencesV1(params: Readonly<{
     accountId: string;
     input: AutomationActionAdmitRequestV1;
+    io?: MachineDaemonPresenceSocketServer;
+    forwardRpcForUser?: Parameters<typeof resolveAutomationPresetPoolSelections>[0]['forwardRpcForUser'];
 }>): Promise<AutomationActionAdmitResultV1> {
     const input = AutomationActionAdmitRequestV1Schema.parse(params.input);
     if (input.triggers.length === 0) return { results: [] };
+    const presetPoolSelections = params.io && params.forwardRpcForUser ? await resolveAutomationPresetPoolSelections({
+        accountId: params.accountId, io: params.io, forwardRpcForUser: params.forwardRpcForUser,
+        requests: input.triggers.map(ref => ({
+            automationId: ref.automationId, requestKey: `${ref.triggerId}:${input.evidence.occurredAt}`,
+        })),
+    }) : undefined;
     return rejoinAutomationOccurrenceInsertRace(() => inTx(async tx => {
         const admissions: AutomationRunAdmissionRequest[] = [];
         const indexesByOccurrence = new Map<string, number>();
@@ -40,6 +50,7 @@ export async function admitAutomationActionOccurrencesV1(params: Readonly<{
         });
         const admitted = await admitAutomationRunsTx({
             tx, accountId: params.accountId, admissions,
+            ...(presetPoolSelections ? { presetPoolSelections } : {}),
             qualifyNew: async (requests, triggers) => {
                 const originId = input.evidence.originRunId;
                 const origin = originId === undefined ? null

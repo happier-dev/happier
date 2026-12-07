@@ -10,6 +10,7 @@ import { afterTx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
 import { admitAutomationRunsTx, type AutomationRunAdmissionRequest } from "./automationRunAdmissionService";
+import type { AutomationPresetPoolSelection } from "./automationPresetPoolSelection";
 import { computeNextDueAtForAutomation } from "./automationSchedulingService";
 import type { AutomationListItem, AutomationRunItem, AutomationScheduleKind } from "./automationTypes";
 import { AUTOMATION_RUN_TERMINAL_STATES, isTerminalAutomationRunState } from "./automationTypes";
@@ -172,6 +173,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
     accountId?: string;
     candidates: readonly DueAutomationScheduleTriggerCandidate[];
     now: Date;
+    presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>;
     shouldStop?: () => boolean;
 }>): Promise<readonly Readonly<{ kind: "admitted" | "rejoined"; run: AutomationRunItem }>[]> {
     if (params.candidates.length === 0) return [];
@@ -271,6 +273,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
         tx: params.tx,
         accountId,
         admissions,
+        ...(params.presetPoolSelections ? { presetPoolSelections: params.presetPoolSelections } : {}),
         ...(params.shouldStop ? { shouldStop: params.shouldStop } : {}),
     });
 

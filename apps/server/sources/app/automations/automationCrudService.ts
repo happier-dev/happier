@@ -84,6 +84,10 @@ export { ensureAutomationEventCatalogStateTx } from "./automationEnabledTransiti
 import { decodeAutomationRunLifecycleConfiguration } from "./automationRunLifecycleConfigurationCodec";
 import { validateAutomationRunLifecycleSourceTx } from "./automationRunLifecycleAdmission";
 import { admitAutomationRunTx, causeCarriesOccurrenceEvidence } from "./automationRunAdmissionService";
+import { resolveAutomationPresetPoolSelections } from "./automationPresetPoolSelection";
+import type { AutomationPresetPoolSelection } from "./automationPresetPoolSelection";
+import { ManagedRefusalCodeV1Schema } from "@happier-dev/protocol/machines/managed/managedRefusalCodeV1";
+import type { MachineDaemonPresenceSocketServer } from "@/app/machines/machineDaemonPresence";
 import { isHomeMonitorTrigger, readStoredHomeMonitor } from '@/app/workers/homeMonitorStorage';
 import { isVerifiedCloudGrowthJobKind } from '@/app/growth/verifiedCloudGrowthJobs';
 import { readGrowthPlacementForAdmissionInTx } from '@/app/growth/growthStore';
@@ -1374,11 +1378,12 @@ export class AutomationDisabledError extends Error {
 }
 
 export class AutomationRunTargetUnavailableError extends Error {
-    readonly code = "target_unavailable";
+    readonly code: string;
 
-    constructor() {
-        super("target_unavailable");
+    constructor(code = "target_unavailable") {
+        super(code);
         this.name = "AutomationRunTargetUnavailableError";
+        this.code = code;
     }
 }
 
@@ -4969,7 +4974,8 @@ async function assertWorkflowTriggerContextTx(tx: Tx, params: Readonly<{
         }
         return;
     }
-    assertAutomationAssignmentLiveness({ ...params, observationOnly });
+    const hasPresetTarget = recipe.kind === "available" && recipe.recipe.presetTarget !== undefined;
+    assertAutomationAssignmentLiveness({ ...params, observationOnly, hasPresetTarget });
     if (observationOnly) {
         if (params.targetType !== null || params.workflowDefinitionId !== null || params.scopeSessionId !== null
             || params.assignments.length > 0) {
@@ -4983,11 +4989,10 @@ async function assertWorkflowTriggerContextTx(tx: Tx, params: Readonly<{
         }
         return;
     }
-    // New authoring remains single-project. A disabled draft may own no
-    // assignment, and a same-row conversion/metadata edit preserves the exact
-    // existing placement census rather than fabricating a replacement Machine.
+    // New authoring remains single-project. Drafts and managed presets can
+    // have no assignment. An edit can keep its exact existing placement.
     if (!params.consentOnly && params.assignments.length !== 1
-        && !(params.assignments.length === 0 && !params.enabled)
+        && !(params.assignments.length === 0 && (!params.enabled || hasPresetTarget))
         && !(params.existingAssignments
             && automationAssignmentsMatch(params.existingAssignments, params.assignments))) {
         throw new AutomationValidationError("A workflow trigger set requires exactly one machine assignment");
@@ -6911,6 +6916,8 @@ export async function runAutomationNow(params: {
     authentication?: DeploymentAuthentication;
     automationId: string;
     idempotencyKey?: string;
+    io?: MachineDaemonPresenceSocketServer;
+    forwardRpcForUser?: Parameters<typeof resolveAutomationPresetPoolSelections>[0]['forwardRpcForUser'];
 
     recipeFeaturePolicy?: AutomationRecipeFeaturePolicy;
 }): Promise<AutomationRunItem | null> {
@@ -6918,6 +6925,11 @@ export async function runAutomationNow(params: {
     if (params.idempotencyKey !== undefined && !idempotencyKey) {
         throw new AutomationValidationError("Idempotency-Key must not be empty");
     }
+    const presetPoolSelections = params.io && params.forwardRpcForUser ? await resolveAutomationPresetPoolSelections({
+        accountId: params.accountId, io: params.io, forwardRpcForUser: params.forwardRpcForUser,
+        requests: [{ automationId: params.automationId,
+            requestKey: idempotencyKey ?? randomUUID() }],
+    }) : undefined;
     return await rejoinAutomationOccurrenceInsertRace(async () => await inTx(async (tx) => {
         await admitAutomationDeploymentMutationInTx(tx, params);
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, automationIds: [params.automationId] }, { intent: "exclusive" });
@@ -6933,12 +6945,15 @@ export async function runAutomationNow(params: {
             now,
             cause: { kind: "manual", invokedAt: now.getTime() },
             ...(idempotencyKey ? { manualIdempotencyKey: idempotencyKey } : {}),
+            ...(presetPoolSelections ? { presetPoolSelections } : {}),
             ...(params.recipeFeaturePolicy ? { recipeFeaturePolicy: params.recipeFeaturePolicy } : {}),
         });
         if (admitted.kind === "ineligible") {
             if (admitted.reason === "automationNotFound") return null;
             if (admitted.reason === "automationDisabled") throw new AutomationDisabledError();
-            if (admitted.reason === "target_unavailable") throw new AutomationRunTargetUnavailableError();
+            if (admitted.reason === "target_unavailable" || ManagedRefusalCodeV1Schema.safeParse(admitted.reason).success) {
+                throw new AutomationRunTargetUnavailableError(admitted.reason);
+            }
             throw new AutomationValidationError(`Cannot admit manual Automation Run: ${admitted.reason}`);
         }
         return admitted.run as AutomationRunItem;

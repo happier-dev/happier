@@ -731,6 +731,8 @@ export function registerAutomationV3Routes(
                 accountId: request.userId,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
                 automationId: request.params.id,
+                ...(app.machineDaemonPresence ? { io: app.machineDaemonPresence } : {}),
+                ...(app.forwardRpcForUser ? { forwardRpcForUser: app.forwardRpcForUser } : {}),
                 ...(key
                     ? { idempotencyKey: key }
                     : {}),
