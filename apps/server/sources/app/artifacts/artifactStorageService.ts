@@ -433,8 +433,8 @@ type ExistingArtifactBudgetProjection = Readonly<{
 export async function checkArtifactStorageBudgetInTx(tx: Tx, input: Readonly<{
     accountId: string;
     nextKind: string | null;
-}> & ((ArtifactNextWriteBytes & Readonly<{ freshCreate: true }>) | ExistingArtifactBudgetProjection)): Promise<ArtifactQuotaExceeded | null> {
-    const budget = await readArtifactBudgetInTx(tx, input.accountId, await readHomeEffectiveEnv({ tx }));
+}> & ((ArtifactNextWriteBytes & Readonly<{ freshCreate: true }>) | ExistingArtifactBudgetProjection), env?: NodeJS.ProcessEnv): Promise<ArtifactQuotaExceeded | null> {
+    const budget = await readArtifactBudgetInTx(tx, input.accountId, env ?? await readHomeEffectiveEnv({ tx }));
     const { config, limitBytes } = budget;
     const nextBilled = !isApprovalStoredKind(input.nextKind);
     if (config.documentLimitBytes === null && (!nextBilled || limitBytes === null)) return null;

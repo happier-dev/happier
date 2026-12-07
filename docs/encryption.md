@@ -4727,9 +4727,12 @@ change per labelled row made every connected client re-read headers, Discussion
 attention and Run windows per row).
 Repeated equal hints are no-ops. Needed labels use the same writer through
 `POST /v1/artifacts/query-hints/batch`, with ordered per-id results and no private
-payloads; HTTP-byte framing reuses the existing request budget. Each item retains
-the canonical update's transaction, authorization and CAS, rather than creating
-a cross-Artifact transaction.
+payloads. HTTP-byte framing reuses the existing request budget. Duplicate IDs
+return HTTP 400 with `duplicate_artifact_id` before any write. The batch shares one
+transaction and each item keeps the canonical update's authorization and header
+CAS. A retryable storage failure rolls back the batch and returns HTTP 503.
+Classified Artifacts that change keep distinct Account cursors. The transaction
+allocates their cursors in sets grouped by identical kind transitions.
 
 A typed UI selection publishes its readable inventory before repairing owned
 legacy hints from the selector's header walk. The repair uses the Account scope

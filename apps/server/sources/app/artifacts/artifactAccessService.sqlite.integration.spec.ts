@@ -11,6 +11,8 @@ import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { changesRoutes } from '@/app/api/routes/changes/changesRoutes';
+import { DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { artifactsRoutes } from "@/app/api/routes/artifacts/artifactsRoutes";
 import { eventRouter } from '@/app/events/connectionEventRouter';
 import { publicShareRoutes } from "@/app/api/routes/share/publicShareRoutes";
@@ -20,6 +22,7 @@ import { createAuthenticatedFakeSocket, getSocketHandler } from "@/app/api/testk
 import { deleteArtifact, migrateArtifactAccountEncryptionInTx, updateArtifactTx } from "./artifactWriteService";
 import { applyArtifactRecipientKeyEnvelopesInTx, readArtifactHeaderForCallerInTx,
     isArtifactAudienceContainedInTx, setArtifactAccessGrantInTx, removeArtifactAccessGrantInTx } from './artifactAccessService';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { observePrismaReads } from '@/testkit/observePrismaReads';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { withSqliteReadSnapshot } from '@/storage/prisma';
@@ -34,7 +37,7 @@ describe("Artifact document grants (real SQLite)", () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: "happier-artifact-grants-", initEncrypt: true, initAuth: true,
-            env: { HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST: "server_sealed" } });
+            env: { HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST: "server_sealed", HAPPIER_SQL_TELEMETRY: "1", HAPPIER_SQL_TELEMETRY_FINGERPRINTS: "1" } });
     }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
 
@@ -454,11 +457,11 @@ describe("Artifact document grants (real SQLite)", () => {
         });
     });
 
-    it('classifies 1001 owner headers in one real HTTP batch without reading bodies', async () => {
+    it.each([null, 'v1:other:markdown'])('classifies 1001 owner headers with prior kind %s in one batch without reading bodies', async priorKind => {
         const owner = await plainAccount();
         const ids = Array.from({ length: 1001 }, () => crypto.randomUUID());
         const header = privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'account_notice.v1' }));
-        await db.artifact.createMany({ data: ids.map(id => ({ id, accountId: owner.id, header,
+        await db.artifact.createMany({ data: ids.map(id => ({ id, accountId: owner.id, header, kind: priorKind,
             body: new Uint8Array([0xff]), dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
             headerVersion: 1, bodyVersion: 1 })) });
         let bodyReads = 0;
@@ -495,6 +498,9 @@ describe("Artifact document grants (real SQLite)", () => {
             }, { bodyLimit: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 });
             expect(bodyReads).toBe(0);
             expect(await db.artifact.count({ where: { accountId: owner.id, kind: 'v1:other:account_notice.v1' } })).toBe(1001);
+            const expected = priorKind === null ? 0 : ids.length;
+            expect(await db.accountChange.count({ where: { accountId: owner.id, kind: 'artifact' } })).toBe(expected);
+            expect(await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { seq: true } })).toEqual({ seq: owner.seq + expected });
         } finally { db.$transaction = transaction; }
     }, 180_000);
 
@@ -527,6 +533,170 @@ describe("Artifact document grants (real SQLite)", () => {
             header: before.header, body: before.body });
         expect(await db.accountChange.count({ where: { artifactId: old.id, accountId: owner.id } })).toBe(0);
         expect(await db.artifact.findUniqueOrThrow({ where: { id: old.id } })).toMatchObject({ kind: 'v1:other:workflow-definition.v1' });
+    });
+
+    it('refuses duplicate Artifact IDs before any batch write', async () => {
+        const owner = await plainAccount();
+        const artifact = await plainArtifact(owner.id);
+        const initial = await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } });
+        const initialAccount = await db.account.findUniqueOrThrow({ where: { id: owner.id } });
+        const item = { artifactId: artifact.id, kind: 'v1:other:workflow-definition.v1', expectedHeaderVersion: 1 };
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const response = await app.inject({ method: 'POST', url: '/v1/artifacts/query-hints/batch',
+                headers: { 'x-test-user-id': owner.id, ...protocolHeaders }, payload: { items: [item, item] } });
+            expect(response.statusCode).toBe(400);
+            expect(response.json()).toMatchObject({ error: 'duplicate_artifact_id' });
+        });
+        expect(await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).toEqual(initial);
+        expect(await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { seq: true } })).toEqual({ seq: initialAccount.seq });
+    });
+
+    async function encryptedHintArtifacts(kinds: readonly string[]) {
+        const binding = createSignedAccountContentBinding();
+        const owner = await db.account.create({ data: { ...binding, encryptionMode: 'e2ee' } });
+        const ids = kinds.map(() => crypto.randomUUID());
+        await db.artifact.createMany({ data: ids.map((id, index) => ({
+            id, accountId: owner.id, kind: kinds[index], headerVersion: 1, bodyVersion: 1,
+            header: tweetnacl.randomBytes(96), body: tweetnacl.randomBytes(96),
+            dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+                recipientPublicKey: binding.contentPublicKey, randomBytes: tweetnacl.randomBytes })),
+        })) });
+        return { owner, ids };
+    }
+
+    it.each([1, 3])('publishes forty classified hints using %i distinct kind groups', async groups => {
+        const beforeKinds = ['v1:prompt:prompt_doc.v2', 'v1:other:markdown', 'v1:other:plan'];
+        const nextKind = 'v1:prompt:prompt_bundle.v2';
+        const { owner, ids } = await encryptedHintArtifacts(Array.from({ length: 40 }, (_, index) => beforeKinds[index % groups]));
+        const items = ids.map(artifactId => ({ artifactId, expectedHeaderVersion: 1, kind: nextKind }));
+        await db.$executeRawUnsafe('CREATE TABLE "ArtifactHintAccountWriteAudit" ("cursor" INTEGER NOT NULL)');
+        await db.$executeRawUnsafe(`CREATE TRIGGER audit_artifact_hint_account_write AFTER UPDATE OF "seq" ON "Account"
+            WHEN NEW."id" = '${owner.id}' BEGIN INSERT INTO "ArtifactHintAccountWriteAudit" VALUES (NEW."seq"); END`);
+        try {
+            await withAuthenticatedTestApp(app => { artifactsRoutes(app); changesRoutes(app); }, async app => {
+                const headers = { 'x-test-user-id': owner.id, ...protocolHeaders };
+                const post = (batch = items) => captureSqlTelemetry(() => app.inject({
+                    method: 'POST', url: '/v1/artifacts/query-hints/batch', headers, payload: { items: batch },
+                }));
+                const { summary: empty } = await post([]);
+                const { result, summary } = await post();
+                expect(result.statusCode, result.body).toBe(200);
+                expect(result.json()).toEqual({ items: items.map(({ artifactId }) => ({ artifactId, success: true })) });
+                if (!summary || !empty) throw new Error('Expected request SQL telemetry');
+                expect(summary.txCount - empty.txCount).toBe(1);
+                const accountWrites = () => db.$queryRaw<Array<{ cursor: number }>>`SELECT "cursor" FROM "ArtifactHintAccountWriteAudit" ORDER BY "cursor"`;
+                expect(await accountWrites()).toHaveLength(groups);
+                const replay = await post();
+                expect(replay.result.json()).toEqual(result.json());
+                expect(replay.summary?.sqlFingerprints).toBeDefined();
+                expect(replay.summary?.sqlFingerprints?.filter(statement => ['UPDATE', 'INSERT', 'DELETE', 'REPLACE'].includes(statement.verb))).toEqual([]);
+                expect(await accountWrites()).toHaveLength(groups);
+                const changes = await db.accountChange.findMany({ where: { accountId: owner.id, kind: 'artifact' }, orderBy: { cursor: 'asc' } });
+                expect(changes).toHaveLength(40);
+                expect(new Set(changes.map(row => row.entityId))).toEqual(new Set(ids));
+                for (const [index, row] of changes.entries()) {
+                    expect(row.cursor).toBe(owner.seq + index + 1);
+                    expect(row.hint).toMatchObject({ artifactKinds: expect.arrayContaining([beforeKinds[ids.indexOf(row.entityId) % groups], nextKind]) });
+                }
+                expect(await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { seq: true } })).toEqual({ seq: owner.seq + 40 });
+                console.info('Forty classified Artifact hints', { groups, sql: summary.sqlCount - empty.sqlCount,
+                    transactions: summary.txCount - empty.txCount, accountWrites: groups });
+            });
+        } finally {
+            await db.$executeRawUnsafe('DROP TRIGGER audit_artifact_hint_account_write');
+            await db.$executeRawUnsafe('DROP TABLE "ArtifactHintAccountWriteAudit"');
+        }
+    });
+
+    it('pages three changed Artifacts one at a time in contiguous cursor order', async () => {
+        const { owner, ids } = await encryptedHintArtifacts(Array<string>(3).fill('v1:prompt:prompt_doc.v2'));
+        const items = [...ids].sort().reverse().map(artifactId => ({
+            artifactId, expectedHeaderVersion: 1, kind: 'v1:prompt:prompt_bundle.v2',
+        }));
+        const emitted = vi.spyOn(eventRouter, 'emitUpdate');
+        try {
+            await withAuthenticatedTestApp(app => { artifactsRoutes(app); changesRoutes(app); }, async app => {
+                const headers = { 'x-test-user-id': owner.id, ...protocolHeaders };
+                const response = await app.inject({ method: 'POST', url: '/v1/artifacts/query-hints/batch', headers, payload: { items } });
+                expect(response.json()).toEqual({ items: items.map(({ artifactId }) => ({ artifactId, success: true })) });
+                let cursor = owner.seq;
+                for (const entityId of [...ids].sort()) {
+                    const page = await app.inject({ url: `/v2/changes?after=${cursor}&limit=1`, headers });
+                    expect(page.statusCode, page.body).toBe(200);
+                    cursor += 1;
+                    expect(page.json()).toMatchObject({ nextCursor: cursor, changes: [{ entityId, cursor, kind: 'artifact' }] });
+                }
+                const legacyUpdates = emitted.mock.calls.flatMap(([event]) => event.payload.body.t === 'update-artifact'
+                    ? [{ artifactId: event.payload.body.artifactId, cursor: event.payload.seq, accountId: event.userId }]
+                    : []);
+                expect(legacyUpdates.sort((a, b) => a.cursor - b.cursor)).toEqual([...ids].sort().map((artifactId, index) => ({
+                    artifactId, cursor: owner.seq + index + 1, accountId: owner.id,
+                })));
+                expect(await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { seq: true } })).toEqual({ seq: cursor });
+            });
+        } finally {
+            emitted.mockRestore();
+        }
+    });
+
+
+    it('preserves point refusals for deployment and Team-shared Design Work hints', async () => {
+        const deploymentKind = DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1;
+        const designKind = 'v1:other:design_work.v1';
+        const { owner, ids: [deployment, design] } = await encryptedHintArtifacts([deploymentKind, designKind]);
+        const team = await db.team.create({ data: { name: 'Design Team' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+        await db.artifactGrant.create({ data: { artifactId: design, principalKind: 'team', teamId: team.id,
+            accessLevel: 'edit', createdByAccountId: owner.id } });
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const human = { 'x-test-user-id': owner.id, ...protocolHeaders };
+            const automation = { ...human, 'x-test-auth-token-kind': 'terminal' };
+            const cases = [
+                { headers: human, artifactId: deployment, kind: 'v1:other:unknown.v1', status: 400, error: 'Invalid parameters' },
+                { headers: automation, artifactId: design, kind: designKind, status: 403, error: 'artifact_access_forbidden' },
+                { headers: human, artifactId: design, kind: designKind, status: 200 },
+            ];
+            for (const { headers, artifactId, kind, status, error } of cases) {
+                const update = { kind, expectedHeaderVersion: 1 };
+                const point = await app.inject({ method: 'POST', url: `/v1/artifacts/${artifactId}`, headers, payload: update });
+                expect(point.statusCode, point.body).toBe(status);
+                expect(point.json()).toEqual(error ? { error } : { success: true });
+                const batch = await app.inject({ method: 'POST', url: '/v1/artifacts/query-hints/batch', headers,
+                    payload: { items: [{ artifactId, ...update }] } });
+                expect(batch.statusCode, batch.body).toBe(200);
+                expect(batch.json()).toEqual({ items: [error ? { artifactId, success: false, error } : { artifactId, success: true }] });
+            }
+        });
+    });
+
+    it('sets forty legacy query hints within one transaction and a single-digit SQL budget', async () => {
+        const owner = await plainAccount();
+        const artifacts = await Promise.all(Array.from({ length: 40 }, () => plainArtifact(owner.id)));
+        const kind = 'v1:other:workflow-definition.v1';
+        const items = artifacts.map(artifact => ({ artifactId: artifact.id, kind, expectedHeaderVersion: 1 }));
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const post = (batch: typeof items) => captureSqlTelemetry(() => app.inject({
+                method: 'POST', url: '/v1/artifacts/query-hints/batch',
+                headers: { 'x-test-user-id': owner.id, ...protocolHeaders }, payload: { items: batch },
+            }));
+            // The empty request captures the same Home feature admission independently of the write.
+            const baseline = await post([]);
+            expect(baseline.result.json()).toEqual({ items: [] });
+            const { result, summary } = await post(items);
+            expect(result.statusCode, result.body).toBe(200);
+            expect(result.json()).toEqual({ items: items.map(({ artifactId }) => ({ artifactId, success: true })) });
+            if (!summary || !baseline.summary) throw new Error('Expected request SQL telemetry');
+            const cost = {
+                sql: summary.sqlCount - baseline.summary.sqlCount,
+                orm: summary.ormCount - baseline.summary.ormCount,
+                transactions: summary.txCount - baseline.summary.txCount,
+            };
+            console.info('Forty legacy query hints write cost', cost);
+            expect.soft(cost.transactions).toBe(1);
+            expect.soft(cost.sql).toBeLessThan(10);
+        });
+        expect(await db.artifact.count({ where: { accountId: owner.id, kind, headerVersion: 1 } })).toBe(40);
+        expect(await db.accountChange.count({ where: { accountId: owner.id, artifactId: { in: artifacts.map(row => row.id) } } })).toBe(0);
     });
 
     it('classifies metadata in ordered batches with per-item CAS and current authorization', async () => {
@@ -573,6 +743,52 @@ describe("Artifact document grants (real SQLite)", () => {
         // A label of an unclassified row publishes nothing; recipients' results are unchanged.
         expect(await db.accountChange.count({ where: { artifactId: selected.id } })).toBe(0);
         expect(await db.accountChange.count({ where: { artifactId: { in: [stale.id, hidden.id] } } })).toBe(0);
+    });
+
+    it.each(['permanent', 'retryable'])('rolls back the batch after a %s storage failure and succeeds on retry', async failure => {
+        const owner = await plainAccount();
+        const artifacts = await Promise.all(Array.from({ length: 3 }, () => plainArtifact(owner.id)));
+        const kind = 'v1:other:workflow-definition.v1';
+        const items = artifacts.map(({ id: artifactId }) => ({ artifactId, kind, expectedHeaderVersion: 1 }));
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const post = () => app.inject({ method: 'POST', url: '/v1/artifacts/query-hints/batch',
+                headers: { 'x-test-user-id': owner.id, ...protocolHeaders }, payload: { items } });
+            const before = await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { seq: true } });
+            const ids = artifacts.map(row => row.id);
+            let stop = () => {};
+            let injected = false;
+            if (failure === 'permanent') {
+                await db.$executeRawUnsafe(`CREATE TRIGGER reject_query_hint_write BEFORE UPDATE ON "Artifact"
+                    WHEN OLD."id" = '${artifacts[1].id}' BEGIN SELECT RAISE(ABORT, 'fixture write refused'); END`);
+                injected = true;
+            } else {
+                vi.stubEnv('HAPPIER_DB_TX_MAX_RETRIES', '0');
+                // The selected write has run in the real transaction when the storage adapter reports a conflict.
+                stop = observeSqliteRequests({ after: ({ model, action, args }) => {
+                    if ((model === 'Artifact' && action === 'updateMany' || action === 'executeRaw')
+                        && JSON.stringify(args).includes(artifacts[1].id)) {
+                        injected = true;
+                        throw Object.assign(new Error('fixture write conflict'), { code: 'P2034' });
+                    }
+                } });
+            }
+            try {
+                const response = await post();
+                expect(injected).toBe(true);
+                expect(response.statusCode, response.body).toBe(failure === 'permanent' ? 500 : 503);
+                if (failure === 'retryable') expect(response.json()).toEqual({ error: 'database_transaction_conflict_exhausted', statusCode: 503 });
+                expect(await db.artifact.count({ where: { id: { in: ids }, kind: null } })).toBe(3);
+                expect(await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { seq: true } })).toEqual(before);
+            } finally {
+                stop();
+                if (failure === 'permanent') await db.$executeRawUnsafe('DROP TRIGGER reject_query_hint_write');
+                else vi.unstubAllEnvs();
+            }
+            const response = await post();
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toEqual({ items: items.map(({ artifactId }) => ({ artifactId, success: true })) });
+            expect(await db.artifact.count({ where: { id: { in: ids }, kind } })).toBe(3);
+        });
     });
 
     it('classifies an opened header with CAS without loading a body at the write owner', async () => {

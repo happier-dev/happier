@@ -9,21 +9,25 @@ import type { ArtifactReviewGraphAccountEncryptionMigrationV1 } from '@happier-d
 import type { ArtifactActionTriggerDefinitionsAccountEncryptionMigrationV1 } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
 import type { Prisma } from '@prisma/client';
 import { artifactIdScopeMatchesAccountV1, type ArtifactIdScopeV1 } from '@happier-dev/protocol';
-import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { afterTx, inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { eventRouter } from '@/app/events/connectionEventRouter';
+import { buildUpdateArtifactUpdate } from '@/app/events/artifactEventPayloadBuilders';
 import { buildAccountChangeWakeUpdate } from '@/app/events/eventPayloadBuilders';
 import { randomKeyNaked } from '@/utils/keys/randomKeyNaked';
 import * as privacyKit from 'privacy-kit';
 import { artifactConversionBlobKey, artifactConversionBlobCustody, type PreparedArtifactAccountEncryptionConversionBlob, type PreparedArtifactAccountEncryptionConversionBlobs } from './artifactEncryptionConversionBlobService';
+import { resolveDbSqlDialect } from '@/config/databaseProvider';
+import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import { getDbProviderFromEnv } from '@/storage/db';
-import { isPrismaErrorCode } from '@/storage/prisma';
+import { prismaRuntime, isPrismaErrorCode } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readArtifactStorageEnv } from '@/app/features/catalog/readFeatureEnv';
 import { deletePrivateFile, PrivateStorageUnavailableError } from '@/storage/blob/files';
 import { tryDeriveArtifactStoredKindV1, ArtifactStoredKindV1Schema, decodeArtifactKindV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, getArtifactContentDeliveryPolicyV1, isDesignArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import type { ArtifactKindWriteBatchInputV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { isDeploymentArtifactKindV1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { prepareArtifactBlobCandidate, storeArtifactBlobCandidate, prepareArtifactBlobWrite, admitArtifactBlobWriteInTx, completeArtifactBlobCandidateCustodyInTx, discardArtifactBlobCandidate, cleanupArtifactOrphanBlobs, captureArtifactOrphanBlobsInTx, cleanupArtifactOrphanBlobsAfterCommit, cleanupRejectedArtifactBlobUploads, artifactBlobRejectedUploadReuseKey, type PreparedArtifactBlobWrite, type ArtifactBlobWriteInput } from './artifactBlobService';
-import { acquireAccountChangePublicationLocksInTx, markAccountChanged, markAccountsChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
+import { acquireAccountChangePublicationLocksInTx, afterAccountChangePublication, markAccountChanged, markAccountsChanged, markAccountProjectionChanges, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { readArtifactKindsV1 } from '@happier-dev/protocol/changes';
 import {
     deriveAccountEncryptionCurrentnessFromRow,
@@ -36,7 +40,7 @@ import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWrit
 import { canWriteClassicalRecipientEnvelopeSetInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { isLegacyEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
-import { checkArtifactBlobUploadBudgetInSnapshot, checkArtifactStorageBudgetInTx, readProjectPinnedArtifactBodyVersionsInTx, retainArtifactBodyRevisionInTx, type ArtifactQuotaExceeded } from "./artifactStorageService";
+import { checkArtifactBlobUploadBudgetInSnapshot, checkArtifactStorageBudgetInTx, homeMaySetArtifactAccountLimit, readProjectPinnedArtifactBodyVersionsInTx, retainArtifactBodyRevisionInTx, type ArtifactQuotaExceeded } from "./artifactStorageService";
 import {
     artifactDataKeyMatchesAccountMode,
     artifactProvenanceMatchesAccountMode,
@@ -52,11 +56,16 @@ import {
 import {
     artifactClassificationFromRelations,
     artifactOrdinaryWhere,
+    artifactOrdinarySqlPredicate,
     artifactVisibleWhere,
 } from "./artifactClassification";
 import {
     readArtifactForCallerInTx,
     readArtifactRecipientPublicationsInTx,
+    readArtifactHintPublicationsInTx,
+    resolveArtifactAudiencesInTx,
+    admitArtifactHintBatchInTx,
+    type ArtifactAccess,
     resolveArtifactAccessInTx,
     resolveArtifactAudienceInTx,
     acquireArtifactPublicationLocksInTx,
@@ -65,12 +74,14 @@ import {
     resolveArtifactPublicationAdmissionIntent,
     applyArtifactRecipientKeyEnvelopesInTx,
     projectArtifactPublicAudience,
+    type ArtifactMutationAdmission,
     type ArtifactMutationTransactionGuard,
     type ArtifactForCaller,
 } from "./artifactAccessService";
 import { admitArtifactMemoryDecisionInTx, type ArtifactMemoryDecisionWriteContext, type MemoryDecisionAdmissionError } from './artifactMemoryDecisionAdmission';
 import { publishWorkflowActionIndexChangedInTx } from '@/app/automations/automationActionIndex';
 import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
+import { isProjectSourceContentStoredKind } from '@/app/projects/sources/projectSourceContentReferences';
 import { resourceGrantRelationsSelect, resolveResourceGrantTeamIdsFromFacts } from '@/app/teams/resourceGrantAccess';
 import { artifactAccessFactsSelect, artifactGrantFacts } from './artifactGrantStorageAdapter';
 import { artifactContextStorageAdapter, newArtifactContextStorageAdapter } from './artifactContextInjection';
@@ -1369,29 +1380,200 @@ export async function updateArtifact(params: {
     }
 }
 
-export async function updateArtifactTx(
-    tx: Tx,
-    params: {
-        hostedDeploymentContent?: true;
-        updateOperationKey?: string;
-        transcriptVisualPublication?: ApprovalTranscriptVisualPublicationV1;
-        actorUserId: string;
-        artifactId: string;
-        mutationGuard?: ArtifactMutationTransactionGuard;
-        additionalPublicationAccountIds?: readonly string[];
-        kind?: string;
-        reviewMetadata?: ReviewMetadataWriteV1;
-        expectedHeaderVersion?: number;
-        header?: { bytes: Uint8Array; expectedVersion: number };
-        body?: { bytes: Uint8Array; expectedVersion: number };
-        provenance?: Uint8Array;
-        provenanceDataEncryptionKey?: Uint8Array;
-        expectedRevision?: Readonly<{ headerVersion: number; bodyVersion: number }>;
-        blob?: ArtifactBlobWriteInput | null;
-        preparedBlob?: PreparedArtifactBlobWrite;
-        restoredBlobId?: string | null;
-        writerAuthTokenKind?: unknown;
-    } & Partial<ApprovalArtifactQueryHintsV1> & ArtifactMemoryDecisionWriteContext,
+const artifactUpdateEncryptionSelect = {
+    id: true, encryptionMode: true, publicKey: true, contentPublicKey: true, contentPublicKeySig: true,
+} as const;
+
+const artifactUpdateRevisionSelect = (includeBody: boolean) => ({
+    id: true,
+    seq: true,
+    updatedAt: true,
+    kind: true,
+    approvalState: true, approvalSessionId: true,
+    header: true,
+    headerVersion: true,
+    lastUpdateOperation: true,
+    body: includeBody,
+    bodyVersion: true,
+    dataEncryptionKey: true,
+    currentBlobId: true,
+    provenance: true,
+    provenanceDataEncryptionKey: true,
+} as const);
+
+type ArtifactUpdateParams = {
+    hostedDeploymentContent?: true;
+    updateOperationKey?: string;
+    transcriptVisualPublication?: ApprovalTranscriptVisualPublicationV1;
+    actorUserId: string;
+    artifactId: string;
+    mutationGuard?: ArtifactMutationTransactionGuard;
+    additionalPublicationAccountIds?: readonly string[];
+    kind?: string;
+    reviewMetadata?: ReviewMetadataWriteV1;
+    expectedHeaderVersion?: number;
+    header?: { bytes: Uint8Array; expectedVersion: number };
+    body?: { bytes: Uint8Array; expectedVersion: number };
+    provenance?: Uint8Array;
+    provenanceDataEncryptionKey?: Uint8Array;
+    expectedRevision?: Readonly<{ headerVersion: number; bodyVersion: number }>;
+    blob?: ArtifactBlobWriteInput | null;
+    preparedBlob?: PreparedArtifactBlobWrite;
+    restoredBlobId?: string | null;
+    writerAuthTokenKind?: unknown;
+} & Partial<ApprovalArtifactQueryHintsV1> & ArtifactMemoryDecisionWriteContext;
+type ArtifactUpdateRevision = Prisma.ArtifactGetPayload<{ select: ReturnType<typeof artifactUpdateRevisionSelect> }>;
+type ArtifactEncryptionCurrentness = ReturnType<typeof deriveAccountEncryptionCurrentnessFromRow>;
+type AdmittedArtifactHint = Readonly<{
+    artifactId: string;
+    ownerAccountId: string;
+    headerVersion: number;
+    currentKind: string | null;
+    next: Readonly<{ kind: string | null } & ApprovalArtifactQueryHintsV1>;
+    approvalSessionId: string | null;
+    legacySocketPublication: boolean;
+}>;
+type ArtifactHintBatchCapture = Readonly<{
+    access: ReadonlyMap<string, ArtifactAccess | null>;
+    revisions: ReadonlyMap<string, ArtifactUpdateRevision>;
+    currentness: ReadonlyMap<string, ArtifactEncryptionCurrentness>;
+    env: NodeJS.ProcessEnv;
+    writeOneAtATime: boolean;
+    admitted: AdmittedArtifactHint[];
+}>;
+
+export async function updateArtifactHintsBatch(params: Readonly<{
+    actorUserId: string;
+    items: ArtifactKindWriteBatchInputV1['items'];
+    authentication?: ArtifactUpdateParams['authentication'];
+    writerAuthTokenKind?: unknown;
+}>): Promise<UpdateArtifactResult[]> {
+    if (params.items.length === 0) return [];
+    return inTx(async tx => {
+        const ids = params.items.map(item => item.artifactId).filter(Boolean);
+        const env = await readHomeEffectiveEnv({ tx });
+        // Charge prospective rows against the running Account total in request order.
+        const writeOneAtATime = homeMaySetArtifactAccountLimit(env);
+        const readChunk = (chunk: readonly string[]) => tx.artifact.findMany({
+            where: { id: { in: [...chunk] }, ...artifactVisibleWhere },
+            select: { ...artifactUpdateRevisionSelect(false), accountId: true,
+                account: { select: artifactUpdateEncryptionSelect }, _count: { select: { grants: true } } },
+        });
+        const admission = await admitArtifactHintBatchInTx(tx, params.actorUserId, ids, writeOneAtATime ? 'serializing' : 'content', async () => {
+            const rows: Awaited<ReturnType<typeof readChunk>> = [];
+            for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 1 })) {
+                rows.push(...await readChunk(chunk));
+            }
+            return rows;
+        });
+        const revisions = new Map(admission.rows.map(row => [row.id, row]));
+        const currentness = new Map<string, ArtifactEncryptionCurrentness>();
+        for (const { account } of admission.rows) {
+            if (!currentness.has(account.id)) currentness.set(account.id, deriveAccountEncryptionCurrentnessFromRow(account));
+        }
+        const batch: ArtifactHintBatchCapture = { access: admission.access, revisions, currentness, env, writeOneAtATime, admitted: [] };
+        const results: UpdateArtifactResult[] = [];
+        for (const item of params.items) {
+            results.push(item.artifactId ? await updateArtifactInTx(tx, {
+                ...item, actorUserId: params.actorUserId,
+                authentication: params.authentication, writerAuthTokenKind: params.writerAuthTokenKind,
+            }, batch) : { ok: false, error: 'invalid-params' });
+        }
+        if (!writeOneAtATime) await persistArtifactHintsInTx(tx, batch.admitted);
+        admission.validatePublicationAudience(batch.admitted.filter(write => isProjectSourceContentStoredKind(write.next.kind))
+            .map(write => write.artifactId));
+        await publishArtifactHintBatchInTx(tx, params.actorUserId, batch.admitted);
+        return results;
+    }, { transactionClass: 'artifact-update' });
+}
+
+async function persistArtifactHintsInTx(tx: Tx, writes: readonly AdmittedArtifactHint[]): Promise<void> {
+    const { sql, raw, join } = prismaRuntime;
+    const mysql = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'mysql';
+    const column = (name: string) => raw(mysql ? '`' + name + '`' : '"' + name + '"');
+    const id = column('id');
+    for (const chunk of portableQueryChunks({ values: writes, bindingsPerValue: 9 })) {
+        const setHintColumn = (key: keyof AdmittedArtifactHint['next']) => {
+            const target = column(key);
+            const cases = chunk.map(write => sql`WHEN ${write.artifactId} THEN ${write.next[key] ?? null}`);
+            return sql`${target} = CASE ${id} ${join(cases, ' ')} ELSE ${target} END`;
+        };
+        const rowKeys = chunk.map(write => sql`(${write.artifactId}, ${write.ownerAccountId}, ${write.headerVersion})`);
+        // Index-only point writes preserve the head, body, recency and Artifact seq.
+        const count = await tx.$executeRaw(sql`UPDATE ${column('Artifact')} AS a SET
+            ${setHintColumn('kind')}, ${setHintColumn('approvalState')}, ${setHintColumn('approvalSessionId')},
+            ${column('lastUpdateOperation')} = NULL
+            WHERE (${id}, ${column('accountId')}, ${column('headerVersion')}) IN (${join(rowKeys)})
+                AND a.${column('deletedAt')} IS NULL AND ${raw(artifactOrdinarySqlPredicate(mysql))}`);
+        if (count !== chunk.length) throw new TransactionReplayRequiredError('artifact-hint-revision-changed');
+    }
+}
+
+async function publishArtifactHintBatchInTx(tx: Tx, actorAccountId: string, writes: readonly AdmittedArtifactHint[]): Promise<void> {
+    const classified = writes.filter(write => decodeArtifactKindV1(write.currentKind).classified);
+    const legacy = await readArtifactHintPublicationsInTx(tx,
+        classified.filter(write => write.legacySocketPublication).map(write => write.artifactId));
+    const audiences = await resolveArtifactAudiencesInTx(tx,
+        classified.filter(write => !write.legacySocketPublication).map(write => write.artifactId));
+    const groups = new Map<string, {
+        hint: ReturnType<typeof artifactKindChangeHint>;
+        recipients: Map<string, readonly string[]>;
+    }>();
+    for (const write of classified) {
+        const publication = legacy.get(write.artifactId);
+        const accountIds = publication?.accountIds ?? audiences.get(write.artifactId) ?? [];
+        if (publication && !publication.publications.has(write.ownerAccountId)) {
+            throw new Error('Artifact owner cannot read its committed update');
+        }
+        if (!accountIds.includes(actorAccountId) || !accountIds.includes(write.ownerAccountId)) {
+            throw new Error('Artifact writer or owner is missing from its authorized audience');
+        }
+        const hint = artifactKindChangeHint(write.currentKind, write.next.kind);
+        const key = hint === undefined ? '' : JSON.stringify([write.currentKind, write.next.kind]);
+        let group = groups.get(key);
+        if (!group) {
+            group = { hint, recipients: new Map() };
+            groups.set(key, group);
+        }
+        group.recipients.set(write.artifactId, accountIds);
+    }
+    for (const { hint, recipients } of groups.values()) {
+        await markAccountProjectionChanges(tx, 'artifact', recipients, hint);
+    }
+    for (const write of writes) {
+        await markApprovalSessionsChangedInTx(tx, write.ownerAccountId, [write.approvalSessionId, write.next.approvalSessionId]);
+    }
+    if (legacy.size === 0) return;
+    afterAccountChangePublication(tx, async projectedTx => {
+        // The wire response carries no cursors. Legacy socket events use the
+        // actual durable cursor of each recipient and Artifact.
+        for (const ids of portableQueryChunks({ values: [...legacy.keys()], bindingsPerValue: 1, fixedBindings: 1 })) {
+            const rows = await projectedTx.accountChange.findMany({
+                where: { kind: 'artifact', entityId: { in: [...ids] } },
+                select: { accountId: true, entityId: true, cursor: true },
+            });
+            for (const { accountId, entityId, cursor } of rows) {
+                const recipient = legacy.get(entityId)?.publications.get(accountId);
+                if (recipient) afterTx(projectedTx, () => eventRouter.emitUpdate({
+                    userId: accountId,
+                    payload: buildUpdateArtifactUpdate(entityId, cursor, randomKeyNaked(12), undefined, undefined, recipient),
+                    recipientFilter: { type: 'user-scoped-only' },
+                }));
+            }
+        }
+    });
+}
+
+function artifactKindChangeHint(previous: string | null, next: string | null) {
+    // A changed type leaves one inventory and enters another.
+    return previous === next ? undefined : { artifactKinds: readArtifactKindsV1([previous, next]) };
+}
+
+export function updateArtifactTx(tx: Tx, params: ArtifactUpdateParams): Promise<UpdateArtifactResult> {
+    return updateArtifactInTx(tx, params);
+}
+
+async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: ArtifactHintBatchCapture,
 ): Promise<UpdateArtifactResult> {
     const hasQueryHints = params.kind !== undefined || params.approvalState !== undefined || params.approvalSessionId !== undefined;
     const kindOnly = hasQueryHints && !params.header && !params.body;
@@ -1399,11 +1581,11 @@ export async function updateArtifactTx(
     if (hasQueryHints && !params.header && params.expectedHeaderVersion === undefined && params.expectedRevision === undefined) {
         return { ok: false, error: "invalid-params" };
     }
-    const publication = await admitArtifactMutationInTx(tx, {
+    const publication: ArtifactMutationAdmission | null = batch ? { publicationGrants: [] } : await admitArtifactMutationInTx(tx, {
         actorAccountId: params.actorUserId, artifactId: params.artifactId,
     }, params.mutationGuard, { additionalAccountIds: params.additionalPublicationAccountIds });
     if (!publication) return { ok: false, error: 'artifact_access_forbidden' };
-    const access = await resolveArtifactAccessInTx(tx, {
+    const access = batch ? batch.access.get(params.artifactId) : await resolveArtifactAccessInTx(tx, {
         actorAccountId: params.actorUserId,
         artifactId: params.artifactId,
     });
@@ -1417,44 +1599,22 @@ export async function updateArtifactTx(
         if (!readable.ok) return { ok: false, error: "not-found" };
     }
     const ownerAccountId = access.ownerAccountId;
-    const account = await tx.account.findUnique({
-        where: { id: ownerAccountId },
-        select: {
-            encryptionMode: true,
-            publicKey: true,
-            contentPublicKey: true,
-            contentPublicKeySig: true,
-        },
+    const account = batch ? null : await tx.account.findUnique({
+        where: { id: ownerAccountId }, select: artifactUpdateEncryptionSelect,
     });
-    const currentness = account
-        ? deriveAccountEncryptionCurrentnessFromRow(account)
-        : null;
+    const currentness = batch ? batch.currentness.get(ownerAccountId)
+        : account ? deriveAccountEncryptionCurrentnessFromRow(account) : null;
     if (currentness?.status !== "ready") {
         return { ok: false, error: "invalid-params" };
     }
     const mode = params.hostedDeploymentContent ? "plain" : currentness.currentness.encryptionMode;
-    const current = await tx.artifact.findFirst({
+    const current = batch ? batch.revisions.get(params.artifactId) : await tx.artifact.findFirst({
         where: {
             id: params.artifactId,
             accountId: ownerAccountId,
             ...artifactVisibleWhere,
         },
-        select: {
-            id: true,
-            seq: true,
-            updatedAt: true,
-            kind: true,
-            approvalState: true, approvalSessionId: true,
-            header: true,
-            headerVersion: true,
-            lastUpdateOperation: true,
-            body: !kindOnly,
-            bodyVersion: true,
-            dataEncryptionKey: true,
-            currentBlobId: true,
-            provenance: true,
-            provenanceDataEncryptionKey: true,
-        },
+        select: artifactUpdateRevisionSelect(!kindOnly),
     });
 
     if (!current) {
@@ -1677,8 +1837,17 @@ export async function updateArtifactTx(
             currentProvenanceBytes: current.provenance?.byteLength ?? 0,
             nextProvenanceBytes: (params.body ? updateData.provenance : current.provenance)?.byteLength ?? 0,
             currentBlobId: current.currentBlobId, nextBlobId: params.body ? updateData.currentBlobId : current.currentBlobId,
-            candidateBlobBytes: params.preparedBlob?.candidate ? Number(params.preparedBlob.row.storedSizeBytes) : 0 }) });
+            candidateBlobBytes: params.preparedBlob?.candidate ? Number(params.preparedBlob.row.storedSizeBytes) : 0 }) }, batch?.env);
     if (quota) return { ok: false, ...quota };
+
+    const admittedHint = batch && nextKind ? {
+        artifactId: current.id, ownerAccountId, headerVersion: current.headerVersion, currentKind: current.kind, next: nextKind,
+        approvalSessionId: current.approvalSessionId, legacySocketPublication,
+    } : undefined;
+    if (batch && admittedHint && !batch.writeOneAtATime) {
+        batch.admitted.push(admittedHint);
+        return { ok: true, didWrite: true, legacySocketPublication, recipientUpdates: [] };
+    }
 
     const { count } = await tx.artifact.updateMany({
         where: {
@@ -1695,6 +1864,7 @@ export async function updateArtifactTx(
     });
 
     if (count === 0) {
+        if (batch) throw new TransactionReplayRequiredError('artifact-hint-revision-changed');
         const fresh = await tx.artifact.findFirst({
             where: {
                 id: params.artifactId,
@@ -1737,6 +1907,11 @@ export async function updateArtifactTx(
         };
     }
 
+    if (batch && admittedHint) {
+        batch.admitted.push(admittedHint);
+        return { ok: true, didWrite: true, legacySocketPublication, recipientUpdates: [] };
+    }
+
     if (params.reviewMetadata) await writeReviewRoundState(tx, { reviewId: params.artifactId, metadata: params.reviewMetadata,
         actorAccountId: params.actorUserId, authentication: params.authentication });
 
@@ -1771,9 +1946,7 @@ export async function updateArtifactTx(
         : undefined;
     const recipients = recipientPublication?.accountIds ?? await resolveArtifactAudienceInTx(tx, params.artifactId);
     const recipientCursors = await markAccountsChanged(tx, { accountIds: recipients, kind: "artifact", entityId: params.artifactId,
-        // A type-changing header leaves its old inventory as well as entering the new one.
-        ...(nextKind !== undefined && nextKind.kind !== current.kind
-            ? { hint: { artifactKinds: readArtifactKindsV1([current.kind, nextKind.kind]) } } : {}),
+        hint: artifactKindChangeHint(current.kind, nextKind === undefined ? current.kind : nextKind.kind),
     });
     if (bodyUpdate || previousActionAudience) await publishWorkflowActionIndexChangedInTx(tx, {
         workflowId: params.artifactId, recipients: recipientCursors, admittedAccountIds: recipients,

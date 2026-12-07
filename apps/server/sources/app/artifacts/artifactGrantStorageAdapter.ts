@@ -97,6 +97,27 @@ export async function readAccessibleArtifactIdsInTx(tx: Tx, input: Readonly<{
     return admitted;
 }
 
+/**
+ * Hint writes use the owner fence and read Account currentness separately.
+ * Artifacts without grants or Project Source custody only need owner identity.
+ */
+export async function readArtifactHintAccessFactsInTx(tx: Tx, artifactIds: readonly string[]) {
+    const unshared = new Map<string, ResourceGrantAccessFacts>();
+    for (const ids of portableQueryChunks({ values: artifactIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.artifact.findMany({
+            where: { id: { in: [...ids] }, ...artifactVisibleWhere, grants: { none: {} } },
+            select: { id: true, accountId: true, kind: true },
+        });
+        for (const row of rows) {
+            if (!isProjectSourceContentStoredKind(row.kind)) unshared.set(row.id, artifactGrantFacts({
+                ...row, grants: [], sourceReaderAccounts: [],
+            }));
+        }
+    }
+    const shared = await artifactGrantStorageAdapter.readAccessFactsBatchInTx(tx, artifactIds.filter(id => !unshared.has(id)));
+    return new Map([...unshared, ...shared]);
+}
+
 /** Artifact storage only; access policy never loads an Artifact body or content key. */
 export const artifactGrantStorageAdapter: ResourceGrantStorageAdapter = {
     async readAccessFactsBatchInTx(tx, artifactIds, actorAccountId) {

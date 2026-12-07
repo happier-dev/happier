@@ -5,7 +5,7 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/ca
 import { projectArtifactHttpRead } from './artifactHttpRead';
 import { eventRouter, buildNewArtifactUpdate, buildUpdateArtifactUpdate } from '@/app/events/eventRouter';
 import type { ArtifactMutationTransactionGuard } from './artifactAccessService';
-import { createArtifact, updateArtifact } from './artifactWriteService';
+import { createArtifact, updateArtifact, updateArtifactHintsBatch, type UpdateArtifactResult } from './artifactWriteService';
 import { randomKeyNaked } from '@/utils/keys/randomKeyNaked';
 import { log } from '@/utils/logging/log';
 import * as privacyKit from 'privacy-kit';
@@ -16,6 +16,7 @@ import { readDatabaseErrorCode } from '@/storage/transactionErrors';
 import { PrivateStorageUnavailableError } from '@/storage/blob/files';
 import type { ApprovalArtifactQueryHintsV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import type { ArtifactIdScopeV1 } from '@happier-dev/protocol';
+import type { ArtifactKindWriteBatchInputV1, ArtifactKindWriteBatchResponseV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ApprovalTranscriptVisualPublicationV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 
 export type ArtifactHttpMutationResult = Awaited<ReturnType<typeof createArtifactHttpMutation | typeof updateArtifactHttpMutation>>;
@@ -33,6 +34,48 @@ function memoryDecisionHttpFailure(error: string) {
     if (error === 'memory_decision_source_unsupported') return { statusCode: 409 as const, body: { error: 'memory_decision_source_unsupported' as const } };
     if (error === 'memory_decision_disclosure_denied') return { statusCode: 403 as const, body: { error: 'memory_decision_disclosure_denied' as const } };
     return null;
+}
+
+function artifactUpdateHttpRefusal(result: Extract<UpdateArtifactResult, { ok: false }>) {
+    if (result.error === 'artifact_access_forbidden') return { statusCode: 403 as const, body: { error: result.error } };
+    const decisionFailure = memoryDecisionHttpFailure(result.error);
+    if (decisionFailure) return decisionFailure;
+    if (result.error === 'artifact_binary_content_requires_explicit_update') {
+        return { statusCode: 409 as const, body: { error: result.error } };
+    }
+    if (result.error === 'quota_exceeded') return { statusCode: 413 as const, body: { error: result.error, budget: result.budget, limitBytes: result.limitBytes, usedBytes: result.usedBytes } };
+    if (result.error === 'invalid-params') return { statusCode: 400 as const, body: { error: 'Invalid parameters' as const } };
+    if (result.error === 'not-found') return { statusCode: 404 as const, body: { error: 'Artifact not found' as const } };
+    return { statusCode: 500 as const, body: { error: 'Failed to update artifact' as const } };
+}
+
+export async function updateArtifactHintsBatchHttpMutation(
+    userId: string,
+    { items }: ArtifactKindWriteBatchInputV1,
+    authentication: SessionAccessAuthentication,
+    writerAuthTokenKind: unknown,
+) {
+    if (new Set(items.map(item => item.artifactId)).size !== items.length) {
+        return { statusCode: 400 as const, body: { error: 'duplicate_artifact_id' as const } };
+    }
+    try {
+        const results = await updateArtifactHintsBatch({ actorUserId: userId, items, authentication, writerAuthTokenKind });
+        const body: ArtifactKindWriteBatchResponseV1 = { items: results.map((result, index) => {
+            const artifactId = items[index].artifactId;
+            return result.ok ? { artifactId, success: true } : {
+                artifactId, success: false,
+                error: result.error === 'version-mismatch' ? result.error : artifactUpdateHttpRefusal(result).body.error,
+            };
+        }) };
+        return { statusCode: 200 as const, body };
+    } catch (error) {
+        const storageRefusal = readArtifactPrivateStorageHttpRefusal(error);
+        if (storageRefusal) return storageRefusal;
+        const databaseError = readDatabaseErrorCode(error);
+        if (databaseError) return { statusCode: 503 as const, body: { error: databaseError, statusCode: 503 as const } };
+        log({ module: 'api', level: 'error', errorName: error instanceof Error ? error.name : undefined }, 'Failed to update Artifact query hints');
+        return { statusCode: 500 as const, body: { error: 'Failed to update artifact' as const } };
+    }
 }
 
 export async function createArtifactHttpMutation(userId: string, input: ArtifactCreateHttpInput, authentication?: SessionAccessAuthentication,
@@ -154,20 +197,6 @@ export async function updateArtifactHttpMutation(userId: string, artifactId: str
             });
 
             if (!result.ok) {
-                if (result.error === 'artifact_access_forbidden') return { statusCode: 403 as const, body: { error: result.error } };
-                const decisionFailure = memoryDecisionHttpFailure(result.error);
-                if (decisionFailure) return decisionFailure;
-                if (result.error === 'artifact_binary_content_requires_explicit_update') {
-                    return { statusCode: 409 as const, body: { error: result.error } };
-                }
-                if (result.error === 'quota_exceeded') return { statusCode: 413 as const, body: { error: result.error, budget: result.budget, limitBytes: result.limitBytes, usedBytes: result.usedBytes } };
-                if (result.error === 'invalid-params') {
-                    return { statusCode: 400 as const, body: { error: 'Invalid parameters' as const } };
-                }
-                if (result.error === 'not-found') {
-                    return { statusCode: 404 as const, body: { error: 'Artifact not found' as const } };
-                }
-
                 if (result.error === 'version-mismatch') {
                     return { statusCode: 200 as const, body: {
                         success: false as const,
@@ -182,7 +211,7 @@ export async function updateArtifactHttpMutation(userId: string, artifactId: str
                         }),
                     } };
                 }
-                return { statusCode: 500 as const, body: { error: 'Failed to update artifact' as const } };
+                return artifactUpdateHttpRefusal(result);
             }
 
             const headerUpdate = headerParam && result.header

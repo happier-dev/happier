@@ -38,7 +38,7 @@ import { artifactKindHasIndexedChildrenV1, ArtifactCoarseKindV1Schema, decodeArt
 import { mergeResourceGrantArmPages, resourceGrantPageAccessArms, resourceGrantAccessSqlPredicate,
     resourceGrantSharedPageSqlPredicate } from '@/app/teams/resourceGrantAccess';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { artifactAccessFactsSelect, artifactGrantFacts, artifactGrantStorageAdapter,
+import { artifactAccessFactsSelect, artifactGrantFacts, artifactGrantStorageAdapter, readArtifactHintAccessFactsInTx,
     matchesCoveredArtifactAudienceInTx, readArtifactAudienceForPublicationInTx, type ArtifactAccessFacts } from './artifactGrantStorageAdapter';
 import { withArtifactSourceReadersInTx, readArtifactSourcePublicationReadersInTx, type ArtifactSourceReader } from './artifactSourceReaders';
 import { projectTeamGroupNameForRecipient } from '@/app/teams/groups/privateLabels';
@@ -57,7 +57,7 @@ import type { ResourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resou
 export { countTeamSharedArtifactsInTx } from './artifactTeamResourceQuery';
 import { publishWorkflowActionIndexChangedInTx } from '@/app/automations/automationActionIndex';
 import type { ProjectSourcePublicationPatchV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { projectSourceDeploymentContentStoredKinds, type ProjectSourceContentReference } from '@/app/projects/sources/projectSourceContentReferences';
+import { isProjectSourceContentStoredKind, projectSourceDeploymentContentStoredKinds, type ProjectSourceContentReference } from '@/app/projects/sources/projectSourceContentReferences';
 import { mayAdmitReviewExternalGrantInTx } from '@/app/reviews/reviewCreationPolicy';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 
@@ -292,14 +292,7 @@ export async function acquireArtifactPublicationLocksInTx(tx: Tx, artifactId: st
         // order against a quota writer holding Account and waiting for Artifact.
         intent: await resolveArtifactPublicationAdmissionIntent(tx, options.intent),
     });
-    // Head/budget writes and grant/envelope mutations share the parent lock.
-    // Take it before child rows: physical deletion cascades to those rows and
-    // cleans AccountChange FKs, reversing a child-first publication's order.
-    if (resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) === "postgres") {
-        await tx.$queryRawUnsafe('SELECT "id" FROM "Artifact" WHERE "id" = $1 FOR NO KEY UPDATE', artifactId);
-    } else {
-        await tx.$queryRawUnsafe('SELECT `id` FROM `Artifact` WHERE `id` = ? FOR UPDATE', artifactId);
-    }
+    await lockArtifactWriteRowsInTx(tx, [artifactId]);
     const captured = new Set(accountIds);
     const currentAudience = async () => ordinaryAudience && await matchesCoveredArtifactAudienceInTx(tx, artifactId, ordinaryAudience, accountIds)
         ? accountIds : (await readAudience()).accountIds;
@@ -312,6 +305,70 @@ export async function acquireArtifactPublicationLocksInTx(tx: Tx, artifactId: st
     beforeAccountChangePublication(tx, accountIds, async () => {
         assertAccountChangePublicationAudienceInTx(tx, await currentAudience());
     });
+}
+
+/** Head, quota and grant mutations all lock the same parent rows after the Account fence. */
+async function lockArtifactWriteRowsInTx(tx: Tx, artifactIds: readonly string[]): Promise<void> {
+    const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
+    if (dialect === 'sqlite') return;
+    const postgres = dialect === 'postgres';
+    const ordered = [...artifactIds].sort();
+    for (const ids of portableQueryChunks({ values: ordered, bindingsPerValue: 1 })) {
+        const bindings = ids.map((_, index) => postgres ? `$${index + 1}` : '?').join(', ');
+        await tx.$queryRawUnsafe(postgres
+            ? `SELECT "id" FROM "Artifact" WHERE "id" IN (${bindings}) ORDER BY "id" FOR NO KEY UPDATE`
+            : `SELECT \`id\` FROM \`Artifact\` WHERE \`id\` IN (${bindings}) ORDER BY \`id\` FOR UPDATE`, ...ids);
+    }
+}
+
+type ArtifactHintAccessRow = Readonly<{
+    id: string;
+    accountId: string;
+    kind: string | null;
+    _count: { grants: number };
+}>;
+
+/** An unguarded hint batch admits the complete cohort before taking a parent lock. */
+export async function admitArtifactHintBatchInTx<Row extends ArtifactHintAccessRow>(
+    tx: Tx, actorAccountId: string, artifactIds: readonly string[], intent: AccountAdmissionIntent,
+    readRevisions: () => Promise<readonly Row[]>,
+) {
+    const sqlite = getDbProviderFromEnv(process.env, 'postgres') === 'sqlite';
+    const captured = sqlite ? [] : [...new Set([actorAccountId,
+        ...[...(await readArtifactHintAccessFactsInTx(tx, artifactIds)).values()].flatMap(resolveResourceGrantAudienceFromFacts)])];
+    if (!sqlite) {
+        await acquireAccountChangePublicationLocksInTx(tx, captured, { includeSingleAccount: true, intent });
+        await lockArtifactWriteRowsInTx(tx, artifactIds);
+    }
+    const rows = await readRevisions();
+    const dynamicAudienceIds: string[] = [];
+    const access = new Map<string, ArtifactAccess | null>();
+    for (const row of rows) {
+        if (row._count.grants > 0 || isProjectSourceContentStoredKind(row.kind)) dynamicAudienceIds.push(row.id);
+        else access.set(row.id, resolveResourceGrantAccessFromFacts(
+            artifactGrantFacts({ ...row, grants: [], sourceReaderAccounts: [] }), actorAccountId,
+        ));
+    }
+    const audienceFacts = await artifactGrantStorageAdapter.readAccessFactsBatchInTx(tx, dynamicAudienceIds);
+    const covered = new Set(captured);
+    for (const row of rows) {
+        const facts = audienceFacts.get(row.id);
+        if (!sqlite && (facts ? resolveResourceGrantAudienceFromFacts(facts) : [row.accountId]).some(id => !covered.has(id))) {
+            throw new TransactionReplayRequiredError('transaction-account-audience-changed');
+        }
+        if (facts) access.set(row.id, resolveResourceGrantAccessFromFacts(facts, actorAccountId));
+    }
+    return {
+        rows, access,
+        validatePublicationAudience(changedSourceIds: readonly string[]) {
+            if (sqlite || (dynamicAudienceIds.length === 0 && changedSourceIds.length === 0)) return;
+            const revalidate = [...new Set([...dynamicAudienceIds, ...changedSourceIds])];
+            beforeAccountChangePublication(tx, captured, async () => {
+                const facts = await readArtifactHintAccessFactsInTx(tx, revalidate);
+                assertAccountChangePublicationAudienceInTx(tx, [...facts.values()].flatMap(resolveResourceGrantAudienceFromFacts));
+            });
+        },
+    };
 }
 
 export interface ArtifactForCaller {
@@ -540,20 +597,24 @@ export async function readArtifactRecipientPublicationsInTx(tx: Tx, input: Reado
     accountIds: readonly string[];
     publications: ReadonlyMap<string, Pick<ArtifactListItemForCaller, 'provenance' | 'provenanceDataEncryptionKey'>>;
 }>> {
-    const row = await tx.artifact.findFirst({ where: artifactAddress(input.artifactId), select: {
-        ...artifactReadAdmissionSelect(), bodyVersion: true, provenance: true,
-    } });
-    const publications = new Map<string, Pick<ArtifactListItemForCaller, 'provenance' | 'provenanceDataEncryptionKey'>>();
-    if (!row) return { accountIds: [], publications };
-    const admitted = (await withArtifactSourceReadersInTx(tx, [row]))[0]!;
-    const accountIds = resolveResourceGrantAudienceFromFacts(artifactGrantFacts(admitted));
-    for (const accountId of accountIds) {
-        const header = projectArtifactAdmittedHeader(admitted, accountId);
-        const read = header.ok ? projectArtifactRevisionMetadata(header.artifact, row) : header;
-        if (read.ok) publications.set(accountId, { provenance: read.artifact.provenance,
-            provenanceDataEncryptionKey: read.artifact.provenanceDataEncryptionKey });
-    }
-    return { accountIds, publications };
+    const rows = await readArtifactHintPublicationsInTx(tx, [input.artifactId]);
+    return rows.get(input.artifactId) ?? { accountIds: [], publications: new Map() };
+}
+
+/** Resolve post-write recipient admission from one header-only capture for the requested set. */
+export async function readArtifactHintPublicationsInTx(tx: Tx, artifactIds: readonly string[]) {
+    const rows = await readArtifactBatchRowsInTx(tx, undefined, artifactIds, false, true);
+    return new Map(rows.map(row => {
+        const publications = new Map<string, Pick<ArtifactListItemForCaller, 'provenance' | 'provenanceDataEncryptionKey'>>();
+        const accountIds = resolveResourceGrantAudienceFromFacts(artifactGrantFacts(row));
+        for (const accountId of accountIds) {
+            const header = projectArtifactAdmittedHeader(row, accountId);
+            const read = header.ok ? projectArtifactRevisionMetadata(header.artifact, row) : header;
+            if (read.ok) publications.set(accountId, { provenance: read.artifact.provenance,
+                provenanceDataEncryptionKey: read.artifact.provenanceDataEncryptionKey });
+        }
+        return [row.id, { accountIds, publications }] as const;
+    }));
 }
 
 /** Batched quote admission uses exact ids and the same body, mode and recipient-key projections as an opened Artifact. */
@@ -1007,7 +1068,7 @@ async function readArtifactCensusAccountsInTx(tx: Tx, accountIds: readonly strin
     return accounts;
 }
 
-async function readArtifactBatchRowsInTx(tx: Tx, actorAccountId: string, artifactIds: readonly string[],
+async function readArtifactBatchRowsInTx(tx: Tx, actorAccountId: string | undefined, artifactIds: readonly string[],
     includeBody: boolean, includeProvenance: boolean,
 ) {
     const readRows = (ids: readonly string[]) => tx.artifact.findMany({ where: { id: { in: [...ids] }, ...artifactVisibleWhere }, select: {

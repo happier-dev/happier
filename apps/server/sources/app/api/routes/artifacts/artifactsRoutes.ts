@@ -1,11 +1,11 @@
 import { projectArtifactHttpRead } from '@/app/artifacts/artifactHttpRead';
-import { createArtifactHttpMutation, updateArtifactHttpMutation } from '@/app/artifacts/artifactMutationHttpResponse';
+import { createArtifactHttpMutation, updateArtifactHintsBatchHttpMutation, updateArtifactHttpMutation } from '@/app/artifacts/artifactMutationHttpResponse';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import { registerArtifactUploadRoutes } from './registerArtifactUploadRoutes';
 import { registerScheduledArtifactRecipientRoute } from './scheduledArtifactRecipient';
 import { ArtifactCoarseKindV1Schema, ArtifactStoredKindV1Schema, ArtifactTeamResourceKindV1Schema, type ArtifactTeamResourceKindV1, ArtifactKindWriteBatchInputV1Schema,
-    ArtifactKindWriteBatchResponseV1Schema, ArtifactKindCoverageV1Schema, type ArtifactKindWriteBatchResponseV1, type ArtifactCoarseKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+    ArtifactKindWriteBatchResponseV1Schema, ArtifactKindCoverageV1Schema, type ArtifactCoarseKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { createServerFeatureGatedRouteApp, isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
 import { registerArtifactEditProposalRoutes } from './artifactEditProposalRoutes';
 import { readArtifactAccountEncryptionMigrationInventoryInTx } from '@/app/artifacts/artifactAccountEncryptionMigrationInventory';
@@ -435,23 +435,18 @@ export function artifactsRoutes(app: Fastify) {
                 || query.sharedWithTeamId !== undefined ? { coverage: page.coverage } : {}) });
     });
 
-    // A transport batch reuses independent canonical CAS transactions and publication.
     createServerFeatureGatedRouteApp(app, 'artifacts.queryHints').post('/v1/artifacts/query-hints/batch', {
         preHandler: app.authenticate,
-        schema: { body: ArtifactKindWriteBatchInputV1Schema, response: { 200: ArtifactKindWriteBatchResponseV1Schema,
-            404: z.object({ error: z.literal('not_found') }) } },
+        schema: { body: ArtifactKindWriteBatchInputV1Schema, response: {
+            200: ArtifactKindWriteBatchResponseV1Schema,
+            400: z.object({ error: z.literal('duplicate_artifact_id') }),
+            404: z.object({ error: z.literal('not_found') }),
+            503: artifactMutationUnavailableResponse,
+        } },
     }, async (request, reply) => {
-        const items: ArtifactKindWriteBatchResponseV1['items'] = [];
-        for (const item of request.body.items) {
-            const result = await updateArtifactHttpMutation(request.userId, item.artifactId,
-                { kind: item.kind, approvalState: item.approvalState, approvalSessionId: item.approvalSessionId,
-                    expectedHeaderVersion: item.expectedHeaderVersion }, undefined, undefined, request.authTokenKind);
-            items.push('success' in result.body && result.body.success
-                ? { artifactId: item.artifactId, success: true }
-                : { artifactId: item.artifactId, success: false, error: 'error' in result.body
-                    ? result.body.error : 'Failed to update artifact' });
-        }
-        return reply.send({ items });
+        const result = await updateArtifactHintsBatchHttpMutation(request.userId, request.body,
+            readSessionAccessAuthenticationFromRequest(request), request.authTokenKind);
+        return reply.code(result.statusCode).send(result.body);
     });
 
     // Selected details and current recipient facts share a read-only capture.
