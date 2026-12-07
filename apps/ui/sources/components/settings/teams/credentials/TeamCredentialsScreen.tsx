@@ -81,13 +81,13 @@ export function mayOfferCredential(
 }
 
 /**
- * Sharing a source starts at the head of the page, like adding a Group or inviting someone. With
- * nothing shared yet the empty state's own action is the one way to start, so it is not offered twice.
+ * The unfiltered first-run empty state owns the share action. In a filtered view,
+ * the header offers sharing if the selected result allows it, even with no matches.
  */
 const ShareCredentialAction = React.memo(function ShareCredentialAction(props: Readonly<{
     context: TeamSectionContext;
-    viewer: ReturnType<typeof useTeamCredentialsProjection>['viewer'];
-    hasCredentials: boolean;
+    viewer: ReturnType<typeof useTeamCredentialsProjection>['projection']['viewer'];
+    showShare: boolean;
 }>) {
     const router = useRouter();
     return (
@@ -98,7 +98,7 @@ const ShareCredentialAction = React.memo(function ShareCredentialAction(props: R
             title={t('teams.credentials.usage.title')}
             onPress={() => router.push(teamCredentialAggregateUsagePath(props.context.address))}
         /> : null}
-        {props.hasCredentials && mayOfferCredential(props.viewer, props.context) ? <SectionActionButton
+        {props.showShare && mayOfferCredential(props.viewer, props.context) ? <SectionActionButton
             testID="team-credentials-share"
             icon="plus"
             title={t('teams.credentials.create.action')}
@@ -116,7 +116,7 @@ const CredentialsPage = React.memo(function CredentialsPage(props: Readonly<{
     const router = useRouter();
     const [search, setSearch] = React.useState('');
     const [filter, setFilter] = React.useState<TeamCredentialResourceListFilterV1>('all');
-    const { featureEnabled, projection, viewer, hasCredentials, rows, displayNames, recipientPending, error, settled, retry } = useTeamCredentialsProjection(context, search.trim() || undefined, filter);
+    const { featureEnabled, projection, hasRows, rows, displayNames, recipientPending, error, settled, retry } = useTeamCredentialsProjection(context, search.trim() || undefined, filter);
     const showSearch = rows.length >= 10 || projection.hasMore || search.length > 0;
     const sharedState = React.useMemo(() => teamCredentialListSharedState(rows), [rows]);
 
@@ -126,7 +126,13 @@ const CredentialsPage = React.memo(function CredentialsPage(props: Readonly<{
             description={t('teams.pages.credentials')}
             teamName={context.team.name}
             homeName={context.homeName}
-            actions={featureEnabled ? <ShareCredentialAction context={context} viewer={viewer} hasCredentials={hasCredentials} /> : undefined}
+            actions={featureEnabled ? (
+                <ShareCredentialAction
+                    context={context}
+                    viewer={projection.viewer}
+                    showShare={hasRows || filter !== 'all'}
+                />
+            ) : undefined}
         />
         {props.conditions}
     </>;

@@ -1,8 +1,9 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceDiscoveryPageV1Schema } from '@happier-dev/protocol/teams';
+import { TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceDiscoveryPageV1Schema, type TeamCredentialResourceListFilterV1 } from '@happier-dev/protocol/teams';
 
-import { collectRenderedTestIds, createDeferred, renderScreen, standardCleanup, teamCapabilitiesFixture, teamCredentialDisplayNameFixture, teamCredentialResourceFixture, teamCredentialViewerFixture, teamSummaryFixture } from '@/dev/testkit';
+import { act, collectRenderedTestIds, createDeferred, renderScreen, standardCleanup, teamCapabilitiesFixture, teamCredentialDisplayNameFixture, teamCredentialResourceFixture, teamCredentialViewerFixture, teamSummaryFixture } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
@@ -33,6 +34,7 @@ installHomeGovernanceBoundaries(harness);
 const { resetTeamsSnapshotsForTests } = await import('@/sync/store/teams/teamsSnapshots');
 const { resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/teamsDirectoryEngine');
 const { resetTeamActionClientForTests } = await import('@/sync/ops/teams/teamActionClient');
+const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 // Load the screen after transport boundaries, outside a test's interaction clock.
 const { TeamCredentialsScreen } = await import('./TeamCredentialsScreen');
 const { TeamNewMembersKeys } = await import('../newMembers/TeamNewMembersKeys');
@@ -43,6 +45,18 @@ const CREDENTIALS_LIST_PATH = '/v1/teams/credential-resources/list';
 
 async function renderCredentials(serverId: string) {
     return renderScreen(<TeamCredentialsScreen serverId={serverId} teamId="team-1" />);
+}
+
+async function chooseCredentialFilter(
+    screen: Awaited<ReturnType<typeof renderCredentials>>,
+    filter: TeamCredentialResourceListFilterV1,
+): Promise<void> {
+    await screen.pressByTestIdAsync('team-credentials-filter');
+    const config = modalSpies.show.mock.lastCall?.[0] as undefined | Readonly<{
+        props: Readonly<{ onSelect(optionId: TeamCredentialResourceListFilterV1): void }>;
+    }>;
+    if (!config) throw new Error('Expected the credential filter options');
+    await act(async () => config.props.onSelect(filter));
 }
 
 async function addHome(options?: Readonly<{ credentialResourcesEnabled?: boolean }>): Promise<string> {
@@ -423,7 +437,7 @@ describe('TeamCredentialsScreen', () => {
         expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-credentials-search');
     });
 
-    it.each([false, true])('sends the chosen Home filter and keeps the page actions (empty=%s)', async (empty) => {
+    it('refreshes only the selected Home filter, preserves page actions, and revalidates All on return', async () => {
         const serverId = await addHome();
         harness.answer(serverId, CREDENTIALS_LIST_PATH, {
             body: {
@@ -438,31 +452,73 @@ describe('TeamCredentialsScreen', () => {
 
         const screen = await renderCredentials(serverId);
         await waitForTestId(screen, 'team-credentials-filter');
-        screen.pressByTestId('team-credentials-filter');
-
-        const config = modalSpies.show.mock.calls.at(-1)?.[0] as undefined | Readonly<{
-            component: React.ComponentType<Readonly<{
-                onSelect(optionId: string): void;
-            }>>;
-            props: Readonly<{ onSelect(optionId: string): void }>;
-        }>;
-        expect(config?.component).toBeTypeOf('function');
-
         harness.answer(serverId, CREDENTIALS_LIST_PATH, {
             body: {
-                resources: empty ? [] : [teamCredentialResourceFixture({ id: 'attention', displayName: 'Needs attention' })],
+                resources: [],
                 viewer: teamCredentialViewerFixture({ manageCredentials: true, offerOwnCredential: true }),
                 nextCursor: null,
             },
         });
-        config?.props.onSelect('needs_attention');
+        await chooseCredentialFilter(screen, 'needs_attention');
 
-        await waitForTestId(screen, empty ? 'team-credentials-clear-filters' : 'team-credentials-row:attention');
+        await waitForTestId(screen, 'team-credentials-clear-filters');
         expect(screen.findByTestId('team-credentials-share')).toBeTruthy();
         expect(screen.findByTestId('team-credentials-usage')).toBeTruthy();
-        expect(harness.requestsFor(CREDENTIALS_LIST_PATH).at(-1)?.input).toMatchObject({
-            filter: 'needs_attention',
+        const filters = () => harness.requestsFor(CREDENTIALS_LIST_PATH).map(({ input }) =>
+            (input as { filter: string }).filter);
+        expect(filters()).toEqual(['all', 'needs_attention']);
+
+        harness.answer(serverId, CREDENTIALS_LIST_PATH, { select: input => ({ body: {
+            resources: (input as { filter: string }).filter === 'all'
+                ? [teamCredentialResourceFixture({ id: 'current-all', displayName: 'Current shared account' })]
+                : [teamCredentialResourceFixture({ id: 'attention', displayName: 'Needs attention' })],
+            viewer: teamCredentialViewerFixture({ manageCredentials: true, offerOwnCredential: true }),
+            nextCursor: null,
+        } }) });
+        await act(async () => {
+            publishHomeAccountChange(serverId, [TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1]);
         });
+        await waitForTestId(screen, 'team-credentials-row:attention');
+        expect(filters()).toEqual(['all', 'needs_attention', 'needs_attention']);
+
+        await chooseCredentialFilter(screen, 'all');
+        await waitForTestId(screen, 'team-credentials-row:current-all');
+        expect(filters()).toEqual(['all', 'needs_attention', 'needs_attention', 'all']);
+    });
+
+    it('keeps credential actions withdrawn while the selected filter shows a sign-in refusal', async () => {
+        const serverId = await addHome();
+        const allResources = {
+            resources: Array.from({ length: 10 }, (_, index) => teamCredentialResourceFixture({
+                id: `resource-${index}`,
+                displayName: `Shared account ${index}`,
+            })),
+            viewer: teamCredentialViewerFixture({ manageCredentials: true, offerOwnCredential: true }),
+            nextCursor: null,
+        };
+        harness.answer(serverId, CREDENTIALS_LIST_PATH, { body: allResources });
+        const screen = await renderCredentials(serverId);
+        await waitForTestId(screen, 'team-credentials-filter');
+        await act(async () => screen.changeTextByTestId('team-credentials-search', 'Shared'));
+        expect(screen.findByTestId('team-credentials-usage')).not.toBeNull();
+        expect(screen.findByTestId('team-credentials-share')).not.toBeNull();
+
+        harness.answer(serverId, CREDENTIALS_LIST_PATH, {
+            status: 403,
+            body: { error: 'team_authentication_required' },
+        });
+        await chooseCredentialFilter(screen, 'needs_attention');
+        await waitForTestId(screen, 'team-credentials-sign-in');
+        expect(screen.findByTestId('team-credentials-usage')).toBeNull();
+        expect(screen.findByTestId('team-credentials-share')).toBeNull();
+
+        harness.answer(serverId, CREDENTIALS_LIST_PATH, { body: allResources });
+        const allScreen = await renderCredentials(serverId);
+        await waitForTestId(allScreen, 'team-credentials-share');
+        await act(async () => screen.changeTextByTestId('team-credentials-search', 'Shared account'));
+        expect(screen.findByTestId('team-credentials-sign-in')).not.toBeNull();
+        expect(screen.findByTestId('team-credentials-usage')).toBeNull();
+        expect(screen.findByTestId('team-credentials-share')).toBeNull();
     });
 
     it('keeps successive private-label searches local and shows the current query', async () => {
