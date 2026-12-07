@@ -63,6 +63,37 @@ describe('bindMachineResourceRpcAdmission', () => {
         expect(sameMachineResourceRpcTarget(admitted.target, baseTarget)).toBe(true);
     });
 
+    it('rejects missing context or missing machineAdmission with RPC_FORBIDDEN', () => {
+        let missingContextErr: unknown;
+        try {
+            bindMachineResourceRpcAdmission({
+                request: { machineId: baseTarget.machineId },
+                context: undefined,
+                readTarget: () => baseTarget,
+            });
+        } catch (err) {
+            missingContextErr = err;
+        }
+        expect(missingContextErr).toMatchObject({ rpcErrorCode: 'RPC_FORBIDDEN' });
+
+        const reportAdmissionDenial = vi.fn();
+        let missingAdmissionErr: unknown;
+        try {
+            bindMachineResourceRpcAdmission({
+                request: { machineId: baseTarget.machineId },
+                context: {
+                    signal: new AbortController().signal,
+                    reportAdmissionDenial,
+                } as unknown as RpcHandlerContext,
+                readTarget: () => baseTarget,
+            });
+        } catch (err) {
+            missingAdmissionErr = err;
+        }
+        expect(missingAdmissionErr).toMatchObject({ rpcErrorCode: 'RPC_FORBIDDEN' });
+        expect(reportAdmissionDenial).toHaveBeenCalledWith('machine_admission');
+    });
+
     it('rejects manageOnly requests from use-role callers with machine_role predicate', () => {
         const reportAdmissionDenial = vi.fn();
         expect(() => bindMachineResourceRpcAdmission({

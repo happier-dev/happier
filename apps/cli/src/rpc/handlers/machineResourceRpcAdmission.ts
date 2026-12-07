@@ -47,34 +47,34 @@ export function bindMachineResourceRpcAdmission(input: Readonly<{
 }>): MachineResourceRpcAdmission {
     const { request, context, readTarget, manageOnly = false } = input;
     const forbidden = () => new RpcError('Machine access denied', RPC_ERROR_CODES.FORBIDDEN);
-    const deny = (predicate: RpcAdmissionPredicate): never => {
+    const deny = (predicate: RpcAdmissionPredicate): RpcError => {
         context?.reportAdmissionDenial?.(predicate);
-        throw forbidden();
+        return forbidden();
     };
     const target = readTarget();
     const admission = context?.machineAdmission;
-    if (!target) deny('machine_target');
-    if (!admission || !context) deny('machine_admission');
-    if (context.signal.aborted) deny('request_cancelled');
-    if (admission.actorAccountId.trim().length === 0) deny('machine_actor');
-    if (admission.role !== 'use' && admission.role !== 'manage') deny('machine_role');
-    if (manageOnly && admission.role !== 'manage') deny('machine_role');
+    if (!target) throw deny('machine_target');
+    if (!context || !admission) throw deny('machine_admission');
+    if (context.signal.aborted) throw deny('request_cancelled');
+    if (admission.actorAccountId.trim().length === 0) throw deny('machine_actor');
+    if (admission.role !== 'use' && admission.role !== 'manage') throw deny('machine_role');
+    if (manageOnly && admission.role !== 'manage') throw deny('machine_role');
     if (!doesMachineRpcTargetMatchAdmission(request, admission, target, context.reportAdmissionDenial)) {
         throw forbidden();
     }
 
     const assertTargetSync = () => {
         const current = readTarget();
-        if (!current) deny('machine_target');
-        if (current.serverId !== target.serverId) deny('machine_home');
-        if (current.machineId !== target.machineId) deny('machine_target');
-        if (current.installationId !== target.installationId) deny('machine_installation');
-        if (current.custodianAccountId !== target.custodianAccountId) deny('machine_custodian');
+        if (!current) throw deny('machine_target');
+        if (current.serverId !== target.serverId) throw deny('machine_home');
+        if (current.machineId !== target.machineId) throw deny('machine_target');
+        if (current.installationId !== target.installationId) throw deny('machine_installation');
+        if (current.custodianAccountId !== target.custodianAccountId) throw deny('machine_custodian');
     };
     const assertTarget = async () => { assertTargetSync(); };
     const assertCurrent = async () => {
         assertTargetSync();
-        if (context.signal.aborted) deny('request_cancelled');
+        if (context.signal.aborted) throw deny('request_cancelled');
     };
     return {
         target,
