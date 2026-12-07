@@ -12,6 +12,7 @@ import {
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { AccountEncryptionCurrentnessUnavailableError } from '@/api/client/accountEncryptionCurrentness';
+import { isRetryableHomeOperationError } from '@/api/client/retryHomeOperation';
 import type { IndexedExternalSessionCandidate } from '@/session/external/providerOps';
 import { resolveExternalSessionCandidateIdentityKey } from './candidateQuery';
 
@@ -233,6 +234,9 @@ export async function annotateExternalSessionCandidateGroups(
             tags: tags.slice(offset, offset + SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2),
             matchExternalIdentity: true,
             ...(params.signal === undefined ? {} : { signal: params.signal }),
+        }).catch((error: unknown) => {
+            if (isRetryableHomeOperationError(error)) return { state: 'unavailable' } as const;
+            throw error;
         });
         let currentness: Awaited<ReturnType<typeof readAccountEncryptionCurrentnessForRead>> | undefined;
         for (let offset = 0; offset < tags.length; offset += SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2) {

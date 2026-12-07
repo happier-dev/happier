@@ -96,7 +96,7 @@ export function activate(api) {
 }
 
 describe('external Session candidate annotation through admitted source custody', () => {
-    it('annotates every served Browse page through admitted source custody', async () => {
+    it.each(['missing route', 'temporarily unavailable index'] as const)('retains the admitted Browse page with a %s', async (indexAvailability) => {
         await withTempDir('happier-annotation-composed-', async (fixtureRoot) => {
             const homeDir = join(fixtureRoot, 'home');
             const pluginRoot = join(fixtureRoot, 'authored-agent');
@@ -130,9 +130,10 @@ describe('external Session candidate annotation through admitted source custody'
                     for (const path of ['/v2/sessions', '/v2/sessions/archived']) {
                         app.get(path, async () => createSessionListResponseFixture([]));
                     }
-                    // Fastify's genuine missing-route 404 is a server without the
-                    // indexed tag lookup: annotation reports itself incomplete
-                    // instead of scanning Account pages.
+                    if (indexAvailability === 'temporarily unavailable index') {
+                        app.post('/v2/sessions/lookup-by-tags', async (_request, reply) =>
+                            reply.code(503).send({ error: 'index_unavailable' }));
+                    }
                     await app.ready();
                     restoreHttp = installAxiosFastifyAdapter({ app, origin });
                     await writeAnnotationAgentFixture(pluginRoot);
