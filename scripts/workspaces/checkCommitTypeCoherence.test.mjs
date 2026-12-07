@@ -6,6 +6,7 @@ import { once } from 'node:events';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -269,9 +270,13 @@ test('a scripts-only packet uses tooling coherence unless an application imports
 test('scoped coherence is admitted below the full floor using the maximum exact project peak', { skip: process.platform !== 'linux' }, async t => {
   const gib = 1024 * 1024;
   const root = await mkdtemp(join(tmpdir(), 'happier-scoped-coherence-'));
+  let compilerPeakKiB = 0;
   const broker = createAdmissionBroker({ root, oldLockPath: join(root, 'old-admission.lock'),
-    sampleResources: ({ slots }) => readAdmissionMemorySample({ slots, readProcesses: () => new Map(),
-      readMemory: () => ({ availableMemoryKiB: 34 * gib, totalMemoryKiB: 128 * gib }) }),
+    sampleResources: async ({ slots }) => ({
+      ...await readAdmissionMemorySample({ slots, readProcesses: () => new Map(),
+        readMemory: () => ({ availableMemoryKiB: 34 * gib, totalMemoryKiB: 128 * gib }) }),
+      slotRssKiB: new Map(slots.map(({ pid }) => [pid, compilerPeakKiB])),
+    }),
     readCpuCapacity: () => 128, readSlotWorkingSetKiB: () => null,
     admitDisk: () => ({ admitted: true }), checkDisk: () => ({ admitted: true }),
   });
@@ -284,12 +289,19 @@ test('scoped coherence is admitted below the full floor using the maximum exact 
     [JSON.stringify(['gate-type-coherence', '.', entry, ['apps/server']])]: [12 * gib, 10 * gib],
     [JSON.stringify(['gate-type-coherence', '.', entry, ['packages/protocol']])]: [5 * gib],
   }));
-  assert.equal(await runAdmittedTask({ ...base, projects: ['@scoped', 'apps/server'] }, () =>
-    broker.status().reservedMemoryKiB), 18 * gib);
+  assert.equal(await runAdmittedTask({ ...base, projects: ['@scoped', 'apps/server'] }, async () => {
+    compilerPeakKiB = 12 * gib;
+    await delay(1450);
+    return broker.status().reservedMemoryKiB;
+  }), 18 * gib);
   await assert.rejects(runAdmittedTask({ ...base, projects: ['packages/protocol'] },
     () => assert.fail('a declaration input must stay on the full floor')), { code: 'HSTACK_MEMORY_BUSY' });
   await assert.rejects(runAdmittedTask({ ...base, projects: ['@scoped', 'apps/other'] },
     () => assert.fail('an unmeasured project set must retain the full floor')), { code: 'HSTACK_MEMORY_BUSY' });
+  const row = JSON.parse((await readFile(join(root, 'completed-slot-memory.jsonl'), 'utf8')).trim());
+  assert.equal(row.peakRssKiB, 12 * gib);
+  assert.deepEqual(row.projects, ['apps/server']);
+  assert.equal(row.coherenceScope, 'scoped');
 });
 
 test('full coherence transfers both unpublished trees and rejects a verdict for another candidate', async t => {

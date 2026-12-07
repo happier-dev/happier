@@ -872,20 +872,23 @@ export function createAdmissionBroker({ root,
     return waiting.some(item => !item.slot && !item.blocked && item.waitingForCpu)
       && (cpu.pressure > 0 || [...slots.values()].some(canRepriceCpu));
   }
+  const coherenceRunning = () => [...slots.values()].some(slot => slot.admitted && isCoherence(slot));
   function refreshWatchers() {
     const blocked = waiting.filter(item => item.blocked);
     const memoryWaiting = waiting.some(item => !item.slot && !item.blocked && item.waitingForMemory !== false);
     const cpuWaiting = hasCpuWait();
+    const sampleCoherence = coherenceRunning();
     // External RAM or CPU recovery, process death and expired leases need not emit
     // filesystem events. Share the lock owner's existing catch-up cadence.
-    // Unchanged workspace-only demand still performs no memory observation.
-    if ((blocked.length || memoryWaiting || cpuWaiting) && !resourceCatchUp) {
+    // Coherence also records its peak on quiet hosts, where a short run
+    // can finish before any other resource event triggers a sample.
+    if ((blocked.length || memoryWaiting || cpuWaiting || sampleCoherence) && !resourceCatchUp) {
       // Retain this handle while queued/running. Rearm only after recovery
       // drains, so slow OS observations cannot accumulate ticks or run back-to-back.
       const timer = setTimeout(() => enqueue(async () => {
         try {
           await resourcesChanged(waiting.filter(item => item.blocked),
-            waiting.some(item => !item.slot && !item.blocked && item.waitingForMemory !== false),
+            coherenceRunning() || waiting.some(item => !item.slot && !item.blocked && item.waitingForMemory !== false),
             hasCpuWait());
         } finally {
           if (resourceCatchUp === timer) {
@@ -896,7 +899,7 @@ export function createAdmissionBroker({ root,
       }), DEFAULT_FILE_CHANGE_CATCH_UP_MS);
       resourceCatchUp = timer;
       timer.unref();
-    } else if (!blocked.length && !memoryWaiting && !cpuWaiting && resourceCatchUp) {
+    } else if (!blocked.length && !memoryWaiting && !cpuWaiting && !sampleCoherence && resourceCatchUp) {
       clearTimeout(resourceCatchUp);
       resourceCatchUp = undefined;
     }
