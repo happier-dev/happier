@@ -159,6 +159,8 @@ function WorkbenchPage(context: RenderContext) {
 function DatabaseCatalogue({ hostApi }: Pick<RenderContext, 'hostApi'>) {
   const t = usePluginTranslation();
   const client = React.useMemo(() => createHostTargetCatalogueClient(hostApi), [hostApi]);
+  const teams = useSavedQueryTeams(true);
+  const [teamId, setTeamId] = React.useState<string>();
   const [cursor, setCursor] = React.useState<string>();
   const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
   const [page, setPage] = React.useState<Awaited<ReturnType<typeof client.targets>>>();
@@ -166,64 +168,70 @@ function DatabaseCatalogue({ hostApi }: Pick<RenderContext, 'hostApi'>) {
   React.useEffect(() => {
     const controller = new AbortController();
     setError(undefined);
-    void client.targets({ scope: { kind: 'catalog', cursor } }, controller.signal).then(result => {
+    void client.targets({ scope: { kind: 'catalog', teamId, cursor } }, controller.signal).then(result => {
       if (!controller.signal.aborted) setPage(result);
     }, failure => {
       if (!controller.signal.aborted) setError(failure);
     });
     return () => controller.abort();
-  }, [client, cursor, attempt]);
-  if (error) return <CatalogueReadFailure error={error} refresh={retry} />;
-  if (!page) return <LoadingState layout="line" rows={1} />;
-  return <Stack gap="large">
-    <PageHeader title={t('plugins.database.catalogue.title', 'Databases')}
-      description={t('plugins.database.catalogue.description', 'Saved connections and the queries saved against them.')} />
-    <ItemGroup title={t('plugins.database.catalogue.connections', 'Connections')}
-      action={<Action.Control action={DATABASE_CONNECTION_MIGRATE_ACTION_LOCAL_ID_V1} variant="plain"
-        title={t('plugins.database.catalogue.migrate', 'Migrate saved connections from this Machine')}
-        reviewedInput={{}} controller={{ prepare: () => ({ input: {} }), onSettled: retry }} />}>
-      {page.targets.length === 0 ? <EmptyState layout="line"
-        title={t('plugins.database.catalogue.empty', 'No saved connections')}
-        description={t('plugins.database.catalogue.emptyDetail', 'Connect a database from Dev servers to add it here.')} /> : null}
-      {page.targets.map(descriptor => <Item key={workbenchTargetKey(descriptor.target)} title={descriptor.label}
-        icon={<Icon name="database" tone="secondary" />} subtitle={databaseFacts(descriptor)} showChevron
-        onPress={() => { void openWorkbenchPage(hostApi, descriptor).catch(setError); }} />)}
-      {page.nextCursor ? <Item title={t('plugins.database.catalogue.next', 'More connections')} showChevron
-        onPress={() => setCursor(page.nextCursor)} /> : null}
-    </ItemGroup>
-    <SavedQueryCatalogue hostApi={hostApi} connections={page.targets} onError={setError} />
-  </Stack>;
-}
-
-/** The catalogue's saved queries, each once at its latest revision with its trust word; a Team shows what it was given. */
-function SavedQueryCatalogue({ hostApi, connections, onError }: Readonly<{
-  hostApi: RenderContext['hostApi'];
-  connections: readonly DatabaseDescriptorV1[];
-  onError(error: unknown): void;
-}>) {
-  const t = usePluginTranslation();
-  const [teamId, setTeamId] = React.useState<string>();
-  const teams = useSavedQueryTeams(true);
-  const list = useSavedQueryList(teamId);
-  const connectionFor = (query: SavedQuery) => connections.find(descriptor => descriptor.target.kind === 'connection'
-    && descriptor.target.ownerAccountId === query.connectionRef.ownerAccountId
-    && descriptor.target.connectionId === query.connectionRef.connectionId);
+  }, [client, teamId, cursor, attempt]);
+  const changeTeam = (nextTeamId: string | undefined) => {
+    if (nextTeamId === teamId) return;
+    setPage(undefined);
+    setError(undefined);
+    setCursor(undefined);
+    setTeamId(nextTeamId);
+  };
   const filter = Array.isArray(teams) && teams.length > 0 ? (
     <Select presentation="menu" label={t('plugins.database.catalogue.queriesOf', 'Show')} value={teamId ?? ''}
       options={[{ value: '', label: t('plugins.database.catalogue.yours', 'Yours') },
         ...teams.map(team => ({ value: team.id, label: team.name }))]}
-      onChange={value => setTeamId(typeof value === 'string' && value ? value : undefined)} />
+      onChange={value => changeTeam(typeof value === 'string' && value ? value : undefined)} />
   ) : undefined;
+  return <Stack gap="large">
+    <PageHeader title={t('plugins.database.catalogue.title', 'Databases')}
+      description={t('plugins.database.catalogue.description', 'Saved connections and the queries saved against them.')}
+      actions={filter} />
+    <ItemGroup title={t('plugins.database.catalogue.connections', 'Connections')}
+      action={teamId ? undefined : <Action.Control action={DATABASE_CONNECTION_MIGRATE_ACTION_LOCAL_ID_V1} variant="plain"
+        title={t('plugins.database.catalogue.migrate', 'Migrate saved connections from this Machine')}
+        reviewedInput={{}} controller={{ prepare: () => ({ input: {} }), onSettled: retry }} />}>
+      {error ? <CatalogueReadFailure error={error} refresh={retry} /> : null}
+      {!error && !page ? <LoadingState layout="line" rows={1} /> : null}
+      {page?.targets.length === 0 ? <EmptyState layout="line"
+        title={t('plugins.database.catalogue.empty', 'No saved connections')}
+        description={teamId ? undefined : t('plugins.database.catalogue.emptyDetail', 'Connect a database from Dev servers to add it here.')} /> : null}
+      {page?.targets.map(descriptor => <Item key={workbenchTargetKey(descriptor.target)} title={descriptor.label}
+        icon={<Icon name="database" tone="secondary" />} subtitle={databaseFacts(descriptor)} showChevron
+        onPress={() => { void openWorkbenchPage(hostApi, descriptor).catch(setError); }} />)}
+      {page?.nextCursor ? <Item title={t('plugins.database.catalogue.next', 'More connections')} showChevron
+        onPress={() => setCursor(page.nextCursor)} /> : null}
+    </ItemGroup>
+    <SavedQueryCatalogue key={teamId ?? ''} hostApi={hostApi} connections={page?.targets} teamId={teamId} onError={setError} />
+  </Stack>;
+}
+
+/** The catalogue's saved queries, each once at its latest revision with its trust word; a Team shows what it was given. */
+function SavedQueryCatalogue({ hostApi, connections, teamId, onError }: Readonly<{
+  hostApi: RenderContext['hostApi'];
+  connections?: readonly DatabaseDescriptorV1[];
+  teamId?: string;
+  onError(error: unknown): void;
+}>) {
+  const t = usePluginTranslation();
+  const list = useSavedQueryList(teamId);
+  const connectionFor = (query: SavedQuery) => connections?.find(descriptor => descriptor.target.kind === 'connection'
+    && descriptor.target.ownerAccountId === query.connectionRef.ownerAccountId
+    && descriptor.target.connectionId === query.connectionRef.connectionId);
   return <ItemGroup title={t('plugins.database.savedQuery.railTitle', 'Saved queries')}
     description={teamId ? t('plugins.database.catalogue.teamQueries', 'Shared with this Team for viewing. They run with your own database access.')
-      : t('plugins.database.catalogue.queriesDetail', 'Save a query from a database’s Console.')}
-    action={filter}>
+      : t('plugins.database.catalogue.queriesDetail', 'Save a query from a database’s Console.')}>
     {list.status === 'loading' ? <LoadingState layout="line" rows={2} /> : null}
     {list.status === 'unavailable' ? <CatalogueReadFailure error={list.error} refresh={list.retry} /> : null}
     {list.status === 'ready' && list.queries.length === 0 ? <EmptyState layout="line"
       title={teamId ? t('plugins.database.catalogue.noTeamQueries', 'Nothing shared with this Team yet')
         : t('plugins.database.catalogue.noQueries', 'No saved queries yet')} /> : null}
-    {list.status === 'ready' ? list.queries.map(query => {
+    {list.status === 'ready' && connections ? list.queries.map(query => {
       const descriptor = connectionFor(query);
       const badge = savedQueryBadgeWord(t, query.status);
       return <Item key={`${query.ownerAccountId}/${query.queryId}`} title={query.label} icon={<Icon name="file" tone="secondary" />}

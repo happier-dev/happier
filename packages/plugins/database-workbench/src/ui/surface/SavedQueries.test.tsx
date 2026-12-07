@@ -6,12 +6,14 @@ import { pathToFileURL } from 'node:url';
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
+import { DATABASE_TARGETS_LIST_ACTION_ID_V1, SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
 import {
   computeSha256HexDigest,
   PluginError,
   type JsonValue,
 } from '@happier-dev/plugin-sdk';
 import type { DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
+import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import {
@@ -34,6 +36,7 @@ import {
 } from '../../accountCollections.testkit.js';
 import { createMemoryDaemonStorageFixture } from '../../daemonStorage.testkit.js';
 import { databaseConnections } from '../../databaseConnections.js';
+import { SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1 } from '../../actionIdsSavedQueries.js';
 import { plugin } from '../../manifest.js';
 import { savedDatabaseQueries } from '../../savedQueries.js';
 import { WorkbenchProvider } from '../hooks.js';
@@ -57,6 +60,9 @@ const ownerCall = {
   agentCaller: false,
   chosenMachine,
 } as const;
+
+const catalogueTeam = { id: 'finance-team', name: 'Finance' };
+const teamConnection = { ownerAccountId: 'team-peer', connectionId: 'team-billing' };
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -305,7 +311,7 @@ async function mountConsole(
             capabilities: { ...NO_TEAM_CAPABILITIES_V1, viewTeam: true },
             admission: { historyChoice: { admin: 'choice', member: 'choice', guest: 'hidden' } } })), nextCursor: null }) as never;
         }
-        return remote.invoke(request.action, request.input);
+        return remote.invoke(typeof request.action === 'string' ? request.action : request.action.localId, request.input);
       },
     },
   });
@@ -481,9 +487,35 @@ describe('saved queries in the Databases catalogue', () => {
         pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
       handlers: {
-        executeAction: async request => {
-          if (request.action === TEAM_LIST_ACTION_ID_V1) return { items: [], nextCursor: null };
-          return remote.invoke(request.action, request.input);
+        executeAction: async (request): Promise<JsonValue> => {
+          if (request.action === TEAM_LIST_ACTION_ID_V1) {
+            return TeamsPageV1Schema.parse({
+              items: [{ ...catalogueTeam, description: null, logo: null, archivedAt: null, recovery: null, viewerRole: 'member',
+                counts: null, policy: { v: 1, sessionCreationPolicy: 'private_default', externalSharingPolicy: 'allowed',
+                  defaultSessionHistoryAccess: 'from_membership', admissionMode: 'invite_only', authenticationPolicy: null,
+                  authenticationPolicyStatus: 'available' }, capabilities: { ...NO_TEAM_CAPABILITIES_V1, viewTeam: true },
+                admission: { historyChoice: { admin: 'choice', member: 'choice', guest: 'hidden' } } }],
+              nextCursor: null,
+            });
+          }
+          const action = typeof request.action === 'string' ? request.action : request.action.localId;
+          if (action === databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1) &&
+              (request.input as { scope?: { teamId?: string } }).scope?.teamId === catalogueTeam.id) {
+            return projectNativeJsonValueForTransport({
+              targets: [{ ...connectionDescriptor(), label: 'Team billing', target: { kind: 'connection', ...teamConnection } }],
+              completeness: { complete: true },
+            });
+          }
+          if (action === SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1 &&
+              (request.input as { teamId?: string }).teamId === catalogueTeam.id) {
+            const query = SavedDatabaseQueryReadResultV1Schema.parse({
+              ownerAccountId: teamConnection.ownerAccountId, rowId: 'team-query:1', revision: 1,
+              queryId: 'team-query', label: 'Team revenue', connectionRef: teamConnection,
+              visibility: 'shared', status: 'verified', parameters: [], contentDigest: 'a'.repeat(64),
+            });
+            return { queries: [query] };
+          }
+          return remote.invoke(action, request.input);
         },
         openSurface: ({ subPath }) => { opened.push({ subPath }); },
         deviceState: () => ({ status: 'ready', value: null }), notify: () => {}, setUnsavedChanges: async () => {},
@@ -500,5 +532,18 @@ describe('saved queries in the Databases catalogue', () => {
     const decoded = decodeWorkbenchSubPath(opened.at(-1)?.subPath?.replace(/^~run-on\/[^/]+\/[^/]+\/[^/]+\//u, ''));
     expect(decoded).toMatchObject({ target: { kind: 'connection', ...connectionRef }, place: { mode: 'console' },
       savedQuery: { ownerAccountId: owner, revision: 2 } });
+    const filter = document.querySelector<HTMLElement>('[aria-haspopup="menu"]');
+    expect(filter?.textContent).toContain('Yours');
+    await act(async () => filter?.click());
+    const finance = await page.getByRole('menuitemradio', { name: 'Finance' });
+    await act(async () => page.press(finance));
+    await settle();
+    expect(await page.getByText('Team revenue')).toBeTruthy();
+    expect(document.body.textContent).not.toContain('Its connection is not available to you');
+    const shared = await page.getByRole('button', { name: 'Team revenueTeam billingVerified' });
+    await act(async () => page.press(shared));
+    const sharedTarget = decodeWorkbenchSubPath(opened.at(-1)?.subPath?.replace(/^~run-on\/[^/]+\/[^/]+\/[^/]+\//u, ''));
+    expect(sharedTarget).toMatchObject({ target: { kind: 'connection', ...teamConnection },
+      savedQuery: { ownerAccountId: teamConnection.ownerAccountId, revision: 1 } });
   });
 });
