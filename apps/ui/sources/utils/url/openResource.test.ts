@@ -116,6 +116,16 @@ describe('open resource intent', () => {
       payload: { kind: 'artifact', artifactId: 'review/one' } })).toBeNull();
     expect(router.push).toHaveBeenCalledWith('/artifacts/review%2Fone?serverId=home');
   });
+  it('opens the selected Saved Secret in the invoking Home through the existing Credentials route', async () => {
+    const surface = openResourceSurface;
+    const host = createPluginSurfaceLocalHostHandlers({ surfaceContext: surface,
+      deviceScope: { serverId: 'home', accountId: 'person' } });
+    expect(await host.openResource!({ version: 1, requestId: 'open-secret', surface, method: 'openResource',
+      payload: { kind: 'saved_secret', ref: 'happier:shared-secret:v1:reporting-login' } })).toBeNull();
+    expect(router.push).toHaveBeenCalledWith(
+      '/(app)/settings/connected-services/secrets?secret=happier%3Ashared-secret%3Av1%3Areporting-login&serverId=home',
+    );
+  });
   it('opens an Automation in the bound Home through its trigger editor route', async () => {
     const surface = openResourceSurface;
     const host = createPluginSurfaceLocalHostHandlers({ surfaceContext: surface,

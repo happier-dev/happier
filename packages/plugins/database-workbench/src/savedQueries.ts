@@ -54,7 +54,11 @@ export const savedDatabaseQueries = defineAccountCollection({
 
 type QueryCollection = PluginAccountCollectionForDefinition<typeof savedDatabaseQueries>;
 type QueryRow = NonNullable<Awaited<ReturnType<QueryCollection['get']>>>;
-type AssembledRevision = Readonly<{ value: SavedDatabaseQueryV1; contentDigest: string }>;
+type AssembledRevision = Readonly<{
+    value: QueryRow['value']['body'];
+    contentDigest: string;
+    status: SavedDatabaseQueryTrustStatusV1;
+}>;
 
 function queryAccount(context: PluginInvocationContext) {
     const owner = context.requesterAccount;
@@ -66,62 +70,61 @@ function queryAccount(context: PluginInvocationContext) {
     return { collection, accountId: owner.accountId };
 }
 
-function savedDatabaseQueryStatus(value: SavedDatabaseQueryV1): SavedDatabaseQueryReadResultV1['status'] {
-    if (value.deprecatedAtMs !== undefined) return 'deprecated';
-    return value.certification?.revision === value.revision ? 'verified' : 'draft';
+function projectSavedDatabaseQuery({ value, contentDigest, status }: AssembledRevision, includeSql = false): SavedDatabaseQueryReadResultV1 {
+    const { sql, ...definition } = value;
+    // The projected owner identifies the Home-attested record. No event field attests who wrote it.
+    return { ...definition, contentDigest, status, ...(includeSql ? { sql } : {}) };
 }
 
-function projectSavedDatabaseQuery({ value, contentDigest }: AssembledRevision, includeSql = false): SavedDatabaseQueryReadResultV1 {
-    const { certification, deprecatedAtMs, sql, ...definition } = value;
-    return { ...definition, contentDigest, status: savedDatabaseQueryStatus(value), ...(includeSql ? { sql } : {}) };
-}
-
-function assembleRevision(row: QueryRow, attestedOwnerAccountId: string, requested?: SavedDatabaseQueryRefV1): AssembledRevision {
+function assembleRevision(
+    row: QueryRow, attestedOwnerAccountId: string, requested?: SavedDatabaseQueryRefV1,
+): AssembledRevision | undefined {
     const body = row.value.body;
     if (body.ownerAccountId !== attestedOwnerAccountId || body.rowId !== row.rowId
         || (requested && (requested.ownerAccountId !== attestedOwnerAccountId
-            || requested.rowId !== row.rowId || requested.revision !== body.revision))) {
-        throw new PluginError({ code: 'database_saved_query_revision_unavailable' });
-    }
+            || requested.rowId !== row.rowId || requested.revision !== body.revision))) return undefined;
+
     const value = { ...body, ownerAccountId: attestedOwnerAccountId, rowId: row.rowId };
     const contentDigest = computeSavedDatabaseQueryContentDigestV1(value);
     for (let index = row.value.events.length - 1; index >= 0; index--) {
         const event = row.value.events[index]!;
-        if (event.contentDigest !== contentDigest || event.byAccountId !== attestedOwnerAccountId) continue;
-        return { value: applyQueryEvent(value, event, attestedOwnerAccountId), contentDigest };
+        if (event.contentDigest === contentDigest && event.byAccountId === attestedOwnerAccountId) {
+            return { value, contentDigest, status: event.kind };
+        }
     }
-    return { value, contentDigest };
+    return { value, contentDigest, status: 'draft' };
+}
+
+function requireRevision(row: QueryRow, ownerAccountId: string, ref: SavedDatabaseQueryRefV1): AssembledRevision {
+    const revision = assembleRevision(row, ownerAccountId, ref);
+    if (!revision) throw new PluginError({ code: 'database_saved_query_revision_unavailable' });
+    return revision;
 }
 
 async function ownedRevision(collection: Pick<QueryCollection, 'get'>, accountId: string, ref: SavedDatabaseQueryRefV1, signal: AbortSignal) {
     if (ref.ownerAccountId !== accountId) throw new PluginError({ code: 'database_saved_query_revision_unavailable' });
     const row = await collection.get(ref.rowId, { signal });
     if (!row) throw new PluginError({ code: 'database_saved_query_revision_unavailable' });
-    return { row, revision: assembleRevision(row, accountId, ref) };
+    return { row, revision: requireRevision(row, accountId, ref) };
 }
 
 async function readRevisionForRequester(ref: SavedDatabaseQueryRefV1, context: PluginInvocationContext) {
     const { collection, accountId } = queryAccount(context);
     if (accountId === ref.ownerAccountId) return (await ownedRevision(collection, accountId, ref, context.signal)).revision;
     const row = await collection.sharing.get({ ownerAccountId: ref.ownerAccountId, rowId: ref.rowId }, { signal: context.signal });
-    const revision = assembleRevision(row, row.ownerAccountId, ref);
+    const revision = requireRevision(row, row.ownerAccountId, ref);
     return { ...revision, value: { ...revision.value, visibility: 'shared' as const } };
 }
 
-function applyQueryEvent(value: QueryRow['value']['body'], event: QueryEvent, ownerAccountId: string): SavedDatabaseQueryV1 {
-    if (event.kind === 'deprecated') return { ...value, ownerAccountId, deprecatedAtMs: event.at };
-    return { ...value, ownerAccountId, certification: { revision: value.revision, certifierAccountId: ownerAccountId, certifiedAtMs: event.at } };
-}
-
-async function appendEvent(collection: QueryCollection, row: QueryRow, contentDigest: string, accountId: string, kind: QueryEvent['kind'],
+async function appendEvent(collection: QueryCollection, row: QueryRow, revision: AssembledRevision, accountId: string, kind: QueryEvent['kind'],
     context: PluginInvocationContext): Promise<AssembledRevision> {
-    const event = { kind, contentDigest, byAccountId: accountId, at: context.invokedAtMs };
+    const event = { kind, contentDigest: revision.contentDigest, byAccountId: accountId, at: context.invokedAtMs };
     await collection.put({ ...row.value, events: [...row.value.events, event] }, { expectedRevision: row.revision, signal: context.signal });
-    return { value: applyQueryEvent(row.value.body, event, accountId), contentDigest };
+    return { ...revision, status: kind };
 }
 
-function bindSavedDatabaseQueryParameters(input: SavedDatabaseQueryStatementOperandV1, value: SavedDatabaseQueryV1): Readonly<{
-    connectionRef: SavedDatabaseQueryV1['connectionRef']; statement: DatabaseStatementV1; status: SavedDatabaseQueryTrustStatusV1;
+function bindSavedDatabaseQueryParameters(input: SavedDatabaseQueryStatementOperandV1, value: AssembledRevision['value']): Readonly<{
+    connectionRef: SavedDatabaseQueryV1['connectionRef']; statement: DatabaseStatementV1;
 }> {
     if (input.parameters.length > value.parameters.length) {
         throw new PluginError({ code: 'database_saved_query_parameters_unexpected' });
@@ -131,11 +134,12 @@ function bindSavedDatabaseQueryParameters(input: SavedDatabaseQueryStatementOper
         if (parameter === undefined) throw new PluginError({ code: 'database_saved_query_parameter_missing' });
         return parameter;
     });
-    return { connectionRef: value.connectionRef, statement: { sql: value.sql, parameters }, status: savedDatabaseQueryStatus(value) };
+    return { connectionRef: value.connectionRef, statement: { sql: value.sql, parameters } };
 }
 
 export async function resolveSavedDatabaseQueryStatementForRequester(input: SavedDatabaseQueryStatementOperandV1, context: PluginInvocationContext) {
-    return bindSavedDatabaseQueryParameters(input, (await readRevisionForRequester(input.savedQuery, context)).value);
+    const { value, status } = await readRevisionForRequester(input.savedQuery, context);
+    return { ...bindSavedDatabaseQueryParameters(input, value), status };
 }
 
 const queryAction = {
@@ -185,9 +189,9 @@ export const saveSavedDatabaseQueryAction = {
         const queryId = earlier?.queryId ?? randomUUID();
         const revision = (earlier?.revision ?? 0) + 1;
         const rowId = `${queryId}:${revision}`;
-        const value: SavedDatabaseQueryV1 = { ...editable, parameters: [...editable.parameters], rowId, ownerAccountId, queryId, revision, visibility: 'private' };
+        const value: AssembledRevision['value'] = { ...editable, parameters: [...editable.parameters], rowId, ownerAccountId, queryId, revision, visibility: 'private' };
         await collection.put({ rowId, body: value, events: [] }, { expectedRevision: 'absent', signal: context.signal });
-        return projectSavedDatabaseQuery({ value, contentDigest: computeSavedDatabaseQueryContentDigestV1(value) });
+        return projectSavedDatabaseQuery({ value, contentDigest: computeSavedDatabaseQueryContentDigestV1(value), status: 'draft' });
     },
 } satisfies PluginActionDefinition;
 
@@ -206,8 +210,8 @@ export function createVerifySavedDatabaseQueryAction(
             const ref = input as SavedDatabaseQueryRefV1;
             const { row, revision } = await ownedRevision(collection, accountId, ref, context.signal);
             await admitEditor(revision.value.connectionRef, context);
-            if (revision.value.certification || revision.value.deprecatedAtMs !== undefined) return projectSavedDatabaseQuery(revision);
-            return projectSavedDatabaseQuery(await appendEvent(collection, row, revision.contentDigest, accountId, 'verified', context));
+            if (revision.status !== 'draft') return projectSavedDatabaseQuery(revision);
+            return projectSavedDatabaseQuery(await appendEvent(collection, row, revision, accountId, 'verified', context));
         },
     } satisfies PluginActionDefinition;
 }
@@ -223,8 +227,8 @@ export const deprecateSavedDatabaseQueryAction = {
         const { collection, accountId } = queryAccount(context);
         const ref = input as SavedDatabaseQueryRefV1;
         const { row, revision } = await ownedRevision(collection, accountId, ref, context.signal);
-        if (revision.value.deprecatedAtMs !== undefined) return projectSavedDatabaseQuery(revision);
-        return projectSavedDatabaseQuery(await appendEvent(collection, row, revision.contentDigest, accountId, 'deprecated', context));
+        if (revision.status === 'deprecated') return projectSavedDatabaseQuery(revision);
+        return projectSavedDatabaseQuery(await appendEvent(collection, row, revision, accountId, 'deprecated', context));
     },
 } satisfies PluginActionDefinition;
 
@@ -276,10 +280,18 @@ export async function listSavedDatabaseQueryPage(input: ReturnType<typeof listQu
     const page = teamId
         ? await collection.sharing.sharedWithMe({ sharedWithTeamId: teamId, query }, options)
         : await collection.query(query, options);
-    const queries = page.rows.map(row => {
+    const queries = page.rows.flatMap(row => {
         const shared = 'ownerAccountId' in row;
-        const revision = assembleRevision(row, shared ? row.ownerAccountId : accountId);
-        return projectSavedDatabaseQuery(shared ? { ...revision, value: { ...revision.value, visibility: 'shared' } } : revision);
+        const ownerAccountId = shared ? row.ownerAccountId : accountId;
+        const revision = assembleRevision(row, ownerAccountId);
+        if (!revision) {
+            context.services.logger.diagnostic({
+                severity: 'warning', code: 'database_saved_query_revision_unavailable',
+                details: { ownerAccountId, rowId: row.rowId },
+            });
+            return [];
+        }
+        return [projectSavedDatabaseQuery(shared ? { ...revision, value: { ...revision.value, visibility: 'shared' } } : revision)];
     });
     return { queries, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };
 }

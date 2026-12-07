@@ -137,25 +137,29 @@ const connectionTeamInput = defineProtocolObject({
 const connectionAdministration = {
     hostAccess: [DATABASE_ACCOUNT_STORAGE_ACCESS_ID],
     execution: { target: 'daemon' }, scopes: ['global'], surfaces: ['ui', 'cli', 'plugin'],
-    personOnly: true,
 } as const;
 
-export const readConnectionPersonalSecretAction = {
+export const readConnectionSavedSecretAction = {
     ...connectionAdministration,
-    title: 'Read the connection’s private Saved Secret reference', dangerLevel: 'safe', readOnly: true,
+    title: 'Read the connection’s Saved Secret reference', dangerLevel: 'safe', readOnly: true, personOnly: true,
     inputSchema: DatabaseConnectionRefV1Schema,
-    resultSchema: defineProtocolObject({ secretId: text.optional() }, closed),
+    resultSchema: defineProtocolObject({ secretId: text.optional(), sharedSecretRef: text.optional() }, closed),
     async run(input: JsonValue, context: PluginInvocationContext): Promise<JsonValue> {
         const { row } = await ownedConnection(input as DatabaseConnectionRefV1, context);
         const ref = parseSavedSecretRefV1(row.value.savedSecretRef);
-        return ref.kind === 'personal' ? { secretId: ref.personalId } : {};
+        return ref.kind === 'personal' ? { secretId: ref.personalId } : { sharedSecretRef: row.value.savedSecretRef };
     },
 } satisfies PluginActionDefinition;
 
 export const saveDatabaseConnectionForTeamAction = {
     ...connectionAdministration,
     title: 'Save connection for Team', dangerLevel: 'writesRemote',
-    confirmation: { title: 'Share this connection and its Saved Secret with the Team?', inputFields: [{ path: 'audience.teamGrants', title: 'Team' }] },
+    surfaces: ['ui', 'cli', 'plugin', 'agent'],
+    confirmation: {
+        title: 'Share the database login and its current privileges with the Team?',
+        body: 'The Workbench access level governs what you can do in Workbench.',
+        inputFields: [{ path: 'audience.teamGrants', title: 'Team' }],
+    },
     inputSchema: connectionTeamInput,
     resultSchema: defineProtocolObject({ ok: defineProtocolLiteral(true) }, closed),
     async run(raw: JsonValue, context: PluginInvocationContext) {
@@ -194,9 +198,15 @@ function connectionAccess(record: DatabaseConnectionV1, requester: DatabaseReque
 }
 
 export function projectConnectionDescriptor(record: DatabaseConnectionV1, context: ConnectionResolution, mayWrite: boolean): DatabaseDescriptorV1 {
+    const descriptor = readConnectionDescriptor(record, context, mayWrite);
+    if (!descriptor) throw new PluginError({ code: 'database_target_unavailable' });
+    return descriptor;
+}
+
+function readConnectionDescriptor(record: DatabaseConnectionV1, context: ConnectionResolution, mayWrite: boolean): DatabaseDescriptorV1 | undefined {
     const requester = resolveDatabaseRequesterKindV1(context);
     const scope = record.originScope;
-    if (!requester || scope?.kind !== 'worktree') throw new PluginError({ code: 'database_target_unavailable' });
+    if (!requester || scope?.kind !== 'worktree') return undefined;
     const machine = scope.workspace.kind === 'managed' ? scope.workspace.controller : scope.workspace;
     return {
         target: { kind: 'connection', ownerAccountId: record.ownerAccountId, connectionId: record.connectionId },
@@ -204,6 +214,33 @@ export function projectConnectionDescriptor(record: DatabaseConnectionV1, contex
         capabilities: [...databaseEngineCapabilities(record.engine, context.databaseEngines)],
         placement: { accountId: record.ownerAccountId, serverId: scope.workspace.serverId, machineId: machine.machineId, installationId: scope.installationId },
         access: summarizeDatabaseAccessV1(connectionAccess(record, requester, mayWrite)),
+    };
+}
+
+export async function listDatabaseConnectionDescriptors(
+    { accountId, teamId, projectKey, cursor }: Readonly<{ accountId: string; teamId?: string; projectKey?: string; cursor?: string }>,
+    context: PluginInvocationContext,
+) {
+    const audience: ConnectionAudience = teamId ? { kind: 'team', teamId } : { kind: 'account', ownerAccountId: accountId };
+    const page = await listDatabaseConnectionPage(requireDatabaseConnectionCollection(context), { audience, projectKey, cursor }, context.signal);
+    const connectionContext = connectionActionContext(context);
+    const targets = page.rows.flatMap(row => {
+        const ownerAccountId = 'ownerAccountId' in row ? row.ownerAccountId : accountId;
+        const value = row.value;
+        const descriptor = value.ownerAccountId === ownerAccountId && value.connectionId === row.rowId
+            ? readConnectionDescriptor({ ...value, ownerAccountId, connectionId: row.rowId }, connectionContext, !teamId)
+            : undefined;
+        if (descriptor) return [descriptor];
+        context.services.logger.diagnostic({
+            severity: 'warning', code: 'database_target_unavailable',
+            details: { ownerAccountId, rowId: row.rowId },
+        });
+        return [];
+    });
+    return {
+        targets,
+        completeness: page.nextCursor ? { complete: false as const, reason: 'page' as const } : { complete: true as const },
+        ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
     };
 }
 

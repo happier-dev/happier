@@ -16,6 +16,7 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { resolveExternalUrlTargetFromInput } from '@/sync/domains/browser/shell/address';
 import { selectChatLinkEngineOverride } from '@/sync/domains/browser/adapters/selection';
 import { BrowserWorkspaceOpenResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
+import { buildCredentialsSecretRoute } from '@/components/settings/connectedServices/collection/connectedServicesCollectionRoutes';
 import { artifactResourceRoute, automationResourceRoute } from './resourceRoute';
 
 const execute = createFrontDoorActionExecute();
@@ -126,6 +127,12 @@ export async function requestOpenResourceOutcome(resource: PluginUiOpenResourceI
     return { status: opened ? 'external' : 'unavailable' };
   }
   if (resource.kind === 'artifact' && 'presentation' in resource) return { status: 'unavailable' };
+  if (resource.kind === 'saved_secret') {
+    if (!context?.serverId) return { status: 'unavailable' };
+    const { router } = await import('expo-router');
+    router.push(buildCredentialsSecretRoute({ ref: resource.ref, serverId: context.serverId }) as never);
+    return { status: 'inApp' };
+  }
   if (resource.kind === 'artifact' || resource.kind === 'automation') {
     const { router } = await import('expo-router');
     router.push((resource.kind === 'artifact' ? artifactResourceRoute(resource, context?.serverId)

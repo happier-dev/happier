@@ -218,7 +218,10 @@ export function DatabaseForget({ target, onForgot }: Readonly<{
   const t = usePluginTranslation();
   const host = usePluginHostApi();
   const [review, setReview] = React.useState(false);
-  const [secret, setSecret] = React.useState<{ secretId: string; name: string; updatedAt: number }>();
+  const [secret, setSecret] = React.useState<
+    { secretId: string; name: string; updatedAt: number } | { sharedSecretRef: string } | null
+  >();
+  const privateSecret = secret && 'secretId' in secret ? secret : undefined;
   const [deleteSecret, setDeleteSecret] = React.useState(false);
   const [removed, setRemoved] = React.useState(false);
   const [execution, setExecution] = React.useState<PluginActionExecution>({ status: 'idle' });
@@ -232,24 +235,36 @@ export function DatabaseForget({ target, onForgot }: Readonly<{
     const options = { signal: controller.signal };
     void (async () => {
       const result = await host.executeAction(DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1, ref, options);
-      const secretId = result && typeof result === 'object' && !Array.isArray(result) && 'secretId' in result
-        && typeof result.secretId === 'string' ? result.secretId : undefined;
-      if (!secretId) return;
-      const response = await host.executeAction('secrets.list', { secretId }, options);
-      const listed = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.list'].parse(response);
-      const entry = listed.secrets.find(candidate => candidate.secretId === secretId);
-      if (!controller.signal.aborted) setSecret(entry);
+      if (controller.signal.aborted) return;
+      if (result && typeof result === 'object' && !Array.isArray(result)) {
+        if ('sharedSecretRef' in result && typeof result.sharedSecretRef === 'string') {
+          setSecret({ sharedSecretRef: result.sharedSecretRef });
+          return;
+        }
+        if ('secretId' in result && typeof result.secretId === 'string') {
+          const secretId = result.secretId;
+          const response = await host.executeAction('secrets.list', { secretId }, options);
+          const listed = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.list'].parse(response);
+          const entry = listed.secrets.find(candidate => candidate.secretId === secretId);
+          if (!controller.signal.aborted) setSecret(entry ?? null);
+          return;
+        }
+      }
+      setSecret(null);
     })().catch(error => {
-      if (!controller.signal.aborted) setExecution(projectPluginActionRejectionV1(error, t));
+      if (!controller.signal.aborted) {
+        setSecret(null);
+        setExecution(projectPluginActionRejectionV1(error, t));
+      }
     });
     return () => controller.abort();
   }, [host, ref, review, t]);
   if (!review) return <Button title={t('plugins.database.connect.remove', 'Remove connection')}
     variant="secondary" onPress={() => setReview(true)} />;
-  if (removed && secret) return <Stack gap="small">
-    <Action.Control action="secrets.delete" title={t('plugins.database.connect.deleteSecret', 'Delete {name}', { name: secret.name })}
+  if (removed && privateSecret) return <Stack gap="small">
+    <Action.Control action="secrets.delete" title={t('plugins.database.connect.deleteSecret', 'Delete {name}', { name: privateSecret.name })}
       variant="secondary" controller={{
-        prepare: () => ({ input: { secretId: secret.secretId, expectedUpdatedAt: secret.updatedAt } }),
+        prepare: () => ({ input: { secretId: privateSecret.secretId, expectedUpdatedAt: privateSecret.updatedAt } }),
         onSettled: value => {
           const result = projectPluginActionControlExecutionV1(value, t);
           setExecution(result);
@@ -260,19 +275,28 @@ export function DatabaseForget({ target, onForgot }: Readonly<{
     <Action.Failure execution={execution} />
   </Stack>;
   return <Stack gap="small">
-    {secret ? <Checkbox checked={deleteSecret} onChange={setDeleteSecret}
-      label={t('plugins.database.connect.alsoDeleteSecret', 'Also delete saved secret {name}', { name: secret.name })} /> : null}
+    {privateSecret ? <Checkbox checked={deleteSecret} onChange={setDeleteSecret}
+      label={t('plugins.database.connect.alsoDeleteSecret', 'Also delete saved secret {name}', { name: privateSecret.name })} /> : null}
+    {secret && 'sharedSecretRef' in secret ? <Stack gap="small" align="flex-start">
+      <Text variant="meta" tone="secondary" value={t('plugins.database.connect.retainSharedSecret', 'The shared Saved Secret stays in Saved Secrets.')} />
+      <Button variant="plain" size="small" title={t('plugins.database.connect.openSavedSecret', 'Open Saved Secret')}
+        onPress={async () => {
+          try { await host.openResource({ kind: 'saved_secret', ref: secret.sharedSecretRef }); }
+          catch (error) { setExecution(projectPluginActionRejectionV1(error, t)); }
+        }} />
+    </Stack> : null}
     <Action.Failure execution={execution} />
     <Action.Control action={forgetAction} title={t('plugins.database.connect.remove', 'Remove connection')}
-      variant="secondary" reviewedInput={input} controller={{ prepare: () => ({ input }), onSettled: value => {
+      disabled={secret === undefined} variant="secondary" reviewedInput={input} controller={{ prepare: () => ({ input }), onSettled: value => {
         const result = projectPluginActionControlExecutionV1(value, t);
         setExecution(result);
         if (result.status !== 'success' || !DatabaseTargetsForgetResultV1Schema.safeParse(result.result).success) return;
-        if (secret && deleteSecret) setRemoved(true);
+        if (privateSecret && deleteSecret) setRemoved(true);
         else onForgot();
       } }} />
     <Button title={t('plugins.database.cancel', 'Cancel')} variant="secondary" onPress={() => {
       setReview(false);
+      setSecret(undefined);
       setDeleteSecret(false);
       setExecution({ status: 'idle' });
     }} />

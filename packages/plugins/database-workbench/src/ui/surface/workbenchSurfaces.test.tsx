@@ -2055,6 +2055,37 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it('keeps the Team connection’s shared Saved Secret and links to the retained reference on Remove', async () => {
+    const target = { kind: 'connection' as const, ownerAccountId: scope.accountId, connectionId: 'shared-url' };
+    const shown = { ...descriptor, target };
+    const ref = 'happier:shared-secret:v1:reporting-login';
+    const openResource = vi.fn<NonNullable<NonNullable<Parameters<typeof createPluginUiTestkit>[0]['handlers']>['openResource']>>();
+    const write = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => ({ ok: true, result: { ok: true } }));
+    const control = createPluginUiActionControlTestHost(write);
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'page-forget-team', mountNonce: 'page-forget-team' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor: shown }), subPath: 'overview',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-workbench' }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(shown), executeAction: async request => {
+        if (request.action === DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1) return { sharedSecretRef: ref };
+        return daemonAnswers([shown])(request);
+      }, actionControl: control.handler, openResource, replacePageLocation: async ({ subPath }) => subPath },
+    });
+    try {
+      await settle(20);
+      await fixture.press(await fixture.getByRole('button', { name: 'Remove connection' }));
+      expect(await fixture.getByText('The shared Saved Secret stays in Saved Secrets.')).toBeTruthy();
+      await fixture.press(await fixture.getByRole('button', { name: 'Open Saved Secret' }));
+      expect(openResource).toHaveBeenCalledExactlyOnceWith({ resource: { kind: 'saved_secret', ref }, signal: expect.any(AbortSignal) });
+      await act(async () => control.press('Remove connection'));
+      await settle();
+      expect(write.mock.calls.map(([request]) => request.action)).toEqual([databaseActionLocalIdV1(DATABASE_TARGETS_FORGET_ACTION_ID_V1)]);
+      expect(await fixture.getByText('billing_dev is no longer connected')).toBeTruthy();
+    } finally { await fixture.dispose(); }
+  });
+
   it.each(['private', 'private with secret deletion', 'service'] as const)('removes a %s database with a separate opt-in for Saved Secret deletion', async kind => {
     const forget = databaseActionLocalIdV1(DATABASE_TARGETS_FORGET_ACTION_ID_V1);
     const shown = kind !== 'service'

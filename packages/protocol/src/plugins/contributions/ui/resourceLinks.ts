@@ -1,5 +1,6 @@
 import { z } from '../../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
+import { SAVED_SECRET_REF_MAX_LENGTH_V1 } from '../../../account/settings/savedSecretReferenceV1.js';
 import { PluginContributionIdentityV1Schema, PluginContributionLocalIdSchema } from '../../contributionIdentity.js';
 import { asProtocolZod } from '../../actions/internalProtocolZodAdapter.js';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '../../actions/protocolComposableSchema.js';
@@ -28,6 +29,10 @@ export const PluginUiOpenResourceIntentV1Schema = defineProtocolUnion([
     presentation: defineProtocolLiteral('share'), projectSourceId: defineProtocolString({ minLength: 1 }).optional(),
   }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('automation'), automationId: defineProtocolString({ minLength: 1 }) }, { policy: 'closed' }),
+  defineProtocolObject({
+    kind: defineProtocolLiteral('saved_secret'),
+    ref: defineProtocolString({ minLength: 1, maxLength: SAVED_SECRET_REF_MAX_LENGTH_V1 }),
+  }, { policy: 'closed' }),
 ]);
 export type PluginUiOpenResourceIntentV1 = ReturnType<typeof PluginUiOpenResourceIntentV1Schema.parse>;
 

@@ -41,8 +41,12 @@ is private to your Account, and its credential stays in Saved Secrets until you
 remove it. **Remove connection** keeps the Saved Secret by default. You can also
 choose to delete a private Saved Secret through its own confirmation.
 
-**Save connection for Team** shares the connection and a Saved Secret with the
-selected Team after approval. Saved query revisions can be shared for viewing.
+**Save for Team** shares the connection and the database login with
+its current database privileges after approval. The Workbench access level
+applies to actions inside Workbench. **Remove connection** leaves the shared
+Saved Secret in place and links to it in Saved Secrets.
+
+Saved query revisions can be shared for viewing.
 The owner can verify a revision with editor access to its database. Editing SQL
 or parameters creates a new Draft revision. Each saved revision keeps its own
 Draft, Verified, or Deprecated status. Database access still controls who can

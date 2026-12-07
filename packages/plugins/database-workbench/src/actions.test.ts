@@ -34,9 +34,10 @@ import {
 } from '@happier-dev/plugin-sdk/database';
 import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { pluginActionDeclarationIsReadOnlyForInput, pluginActionRequiresPresentUserIntent } from '@happier-dev/protocol/plugins/actions/invocation';
-import { projectTargetActionApprovalInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { projectTargetActionApprovalInput, resolveTargetActionConfirmationPresentation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
+import { DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SHARED_SECRET_ID, DATABASE_CONNECTION_SHARED_SECRET_PURPOSE } from './actionIdsDatabaseConnections.js';
 import { plugin as workbenchPlugin } from './manifest.js';
 import { createDatabaseActions, type DatabaseActionProducers } from './actions.js';
 import { databaseActionOperationClass } from '@happier-dev/plugin-sdk/actions';
@@ -60,6 +61,32 @@ function declarations() {
 }
 
 describe('producer-backed database Action declarations', () => {
+    it('discloses the login privileges only for Team save in the shared confirmation and agent approval model', () => {
+        const saveForTeam = PluginActionContributionV2Schema.parse(workbenchPlugin.manifest.contributes.actions?.find(
+            entry => entry.id === DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1,
+        ));
+        const connect = PluginActionContributionV2Schema.parse(workbenchPlugin.manifest.contributes.actions?.find(
+            entry => entry.id === databaseActionLocalIdV1(DATABASE_TARGETS_CONNECT_ACTION_ID_V1),
+        ));
+        const teamSave = resolveTargetActionConfirmationPresentation(saveForTeam.confirmation, projectTargetActionApprovalInput({
+            target: { ownerAccountId: 'owner', connectionId: 'database' },
+            id: DATABASE_CONNECTION_SHARED_SECRET_ID,
+            purpose: DATABASE_CONNECTION_SHARED_SECRET_PURPOSE,
+            audience: { teamGrants: ['team'] },
+        }, saveForTeam.secretInputPaths));
+        const privateSave = resolveTargetActionConfirmationPresentation(connect.confirmation, projectTargetActionApprovalInput({
+            scope: { kind: 'worktree', accountId: 'owner' },
+            label: 'Reporting',
+            savedSecretRef: 'saved-url',
+        }, connect.secretInputPaths));
+        expect(String(teamSave?.title)).toMatch(/database login.*privileges/i);
+        expect(String(teamSave?.body)).toMatch(/Workbench.*access level.*Workbench/i);
+        expect(String(privateSave?.title)).not.toMatch(/database login.*privileges/i);
+        expect(String(privateSave?.body)).not.toMatch(/Workbench.*access level.*Workbench/i);
+        expect(saveForTeam.surfaces).toContain('agent');
+        expect(saveForTeam.personOnly).not.toBe(true);
+    });
+
     it('publishes typed MCP discovery for the Workbench actions promised alongside CLI and agent discovery', () => {
         for (const id of [
             DATABASE_TARGETS_CONNECT_ACTION_ID_V1,

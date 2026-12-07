@@ -10,8 +10,8 @@ import {
 import { databaseAccountStorageAccess, DATABASE_ACCOUNT_STORAGE_ACCESS_ID } from './storageAccess.js';
 import {
     admitConnection, connectionActionContext, connectDatabasePrivately, databaseConnections,
-    listDatabaseConnectionPage, projectConnectionDescriptor,
-    readConnectionPersonalSecretAction, removeOwnedDatabaseConnection, requireDatabaseConnectionCollection,
+    listDatabaseConnectionDescriptors, projectConnectionDescriptor,
+    readConnectionSavedSecretAction, removeOwnedDatabaseConnection,
     resolveConnection, saveDatabaseConnectionForTeamAction, updateConnectionAccess,
 } from './databaseConnections.js';
 import {
@@ -95,14 +95,7 @@ const runtime = createDatabaseRuntime({
                     ...(nextCursor ? { nextCursor } : {}),
                 };
             }
-            const audience = teamId ? { kind: 'team' as const, teamId } : { kind: 'account' as const, ownerAccountId: requester.accountId };
-            const page = await listDatabaseConnectionPage(requireDatabaseConnectionCollection(context), { audience, projectKey, cursor }, context.signal);
-            const connectionContext = connectionActionContext(context);
-            return {
-                targets: page.rows.map(row => projectConnectionDescriptor(row.value, connectionContext, !teamId)),
-                completeness: page.nextCursor ? { complete: false as const, reason: 'page' as const } : { complete: true as const },
-                ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
-            };
+            return listDatabaseConnectionDescriptors({ accountId: requester.accountId, teamId, projectKey, cursor }, context);
         }
         return worktreeTargets.list({ input: { scope: input.scope }, ...worktreeRequest(context) });
     },
@@ -191,7 +184,7 @@ export const plugin = definePlugin({
             requiredHostMethods: ['executeAction', 'openSurface', 'actionControl'],
         }, {
             id: WORKBENCH_PAGE_RENDERER_ID, kind: 'reactNative', artifact: WORKBENCH_PAGE_ARTIFACT_ID,
-            requiredHostMethods: ['executeAction', 'openSurface', 'actionControl', 'replacePageLocation', 'setUnsavedChanges', 'deviceState', 'notify'],
+            requiredHostMethods: ['executeAction', 'openSurface', 'openResource', 'actionControl', 'replacePageLocation', 'setUnsavedChanges', 'deviceState', 'notify'],
         }, {
             id: WORKBENCH_FILE_RENDERER_ID, kind: 'reactNative', artifact: WORKBENCH_PAGE_ARTIFACT_ID,
             requiredHostMethods: ['executeAction', 'readResource', 'watchResource', 'setUnsavedChanges', 'deviceState'],
@@ -251,7 +244,7 @@ export const plugin = definePlugin({
         },
     }), ...openWorkbenchActions, [DATABASE_FINDING_SETUP_LOCAL_ID]: databaseFindingEventSetupAction,
         [DATABASE_CONNECTION_MIGRATE_ACTION_LOCAL_ID_V1]: migrateManualDatabaseTargetsAction,
-        [DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1]: readConnectionPersonalSecretAction,
+        [DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1]: readConnectionSavedSecretAction,
         [DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1]: saveDatabaseConnectionForTeamAction,
         [SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1]: readSavedDatabaseQueryAction,
         [SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1]: listSavedDatabaseQueriesAction,

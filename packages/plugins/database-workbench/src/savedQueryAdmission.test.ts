@@ -3,9 +3,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { computeSavedDatabaseQueryContentDigestV1 } from '@happier-dev/database-protocol/v1';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -24,8 +24,10 @@ const viewerAccountId = 'team-viewer';
 const teamId = 'analytics';
 const chosenMachine = { machineId: 'machine', installationId: 'installation' };
 const savedQuery = { ownerAccountId: installedAccountId, rowId: 'analysis:1', revision: 1 };
+const goodQuery = { ...savedQuery, rowId: 'other-analysis:1' };
 const connectionRef = { ownerAccountId: installedAccountId, connectionId: 'connection' };
 const statement = { operation: 'statement.run', mode: 'read', savedQuery, parameters: [], demand: { rows: 1 } } as const;
+const listTargets = databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1);
 const run = databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
 const grantRefusal = () => new PluginError({ code: 'collection_unavailable' });
 const person = { requesterAccount: { accountId: viewerAccountId }, authority: 'present_user', agentCaller: false, chosenMachine } as const;
@@ -37,6 +39,7 @@ async function fixture(options: {
     agentAccess?: 'read' | 'none';
     status?: 'verified' | 'deprecated';
     contentOwner?: string;
+    malformedConnection?: 'missing-origin' | 'owner-mismatch';
     certifier?: string;
     secretValue?: string;
 }) {
@@ -48,11 +51,23 @@ async function fixture(options: {
     const contentDigest = computeSavedDatabaseQueryContentDigestV1({ connectionRef, sql, parameters: [] });
     const events = options.status ? [{ kind: options.status, contentDigest, byAccountId: options.certifier ?? installedAccountId, at: 100 }] : [];
     await queryRows.put({ rowId: savedQuery.rowId, body, events }, { expectedRevision: 'absent' });
-    await connectionRows.put({ ...connectionRef, engine: 'sqlite', label: 'Analytics', savedSecretRef: 'opaque-ref',
+    if (options.contentOwner) {
+        await queryRows.put({
+            rowId: goodQuery.rowId, body: { ...body, ...goodQuery, queryId: 'other-analysis' }, events: [],
+        }, { expectedRevision: 'absent' });
+    }
+    const connection = { ...connectionRef, engine: 'sqlite', label: 'Analytics', savedSecretRef: 'opaque-ref',
         placement: 'machine', agentAccess: options.agentAccess ?? 'read', projectKey: 'project',
         originScope: { kind: 'worktree', accountId: installedAccountId, projectKey: 'project', installationId: chosenMachine.installationId,
             workspace: { serverId: 'home', machineId: chosenMachine.machineId, workspaceId: 'workspace', rootPath: '/project' } },
-    }, { expectedRevision: 'absent' });
+    } as const;
+    await connectionRows.put(connection, { expectedRevision: 'absent' });
+    if (options.malformedConnection) {
+        await connectionRows.put({
+            ...connection, connectionId: 'malformed-connection',
+            ...(options.malformedConnection === 'missing-origin' ? { originScope: undefined } : { ownerAccountId: 'unattested-owner' }),
+        }, { expectedRevision: 'absent' });
+    }
     const admissionOrder: string[] = [];
     // The test Home owns these separate view grants and supplies the attested address independently of decoded content.
     const sharedQuery = async (address: { ownerAccountId: string; rowId: string }) => {
@@ -64,16 +79,29 @@ async function fixture(options: {
     };
     const queries = { ...queryRows, sharing: { ...queryRows.sharing, get: sharedQuery,
         async sharedWithMe() {
-            return { rows: [{ ...await sharedQuery(savedQuery), sharedWithTeamScope: 'team' as const }], changeCursor: 1 };
+            const refs = options.contentOwner ? [savedQuery, goodQuery] : [savedQuery];
+            return {
+                rows: await Promise.all(refs.map(async ref => ({ ...await sharedQuery(ref), sharedWithTeamScope: 'team' as const }))),
+                changeCursor: 1, nextCursor: 'more-queries',
+            };
         },
     } };
-    const connections = { ...connectionRows, sharing: { ...connectionRows.sharing,
-        async get(address: { ownerAccountId: string; rowId: string }) {
-            admissionOrder.push('connection');
-            if (!options.connectionGrant || address.ownerAccountId !== installedAccountId) throw grantRefusal();
-            const row = await connectionRows.get(address.rowId);
-            if (!row) throw grantRefusal();
-            return { ...row, ownerAccountId: installedAccountId, access: 'view' as const };
+    const sharedConnection = async (address: { ownerAccountId: string; rowId: string }) => {
+        admissionOrder.push('connection');
+        if (!options.connectionGrant || address.ownerAccountId !== installedAccountId) throw grantRefusal();
+        const row = await connectionRows.get(address.rowId);
+        if (!row) throw grantRefusal();
+        return { ...row, ownerAccountId: installedAccountId, access: 'view' as const };
+    };
+    const connections = { ...connectionRows, sharing: { ...connectionRows.sharing, get: sharedConnection,
+        async sharedWithMe() {
+            const rowIds = options.malformedConnection ? ['malformed-connection', connectionRef.connectionId] : [connectionRef.connectionId];
+            return {
+                rows: await Promise.all(rowIds.map(async rowId => ({
+                    ...await sharedConnection({ ownerAccountId: installedAccountId, rowId }), sharedWithTeamScope: 'team' as const,
+                }))),
+                changeCursor: 1, nextCursor: 'more-connections',
+            };
         },
     } };
     const account: PluginAccountStorageScope = {
@@ -90,20 +118,51 @@ async function fixture(options: {
     });
     const unexpected = async (): Promise<never> => { throw new Error('Unexpected Saved Secret operation'); };
     const storage = { ...createMemoryDaemonStorageFixture().storage, account };
+    const diagnostic = vi.fn<(entry: PluginDiagnosticData) => void>();
     const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
+        logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), diagnostic },
         storage, secrets: { readSavedSecret, saveShared: unexpected, status: unexpected, get: unexpected, set: unexpected, delete: unexpected },
     } });
-    return { kit, admissionOrder, readSavedSecret };
+    return { kit, admissionOrder, readSavedSecret, diagnostic };
 }
 
 describe('saved-query execution through the registered database Action', () => {
-    it('refuses another owner in the content using the attested row owner in exact reads and catalog pages', async () => {
-        const { kit } = await fixture({ queryGrant: true, connectionGrant: true, status: 'verified', contentOwner: 'forged-owner', certifier: 'forged-owner' });
+    it('refuses a mismatched exact read and omits that row from the shared query page', async () => {
+        const { kit, diagnostic } = await fixture({ queryGrant: true, connectionGrant: true, status: 'verified', contentOwner: 'forged-owner', certifier: 'forged-owner' });
         try {
             await expect(kit.invokeAction(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, savedQuery, person))
                 .rejects.toMatchObject({ code: 'database_saved_query_revision_unavailable' });
             await expect(kit.invokeAction(SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1, { teamId }, person))
-                .rejects.toMatchObject({ code: 'database_saved_query_revision_unavailable' });
+                .resolves.toMatchObject({ queries: [{ ...goodQuery, status: 'draft' }], nextCursor: 'more-queries' });
+            expect(diagnostic).toHaveBeenCalledExactlyOnceWith({
+                severity: 'warning', code: 'database_saved_query_revision_unavailable',
+                details: { ownerAccountId: installedAccountId, rowId: savedQuery.rowId },
+            });
+        } finally { await kit.dispose(); }
+    });
+
+    it.each(['missing-origin', 'owner-mismatch'] as const)('omits a shared connection with %s and lists the valid sibling', async malformedConnection => {
+        const { kit, diagnostic } = await fixture({ queryGrant: true, connectionGrant: true, malformedConnection });
+        try {
+            await expect(kit.invokeAction(listTargets, { scope: { kind: 'catalog', teamId, projectKey: 'project' } }, person))
+                .resolves.toMatchObject({
+                    targets: [{ target: { kind: 'connection', ...connectionRef }, placement: { accountId: installedAccountId } }],
+                    completeness: { complete: false, reason: 'page' }, nextCursor: 'more-connections',
+                });
+            expect(diagnostic).toHaveBeenCalledExactlyOnceWith({
+                severity: 'warning', code: 'database_target_unavailable',
+                details: { ownerAccountId: installedAccountId, rowId: 'malformed-connection' },
+            });
+        } finally { await kit.dispose(); }
+    });
+
+    it('projects verification on the Home-attested owner record without a certifier identity', async () => {
+        const { kit } = await fixture({ queryGrant: true, connectionGrant: true, status: 'verified' });
+        try {
+            const result = await kit.invokeAction(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, savedQuery, session);
+            expect(result).toMatchObject({ status: 'verified', ownerAccountId: installedAccountId });
+            expect(result).not.toHaveProperty('certification');
+            expect(result).not.toHaveProperty('byAccountId');
         } finally { await kit.dispose(); }
     });
 
