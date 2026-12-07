@@ -7543,6 +7543,13 @@ Channels `channel-state` V28 declares the optional Workflow target diagnostic
 in held configured-Fix results. The existing V27→V28 identity migration
 allows Home to adopt the new writer while preserving retained V27 row values.
 
+In 0.3 development, Channels `channel-state` V33 stores configured-Fix fanout
+`cause.phase` as a string so Action catalog changes cannot invalidate stored
+receipts. Replay uses the host's runtime failure-cause classification. The
+V32→V33 migration also clears `pendingOldTransportStop` on retained connections.
+Connection reservation, placement, authority epoch and deletion state are
+preserved.
+
 ### Plugin Collection tables
 
 The Account Collection query owner accepts both `asc` and `desc` keyset order.

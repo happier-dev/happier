@@ -2,29 +2,28 @@ import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-
 import { embedProtocolJsonSchema, ProtocolValidationError, type PluginJsonSchema, type ProtocolJsonValue,
     type ProtocolSchemaInput, type ProtocolSchemaOutput,
     type ProtocolSchemaSafeParseResult } from '@happier-dev/plugin-sdk/protocol';
-import { ActionFailureCauseV1ProtocolSchema } from '@happier-dev/plugin-sdk/errors';
+import { ActionFailureCauseV1ProtocolSchema, projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import { SessionIdSchema, type SessionMessageSendResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/sessions';
 import { SessionPullRequestConfiguredFixInputV1Schema } from '@happier-dev/channels-protocol/v1';
-import { CONFIGURED_FIX_CAUSE_ACTION_IDS_V19 } from './configuredFixActionIdsV19.js';
 
 type LiveResult = ProtocolSchemaInput<typeof SessionMessageSendResultV1ProtocolSchema>;
 type LiveFanout = Extract<LiveResult, { kind: 'fanout' }>;
 type LiveLeaf = LiveFanout['results'][number];
 type LiveFailure = Extract<LiveLeaf['result'], { ok: false }>;
-export type PersistedConfiguredFixFailureV19 = Omit<LiveFailure, 'failureCause'> & {
+export type PersistedConfiguredFixFailure = Omit<LiveFailure, 'failureCause'> & {
     cause?: LiveFailure['failureCause'];
 };
-type PersistedResultDtoV19 = Exclude<LiveResult, LiveFanout> | {
+type PersistedResultDto = Exclude<LiveResult, LiveFanout> | {
     kind: 'fanout';
-    results: { target: LiveLeaf['target']; result: Exclude<LiveLeaf['result'], LiveFailure> | PersistedConfiguredFixFailureV19 }[];
+    results: { target: LiveLeaf['target']; result: Exclude<LiveLeaf['result'], LiveFailure> | PersistedConfiguredFixFailure }[];
 };
-export type PersistedConfiguredFixResultV19 = PersistedResultDtoV19 & ProtocolJsonValue;
+export type PersistedConfiguredFixResult = PersistedResultDto & ProtocolJsonValue;
 
 // The Send schema projects the same cause for held single results and fanout leaves.
 const { $schema: _causeDialect, ...heldFailureCauseSchema } = ActionFailureCauseV1ProtocolSchema.jsonSchema;
 
 /** Retained v19/fqhCh result document with the optional held Send cause.
- * Keep the rest of the stored result independent of live SDK schema changes. */
+ * Keep the stored result independent of the Action catalog and preserve retained phases. */
 const RESULT_SCHEMA: PluginJsonSchema = {
   "anyOf": [
     {
@@ -1012,22 +1011,7 @@ const RESULT_SCHEMA: PluginJsonSchema = {
                           "phase"
                         ],
                         "properties": {
-                          "phase": {
-                            "anyOf": [
-                              {
-                                "type": "string",
-                                "const": "dispatch"
-                              },
-                              {
-                                "enum": CONFIGURED_FIX_CAUSE_ACTION_IDS_V19,
-                                "type": "string"
-                              },
-                              {
-                                "type": "string",
-                                "pattern": "^[a-z][a-z0-9_]*(?:\\.[a-z][a-z0-9_]*)+$"
-                              }
-                            ]
-                          },
+                          "phase": { "type": "string" },
                           "errorCode": {
                             "anyOf": [
                               {
@@ -1159,16 +1143,16 @@ const jsonSchema: PluginJsonSchema = {
         request: embedProtocolJsonSchema(requestSchema, ['properties', 'request']), result: RESULT_SCHEMA },
     required: ['kind', 'request'], additionalProperties: false,
 };
-type ConfiguredFixCustodyV19 = {
+type ConfiguredFixCustody = {
     kind: 'configuredFix';
     request: ProtocolSchemaOutput<typeof SessionPullRequestConfiguredFixInputV1Schema> & { sessionId: string };
-    result?: PersistedConfiguredFixResultV19;
+    result?: PersistedConfiguredFixResult;
 };
 const validateCustody = compilePluginJsonSchema(jsonSchema);
-function isConfiguredFixCustody(value: unknown): value is ConfiguredFixCustodyV19 {
+function isConfiguredFixCustody(value: unknown): value is ConfiguredFixCustody {
     return isValidPluginJsonSchemaValue(validateCustody, value);
 }
-function safeParse(value: unknown): ProtocolSchemaSafeParseResult<ConfiguredFixCustodyV19> {
+function safeParse(value: unknown): ProtocolSchemaSafeParseResult<ConfiguredFixCustody> {
     return isConfiguredFixCustody(value) ? { success: true, data: value } : {
         success: false, error: new ProtocolValidationError([
             { code: 'invalid_json_value', path: [], message: 'Invalid stored configured Fix custody.' },
@@ -1177,32 +1161,34 @@ function safeParse(value: unknown): ProtocolSchemaSafeParseResult<ConfiguredFixC
 }
 export const SessionPullRequestConfiguredFixCustodySchema = {
     jsonSchema, safeParse,
-    parse(value: unknown): ConfiguredFixCustodyV19 {
+    parse(value: unknown): ConfiguredFixCustody {
         const parsed = safeParse(value);
         if (!parsed.success) throw parsed.error;
         return parsed.data;
     },
 };
 
-export function persistConfiguredFixResultV19(parsed: ProtocolSchemaOutput<typeof SessionMessageSendResultV1ProtocolSchema>): PersistedConfiguredFixResultV19 {
+export function persistConfiguredFixResult(parsed: ProtocolSchemaOutput<typeof SessionMessageSendResultV1ProtocolSchema>): PersistedConfiguredFixResult {
     const result: LiveResult = parsed;
-    const persisted: PersistedResultDtoV19 = !('kind' in result) ? result : { kind: result.kind, results: result.results.map(({ target, result: leaf }) => {
+    const persisted: PersistedResultDto = !('kind' in result) ? result : { kind: result.kind, results: result.results.map(({ target, result: leaf }) => {
         if (leaf.ok) return { target, result: leaf };
         const { failureCause, ...failure } = leaf;
         return { target, result: { ...failure, ...(failureCause === undefined ? {} : { cause: failureCause }) } };
     }) };
     // Renaming one key preserves the live parser's strict-JSON guarantee.
-    return persisted as PersistedConfiguredFixResultV19;
+    return persisted as PersistedConfiguredFixResult;
 }
 
-export function restoreConfiguredFixResultV19(parsed: PersistedConfiguredFixResultV19): ProtocolSchemaOutput<typeof SessionMessageSendResultV1ProtocolSchema> {
-    const result: PersistedResultDtoV19 = parsed;
+export function restoreConfiguredFixResult(parsed: PersistedConfiguredFixResult): ProtocolSchemaOutput<typeof SessionMessageSendResultV1ProtocolSchema> {
+    const result: PersistedResultDto = parsed;
     const live: LiveResult = !('kind' in result) ? result : { kind: result.kind, results: result.results.map(({ target, result: leaf }) => {
         if (leaf.ok) return { target, result: leaf };
         const { cause, ...failure } = leaf;
-        return { target, result: { ...failure, ...(cause === undefined ? {} : { failureCause: cause }) } };
+        return { target, result: { ...failure, ...(cause === undefined ? {} : {
+            failureCause: projectActionFailureCauseV1({ failureCause: cause }),
+        }) } };
     }) };
-    // The stored validator proved strict JSON; the inverse key rename preserves it.
+    // Restore the wire failure cause through the host's runtime classification.
     return live as ProtocolSchemaOutput<typeof SessionMessageSendResultV1ProtocolSchema>;
 }
 

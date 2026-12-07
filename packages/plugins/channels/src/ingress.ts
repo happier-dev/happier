@@ -99,7 +99,6 @@ import {
   type ConversationConnectionPollFailureV1,
   type ConversationConnectionLifecycleStateV1,
   type ConversationConnectionTransportOriginV1,
-  type ConversationPendingOldTransportStopV1,
 } from './connectionLifecycle.js';
 import { classifySupervisorFailure } from './supervisorFailure.js';
 import { hasCurrentConversationTransportCaller, hasCurrentConversationExecutionPlacement } from './reconciliation.js';
@@ -231,7 +230,6 @@ type ChannelConnectionPayload = Readonly<{
   authorityEpoch: number;
   enabled: boolean;
   deletionState: 'none' | 'pendingStopReconciliation' | 'finalizingDelete';
-  pendingOldTransportStop: ConversationPendingOldTransportStopV1 | null;
   historyGap: JsonValue | null;
   providerReadiness: ConversationConnectionLifecycleStateV1['providerReadiness'];
   pollFailure: ConversationConnectionPollFailureV1 | null;
@@ -625,7 +623,6 @@ function asConnection(row: StateRow | null):
         authorityEpoch: lifecycle.authorityEpoch,
         enabled: lifecycle.enabled,
         deletionState: lifecycle.deletionState,
-        pendingOldTransportStop: lifecycle.pendingOldTransportStop,
         historyGap: lifecycle.historyGap,
         providerReadiness: lifecycle.providerReadiness,
         pollFailure: lifecycle.pollFailure,

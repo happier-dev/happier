@@ -464,6 +464,18 @@ export const CHANNEL_COLLECTION_MIGRATIONS = {
     fromSchemaVersion: 31,
     toSchemaVersion: 32,
     migrate: (value) => value,
+  }, {
+    id: 'channel-state-v32-to-v33',
+    fromSchemaVersion: 32,
+    toSchemaVersion: 33,
+    // Configured-Fix causes widen without a rewrite. Only connections
+    // carrying the retired stop envelope change in this migration.
+    migrate: (value) => {
+      const payload = value.payload;
+      if (value[CHANNEL_STATE_FIELD.recordKind] !== CHANNEL_STATE_RECORD_KIND.connection
+        || !isChannelStateJsonRecord(payload) || payload.pendingOldTransportStop === null) return value;
+      return { ...value, payload: { ...payload, pendingOldTransportStop: null } };
+    },
   }],
   [CHANNEL_DELIVERIES_COLLECTION_ID]: [{
     id: 'channel-deliveries-v1-to-v2',

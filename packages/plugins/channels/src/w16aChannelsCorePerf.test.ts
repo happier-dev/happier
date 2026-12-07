@@ -738,7 +738,6 @@ describe('W16-A Channels Core end-to-end cost contracts', () => {
       overlapSafety: 'safe' as const,
       transport: { kind: 'checkpointedPull' as const },
       historyGap: null,
-      pendingOldTransportStop: null,
       transportOrigin: { serverIdentityId: TEST_ROUTING.serverIdentityId, machineId: TEST_ROUTING.machineId },
     }));
     const bindingPolicies = Array.from({ length: 100 }, (_, i) => ({

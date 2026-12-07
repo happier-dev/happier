@@ -4,12 +4,11 @@ import { describe, expect, it } from 'vitest';
 import { CHANNEL_STATE_COLLECTION } from '../collections.js';
 import {
   createCurrentConversationConnectionFixture,
-  createCurrentConversationPendingOldTransportStopFixture,
   type ConversationConnectionFixtureAuthority,
 } from './currentConnectionFixture.js';
 
 describe('current Channels connection fixture', () => {
-  it('emits current strict connection and frozen-stop authority facts', () => {
+  it('emits strict current connection authority', () => {
     const authority = {
       providerPluginId: 'happier.channel.fixture',
       providerContributionSelection: {
@@ -35,19 +34,6 @@ describe('current Channels connection fixture', () => {
       connectionId: 'connection-fixture',
       authority,
     });
-    const pendingOldTransportStop = createCurrentConversationPendingOldTransportStopFixture({
-      connectionId: connection.id,
-      authority,
-      predecessorCheckpointedPollInvocation: {
-        connectionRevision: 1,
-        authorityEpoch: authority.authorityEpoch,
-        transportOrigin: authority.transportOrigin,
-      },
-      authorityEpoch: 1,
-      reason: 'delete',
-      predecessorTransportKind: 'socket',
-      overlapSafety: 'safe',
-    });
     const validate = compilePluginJsonSchema(CHANNEL_STATE_COLLECTION.schema);
     const pendingDeleteConnection = {
       ...connection,
@@ -55,7 +41,6 @@ describe('current Channels connection fixture', () => {
         ...connection.payload,
         enabled: false,
         deletionState: 'pendingStopReconciliation' as const,
-        pendingOldTransportStop,
       },
     };
 
@@ -78,25 +63,9 @@ describe('current Channels connection fixture', () => {
       { origin: sourceOrigin, valid: false },
       { origin: { ...sourceOrigin, ...authority.transportOrigin }, valid: false },
     ]) {
-      for (const payload of [
-        { ...connection.payload, transportOrigin: origin },
-        {
-          ...pendingDeleteConnection.payload,
-          pendingOldTransportStop: { ...pendingOldTransportStop, transportOrigin: origin },
-        },
-        {
-          ...pendingDeleteConnection.payload,
-          pendingOldTransportStop: {
-            ...pendingOldTransportStop,
-            predecessorCheckpointedPollInvocation: {
-              ...pendingOldTransportStop.predecessorCheckpointedPollInvocation,
-              transportOrigin: origin,
-            },
-          },
-        },
-      ]) {
-        expect(isValidPluginJsonSchemaValue(validate, { ...connection, payload })).toBe(valid);
-      }
+      expect(isValidPluginJsonSchemaValue(validate, {
+        ...connection, payload: { ...connection.payload, transportOrigin: origin },
+      })).toBe(valid);
     }
 
     for (const field of [
@@ -118,37 +87,6 @@ describe('current Channels connection fixture', () => {
     ] as const) {
       const { [field]: _omitted, ...payload } = connection.payload;
       expect(isValidPluginJsonSchemaValue(validate, { ...connection, payload })).toBe(false);
-    }
-
-    for (const field of [
-      'transportOrigin',
-      'predecessorCheckpointedPollInvocation',
-      'providerContributionSelection',
-      'stopRequest',
-      'predecessorTransportKind',
-      'endpointRetarget',
-      'overlapSafety',
-      'acceptedPossibleLoss',
-    ] as const) {
-      const { [field]: _omitted, ...pendingOldTransportStopWithoutField } = pendingOldTransportStop;
-      expect(isValidPluginJsonSchemaValue(validate, {
-        ...pendingDeleteConnection,
-        payload: {
-          ...pendingDeleteConnection.payload,
-          pendingOldTransportStop: pendingOldTransportStopWithoutField,
-        },
-      })).toBe(false);
-    }
-
-    for (const field of ['credentialRef', 'providerConfig', 'authorityEpoch'] as const) {
-      const { [field]: _omitted, ...stopRequest } = pendingOldTransportStop.stopRequest;
-      expect(isValidPluginJsonSchemaValue(validate, {
-        ...pendingDeleteConnection,
-        payload: {
-          ...pendingDeleteConnection.payload,
-          pendingOldTransportStop: { ...pendingOldTransportStop, stopRequest },
-        },
-      })).toBe(false);
     }
   });
 });

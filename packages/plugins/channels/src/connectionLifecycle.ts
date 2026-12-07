@@ -1,23 +1,15 @@
 import {
-  type ConversationJsonObjectV1,
-  type ConversationJsonValueV1,
   type ConversationConnectionHistoryGapFactV1,
   type ConversationProviderDiagnosticV1,
   type ConversationProviderFailureReasonV1,
-  type ConversationProviderConnectionStopInputV1,
   type ConversationProviderReadinessAttentionCodeV1,
   type ConversationTransportFactReportInputV1,
-  type ConversationTransportKindV1,
 } from '@happier-dev/channels-protocol/v1';
 import {
   arePluginMachineExecutionOriginsEqual,
   getPluginMachineExecutionOriginRef,
   type PluginInvocationCaller,
-  type PluginMachineMaterializationRefV1,
 } from '@happier-dev/plugin-sdk';
-import { PluginMachineExecutionOriginV1JsonSchema } from '@happier-dev/plugin-sdk/collections';
-import { PluginWebhookEndpointIdV1JsonSchema } from '@happier-dev/plugin-sdk/webhooks';
-import { PluginContributionIdentityV1JsonSchema } from '@happier-dev/plugin-sdk/manifest';
 import {
   PluginMachineExecutionOriginV1Schema,
   PluginMachineExecutionRoutingV1JsonSchema,
@@ -65,8 +57,6 @@ export function getConversationConnectionExecutionRouting(origin: ConversationCo
 export function areConversationConnectionTransportOriginsEqual(left: ConversationConnectionTransportOriginV1, right: ConversationConnectionTransportOriginV1): boolean {
   return left.serverIdentityId === right.serverIdentityId && left.machineId === right.machineId;
 }
-
-import type { PersistedConversationProviderContributionSelection } from './collections.js';
 
 /**
  * Read only a complete host-stamped origin whose identity agrees with the
@@ -161,74 +151,6 @@ export type ConversationConnectionPollFailureV1 =
   }>;
 
 /**
- * Historical invocation facts retained only to decode predecessor rows.
- * They no longer authorize stop proof or a lifecycle settlement.
- */
-export type ConversationCheckpointedPollInvocationBasisV1 = Readonly<{
-  connectionRevision: number;
-  authorityEpoch: number;
-  transportOrigin: ConversationConnectionTransportOriginV1;
-}>;
-
-/**
- * Historical endpoint-retarget grammar. Current endpoint convergence reads
- * desired placement directly and creates no retained retarget obligation.
- */
-export type ConversationPendingEndpointRetargetV1 = 'notRequired' | 'pending';
-
-/**
- * An inert predecessor payload, retained so actual stored rows remain readable.
- * Current lifecycle admission and cleanup do not depend on this stop envelope.
- */
-export type ConversationPendingProviderStopV1 = Readonly<{
-  /** The predecessor's original invocation facts, not current authority. */
-  predecessorCheckpointedPollInvocation: ConversationCheckpointedPollInvocationBasisV1;
-  transportOrigin: ConversationConnectionTransportOriginV1;
-  /** The original contributor selection, retained without an invocation path. */
-  providerContributionSelection: PersistedConversationProviderContributionSelection;
-  stopRequest: Readonly<ConversationProviderConnectionStopInputV1>;
-  /**
-   * The predecessor transport, not the current connection's receive mode.
-   */
-  predecessorTransportKind: ConversationTransportKindV1;
-  endpointRetarget: ConversationPendingEndpointRetargetV1;
-  overlapSafety: ConversationConnectionOverlapSafetyV1 | 'destructive';
-  acceptedPossibleLoss: boolean;
-}>;
-
-/** Reader for the predecessor's persisted endpoint intent; new writes omit it. */
-export type ConversationPendingEndpointRetargetIntentV1 = Readonly<{
-  kind: 'endpointRetarget';
-  webhookEndpointId: string;
-  webhookContributionRef: Readonly<{ pluginId: string; localId: string }>;
-  webhookSourceInstanceId: string;
-  targetMaterialization: PluginMachineMaterializationRefV1;
-  transferAuthorityEpoch: number;
-}>;
-export type ConversationPendingOldTransportStopV1 = ConversationPendingProviderStopV1 | ConversationPendingEndpointRetargetIntentV1;
-export const ConversationPendingEndpointRetargetIntentV1JsonSchema: PluginJsonSchema = {
-  type: 'object',
-  properties: {
-    kind: { const: 'endpointRetarget' },
-    webhookEndpointId: PluginWebhookEndpointIdV1JsonSchema,
-    webhookContributionRef: PluginContributionIdentityV1JsonSchema,
-    webhookSourceInstanceId: { type: 'string', minLength: 1, maxLength: 256 },
-    targetMaterialization: PluginMachineExecutionOriginV1JsonSchema.anyOf![0]!.properties!.materializationRef!,
-    transferAuthorityEpoch: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
-  },
-  required: ['kind', 'webhookEndpointId', 'webhookContributionRef', 'webhookSourceInstanceId', 'targetMaterialization', 'transferAuthorityEpoch'],
-  additionalProperties: false,
-};
-const endpointIntentValidator = compilePluginJsonSchema(ConversationPendingEndpointRetargetIntentV1JsonSchema);
-export function readConversationPendingEndpointRetargetIntent(value: unknown): ConversationPendingEndpointRetargetIntentV1 {
-  if (!isValidPluginJsonSchemaValue(endpointIntentValidator, value)) throw new Error('Invalid Channels endpoint-retarget intent.');
-  return freezeJsonValue(value as ConversationJsonValueV1) as ConversationPendingEndpointRetargetIntentV1;
-}
-export function isConversationPendingEndpointRetarget(pending: unknown): pending is ConversationPendingEndpointRetargetIntentV1 {
-  return pending !== null && typeof pending === 'object' && 'kind' in pending && pending.kind === 'endpointRetarget';
-}
-
-/**
  * The lifecycle-owned projection of a validated private connection payload.
  * It intentionally excludes provider configuration, credentials, and origin:
  * this transition never decodes or reselects any of those authorities.
@@ -239,7 +161,6 @@ export type ConversationConnectionLifecycleStateV1 = Readonly<{
   deletionState: ConversationConnectionDeletionStateV1;
   /** The precursor value is readable only; no current provider produces it. */
   overlapSafety: ConversationConnectionOverlapSafetyV1 | 'destructive';
-  pendingOldTransportStop: ConversationPendingOldTransportStopV1 | null;
   historyGap: ConversationConnectionHistoryGapV1 | null;
   providerReadiness: ConversationConnectionProviderReadinessV1;
   pollFailure: ConversationConnectionPollFailureV1 | null;
@@ -293,61 +214,6 @@ function hasAuthoritySteps(
   return authorityEpoch <= MAX_SAFE_INTEGER - steps;
 }
 
-function freezeJsonValue(value: ConversationJsonValueV1): ConversationJsonValueV1 {
-  if (Array.isArray(value)) return Object.freeze(value.map((entry) => freezeJsonValue(entry)));
-  if (value === null || typeof value !== 'object') return value;
-  const copy: Record<string, ConversationJsonValueV1> = {};
-  for (const [key, entry] of Object.entries(value)) copy[key] = freezeJsonValue(entry);
-  return Object.freeze(copy) as ConversationJsonObjectV1;
-}
-
-export function freezeConversationConnectionTransportOrigin(
-  origin: ConversationConnectionTransportOriginV1,
-): ConversationConnectionTransportOriginV1 {
-  return Object.freeze({ ...ConversationConnectionTransportOriginV1Schema.parse(origin) });
-}
-
-function freezeCheckpointedPollInvocationBasis(
-  basis: ConversationCheckpointedPollInvocationBasisV1,
-): ConversationCheckpointedPollInvocationBasisV1 {
-  return Object.freeze({
-    connectionRevision: basis.connectionRevision,
-    authorityEpoch: basis.authorityEpoch,
-    transportOrigin: freezeConversationConnectionTransportOrigin(basis.transportOrigin),
-  });
-}
-
-function freezeProviderContributionSelection(
-  selection: PersistedConversationProviderContributionSelection,
-): PersistedConversationProviderContributionSelection {
-  return Object.freeze({
-    contributionId: selection.contributionId,
-  });
-}
-
-function freezeStopRequest(
-  request: Readonly<ConversationProviderConnectionStopInputV1>,
-): Readonly<ConversationProviderConnectionStopInputV1> {
-  return Object.freeze({
-    v: request.v,
-    connectionId: request.connectionId,
-    providerConnectionKey: request.providerConnectionKey,
-    providerConfigVersion: request.providerConfigVersion,
-    providerConfig: freezeJsonValue(request.providerConfig),
-    credentialRef: request.credentialRef === null
-      ? null
-      : Object.freeze({
-        service: Object.freeze({
-          pluginId: request.credentialRef.service.pluginId,
-          localId: request.credentialRef.service.localId,
-        }),
-        accountId: request.credentialRef.accountId,
-      }),
-    authorityEpoch: request.authorityEpoch,
-    reason: request.reason,
-  });
-}
-
 type ConversationProviderReadinessFactV1 = Extract<
   ConversationTransportFactReportInputV1['fact'],
   Readonly<{ kind: 'providerReadiness' }>
@@ -374,41 +240,6 @@ function areConversationProviderReadinessStatesEqual(
       && left.diagnostic === right.diagnostic);
 }
 
-/**
- * Reads an immutable predecessor slot without granting it lifecycle authority.
- * Current delete and transfer writes never construct this historical shape.
- */
-export function freezeConversationPendingOldTransportStop(input: Readonly<{
-  predecessorCheckpointedPollInvocation: ConversationCheckpointedPollInvocationBasisV1;
-  transportOrigin: ConversationConnectionTransportOriginV1;
-  providerContributionSelection: PersistedConversationProviderContributionSelection;
-  stopRequest: Readonly<ConversationProviderConnectionStopInputV1>;
-  predecessorTransportKind: ConversationTransportKindV1;
-  endpointRetarget: ConversationPendingEndpointRetargetV1;
-  overlapSafety: ConversationConnectionOverlapSafetyV1 | 'destructive';
-  acceptedPossibleLoss: boolean;
-}>): ConversationPendingProviderStopV1 {
-  return Object.freeze({
-    predecessorCheckpointedPollInvocation: freezeCheckpointedPollInvocationBasis(
-      input.predecessorCheckpointedPollInvocation,
-    ),
-    transportOrigin: freezeConversationConnectionTransportOrigin(input.transportOrigin),
-    providerContributionSelection: freezeProviderContributionSelection(
-      input.providerContributionSelection,
-    ),
-    stopRequest: freezeStopRequest(input.stopRequest),
-    predecessorTransportKind: input.predecessorTransportKind,
-    endpointRetarget: input.endpointRetarget,
-    overlapSafety: input.overlapSafety,
-    acceptedPossibleLoss: input.acceptedPossibleLoss,
-  });
-}
-
-/**
- * The sole field-sensitive desired-state transition for an existing
- * connection. It is shared by online management Actions and Account-local
- * desired-state CAS; callers keep row/currentness and provider authority.
- */
 export function transitionConversationConnection(input: Readonly<{
   current: ConversationConnectionLifecycleStateV1;
   requested: ConversationConnectionRequestedStateV1;
@@ -430,9 +261,6 @@ export function transitionConversationConnection(input: Readonly<{
     connection: {
       ...current,
       enabled: requested.enabled,
-      // A requested policy write drops retired stop metadata; reads and
-      // unchanged requests leave the historical stored row untouched.
-      pendingOldTransportStop: null,
       pollFailure: null,
       authorityEpoch: current.authorityEpoch + 1,
       historyGap: current.historyGap,
@@ -449,7 +277,7 @@ export function startConversationConnectionDelete(input: Readonly<{
   current: ConversationConnectionLifecycleStateV1;
 }>): ConversationConnectionDeleteStartResultV1 {
   const { current } = input;
-  if (current.deletionState === 'finalizingDelete' && current.pendingOldTransportStop === null) {
+  if (current.deletionState === 'finalizingDelete') {
     return { kind: 'rejoined', connection: current };
   }
   // A historical pending delete already withdrew this generation. Explicit
@@ -465,7 +293,6 @@ export function startConversationConnectionDelete(input: Readonly<{
       authorityEpoch: current.authorityEpoch + (alreadyDeleting ? 0 : 1),
       enabled: false,
       deletionState: 'finalizingDelete',
-      pendingOldTransportStop: null,
       providerReadiness: null,
       pollFailure: null,
     },
@@ -501,7 +328,6 @@ export function startConversationConnectionTransfer(input: Readonly<{
       authorityEpoch: replacementAuthorityEpoch,
       enabled: input.replacement.enabled,
       overlapSafety: input.replacement.overlapSafety,
-      pendingOldTransportStop: null,
       // An existing gap may fence checkpoint-first baseline coverage. A
       // transfer changes authority but must not clear that fence mid-stage;
       // the replacement provider's baseline re-enters and replaces its

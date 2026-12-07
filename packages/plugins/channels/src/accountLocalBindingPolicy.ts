@@ -13,14 +13,12 @@ import {
   ConversationBindingV1Schema,
   conversationThreadRouterAllowedPrincipalIdsV1,
   ConversationConnectionIdV1Schema,
-  ConversationProviderConnectionStopInputV1Schema,
   conversationBindingInputModesForEndpointV1,
   isConversationBindingInputModeDeliverableV1,
   isConversationBindingTargetKindKnownV1,
   type ConversationBindingInputModeV1,
   type ConversationBindingTargetV1,
   type ConversationBindingV1,
-  type ConversationProviderConnectionStopInputV1,
   type ConversationRecommendedRecoveryV1,
 } from '@happier-dev/channels-protocol/v1';
 import { createProtocolStoredReadSchema, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
@@ -34,16 +32,11 @@ import {
   type PersistedConversationProviderContributionSelection,
 } from './collections.js';
 import {
-  freezeConversationPendingOldTransportStop,
   ConversationConnectionTransportOriginV1Schema,
-  readConversationPendingEndpointRetargetIntent,
-  isConversationPendingEndpointRetarget,
   transitionConversationConnection,
-  type ConversationCheckpointedPollInvocationBasisV1,
   type ConversationConnectionEnabledResultV1,
   type ConversationConnectionLifecycleStateV1,
   type ConversationConnectionTransportOriginV1,
-  type ConversationPendingOldTransportStopV1,
   type ConversationConnectionProviderReadinessV1,
 } from './connectionLifecycle.js';
 import {
@@ -315,98 +308,9 @@ function readPersistedProviderContributionSelection(
   return { contributionId };
 }
 
-function readPersistedCheckpointedPollInvocationBasis(
-  value: JsonValue | undefined,
-): ConversationCheckpointedPollInvocationBasisV1 {
-  if (!isChannelStateJsonRecord(value)) {
-    throw policyError(
-      'channels_connection_update_corrupt',
-      'Connection update target has an invalid predecessor checkpointed-poll invocation.',
-    );
-  }
-  const connectionRevision = ownChannelStateValue(value, 'connectionRevision');
-  const authorityEpoch = ownChannelStateValue(value, 'authorityEpoch');
-  if (typeof connectionRevision !== 'number'
-    || !Number.isSafeInteger(connectionRevision)
-    || connectionRevision < 1
-    || typeof authorityEpoch !== 'number'
-    || !Number.isSafeInteger(authorityEpoch)
-    || authorityEpoch < 1) {
-    throw policyError(
-      'channels_connection_update_corrupt',
-      'Connection update target has an invalid predecessor checkpointed-poll revision or authority epoch.',
-    );
-  }
-  return {
-    connectionRevision,
-    authorityEpoch,
-    transportOrigin: readPersistedTransportOrigin(ownChannelStateValue(value, 'transportOrigin')),
-  };
-}
-
-function readPersistedPendingOldTransportStop(
-  value: JsonValue | undefined,
-): ConversationPendingOldTransportStopV1 | null {
-  if (value === null) return null;
-  if (!isChannelStateJsonRecord(value)) {
-    throw policyError('channels_connection_update_corrupt', 'Connection update target has an invalid old-stop custody slot.');
-  }
-  if (value.kind === 'endpointRetarget') {
-    try { return readConversationPendingEndpointRetargetIntent(value); }
-    catch (cause) {
-      throw new PluginError({ code: 'channels_connection_update_corrupt', message: 'Connection update target has an invalid endpoint-retarget intent.' }, { cause });
-    }
-  }
-  const transportOrigin = readPersistedTransportOrigin(ownChannelStateValue(value, 'transportOrigin'));
-  const providerContributionSelection = readPersistedProviderContributionSelection(
-    ownChannelStateValue(value, 'providerContributionSelection'),
-  );
-  const stopRequest = ownChannelStateValue(value, 'stopRequest');
-  const predecessorCheckpointedPollInvocation = readPersistedCheckpointedPollInvocationBasis(
-    ownChannelStateValue(value, 'predecessorCheckpointedPollInvocation'),
-  );
-  const overlapSafety = ownChannelStateValue(value, 'overlapSafety');
-  const acceptedPossibleLoss = ownChannelStateValue(value, 'acceptedPossibleLoss');
-  const predecessorTransportKind = ownChannelStateValue(value, 'predecessorTransportKind');
-  const endpointRetarget = ownChannelStateValue(value, 'endpointRetarget');
-  if (stopRequest === undefined
-    || (overlapSafety !== 'safe'
-      && overlapSafety !== 'providerExclusive'
-      && overlapSafety !== 'destructive')
-    || typeof acceptedPossibleLoss !== 'boolean'
-    || (predecessorTransportKind !== 'checkpointedPull'
-      && predecessorTransportKind !== 'socket'
-      && predecessorTransportKind !== 'durablePush')
-    || endpointRetarget !== 'notRequired') {
-    throw policyError('channels_connection_update_corrupt', 'Connection update target has an incomplete old-stop custody slot.');
-  }
-  let parsedStopRequest: ConversationProviderConnectionStopInputV1;
-  try {
-    parsedStopRequest = ConversationProviderConnectionStopInputV1Schema.parse(stopRequest);
-  } catch (cause) {
-    throw new PluginError({
-      code: 'channels_connection_update_corrupt',
-      message: 'Connection update target has an invalid frozen stop request.',
-    }, { cause });
-  }
-  if (parsedStopRequest.reason === 'disable') {
-    throw policyError('channels_connection_update_corrupt', 'Connection update target retained an ordinary-disable stop request.');
-  }
-  return freezeConversationPendingOldTransportStop({
-    predecessorCheckpointedPollInvocation,
-    transportOrigin,
-    providerContributionSelection,
-    stopRequest: parsedStopRequest,
-    predecessorTransportKind,
-    endpointRetarget,
-    overlapSafety,
-    acceptedPossibleLoss,
-  });
-}
-
 /**
  * Account Collections validate the complete connection record before this
- * owner sees it. These checks only select the target row and narrow the six
+ * owner sees it. These checks only select the target row and narrow the
  * lifecycle fields that the shared transition is allowed to change; provider,
  * transport, pairing, and reservation authority remain opaque and retained.
  */
@@ -440,9 +344,6 @@ export function readConversationConnectionUpdateRow(input: Readonly<{
   );
   const providerSetupInput = ownChannelStateValue(payload, 'providerSetupInput');
   const routingIdentityKey = ownChannelStateValue(payload, 'routingIdentityKey');
-  const pendingOldTransportStop = readPersistedPendingOldTransportStop(
-    ownChannelStateValue(payload, 'pendingOldTransportStop'),
-  );
   const historyGap = ownChannelStateValue(payload, 'historyGap');
   // Older retained V1 rows predate generic readiness attention. New writes
   // always materialize the canonical null/attention field, while readers
@@ -487,7 +388,6 @@ export function readConversationConnectionUpdateRow(input: Readonly<{
       enabled,
       deletionState,
       overlapSafety,
-      pendingOldTransportStop,
       // The Collection schema validates the exact history-gap variants. This
       // owner deliberately does not reparse provider evidence it cannot own.
       historyGap: historyGap as ConversationConnectionLifecycleStateV1['historyGap'],
@@ -562,7 +462,6 @@ export function withConversationConnectionLifecycle(input: Readonly<{
       enabled: input.lifecycle.enabled,
       deletionState: input.lifecycle.deletionState,
       overlapSafety: input.lifecycle.overlapSafety,
-      pendingOldTransportStop: input.lifecycle.pendingOldTransportStop,
       historyGap: input.lifecycle.historyGap,
       providerReadiness: input.lifecycle.providerReadiness,
       pollFailure: input.lifecycle.pollFailure,

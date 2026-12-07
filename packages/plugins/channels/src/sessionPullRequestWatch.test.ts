@@ -1,10 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { PluginError, type JsonValue, type PluginServices } from '@happier-dev/plugin-sdk';
+import { computeCanonicalDomainSeparatedDigest, PluginError, type JsonValue, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from '@happier-dev/plugin-sdk/collections';
 import { NormalizedPluginAccountCollectionContractV1Schema, preparePluginAccountCollectionContractV1 } from '../../../protocol/src/plugins/data/collectionsV1.js';
-import { SessionMessageSendResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/sessions';
 import { SESSION_PULL_REQUEST_WATCH_SETTINGS, SessionPullRequestWatchListResultV1Schema } from '@happier-dev/channels-protocol/v1';
 import { CHANNELS_PLUGIN } from './manifest.js';
 import { GITHUB_PLUGIN } from '../../scm-github/src/manifest.js';
@@ -12,7 +11,7 @@ import { GITHUB_CHANNEL_PULL_REQUESTS } from '../../scm-github/src/githubChannel
 import { channelsProviderDescriptorFixture } from './testkit/operationOnlyTargetedContributionsFixture.js';
 import { activate as activateAccount } from './accountRuntime.js';
 import { CHANNEL_STATE_COLLECTION, CHANNEL_STATE_INDEX_ID, SessionPullRequestConfiguredFixCustodySchema } from './collections.js';
-import { withChannelStateSessionIdentity } from './collectionMigrations.js';
+import { CHANNEL_COLLECTION_MIGRATIONS, withChannelStateSessionIdentity } from './collectionMigrations.js';
 import { MemoryCollection } from './testkit/memoryCollection.js';
 import { sessionPullRequestBindingFixture } from './testkit/sessionPullRequestBindingFixture.js';
 import { assembleSessionPullRequestWatchMetadata, observeSessionPullRequestWatchAction,
@@ -133,26 +132,37 @@ describe('portable Account PR Watch Action', () => {
         expect(contract.schemaVersion).toBe(19);
         expect(contract.contractDigest).toBe(contractDigest);
     });
-    it('loads a stored v19 configured Fix fanout failure carrying cause', async () => {
+    it.each([
+        { phase: 'account.apiTokens.list', fromVersion: 19, replayPhase: 'account.apiTokens.list' },
+        { phase: 'deployments.environments.moveToRepository', fromVersion: null, replayPhase: 'deployments.environments.moveToRepository' },
+        { phase: 'channels.futureAction', fromVersion: null, replayPhase: 'dispatch' },
+    ])('restores a configured Fix failure with stored Action phase $phase', async ({ phase, fromVersion, replayPhase }) => {
         const f = await configuredFixFixture();
         try {
-            const value = { id: 'f'.repeat(43), 'record-kind': 'ingress-obligation', v: 1,
+            const id = computeCanonicalDomainSeparatedDigest('happier:channels:configured-fix:v1',
+                [f.request.bindingId, f.request.sessionId, f.request.delivery.idempotencyKey]);
+            const value = { id, 'record-kind': 'ingress-obligation', v: 1,
                 'connection-id': 'connection-1', 'binding-id': 'pr-1', 'session-id': 'session-a',
                 terminal: true, attention: false, 'created-at': 1, 'updated-at': 1,
                 payload: { kind: 'configuredFix', request: f.request, result: { kind: 'fanout', results: [{
                     target: { serverId: 'srv_example', sessionId: 'session-a' }, result: { ok: false,
                         errorCode: 'unavailable', error: 'Unavailable', effectAttempted: false,
-                        cause: { phase: 'dispatch', errorClass: 'Error', errorCode: null, httpStatus: null },
+                        cause: { phase, errorClass: 'Error', errorCode: null, httpStatus: null },
                     },
-                }] } } };
-            expect(SessionMessageSendResultV1ProtocolSchema.safeParse(value.payload.result).success).toBe(false);
-            const leaf = value.payload.result.results[0]!;
-            const { cause, ...failure } = leaf.result;
-            expect(SessionMessageSendResultV1ProtocolSchema.safeParse({ kind: 'fanout', results: [{
-                ...leaf, result: { ...failure, failureCause: cause },
-            }] }).success).toBe(true);
-            expect(isValidPluginJsonSchemaValue(compilePluginJsonSchema(CHANNEL_STATE_COLLECTION.schema), value)).toBe(true);
-            expect(SessionPullRequestConfiguredFixCustodySchema.parse(value.payload)).toEqual(value.payload);
+                }] } } } satisfies Record<string, JsonValue>;
+            let stored: Readonly<Record<string, JsonValue>> = value;
+            if (fromVersion !== null) {
+                for (const edge of CHANNEL_COLLECTION_MIGRATIONS['channel-state'].filter(step => step.fromSchemaVersion >= fromVersion)) {
+                    stored = await edge.migrate(stored, { currentRevision: 1 });
+                }
+            }
+            expect(isValidPluginJsonSchemaValue(compilePluginJsonSchema(CHANNEL_STATE_COLLECTION.schema), stored)).toBe(true);
+            expect(SessionPullRequestConfiguredFixCustodySchema.parse(stored.payload)).toEqual(value.payload);
+            await f.state.put(stored, { expectedRevision: 'absent' });
+            await expect(f.invoke()).resolves.toMatchObject({ kind: 'configuredFixResult', result: { kind: 'fanout', results: [{
+                result: { ok: false, errorCode: 'unavailable', failureCause: { phase: replayPhase } },
+            }] } });
+            expect(f.execute.mock.calls.filter(([id]) => id === 'session.message.send')).toHaveLength(0);
         } finally { await f.kit.dispose(); }
     });
     it.each(['fanoutFailure', 'fanoutUnknownThenFailure'] as const)('stores configured Fix fanout failure cause and replays its live failureCause without resending (%s)', async send => {

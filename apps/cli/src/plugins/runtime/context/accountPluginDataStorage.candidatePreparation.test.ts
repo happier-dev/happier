@@ -271,7 +271,7 @@ describe.each([7, 8])('Channels V%s to current through Account Data candidate pr
         type: 'dataKey' as const, machineKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
     } } satisfies StoredCredentials;
 
-    it.each(['plain', 'e2ee'] as const)('preserves physical revision and retained custody in %s', async mode => {
+    it.each(['plain', 'e2ee'] as const)('preserves physical revision and clears the retired stop in %s', async mode => {
         const selectedCredentials = mode === 'plain' ? credentials : encryptedCredentials;
         const material = mode === 'plain' ? null : { type: 'dataKey' as const, machineKey };
         const snapshot = material === null ? null : createAccountScopedCryptoMaterialSnapshotV1({
@@ -337,13 +337,10 @@ describe.each([7, 8])('Channels V%s to current through Account Data candidate pr
             expect(staged).toEqual([{ ...logical, payload: { ...logical.payload, configurationRevision: 12 } }, retained.checkpoint]);
             return;
         }
-        const { kind: _transportKind, ...endpoint } = vector.transport;
         expect(staged).toEqual([{ ...logical, payload: { ...logical.payload,
             configurationRevision: 12,
             transportOrigin: { serverIdentityId: 'srv_v7fixture', machineId: 'machine-v7' },
-            pendingOldTransportStop: { kind: 'endpointRetarget', ...endpoint,
-                targetMaterialization: logical.payload.transportOrigin.materializationRef,
-                transferAuthorityEpoch: vector.acceptedCurrentAuthorityEpoch },
+            pendingOldTransportStop: null,
         } }, { ...retained.eventObligation, payload: { ...retained.eventObligation.payload, target: {
             ...retained.eventObligation.payload.target, executionOrigin: { serverIdentityId: 'srv_v7fixture', machineId: 'machine-v7' },
         } } }, retained.checkpoint]);

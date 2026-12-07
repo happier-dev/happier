@@ -65,7 +65,6 @@ function requiredActionResult(value: JsonValue | void, localId: string): JsonVal
 
 import {
   createCurrentConversationConnectionFixture,
-  createCurrentConversationPendingOldTransportStopFixture,
   type ConversationConnectionFixtureAuthority,
 } from './testkit/currentConnectionFixture.js';
 
@@ -373,44 +372,6 @@ function socketConnectionForProvider(input: Readonly<{
     replayContinuity: 'none',
     outboundTextLimit: { maximum: 4_000, unit: 'unicodeCodePoints' },
     pairingDeepLinkTemplate: 'https://example.test/pair?token={{token}}',
-  });
-}
-
-function connectionWithPendingTransfer(input: Readonly<{
-  connectionId: string;
-  configurationRevision?: number;
-  acceptedPossibleLoss: boolean;
-  authorityEpoch: number;
-  stopAuthorityEpoch: number;
-}>) {
-  const oldAuthority = reconciliationConnectionAuthority(input.connectionId);
-  const replacementAuthority = reconciliationConnectionAuthority(
-    input.connectionId,
-    input.authorityEpoch,
-  );
-  return createCurrentConversationConnectionFixture({
-    connectionId: input.connectionId,
-    authority: replacementAuthority,
-    configurationRevision: input.configurationRevision ?? 4,
-    transport: { kind: 'checkpointedPull' },
-    overlapSafety: 'safe',
-    replayContinuity: 'checkpointed',
-    outboundTextLimit: { maximum: 4_000, unit: 'unicodeCodePoints' },
-    pairingDeepLinkTemplate: 'https://example.test/pair?token={{token}}',
-    pendingOldTransportStop: createCurrentConversationPendingOldTransportStopFixture({
-      connectionId: input.connectionId,
-      authority: oldAuthority,
-      predecessorCheckpointedPollInvocation: {
-        connectionRevision: 3,
-        authorityEpoch: input.stopAuthorityEpoch - 1,
-        transportOrigin: oldAuthority.transportOrigin,
-      },
-      authorityEpoch: input.stopAuthorityEpoch,
-      reason: 'transfer',
-      predecessorTransportKind: 'checkpointedPull',
-      overlapSafety: 'safe',
-      acceptedPossibleLoss: input.acceptedPossibleLoss,
-    }),
   });
 }
 

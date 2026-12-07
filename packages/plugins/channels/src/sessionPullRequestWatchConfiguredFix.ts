@@ -5,7 +5,7 @@ import { renderSessionInputContextPromptV1, SessionAcceptedWorkspaceV1Schema, Se
 import { type SessionPullRequestConfiguredFixInputV1,
     type SessionPullRequestConfiguredFixResultV1 } from '@happier-dev/channels-protocol/v1';
 import { CHANNEL_STATE_COLLECTION, CHANNEL_STATE_RECORD_KIND, SessionPullRequestConfiguredFixCustodySchema } from './collections.js';
-import { isConfiguredFixResultUncertain, persistConfiguredFixResultV19, restoreConfiguredFixResultV19 } from './configuredFixResultV19.js';
+import { isConfiguredFixResultUncertain, persistConfiguredFixResult, restoreConfiguredFixResult } from './configuredFixResult.js';
 import { readConversationBindingUpdateRow, readConversationConnectionUpdateRow } from './accountLocalBindingPolicy.js';
 import { readCurrentProviderContributionForPersistedSelection } from './providerContributions.js';
 import { requireChannelsAccountStorage } from './requiredAccountStorage.js';
@@ -43,7 +43,7 @@ export async function deliverSessionPullRequestConfiguredFix(input: SessionPullR
     }
     // Reading an already delivered request reconciles its original host input,
     // even after Stop or terminal PR settlement. It never admits another round.
-    const retainedResult = retained?.result && restoreConfiguredFixResultV19(retained.result);
+    const retainedResult = retained?.result && restoreConfiguredFixResult(retained.result);
     if (retainedResult && !isConfiguredFixResultUncertain(retainedResult)) {
         await reconcileSessionPullRequestFixProgress(input.bindingId, context);
         return { kind: 'configuredFixResult', result: retainedResult };
@@ -119,7 +119,7 @@ export async function deliverSessionPullRequestConfiguredFix(input: SessionPullR
     const accepted = SessionMessageSendResultV1ProtocolSchema.parse(result);
     await collection.put({ ...original.value,
         terminal: !isConfiguredFixResultUncertain(accepted), 'updated-at': context.invokedAtMs,
-        payload: { kind: 'configuredFix', request: retained.request, result: persistConfiguredFixResultV19(accepted) },
+        payload: { kind: 'configuredFix', request: retained.request, result: persistConfiguredFixResult(accepted) },
     }, { expectedRevision: original.revision, signal: context.signal });
     await reconcileSessionPullRequestFixProgress(input.bindingId, context);
     return { kind: 'configuredFixResult', result: accepted };

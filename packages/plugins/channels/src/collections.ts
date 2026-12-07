@@ -1,9 +1,9 @@
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { embedProtocolJsonSchema, type PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
-import { SessionPullRequestConfiguredFixCustodySchema } from './configuredFixResultV19.js';
+import { SessionPullRequestConfiguredFixCustodySchema } from './configuredFixResult.js';
 import { shareRepeatedCollectionSchemas } from './collectionSchemaDefinitions.js';
-export { SessionPullRequestConfiguredFixCustodySchema } from './configuredFixResultV19.js';
-import { ConversationConnectionTransportOriginV1JsonSchema, ConversationPendingEndpointRetargetIntentV1JsonSchema } from './connectionLifecycle.js';
+export { SessionPullRequestConfiguredFixCustodySchema } from './configuredFixResult.js';
+import { ConversationConnectionTransportOriginV1JsonSchema } from './connectionLifecycle.js';
 import {
   defineAccountCollection,
   PLUGIN_COLLECTION_REVISION_MAX,
@@ -26,7 +26,6 @@ import {
   CONVERSATION_DELIVERY_NOT_SENT_REASONS_V1,
   CONVERSATION_DELIVERY_RESOLVED_OUTCOMES_V1,
 
-  CONVERSATION_TRANSPORT_KINDS_V1,
   ConversationBindingIdV1Schema,
   ConversationDeliveryContentV1JsonSchema,
   ConversationOutboundTextLimitV1JsonSchema,
@@ -37,7 +36,6 @@ import {
   ConversationBindingIdV1JsonSchema,
   ConversationConnectionIdV1Schema,
   ConversationConnectionIdV1JsonSchema,
-  ConversationProviderConnectionStopInputV1JsonSchema,
   ConversationResolvedEndpointV1JsonSchema,
   ConversationBindingTargetV1JsonSchema,
   ConversationScopedPullRequestTriggerV1Schema,
@@ -270,166 +268,22 @@ const CONNECTION_TRANSPORT_CONSISTENCY_SCHEMA: PluginJsonSchema = {
   ],
 };
 
-const OLD_TRANSPORT_STOP_REQUEST_TRANSFER_OR_DELETE_SCHEMA: PluginJsonSchema = {
-  allOf: [
-    ConversationProviderConnectionStopInputV1JsonSchema,
-    {
-      type: 'object',
-      properties: { reason: { type: 'string', enum: ['transfer', 'delete'] } },
-      required: ['reason'],
-    },
-  ],
-};
-
-const OLD_TRANSPORT_STOP_REQUEST_TRANSFER_SCHEMA: PluginJsonSchema = {
-  allOf: [
-    ConversationProviderConnectionStopInputV1JsonSchema,
-    {
-      type: 'object',
-      properties: { reason: { type: 'string', const: 'transfer' } },
-      required: ['reason'],
-    },
-  ],
-};
-
-const OLD_TRANSPORT_STOP_REQUEST_DELETE_SCHEMA: PluginJsonSchema = {
-  allOf: [
-    ConversationProviderConnectionStopInputV1JsonSchema,
-    {
-      type: 'object',
-      properties: { reason: { type: 'string', const: 'delete' } },
-      required: ['reason'],
-    },
-  ],
-};
-
 // Connections follow the current admitted provider at one Home/Machine.
 const CONNECTION_TRANSPORT_ORIGIN_SCHEMA = ConversationConnectionTransportOriginV1JsonSchema;
-
-const CHECKPOINTED_POLL_INVOCATION_BASIS_SCHEMA: PluginJsonSchema = {
-  type: 'object',
-  properties: {
-    connectionRevision: COLLECTION_ROW_REVISION_SCHEMA,
-    authorityEpoch: POSITIVE_SAFE_INTEGER_SCHEMA,
-    transportOrigin: CONNECTION_TRANSPORT_ORIGIN_SCHEMA,
-  },
-  required: ['connectionRevision', 'authorityEpoch', 'transportOrigin'],
-  additionalProperties: false,
-};
-
-function pendingOldTransportStopSchema(input: Readonly<{
-  predecessorCheckpointedPollInvocation: PluginJsonSchema;
-  stopRequest: PluginJsonSchema;
-  endpointRetarget: PluginJsonSchema;
-  acceptedPossibleLoss: PluginJsonSchema;
-}>): PluginJsonSchema {
-  return {
-    type: 'object',
-    properties: {
-      predecessorCheckpointedPollInvocation: input.predecessorCheckpointedPollInvocation,
-      transportOrigin: CONNECTION_TRANSPORT_ORIGIN_SCHEMA,
-      providerContributionSelection: ConversationProviderContributionSelectionJsonSchema,
-      stopRequest: input.stopRequest,
-      // The retired transport, frozen with the slot. The row's own transport
-      // already names the replacement once a transfer commits, so this is the
-      // only durable predecessor authority a settlement may read.
-      predecessorTransportKind: {
-        type: 'string',
-        enum: [...CONVERSATION_TRANSPORT_KINDS_V1],
-      },
-      endpointRetarget: input.endpointRetarget,
-      overlapSafety: {
-        type: 'string',
-        enum: ['safe', 'providerExclusive'],
-      },
-      acceptedPossibleLoss: input.acceptedPossibleLoss,
-    },
-    required: [
-      'predecessorCheckpointedPollInvocation',
-      'transportOrigin',
-      'providerContributionSelection',
-      'stopRequest',
-      'predecessorTransportKind',
-      'endpointRetarget',
-      'overlapSafety',
-      'acceptedPossibleLoss',
-    ],
-    additionalProperties: false,
-  };
-}
-
-/**
- * Provider-stop custody never also carries an endpoint move. The separate
- * closed endpoint-intent arm owns those exact convergence facts.
- */
-const PENDING_ENDPOINT_RETARGET_SCHEMA: PluginJsonSchema = {
-  type: 'string',
-  const: 'notRequired',
-};
-
-const PENDING_OLD_TRANSPORT_STOP_SCHEMA = pendingOldTransportStopSchema({
-  predecessorCheckpointedPollInvocation: CHECKPOINTED_POLL_INVOCATION_BASIS_SCHEMA,
-  stopRequest: OLD_TRANSPORT_STOP_REQUEST_TRANSFER_OR_DELETE_SCHEMA,
-  endpointRetarget: PENDING_ENDPOINT_RETARGET_SCHEMA,
-  acceptedPossibleLoss: BOOLEAN_SCHEMA,
-});
-
-const PENDING_OLD_TRANSPORT_STOP_TRANSFER_SCHEMA = pendingOldTransportStopSchema({
-  predecessorCheckpointedPollInvocation: CHECKPOINTED_POLL_INVOCATION_BASIS_SCHEMA,
-  stopRequest: OLD_TRANSPORT_STOP_REQUEST_TRANSFER_SCHEMA,
-  endpointRetarget: PENDING_ENDPOINT_RETARGET_SCHEMA,
-  acceptedPossibleLoss: BOOLEAN_SCHEMA,
-});
-
-const PENDING_OLD_TRANSPORT_STOP_DELETE_UNACCEPTED_SCHEMA = pendingOldTransportStopSchema({
-  predecessorCheckpointedPollInvocation: CHECKPOINTED_POLL_INVOCATION_BASIS_SCHEMA,
-  stopRequest: OLD_TRANSPORT_STOP_REQUEST_DELETE_SCHEMA,
-  endpointRetarget: { type: 'string', const: 'notRequired' },
-  acceptedPossibleLoss: { type: 'boolean', const: false },
-});
-
-const PENDING_OLD_TRANSPORT_STOP_DELETE_ACCEPTED_SCHEMA = pendingOldTransportStopSchema({
-  predecessorCheckpointedPollInvocation: CHECKPOINTED_POLL_INVOCATION_BASIS_SCHEMA,
-  stopRequest: OLD_TRANSPORT_STOP_REQUEST_DELETE_SCHEMA,
-  endpointRetarget: { type: 'string', const: 'notRequired' },
-  acceptedPossibleLoss: { type: 'boolean', const: true },
-});
-
-const NULLABLE_PENDING_OLD_TRANSPORT_STOP_SCHEMA = nullable({ anyOf: [PENDING_OLD_TRANSPORT_STOP_SCHEMA, ConversationPendingEndpointRetargetIntentV1JsonSchema] });
 
 const CONNECTION_DELETION_CONSISTENCY_SCHEMA: PluginJsonSchema = {
   oneOf: [
     {
-      type: 'object',
-      properties: {
-        deletionState: { type: 'string', const: 'none' },
-        pendingOldTransportStop: {
-          anyOf: [NULL_SCHEMA, PENDING_OLD_TRANSPORT_STOP_TRANSFER_SCHEMA, ConversationPendingEndpointRetargetIntentV1JsonSchema],
-        },
-      },
-      required: ['deletionState', 'pendingOldTransportStop'],
+      properties: { deletionState: { const: 'none' } },
+      required: ['deletionState'],
     },
     {
-      type: 'object',
       properties: {
-        deletionState: { type: 'string', const: 'pendingStopReconciliation' },
-        enabled: { type: 'boolean', const: false },
+        deletionState: { enum: ['pendingStopReconciliation', 'finalizingDelete'] },
+        enabled: { const: false },
         providerReadiness: NULL_SCHEMA,
-        pendingOldTransportStop: PENDING_OLD_TRANSPORT_STOP_DELETE_UNACCEPTED_SCHEMA,
       },
-      required: ['deletionState', 'enabled', 'pendingOldTransportStop'],
-    },
-    {
-      type: 'object',
-      properties: {
-        deletionState: { type: 'string', const: 'finalizingDelete' },
-        enabled: { type: 'boolean', const: false },
-        providerReadiness: NULL_SCHEMA,
-        pendingOldTransportStop: {
-          anyOf: [NULL_SCHEMA, PENDING_OLD_TRANSPORT_STOP_DELETE_ACCEPTED_SCHEMA],
-        },
-      },
-      required: ['deletionState', 'enabled', 'pendingOldTransportStop'],
+      required: ['deletionState', 'enabled'],
     },
   ],
 };
@@ -593,7 +447,7 @@ const CONNECTION_PAYLOAD_SCHEMA = {
       type: 'string',
       enum: ['none', 'pendingStopReconciliation', 'finalizingDelete'],
     },
-    pendingOldTransportStop: NULLABLE_PENDING_OLD_TRANSPORT_STOP_SCHEMA,
+    pendingOldTransportStop: NULL_SCHEMA,
     historyGap: HISTORY_GAP_SCHEMA,
     providerReadiness: PROVIDER_READINESS_SCHEMA,
     pollFailure: ConversationConnectionPollFailureJsonSchema,
@@ -1560,8 +1414,8 @@ const STATE_RECORDS: readonly StateRecordDefinition[] = [
  */
 export const CHANNEL_STATE_COLLECTION = defineAccountCollection({
   id: CHANNEL_STATE_COLLECTION_ID,
-  schemaVersion: 32,
-  readableSchemaVersions: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31],
+  schemaVersion: 33,
+  readableSchemaVersions: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32],
   // V21 publishes the V20 document with its reused subschemas under `$defs`
   // (same validation, a fraction of the size every reader compiles).
   // V22 admits due unclassified PR captures so interrupted batching can resume.

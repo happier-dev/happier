@@ -29,7 +29,6 @@ import {
   CHANNEL_STATE_FIELD,
   CHANNEL_STATE_INDEX_ID,
   CHANNEL_STATE_RECORD_KIND,
-  ConversationProviderContributionSelectionJsonSchema,
   isCanonicalChannelStateRecordIdentity,
 } from './collections.js';
 import { collectionMigrations, PLUGIN_MANIFEST } from './manifest.js';
@@ -838,8 +837,8 @@ describe('Channels collection declarations', () => {
       },
     } as const;
 
-    expect(CHANNEL_STATE_COLLECTION.schemaVersion).toBe(32);
-    expect(CHANNEL_STATE_COLLECTION.readableSchemaVersions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]);
+    expect(CHANNEL_STATE_COLLECTION.schemaVersion).toBe(33);
+    expect(CHANNEL_STATE_COLLECTION.readableSchemaVersions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]);
     expect(JSON.parse(JSON.stringify(CHANNEL_ACCOUNT_COLLECTION_DECLARATIONS)))
       .toEqual(CHANNEL_ACCOUNT_COLLECTION_DECLARATIONS);
     expect(staticDeclaration?.migrations).toEqual([{
@@ -916,6 +915,8 @@ describe('Channels collection declarations', () => {
       id: 'channel-state-v30-to-v31', fromSchemaVersion: 30, toSchemaVersion: 31,
     }, {
       id: 'channel-state-v31-to-v32', fromSchemaVersion: 31, toSchemaVersion: 32,
+    }, {
+      id: 'channel-state-v32-to-v33', fromSchemaVersion: 32, toSchemaVersion: 33,
     }]);
     expect(staticDeclaration).not.toHaveProperty('migrations.0.migrate');
     expect(censusPayload?.required).toContain('conflict');
@@ -1052,55 +1053,6 @@ describe('Channels collection declarations', () => {
       enum: ['directMentionsOnly', 'addressedMessages', 'allAllowedMessages'],
     });
     expect(findSchemaProperty(CHANNEL_STATE_INLINE_SCHEMA, 'requiresFullSharedMessageContent')).toBeUndefined();
-  });
-
-  it('requires one nullable frozen old-transport stop slot on every connection row', () => {
-    const connectionPayload = findChannelStateRecordPayload(CHANNEL_STATE_RECORD_KIND.connection);
-    const pendingOldTransportStop = connectionPayload?.properties?.pendingOldTransportStop;
-
-    expect(connectionPayload?.required).toContain('pendingOldTransportStop');
-    expect(pendingOldTransportStop?.anyOf).toHaveLength(2);
-    const custody = pendingOldTransportStop?.anyOf?.find((branch) => branch.anyOf !== undefined);
-    const frozenSlot = custody?.anyOf?.find((branch) => branch.properties?.stopRequest !== undefined);
-    expect(frozenSlot).toMatchObject({
-      type: 'object',
-      additionalProperties: false,
-      required: [
-        'predecessorCheckpointedPollInvocation',
-        'transportOrigin',
-        'providerContributionSelection',
-        'stopRequest',
-        'predecessorTransportKind',
-        'endpointRetarget',
-        'overlapSafety',
-        'acceptedPossibleLoss',
-      ],
-    });
-    // The retired transport and its outstanding endpoint obligation are frozen
-    // with the slot; the replaced row transport can never answer for them.
-    expect(frozenSlot?.properties?.predecessorTransportKind).toEqual({
-      type: 'string',
-      enum: ['checkpointedPull', 'socket', 'durablePush'],
-    });
-    expect(frozenSlot?.properties?.endpointRetarget).toEqual({
-      type: 'string',
-      const: 'notRequired',
-    });
-    const endpointIntent = custody?.anyOf?.find((branch) => branch.properties?.kind?.const === 'endpointRetarget');
-    expect(endpointIntent?.required).toEqual(['kind', 'webhookEndpointId', 'webhookContributionRef', 'webhookSourceInstanceId', 'targetMaterialization', 'transferAuthorityEpoch']);
-    expect(endpointIntent?.additionalProperties).toBe(false);
-    expect(frozenSlot?.properties?.predecessorCheckpointedPollInvocation).toMatchObject({
-      type: 'object',
-      additionalProperties: false,
-      required: ['connectionRevision', 'authorityEpoch', 'transportOrigin'],
-    });
-    expect(frozenSlot?.properties?.providerContributionSelection)
-      .toEqual(ConversationProviderContributionSelectionJsonSchema);
-    expect(frozenSlot?.properties?.overlapSafety).toEqual({
-      type: 'string',
-      enum: ['safe', 'providerExclusive'],
-    });
-    expect(frozenSlot?.properties?.acceptedPossibleLoss).toEqual({ type: 'boolean' });
   });
 
   it('persists the one strict poll-failure union on connection rows', () => {
@@ -1336,14 +1288,9 @@ describe('Channel Collection currentness witnesses', () => {
     return found;
   }
 
-  it('bounds every retained Collection row revision witness by the Collection column ceiling', () => {
+  it('bounds the persisted binding revision witness by the Collection column ceiling', () => {
     const found = persistedBounds();
-    // Named explicitly: a witness that silently disappeared from the persisted
-    // contract would otherwise make this assertion vacuous.
-    for (const witness of ['connectionRevision', 'bindingRevision']) {
-      expect({ [witness]: [...(found.get(witness) ?? [])] })
-        .toEqual({ [witness]: [PLUGIN_COLLECTION_REVISION_MAX] });
-    }
+    expect([...(found.get('bindingRevision') ?? [])]).toEqual([PLUGIN_COLLECTION_REVISION_MAX]);
   });
 
   it('keeps Channels-owned authority epochs and payload counters on the wider bound', () => {

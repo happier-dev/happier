@@ -13,27 +13,8 @@ import {
   readConversationProviderConnectionForInvocation,
   type ConversationReconciliationConnectionStateV1,
 } from './reconciliation.js';
-import { createCurrentConversationConnectionFixture, createCurrentConversationPendingOldTransportStopFixture } from './testkit/currentConnectionFixture.js';
+import { createCurrentConversationConnectionFixture } from './testkit/currentConnectionFixture.js';
 import { MemoryCollection } from './testkit/memoryCollection.js';
-
-function pendingTransferStop(input: Readonly<{
-  overlapSafety: 'safe' | 'providerExclusive' | 'destructive';
-  acceptedPossibleLoss: boolean;
-  stopRequest: Readonly<{ reason: 'transfer'; authorityEpoch: number }>;
-}>) {
-  return createCurrentConversationPendingOldTransportStopFixture({
-    connectionId: 'connection-1',
-    authority: { providerPluginId: 'happier.channel.discord', providerContributionSelection: { contributionId: 'discord-provider' },
-      providerSetupInput: {}, credentialRef: null, transportOrigin: { serverIdentityId: 'srv_reconciliation', machineId: 'machine-1' },
-      providerConnectionKey: 'discord:application-1', providerConfig: { applicationId: 'application-1' }, routingIdentityKey: 'r'.repeat(43),
-      integrationPrincipal: { id: 'discord:application-1' }, authorityEpoch: 3 },
-    predecessorCheckpointedPollInvocation: { connectionRevision: 1, authorityEpoch: 3,
-      transportOrigin: { serverIdentityId: 'srv_reconciliation', machineId: 'machine-1' } },
-    authorityEpoch: input.stopRequest.authorityEpoch,
-    reason: input.stopRequest.reason, predecessorTransportKind: 'socket', overlapSafety: input.overlapSafety,
-    acceptedPossibleLoss: input.acceptedPossibleLoss,
-  });
-}
 
 type PluginCaller = Extract<PluginInvocationCaller, Readonly<{ kind: 'plugin' }>>;
 
@@ -97,7 +78,6 @@ function reconciliationConnectionStateBase() {
     authorityEpoch: 4,
     enabled: true,
     deletionState: 'none',
-    pendingOldTransportStop: null,
     historyGap: null,
     transportOrigin: {
       serverIdentityId: 'srv_reconciliation',
@@ -358,118 +338,12 @@ describe('Conversation provider reconciliation', () => {
     ]);
   });
 
-  it('keeps retained stop and loss disclosures inert when projecting the current placement', () => {
-    const unacceptedDestructive = reconciliationConnectionState({
-      connectionId: 'destructive-transfer-pending',
-      overlapSafety: 'safe',
-pendingOldTransportStop: pendingTransferStop({
-        overlapSafety: 'destructive',
-        acceptedPossibleLoss: false,
-        stopRequest: { reason: 'transfer', authorityEpoch: 4 },
-      }),
-    });
-    const safeTransfer = reconciliationConnectionState({
-      connectionId: 'safe-transfer-pending',
-      overlapSafety: 'safe',
-pendingOldTransportStop: pendingTransferStop({
-        overlapSafety: 'safe',
-        acceptedPossibleLoss: false,
-        stopRequest: { reason: 'transfer', authorityEpoch: 4 },
-      }),
-    });
-    const providerExclusiveTransfer = reconciliationConnectionState({
-      connectionId: 'exclusive-transfer-pending',
-      overlapSafety: 'safe',
-pendingOldTransportStop: pendingTransferStop({
-        overlapSafety: 'providerExclusive',
-        acceptedPossibleLoss: false,
-        stopRequest: { reason: 'transfer', authorityEpoch: 4 },
-      }),
-    });
-    const acceptedDestructive = reconciliationConnectionState({
-      connectionId: 'destructive-transfer-accepted',
-      overlapSafety: 'safe',
-pendingOldTransportStop: pendingTransferStop({
-        overlapSafety: 'destructive',
-        acceptedPossibleLoss: true,
-        stopRequest: { reason: 'transfer', authorityEpoch: 3 },
-      }),
-    });
-    const incoherentAcceptedTransfer = reconciliationConnectionState({
-      connectionId: 'destructive-transfer-incoherent-accepted',
-      overlapSafety: 'safe',
-pendingOldTransportStop: pendingTransferStop({
-        overlapSafety: 'destructive',
-        acceptedPossibleLoss: true,
-        // A settled marker must be past the frozen stop epoch. This one never
-        // completed the authority-advancing abandon transition.
-        stopRequest: { reason: 'transfer', authorityEpoch: 4 },
-      }),
-    });
-    const stoppedDestructive = reconciliationConnectionState({
-      connectionId: 'destructive-transfer-stopped',
-      overlapSafety: 'safe',
-      pendingOldTransportStop: null,
-    });
-    const invocation = {
-      caller: caller({
-        pluginId: 'happier.channel.discord',
-        materializationId: 'discord-install-1',
-      }),
-      connections: [
-        unacceptedDestructive,
-        safeTransfer,
-        providerExclusiveTransfer,
-        acceptedDestructive,
-        incoherentAcceptedTransfer,
-        stoppedDestructive,
-      ],
-      bindingPolicies: [],
-    };
-
-    expect(Object.keys(listConversationProviderConnectionsForCaller(invocation))).toEqual([
-      unacceptedDestructive.connectionId,
-      safeTransfer.connectionId,
-      providerExclusiveTransfer.connectionId,
-      acceptedDestructive.connectionId,
-      incoherentAcceptedTransfer.connectionId,
-      stoppedDestructive.connectionId,
-    ]);
-    expect(readConversationProviderConnectionForCaller({
-      ...invocation,
-      connectionId: unacceptedDestructive.connectionId,
-    })).toMatchObject({ [unacceptedDestructive.connectionId]: { authorityEpoch: 4 } });
-  });
-
-  it('projects endpoint-retarget custody without treating it as an old physical transport stop', () => {
-    const connection = reconciliationConnectionState({ pendingOldTransportStop: {
-      kind: 'endpointRetarget', webhookEndpointId: 'endpoint-1',
-      webhookContributionRef: { pluginId: 'happier.channel.discord', localId: 'observations' },
-      webhookSourceInstanceId: 'source-1', transferAuthorityEpoch: 4,
-      targetMaterialization: { pluginId: 'happier.channel.discord', machineId: 'machine-1', materializationId: 'discord-install-2' },
-    } });
-    expect(Object.keys(listConversationProviderConnectionsForCaller({
-      caller: caller({ pluginId: 'happier.channel.discord', materializationId: 'discord-install-2' }),
-      connections: [connection], bindingPolicies: [],
-    }))).toEqual(['connection-1']);
-  });
-
   it('reconciles a history-gap notice without hiding an eligible replacement', () => {
     const historyGapFreeReplacement = reconciliationConnectionState({
       connectionId: 'history-gap-free-transfer',
-pendingOldTransportStop: pendingTransferStop({
-        overlapSafety: 'safe',
-        acceptedPossibleLoss: false,
-        stopRequest: { reason: 'transfer', authorityEpoch: 4 },
-      }),
     });
     const incompatibleReplacement = reconciliationConnectionState({
       connectionId: 'history-gapped-transfer',
-pendingOldTransportStop: pendingTransferStop({
-        overlapSafety: 'safe',
-        acceptedPossibleLoss: false,
-        stopRequest: { reason: 'transfer', authorityEpoch: 4 },
-      }),
       historyGap: {
         reportedAt: 1_725_000_000_000,
         reason: 'providerHistoryUnavailable',

@@ -85,7 +85,6 @@ import {
 } from './manifest.js';
 import {
   createCurrentConversationConnectionFixture,
-  createCurrentConversationPendingOldTransportStopFixture,
   type ConversationConnectionFixtureAuthority,
 } from './testkit/currentConnectionFixture.js';
 
@@ -1576,20 +1575,6 @@ describe('Channels core manifest', () => {
       replayContinuity: 'checkpointed',
       outboundTextLimit: { maximum: 4_096, unit: 'unicodeCodePoints' },
     });
-    const pendingDeleteStop = createCurrentConversationPendingOldTransportStopFixture({
-      connectionId: connection[CHANNEL_STATE_FIELD.connectionId],
-      authority: connectionAuthority,
-      predecessorCheckpointedPollInvocation: {
-        connectionRevision: 1,
-        authorityEpoch: connectionAuthority.authorityEpoch,
-        transportOrigin: connectionAuthority.transportOrigin,
-      },
-      authorityEpoch: 1,
-      reason: 'delete',
-      predecessorTransportKind: 'durablePush',
-      overlapSafety: connection.payload.overlapSafety,
-    });
-
     expect(isValidPluginJsonSchemaValue(validate, connection)).toBe(false);
     expect(isValidPluginJsonSchemaValue(validate, {
       ...connection,
@@ -1598,7 +1583,6 @@ describe('Channels core manifest', () => {
         transport: { kind: 'checkpointedPull' },
         overlapSafety: 'safe',
         deletionState: 'pendingStopReconciliation',
-        pendingOldTransportStop: pendingDeleteStop,
       },
     })).toBe(false);
     expect(isValidPluginJsonSchemaValue(validate, {
@@ -1617,7 +1601,6 @@ describe('Channels core manifest', () => {
         replayContinuity: 'none',
         enabled: false,
         deletionState: 'pendingStopReconciliation',
-        pendingOldTransportStop: pendingDeleteStop,
       },
     })).toBe(true);
     expect(isValidPluginJsonSchemaValue(validate, {
@@ -1628,38 +1611,12 @@ describe('Channels core manifest', () => {
         replayContinuity: 'none',
         enabled: false,
         deletionState: 'pendingStopReconciliation',
-        pendingOldTransportStop: pendingDeleteStop,
         historyGap: {
           reportedAt: 1,
           reason: 'providerHistoryUnavailable',
         },
       },
     })).toBe(true);
-
-    const retainedAcceptedTransfer = {
-      ...connection,
-      payload: {
-        ...connection.payload,
-        transport: { kind: 'checkpointedPull' },
-        overlapSafety: 'safe',
-        replayContinuity: 'checkpointed',
-        authorityEpoch: 2,
-        pendingOldTransportStop: {
-          ...pendingDeleteStop,
-          stopRequest: {
-            ...pendingDeleteStop.stopRequest,
-            reason: 'transfer',
-            authorityEpoch: 1,
-          },
-          acceptedPossibleLoss: true,
-        },
-      },
-    };
-    const roundTrippedAcceptedTransfer = JSON.parse(JSON.stringify(retainedAcceptedTransfer));
-    expect(isValidPluginJsonSchemaValue(validate, roundTrippedAcceptedTransfer)).toBe(true);
-    expect(roundTrippedAcceptedTransfer.payload.pendingOldTransportStop).toEqual(
-      retainedAcceptedTransfer.payload.pendingOldTransportStop,
-    );
   });
 
   it('retains archive-specific delivery recovery privately instead of flattening it into generic failure data', () => {

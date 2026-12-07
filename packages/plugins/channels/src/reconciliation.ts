@@ -39,7 +39,6 @@ import {
   getSelfStampedPluginCallerExecutionOrigin,
   getConversationConnectionExecutionRouting,
   type ConversationConnectionTransportOriginV1,
-  type ConversationPendingOldTransportStopV1,
 } from './connectionLifecycle.js';
 
 type ReconciliationCollectionRead = Readonly<{
@@ -83,7 +82,6 @@ export type ConversationReconciliationConnectionStateV1 =
     transport: Readonly<{ kind: ConversationTransportKindV1 }>;
     transportOrigin: ConversationConnectionTransportOriginV1;
     historyGap: JsonValue | null;
-    pendingOldTransportStop: ConversationPendingOldTransportStopV1 | null;
   }>;
 
 type PersistedReconciliationConnectionState = ConversationReconciliationConnectionStateV1 & Readonly<{

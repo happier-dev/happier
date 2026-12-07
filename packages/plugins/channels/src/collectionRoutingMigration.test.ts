@@ -164,6 +164,27 @@ describe('Channels exact Session selector migration', () => {
   });
 });
 
+describe('Channels retired old-transport stop migration', () => {
+  it('clears only the inert stop from a retained connection before the current Collection reads it', async () => {
+    const source = retainedPendingConnection();
+    expect(isValidPluginJsonSchemaValue(compilePluginJsonSchema(retained.collection.schema), source)).toBe(true);
+    let migrated = source;
+    for (const edge of CHANNEL_COLLECTION_MIGRATIONS['channel-state'].filter(step => step.fromSchemaVersion >= 7)) {
+      migrated = await edge.migrate(migrated, { currentRevision: 14 });
+    }
+    expect(migrated).toEqual({ ...source, payload: { ...source.payload,
+      configurationRevision: 14,
+      transportOrigin: { serverIdentityId: 'srv_v7fixture', machineId: 'machine-v7' },
+      pendingOldTransportStop: null,
+    } });
+    const validate = compilePluginJsonSchema(CHANNEL_STATE_COLLECTION.schema);
+    expect(isValidPluginJsonSchemaValue(validate, migrated)).toBe(true);
+    expect(isValidPluginJsonSchemaValue(validate, { ...migrated, payload: {
+      ...migrated.payload, pendingOldTransportStop: source.payload.pendingOldTransportStop,
+    } })).toBe(false);
+  });
+});
+
 describe('Channels retained V7 routing migration', () => {
   it('preserves the pinned retained connection while contracting its origin to placement', async () => {
     expect(retained.collection.schemaVersion).toBe(7);

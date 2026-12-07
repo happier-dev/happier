@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { PluginMachineExecutionOriginV1Schema } from '@happier-dev/plugin-sdk/actions';
 
 import {
-  freezeConversationConnectionTransportOrigin,
+  getConversationConnectionTransportOrigin,
   recordConversationConnectionHistoryGap,
   recordConversationConnectionProviderReadiness,
   startConversationConnectionDelete,
@@ -19,7 +19,6 @@ function connection(
     enabled: true,
     deletionState: 'none',
     overlapSafety: 'safe',
-    pendingOldTransportStop: null,
     historyGap: null,
     providerReadiness: null,
     pollFailure: null,
@@ -33,23 +32,15 @@ describe('Conversation connection lifecycle', () => {
       current: connection(),
     });
     expect(started).toMatchObject({ kind: 'deleteFinalizing', connection: {
-      authorityEpoch: 8, enabled: false, deletionState: 'finalizingDelete', pendingOldTransportStop: null,
+      authorityEpoch: 8, enabled: false, deletionState: 'finalizingDelete',
     } });
   });
   it('lets explicit Delete recover a retained legacy pending row without another generation', () => {
-    const transportOrigin = { serverIdentityId: 'srv_lifecycle', machineId: 'machine-offline' };
     const started = startConversationConnectionDelete({ current: connection({
       authorityEpoch: 8, enabled: false, deletionState: 'pendingStopReconciliation',
-      pendingOldTransportStop: {
-        predecessorCheckpointedPollInvocation: { connectionRevision: 1, authorityEpoch: 7, transportOrigin },
-        transportOrigin, providerContributionSelection: { contributionId: 'provider' },
-        stopRequest: { v: 1, connectionId: 'connection-1', providerConnectionKey: 'provider:1',
-          providerConfigVersion: 1, providerConfig: {}, credentialRef: null, authorityEpoch: 8, reason: 'delete' },
-        predecessorTransportKind: 'socket', endpointRetarget: 'notRequired', overlapSafety: 'safe', acceptedPossibleLoss: false,
-      },
     }) });
     expect(started).toMatchObject({ kind: 'deleteFinalizing', connection: {
-      authorityEpoch: 8, enabled: false, deletionState: 'finalizingDelete', pendingOldTransportStop: null,
+      authorityEpoch: 8, enabled: false, deletionState: 'finalizingDelete',
     } });
   });
   it('transfers with one new generation and no old-worker stop custody', () => {
@@ -58,7 +49,7 @@ describe('Conversation connection lifecycle', () => {
       replacement: { enabled: true, overlapSafety: 'safe', historyGap: null },
     });
     expect(started).toMatchObject({ kind: 'transferred', connection: {
-      authorityEpoch: 8, enabled: true, pendingOldTransportStop: null,
+      authorityEpoch: 8, enabled: true,
     } });
   });
   it('retains only Home and Machine placement across compatible source replacements', () => {
@@ -66,7 +57,7 @@ describe('Conversation connection lifecycle', () => {
       pluginId: 'happier.channel.lifecycle', machineId: 'machine-1',
       sourceCustody: { kind: 'development', registeredRootId: '/runtime-1/provider' },
     } });
-    const frozen = freezeConversationConnectionTransportOrigin({ serverIdentityId: origin.serverIdentityId, machineId: 'machine-1' });
+    const frozen = getConversationConnectionTransportOrigin(origin);
     expect(frozen).toEqual({ serverIdentityId: 'srv_lifecycle', machineId: 'machine-1' });
     expect(Object.isFrozen(frozen)).toBe(true);
   });
@@ -89,7 +80,6 @@ describe('Conversation connection lifecycle', () => {
         enabled: false,
         deletionState: 'none',
         overlapSafety: 'safe',
-        pendingOldTransportStop: null,
         historyGap: current.historyGap,
         providerReadiness: null,
         pollFailure: null,
