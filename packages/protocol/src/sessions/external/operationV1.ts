@@ -1435,7 +1435,18 @@ export function decideExternalSessionOperationUpdateV1(
   }
 
   const timeline = resolveExternalSessionOperationTimelineV1(previous.request);
-  if (timeline.indexOf(next.phase) < timeline.indexOf(previous.phase)) {
+  const returnsToPersistedCatchUp = previous.request.plan === 'takeover'
+    && previous.request.targetStorageMode === 'persisted'
+    && previous.status === 'running'
+    && previous.phase === 'admitting'
+    && previous.fence.kind === 'none'
+    && previous.publication !== undefined
+    && next.status === 'awaiting_user_resume'
+    && next.phase === 'final_catch_up'
+    && next.retryTargetPhase === 'final_catch_up'
+    && next.fence.kind === 'incomplete_update'
+    && publicationsEqual(previous.publication, next.fence.publication);
+  if (timeline.indexOf(next.phase) < timeline.indexOf(previous.phase) && !returnsToPersistedCatchUp) {
     return Object.freeze({ kind: 'phase_regression' });
   }
   return Object.freeze({ kind: 'accept' });

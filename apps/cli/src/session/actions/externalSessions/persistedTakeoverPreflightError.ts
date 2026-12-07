@@ -38,6 +38,12 @@ export class ExternalSessionPersistedTakeoverPreflightError extends Error {
   }
 }
 
+export class ExternalSessionPersistedTakeoverSourceAdvancedError extends ExternalSessionPersistedTakeoverPreflightError {
+  constructor() {
+    super('source_changed', 'Takeover source advanced after final catch-up.');
+  }
+}
+
 export function readTakeoverSourceRefusal(error: unknown): Readonly<{
   code: TakeoverSourceRefusalCode;
   message: string;

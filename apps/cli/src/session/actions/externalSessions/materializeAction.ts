@@ -66,7 +66,8 @@ export type ExternalSessionMaterializeSourceInterruptionCode =
 
 type ExternalSessionMaterializeRecoverableInterruptionCode =
   | ExternalSessionMaterializeSourceInterruptionCode
-  | 'staging_capacity_exceeded';
+  | 'staging_capacity_exceeded'
+  | 'historical_import_failed';
 
 class ExternalSessionMaterializeRecoverableInterruptionError extends Error {
   readonly code: ExternalSessionMaterializeRecoverableInterruptionCode;
@@ -74,6 +75,7 @@ class ExternalSessionMaterializeRecoverableInterruptionError extends Error {
   constructor(
     code: ExternalSessionMaterializeRecoverableInterruptionCode,
     message: string,
+    readonly publicationErrorCode?: Extract<ExternalSessionOperationSocketResponseV1, { kind: 'error' }>['errorCode'],
   ) {
     super(message);
     this.name = 'ExternalSessionMaterializeRecoverableInterruptionError';
@@ -872,6 +874,9 @@ export function createExternalSessionMaterializeActionExecutor(
           error: {
             code: recoverableInterruption.code,
             message: recoverableInterruption.message,
+            ...(recoverableInterruption.publicationErrorCode
+              ? { publicationErrorCode: recoverableInterruption.publicationErrorCode }
+              : {}),
             retryable: true,
             occurredAtMs: interruptedAtMs,
           },
@@ -1165,6 +1170,9 @@ export function createExternalSessionMaterializeActionExecutor(
         phase: isPersistedTakeover ? 'admitting' : 'publishing',
         updatedAtMs: nowMs(),
         currentStorageState: 'snapshot_complete',
+        ...(isPersistedTakeover && record.priorStableStorage.state === 'snapshot_complete'
+          ? { priorStableStorage: { state: 'snapshot_complete', publication } }
+          : {}),
         checkpoint: {
           ...record.checkpoint,
           importedItemCount: record.checkpoint.stagedItemCount,
@@ -1292,7 +1300,7 @@ export function createExternalSessionMaterializeActionExecutor(
     };
 
     throwIfCancellationRequested(operationId);
-    if (commandKind === 'resume') {
+    if (commandKind === 'resume' || record.bindings.historicalImportJobId) {
       await dependencies.staging.rollbackUnacknowledgedCaptureExtension({ operationId });
       await reconcileDurableCaptureCheckpoint();
     }
@@ -1314,6 +1322,18 @@ export function createExternalSessionMaterializeActionExecutor(
     );
     throwIfCancellationRequested(operationId);
     if (ready.kind === 'finalized') {
+      if (
+        commandKind === 'begin'
+        && record.priorStableStorage.state === 'snapshot_complete'
+        && ready.publication?.materializationPublicationId
+          === record.priorStableStorage.publication.materializationPublicationId
+      ) {
+        throw new ExternalSessionMaterializeRecoverableInterruptionError(
+          'historical_import_failed',
+          'The server returned the previous publication instead of opening the takeover catch-up.',
+          'upgrade_required',
+        );
+      }
       return await settleFinalized(
         ready.acceptedThroughServerSeq,
         ready.publication,
@@ -2260,6 +2280,9 @@ export function createExternalSessionMaterializeActionExecutor(
               revision: fresh.revision + 1,
               status: 'running',
               updatedAtMs: nowMs(),
+              ...(operationKind === 'persisted_takeover' && fresh.fence.kind === 'incomplete_update'
+                ? { bindings: { ...fresh.bindings, operationClaimId: acquired.claim.record.claimId } }
+                : {}),
               canonicalOwnerEvidence: {
                 ...fresh.canonicalOwnerEvidence,
                 ...(takeoverPreparation ? { destructiveQuiescence: takeoverPreparation.destructiveQuiescence } : {}),
@@ -2394,7 +2417,8 @@ export function createExternalSessionMaterializeActionExecutor(
       }
       const result = await continueHistoricalImport(
         record,
-        record.fence.kind === 'incomplete_update' && !record.bindings.historicalImportJobId
+        record.fence.kind === 'incomplete_update'
+          && (!record.bindings.historicalImportJobId || operationKind === 'persisted_takeover')
           ? 'begin'
           : 'resume',
         (next) => {

@@ -23,6 +23,7 @@ import {
   isExternalSessionPersistedTakeoverAdmissionReady,
 } from './takeoverAdmissionAction';
 import { ExternalSessionPersistedTakeoverPreflightError } from './persistedTakeoverPreflightError';
+import { assertExternalSessionPersistedTakeoverSourceContinuity } from './takeoverSourceContinuity';
 import {
   buildPersistedTakeoverRetiredMetadata,
   createExternalSessionPersistedTakeoverAdmissionOwner,
@@ -2026,6 +2027,7 @@ describe('external-session persisted takeover admission action', () => {
   it.each([
     'publish',
     'prepare_spawn',
+    'prepare_source_advanced',
     'prepare_source_changed',
     'prepare_not_allowed',
     'prepare_reconciliation_required',
@@ -2062,10 +2064,32 @@ describe('external-session persisted takeover admission action', () => {
         type: 'success' as const,
         sessionId: 'session-1',
       }));
+      const initial = admissionReadyRecord();
+      const sourceCursor = 'source-cursor-b';
       if (failureStage === 'publish') {
         publishProgress.mockRejectedValueOnce(new Error('publish failed'));
       } else if (failureStage === 'prepare_spawn') {
         prepareSpawn.mockRejectedValueOnce(new Error('prepare failed'));
+      } else if (failureStage === 'prepare_source_advanced') {
+        const request = initial.request;
+        if (request.plan !== 'takeover' || request.targetStorageMode !== 'persisted') {
+          throw new Error('Expected a persisted takeover fixture');
+        }
+        prepareSpawn.mockImplementationOnce(async () => {
+          await assertExternalSessionPersistedTakeoverSourceContinuity({
+            record: { ...initial, request, canonicalOwnerEvidence: {
+              ...initial.canonicalOwnerEvidence,
+              sourceSnapshotEvidenceRef: sourceCursor,
+            } },
+            providerOps: { readAfterTranscript: async () => ({
+              outcome: 'advanced', items: [], nextCursor: 'source-cursor-c',
+              boundary: 'source-boundary-c', hasMore: false,
+            }) },
+            source: { kind: 'jsonl' },
+            requirement: 'already_current_for_admission',
+          });
+          throw new Error('Expected admission continuity to require catch-up');
+        });
       } else if (failureStage === 'prepare_source_changed') {
         prepareSpawn.mockRejectedValueOnce(new ExternalSessionPersistedTakeoverPreflightError('source_changed', 'Captured source changed.'));
       } else if (failureStage === 'prepare_not_allowed') {
@@ -2080,8 +2104,10 @@ describe('external-session persisted takeover admission action', () => {
         spawnSession.mockRejectedValueOnce(new Error('spawn outcome ambiguous'));
       }
       try {
-        const initial = admissionReadyRecord();
-        await writeExternalSessionOperationRecord(activeServerDir, initial);
+        await writeExternalSessionOperationRecord(activeServerDir, failureStage === 'prepare_source_advanced' ? {
+          ...initial, bindings: { ...initial.bindings, historicalImportJobId: 'original-import' },
+          canonicalOwnerEvidence: { ...initial.canonicalOwnerEvidence, sourceSnapshotEvidenceRef: sourceCursor },
+        } : initial);
         const executor = createExternalSessionTakeoverAdmissionActionExecutor({
           activeServerDir,
           operationExclusion: {
@@ -2119,6 +2145,25 @@ describe('external-session persisted takeover admission action', () => {
           revision: initial.revision,
         });
 
+        if (failureStage === 'prepare_source_advanced') {
+          expect(result).toMatchObject({ ok: true, progress: {
+            revision: initial.revision + 2,
+            status: 'awaiting_user_resume',
+            phase: 'final_catch_up',
+            currentStorageState: 'snapshot_complete',
+          } });
+          const settled = await readExternalSessionOperationRecord(activeServerDir, initial.operationId);
+          expect(settled).toMatchObject({
+            priorStableStorage: { state: 'snapshot_complete', publication: initial.publication },
+            fence: { kind: 'incomplete_update', publication: initial.publication },
+            checkpoint: { acceptedThroughServerSeq: 3 },
+            bindings: { historicalImportJobId: 'original-import' },
+            canonicalOwnerEvidence: { sourceSnapshotEvidenceRef: sourceCursor },
+          });
+          expect(spawnSession).not.toHaveBeenCalled();
+          expect(release).toHaveBeenCalledOnce();
+          return;
+        }
         if (failureStage === 'prepare_not_allowed' || failureStage === 'prepare_reconciliation_required') {
           expect(result).toMatchObject({
             ok: false,

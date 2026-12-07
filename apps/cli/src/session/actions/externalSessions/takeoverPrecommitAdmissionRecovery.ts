@@ -17,6 +17,7 @@ export type ExternalSessionTakeoverPrecommitAdmissionRecoveryInput = Readonly<{
   sourceRefusal?: NonNullable<ReturnType<typeof readTakeoverSourceRefusal>>;
   failureCause?: NonNullable<ExternalSessionOperationRecordV1['error']>['failureCause'];
   resumeAfterRefusal?: true;
+  sourceAdvanced?: true;
   nowMs: number;
 }>;
 
@@ -90,6 +91,22 @@ export async function recoverExternalSessionTakeoverPrecommitAdmission(
         error: _error,
         ...attempt
       } = fresh;
+      if (input.sourceAdvanced && input.targetStorageMode === 'persisted' && fresh.publication) {
+        const { targetRuntimeAttemptId: _attemptId, ...bindings } = fresh.bindings;
+        const { transcriptAuthorityRevision: _authorityRevision, ...canonicalOwnerEvidence } = fresh.canonicalOwnerEvidence;
+        return {
+          ...attempt,
+          revision: fresh.revision + 1,
+          status: 'awaiting_user_resume',
+          phase: 'final_catch_up',
+          retryTargetPhase: 'final_catch_up',
+          updatedAtMs: input.nowMs,
+          priorStableStorage: { state: 'snapshot_complete', publication: fresh.publication },
+          fence: { kind: 'incomplete_update', publication: fresh.publication },
+          bindings,
+          canonicalOwnerEvidence,
+        };
+      }
       const {
         acceptedThroughServerSeq: _acceptedThroughServerSeq,
         acknowledgedBatchId: _acknowledgedBatchId,

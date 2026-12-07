@@ -18,6 +18,7 @@ import type {
   PersistedTakeoverAdmissionWaitRegistration,
   PersistedTakeoverAdmissionWaiter,
   PersistedTakeoverAdmissionContext,
+  PersistedTakeoverAdmissionOutcome,
 } from '@/daemon/spawn/persistedTakeoverAdmission';
 
 import {
@@ -34,6 +35,7 @@ import {
 import { logExternalSessionsInternalError } from './responseErrors';
 import {
   ExternalSessionPersistedTakeoverPreflightError,
+  ExternalSessionPersistedTakeoverSourceAdvancedError,
   ExternalSessionTakeoverLaunchRefusal,
   readTakeoverSourceRefusal,
 } from './persistedTakeoverPreflightError';
@@ -205,6 +207,7 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
     context: PersistedTakeoverAdmissionContext,
     preflightRefusal?: ExternalSessionPersistedTakeoverPreflightError,
     launchRefusal?: ExternalSessionTakeoverLaunchRefusal,
+    outcome?: PersistedTakeoverAdmissionOutcome | null,
   ): Promise<ExternalSessionOperationActionResponseV1> => {
     // The admission owner commits refreshed authority evidence at
     // `revision + 1` before it sends the Server command, so `record.revision`
@@ -229,6 +232,8 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
       ...(launchRefusal ? { failureCause: launchRefusal.failureCause } : {}),
       ...(sourceRefusal === undefined ? {} : { sourceRefusal }),
       ...(admissionRefusal === undefined ? {} : { resumeAfterRefusal: true }),
+      ...(preflightRefusal instanceof ExternalSessionPersistedTakeoverSourceAdvancedError
+        || (outcome?.status === 'failed' && outcome.sourceAdvanced) ? { sourceAdvanced: true } : {}),
       nowMs: nowMs(),
     });
     if (
@@ -475,9 +480,10 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
           return await recoverPrecommitAdmissionFailure(activeRecord, context);
         }
         const spawnResult = fencedSpawn.value;
+        let admissionOutcome: PersistedTakeoverAdmissionOutcome | undefined;
         if (spawnResult.type === 'success') {
           admissionStage = 'await_admission';
-          const admissionOutcome = await admissionWait!.outcome;
+          admissionOutcome = await admissionWait!.outcome;
           if (admissionOutcome.status === 'committed') {
             const committedRecord = await readExternalSessionOperationRecord(
               dependencies.activeServerDir,
@@ -517,7 +523,7 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
           const published = await publishBestEffort(reconciled, context);
           return success(published);
         }
-        return await recoverPrecommitAdmissionFailure(activeRecord, context);
+        return await recoverPrecommitAdmissionFailure(activeRecord, context, undefined, undefined, admissionOutcome);
       } catch (error) {
         const preflightRefusal = admissionStage === 'prepare_spawn' && error instanceof ExternalSessionPersistedTakeoverPreflightError
           ? error : undefined;
@@ -560,7 +566,7 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
             const published = await publishBestEffort(reconciled, context);
             return success(published);
           }
-          return await recoverPrecommitAdmissionFailure(activeRecord, context, preflightRefusal, launchRefusal);
+          return await recoverPrecommitAdmissionFailure(activeRecord, context, preflightRefusal, launchRefusal, admissionOutcome);
         }
         return failure('internal_error', 'Persisted takeover admission failed.');
       } finally {

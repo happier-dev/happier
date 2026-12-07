@@ -48,12 +48,14 @@ import {
   acknowledgeExternalSessionOperationProgressProjection,
   compactExternalSessionOperationRecordToTerminalReceipt,
   listExternalSessionOperationRecords,
+  mutateExternalSessionOperationRecordAtRevision,
   readExternalSessionOperationRecord,
   readExternalSessionOperationStoredEntry,
   resolveExternalSessionOperationAccountScope,
   resolveExternalSessionOperationRecordsDirectory,
   writeExternalSessionOperationRecord,
 } from './operationRecordStore';
+import { recoverExternalSessionTakeoverPrecommitAdmission } from './takeoverPrecommitAdmissionRecovery';
 import {
   repairExternalSessionOperationProgressProjections,
   selectExternalSessionOperationProgressMetadata,
@@ -6112,6 +6114,22 @@ describe('external session materialize action', () => {
         },
       } as const;
     });
+    let appended = false;
+    const readFinalCatchUpPages = async function* (_request: unknown, cursor: string) {
+      if (!appended || cursor !== 'takeover-source-revision-1') return;
+      yield {
+        groupId: 'takeover-append-page',
+        items: [item('last-native-turn')],
+        sourceRead: {
+          availability: 'reachable' as const,
+          sourceIdentity: 'takeover-source-identity',
+          sourceGeneration: initial.request.source.sourceGeneration,
+          revision: 'takeover-source-revision-2',
+          relationshipToCapture: 'appended' as const,
+          eof: true,
+        },
+      };
+    };
     const executor = createExternalSessionMaterializeActionExecutor({
       activeServerDir,
       operationExclusion,
@@ -6128,7 +6146,7 @@ describe('external session materialize action', () => {
         linkedSessionRevision: 1,
       }),
       readNewestFirstPages,
-      readFinalCatchUpPages: noFinalCatchUpPages,
+      readFinalCatchUpPages,
       sendHistoricalCommand: async (command) => {
         const authority = inspectAuthorityResponse(command, machineOnlyPriorStableStorage);
         if (authority) return authority;
@@ -6141,7 +6159,8 @@ describe('external session materialize action', () => {
             revision: command.expectedRevision,
             historicalImportJobId: 'takeover-import-job',
             limits: { maxItems: 200, maxSerializedBytes: 524_288 },
-            priorStableStorage: machineOnlyPriorStableStorage,
+            priorStableStorage: command.expectedPriorStableStorage,
+            ...(appended ? { acceptedThroughServerSeq: 1 } : {}),
           };
         }
         if (command.kind === 'batch') {
@@ -6163,9 +6182,9 @@ describe('external session materialize action', () => {
             revision: command.expectedRevision,
             acceptedThroughServerSeq: command.expectedAcceptedThroughServerSeq,
             publication: {
-              materializationPublicationId: 'takeover-publication-1',
-              materializedThroughSourceAt: 101,
-              publishedThroughServerSeq: 1,
+              materializationPublicationId: `takeover-publication-${command.expectedAcceptedThroughServerSeq}`,
+              materializedThroughSourceAt: 100 + command.expectedAcceptedThroughServerSeq,
+              publishedThroughServerSeq: command.expectedAcceptedThroughServerSeq,
             },
           };
         }
@@ -6255,6 +6274,45 @@ describe('external session materialize action', () => {
     });
     expect(commands).toHaveLength(commandCountAfterResume);
     expect(resumeFollowOnFailure).not.toHaveBeenCalled();
+    if (initialPhase === 'validating') {
+      const admission = await mutateExternalSessionOperationRecordAtRevision(
+        activeServerDir, initial.operationId, result.progress.revision,
+        ({ retryTargetPhase: _retry, ...current }) => ({
+          ...current,
+          bindings: { ...current.bindings, targetRuntimeAttemptId: 'rejected-attempt' },
+          revision: current.revision + 1,
+          status: 'running',
+        }),
+      );
+      if (!admission.ok) throw new Error('Expected to start an admission attempt');
+      const catchUp = await recoverExternalSessionTakeoverPrecommitAdmission({
+        activeServerDir,
+        targetStorageMode: 'persisted',
+        sessionId: initial.request.sessionId,
+        operationId: initial.operationId,
+        attemptId: 'rejected-attempt',
+        operationClaimId: admission.record.bindings.operationClaimId,
+        message: 'A new native turn was verified before admission.',
+        sourceAdvanced: true,
+        nowMs: admission.record.updatedAtMs,
+      });
+      if (catchUp.status !== 'recovered') throw new Error('Expected a recoverable catch-up');
+      appended = true;
+      const extended = await executor.resumePersistedTakeover({
+        sessionId: initial.request.sessionId,
+        operationId: initial.operationId,
+        revision: catchUp.record.revision,
+      });
+      expect(extended).toMatchObject({ ok: true, progress: {
+        operationId: initial.operationId,
+        status: 'awaiting_user_resume',
+        phase: 'admitting',
+        publication: { materializationPublicationId: 'takeover-publication-2', publishedThroughServerSeq: 2 },
+        fence: { kind: 'none' },
+      } });
+      expect(commands.slice(commandCountAfterResume).map(command => command.kind)).toEqual(['begin', 'batch', 'finalize']);
+      expect(serverOrder).toEqual(['history:takeover-history', 'history:last-native-turn']);
+    }
     },
   );
 

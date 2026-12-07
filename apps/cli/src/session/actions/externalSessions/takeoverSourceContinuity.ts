@@ -9,7 +9,10 @@ import type {
 } from '@/session/external/providerOps';
 
 import type { ExternalSessionPersistedTakeoverImportRecord } from './materializeAction';
-import { ExternalSessionPersistedTakeoverPreflightError } from './persistedTakeoverPreflightError';
+import {
+  ExternalSessionPersistedTakeoverPreflightError,
+  ExternalSessionPersistedTakeoverSourceAdvancedError,
+} from './persistedTakeoverPreflightError';
 import {
   matchesExternalSessionSourceGenerationAnchor,
 } from './sourceGenerationAnchor';
@@ -117,10 +120,7 @@ async function assertSourceContinuity(input: Readonly<{
       return;
     case 'advanced':
       if (input.requirement === 'allow_advanced_for_catch_up') return;
-      throw new ExternalSessionPersistedTakeoverPreflightError(
-        'source_changed',
-        'Takeover source advanced after final catch-up.',
-      );
+      throw new ExternalSessionPersistedTakeoverSourceAdvancedError();
     case 'gap_or_cursor_expired':
     case 'source_replaced':
       throw new ExternalSessionPersistedTakeoverPreflightError(

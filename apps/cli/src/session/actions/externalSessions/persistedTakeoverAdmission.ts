@@ -26,7 +26,11 @@ import {
 import type {
   ExternalSessionPersistedTakeoverImportRecord,
 } from './materializeAction';
-import { ExternalSessionTakeoverLaunchRefusal, TAKEOVER_LAUNCH_REFUSAL_MESSAGE } from './persistedTakeoverPreflightError';
+import {
+  ExternalSessionPersistedTakeoverSourceAdvancedError,
+  ExternalSessionTakeoverLaunchRefusal,
+  TAKEOVER_LAUNCH_REFUSAL_MESSAGE,
+} from './persistedTakeoverPreflightError';
 import {
   ExternalSessionTakeoverAdmissionInvariantError,
   logExternalSessionsInternalError,
@@ -1592,6 +1596,7 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
           errorCode: error instanceof Error
             ? error.message
             : 'persisted_takeover_admission_failed',
+          ...(error instanceof ExternalSessionPersistedTakeoverSourceAdvancedError ? { sourceAdvanced: true } : {}),
         });
         throw error;
       } finally {

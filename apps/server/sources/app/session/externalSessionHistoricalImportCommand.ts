@@ -1284,23 +1284,49 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
                 );
                 if (rejection) return rejection;
                 if (job.state === "finalized") {
+                    // A successor that names this job's own final receipt as its starting
+                    // snapshot extends the job. A replay of the original begin returns its receipt.
+                    const prior = command.expectedPriorStableStorage;
+                    if (
+                        job.admission
+                        || !job.publication
+                        || command.expectedRevision <= job.revision
+                        || !priorStableStorageEqual(prior, { state: "snapshot_complete", publication: job.publication })
+                    ) {
+                        job = await bindCommandOwnerInTx(tx, params.actorUserId, job, command, jobRead.observed);
+                        return terminalResponse(job)!;
+                    }
+                    const current = inspectPriorStableStorage(session);
+                    if (
+                        !current || !priorStableStorageEqual(current, prior)
+                        || session.seq !== job.publication.publishedThroughServerSeq
+                    ) {
+                        return errorResponse("storage_mode_conflict", "Historical import publication changed before extension.");
+                    }
+                    const { publication: _published, ...finalized } = job;
+                    job = {
+                        ...finalized,
+                        claim: command.claim,
+                        revision: command.expectedRevision,
+                        priorStorageState: "snapshot_complete",
+                        insertedMessageIds: null,
+                        insertedSequenceSpans: [],
+                        state: "importing",
+                    };
+                    await writeJobInTx(tx, params.actorUserId, job, jobRead.observed);
+                } else {
+                    const priorStableStorage = readPriorStableStorage(job, session);
+                    if (
+                        !priorStableStorage
+                        || !priorStableStorageEqual(priorStableStorage, command.expectedPriorStableStorage)
+                    ) {
+                        return errorResponse(
+                            "storage_mode_conflict",
+                            "Historical import prior storage authority no longer matches begin.",
+                        );
+                    }
                     job = await bindCommandOwnerInTx(tx, params.actorUserId, job, command, jobRead.observed);
-                    return terminalResponse(job)!;
                 }
-                const priorStableStorage = readPriorStableStorage(job, session);
-                if (
-                    !priorStableStorage
-                    || !priorStableStorageEqual(
-                        priorStableStorage,
-                        command.expectedPriorStableStorage,
-                    )
-                ) {
-                    return errorResponse(
-                        "storage_mode_conflict",
-                        "Historical import prior storage authority no longer matches begin.",
-                    );
-                }
-                job = await bindCommandOwnerInTx(tx, params.actorUserId, job, command, jobRead.observed);
             }
             const rejection = authorizeJob(job, params.transportMachineId, command);
             if (rejection) return rejection;

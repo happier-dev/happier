@@ -18,7 +18,7 @@ export type PersistedTakeoverAdmissionPhase = 'admit' | 'runtime_bound';
 
 export type PersistedTakeoverAdmissionOutcome =
   | Readonly<{ status: 'committed' }>
-  | Readonly<{ status: 'failed'; errorCode: string }>;
+  | Readonly<{ status: 'failed'; errorCode: string; sourceAdvanced?: true }>;
 
 export type PersistedTakeoverAdmissionWaitRegistration = Readonly<{
   /** In-memory authority of this exact admitted attempt; never serialized. */

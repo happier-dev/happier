@@ -1796,6 +1796,59 @@ describe("canonical transcript sequence writer on SQLite", () => {
         expect(extendedFrontiers).toHaveLength(2);
     }, 120_000);
 
+    it("keeps the previous publication visible while the same takeover job catches up again", async () => {
+        const account = await db.account.create({ data: { publicKey: `takeover-extension-${randomUUID()}` } });
+        const session = await db.session.create({ data: {
+            accountId: account.id,
+            tag: `takeover-extension-${randomUUID()}`,
+            metadata: "metadata",
+            encryptionMode: "plain",
+            currentStorageState: "machine_only",
+        } });
+        const claim = { sessionId: session.id, operationId: "external-takeover:extension", operationClaimId: "first-claim" };
+        const execute = (command: unknown, machineId = "takeover-machine") => executeExternalSessionHistoricalImportCommand({
+            actorUserId: account.id, transportMachineId: machineId, command,
+        });
+        const command = { v: 1, claim, expectedRevision: 0 };
+        const batch = (id: string, time: number) => ({
+            kind: "batch",
+            batchId: makeExternalSessionHistoricalImportBatchIdV1([id]),
+            items: [{ localId: id, sidechainId: null, messageRole: "agent", sourceCreatedAtMs: time,
+                content: { t: "plain", v: { text: id } } }],
+        });
+        await expect(execute({ ...command, kind: "begin", expectedPriorStableStorage: { state: "machine_only" } }))
+            .resolves.toMatchObject({ kind: "ready" });
+        await expect(execute({ ...command, ...batch("first", 1) }))
+            .resolves.toMatchObject({ kind: "batch_accepted", acceptedThroughServerSeq: 1 });
+        const first = await execute({ ...command, kind: "finalize", expectedAcceptedThroughServerSeq: 1 });
+        if (first.kind !== "finalized") throw new Error("Expected a completed initial takeover snapshot");
+        const retry = {
+            ...command,
+            claim: { ...claim, operationClaimId: "later-claim" },
+            expectedRevision: 2,
+        };
+        const begin = { ...retry, kind: "begin", expectedPriorStableStorage: {
+            state: "snapshot_complete", publication: first.publication,
+        } };
+        await expect(execute(begin, "different-machine")).resolves.toMatchObject({ kind: "error" });
+        await expect(execute(begin)).resolves.toMatchObject({ kind: "ready", acceptedThroughServerSeq: 1 });
+        await expect(execute(begin)).resolves.toMatchObject({ kind: "ready", acceptedThroughServerSeq: 1 });
+        await expect(execute({ ...retry, ...batch("second", 2) }))
+            .resolves.toMatchObject({ kind: "batch_accepted", acceptedThroughServerSeq: 2 });
+        await expect(db.session.findUniqueOrThrow({ where: { id: session.id } })).resolves.toMatchObject({
+            currentStorageState: "snapshot_complete",
+            materializationPublicationId: first.publication.materializationPublicationId,
+            publishedThroughServerSeq: 1,
+        });
+        const extended = await execute({ ...retry, kind: "finalize", expectedAcceptedThroughServerSeq: 2 });
+        expect(extended).toMatchObject({ kind: "finalized", publication: { publishedThroughServerSeq: 2 } });
+        await expect(execute(begin)).resolves.toEqual(extended);
+        await expect(db.sessionMessage.findMany({ where: { sessionId: session.id }, orderBy: { seq: "asc" },
+            select: { localId: true, seq: true } })).resolves.toEqual([
+            { localId: "first", seq: 1 }, { localId: "second", seq: 2 },
+        ]);
+    }, 120_000);
+
     it.each([
         ["zero-batch lower", 0, 2, "error"],
         ["lower", 1, 2, "error"],
