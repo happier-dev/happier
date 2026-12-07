@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import axios from 'axios';
 import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -9,14 +9,14 @@ import { dispatchActivityNotificationAsync } from '@/notifications/activity/disp
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { notificationCatalogFixture, notificationSettingsFixture } from '@/notifications/activity/activityNotification.testkit';
 
-vi.mock('axios', () => {
-  const isAxiosError = (err: any) => Boolean(err?.isAxiosError);
-  return {
-    __esModule: true,
-    // The credential request scope reads the client's defaults and request URI (credentialAxios.ts).
-    default: { get: vi.fn(), isAxiosError, defaults: {}, getUri: (config?: { url?: string }) => config?.url ?? '' },
-    isAxiosError,
-  };
+beforeEach(() => {
+  vi.spyOn(axios, 'get').mockImplementation(vi.fn());
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 describe('PushNotificationClient.fetchPushTokens', () => {
@@ -40,19 +40,17 @@ describe('PushNotificationClient.fetchPushTokens', () => {
     await expect(clients[1].fetchPushTokens()).resolves.toEqual([]);
   });
   beforeEach(() => {
-    vi.useRealTimers();
-    (axios as any).get.mockReset();
-    delete process.env.HAPPIER_PUSH_FETCH_TOKENS_TIMEOUT_MS;
-    delete process.env.HAPPIER_PUSH_FETCH_TOKENS_FAILURE_COOLDOWN_MS;
+    vi.stubEnv('HAPPIER_PUSH_FETCH_TOKENS_TIMEOUT_MS', undefined);
+    vi.stubEnv('HAPPIER_PUSH_FETCH_TOKENS_FAILURE_COOLDOWN_MS', undefined);
   });
 
   it('passes a timeout (default) to axios.get', async () => {
-    (axios as any).get.mockResolvedValue({ data: { tokens: [] } });
+    vi.mocked(axios.get).mockResolvedValue({ data: { tokens: [] } });
     const client = new PushNotificationClient('t', 'https://api.example.test');
 
     await client.fetchPushTokens();
 
-    expect((axios as any).get).toHaveBeenCalledWith(
+    expect(vi.mocked(axios.get)).toHaveBeenCalledWith(
       'https://api.example.test/v1/push-tokens',
       expect.objectContaining({
         timeout: 15_000,
@@ -61,14 +59,14 @@ describe('PushNotificationClient.fetchPushTokens', () => {
   });
 
   it('supports overriding the timeout via env', async () => {
-    process.env.HAPPIER_PUSH_FETCH_TOKENS_TIMEOUT_MS = '1234';
+    vi.stubEnv('HAPPIER_PUSH_FETCH_TOKENS_TIMEOUT_MS', '1234');
 
-    (axios as any).get.mockResolvedValue({ data: { tokens: [] } });
+    vi.mocked(axios.get).mockResolvedValue({ data: { tokens: [] } });
     const client = new PushNotificationClient('t', 'https://api.example.test');
 
     await client.fetchPushTokens();
 
-    expect((axios as any).get).toHaveBeenCalledWith(
+    expect(vi.mocked(axios.get)).toHaveBeenCalledWith(
       'https://api.example.test/v1/push-tokens',
       expect.objectContaining({
         timeout: 1234,
@@ -79,9 +77,9 @@ describe('PushNotificationClient.fetchPushTokens', () => {
   it('short-circuits repeated fetch failures during the cooldown window', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-04-07T00:00:00.000Z'));
-    process.env.HAPPIER_PUSH_FETCH_TOKENS_FAILURE_COOLDOWN_MS = '1000';
+    vi.stubEnv('HAPPIER_PUSH_FETCH_TOKENS_FAILURE_COOLDOWN_MS', '1000');
 
-    (axios as any).get.mockRejectedValueOnce({
+    vi.mocked(axios.get).mockRejectedValueOnce({
       isAxiosError: true,
       message: 'server failed',
       config: { url: 'https://api.example.test/v1/push-tokens', method: 'get' },
@@ -93,14 +91,14 @@ describe('PushNotificationClient.fetchPushTokens', () => {
     await expect(client.fetchPushTokens()).rejects.toThrow('Failed to fetch push tokens: server failed');
     await expect(client.fetchPushTokens()).rejects.toThrow('Push token registration lookup unavailable during failure cooldown');
 
-    expect((axios as any).get).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(axios.get)).toHaveBeenCalledTimes(1);
 
     vi.advanceTimersByTime(1000);
-    (axios as any).get.mockResolvedValueOnce({ data: { tokens: [] } });
+    vi.mocked(axios.get).mockResolvedValueOnce({ data: { tokens: [] } });
 
     await expect(client.fetchPushTokens()).resolves.toEqual([]);
 
-    expect((axios as any).get).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(axios.get)).toHaveBeenCalledTimes(2);
   });
 });
 
