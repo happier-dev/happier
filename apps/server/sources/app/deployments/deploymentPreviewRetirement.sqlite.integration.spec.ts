@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, encodePlainMachineStoredContent,
     MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
@@ -16,7 +16,7 @@ import { projectSourceRoutes } from '@/app/api/routes/projects/projectSourceRout
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { linkDeploymentTargetInTx } from './deploymentTargetLinkService';
-import { retireDeploymentPreviewsForSourceReplacementInTx } from './deploymentPreviewRetirement';
+import { resolveDeploymentPreviewRetirementPoolSelections, retireDeploymentPreviewsForSourceReplacementInTx } from './deploymentPreviewRetirement';
 
 const serverId = `srv_${'c'.repeat(32)}`;
 let harness: LightSqliteHarness;
@@ -141,6 +141,64 @@ it.each(['Source CAS', 'transaction helper'] as const)('%s retires only preview 
     expect(await inTx(tx => updateProjectSourceInTx(tx, owner.id, replacement))).toMatchObject({ ok: false, error: 'source_conflict' });
     expect(await db.automationRun.count({ where: { automationId: cleanup.id } })).toBe(2);
 }, 60_000);
+
+it('admits preview cleanup on the selected preset Pool controller in the Source transaction', async () => {
+    const { owner, repository, source, machine, artifact, placement, parent, link } = await createPreviewTemplateFixture();
+    await db.machine.update({ where: { id: machine.id }, data: { installationPublicKey: randomBytes(32) } });
+    const poolId = crypto.randomUUID();
+    await db.machinePool.create({ data: { id: poolId, accountId: owner.id, name: 'Preview pool',
+        members: { create: { machineId: machine.id, priorityTier: 0 } } } });
+    const preset = await db.managedMachinePreset.create({ data: { homeId: serverId, custodian: { connect: { id: owner.id } },
+        name: 'Preview cleanup preset',
+        launch: { contentEncryptionMode: 'plain', controllerPoolId: poolId, content: { t: 'plain', v: { v: 1,
+            name: 'Preview cleanup preset', launch: { provider: { pluginId: 'fixture.machine', localId: 'sandbox' },
+                schemaVersion: 1, name: 'Preview cleanup preset', choices: {} } } }, recipients: [] } } });
+    const recipe = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/workspace/app', prompt: 'Cleanup' });
+    await createAutomation({ accountId: owner.id, input: AutomationDefinitionCreateRequestSchema.parse({
+        automationId: crypto.randomUUID(), name: 'Preview admission', enabled: true, triggers: [],
+        assignments: [{ machineId: machine.id }], executionRecipe: { ...recipe,
+            deploymentEnvironment: { serverId, projectSourceId: source.source.id,
+                environmentId: parent.environmentId, previewRole: 'preview_admission' } },
+    }) });
+    const cleanup = await createAutomation({ accountId: owner.id, input: AutomationDefinitionCreateRequestSchema.parse({
+        automationId: crypto.randomUUID(), name: 'Preview cleanup', enabled: true, triggers: [],
+        assignments: [{ machineId: machine.id }], executionRecipe: { ...recipe,
+            presetTarget: { homeId: serverId, presetId: preset.id },
+            deploymentEnvironment: { serverId, projectSourceId: source.source.id,
+                environmentId: parent.environmentId, previewRole: 'preview_cleanup' } },
+    }) });
+    const childContent = await artifact('deployment-environment.v1');
+    const child = await inTx(tx => createDeploymentEnvironmentInTx(tx, owner.id, {
+        ...placement, ...childContent, purpose: 'preview', requestKey: crypto.randomUUID(),
+        preview: { templateEnvironmentId: parent.environmentId, expectedTemplateRevision: link.revision,
+            runtimeTargetLinkId: link.targetLinkId, pullRequestId: 'opaque-pr-pool' },
+    }));
+    if (!child.ok) throw new Error(child.error);
+    const replacement = { serverId, sourceId: source.source.id, expectedRevision: source.source.revision,
+        patch: { repository: { ...repository, repository: { nameWithOwner: 'owner/replacement-pool',
+            cloneUrl: 'https://github.example/owner/replacement-pool.git' } } } };
+    const unavailable = await resolveDeploymentPreviewRetirementPoolSelections({
+        projectSourceId: source.source.id, expectedRevision: source.source.revision,
+        io: {} as never,
+    });
+    expect(unavailable.get(owner.id)?.get(cleanup.id)).toMatchObject({ kind: 'unavailable',
+        homeId: serverId, presetId: preset.id });
+    await expect(inTx(tx => updateProjectSourceInTx(tx, owner.id, replacement)))
+        .rejects.toThrow('Preview cleanup Workflow could not be admitted');
+    expect(await db.automationRun.count({ where: { automationId: cleanup.id } })).toBe(0);
+    expect((await db.projectSource.findUniqueOrThrow({ where: { id: source.source.id } })).revision)
+        .toBe(source.source.revision);
+    const presetPoolSelectionsByAccount = new Map([[owner.id, new Map([[cleanup.id, {
+        kind: 'resolved' as const, homeId: serverId, presetId: preset.id, presetRevision: preset.revision,
+        poolId, controllerMachineId: machine.id, controllerInstallationId: machine.installationId!,
+    }]])]]);
+    const result = await inTx(tx => updateProjectSourceInTx(tx, owner.id, replacement, {}, presetPoolSelectionsByAccount));
+    expect(result).toMatchObject({ ok: true });
+    expect(await db.automationRun.findFirst({ where: { automationId: cleanup.id },
+        select: { admittedPresetPlacement: true } })).toMatchObject({ admittedPresetPlacement: {
+            kind: 'controller', controllerMachineId: machine.id,
+        } });
+});
 
 it.each(['disabled', 'missing'] as const)('Source PATCH refuses %s cleanup with a typed conflict and rolls back every preview and Source write', async cleanupState => {
     const { owner, repository, source, machine, artifact, placement, parent, link } = await createPreviewTemplateFixture();

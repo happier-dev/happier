@@ -1,4 +1,5 @@
 import { z } from 'zod/mini';
+import { isDeepStrictEqual } from 'node:util';
 import { extend, omit } from 'zod/mini';
 import { PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { homeDomainActionPathForMethod } from '../actions/homeDomainActionRoute';
@@ -13,7 +14,7 @@ import {
 import { buildProjectSourceSetupUrlV1 } from '@happier-dev/protocol/projects/sources/projectSourceSetupLinkV1';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
-import { createProjectSourceInTx, readProjectSourceInTx, listProjectSourcesInTx, updateProjectSourceInTx, deleteProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import { createProjectSourceInTx, readProjectSourceInTx, listProjectSourcesInTx, updateProjectSourceInTx, deleteProjectSourceInTx, resolveProjectSourceAccessInTx } from '@/app/projects/sources/projectSourceService';
 import type { Fastify } from '../../types';
 import {
     ProjectDeploymentDefaultsReadInputV1Schema, ProjectDeploymentDefaultsSetInputV1Schema,
@@ -22,6 +23,7 @@ import {
 } from '@happier-dev/protocol';
 import { readProjectDeploymentDefaultsInTx, setProjectDeploymentDefaultsInTx } from '@/app/projects/projectDeploymentDefaultsService';
 import { AutomationValidationError } from '@/app/automations/automationValidation';
+import { resolveDeploymentPreviewRetirementPoolSelections } from '@/app/deployments/deploymentPreviewRetirement';
 
 const params = z.strictObject({ id: z.string().check(z.minLength(1)) });
 function defaultsResultStatus(result: ProjectDeploymentDefaultsOutputV1): 200 | 400 | 403 | 404 | 409 {
@@ -118,7 +120,16 @@ export function projectSourceRoutes(app: Fastify, deps: ProjectSourceRouteDeps =
         if (request.validationError) return reply.code(400).send({ ok: false, error: 'source_invalid' });
         if (request.body.sourceId !== request.params.id) return reply.code(400).send({ ok: false, error: 'source_invalid' });
         try {
-            const result = await inTx(tx => updateProjectSourceInTx(tx, request.userId, request.body, readTeamOperationAuthenticationFromRequest(request)), { /* Source and preview-role admission span independent rows. */ isolationLevel: "Serializable" });
+            const authentication = readTeamOperationAuthenticationFromRequest(request);
+            const source = request.body.patch.repository === undefined ? null
+                : await inReadSnapshot(tx => resolveProjectSourceAccessInTx(tx, request.userId, request.body.sourceId, authentication));
+            const repositoryChanged = source?.ok && source.canManage
+                && !isDeepStrictEqual(source.source.repository, request.body.patch.repository ?? undefined);
+            const presetPoolSelectionsByAccount = repositoryChanged && app.machineDaemonPresence
+                ? await resolveDeploymentPreviewRetirementPoolSelections({ projectSourceId: request.body.sourceId,
+                    expectedRevision: request.body.expectedRevision, io: app.machineDaemonPresence }) : undefined;
+            const result = await inTx(tx => updateProjectSourceInTx(tx, request.userId, request.body,
+                authentication, presetPoolSelectionsByAccount), { /* Source and preview-role admission span independent rows. */ isolationLevel: "Serializable" });
             return reply.code(resultStatus(result)).send(result);
         } catch (error) {
             // Catch only after inTx has rolled back Source, enablement and Runs.

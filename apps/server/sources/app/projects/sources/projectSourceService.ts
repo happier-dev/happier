@@ -28,7 +28,7 @@ import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDispl
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { markAccountsChanged } from '@/app/changes/markAccountChanged';
 import { acquireArtifactPublicationLocksInTx, readArtifactHeaderForCallerInTx } from '@/app/artifacts/artifactAccessService';
-import { retireDeploymentPreviewsForSourceReplacementInTx } from '@/app/deployments/deploymentPreviewRetirement';
+import { retireDeploymentPreviewsForSourceReplacementInTx, type DeploymentPreviewRetirementPoolSelections } from '@/app/deployments/deploymentPreviewRetirement';
 import {
     resolveTeamActorContextsInTx, qualifyTeamOperationAuthenticationsInTx,
     type TeamOperationAuthenticationContext, type TeamActorContext,
@@ -547,7 +547,8 @@ export async function prepareProjectSourcePublicationInTx(tx: Tx, actorAccountId
 }
 
 /** Revision CAS protects metadata and exact attachment intents, never document rights or bytes. */
-export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, input: unknown, authentication: Authentication = {}): Promise<ProjectSourcesReadOutputV1> {
+export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, input: unknown, authentication: Authentication = {},
+    presetPoolSelectionsByAccount?: DeploymentPreviewRetirementPoolSelections): Promise<ProjectSourcesReadOutputV1> {
     const parsed = ProjectSourcesUpdateInputV1Schema.safeParse(input);
     if (!parsed.success) return invalid();
     const loaded = await resolveProjectSourceAccessInTx(tx, actorAccountId, parsed.data.sourceId, authentication);
@@ -609,7 +610,8 @@ export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, in
     }
     if (!isDeepStrictEqual(source.repository, next.repository)) {
         // Cleanup refusal must unwind this CAS, not commit a partial replacement.
-        await retireDeploymentPreviewsForSourceReplacementInTx(tx, { projectSourceId: source.id });
+        await retireDeploymentPreviewsForSourceReplacementInTx(tx, { projectSourceId: source.id,
+            ...(presetPoolSelectionsByAccount ? { presetPoolSelectionsByAccount } : {}) });
     }
     if (changed) { next.revision++; await publishInTx(tx, [source, next]); }
     if (defaults?.ok && defaults.write) await defaults.write();

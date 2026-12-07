@@ -14,6 +14,7 @@ import { linkPluginWebhookAutomationRunInTx, readPluginWebhookConversationOrigin
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { inTx, type Tx } from "@/storage/inTx";
+import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
 
 import { matchesAutomationAccountContentIdentityAtFence } from "./automationAccountCurrentness";
 import { classifyAutomationConversationTargetEligibilityV1, matchesScopedAutomationConversationTriggerTx } from "./automationConversationTargetVerificationService";
@@ -28,6 +29,7 @@ import {
     rejoinAutomationOccurrenceInsertRace,
 } from "./automationOccurrencePersistence";
 import { admitAutomationRunTx } from "./automationRunAdmissionService";
+import { resolveAutomationPresetPoolSelections, type AutomationPresetPoolSelection } from './automationPresetPoolSelection';
 import {
     validateAutomationStoredContentEnvelopeOuterForMode,
 } from "./automationStoredContentRead";
@@ -494,6 +496,7 @@ async function createConversationRunTx(params: Readonly<{
     caller: AutomationConversationAdmissionCallerV1;
     plan: ConversationRunAdmissionPlanV1;
     webhookOrigin: PluginWebhookAutomationOrigin | null;
+    presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>;
 }>): Promise<AutomationConversationAdmitResultV1> {
     const { tx, plan } = params;
     const automation = await tx.automation.findFirst({
@@ -544,6 +547,7 @@ async function createConversationRunTx(params: Readonly<{
         tx,
         accountId: params.accountId,
         automationId: plan.automationId,
+        ...(params.presetPoolSelections ? { presetPoolSelections: params.presetPoolSelections } : {}),
         knownAbsentOccurrences: plan.scopedTrigger === undefined,
         now,
         cause: {
@@ -643,6 +647,7 @@ export async function admitEncryptedAutomationConversationV1(params: Readonly<{
     accountId: string;
     caller: AutomationConversationAdmissionCallerV1;
     hostEvidence: unknown;
+    io?: MachineDaemonPresenceSocketServer;
 }> & ConversationWebhookAdmissionEvidence): Promise<AutomationConversationAdmitResultV1> {
     const hostEvidence = AutomationConversationAdmitEncryptedHostEvidenceV1Schema.parse(
         params.hostEvidence,
@@ -654,6 +659,10 @@ export async function admitEncryptedAutomationConversationV1(params: Readonly<{
         throw new AutomationConversationAdmissionCallerError();
     }
     const serverIdentityId = await getOrCreateServerIdentityId(process.env);
+    const presetPoolSelections = params.io ? await resolveAutomationPresetPoolSelections({
+        accountId: params.accountId, io: params.io,
+        requests: [{ automationId: hostEvidence.automationId, requestKey: hostEvidence.occurrenceKey }],
+    }) : undefined;
 
     return await rejoinAutomationOccurrenceInsertRace(() => inTx(async (tx) => {
         const webhookOrigin = await assertCurrentAdmissionCallerTx({ ...params, tx, serverIdentityId });
@@ -689,6 +698,7 @@ export async function admitEncryptedAutomationConversationV1(params: Readonly<{
             accountId: params.accountId,
             caller: params.caller,
             webhookOrigin,
+            ...(presetPoolSelections ? { presetPoolSelections } : {}),
             plan: {
                 automationId: hostEvidence.automationId,
                 occurrenceKey: hostEvidence.occurrenceKey,
@@ -721,6 +731,7 @@ export async function admitAutomationConversationV1(params: Readonly<{
     caller: AutomationConversationAdmissionCallerV1;
     input: unknown;
     replyHandoff?: unknown;
+    io?: MachineDaemonPresenceSocketServer;
 }> & ConversationWebhookAdmissionEvidence): Promise<AutomationConversationAdmitResultV1> {
     const input = AutomationConversationAdmitInputV1Schema.parse(params.input);
     // This writer is the one place the caller-stamped machine/installation/
@@ -734,15 +745,16 @@ export async function admitAutomationConversationV1(params: Readonly<{
         throw new AutomationConversationAdmissionCallerError();
     }
     const serverIdentityId = await getOrCreateServerIdentityId(process.env);
+    const evidence = buildConversationEvidence({ input, caller: params.caller });
+    const occurrenceKey = deriveAutomationOccurrenceKeyV1(evidence);
+    const presetPoolSelections = params.io ? await resolveAutomationPresetPoolSelections({
+        accountId: params.accountId, io: params.io,
+        requests: [{ automationId: input.automationId, requestKey: occurrenceKey }],
+    }) : undefined;
 
     return await rejoinAutomationOccurrenceInsertRace(() => inTx(async (tx) => {
         const webhookOrigin = await assertCurrentAdmissionCallerTx({ ...params, tx, serverIdentityId });
 
-        const evidence = buildConversationEvidence({
-            input,
-            caller: params.caller,
-        });
-        const occurrenceKey = deriveAutomationOccurrenceKeyV1(evidence);
         const replyHandoff = resolvePlainReplyHandoffAdmissionPlan({
             input,
             occurrenceKey,
@@ -782,6 +794,7 @@ export async function admitAutomationConversationV1(params: Readonly<{
             accountId: params.accountId,
             caller: params.caller,
             webhookOrigin,
+            ...(presetPoolSelections ? { presetPoolSelections } : {}),
             plan: {
                 automationId: input.automationId,
                 occurrenceKey,

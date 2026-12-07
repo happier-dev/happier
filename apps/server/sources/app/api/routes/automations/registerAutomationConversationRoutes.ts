@@ -198,6 +198,7 @@ export function registerAutomationConversationRoutes(
                     accountId: request.userId,
                     caller: admissionCaller,
                     hostEvidence: request.body.hostEvidence,
+                    io: app.machineDaemonPresence,
                     ...webhookEvidence,
                 })
                 : await resolvedDependencies.admit({
@@ -205,6 +206,7 @@ export function registerAutomationConversationRoutes(
                     caller: admissionCaller,
                     input: request.body.input,
                     replyHandoff: request.body.replyHandoff,
+                    io: app.machineDaemonPresence,
                     ...webhookEvidence,
                 }));
         } catch (error) {

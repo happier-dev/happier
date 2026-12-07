@@ -1,4 +1,7 @@
 import type { Tx } from '@/storage/inTx';
+import { db } from '@/storage/db';
+import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
+import { resolveAutomationPresetPoolSelections, type AutomationPresetPoolSelection } from '@/app/automations/automationPresetPoolSelection';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { disableAutomationInTx } from '@/app/automations/automationCrudService';
@@ -7,12 +10,37 @@ import { AutomationValidationError } from '@/app/automations/automationValidatio
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
 import { lockDeploymentEnvironmentsInTx } from './deploymentEnvironmentService';
 
+export type DeploymentPreviewRetirementPoolSelections = ReadonlyMap<string, ReadonlyMap<string, AutomationPresetPoolSelection>>;
+
+/** Preflight every possible cleanup before Source CAS; the transaction still chooses the live jobs. */
+export async function resolveDeploymentPreviewRetirementPoolSelections(input: Readonly<{
+    projectSourceId: string;
+    expectedRevision: number;
+    io: MachineDaemonPresenceSocketServer;
+}>): Promise<DeploymentPreviewRetirementPoolSelections> {
+    const candidates = await db.automation.findMany({ where: {
+        deploymentEnvironment: { projectSourceId: input.projectSourceId, purpose: 'standard', deletedAt: null },
+        deploymentPreviewRole: 'preview_cleanup', deletedAt: null, enabled: true,
+    }, select: { id: true, accountId: true } });
+    const byAccount = new Map<string, string[]>();
+    for (const candidate of candidates) {
+        const ids = byAccount.get(candidate.accountId) ?? [];
+        ids.push(candidate.id);
+        byAccount.set(candidate.accountId, ids);
+    }
+    return new Map(await Promise.all([...byAccount].map(async ([accountId, ids]) => [accountId,
+        await resolveAutomationPresetPoolSelections({ accountId, io: input.io,
+            requests: ids.map(automationId => ({ automationId,
+                requestKey: `${input.projectSourceId}:${input.expectedRevision}:${automationId}` })) })] as const)));
+}
+
 /**
  * The Source CAS calls this only for a changed repository, before publication.
  * Throwing is intentional: a cleanup refusal must unwind the Source CAS too.
  */
 export async function retireDeploymentPreviewsForSourceReplacementInTx(tx: Tx, input: Readonly<{
     projectSourceId: string;
+    presetPoolSelectionsByAccount?: DeploymentPreviewRetirementPoolSelections;
 }>): Promise<void> {
     const templates = await tx.deploymentEnvironment.findMany({ where: {
         projectSourceId: input.projectSourceId, purpose: 'standard', deletedAt: null,
@@ -67,6 +95,8 @@ export async function retireDeploymentPreviewsForSourceReplacementInTx(tx: Tx, i
     const owners = [...new Set(cleanupJobs.map(job => job.accountId))].sort();
     for (const accountId of owners) {
         const admitted = await admitAutomationRunsTx({ tx, accountId,
+            ...(input.presetPoolSelectionsByAccount?.get(accountId)
+                ? { presetPoolSelections: input.presetPoolSelectionsByAccount.get(accountId) } : {}),
             admissions: cleanupJobs.filter(job => job.accountId === accountId).map(job => ({
                 automationId: job.id, now, cause: { kind: 'manual', invokedAt: now.getTime() },
                 // The successful Source CAS already admits this transaction once.
