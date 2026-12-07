@@ -79,6 +79,33 @@ describe("Team routes (SQLite integration)", () => {
         expect(unauthenticated.statusCode).toBe(401);
     });
 
+    it("records a distinct current Terms assent when a Cloud Account first creates a Team", async () => {
+        const owner = await account();
+        const cloudApp = createAuthenticatedTestApp();
+        registerTeamRoutes(cloudApp, { ...process.env, HAPPIER_CANONICAL_SERVER_URL: "https://api.happier.dev" });
+        try {
+            const requestKey = crypto.randomUUID();
+            const create = (termsAcceptance?: { version: "2026-12-06" }) => cloudApp.inject({
+                method: "POST", url: "/v1/teams/create", headers: { "x-test-user-id": owner.id },
+                payload: { v: 1, name: "Cloud team", requestKey, ...(termsAcceptance ? { termsAcceptance } : {}) },
+            });
+            const missing = await create();
+            expect(missing.statusCode).toBe(403);
+            expect(missing.json()).toEqual({ error: "terms_acceptance_required" });
+            expect(await db.team.count({ where: { name: "Cloud team" } })).toBe(0);
+
+            const accepted = await create({ version: "2026-12-06" });
+            expect(accepted.statusCode, accepted.body).toBe(200);
+            expect(await db.accountLegalAcceptance.findMany({ where: { accountId: owner.id } })).toEqual([
+                expect.objectContaining({ accountId: owner.id, termsVersion: "2026-12-06",
+                    acceptedAt: expect.any(Date), context: "team_creation" }),
+            ]);
+            const another = await create();
+            expect(another.statusCode).toBe(200);
+            expect(await db.accountLegalAcceptance.count({ where: { accountId: owner.id } })).toBe(1);
+        } finally { await cloudApp.close(); }
+    });
+
     it("returns the Team's current usage and member attribution to its admins only", async () => {
         const owner = await account();
         const member = await account();

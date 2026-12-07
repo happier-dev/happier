@@ -7,6 +7,9 @@ export type PlansActionInputById = {
     readonly "machines.alwaysOn.enrollment.set": {
         machineId: string;
         enabled: boolean;
+        termsAcceptance?: undefined | {
+            version: '2026-12-06';
+        };
     };
     readonly "deployments.health.monitorPlacement.set": {
         placement: 'disabled';

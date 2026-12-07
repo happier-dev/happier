@@ -47,7 +47,9 @@ import { getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '
 import { refreshHomeGovernanceSnapshot } from '@/sync/engine/home/governance/homeGovernanceEngine';
 import { createTeam, setTeamLogo } from '@/sync/ops/teams/teamOperations';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
-import { t } from '@/text';
+import { t, tLoose } from '@/text';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
@@ -451,7 +453,7 @@ export const TeamCreateScreen = React.memo(function TeamCreateScreen(props: Read
                     setInitialOwner((current) => current?.accountId === initialOwner?.accountId ? null : current);
                 }
             };
-            const outcome = await createTeam({
+            const createParams = {
                 scope: submission.scope,
                 name: nameValidation.name,
                 description: descriptionValidation.description,
@@ -473,7 +475,15 @@ export const TeamCreateScreen = React.memo(function TeamCreateScreen(props: Read
                     }
                 },
                 onApprovalFailed: (code, failure) => explainRefusal(homeDomainFailureFromActionFailure(failure ?? { errorCode: code }, 'teams.create')),
-            });
+            } satisfies Parameters<typeof createTeam>[0];
+            let outcome = await createTeam(createParams);
+            if (outcome.kind === 'failed' && outcome.failure.code === 'terms_acceptance_required') {
+                const accepted = await requestHostedTermsAcceptance(undefined,
+                    tLoose('settingsAccount.nativePassword.cloudTeamTermsConsent'));
+                if (!accepted) return;
+                outcome = await createTeam({ ...createParams,
+                    termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } });
+            }
             if (outcome.kind === 'succeeded') {
                 await commitCreatedTeam(outcome.team);
                 return;

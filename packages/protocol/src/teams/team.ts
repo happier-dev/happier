@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ManagedDefaultsV1Schema, ManagedSessionDefaultsV1Schema } from './managedDefaults.js';
 import { z } from '../zodRuntimePolicy.js';
+import { HostedTermsAcceptanceSchema } from '../auth/hostedTermsAcceptance.js';
 
 import {
   TeamAuthenticationPolicyV1Schema,
@@ -178,6 +179,7 @@ export const TeamCreateInputV1Schema = lazyZodSchema(() => z.strictObject({
   description: z.optional(z.nullable(TeamDescriptionInputV1Schema)),
   initialOwnerAccountId: z.optional(z.string().check(z.minLength(1))),
   requestKey: z.string().check(z.minLength(1), z.maxLength(128)),
+  termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
 }));
 export type TeamCreateInputV1 = z.infer<typeof TeamCreateInputV1Schema>;
 

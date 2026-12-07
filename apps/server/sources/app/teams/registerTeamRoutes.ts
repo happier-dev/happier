@@ -33,6 +33,7 @@ import { readTeamSharedResourcesSummaryInTx } from './sharedResources';
 import { readTeamQuotaSnapshotInTx } from '@/app/plans/planQuotaSnapshot';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { resolveServerFeaturesForGating } from '@/app/features/catalog/serverFeatureGate';
+import { acceptHostedTermsOptInInTx, HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
 
 /**
  * The Team lifecycle transports.
@@ -202,17 +203,29 @@ export function registerTeamRoutes(
     }, async (request, reply) => {
         if (request.validationError) return sendTeamError(reply, "invalid_team_input");
 
-        const result = await inTx(async (tx) => createTeamInTx(tx, {
-            actorAccountId: request.userId,
-            name: request.body.name,
-            description: request.body.description,
-            ...(request.body.initialOwnerAccountId === undefined
-                ? {}
-                : { initialOwnerAccountId: request.body.initialOwnerAccountId }),
-            requestKey: request.body.requestKey,
-            env,
-            authentication: readTeamOperationAuthenticationFromRequest(request, env),
-        }), { isolationLevel: "ReadCommitted" /* Exclusive ordered creation audience precedes Home policy, owner eligibility and dedupe reads. */ });
+        let result: Awaited<ReturnType<typeof createTeamInTx>>;
+        try {
+            result = await inTx(async (tx) => {
+                const created = await createTeamInTx(tx, {
+                    actorAccountId: request.userId,
+                    name: request.body.name,
+                    description: request.body.description,
+                    ...(request.body.initialOwnerAccountId === undefined
+                        ? {}
+                        : { initialOwnerAccountId: request.body.initialOwnerAccountId }),
+                    requestKey: request.body.requestKey,
+                    env,
+                    authentication: readTeamOperationAuthenticationFromRequest(request, env),
+                });
+                if (created.ok) await acceptHostedTermsOptInInTx(tx, {
+                    accountId: request.userId, context: 'team_creation', acceptance: request.body.termsAcceptance, env,
+                });
+                return created;
+            }, { isolationLevel: "ReadCommitted" /* Exclusive ordered creation audience precedes Home policy, owner eligibility and dedupe reads. */ });
+        } catch (error) {
+            if (error instanceof HostedTermsOptInRequiredError) return sendTeamError(reply, 'terms_acceptance_required');
+            throw error;
+        }
         if (!result.ok) return sendTeamError(reply, result.error, result.details);
         return reply.send(result.team);
     });

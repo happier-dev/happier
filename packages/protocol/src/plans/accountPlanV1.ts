@@ -1,6 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { HostedTermsAcceptanceSchema } from '../auth/hostedTermsAcceptance.js';
 import { SupporterKindV1Schema } from './supporterV1.js';
 
 /** Account change entity for the plan and supporter read model. */
@@ -153,6 +154,7 @@ const alwaysOnMachineId = () => z.string().check(z.trim(), z.minLength(1), z.max
 export const AlwaysOnServerEnrollmentSetInputV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: alwaysOnMachineId(),
   enabled: z.boolean(),
+  termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
 }));
 export const AlwaysOnServerEnrollmentSetResultV1Schema = lazyZodSchema(() => z.strictObject({
   ok: z.literal(true),
@@ -162,7 +164,7 @@ export const AlwaysOnServerEnrollmentSetResultV1Schema = lazyZodSchema(() => z.s
 }));
 export const AlwaysOnServerEnrollmentSetFailureV1Schema = lazyZodSchema(() => z.union([
   AlwaysOnLimitFailureV1Schema,
-  z.strictObject({ ok: z.literal(false), error: z.enum(['machine_unavailable', 'plan_config_unavailable']) }),
+  z.strictObject({ ok: z.literal(false), error: z.enum(['machine_unavailable', 'plan_config_unavailable', 'terms_acceptance_required']) }),
 ]));
 
 export const AlwaysOnAddOnSetInputV1Schema = lazyZodSchema(() => z.strictObject({

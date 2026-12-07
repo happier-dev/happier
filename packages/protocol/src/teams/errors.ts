@@ -15,6 +15,7 @@ export const TeamErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'invalid_team_cursor',
   'invalid_team_authentication_policy',
   'team_forbidden',
+  'terms_acceptance_required',
   'team_not_found',
   'teams_unavailable',
   'team_archived',
@@ -179,6 +180,7 @@ export function teamErrorHttpStatusV1(code: TeamErrorCodeV1): 400 | 403 | 404 | 
     case 'invalid_team_authentication_policy':
       return 400;
     case 'team_forbidden':
+    case 'terms_acceptance_required':
     case 'team_seat_required':
     case 'team_authentication_required':
     // Not being a member is a permission answer, not a hidden resource: the

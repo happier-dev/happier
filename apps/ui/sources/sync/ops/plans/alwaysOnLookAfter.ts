@@ -16,6 +16,9 @@ import { getAccountPlanEntry, refreshAccountPlan } from '@/sync/domains/plans/ac
 import { canPurchasePlanHere, openPlanCheckout, supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
 import { isTeamActionApprovalPendingError, runTeamAction, type HomeDomainFailure } from '@/sync/ops/teams/teamActionClient';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
+import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { tLoose } from '@/text';
 
 /**
  * What one Always-On change ("Looked after by", or where a check runs) did. `checkout` means a purchase page opened:
@@ -128,8 +131,16 @@ export async function setMachineLookedAfterByHome(params: Readonly<{
                 addedServer = true;
             }
         }
-        const set = await runTeamAction({ scope, actionId: ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1, approval: 'surface_confirmed',
+        let set = await runTeamAction({ scope, actionId: ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1, approval: 'surface_confirmed',
             input: { machineId, enabled }, outputSchema: AlwaysOnServerEnrollmentSetResultV1Schema });
+        if (enabled && set.kind === 'failed' && set.failure.code === 'terms_acceptance_required') {
+            const accepted = await requestHostedTermsAcceptance(undefined,
+                tLoose('settingsAccount.nativePassword.cloudAlwaysOnTermsConsent'));
+            if (!accepted) return refused(set.failure);
+            set = await runTeamAction({ scope, actionId: ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1, approval: 'surface_confirmed',
+                input: { machineId, enabled, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } },
+                outputSchema: AlwaysOnServerEnrollmentSetResultV1Schema });
+        }
         if (set.kind === 'succeeded') return DONE;
         // The subscription grew, but the Home raises capacity only once its signed webhook lands: a press, not a limit.
         return addedServer && set.failure.code === 'managed_server_limit' ? CAPACITY_PENDING : refused(set.failure);

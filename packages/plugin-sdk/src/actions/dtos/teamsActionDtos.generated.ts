@@ -223,6 +223,9 @@ export type TeamsActionInputById = {
         requestKey: string;
         description?: null | string | undefined;
         initialOwnerAccountId?: string | undefined;
+        termsAcceptance?: undefined | {
+            version: '2026-12-06';
+        };
     };
     readonly "teams.update": {
         v: 1;

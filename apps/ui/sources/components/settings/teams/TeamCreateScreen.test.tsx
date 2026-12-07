@@ -90,6 +90,33 @@ afterEach(() => {
 });
 
 describe('TeamCreateScreen', () => {
+    it('retries the same Cloud Team creation only after the person accepts its specific Terms prompt', async () => {
+        const home = await harness.addHome({ name: 'Cloud', serverUrl: 'https://api.happier.dev',
+            accountId: 'member-cloud', teamsEnabled: true });
+        await harness.selectHomes([home]);
+        harness.answer(home, ELIGIBILITY_PATH, { body: { teamsEnabled: true, createTeam: true, createTeamForChosenAccount: false } });
+        harness.answer(home, TEAM_CREATE_PATH, { select: input => {
+            const body = input as { termsAcceptance?: { version: string } };
+            return body.termsAcceptance?.version === '2026-12-06'
+                ? { body: teamSummaryFixture({ id: 'team-cloud', name: 'Cloud team' }) }
+                : { status: 403, body: { error: 'terms_acceptance_required' } };
+        } });
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.show).mockImplementationOnce((config) => {
+            queueMicrotask(() => (config.props as { onDecision: (accepted: boolean) => void }).onDecision(true));
+            return 'terms-modal';
+        });
+        const screen = await renderCreate();
+        await vi.waitFor(() => expect(screen.findByTestId('teams-create-submit')).not.toBeNull());
+        act(() => screen.changeTextByTestId('teams-create-name', 'Cloud team'));
+        await screen.pressByTestIdAsync('teams-create-submit');
+        await vi.waitFor(() => expect(harness.requestsFor(TEAM_CREATE_PATH)).toHaveLength(2));
+        const [first, retry] = harness.requestsFor(TEAM_CREATE_PATH);
+        expect(first?.input).not.toHaveProperty('termsAcceptance');
+        expect(retry?.input).toMatchObject({ requestKey: (first?.input as { requestKey: string }).requestKey,
+            termsAcceptance: { version: '2026-12-06' } });
+    });
+
     it('keeps the creation draft silently when its native approval is declined', async () => {
         const home = await harness.addHome({ name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'member-a', teamsEnabled: true });
         await harness.selectHomes([home]);

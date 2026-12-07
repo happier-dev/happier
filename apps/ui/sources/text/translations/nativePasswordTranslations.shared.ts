@@ -41,6 +41,8 @@ export const nativePasswordTranslationsEnglish = { en: {
         createAccount: 'Create account',
         cloudTermsSummary: 'Happier provides tools, not a managed service. Except where law requires otherwise, liability is capped at the greater of $100 or fees you paid in the preceding 12 months. Read the Terms for the full conditions and exceptions.',
         cloudTermsConsent: 'I agree to the Happier Cloud Terms of Service and acknowledge the Privacy Policy.',
+        cloudTeamTermsConsent: 'I agree to the Happier Cloud Terms before creating my first Team.',
+        cloudAlwaysOnTermsConsent: 'I agree to the Happier Cloud Terms before enabling Always-On for the first time.',
         cloudTermsRequired: 'Accept the Terms of Service to create your Happier Cloud account.',
         signUpWithEmail: 'Sign up with email',
         accountProtection: 'Account protection',

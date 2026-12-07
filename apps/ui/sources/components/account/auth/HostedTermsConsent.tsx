@@ -17,19 +17,20 @@ export function HostedTermsConsent(props: Readonly<{
     onChange: (checked: boolean) => void;
     showRequired?: boolean;
     testID: string;
+    consentLabel?: string;
 }>) {
     return <View style={styles.group}>
         <Text style={styles.summary}>{tLoose('settingsAccount.nativePassword.cloudTermsSummary')}</Text>
         <HappierPressable
             testID={props.testID}
             accessibilityRole="checkbox"
-            accessibilityLabel={tLoose('settingsAccount.nativePassword.cloudTermsConsent')}
+            accessibilityLabel={props.consentLabel ?? tLoose('settingsAccount.nativePassword.cloudTermsConsent')}
             checked={props.checked}
             onPress={() => props.onChange(!props.checked)}
             style={styles.check}
         >
             <SelectionCheckGlyph state={props.checked ? 'checked' : 'unchecked'} size="compact" />
-            <Text style={styles.label}>{tLoose('settingsAccount.nativePassword.cloudTermsConsent')}</Text>
+            <Text style={styles.label}>{props.consentLabel ?? tLoose('settingsAccount.nativePassword.cloudTermsConsent')}</Text>
         </HappierPressable>
         <View style={styles.links}>
             <TextLinkButton size="meta" label={t('settings.termsOfService')} onPress={() => void openExternalUrl(HAPPIER_TERMS_URL)} />

@@ -9,7 +9,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { t } from '@/text';
 import { HostedTermsConsent } from './HostedTermsConsent';
 
-function TermsAcceptanceModal(props: CustomModalInjectedProps & Readonly<{ onDecision: (accepted: boolean) => void }>) {
+function TermsAcceptanceModal(props: CustomModalInjectedProps & Readonly<{ onDecision: (accepted: boolean) => void; consentLabel?: string }>) {
     const [checked, setChecked] = React.useState(false);
     const [showRequired, setShowRequired] = React.useState(false);
     const finish = (accepted: boolean) => { props.onDecision(accepted); props.onClose(); };
@@ -26,7 +26,8 @@ function TermsAcceptanceModal(props: CustomModalInjectedProps & Readonly<{ onDec
     });
     return <View style={styles.body}>
         <HostedTermsConsent testID="hosted-terms-accept" checked={checked}
-            onChange={(value) => { setChecked(value); setShowRequired(false); }} showRequired={showRequired} />
+            onChange={(value) => { setChecked(value); setShowRequired(false); }} showRequired={showRequired}
+            consentLabel={props.consentLabel} />
     </View>;
 }
 
@@ -36,7 +37,7 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 /** Resolve only after a deliberate click; dismissal and aborted journeys decline. */
-export function requestHostedTermsAcceptance(signal?: AbortSignal): Promise<boolean> {
+export function requestHostedTermsAcceptance(signal?: AbortSignal, consentLabel?: string): Promise<boolean> {
     if (signal?.aborted) return Promise.resolve(false);
     return new Promise((resolve) => {
         let settled = false;
@@ -51,7 +52,7 @@ export function requestHostedTermsAcceptance(signal?: AbortSignal): Promise<bool
         signal?.addEventListener('abort', onAbort, { once: true });
         modalId = Modal.show({
             component: TermsAcceptanceModal,
-            props: { onDecision: settle },
+            props: { onDecision: settle, consentLabel },
             onHostUnmount: () => settle(false),
         });
         if (!modalId) settle(false);

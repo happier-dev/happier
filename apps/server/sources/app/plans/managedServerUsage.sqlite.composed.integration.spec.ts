@@ -27,6 +27,7 @@ it('toggles enrollment through its Machine Action with the configured slot limit
     const fourth = machines[3]!;
     const homeId = `srv_${'e'.repeat(32)}`;
     vi.stubEnv('HAPPIER_SERVER_IDENTITY_ID', homeId);
+    vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://api.happier.dev');
     await db.machine.createMany({ data: machines.map(id => ({ id, accountId: owner.id, metadata: '{}', active: true })) });
     const controller = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, active: true,
         installationId: randomUUID(), installationPublicKey: Buffer.alloc(32, 1),
@@ -71,20 +72,30 @@ it('toggles enrollment through its Machine Action with the configured slot limit
                 expect(plan.offers?.alwaysOn?.managedServers.enrolledMachines).toHaveLength(expected.length);
             };
             await expectEnrollments([]);
-            const set = (machineId: string, enabled: boolean, accountId = owner.id) => app.inject({
+            const set = (machineId: string, enabled: boolean, accountId = owner.id,
+                termsAcceptance?: { version: '2026-12-06' }) => app.inject({
                 method: 'POST', url: '/v1/machines/always-on/enrollment/set',
-                headers: { 'x-test-user-id': accountId }, payload: { machineId, enabled },
+                headers: { 'x-test-user-id': accountId }, payload: { machineId, enabled,
+                    ...(termsAcceptance ? { termsAcceptance } : {}) },
             });
             expect((await set(first, true, outsider.id)).statusCode).toBe(404);
             const free = await set(first, true);
             expect(free.statusCode, free.body).toBe(409);
             expect(free.json()).toMatchObject({ error: 'managed_server_limit', included: 0, current: 0, pricePreview });
             await db.account.update({ where: { id: owner.id }, data: { plan } });
+            const missingTerms = await set(first, true);
+            expect(missingTerms.statusCode).toBe(403);
+            expect(missingTerms.json()).toEqual({ ok: false, error: 'terms_acceptance_required' });
+            await expectEnrollments([]);
             for (const machineId of machines.slice(0, 3)) {
-                const enabled = await set(machineId, true);
+                const enabled = await set(machineId, true, owner.id,
+                    machineId === first ? { version: '2026-12-06' } : undefined);
                 expect(enabled.statusCode, enabled.body).toBe(200);
                 expect(enabled.json()).toEqual({ ok: true, machineId, enabled: true, canControlPower: false });
             }
+            expect(await db.accountLegalAcceptance.findMany({ where: { accountId: owner.id } })).toEqual([
+                expect.objectContaining({ termsVersion: '2026-12-06', context: 'always_on', acceptedAt: expect.any(Date) }),
+            ]);
             await expectEnrollments(machines.slice(0, 3).map(machineId => ({ machineId, canControlPower: false })));
             const { fixture } = await import('../../../../cli/src/plugins/runtime/invocation/actions/managedCustody.testkit');
             const provisioner = fixture().manifest.contributes?.machineProvisioners?.[0];

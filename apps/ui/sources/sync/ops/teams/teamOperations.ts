@@ -11,6 +11,7 @@ import {
     type TeamPolicySetInputV1,
 } from '@happier-dev/protocol/teams';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type {
     TeamAuthenticationPolicyV1,
 } from '@happier-dev/protocol/auth/entry';
@@ -110,6 +111,7 @@ export function createTeam(params: Readonly<{
     description: string | null;
     initialOwnerAccountId?: string;
     requestKey: string;
+    termsAcceptance?: HostedTermsAcceptance;
     /**
      * Receives the created Team once a deferred approval executes. The new
      * Team's id exists only in this answer, so without it an approved creation
@@ -129,6 +131,7 @@ export function createTeam(params: Readonly<{
             description: params.description,
             ...(params.initialOwnerAccountId ? { initialOwnerAccountId: params.initialOwnerAccountId } : {}),
             requestKey: params.requestKey,
+            ...(params.termsAcceptance ? { termsAcceptance: params.termsAcceptance } : {}),
         },
         ...(params.onApprovalSucceeded ? { onApprovalSucceeded: params.onApprovalSucceeded } : {}),
         ...(params.onApprovalFailed ? { onApprovalFailed: params.onApprovalFailed } : {}),
