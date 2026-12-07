@@ -907,10 +907,12 @@ commit for UI, CLI, and server and publishes one combined verdict with the exact
 SHA and elapsed times. On the P03 worker pool, UI uses nl1, CLI uses mac3-linux,
 server uses nl3's existing worktree, and the independent packages backlog uses
 mac-host. If a pinned worker cannot judge that tree, its scope is incomplete.
-A newer HEAD starts the next app round. App and package verdict alerts about a
-commit older than 30 minutes are informational. The compiler row count stays
-exact, and the board collapses downstream TS6305 rows into the captured
-producer diagnostic where available.
+A newer HEAD starts the next app round. Rolling verdicts for commits older
+than 30 minutes are informational. The board posts each kind, commit, and
+diagnostic set once. Incomplete checks go to ROLLING-CHECKS-1207, while
+verified code failures reach P03 ORCH and the owning lane when known. The
+compiler row count stays exact, and the board collapses downstream TS6305
+rows into the first captured producer diagnostic where available.
 
 The packages follower releases superseded work through the SSH custody pipe and
 starts at the latest HEAD. An incomplete attempt retains the last judged
@@ -928,7 +930,7 @@ The report includes the failure diagnostic and omits progress and resource metri
 Findings reach the author when an exact parent replay verifies the introducing
 commit. Historical broad probes appear as `BROAD-PROBE` rows. If a probe cannot
 verify attribution, the rolling verifier records the checked HEAD verdict
-and alerts P03 ORCH and Systemic with the current failure and comparison base.
+and reports the confirmed failure with its comparison base.
 The runtime entry-load pass publishes an exact failed HEAD before replaying
 its ancestors. If HEAD moves, attribution yields to the newer runtime pass.
 Before and after the ref update are separate verdicts.
@@ -939,8 +941,8 @@ on its own Git tree, even if later source-only commits have landed. When several
 test-changing commits accumulate, the worker checks the changed tests that still
 exist at the newest HEAD. The verdict records the checked tree. A coalesced
 failure is routed to a test author only if it also fails on that author's exact
-test-changing commit. The rolling log and P03 board name the worker in
-INCOMPLETE reports for configuration, collection, and suite setup failures.
+test-changing commit. Worker refusals and configuration, collection, and
+suite setup failures are reported as INCOMPLETE with the worker identified.
 A batch can report both RED test outcomes and INCOMPLETE worker checks. The
 worker checks each Vitest file through its owning config and project.
 

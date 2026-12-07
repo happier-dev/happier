@@ -8,6 +8,7 @@ import { runCommand, exitWithCommandResult } from '../../apps/stack/scripts/util
 import { coerceHappyMonorepoRootFromPath } from '../../apps/stack/scripts/utils/paths/paths.mjs';
 import { readWorkspaceTypecheckSources } from './workspaceSourceTypecheck.mjs';
 import { collectPackageBuildOutputTargets, isPackageBuildDistOutputTarget } from './packageBuildOutputTargets.mjs';
+import { CompilerDiagnosticOutsideRepositoryError, compilerDiagnosticFromLine } from '../testing/lib/compilerBaseline.mjs';
 
 function workspaceDeclarationPackageNames(repoDir, graph, workspaceImports, importsFromProjectRoots) {
   const names = [];
@@ -30,6 +31,21 @@ function workspaceDeclarationPackageNames(repoDir, graph, workspaceImports, impo
   return names;
 }
 
+function firstDeclarationDiagnostic(output, packageDir, repoDir) {
+  if (!packageDir) return undefined;
+  for (const line of output.split(/\r?\n/u)) {
+    try {
+      const diagnostic = compilerDiagnosticFromLine(line, packageDir, repoDir);
+      if (diagnostic && diagnostic.code !== 6305) {
+        const { message, ...location } = diagnostic;
+        return { ...location, text: message };
+      }
+    } catch (error) {
+      if (!(error instanceof CompilerDiagnosticOutsideRepositoryError)) throw error;
+    }
+  }
+}
+
 /** Consumers of published declarations share the package owner's verified
  * receipts, emission and staging. The compiler's own project declarations
  * retain their private output paths. */
@@ -45,7 +61,9 @@ export async function prepareWorkspaceTypecheckDeclarations(componentDir, {
   }
   const names = graph ? workspaceDeclarationPackageNames(repoDir, graph, workspaceImports, importsFromProjectRoots) : [];
   const failed = [];
-  const failure = (status, projects) => ({ ok: false, failure: { step: 'declaration-emission', status, projects } });
+  const failure = (status, projects, diagnostics) => ({ ok: false, failure: {
+    step: 'declaration-emission', status, projects, ...(diagnostics.length ? { diagnostics } : {}),
+  } });
   let built = [];
   // Finite projects already observed their workspace imports during derivation.
   // The publisher still prepares every dependency required by those packages.
@@ -62,11 +80,17 @@ export async function prepareWorkspaceTypecheckDeclarations(componentDir, {
           if (reason === 'failed') failed.push(packageName);
         },
       });
-      if (result.stalePackages?.length) return failure(1, result.stalePackages.map(({ packageName }) => packageName));
+      if (result.stalePackages?.length) {
+        const projects = result.stalePackages.map(({ packageName }) => packageName);
+        const diagnostics = result.stalePackages.map(({ packageName, diagnosticSummary }) =>
+          firstDeclarationDiagnostic(diagnosticSummary ?? '', graph.packageDirsByName.get(packageName), repoDir)).filter(Boolean);
+        return failure(1, projects, diagnostics);
+      }
       built = result.built;
     } catch (error) {
       if (!(error instanceof WorkspacePackageBuildError) || error.code !== 'EEXIT' || error.cause?.signal) throw error;
-      return failure(error.cause?.exitCode ?? 1, failed);
+      return failure(error.cause?.exitCode ?? 1, failed,
+        [firstDeclarationDiagnostic(error.message, graph.packageDirsByName.get(failed.at(-1)), repoDir)].filter(Boolean));
     }
   }
   return { ok: true, built, declarations: built.filter(name => names.includes(name)), elapsedMs: Math.round(performance.now() - started) };

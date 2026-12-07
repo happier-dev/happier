@@ -186,7 +186,7 @@ test('the rolling HEAD typecheck coalesces commits, bisects only when red, and a
   assert.deepEqual(red.attributions.map(entry => [entry.commit, entry.rows.map(row => `${row.file}:${row.line}:TS${row.code}`)]),
     [[c2, ['packages/leaf/src/index.ts:3:TS2322']]]);
   assert.equal(posts.length, 1, 'one URGENT for the introducing commit');
-  assert.match(posts[0], /^### \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC — P03-COMMIT-CHECKS → LANE-TRAILER — URGENT — /mu);
+  assert.match(posts[0], /^### \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC — P03-COMMIT-CHECKS → LANE-TRAILER, P03 ORCH — URGENT — /mu);
   assert.match(posts[0], new RegExp(c2.slice(0, 11)));
   assert.match(posts[0], /Rolling typecheck.*packages\/leaf\/src\/index\.ts/u);
   assert.match(posts[0], /TS2322 Type number is not assignable to type string\./u);
@@ -1800,6 +1800,7 @@ cd "$HOME" || exit
 exec /bin/bash -c "$2"
 `, 0o755);
   await extractWorkerTools(source, repo);
+  await write('scripts/board/postBoardEntry.mjs', readFileSync(join(source, 'scripts/board/postBoardEntry.mjs')));
   await write('scripts/workspaces/commitPackageTypecheck.mjs', readFileSync(join(source, 'scripts/workspaces/commitPackageTypecheck.mjs')));
   await write('scripts/testing/lib/testFileNames.mjs', readFileSync(join(source, 'scripts/testing/lib/testFileNames.mjs')));
   if (!verifyCompiler) {
@@ -1986,7 +1987,7 @@ test('changed test needs the missing hunk', () => assert.equal(value, true));
   assert.match(ledger, new RegExp(`CHANGED-TESTS-RED .*head=${red}.*base=${sha}`, 'u'));
   assert.match(ledger, /changedAssertion\.test\.mjs/u);
   const board = readFileSync(join(repo, BOARD_PATH), 'utf8');
-  assert.match(board, new RegExp(`FIXTURE-OWNER — URGENT — Changed tests RED at ${red.slice(0, 11)}`, 'u'));
+  assert.match(board, new RegExp(`FIXTURE-OWNER, P03 ORCH — URGENT — Changed tests RED at ${red.slice(0, 11)}`, 'u'));
   assert.equal(readFileSync(join(repo, implementation), 'utf8'), 'export const value = true;\n');
 
   const secondPath = 'scripts/workspaces/anotherAssertion.test.mjs';
@@ -2043,8 +2044,50 @@ console.log('HAPPIER_ROLLING_CHANGED_TESTS ' + JSON.stringify({ tree, rows }));
   const posts = readFileSync(join(repo, BOARD_PATH), 'utf8').split(/(?=^### )/mu);
   assert.match(posts.find(post => post.includes('Changed tests RED')) ?? '', /FIXTURE-OWNER[^\n]*RED[\s\S]*realFailure/u);
   const fault = posts.find(post => post.includes('Changed tests INCOMPLETE')) ?? '';
-  assert.match(fault, /Systemic[^\n]*INCOMPLETE[\s\S]*test-worker[\s\S]*Generated client missing/u);
+  assert.match(fault, /ROLLING-CHECKS-1207 — HOLD[^\n]*INCOMPLETE[\s\S]*test-worker[\s\S]*Generated client missing/u);
   assert.doesNotMatch(fault, /FIXTURE-OWNER|realFailure/u);
+});
+
+test('rolling changed tests publish one INFO for each historical worker refusal and never call it RED', { skip: process.platform === 'win32' }, async t => {
+  const { repo, state, bin, write, git } = await exactTreeWorkerFixture(t, { verifyCompiler: false });
+  const file = 'scripts/workspaces/affected.test.mjs';
+  await write(file, 'export {};\n');
+  git('add', '--', file);
+  const old = new Date(Date.now() - 31 * 60_000).toISOString();
+  execFileSync('git', ['commit', '-qm', 'Commit an affected test'], {
+    cwd: repo, env: { ...process.env, GIT_AUTHOR_DATE: old, GIT_COMMITTER_DATE: old },
+  });
+  const checked = git('rev-parse', 'HEAD');
+  await write(BOARD_PATH, '# Fixture board\n');
+  const worker = 'refused-worker.mjs';
+  const entry = fileURLToPath(new URL('./commitPackageTypecheck.mjs', import.meta.url));
+  const env = { ...process.env, GIT_SSH_VARIANT: 'ssh', PATH: `${bin}:${process.env.PATH}`, HAPPIER_COMMIT_TYPECHECK_DIR: state,
+    FIXTURE_CHANGED_TEST_WORKER_RESULT: join(repo, worker) };
+  delete env.NODE_TEST_CONTEXT;
+  for (const [message, status] of [
+    ['COMMIT_GATE_DISK_LOW: /var/tmp/fixture has 1 bytes available; requires 2', 0],
+    ['[preferred-execution] heavyweight admission refused (HSTACK_ADMISSION_UNAVAILABLE)', 76],
+    ['ssh: connect to host test-worker: Connection refused', 255],
+  ]) {
+    await write(worker, `
+const { tree, files } = JSON.parse(process.env.HAPPIER_ROLLING_TEST_REQUEST);
+console.error(${JSON.stringify(message)});
+if (${status} === 0) console.log('HAPPIER_ROLLING_CHANGED_TESTS ' + JSON.stringify({
+  tree, rows: files.map(file => ({ file, status: 'fail', detail: 'Vitest failed in vitest.integration.config.ts.' })),
+}));
+process.exitCode = ${status};
+`);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const run = spawnSync(process.execPath, [entry, '--rolling-changed-tests'], { cwd: repo, env, encoding: 'utf8' });
+      assert.equal(run.status, 75, run.stderr);
+    }
+  }
+  const board = readFileSync(join(repo, BOARD_PATH), 'utf8');
+  assert.equal(board.split('— INFO — Changed tests INCOMPLETE').length - 1, 3);
+  assert.equal(board.split('→ ROLLING-CHECKS-1207 — INFO').length - 1, 3);
+  assert.ok(board.includes(checked));
+  assert.match(board, /test-worker[^\n]*not run/u);
+  assert.doesNotMatch(board, /Changed tests RED|→ P03 ORCH/u);
 });
 
 test('an exact-tree worker reads the Git payload even when the source mirror cannot flush', { skip: process.platform === 'win32' }, async t => {
@@ -2308,7 +2351,7 @@ test('rolling runtime loads publish one stall and recovery across newer HEADs', 
   assert.equal(await run(first, 'worker lost its connection'), 75);
   assert.equal(await run(second, 'worker lost its connection'), 75);
   assert.equal(posted.length, 1);
-  assert.match(posted[0], /URGENT — Runtime entry-load verdict stalled/u);
+  assert.match(posted[0], /ROLLING-CHECKS-1207 — HOLD — Runtime entry-load verdict stalled/u);
   assert.ok(posted[0].includes(first));
   assert.match(posted[0], /Backlog at onset: 2 commits/u);
   assert.equal(readRollingRuntimeEntryVerdict({ repo, env }).revision, anchor);
@@ -2390,7 +2433,7 @@ test('rolling runtime loads confirm the introducing commit, notify its lane once
   assert.equal(await run(green), 0);
   assert.equal(await run(next), 10);
   assert.deepEqual(checked.slice(1), [[green, next], [red, red], [green, green]]);
-  assert.match(posted[0], /Fixture Lane, Systemic — URGENT/u);
+  assert.match(posted[0], /Fixture Lane, P03 ORCH — URGENT/u);
   assert.ok(posted[0].includes(red));
   assert.deepEqual(readRollingRuntimeEntryVerdict({ repo, env }), { revision: next, base: green, status: 'RED', culprit: red });
   assert.equal(await run(next), 10);
@@ -2416,7 +2459,7 @@ test('the first rolling probe attributes an inherited runtime failure to its act
   const status = await rollingRuntimeEntryLoads({ repo, head, env, probe, log: () => {}, post: entry => posted.push(entry) });
   assert.equal(status, 10);
   assert.equal(readRollingRuntimeEntryVerdict({ repo, env }).culprit, red);
-  assert.match(posted[0], /Registration Lane, Systemic — URGENT/u);
+  assert.match(posted[0], /Registration Lane, P03 ORCH — URGENT/u);
   assert.equal(posted[0].includes(parent), false);
 });
 
@@ -2983,4 +3026,19 @@ test('a rolling app round pins all app verdicts and reports their combined diagn
   assert.match(posts[0], /RED/u);
   assert.equal(posts[0].match(/TS2322/g)?.length, 1);
   assert.doesNotMatch(posts[0], /TS6305/u);
+
+  const firstDiagnostic = { file: 'packages/protocol/src/discussions/actions.ts', line: 411, column: 14,
+    code: 7056, text: 'Inferred type cannot be serialized' };
+  await rollingAppTypecheckRound({
+    repo, env, revision: git('rev-parse', 'HEAD'), post: text => posts.push(text), log: () => {},
+    remoteForScope: () => async (_tree, [dir]) => {
+      const rows = new Map([[dir, null]]);
+      rows.failures = new Map([[dir, 'compiler-input-incomplete']]);
+      rows.failureDetails = new Map([[dir, `[typecheck-declaration-failure] ${JSON.stringify({ diagnostics: [firstDiagnostic] })}`]]);
+      return rows;
+    },
+  });
+  assert.match(posts[1], /INCOMPLETE/u);
+  assert.equal(posts[1].match(/TS7056/g)?.length, 1);
+  assert.match(posts[1], /packages\/protocol\/src\/discussions\/actions\.ts:411/u);
 });

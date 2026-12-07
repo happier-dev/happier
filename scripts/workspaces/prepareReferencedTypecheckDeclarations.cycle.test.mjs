@@ -1,3 +1,4 @@
+// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -120,4 +121,19 @@ test('typechecks and runtime preparation share the canonical mapped declaration 
   assert.ok(existsSync(join(packageDir, 'dist/retired.js')), 'running consumers can still load their prior runtime graph');
   assert.match(declaration(), /sourceMappingURL=index\.d\.ts\.map/);
   assert.deepEqual((await runtime()).built, [], 'typecheck publishes the current package through the same owner');
+
+  const manifest = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'));
+  manifest.scripts.build = 'node src/refuse.mjs';
+  write('packages/example/package.json', manifest);
+  write('packages/example/src/refuse.mjs', `
+console.error("generated.ts(1,1): error TS6305: missing declaration");
+console.error("src/index.ts(1,14): error TS7056: First real emit diagnostic");
+console.error("src/index.ts(2,14): error TS7056: Second real emit diagnostic");
+process.exitCode = 1;
+`);
+  const failed = await typecheck();
+  assert.equal(failed.ok, false);
+  assert.deepEqual(failed.failure.diagnostics, [{
+    file: 'packages/example/src/index.ts', line: 1, column: 14, code: 7056, text: 'First real emit diagnostic',
+  }]);
 });

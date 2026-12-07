@@ -51,6 +51,21 @@ test('accepts a directed informational rolling verdict without an action address
   assert.ok((await fs.readFile(board, 'utf8')).includes(entry));
 });
 
+test('a rolling verdict key is published only once, including after rotation', async t => {
+  const { directory, board, entryFile } = await fixture(t);
+  const entry = (time, kind, digest) => `### 2026-11-02 ${time} UTC — P03-COMMIT-CHECKS → ROLLING-CHECKS-1207 — ${kind} — Worker verdict\n\n- One row.\n\n<!-- rolling-verdict:${digest} -->\n`;
+  const repeated = path.join(directory, 'repeated.md');
+  const same = 'a'.repeat(64);
+  await fs.writeFile(entryFile, entry('12:00', 'HOLD', same));
+  await fs.writeFile(repeated, entry('13:00', 'INFO', same));
+  await Promise.all([postBoardEntry(board, entryFile), postBoardEntry(board, repeated)]);
+  assert.equal((await fs.readFile(board, 'utf8')).split('— Worker verdict').length - 1, 1);
+  await fs.writeFile(entryFile, entry('14:00', 'INFO', 'b'.repeat(64)));
+  await postBoardEntry(board, entryFile, { rotateBefore: '2026-11-02T13:30:00Z' });
+  await postBoardEntry(board, repeated);
+  assert.equal((await fs.readFile(board, 'utf8')).split('— Worker verdict').length - 1, 1);
+});
+
 async function fixture(t, contents = header + newPost + oldPost) {
   const directory = await fs.mkdtemp(path.join(tmpdir(), 'board-writer-'));
   const previousCwd = process.cwd();

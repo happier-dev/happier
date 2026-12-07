@@ -511,6 +511,14 @@ export async function postBoardEntry(board, entryFile, { rotateBefore, repo = re
   const release = await acquireLock(lockPath);
   try {
     const current = await fs.readFile(boardPath);
+    const text = entry.toString('utf8');
+    const verdictKey = /^<!-- rolling-verdict:[a-f0-9]{64} -->\s*$/mu.exec(text)?.[0].trim();
+    if (verdictKey && parseBoardHeading(text.split('\n')[0])?.sender === 'P03-COMMIT-CHECKS') {
+      if (current.includes(verdictKey)) return;
+      for (const archive of await liveBoardArchives(boardPath, 0)) {
+        if ((await fs.readFile(archive)).includes(verdictKey)) return;
+      }
+    }
     if (oncePerUtcDay) {
       const [post, ...others] = readBoardHeadings(entry.toString('utf8'));
       if (!post || others.length) throw new Error('A daily board post must have exactly one heading');
