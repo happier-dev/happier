@@ -111,6 +111,13 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
     renameSync(draft, join(queue, name));
     ticket.dir = join(queue, name);
   };
+  const reservePriorityTurn = () => {
+    if (ticket.name === ticket.priorityName) return;
+    writeFileSync(join(ticket.dir, 'writer'), JSON.stringify({ repo, ref: scopeRef, restoresHead: true }));
+    renameSync(ticket.dir, join(queue, ticket.priorityName));
+    ticket.name = ticket.priorityName;
+    ticket.dir = join(queue, ticket.name);
+  };
   const leaveQueue = () => {
     if (!ticket) return;
     const { dir, fd } = ticket;
@@ -196,10 +203,19 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
               break;
             }
             // An affected preparation can take as long as the initial check.
-            // Release both locks before rechecking, then compare again.
+            // Give other writers one retry window, then reserve a turn to converge.
+            if (yielded) reservePriorityTurn();
             closeSync(lock);
             lock = undefined;
             lockedAt = undefined;
+            if (yielded) {
+              for (let ahead; (ahead = pendingPredecessor());) await pruneTicket(ahead, true);
+              console.error('commit gate: prepared ref moved again; priority recheck before publication');
+              // Keep collecting reuse inputs during the priority preparation.
+              prepared = await plan({ writerPriority: true, previous: prepared, offQueue: true });
+              continue;
+            }
+            yielded = true;
             leaveQueue();
             console.error('commit gate: prepared ref moved; checking the new basis off queue');
             prepared = await withOffQueuePreparationSlot(repo, async () =>
@@ -208,13 +224,8 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
             continue;
           }
           prepared = refresh && await refresh(prepared, head);
-          if (!prepared && yielded && refresh && ticket.name !== ticket.priorityName) {
-            // Reserve a publication turn after the one off-queue retry.
-            writeFileSync(join(ticket.dir, 'writer'), JSON.stringify({ repo, ref: scopeRef, restoresHead: true }));
-            renameSync(ticket.dir, join(queue, ticket.priorityName));
-            ticket.name = ticket.priorityName;
-            ticket.dir = join(queue, ticket.name);
-          }
+          // Reserve a publication turn after the one off-queue retry.
+          if (!prepared && yielded && refresh) reservePriorityTurn();
         }
         if (!plan || prepared) break;
       }

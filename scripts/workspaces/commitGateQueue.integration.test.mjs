@@ -125,44 +125,60 @@ test('the controller runs at most two off-queue preparations per repository',
     }
   });
 
-test('a packet with affected off-queue preparation leaves publication available during its recheck',
+test('an affected off-queue writer reserves publication after one stale retry',
   { skip: !hasFlock, timeout: 10_000 }, async t => {
     const { git, start } = await writerFixture(t);
-    const entered = Promise.withResolvers();
-    const release = Promise.withResolvers();
-    const refreshing = Promise.withResolvers();
-    const releaseRefresh = Promise.withResolvers();
-    let attempts = 0;
-    const slow = start(1, () => {
-      attempts++;
-      entered.resolve();
-      return release.promise;
-    }, {
+    const initial = Promise.withResolvers();
+    const releaseInitial = Promise.withResolvers();
+    const offQueueRetry = Promise.withResolvers();
+    const releaseRetry = Promise.withResolvers();
+    const priority = Promise.withResolvers();
+    const releasePriority = Promise.withResolvers();
+    let retries = 0;
+    const slow = start(3, undefined, {
       prepareBeforeQueue: true,
-      async refresh(_prepared, head, { fastOnly, lockHeld = true } = {}) {
-        if (fastOnly) return;
-        assert.equal(lockHeld, false);
-        refreshing.resolve();
-        await releaseRefresh.promise;
+      async plan({ writerPriority, offQueue }) {
+        const head = git('rev-parse', 'HEAD');
+        if (writerPriority) {
+          priority.resolve({ head, offQueue });
+          await releasePriority.promise;
+        } else {
+          initial.resolve();
+          await releaseInitial.promise;
+        }
+        return { head };
+      },
+      async refresh(_prepared, head, { lockHeld = true } = {}) {
+        if (lockHeld) return;
+        if (++retries === 1) {
+          offQueueRetry.resolve();
+          await releaseRetry.promise;
+        }
         return { head };
       },
     });
-    await entered.promise;
-    const short = start(2);
     let following;
     try {
-      assert.equal(await Promise.race([short, delay(2_000, 'blocked', { ref: false })]), 2);
-      release.resolve();
-      await refreshing.promise;
-      following = start(3);
-      assert.equal(await Promise.race([following, delay(2_000, 'blocked', { ref: false })]), 3);
+      await initial.promise;
+      assert.equal(await start(1), 1);
+      releaseInitial.resolve();
+      await offQueueRetry.promise;
+      assert.equal(await start(2), 2);
+      releaseRetry.resolve();
+      assert.deepEqual(await Promise.race([priority.promise, slow.then(() => 'published without priority')]),
+        { head: git('rev-parse', 'HEAD'), offQueue: true });
+      const followingReady = Promise.withResolvers();
+      following = start(4, followingReady.resolve);
+      await followingReady.promise;
+      assert.equal(git('log', '-1', '--format=%s'), 'writer 2');
     } finally {
-      release.resolve();
-      releaseRefresh.resolve();
-      await Promise.all([slow, short, following]);
+      releaseInitial.resolve();
+      releaseRetry.resolve();
+      releasePriority.resolve();
+      await Promise.all([slow, following]);
     }
-    assert.equal(attempts, 1);
-    assert.equal(git('log', '-3', '--reverse', '--format=%s'), 'writer 2\nwriter 3\nwriter 1');
+    assert.equal(retries, 1);
+    assert.equal(git('log', '-4', '--reverse', '--format=%s'), 'writer 1\nwriter 2\nwriter 3\nwriter 4');
   });
 
 test('a stale priority writer lets disjoint writers publish during a full recheck',
