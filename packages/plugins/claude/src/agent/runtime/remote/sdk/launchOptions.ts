@@ -38,7 +38,7 @@ export function buildClaudeSdkQueryLaunchOptions(params: ClaudeAgentSdkTurnOpera
         launchEnv: params.launchEnv,
         cwd: params.directory,
         skillOverrides: state.skillOverrides,
-        mcpToolPolicy: params.mcpToolPolicy, helperModelEnv: params.helperModelEnv,
+        mcpToolPolicy: params.mcpToolPolicy, providerSettingsEnv: params.providerSettingsEnv,
         allowedTools: params.allowedTools, unlistedTools: params.unlistedTools,
     });
     const settingsJson = args.includes('--settings') ? args[args.indexOf('--settings') + 1]

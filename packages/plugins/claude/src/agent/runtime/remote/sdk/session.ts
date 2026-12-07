@@ -144,7 +144,7 @@ import { isClaudePrimaryNativeActivity } from '../../nativeActivity.js';
 import { buildClaudeHookSettingsOverlay } from '../../../hooks/settings.js';
 import type { ClaudeSettingSourceV2 } from '@happier-dev/protocol/agents/claude/settings-policy';
 import { readClaudeNativeCommands } from '../../../transcripts/nativeCommands.js';
-import { resolveClaudeLaunchSettingsOverlayArgs, type ClaudeHelperModelEnv } from '../../launchSettings.js';
+import { resolveClaudeLaunchSettingsOverlayArgs, type ClaudeProviderSettingsEnv } from '../../launchSettings.js';
 import { buildClaudePluginDirArgs } from '../../pluginDirArgs.js';
 import { buildClaudeEffortCliArgs } from '../../reasoningEffort.js';
 import { buildClaudePermissionModeArgs, mapToClaudePermissionMode, type ClaudeProviderPermissionMode } from '../../permissionMode.js';
@@ -769,7 +769,7 @@ export type ClaudeAgentSdkTurnOperationsParams = Readonly<{
     permissionEngine?: ClaudePermissionEngine;
     directory: string;
     launchEnv: Readonly<Record<string, string>>;
-    helperModelEnv?: ClaudeHelperModelEnv;
+    providerSettingsEnv?: ClaudeProviderSettingsEnv;
     advancedOptions?: ClaudeRemoteAdvancedOptions;
     settingSources?: readonly ClaudeSettingSourceV2[];
     permissionMode: string;
@@ -2620,7 +2620,7 @@ export function createClaudeAgentSdkTurnOperations(
                             ? { ultracode: true } : {},
                         workspaceWrites: currentWorkspaceWrites,
                         nativeSandbox: params.nativeSandbox,
-                        helperModelEnv: params.helperModelEnv,
+                        providerSettingsEnv: params.providerSettingsEnv,
                         allowedTools: noToolsLaunchOptions?.allowedTools ?? params.allowedTools,
                         unlistedTools: noToolsLaunchOptions?.unlistedTools ?? params.unlistedTools,
                     }), message => params.ctx.logger.warn(message), ['--settings']);

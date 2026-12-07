@@ -217,7 +217,7 @@ export async function openClaudeNativeUnifiedTerminalSession(
     skills: input.request.skills,
     mcpToolPolicy: input.request.mcpToolPolicy,
     mcpServers: input.request.mcpServers,
-    helperModelEnv: launchSettings.helperModelEnv,
+    providerSettingsEnv: launchSettings.providerSettingsEnv,
     settingSources: launchSettings.settingSources,
     supportsEffort: input.supportsEffort === true,
     supportsSystemPromptSnapshotOff: input.supportsSystemPromptSnapshotOff === true,

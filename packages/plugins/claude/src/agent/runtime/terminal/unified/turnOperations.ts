@@ -40,7 +40,7 @@ import { createClaudeRuntimeActivityPublisher } from '../../shared/runtimeActivi
 import { resolveClaudeUnifiedTerminalResponseLocations } from '@happier-dev/protocol/agents/claude/settings-policy';
 import type { ClaudeSettingSourceV2 } from '@happier-dev/protocol/agents/claude/settings-policy';
 import { readClaudeNativeCommands } from '../../../transcripts/nativeCommands.js';
-import { buildClaudeSettingSourcesArgs, resolveClaudeLaunchSettingsOverlayArgs, type ClaudeHelperModelEnv } from '../../launchSettings.js';
+import { buildClaudeSettingSourcesArgs, resolveClaudeLaunchSettingsOverlayArgs, type ClaudeProviderSettingsEnv } from '../../launchSettings.js';
 import { buildClaudePluginDirArgs } from '../../pluginDirArgs.js';
 import { randomUUID } from 'node:crypto';
 import { resolveClaudeTerminalHostDisposeIntent } from './terminalHostDisposeIntent.js';
@@ -408,7 +408,7 @@ export type ClaudeUnifiedTerminalTurnOperationsParams = Readonly<{
   idleCompaction?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionOpenRequest['idleCompaction'];
   mcpToolPolicy?: Readonly<Record<string, AgentSessionMcpToolPolicy>>;
   mcpServers?: Readonly<Record<string, unknown>>;
-  helperModelEnv?: ClaudeHelperModelEnv;
+  providerSettingsEnv?: ClaudeProviderSettingsEnv;
   settingSources?: readonly ClaudeSettingSourceV2[];
   supportsEffort?: boolean;
   supportsSystemPromptSnapshotOff?: boolean;
@@ -2027,8 +2027,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
       throw new Error(`Claude unified terminal host unavailable: ${resolution.reason}`);
     }
     // Ultracode and the statusline forwarder ride ONE --settings overlay (Claude Code keeps
-    // only the FIRST --settings). The overlay value is secret-free: the forwarder reads the
-    // hook secret from its 0600 secret file, never from the command line.
+    // only the FIRST --settings). The forwarder reads its own hook secret from its
+    // protected file. The merged overlay is materialized before it reaches argv.
     const allowed = machineAllowedModes;
     const disableBypass = allowed !== undefined && !allowed.includes('yolo');
     const settingsOverlay: Record<string, unknown> = {
@@ -2079,7 +2079,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
         idleCompaction: params.idleCompaction,
         workspaceWrites: launchWorkspaceWrites,
         nativeSandbox: params.nativeSandbox,
-        helperModelEnv: params.helperModelEnv,
+        providerSettingsEnv: params.providerSettingsEnv,
         allowedTools: params.allowedTools,
         unlistedTools: params.unlistedTools,
       }), params.launchIntent ?? { kind: 'new_session' }), message => params.ctx.logger.warn(message), ['--settings']);

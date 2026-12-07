@@ -218,22 +218,25 @@ describe('resolveClaudeNativeLaunchSettings', () => {
   });
 
   it.each([null, 'https://external.example.test'])(
-    'extracts only helper pins from the existing managed launch environment for %s',
+    'protects admitted routing for %s and pins managed helper models',
     async (normalizedUrl) => {
       const result = await resolveClaudeNativeLaunchSettings({
         settings: { get: () => null, snapshot: async () => ({ values: {} }) },
         launchEnv: {
           ANTHROPIC_DEFAULT_HAIKU_MODEL: 'managed-helper',
-          ANTHROPIC_AUTH_TOKEN: 'never-copy-to-settings',
+          ANTHROPIC_AUTH_TOKEN: 'selected-provider-token',
         },
         includeAdvancedOptions: false,
         providerBinding: {
           upstream: { protocol: 'anthropic', normalizedUrl, credential: 'apiKey' },
         },
       });
-      expect(result.helperModelEnv).toEqual(normalizedUrl === null
-        ? { ANTHROPIC_DEFAULT_HAIKU_MODEL: 'managed-helper' }
-        : undefined);
+      expect(result.providerSettingsEnv).toMatchObject({
+        ANTHROPIC_AUTH_TOKEN: 'selected-provider-token',
+        ANTHROPIC_API_KEY: '',
+      });
+      expect(result.providerSettingsEnv?.ANTHROPIC_DEFAULT_HAIKU_MODEL)
+        .toBe(normalizedUrl === null ? 'managed-helper' : undefined);
     },
   );
 
@@ -241,7 +244,7 @@ describe('resolveClaudeNativeLaunchSettings', () => {
     'keeps managed helper pins in one scoped settings overlay without changing definitions for %s',
     (interactionKind) => {
       const definitions = { reviewer: { description: 'Review changes', model: 'explicit-full-model-id', prompt: 'Review carefully' } };
-      const helperModelEnv = {
+      const providerSettingsEnv = {
         ANTHROPIC_DEFAULT_HAIKU_MODEL: 'selected-model',
         ANTHROPIC_DEFAULT_SONNET_MODEL: 'explicit-default',
         ANTHROPIC_DEFAULT_OPUS_MODEL: 'selected-model',
@@ -253,11 +256,11 @@ describe('resolveClaudeNativeLaunchSettings', () => {
         interactionKind,
         permissionMode: 'default',
         launchSettings: {},
-        helperModelEnv,
+        providerSettingsEnv,
       });
       expect(args.filter((arg) => arg === '--settings')).toHaveLength(1);
       const settings = JSON.parse(args[args.indexOf('--settings') + 1] ?? '{}');
-      expect(settings.env).toEqual({ ...helperModelEnv, UNRELATED: 'preserved' });
+      expect(settings.env).toEqual({ ...providerSettingsEnv, UNRELATED: 'preserved' });
       expect(JSON.parse(args[args.indexOf('--agents') + 1] ?? '{}')).toEqual(definitions);
     },
   );

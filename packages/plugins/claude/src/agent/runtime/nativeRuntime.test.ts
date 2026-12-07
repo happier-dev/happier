@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
@@ -467,13 +467,20 @@ describe('createClaudeNativeRuntime', () => {
       ANTHROPIC_DEFAULT_SONNET_MODEL: 'gateway-selected',
       ANTHROPIC_DEFAULT_OPUS_MODEL: 'gateway-strongest',
     };
+    const admittedUpstreamEnv = {
+      ANTHROPIC_BASE_URL: 'http://127.0.0.1:3100',
+      ANTHROPIC_API_KEY: 'test-selected-provider-key',
+    };
     const modelId = nativeModel ?? 'gateway-selected';
     const options: NonNullable<AgentSessionOpenRequest['configuration']>['options'] = nativeModel
       ? { reasoning_effort: { value: nativeEffort ?? 'low', updatedAtMs: 0 } } : {};
     const session = await runtime.sessions.open({
       kind: 'resume', sessionId: 'selected-session', cwd: '/tmp/claude-project', providerSessionId: 'provider-claude',
       runtimeDescriptorV1: selected.runtimeDescriptorV1,
-      launchEnvironment: { values: helperPins, unset: [] },
+      launchEnvironment: {
+        values: nativeModel ? helperPins : { ...helperPins, ...admittedUpstreamEnv },
+        unset: nativeModel ? [] : ['ANTHROPIC_AUTH_TOKEN'],
+      },
       mcpServers: { linear: { command: 'linear-bridge', args: ['--config-file', '/tmp/private-mcp.json'] } },
       mcpToolPolicy: { linear: { unlisted: 'ask', tools: { read: 'allow', write: 'off' } } },
       configuration: {
@@ -521,10 +528,17 @@ describe('createClaudeNativeRuntime', () => {
       expect(nativeSettings.permissions.deny).toContain('mcp__linear__write');
       expect(nativeSettings.permissions.ask).toContain('mcp__linear__read');
       if (!nativeModel) {
-        expect(nativeSettings.env).toEqual(helperPins);
-        expect(Object.keys(nativeSettings.env)).not.toContain('ANTHROPIC_AUTH_TOKEN');
-      }
-      if (nativeModel) {
+        expect(nativeSettings.env).toMatchObject({
+          ...helperPins,
+          ...admittedUpstreamEnv,
+          ANTHROPIC_AUTH_TOKEN: '',
+        });
+        expect(args.join(' ')).not.toContain(admittedUpstreamEnv.ANTHROPIC_API_KEY);
+        if (process.platform !== 'win32') {
+          expect((await stat(args[args.indexOf('--settings') + 1]!)).mode & 0o777).toBe(0o600);
+        }
+      } else {
+        expect(nativeSettings.env).toBeUndefined();
         expect(args[args.indexOf('--model') + 1]).toBe(nativeModel);
         if (nativeEffort) {
           expect(args).toEqual(expect.arrayContaining(['--resume', 'provider-claude', '--effort', nativeEffort]));

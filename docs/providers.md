@@ -4097,6 +4097,12 @@ for the existing Saved Secret presenter. Native Codex sign-in failures retain
 their separate recovery. HTTP 403 alone, a missing HTTP status, or error prose
 does not establish an invalid Provider credential.
 
+Claude applies an admitted Provider endpoint and credential through its existing
+private settings file for the native launch. The launch-scoped settings take
+precedence over user and project settings for Provider-owned environment keys.
+Keys cleared by the binding remain cleared in the native process. The existing
+launch cleanup owns the private file's lifetime.
+
 For Claude SDK turns using a Provider binding, the first foreground native
 `api_retry` event carrying HTTP 401 settles the turn with
 `claude_authentication_failed`. The shared failure cause carries the HTTP

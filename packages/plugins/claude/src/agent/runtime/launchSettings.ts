@@ -20,13 +20,14 @@ import {
   type ClaudeRemoteAdvancedOptions,
 } from '../../protocol/remoteSettings.js';
 import { buildClaudeHookSettingsOverlay } from '../hooks/settings.js';
-import { CLAUDE_PROVIDER_HELPER_ENV_KEYS } from '../providerBinding/adapter.js';
+import { CLAUDE_PROVIDER_HELPER_ENV_KEYS, CLAUDE_PROVIDER_OWNED_ENV_KEYS } from '../providerBinding/adapter.js';
 import { readClaudePoolNativeWaitingPreferenceFromEnv } from '../auth/services/runtime/env.js';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import { CLAUDE_CODE_MODE_TOOL } from './codeModeEligibility.js';
 
-export type ClaudeHelperModelEnv = Readonly<Partial<Record<typeof CLAUDE_PROVIDER_HELPER_ENV_KEYS[number], string>>>;
+type ClaudeProviderSettingsEnvKey = typeof CLAUDE_PROVIDER_OWNED_ENV_KEYS[number] | typeof CLAUDE_PROVIDER_HELPER_ENV_KEYS[number];
+export type ClaudeProviderSettingsEnv = Readonly<Partial<Record<ClaudeProviderSettingsEnvKey, string>>>;
 
 const CLAUDE_NATIVE_HISTORY_SETTING_KEY = 'claudeCodeIncludeInNativeHistory';
 const CLAUDE_AGENT_TEAMS_SETTING_KEY = 'claudeCodeExperimentalAgentTeamsEnabled';
@@ -163,7 +164,7 @@ export function resolveClaudeLaunchSettingsOverlayArgs(input: Readonly<{
   launchSettings: Readonly<Record<string, unknown>>;
   launchEnv?: Readonly<Record<string, string | undefined>>;
   idleCompaction?: AgentSessionOpenRequest['idleCompaction'];
-  helperModelEnv?: ClaudeHelperModelEnv;
+  providerSettingsEnv?: ClaudeProviderSettingsEnv;
   skillOverrides?: Readonly<Record<string, 'off'>>;
   mcpToolPolicy?: Readonly<Record<string, AgentSessionMcpToolPolicy>>;
   workspaceWrites?: 'allow' | 'deny';
@@ -246,7 +247,7 @@ export function resolveClaudeLaunchSettingsOverlayArgs(input: Readonly<{
   );
   if (input.interactionKind !== 'interactive_terminal' && input.workspaceWrites !== 'deny'
     && input.nativeSandbox === undefined
-    && input.helperModelEnv === undefined && input.unlistedTools !== 'deny'
+    && input.providerSettingsEnv === undefined && input.unlistedTools !== 'deny'
     && Object.keys(input.skillOverrides ?? {}).length === 0 && mcpPolicies.length === 0
     && poolNativeWaiting === undefined && sharedNativeRetention === undefined) {
     if (existingSettingsValue === null) return args;
@@ -260,12 +261,14 @@ export function resolveClaudeLaunchSettingsOverlayArgs(input: Readonly<{
     mergedSettings.skillOverrides = { ...readSkillOverrides(baseSettings.skillOverrides),
       ...readSkillOverrides(launchSettings.skillOverrides), ...input.skillOverrides };
   }
-  if (input.helperModelEnv !== undefined) {
+  if (input.providerSettingsEnv !== undefined) {
     const existingEnv = mergedSettings.env && typeof mergedSettings.env === 'object' && !Array.isArray(mergedSettings.env)
       ? mergedSettings.env as Record<string, unknown> : {};
-    // Native settings.env overrides inherited process values. Keep admitted helper
-    // pins in the existing session-only command-line overlay, never in a global file.
-    mergedSettings.env = { ...existingEnv, ...input.helperModelEnv };
+    // Claude settings.env overrides inherited process values. Protect the admitted
+    // route and credentials in the existing private per-launch settings file.
+    const ownedNames = new Set(Object.keys(input.providerSettingsEnv).map(name => name.toUpperCase()));
+    const retainedEnv = Object.entries(existingEnv).filter(([name]) => !ownedNames.has(name.toUpperCase()));
+    mergedSettings.env = { ...Object.fromEntries(retainedEnv), ...input.providerSettingsEnv };
   }
   if (input.interactionKind === 'interactive_terminal' || input.workspaceWrites === 'deny' || input.unlistedTools === 'deny' || mcpPolicies.length > 0) {
     const basePermissions = baseSettings.permissions && typeof baseSettings.permissions === 'object' && !Array.isArray(baseSettings.permissions)
@@ -375,7 +378,7 @@ export async function resolveClaudeNativeLaunchSettings(input: Readonly<{
   launchEnv: Readonly<Record<string, string>>;
   advancedOptions: ClaudeRemoteAdvancedOptions;
   settingSources: readonly ClaudeSettingSourceV2[];
-  helperModelEnv?: ClaudeHelperModelEnv;
+  providerSettingsEnv?: ClaudeProviderSettingsEnv;
 }>> {
   const settingsSnapshot = await input.settings.snapshot();
   const agentTeamsEnabled = settingsSnapshot.values[CLAUDE_AGENT_TEAMS_SETTING_KEY];
@@ -386,15 +389,21 @@ export async function resolveClaudeNativeLaunchSettings(input: Readonly<{
   const includeInNativeHistory = typeof nativeHistorySetting === 'boolean'
     ? nativeHistorySetting
     : CLAUDE_REMOTE_AGENT_SETTINGS_DEFAULTS[CLAUDE_NATIVE_HISTORY_SETTING_KEY];
-  const helperModelEnv: Partial<Record<typeof CLAUDE_PROVIDER_HELPER_ENV_KEYS[number], string>> = {};
-  if (input.providerBinding?.upstream.normalizedUrl === null) {
-    for (const key of CLAUDE_PROVIDER_HELPER_ENV_KEYS) {
-      const value = input.launchEnv[key];
-      if (typeof value === 'string') helperModelEnv[key] = value;
+  const providerSettingsEnv: Partial<Record<ClaudeProviderSettingsEnvKey, string>> = {};
+  if (input.providerBinding) {
+    for (const key of CLAUDE_PROVIDER_OWNED_ENV_KEYS) {
+      // An empty value suppresses a competing credential or route from native settings.
+      providerSettingsEnv[key] = input.launchEnv[key] ?? '';
+    }
+    if (input.providerBinding.upstream.normalizedUrl === null) {
+      for (const key of CLAUDE_PROVIDER_HELPER_ENV_KEYS) {
+        const value = input.launchEnv[key];
+        if (typeof value === 'string') providerSettingsEnv[key] = value;
+      }
     }
   }
   return {
-    ...(Object.keys(helperModelEnv).length ? { helperModelEnv } : {}),
+    ...(Object.keys(providerSettingsEnv).length ? { providerSettingsEnv } : {}),
     launchEnv: {
       ...input.launchEnv,
       ...(input.idleCompaction?.minContextTokens === undefined ? {} : {

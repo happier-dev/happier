@@ -641,20 +641,20 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
   it('keeps admitted gateway helper pins in the native SDK turn settings', async () => {
     const exec = createSdkExecFixture();
     const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
-    const helperModelEnv = {
+    const providerSettingsEnv = {
       ANTHROPIC_DEFAULT_HAIKU_MODEL: 'gateway-fast',
       ANTHROPIC_DEFAULT_SONNET_MODEL: 'gateway-selected',
       ANTHROPIC_DEFAULT_OPUS_MODEL: 'gateway-strongest',
     };
     const operations = createClaudeAgentSdkProviderOperations({
-      ctx, directory: '/tmp/claude-project', launchEnv: helperModelEnv, helperModelEnv,
+      ctx, directory: '/tmp/claude-project', launchEnv: providerSettingsEnv, providerSettingsEnv,
       happierSessionId: 'sdk-gateway-helpers', permissionMode: 'default', initialModelId: 'gateway-selected',
     });
     try {
       await operations.sendProviderTurnPrompt('use the configured helper');
       await vi.waitFor(() => expect(exec.spawnClient).toHaveBeenCalledOnce());
       const args = exec.spawnClient.mock.calls[0]?.[0].launch.args ?? [];
-      expect(JSON.parse(await readFile(args[args.indexOf('--settings') + 1]!, 'utf8')).env).toEqual(helperModelEnv);
+      expect(JSON.parse(await readFile(args[args.indexOf('--settings') + 1]!, 'utf8')).env).toEqual(providerSettingsEnv);
       expect(args).toEqual(expect.arrayContaining(['--model', 'gateway-selected']));
       expect(args.join(' ')).not.toContain('CLAUDE_CODE_SUBAGENT_MODEL');
     } finally {
