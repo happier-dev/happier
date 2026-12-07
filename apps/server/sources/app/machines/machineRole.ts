@@ -2,7 +2,9 @@ import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/
 import type { Prisma } from '@prisma/client';
 import type { MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
-import { projectResourceGrantRows, resourceGrantRelationsSelect, iterateResourceGrantPrincipalAccountIdsFromFacts } from '@/app/teams/resourceGrantAccess';
+import { projectResourceGrantRows, iterateResourceGrantPrincipalAccountIdsFromFacts } from '@/app/teams/resourceGrantAccess';
+import { machineGrantRelationsSelect } from './machineGrantRelationsSelect';
+export { machineGrantRelationsSelect } from './machineGrantRelationsSelect';
 import { isEffectiveTeamMembership } from '@/app/teams/memberships/effectiveMembership';
 import { isEffectiveTeamGroupMembership } from '@/app/teams/groups/effectiveGroupMembership';
 import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
@@ -11,14 +13,6 @@ import type { Tx } from '@/storage/inTx';
 import { inheritManagedControllerRole } from './managed/managedRole';
 import type { MachineAdmissionFacts as MachineAdmissionStorageFacts } from './machineAccess';
 type MachineAdmissionFacts = MachineAdmissionStorageFacts & ReturnType<typeof projectResourceGrantRows<MachineAdmissionStorageFacts['grants'][number]>>;
-
-/** Machine identity extends the shared stored-grant projection. */
-export function machineGrantRelationsSelect(actorAccountId?: string) {
-    const { grants } = resourceGrantRelationsSelect(actorAccountId);
-    return { grants: { ...grants, select: { ...grants.select,
-        teamGroup: { select: { ...grants.select.teamGroup.select, teamId: true } },
-    } } } as const;
-}
 
 // Bulk role maps need current permission facts, not Machine content or key material.
 export const MACHINE_PERMISSION_FACTS_SELECT = {

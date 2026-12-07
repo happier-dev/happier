@@ -15,6 +15,8 @@ import { EFFECTIVE_TEAM_GROUP_MEMBERSHIP_WHERE, isEffectiveTeamGroupMembership, 
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { resolveShareAccountSubjectsInTx, resolveShareSubjectInTx, resolveShareSubjectWithDetailsInTx, resolveShareSubjectsInTx, type ShareSubjectError, type ShareSubjectValidatedDetails } from './shareEligibility';
+import { resourceGrantRelationsSelect } from './resourceGrantRelationsSelect';
+export { resourceGrantRelationsSelect } from './resourceGrantRelationsSelect';
 
 type Member = Readonly<{ accountId: string; status: TeamMembershipStatus; account: Readonly<{ status: AccountStatus }> }>;
 
@@ -49,29 +51,6 @@ export interface ResourceGrantAccessDecision extends ResourceGrantAccess {
 export interface ResourceGrantStorageAdapter {
     readAccessFactsBatchInTx(tx: Tx, resourceIds: readonly string[], actorAccountId?: string): Promise<ReadonlyMap<string, ResourceGrantAccessFacts>>;
     readAccessFactsInTx(tx: Tx, resourceId: string, actorAccountId?: string): Promise<ResourceGrantAccessFacts | null>;
-}
-
-/** Common relation projection; resource identity and persisted mode remain adapter-owned. */
-export function resourceGrantRelationsSelect(actorAccountId?: string | readonly string[]) {
-    const accountFilter = actorAccountId === undefined ? {} : {
-        accountId: typeof actorAccountId === 'string' ? actorAccountId : { in: [...actorAccountId] },
-    };
-    return { grants: {
-        ...(actorAccountId === undefined ? {} : { where: { OR: [
-            accountFilter, { teamId: { not: null } }, { teamGroupId: { not: null } },
-        ] } }),
-        select: { id: true, principalKind: true, accountId: true, teamId: true, teamGroupId: true, accessLevel: true,
-            account: { select: { status: true } },
-            team: { select: { archivedAt: true, memberships: { where: accountFilter, select: {
-                accountId: true, status: true, role: true, account: { select: { status: true } },
-            } } } },
-            teamGroup: { select: { archivedAt: true, team: { select: { archivedAt: true } },
-                memberships: { where: { teamMembership: accountFilter }, select: { teamMembership: {
-                    select: { accountId: true, status: true, account: { select: { status: true } } },
-                } } },
-            } },
-        },
-    } } as const;
 }
 
 /** The persisted principal constraint owns non-nullability; this projects its typed arms once. */

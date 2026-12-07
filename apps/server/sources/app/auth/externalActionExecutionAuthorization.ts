@@ -306,7 +306,8 @@ import { isExternalActionManagedResourceAction, readExternalActionManagedAcquire
 import { resolveManagedNativeCredentialActionMachineAdmissionInTx, type ExternalActionManagedAdmissionContext } from './externalActionManagedNativeAdmission';
 import type { Machine, Prisma } from '@prisma/client';
 import { withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
-import { MACHINE_ACCESS_FACTS_SELECT, resolveMachineAdmissionFromFactsInTx } from '@/app/machines/machineAccess';
+import { resolveMachineAdmissionFromFactsInTx } from '@/app/machines/machineAccess';
+import { MACHINE_ACCESS_FACTS_SELECT } from '@/app/machines/machineAccessFactsSelect';
 import { hasAdmittedExternalActionHandoffScope, projectAdmittedExternalActionHandoffMachineFromRow, readAdmittedExternalActionHandoffMachineInTx, readAdmittedExternalActionMachineInTx } from './externalActionHandoffAdmission';
 import { readExternalActionDeploymentDomainPurpose, type DomainHttpPurpose } from './externalActionDeploymentDomainPurpose';
 import { isAcceptedDeploymentDomainTransitionInTx, readAcceptedDeploymentDomainInTx, readAcceptedDeploymentTeardownDomainContentInTx } from '@/app/deployments/deploymentDomainService';

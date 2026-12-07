@@ -41,7 +41,9 @@ import { captureMachineAccessImpactsInTx, applyMachineAccessImpactsWithPostState
 import { isMachineOperationSupportedForRequester, type MachineOperationRequesterContext } from './machineOperationSupport';
 import { isMachineRecipientWorkPending, projectMachineRecipientWork, readMachineAudienceAccountIdsInTx, readMachineAudienceAccountIdsForMachinesInTx, readMachineRecipientWorkInTx, readMachineRecipientWorkSummariesInTx } from './machineRecipientWork';
 import { classifyMachineAvailabilityState, readManagedMachineDisconnectedDiagnostic, readMachineOnlineAvailabilityDiagnostic } from './machineStateGuards';
-import { MACHINE_PERMISSION_FACTS_SELECT, machineGrantRelationsSelect, contributions, readMachineRoleGraphInTx, projectMachineRoles, readMachineRoleGraphForMachinesInTx, projectMachineTeamRoles, expandMachineIdsWithManagedGuestsInTx, readManagedGuestEdgesInTx, closeOverManagedGuests, readMachineCustodianRole } from './machineRole';
+import { MACHINE_PERMISSION_FACTS_SELECT, contributions, readMachineRoleGraphInTx, projectMachineRoles, readMachineRoleGraphForMachinesInTx, projectMachineTeamRoles, expandMachineIdsWithManagedGuestsInTx, readManagedGuestEdgesInTx, closeOverManagedGuests, readMachineCustodianRole } from './machineRole';
+import { MACHINE_RESOURCE_FACTS_SELECT, MACHINE_ACCESS_FACTS_SELECT, buildMachineAdmissionFactsSelect, machineAccessGrantRelationsSelect } from './machineAccessFactsSelect';
+export { MACHINE_ACCESS_FACTS_SELECT, buildMachineAdmissionFactsSelect } from './machineAccessFactsSelect';
 import { projectTeamGroupNameForRecipient } from '@/app/teams/groups/privateLabels';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 
@@ -57,36 +59,6 @@ export interface MachineAccessFacts {
     owned: boolean;
 }
 const refusal = (code: MachineAccessRefusalCode): MachineAccessRefusalV1 => ({ kind: 'refused', code });
-
-const MACHINE_RESOURCE_FACTS_SELECT = {
-        id: true, kind: true, accountId: true, metadata: true, metadataVersion: true,
-        managedResource: { select: { custodianAccountId: true, controllerMachineId: true, observation: true } },
-        daemonState: true, daemonStateVersion: true, dataEncryptionKey: true,
-        installationId: true, active: true, lastActiveAt: true, revokedAt: true, replacedByMachineId: true,
-        operationProtocolCapabilities: true, operationProtocolCapabilitiesRevision: true,
-        account: { select: { ...ACCOUNT_DISPLAY_PROFILE_SELECT, encryptionMode: true, status: true } },
-    } as const;
-
-function machineAccessGrantRelationsSelect(actorAccountId?: string) {
-    const { grants } = machineGrantRelationsSelect(actorAccountId);
-    return { grants: { ...grants,
-        ...(actorAccountId === undefined ? {} : { where: { ...grants.where,
-            machine: { accountId: { not: actorAccountId } },
-        } }),
-        select: { ...grants.select,
-            account: { select: { status: true, ...ACCOUNT_DISPLAY_PROFILE_SELECT } },
-            team: { select: { ...grants.select.team.select, name: true } },
-            teamGroup: { select: { ...grants.select.teamGroup.select, name: true } },
-        },
-    } } as const;
-}
-
-export const MACHINE_ACCESS_FACTS_SELECT = { ...MACHINE_RESOURCE_FACTS_SELECT, ...machineAccessGrantRelationsSelect() } as const;
-
-/** Same current Machine graph for exact Session binding and Machine admission. */
-export function buildMachineAdmissionFactsSelect(actorAccountId: string) {
-    return { ...MACHINE_RESOURCE_FACTS_SELECT, ...machineAccessGrantRelationsSelect(actorAccountId) } as const;
-}
 
 const MACHINE_OPENING_BASE_SELECT = {
     ...MACHINE_RESOURCE_FACTS_SELECT,
