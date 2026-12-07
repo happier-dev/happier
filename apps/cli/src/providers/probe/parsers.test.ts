@@ -79,7 +79,7 @@ describe('parseProviderCatalogResponse', () => {
             ],
           }],
         },
-        { id: 'claude-sonnet-4-6' },
+        { id: 'claude-sonnet-4-6', upstreamRef: { vendor: 'anthropic', vendorModelId: 'claude-sonnet-4-6' } },
       ],
       loadStates: [],
     });

@@ -52,6 +52,30 @@ type MutableProbeModelFixture = {
 };
 
 describe('provider probe HTTP client', () => {
+  it('preserves the declared upstream identity from an OpenAI-compatible catalog', async () => {
+    const client = createProviderProbeHttpClient({
+      resolveAddresses: async () => ['93.184.216.34'],
+      transport: async () => response({
+        body: Buffer.from(JSON.stringify({ data: [
+          { id: 'flash', canonical_slug: 'deepseek/deepseek-v4-flash' },
+          { id: 'gateway/opaque' },
+        ] })),
+      }),
+    });
+    const { catalog } = await client.getCatalog({
+      endpointUrl: 'https://models.example',
+      path: '/models',
+      parser: 'openai-models',
+      publicHeaders: {},
+      ...authorizedDestination,
+    });
+    expect(catalog.models.find(({ id }) => id === 'flash')?.upstreamRef).toEqual({
+      vendor: 'deepseek',
+      vendorModelId: 'deepseek-v4-flash',
+    });
+    expect(catalog.models.find(({ id }) => id === 'gateway/opaque')).toEqual({ id: 'gateway/opaque' });
+  });
+
   it.each(['catalog', 'usage'] as const)('retains a %s parser refusal without exposing its private message', async operation => {
     const failureCause = { phase: 'providers.catalog.decode', errorClass: 'Error' as const,
       errorCode: 'provider_contribution_unavailable', httpStatus: null };
