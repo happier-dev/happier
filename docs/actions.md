@@ -8849,7 +8849,10 @@ without exposing them as writable Action input.
 
 `boards.list {}` returns Board documents and qualified references, not live card details.
 `boards.apply {boardId?, intent}` accepts the existing `WorkBoardIntentV1` vocabulary:
-`create`, `delete`, `update`, `add_items`, `remove_item` and `set_positions`.
+`create`, `delete`, `update`, `add_items`, `remove_item`, `set_positions`,
+`board_inputs` and `board_inputs_reset`. The latter two set or reset Board-wide
+widget bindings through the Board's `context`; `paths` narrows a reset or update
+to selected bindings. The Action spec exposes both intents to agents.
 New Boards require `intent.board.id` to satisfy the Artifact creation UUID schema;
 invalid ids return `invalid_parameters` before Artifact access. Retained Board ids
 remain readable and editable, and Session/task references keep their own id grammar.
@@ -8875,6 +8878,17 @@ controls enter `boards.apply` before the optimistic queue; Retry re-enters the s
 Action admission under its captured Home and Account. Live UI membership is supplied
 only by the Board adapter, never trusted from agent input. A host without the Board Artifact
 transport reports `unsupported_action`.
+
+`reports.board.digest` is a Machine-placed Action in 0.3 development source.
+It reads one Board revision, captures machine-available declarative Widget
+results under that Board's context, and saves an immutable
+`report-snapshot.v1` Artifact. Each Widget contributes a frozen preview or a
+typed capture failure. Home renders HTML and PNG attachments from the snapshot;
+the notification owner delivers them to the selected channels. For an E2EE
+Account, the caller must explicitly set `discloseSnapshotToHomeForRender` to
+send the frozen snapshot to Home for that render request. Home sees those
+snapshot bytes in transit; the stored Artifact remains encrypted. The Action
+returns the Artifact id and attempted/delivered channel counts.
 
 ## Session-spawn model choices (0.3 development source)
 
@@ -9131,6 +9145,11 @@ reached through the current plugin runtime owner and activate only when selected
 for delivery. A Workflow caller without an explicit `open` link defaults to its
 own run; explicit links are checked for visibility by the Account host. The Activity
 owner's existing request-id replay suppression applies to Notify me delivery.
+The optional attachment contract carries `{cid?, filename, mime, bytes}`. Email
+uses CID images; Slack, Telegram and Discord use their channel file transports.
+A selected channel without attachment support returns its typed refusal instead
+of silently dropping the report image. Email delivery uses the configured
+`channel-email` transport, separate from authentication mail.
 Webhook payloads add the `notify_me` topic and, when supplied, Session or run
 navigation metadata. This describes development source, not a released guarantee.
 
