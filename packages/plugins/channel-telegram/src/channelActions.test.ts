@@ -335,6 +335,11 @@ describe('Telegram Channel provider actions', () => {
       { ...context, caller: undefined })).toMatchObject({ status: 'accepted' });
       expect(photos).toHaveLength(1);
       expect(photos[0]).toContain('name="photo"; filename="chart.png"');
+      const requestCount = http.request.mock.calls.length;
+      await expect(sender!({ ...request, deliveryId: 'report-unsupported', title: 'Report',
+        attachments: [{ filename: 'report.pdf', mime: 'application/pdf', bytes: Uint8Array.from([1, 2, 3]) }] },
+      { ...context, caller: undefined })).resolves.toMatchObject({ status: 'failed', code: 'notification_delivery_unavailable' });
+      expect(http.request).toHaveBeenCalledTimes(requestCount);
     } finally { await kit.dispose(); }
   });
   it('resolves and sends an ordinary destination without repeating bot identity acquisition', async () => {
