@@ -1166,31 +1166,55 @@ export type QualifiedProviderAccountUsageHeadV4 = Readonly<{
     record: Awaited<ReturnType<typeof readQualifiedProviderAccountUsageRecordV4>>;
 }>;
 
-export async function readQualifiedProviderAccountUsageHeadsV4(params: Readonly<{
+type UsageBatchBody = z.output<typeof ProviderAccountUsageDaySummaryBatchReadV1Schema>;
+type UsageBatchDispatch = (path: typeof PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, body: UsageBatchBody) => Promise<Readonly<{
+    status: number;
+    data: unknown;
+}>>;
+
+async function readQualifiedUsageBatch(params: Readonly<{
     token: string;
-    refs: readonly QualifiedConnectedAccountRef[];
     signal?: AbortSignal;
-}>): Promise<readonly PromiseSettledResult<QualifiedProviderAccountUsageHeadV4>[] | null> {
-    const body = ProviderAccountUsageDaySummaryBatchReadV1Schema.parse({ queries: params.refs.map(ref => ({
-        source: { ref, bindingKind: 'account' }, includeCurrent: true,
-    })) });
-    const response = await axios.post<string>(`${resolveServerHttpBaseUrl()}${PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH}`, body, {
+    dispatch?: UsageBatchDispatch;
+    queries: UsageBatchBody['queries'];
+}>) {
+    const body = ProviderAccountUsageDaySummaryBatchReadV1Schema.parse({ queries: params.queries });
+    const path = PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH;
+    const response = params.dispatch ? await params.dispatch(path, body) : await axios.post<unknown>(`${resolveServerHttpBaseUrl()}${path}`, body, {
         headers: requestHeaders(params.token, 'connected-accounts:quota-qualification'),
         timeout: resolveConnectedServicesServerApiTimeoutMs(),
-        responseType: 'text',
         signal: params.signal,
-        validateStatus: status => status === 200 || status === 404 || status === 405,
+        validateStatus: status => status === 200 || status === 400 || status === 404 || status === 405 || status === 501,
     });
-    if (response.status === 404 || response.status === 405) return null;
+    if (response.status === 404 || response.status === 405 || response.status === 501) return null;
+    // The predecessor batch schema rejects the locally validated quota arm before executing it.
+    if (response.status === 400 && body.queries.every(query => 'quota' in query)
+        && z.looseObject({ error: z.literal('invalid-params') }).safeParse(response.data).success) return null;
+    if (response.status !== 200) throw createHttpStatusError(response.status, 'Qualified provider-account usage batch read failed');
 
-    const frames = params.refs.map(() => new Map<ProviderAccountUsageDaySummaryBatchFrameV1['kind'], ProviderAccountUsageDaySummaryBatchFrameV1>());
-    for (const line of response.data.split('\n')) {
-        if (!line.trim()) continue;
-        const frame = ProviderAccountUsageDaySummaryBatchFrameV1Schema.parse(JSON.parse(line));
+    const frames = body.queries.map(() => new Map<ProviderAccountUsageDaySummaryBatchFrameV1['kind'], ProviderAccountUsageDaySummaryBatchFrameV1>());
+    const values: unknown[] = typeof response.data === 'string'
+        ? response.data.split('\n').filter(line => line.trim()).map(line => JSON.parse(line) as unknown)
+        : [response.data];
+    for (const value of values) {
+        const frame = ProviderAccountUsageDaySummaryBatchFrameV1Schema.parse(value);
         const row = frames[frame.index];
         if (!row || row.has(frame.kind)) throw new Error('Invalid qualified provider-account usage batch delivery');
         row.set(frame.kind, frame);
     }
+    return frames;
+}
+
+export async function readQualifiedProviderAccountUsageHeadsV4(params: Readonly<{
+    token: string;
+    refs: readonly QualifiedConnectedAccountRef[];
+    signal?: AbortSignal;
+    dispatch?: UsageBatchDispatch;
+}>): Promise<readonly PromiseSettledResult<QualifiedProviderAccountUsageHeadV4>[] | null> {
+    const frames = await readQualifiedUsageBatch({ ...params, queries: params.refs.map(ref => ({
+        source: { ref, bindingKind: 'account' }, includeCurrent: true,
+    })) });
+    if (!frames) return null;
     return await Promise.allSettled(frames.map(async (row, index) => {
         const source = row.get('source');
         if (row.has('read_failed') || source?.kind !== 'source') throw new Error('Qualified provider-account usage batch row did not settle');
@@ -1204,6 +1228,22 @@ export async function readQualifiedProviderAccountUsageHeadsV4(params: Readonly<
         if (record?.kind !== 'record') throw new Error('Qualified provider-account usage batch record did not settle');
         if (record.value.status === 'storage_mode_mismatch') throw new QualifiedProviderAccountUsageReadConflictError();
         return { resolution, record: record.value.status === 'resolved' ? record.value.body : null };
+    }));
+}
+
+export async function readQualifiedConnectedAccountQuotaBatchV4(params: Readonly<{
+    token: string;
+    refs: readonly QualifiedConnectedAccountRef[];
+    signal?: AbortSignal;
+}>): Promise<readonly PromiseSettledResult<Awaited<ReturnType<typeof readQualifiedConnectedAccountQuotaV4>>>[] | null> {
+    const frames = await readQualifiedUsageBatch({ ...params, queries: params.refs.map(ref => ({ quota: { ref } })) });
+    if (!frames) return null;
+    return await Promise.allSettled(frames.map(async row => {
+        const quota = row.get('quota');
+        if (row.has('read_failed') || quota?.kind !== 'quota') throw new Error('Qualified Connected Account quota batch row did not settle');
+        if (quota.value.status === 404) return null;
+        if (quota.value.status === 409) throwQualifiedProviderAccountUsageReadConflict(quota.value.body);
+        return quota.value.body;
     }));
 }
 

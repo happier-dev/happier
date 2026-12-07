@@ -23,7 +23,6 @@ import {
   mutateQualifiedConnectedAccountCredentialV4,
   mutateQualifiedConnectedAccountCredentialHealthV4,
   readQualifiedConnectedAccountGroupV4,
-  readQualifiedConnectedAccountQuotaV4,
   readQualifiedConnectedAccountCredentialV4,
   readQualifiedProviderAccountUsageRecordV4,
   resolveQualifiedProviderAccountUsageSourceV4,
@@ -935,7 +934,6 @@ export async function startDaemonConnectedServiceRuntime(
                   runtimeState,
                 },
               }),
-              readQuota: readQualifiedConnectedAccountQuotaV4,
               writeProviderAccountUsage:
                 writeQualifiedProviderAccountUsageV4,
             },

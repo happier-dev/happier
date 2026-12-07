@@ -2828,6 +2828,13 @@ Machine and Session to the execution proof. A signed scalar Team quota Action
 binds its exact share, while a personal Usage Action can submit several shares
 for Home admission.
 
+CLI Usage groups eligible quota heads under the same signed quota effect used
+by the scalar query. The daemon batches due profiles that can be read together
+and applies each result through its existing profile admission and polling
+schedule. A confirmed missing route or unsupported daemon quota arm uses the
+scalar reader. An authorization refusal keeps its typed result. The signed
+batch requires a matching 0.3 Home and CLI cut.
+
 For a brokered Team model, pass the current entitled catalog row's
 `selection` as the Run's top-level `teamCredentialModel` and omit
 `modelSelection`. The shared model selection projection maps the Session's

@@ -2209,7 +2209,7 @@ describe('CLI and MCP personal usage Account transport', () => {
     await app.close();
   });
 
-  it('shares Account admission across exact signed quota source reads', async () => {
+  it.each(['current', 'route-absent', 'refused'] as const)('shares Account admission and preserves exact signed quota on a %s Home', async home => {
     const app = fastify();
     const signer = tweetnacl.sign.keyPair();
     const target = { kind: 'machine' as const, machineId: 'machine' };
@@ -2219,7 +2219,8 @@ describe('CLI and MCP personal usage Account transport', () => {
       machineId: 'machine', actionId: 'usage.query', requestId: 'request', requestEnvelopeDigest: 'A'.repeat(43), target,
     } });
     const accountIds = ['first', 'second'];
-    const reads = { currentness: 0, settings: 0, sources: 0 };
+    const batchPath = '/v4/connect/qualified/provider-account-usage/day-summaries/read-batch';
+    const reads = { currentness: 0, settings: 0, sources: 0, batch: 0 };
     app.addHook('preHandler', async request => {
       expect(request.headers.authorization).toBeUndefined();
       const framed = request.method === 'POST' ? decodeExternalActionHttpBodyV1(request.body) : null;
@@ -2229,8 +2230,9 @@ describe('CLI and MCP personal usage Account transport', () => {
       if (effect !== 'usage.query' && effect !== 'connectedServices.quota.get') throw new Error('Missing quota read effect');
       if (request.url.startsWith('/v4/connect/')) expect(effect).toBe('connectedServices.quota.get');
       expect(typeof signature === 'string' && verifyExternalActionMachineRequestV1({ authorizationToken: authorization.token,
-        effectActionId: effect, target, installationId: 'installation', requestId: 'request', method: 'GET',
-        path: request.url, publicKey: signer.publicKey, signature })).toBe(true);
+        effectActionId: effect, target, installationId: 'installation', requestId: 'request',
+        method: request.url === batchPath ? 'POST' : 'GET',
+        path: request.url, ...(request.url === batchPath ? { body: framed?.body } : {}), publicKey: signer.publicKey, signature })).toBe(true);
     });
     app.post('/v1/account/encryption/currentness', async () => {
       reads.currentness++;
@@ -2240,14 +2242,26 @@ describe('CLI and MCP personal usage Account transport', () => {
       reads.settings++;
       return { content: { t: 'plain', v: {} }, version: 1 };
     });
-    app.post('/v1/account/profile', async () => ({ id: 'requester', connectedAccountsV4: accountIds.map(accountId => ({
-      ref: { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId },
+    const refs = accountIds.map(accountId => ({ service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId }));
+    app.post('/v1/account/profile', async () => ({ id: 'requester', connectedAccountsV4: refs.map(ref => ({
+      ref,
       status: 'connected', authenticationModeId: null, revisionSemantics: 'revisioned',
       credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: true, configurationRevision: '1', scopes: [],
     })), connectedAccountGroupsV4: [] }));
     app.post('/v4/connect/qualified/provider-account-usage/sources/resolve', async (_request, reply) => {
       reads.sources++;
       return reply.code(404).send({ error: 'provider_account_usage_source_not_found' });
+    });
+    app.post(batchPath, async (request, reply) => {
+      reads.batch++;
+      expect(decodeExternalActionHttpBodyV1(request.body)?.body).toEqual({ queries: refs.map(ref => ({
+        source: { ref, bindingKind: 'account' }, includeCurrent: true,
+      })) });
+      if (home === 'route-absent') return reply.code(404).send({ error: 'Not found' });
+      if (home === 'refused') return reply.code(403).send({ error: 'credential_scope_denied' });
+      return reply.type('application/x-ndjson').send(refs.map((_, index) => JSON.stringify({
+        index, kind: 'source', value: index === 0 ? null : { error: 'ownership_unproven' },
+      })).join('\n'));
     });
     const serverHttpBaseUrl = 'http://signed-quota-usage.test';
     cleanup = installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl });
@@ -2258,8 +2272,11 @@ describe('CLI and MCP personal usage Account transport', () => {
         includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false, includeCoach: false });
       const result = await deps.usageActions!.query({ queries: [query] }, { surface: 'api', externalActionTarget: target,
         externalActionExecutionAuthorization: authorization });
-      expect(UsageQueryBatchResultSchema.safeParse(result).success, JSON.stringify(result)).toBe(true);
-      expect(reads).toEqual({ currentness: 1, settings: 1, sources: 2 });
+      const { results } = UsageQueryBatchResultSchema.parse(result);
+      expect(reads).toEqual({ currentness: 1, settings: 1, sources: home === 'route-absent' ? 2 : 0, batch: 1 });
+      if (home !== 'route-absent') expect(results[0]?.sources).toEqual(expect.arrayContaining([
+        expect.objectContaining({ errorCode: home === 'refused' ? 'credential_scope_denied' : 'ownership_unproven' }),
+      ]));
     } finally {
       await app.close();
     }

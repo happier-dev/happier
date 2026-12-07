@@ -97,6 +97,7 @@ import { classifyUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageH
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { resolveUsagePageAggregation, UsageAccountingSourceSnapshot, UsagePoolSourceSnapshot, UsageQueryPoolSnapshot, UsageQuerySourceState } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { ConnectedServicePoolSelectionGetResponseV1Schema } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
+import { CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { ConnectedServiceQuotaGetResultV1Schema, type ConnectedServiceQuotaGetResultV1 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { AccountProfileResponseSchema } from '@happier-dev/protocol/account/profile';
 import { PublicProfileReadResultV1Schema } from '@happier-dev/protocol/account/publicProfilePublication';
@@ -630,7 +631,7 @@ export function createAccountServerActionDeps(input: Readonly<{
             // This adapter invokes only quota.get, which has no Machine-control effect.
             callMachineAction: async () => { throw new Error('usage_quota_read_has_no_machine_effect'); },
           });
-          const result = await quotaAction({ actionId: 'connectedServices.quota.get', input: request,
+          const result = await quotaAction({ actionId: CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1, input: request,
             context, ...(context.signal ? { signal: context.signal } : {}) });
           context.signal?.throwIfAborted();
           const parsed = ConnectedServiceQuotaGetResultV1Schema.safeParse(result);
@@ -999,15 +1000,26 @@ export function createAccountServerActionDeps(input: Readonly<{
             const quotaAccountRead = (await import('@/session/actions/connectedServiceActionDeps')).createCliConnectedServiceQuotaAccountRead({
               credentials, serverHttpBaseUrl, signal: context.signal, source: settings, settings: parsedSettings, storage,
             });
-            const canBatchQuotaHeads = !context.externalActionCredential && !context.externalActionExecutionAuthorization;
+            const signed = Boolean(context.externalActionCredential || context.externalActionExecutionAuthorization);
             return await readCliUsageQuota({ queries: userQueries, nowMs: accountingNowMs, context,
               readQuota: createQuotaReader(true, quotaAccountRead), accounts: profile.connectedAccountsV4,
-              ...(canBatchQuotaHeads ? { readQuotaHeads: async (refs) => {
+              readQuotaHeads: async refs => {
                 const { readQualifiedProviderAccountUsageHeadsV4 } = await import('./client/qualifiedConnectedAccountApi');
                 return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readQualifiedProviderAccountUsageHeadsV4({
                   refs, token: credentials.token, signal: context.signal,
+                  ...(signed ? { dispatch: async (path, body) => {
+                    const headers = requireExternalActionHeaders(resolveRequestHeaders({ context,
+                      effectActionId: CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1, method: 'POST', path, body }));
+                    const result = await dispatchAccountServerActionHttpRequest({ headers: {
+                      ...headers, 'X-Happier-Request-Purpose': 'connected-accounts:quota-qualification',
+                    }, method: 'POST', path, body, signal: context.signal, sideEffectClass: 'read' });
+                    if (!result.ok) throw createActionExecuteFailureError(result);
+                    const refusal = classifyUsageHomeHttpFailure(result.response.status, result.response.data).refusal;
+                    if (refusal) throw createActionExecuteFailureError(refusal);
+                    return result.response;
+                  } } : {}),
                 }));
-              } } : {}),
+              },
             });
           }));
           // Reading legacy Coach suppressions can reseal Account KV, so start it only after Accounting admits the query.

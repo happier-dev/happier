@@ -240,6 +240,64 @@ async function createQualifiedQuotaRuntimeFixture(profile: QualifiedConnectedAcc
   };
 }
 
+it.each(['current', 'predecessor'] as const)('batches due quota profiles through the %s Home transport', async home => {
+  const now = 1_000_000;
+  const service = { pluginId: 'example.quota-batch', localId: 'account' };
+  const profiles = ['first', 'second', 'third', 'fourth', 'fifth'].map((accountId): QualifiedConnectedAccountProfileV4 => ({
+    ref: { service, accountId }, status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
+    credentialRevision: 'csr_abcdefghijklmnopqrstuv', configurationRevision: null, configurationReady: true,
+    providerIdentity: { accountId }, scopes: [],
+  }));
+  const fixture = await createQualifiedQuotaRuntimeFixture(profiles[0]!, now, { profiles });
+  const providerId = buildQualifiedPluginContributionKey(service);
+  const rows = profiles.map(({ ref }) => {
+    const recordKey: ProviderAccountUsageRecordKeyV1 = {
+      providerId, accountSubjectId: ref.accountId, subjectKind: 'account', quotaScope: 'account',
+    };
+    const recordId = buildProviderAccountUsageRecordId(recordKey);
+    const snapshot: ProviderAccountUsageSnapshotV1 = {
+      v: 1, providerId, recordKey, recordId, accountSubject: { kind: 'providerSubject', id: ref.accountId },
+      observedAtMs: now, fetchedAtMs: now, staleAfterMs: 120_000, source: 'providerHttp',
+      confidence: 'confirmed', state: 'loaded_empty', meters: [],
+    };
+    return { ref, sourceResolution: { source: { ref, bindingKind: 'account' }, recordId,
+      providerAccountId: ref.accountId, fetchedAt: now, staleAfterMs: snapshot.staleAfterMs },
+      content: { t: 'plain', v: projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4({ snapshot, ref }) },
+      metadata: { fetchedAt: now, staleAfterMs: snapshot.staleAfterMs, status: 'ok' } };
+  });
+  const store = createProviderAccountUsageStore();
+  let scalarReads = 0;
+  const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+    if (new URL(String(url)).pathname === '/v4/connect/qualified/quotas') {
+      return { status: 200, data: rows[scalarReads++] };
+    }
+    return { status: 200, data: { summaries: [], missingDays: [] } };
+  });
+  const post = vi.spyOn(axios, 'post').mockResolvedValue(home === 'current'
+    ? { status: 200, data: rows.map((body, index) => JSON.stringify({ index, kind: 'quota', value: { status: 200, body } })).join('\n') }
+    : { status: 400, data: { error: 'invalid-params' } });
+  onTestFinished(() => { get.mockRestore(); post.mockRestore(); });
+  const coordinator = new ConnectedServiceQuotasCoordinator({
+    api: { getAccountEncryptionMode: async () => 'plain', getConnectedServiceQuotaSnapshotSealed: async () => null,
+      getConnectedServiceCredentialSealed: async () => null },
+    credentials: fixture.credentials, now: () => now, randomBytes: length => new Uint8Array(length),
+    accountUsageStore: store,
+    qualifiedConnectedAccountRuntime: {
+      resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: fixture.owner,
+      listScheduledAccounts: async () => profiles,
+    },
+  });
+  onTestFinished(() => coordinator.disposeInBandQuotaPersistence());
+
+  await runWithServerHttpBaseUrl('https://quota-batch.test', () => coordinator.tickOnce());
+
+  expect({ batch: post.mock.calls.length, scalar: scalarReads }).toEqual({ batch: 1, scalar: home === 'current' ? 0 : profiles.length });
+  expect(post).toHaveBeenCalledWith(expect.stringContaining('/day-summaries/read-batch'),
+    { queries: profiles.map(({ ref }) => ({ quota: { ref } })) }, expect.any(Object));
+  expect(store.listSnapshots().map(row => row.recordId).sort()).toEqual(rows.map(row => row.sourceResolution.recordId).sort());
+  expect(fixture.readCredential).toHaveBeenCalledTimes(0);
+});
+
 it.each(['covered-observation', 'exhausted-backoff'] as const)('bounds unchanged qualified quota work after %s', async scenario => {
   const retryMs = 120_000;
   let now = 1_000_000;
