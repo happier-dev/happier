@@ -14,6 +14,7 @@ import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployme
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { encodeRequesterCredentials } from '@/persistence';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { DaemonPluginUiResourceWatchOpenResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { RpcHandler } from '@/api/rpc/types';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -69,6 +70,7 @@ it.each([
     let producerSignal: AbortSignal | undefined;
     let invalidate: (() => void) | undefined;
     let revision = 0;
+    let producerReads = 0;
     const database = definePlugin({ id: DATABASE_PLUGIN_ID_V1, version: '0.0.0', entrypoints: { daemon: './daemon.mjs' }, resources: {
         connection: { source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'surface', execution: { target: 'daemon' },
             runtime: { read() { throw new Error('A captured producer is required'); }, observe() { throw new Error('A captured producer is required'); },
@@ -76,8 +78,11 @@ it.each([
                     if (context.requesterAccount?.accountId !== requesterId || !context.secrets) throw new Error('Requester custody is required');
                     acquisitions++; producerSignal = context.signal;
                     return {
-                        read: () => JSON.stringify({ revision,
-                            selected: context.context.kind === 'surface' ? context.context.launchInput : null }),
+                        read: () => {
+                            producerReads++;
+                            return JSON.stringify({ revision,
+                                selected: context.context.kind === 'surface' ? context.context.launchInput : null });
+                        },
                         invoke: value => value,
                         observe(callback) { invalidate = callback; return { dispose() { invalidate = undefined; } }; },
                         dispose() { disposals++; },
@@ -182,12 +187,13 @@ it.each([
         const frames: unknown[] = [];
         const openedFrame = Promise.withResolvers<void>();
         const invalidatedFrame = Promise.withResolvers<void>();
+        const beforeFollow = producerReads;
         const following = run(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN, resource, {
             signal: signal.signal,
             receive(value) {
                 frames.push(value);
-                if (frames.length === 1) openedFrame.resolve();
-                if (frames.length === 2) invalidatedFrame.resolve();
+                if (DaemonPluginUiResourceWatchOpenResponseSchema.safeParse(value).success) openedFrame.resolve();
+                if (frames.length === 3) invalidatedFrame.resolve();
             },
         });
         const peerSignal = new AbortController();
@@ -198,8 +204,8 @@ it.each([
             ...resource, binding: { ...resource.binding, context: { ...resource.binding.context, mountInstanceKey: 'peer-surface' } },
         }, { id: 'peer-database', signal: peerSignal.signal, receive(value) {
             peerFrames.push(value);
-            if (peerFrames.length === 1) peerOpened.resolve();
-            if (peerFrames.length === 2) peerInvalidated.resolve();
+            if (DaemonPluginUiResourceWatchOpenResponseSchema.safeParse(value).success) peerOpened.resolve();
+            if (peerFrames.length === 3) peerInvalidated.resolve();
         } });
         try {
             await Promise.race([openedFrame.promise, following.then(result => {
@@ -209,7 +215,14 @@ it.each([
                 throw new Error(`Peer Resource stream settled before it opened: ${JSON.stringify(result)}`);
             })]);
             expect(acquisitions).toBe(2);
-            expect(frames).toEqual([expect.objectContaining({ ok: true, subscriptionId: 'held-database' })]);
+            const baselineBytes = Buffer.from(JSON.stringify({ revision, selected: describeInput })).toString('base64');
+            expect(frames).toHaveLength(2);
+            expect(producerReads - beforeFollow).toBe(2);
+            expect(frames[0]).toMatchObject({ ok: true, status: 'event', event: { kind: 'pages',
+                pages: [{ contentType: 'application/json', bytesBase64: baselineBytes }] } });
+            expect(frames[1]).toMatchObject({ ok: true, subscriptionId: 'held-database' });
+            expect(peerFrames[0]).toMatchObject({ ok: true, status: 'event', event: { kind: 'pages',
+                subscriptionId: 'peer-database', pages: [{ bytesBase64: baselineBytes }] } });
             const watches = fixture.registry.uiResourceWatches!;
             const invoke = () => watches.invokeDemand({ callerPluginId: DATABASE_PLUGIN_ID_V1,
                 resourceId: 'connection', requesterAccountId: requesterId, subscriptionId: 'held-database',
@@ -221,19 +234,19 @@ it.each([
             await Promise.race([invalidatedFrame.promise, following.then(result => {
                 throw new Error(`Resource stream settled before invalidation: ${JSON.stringify(result)}`);
             })]);
-            expect(frames[1]).toMatchObject({ ok: true, status: 'event',
+            expect(frames[2]).toMatchObject({ ok: true, status: 'event',
                 event: { kind: 'invalidated', digest: expect.any(String) } });
             await Promise.race([peerInvalidated.promise, peer.then(result => {
                 throw new Error(`Peer Resource stream settled before invalidation: ${JSON.stringify(result)}`);
             })]);
-            expect(peerFrames[1]).toMatchObject({ ok: true, status: 'event',
+            expect(peerFrames[2]).toMatchObject({ ok: true, status: 'event',
                 event: { subscriptionId: 'peer-database', kind: 'invalidated', digest: expect.any(String) } });
             signal.abort();
             await following;
             expect(disposals).toBe(1);
             expect(producerSignal?.aborted).toBe(false);
-            expect(frames).toHaveLength(2);
-            expect(peerFrames).toHaveLength(2);
+            expect(frames).toHaveLength(3);
+            expect(peerFrames).toHaveLength(3);
             peerSignal.abort();
             await peer;
             expect(producerSignal?.aborted).toBe(true);

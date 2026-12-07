@@ -3313,7 +3313,7 @@ describe('plugin UI domain client transport adapter', () => {
         await expect(resource).rejects.toMatchObject({ code: 'invalid_payload' });
     });
 
-    it('retains only an exact resource-watch admission digest from the host acknowledgement', async () => {
+    it('retains content and digest only from the exact resource-watch acknowledgement', async () => {
         let receive: ((message: unknown) => void) | undefined;
         let requestNumber = 0;
         let subscriptionNumber = 0;
@@ -3366,6 +3366,20 @@ describe('plugin UI domain client transport adapter', () => {
         // acknowledgement suppress the Resource store's required resync.
         const mismatched = await establish(() => ({ subscriptionId: 'another-watch', digest }));
         expect(mismatched).not.toHaveProperty('admittedDigest');
+        const contentDigest = 'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a';
+        const initialContent = { contentType: 'application/json', digest: contentDigest, bytesBase64: 'e30=' };
+        const snapshot = await establish((subscriptionId) => ({ subscriptionId, digest: contentDigest, initialContent }));
+        expect(snapshot).toMatchObject({
+            admittedDigest: contentDigest,
+            initialSnapshot: { contentType: 'application/json', digest: contentDigest, bytes: Uint8Array.of(123, 125) },
+        });
+        expect(admitted).not.toHaveProperty('initialSnapshot');
+        const corrupt = await establish((subscriptionId) => ({
+            subscriptionId, digest: contentDigest, initialContent: { ...initialContent, bytesBase64: 'ZXJyb3I=' },
+        }));
+        expect(corrupt).not.toHaveProperty('initialSnapshot');
+        snapshot.dispose();
+        corrupt.dispose();
         const malformed = await establish((subscriptionId) => ({ subscriptionId, digest: 'not-a-digest' }));
         expect(malformed).not.toHaveProperty('admittedDigest');
 

@@ -35,7 +35,6 @@ import {
     PluginUiPickWorkspaceFileResultV1Schema,
     PluginUiOpenManagedMachineConfigurationRequestV1Schema,
     PluginUiOpenDeploymentRequestV1Schema,
-    PluginUiArtifactDigestV1Schema,
     PluginUiDisposeHostResourceRequestV1Schema,
     PluginUiResourceSubscriptionRequestV1Schema,
     PluginUiResourceSubscriptionTargetV1Schema,
@@ -121,12 +120,8 @@ export type PluginReactNativeHostApiRequestHandler = (
 
 type PluginReactNativeHostRequestSubscription = Readonly<{
     subscriptionId: string;
-    /**
-     * Host-private watch establishment fact. The public SDK Disposable remains
-     * intentionally contentless; the mounted Resource store uses this only to
-     * suppress a redundant read when its baseline already has these bytes.
-     */
     admittedDigest?: string;
+    initialSnapshot?: ResourceContent;
     dispose: () => Promise<void>;
 }>;
 
@@ -214,18 +209,6 @@ function createRequestEnvelope(input: Readonly<{
         throwHostApiError('invalid_payload');
     }
     return envelope;
-}
-
-function readResourceWatchAdmittedDigest(
-    value: PluginUiJsonValueV1 | undefined,
-    subscriptionId: string,
-): string | undefined {
-    const record = value && typeof value === 'object' && !Array.isArray(value)
-        ? value as Readonly<Record<string, unknown>>
-        : null;
-    if (record?.subscriptionId !== subscriptionId) return undefined;
-    const digest = PluginUiArtifactDigestV1Schema.safeParse(record.digest);
-    return digest.success ? digest.data : undefined;
 }
 
 function createPluginReactNativeHostRequestTransport(params: Readonly<{
@@ -479,10 +462,13 @@ function createPluginReactNativeHostRequestTransport(params: Readonly<{
             throw error;
         }
         removeAbortListener?.();
-        const admittedDigest = readResourceWatchAdmittedDigest(
-            established,
-            subscriptionId,
-        );
+        const admission = method === 'watchResource'
+            ? (await loadPluginUiHostSupport()).decodePluginUiResourceWatchAdmission(
+                established,
+                subscriptionId,
+                (bytesBase64) => decodeBase64(bytesBase64, 'base64'),
+            )
+            : {};
         if (
             disposed
             || params.isRequestSurfaceCurrent?.(params.requestSurface) === false
@@ -499,7 +485,7 @@ function createPluginReactNativeHostRequestTransport(params: Readonly<{
 
         return Object.freeze({
             subscriptionId,
-            ...(admittedDigest === undefined ? {} : { admittedDigest }),
+            ...admission,
             dispose: async () => {
                 retirePendingSubscription();
                 await disposeSettledHostResource(subscriptionId);
@@ -1317,9 +1303,8 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             return Object.freeze({
                 ...disposableSubscription,
                 subscriptionId: subscription.subscriptionId,
-                ...(subscription.admittedDigest === undefined
-                    ? {}
-                    : { admittedDigest: subscription.admittedDigest }),
+                ...(subscription.admittedDigest === undefined ? {} : { admittedDigest: subscription.admittedDigest }),
+                ...(subscription.initialSnapshot === undefined ? {} : { initialSnapshot: subscription.initialSnapshot }),
             });
         },
         revealSessionInput: async (input, options) => {

@@ -33,6 +33,7 @@ import {
     decodePluginUiClipboardReadResult,
     decodePluginUiConfirmResult,
     decodePluginUiResourceContent,
+    decodePluginUiResourceWatchAdmission,
     encodePluginUiDiagnostic,
 } from '@happier-dev/cli-common/plugins/ui';
 import type { PluginErrorData } from '../errors.js';
@@ -184,22 +185,6 @@ function readResourceSubscriptionEvent(value: JsonValue, subscriptionId: string)
         })) };
     }
     return parsed.data;
-}
-
-/**
- * A Resource watch baseline is useful only for the exact subscription the
- * client established. Older hosts omit it, and malformed/mismatched results
- * intentionally leave the caller with the ordinary convergence reread.
- */
-function readResourceWatchAdmittedDigest(
-    value: JsonValue | undefined,
-    subscriptionId: string,
-): string | undefined {
-    const record = isJsonRecord(value) ? value : undefined;
-    const digest = record?.subscriptionId === subscriptionId ? record.digest : undefined;
-    return typeof digest === 'string' && /^sha256:[a-f0-9]{64}$/u.test(digest)
-        ? digest
-        : undefined;
 }
 
 const HOST_API_CORRELATION_SEQUENCE_KEY = Symbol.for('happier.pluginUi.hostApiCorrelationSequence.v1');
@@ -1076,14 +1061,15 @@ export async function createPluginUiHostApiClientFromTransport(
                 undefined,
                 selected?.data,
             );
-            const admittedDigest = readResourceWatchAdmittedDigest(
+            const admission = decodePluginUiResourceWatchAdmission(
                 subscription.establishment,
                 subscription.subscriptionId,
+                decodeBase64,
             );
             return Object.freeze({
                 dispose: subscription.dispose,
                 subscriptionId: subscription.subscriptionId,
-                ...(admittedDigest === undefined ? {} : { admittedDigest }),
+                ...admission,
             });
         },
         readSession: async (sessionId, requestOptions) => {

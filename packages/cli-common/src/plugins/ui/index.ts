@@ -12,6 +12,7 @@ export {
     decodePluginUiClipboardReadResult,
     decodePluginUiConfirmResult,
     decodePluginUiResourceContent,
+    decodePluginUiResourceWatchAdmission,
     encodePluginUiDiagnostic,
 } from './hostApiCodecs.js';
 export type { PluginUiHostApiDecodeResult, ResourceContent } from './hostApiCodecs.js';

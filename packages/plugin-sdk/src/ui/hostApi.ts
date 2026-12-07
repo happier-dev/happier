@@ -774,7 +774,13 @@ export interface PluginUiHostApi {
             /** Retains the exact host-selected operation without terminal consumption. */
             selectedActionInput?: PluginUiSelectedActionInputCarrierV1;
         }>,
-    ): Promise<Disposable & Readonly<{ subscriptionId: string }>>;
+    ): Promise<Disposable & Readonly<{
+        subscriptionId: string;
+        /** Digest admitted by this watch, when the producer supplies one. */
+        admittedDigest?: string;
+        /** Complete bytes admitted by this watch, when included by the host. */
+        initialSnapshot?: ResourceContent;
+    }>>;
     /**
      * A Composer surface resolves its host-bound opener while that mounted
      * document remains current, even when focus moves into the surface. Other

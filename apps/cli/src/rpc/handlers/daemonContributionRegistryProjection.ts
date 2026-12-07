@@ -2962,6 +2962,19 @@ export function registerDaemonContributionRegistryProjectionHandler(
             ? await hostResources.accountId(context, declaredReference)
             : context?.machineAdmission?.actorAccountId;
         const lease = await acquireProjectionRuntimeRegistryLease(opts);
+        const followWithInitialContent = follow ? {
+            ...follow,
+            onOpen: async (opened: Parameters<typeof follow.onOpen>[0], readInitialContent?: Parameters<typeof follow.onOpen>[1]) => {
+                // The watch owns the producer across reload. Carry its admitted bytes before the digest-only acknowledgement.
+                await lease.release();
+                if (readInitialContent) {
+                    const content = await readInitialContent();
+                    follow.signal.throwIfAborted();
+                    await follow.onEvent({ version: 1, subscriptionId: opened.subscriptionId, kind: 'pages', pages: [content] });
+                }
+                await follow.onOpen(opened);
+            },
+        } : null;
         try {
             if (databaseReference) {
                 const binding = bindDatabaseConnectionResource(lease.registry, databaseReference, requesterAccountId, context);
@@ -2987,19 +3000,12 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 const admission: Parameters<typeof owner.openHost>[0] = { accountId, subscriptionId: requestData.subscriptionId,
                     resource: requestData.resource,
                     bind: (signal, emit, retire) => hostResources.observeAdmitted(requestData.resource, requestData.machineId, context, signal, emit, retire, Boolean(follow)) };
-                if (follow) {
+                if (followWithInitialContent) {
                     let baseline: { subscriptionId: string; digest: string } | undefined;
-                    await owner.followHost({ ...admission, ...follow,
+                    await owner.followHost({ ...admission, ...followWithInitialContent,
                         onOpen: async (opened, readInitialContent) => {
                             baseline = opened;
-                            await lease.release();
-                            if (readInitialContent) {
-                                // Reuse existing page frames and preserve the digest-only open response.
-                                const content = await readInitialContent();
-                                follow.signal.throwIfAborted();
-                                await follow.onEvent({ version: 1, subscriptionId: opened.subscriptionId, kind: 'pages', pages: [content] });
-                            }
-                            await follow.onOpen(opened);
+                            await followWithInitialContent.onOpen(opened, readInitialContent);
                         } });
                     return DaemonPluginUiResourceWatchOpenResponseSchema.parse({ ok: true, ...baseline });
                 }
@@ -3050,12 +3056,7 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 subscriptionId: request.data.subscriptionId,
                 ...(selectedDeclaredReference ? { selectedHostResource: selectedDeclaredReference } : {}),
                 ...(insightReference ? { selectedSourcePluginId: context?.localActionContext?.mountedSelectedActionInput?.carrier.result.selection.contributor.pluginId } : {}),
-                ...(selectedDeclaredReference && follow
-                    ? { followHost: { ...follow, onOpen: async opened => {
-                        // The stable watch owner now holds the producer across registry reloads.
-                        await lease.release();
-                        await follow.onOpen(opened);
-                    } } } : {}),
+                ...(selectedDeclaredReference && followWithInitialContent ? { followHost: followWithInitialContent } : {}),
                 ...('readAuthority' in request.data.resource ? { readAuthority: request.data.resource.readAuthority }
                     : { resourceId: request.data.resource.localId }),
                 ...(request.data.context === undefined ? {} : { context: request.data.context }),

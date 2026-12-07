@@ -1,3 +1,5 @@
+import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
+import { PluginUiArtifactDigestV1Schema } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import { PluginUiResourceContentV1Schema } from '@happier-dev/protocol/plugins/ui/resourceContent';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { PluginDiagnosticData } from '../errors.js';
@@ -41,6 +43,25 @@ export function decodePluginUiResourceContent(
     } catch {
         return { ok: false, diagnostic: 'resource_bytes_invalid' };
     }
+}
+
+/** Establishment may carry bytes already admitted for this exact Resource watch. */
+export function decodePluginUiResourceWatchAdmission(
+    value: JsonValue | undefined,
+    subscriptionId: string,
+    decodeBytes: (bytesBase64: string) => Uint8Array,
+): Readonly<{ admittedDigest?: string; initialSnapshot?: ResourceContent }> {
+    if (!isJsonRecord(value) || value.subscriptionId !== subscriptionId) return {};
+    const digest = PluginUiArtifactDigestV1Schema.safeParse(value.digest);
+    if (!digest.success) return {};
+    const admittedDigest = digest.data;
+    if (value.initialContent === undefined) return { admittedDigest };
+    const content = decodePluginUiResourceContent(value.initialContent, decodeBytes);
+    if (!content.ok || content.value.digest !== admittedDigest
+        || `sha256:${computeSha256HexDigest(content.value.bytes)}` !== admittedDigest) {
+        return { admittedDigest };
+    }
+    return { admittedDigest, initialSnapshot: content.value };
 }
 
 /** Canonical current Host API clipboard result; no undeployed bare-string arm. */

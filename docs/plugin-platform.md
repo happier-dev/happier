@@ -8986,6 +8986,14 @@ list and any open finding through their existing selections.
 Closing the surface or retiring the source occurrence disposes the admitted
 producer. The finite Action remains the owner of the finding result.
 
+In unreleased 0.3, the continuous Database Connection Resource can supply the
+same admitted snapshot used to establish a mounted watch. The daemon sends the
+initial Resource page before the watch opens, and the mounted Host API carries
+it on the watch acknowledgement. The SDK's `initialSnapshot` gives the
+Resource store those bytes immediately. If the watch supplies only the digest,
+the Workbench uses the existing finite Resource read. Later changes continue
+through the same observation.
+
 Database Workbench Activity starts its first sample while the Account refresh
 cadence loads. When the cadence arrives it schedules subsequent samples.
 Each sample uses the finite read Action's standalone connection.

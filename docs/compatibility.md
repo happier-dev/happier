@@ -11838,6 +11838,13 @@ its `collectionId`. Assertions without the field still address the Collection
 being written. Use matching daemon and Home builds for Channels deletion
 settlement on this cut.
 
+In unreleased 0.3, the mounted Database Connection watch acknowledgement may
+include `initialContent`, using the existing Resource read result shape. The
+SDK supplies those admitted bytes as `initialSnapshot` on the watch handle.
+Digest-only and absent baselines still allow a finite read. The daemon uses
+its existing Resource pages and open frames. The 0.3 host and SDK need to
+match for the read to be skipped.
+
 Unreleased 0.3 hosted Machine Preset content may declare private `funding` as
 `customerProviderAccount`, `operatorProviderAccount`, or `happierCredits` with
 `awakeSeconds` metering. Omission keeps the existing Saved Secret path. The

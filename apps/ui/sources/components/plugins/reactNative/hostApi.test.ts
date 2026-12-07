@@ -1014,8 +1014,9 @@ describe('canonical React Native plugin Host API adapter', () => {
         }
     });
 
-    it('preserves the mounted watch admission digest for the shared Resource owner', async () => {
-        const digest = `sha256:${'a'.repeat(64)}`;
+    it('preserves the mounted watch admission snapshot for the shared Resource owner', async () => {
+        const digest = 'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a';
+        const initialContent = { contentType: 'application/json', digest, bytesBase64: 'e30=' };
         const adapter = createCanonicalPluginReactNativeHostApiAdapter({
             surface: createPluginSurfaceContextFixture({
                 mount: canonicalRightPaneMount,
@@ -1027,17 +1028,17 @@ describe('canonical React Native plugin Host API adapter', () => {
                 const subscriptionId = (request.payload as Readonly<{ subscriptionId?: unknown }> | undefined)
                     ?.subscriptionId;
                 if (typeof subscriptionId !== 'string') throw new Error('expected_resource_subscription_id');
-                return { subscriptionId, digest };
+                return { subscriptionId, digest, initialContent };
             },
             installedMethods: ['watchResource'],
         });
 
         const subscription = await adapter.api.watchResource('live-status', () => undefined);
 
-        // `admittedDigest` is host-private structural detail, deliberately not
-        // published through the SDK Disposable type. The Resource store uses it
-        // only to prove its first canonical read already converged.
-        expect(Object.assign({}, subscription)).toMatchObject({ admittedDigest: digest });
+        expect(subscription).toMatchObject({
+            admittedDigest: digest,
+            initialSnapshot: { contentType: 'application/json', digest, bytes: Uint8Array.of(123, 125) },
+        });
         subscription.dispose();
     });
 

@@ -7,7 +7,7 @@
         "id": "target-admission",
         "consumer": "Workbench connection descriptor",
         "reason": "security",
-        "why": "One proof for the target snapshot dispatch on the measured host route.",
+        "why": "One proof for the mounted connection watch. On the finite fallback route, admit the single target snapshot dispatch.",
         "http": [
           {
             "endpoint": "POST /v1/actions/action.invoke/execution-authorization",
@@ -20,7 +20,7 @@
         "id": "target-snapshot",
         "consumer": "Workbench connection descriptor",
         "reason": "correctness",
-        "why": "Read the selected mounted target snapshot once when the watch has not supplied it.",
+        "why": "Consume the initial descriptor from the live watch. Allow one finite read on the fallback route.",
         "http": [
           {
             "endpoint": "POST /v1/actions/action.invoke",
@@ -52,7 +52,7 @@
         "id": "execution-admission",
         "consumer": "Workbench Environment Action executions",
         "reason": "security",
-        "why": "One proof per needed invocation. An exact fallback relation lookup carries its own proof when required.",
+        "why": "One proof per required invocation. Do not mint a follow-up descriptor proof after live watch admission. An exact fallback relation lookup carries its own proof.",
         "http": [
           {
             "endpoint": "POST /v1/actions/action.invoke/execution-authorization",
@@ -65,7 +65,7 @@
         "id": "data-reads",
         "consumer": "Workbench Data and Catalogue",
         "reason": "feature",
-        "why": "One target snapshot, schemas, the expanded relation catalogue, structure and a bounded row page. Allow one exact relation lookup for a header whose fields are missing from the catalogue page.",
+        "why": "Consume the target snapshot from live watch admission. A finite fallback can read it once. Schemas, the expanded relation catalogue, structure and the bounded row page each serve the visible Workbench. Allow one exact lookup when the catalogue lacks relation header fields.",
         "http": [
           {
             "endpoint": "POST /v1/actions/action.invoke",

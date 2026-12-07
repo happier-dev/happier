@@ -365,9 +365,11 @@ export function createPluginSurfaceResourceWatchHandlers(input: Readonly<{
                     admittedOwner.retire(subscriptionId);
                     return resourceAbortPayload(input.isCurrent);
                 }
-                // The establishment result is the resynchronization baseline the
-                // author can compare against its own last read.
-                return { subscriptionId, ...(opened.digest === undefined ? {} : { digest: opened.digest }) };
+                return {
+                    subscriptionId,
+                    ...(opened.digest === undefined ? {} : { digest: opened.digest }),
+                    ...(opened.initialContent === undefined ? {} : { initialContent: opened.initialContent }),
+                };
             } finally {
                 // The established watch pumps on its own controller, so this
                 // composition is only live while `owner.open` awaits the daemon.

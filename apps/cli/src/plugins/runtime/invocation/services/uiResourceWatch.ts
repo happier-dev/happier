@@ -674,7 +674,20 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
                     releaseWatch(watch, null);
                     return fail('plugin_generation_stale', 'Plugin occurrenceId is stale');
                 }
-                if (follow) await deliverHostWatch(watch, baseline.digest, follow);
+                if (follow) {
+                    // The Workbench consumes this descriptor immediately to enable its admitted Actions.
+                    const readInitialContent = openParams.selectedHostResource?.hostRead === 'database.connection'
+                        ? async () => {
+                            assertBindingCurrent();
+                            return {
+                                contentType: baseline.contentType,
+                                bytesBase64: Buffer.from(baseline.bytes.buffer, baseline.bytes.byteOffset,
+                                    baseline.bytes.byteLength).toString('base64'),
+                                digest: baseline.digest,
+                            };
+                        } : undefined;
+                    await deliverHostWatch(watch, baseline.digest, follow, readInitialContent);
+                }
                 return Object.freeze({ subscriptionId, digest: baseline.digest });
             } catch (error) {
                 releaseWatch(watch, null);

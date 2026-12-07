@@ -24,7 +24,8 @@ export type PluginSurfaceResourceWatchTransport = Readonly<{
     follow?: typeof machinePluginUiHostResourceFollow;
 }>;
 export function usesAdmittedHostResourceBaseline(hostRead: PluginUiHostReadReferenceV1['hostRead']): boolean {
-    return hostRead === 'machines.services.list' || hostRead === 'deployments.health.edge';
+    return hostRead === 'machines.services.list' || hostRead === 'deployments.health.edge'
+        || hostRead === 'database.connection';
 }
 
 const RECONNECT_BACKOFF_MS = [250, 1_000, 2_500, 5_000] as const;

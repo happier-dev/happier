@@ -160,7 +160,8 @@ describe('mounted plugin surface, Home family Actions', () => {
         const environment = { serverId: scope.serverId, projectSourceId: 'source', environmentId: 'environment' };
         const target = { kind: 'deployment_service', environment, deploymentId: 'deployment',
             targetLinkId: 'link', serviceId: 'database', database: 'app' };
-        const digest = `sha256:${'a'.repeat(64)}`;
+        const digest = 'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a';
+        const initialContent = { contentType: 'application/json', digest, bytesBase64: 'e30=' };
         const followed: Parameters<NonNullable<PluginSurfaceResourceWatchTransport['follow']>>[1][] = [];
         const rejectOrdinaryTransport = async (): Promise<never> => { throw new Error('Expected the Home Resource follow'); };
         const controller = createBoundPluginSurfaceController({
@@ -174,6 +175,7 @@ describe('mounted plugin surface, Home family Actions', () => {
                 async follow(machineId, options) {
                     expect(machineId).toBe('private-controller');
                     followed.push(options);
+                    options.onEvent({ version: 1, subscriptionId: options.subscriptionId, kind: 'pages', pages: [initialContent] });
                     options.onOpen(digest);
                     return new Promise(resolve => options.signal.addEventListener('abort',
                         () => resolve({ supported: false, reason: 'aborted' }), { once: true }));
@@ -189,7 +191,7 @@ describe('mounted plugin surface, Home family Actions', () => {
             await expect(Promise.resolve(watch('other-environment')))
                 .resolves.toMatchObject({ diagnostics: ['plugin_resource_not_found'] });
             expect(followed).toHaveLength(0);
-            await expect(Promise.resolve(watch(environment.environmentId))).resolves.toMatchObject({ digest });
+            await expect(Promise.resolve(watch(environment.environmentId))).resolves.toMatchObject({ digest, initialContent });
             expect(followed).toMatchObject([{ accountId: scope.accountId, serverId: scope.serverId,
                 resource: { hostRead: 'database.connection', input: { input: { operation: 'describe', target } } } }]);
         } finally { controller.dispose(); }
