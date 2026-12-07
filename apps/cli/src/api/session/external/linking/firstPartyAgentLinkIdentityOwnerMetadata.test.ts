@@ -1,7 +1,9 @@
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer, type ServerResponse } from 'node:http';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import axios from 'axios';
+import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { SessionMetadataOwnerPatchV1Schema, StoredSessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -15,6 +17,7 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { writeExecutableShim } from '@/testkit/fs/executableShim';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { resolveBuiltInContributions } from '@/plugins/projection/registry/resolveBuiltInContributions';
@@ -24,6 +27,9 @@ import { resolveBackendEngineAdapterResolution } from '@/agent/runtime/registry/
 import { createAccountEncryptionCurrentnessFixture, createSessionListResponseFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildExternalSessionMetadata, ensureExternalSessionLink } from './ensureExternalSessionLink';
+import { PLUGIN_MANIFEST as MUSE_MANIFEST } from '../../../../../../../packages/plugins/muse/src/manifest';
+import { MUSE_AGENT } from '../../../../../../../packages/plugins/muse/src/agent/definition';
+import { createMuseMspProcessFixture } from '../../../../../../../packages/plugins/muse/src/agent/testkit/mspProcess';
 
 /**
  * Every first-party Agent that contributes External Sessions.
@@ -48,6 +54,8 @@ const ENV_KEYS = [
   'PI_CODING_AGENT_SESSION_DIR',
   'GROK_HOME',
   'KIMI_CODE_HOME',
+  'PATH',
+  resolveAgentCliOverrideEnvKey(MUSE_AGENT.id),
 ] as const;
 
 const sourceInventoryReads = vi.hoisted(() => [] as string[]);
@@ -78,6 +86,7 @@ type FirstPartyAgentLinkFixture = Readonly<{
   prepare(params: Readonly<{
     root: string;
     env: ReturnType<typeof createEnvKeyScope>;
+    linkSourceKind: string | undefined;
     listCandidates: (source: Record<string, unknown>) => Promise<readonly Readonly<{
       remoteSessionId: string;
       linkData?: PluginAgentExternalSessionLinkDataObject;
@@ -446,6 +455,32 @@ const FIRST_PARTY_AGENT_LINK_FIXTURES: readonly FirstPartyAgentLinkFixture[] = [
     },
   },
   {
+    agentId: MUSE_AGENT.id, pluginId: MUSE_MANIFEST.id,
+    async prepare({ root, env, linkSourceKind, listCandidates }) {
+      if (!linkSourceKind) throw new Error('Missing declared Muse link source');
+
+      const recording = await readFile(new URL('../../../../../../../packages/plugins/muse/src/agent/testkit/fixtures/isolated-long-history-reopen.json.gz', import.meta.url));
+      const recordingPath = join(root, 'history.json');
+      await writeFile(recordingPath, gunzipSync(recording).toString('utf8').replaceAll('[TEMP]/isolated-long-history', root));
+      const playback = await createMuseMspProcessFixture({ recordingPath, playbackSteps: [
+        { requestRow: 3, receiveUntilRow: 5 }, // session/list
+        { requestRow: 9, receiveUntilRow: 11 }, // session/read with excludeItems
+      ] });
+      const launch = await playback.resolveExecutable();
+      const script = join(root, 'muse-playback.cjs');
+      await writeFile(script, `Object.assign(process.env, ${JSON.stringify(launch.env)});\n${launch.args[1]}`);
+      const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
+      const nativeCli = await writeExecutableShim({ dir: root,
+        fileName: process.platform === 'win32' ? 'muse.cmd' : 'muse',
+        contents: process.platform === 'win32'
+          ? `@echo off\r\n"${launch.command}" "${script}" %*\r\n`
+          : `#!/bin/sh\nexec ${quote(launch.command)} ${quote(script)} "$@"\n`,
+      });
+      env.patch({ [resolveAgentCliOverrideEnvKey(MUSE_AGENT.id)]: nativeCli, PATH: `${root}${delimiter}${process.env.PATH ?? ''}` });
+      return firstCandidateProbe({ source: { kind: linkSourceKind }, listCandidates });
+    },
+  },
+  {
     agentId: 'qwen', pluginId: 'happier.agent.qwen',
     async prepare({ root, listCandidates }) {
       const fixture = await import('../../../../../../../packages/plugins/qwen/src/agent/externalSessions/__fixtures__/qwen0253');
@@ -682,9 +717,12 @@ describe('first-party Agent link identities and host owner metadata', () => {
 
           const agentRoot = join(root, fixture.agentId);
           await mkdir(agentRoot, { recursive: true });
+          const linkSourceKind = contributes.agentDefinitionsById.get(fixture.agentId)?.richDefinition?.definition
+            .surfaces?.externalSession?.sources.find(source => source.resumeOnly !== true)?.sourceKind;
           const probe = await fixture.prepare({
             root: agentRoot,
             env: envScope,
+            linkSourceKind,
             listCandidates: async (source) => {
               const listed = await externalSession.listCandidates!({
                 source: ExternalSessionsSourceSchema.parse(source),
