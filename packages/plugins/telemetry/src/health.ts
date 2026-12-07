@@ -1,8 +1,8 @@
 import { HealthCheckResultV1ProtocolSchema, SavedHealthCheckSelectorV1ProtocolSchema,
-    PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { projectNativeJsonValueForTransport, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
+    PluginError, type PluginInvocationContext, type ProtocolActionSchemaInput } from '@happier-dev/plugin-sdk';
+import { projectNativeJsonValueForTransport, type ProtocolComposableSchema, type ProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
 import { readLocalTelemetryCollector } from './telemetry/runner.js';
-import type { PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
+import type { PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { DatabaseCaptureCostsReadResultV1Schema, TelemetryMetricsReadResultV1Schema, TELEMETRY_METRICS_READ_ACTION_ID_V1, TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1, TELEMETRY_KEY_FLOW_HEALTH_KIND_V1,
     type TelemetryEnvironmentMetricsReadInputV1, type TelemetryEnvironmentMetricsReadResultV1, type TelemetryMetricsReadResultV1 } from '@happier-dev/database-protocol';
@@ -287,14 +287,16 @@ async function readRemoteKeyFlow(input: Omit<KeyFlowReadInput, 'serverId'>, cont
     return { measurements: metrics.result.measurements ?? unknown(input, metrics.result.cause?.reason ?? 'measurement_unavailable') };
 }
 
+// These Actions return JSON projections. The original executable schemas still validate the transported results.
+const healthCheckResultSchema: ProtocolComposableSchema<unknown, ProtocolJsonValue> = HealthCheckResultV1ProtocolSchema;
+const metricsReadResultSchema: ProtocolComposableSchema<unknown, ProtocolJsonValue> = keyFlowReadResultSchema;
+
 /** The saved source owns admission and placement; the collector assignment owns capability selection. */
-export const telemetryHealthActions: Record<string, PluginActionDefinition> = {
+export const telemetryHealthActions = {
     [databaseActionLocalIdV1(TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1)]: {
         ...metadata(TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1), inputSchema: SavedHealthCheckSelectorV1ProtocolSchema,
-        resultSchema: HealthCheckResultV1ProtocolSchema,
-        async run(value: unknown, context: PluginInvocationContext) {
-            // The registered Action has already admitted the selector against inputSchema.
-            const selector = value as ProtocolSchemaOutput<typeof SavedHealthCheckSelectorV1ProtocolSchema>;
+        resultSchema: healthCheckResultSchema,
+        async run(selector: ProtocolActionSchemaInput<typeof SavedHealthCheckSelectorV1ProtocolSchema>, context: PluginInvocationContext) {
             const source = await context.services.healthChecks.readSource({ sourceInstanceId: selector.sourceInstanceId }, { signal: context.signal });
             const check = source.checks.find(item => item.checkId === selector.checkId);
             if (!check || check.kind.pluginId !== context.plugin.id || check.kind.localId !== TELEMETRY_KEY_FLOW_HEALTH_KIND_V1.localId) {
@@ -328,14 +330,14 @@ export const telemetryHealthActions: Record<string, PluginActionDefinition> = {
         },
     },
     [databaseActionLocalIdV1(TELEMETRY_METRICS_READ_ACTION_ID_V1)]: {
-        ...metadata(TELEMETRY_METRICS_READ_ACTION_ID_V1), inputSchema: keyFlowReadInputSchema, resultSchema: keyFlowReadResultSchema,
+        ...metadata(TELEMETRY_METRICS_READ_ACTION_ID_V1), inputSchema: keyFlowReadInputSchema, resultSchema: metricsReadResultSchema,
         widgetMetric: {
             template: 'line', title: 'Request latency (p95)', unit: { kind: 'duration' }, dataPath: 'trend',
             dataWhen: { op: 'eq', path: 'result.measurements.basis', value: 'metric_points' },
             points: { timePath: 'until', valuePath: 'p95', fallbackValuePath: 'value' },
             window: { startPath: 'result.measurements.window.since', endPath: 'result.measurements.window.until' },
-        },
-        async run(input: ProtocolSchemaOutput<typeof keyFlowReadInputSchema>, context: PluginInvocationContext) {
+        } satisfies NonNullable<PluginActionDeclaration['widgetMetric']>,
+        async run(input: ProtocolActionSchemaInput<typeof keyFlowReadInputSchema>, context: PluginInvocationContext) {
             if (input.until <= input.since) throw new PluginError({ code: 'invalid_parameters' });
             const admit = context.services.deploymentDatabases?.admitTelemetryRead;
             if (!admit) throw new PluginError({ code: 'deployment_target_role_unavailable' });

@@ -1,5 +1,5 @@
-import { PluginError, type HealthCheckResultV1, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import type { PluginActionDefinition, PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
+import { PluginError, type HealthCheckResultV1, type PluginInvocationContext, type ProtocolActionSchemaInput } from '@happier-dev/plugin-sdk';
+import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { areDeploymentSourceLabelsEqualV1, projectNativeJsonValueForTransport, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1, TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1 } from '@happier-dev/database-protocol';
@@ -105,9 +105,7 @@ export const telemetryRegressionActions = {
     [databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1)]: {
         ...metadata(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1), inputSchema: regressionCompareInputSchema,
         resultSchema: regressionCompareResultSchema,
-        async run(value: unknown, context: PluginInvocationContext) {
-            // The registered Action has already admitted the operand against inputSchema.
-            const input = value as ProtocolSchemaOutput<typeof regressionCompareInputSchema>;
+        async run(input: ProtocolActionSchemaInput<typeof regressionCompareInputSchema>, context: PluginInvocationContext) {
             const admit = context.services.deploymentDatabases?.admitTelemetryRead;
             if (!admit) throw new PluginError({ code: 'deployment_target_role_unavailable' });
             const admitted = await admit({ serverId: input.serverId, environmentId: input.environmentId });
@@ -195,7 +193,7 @@ export const telemetryRegressionActions = {
     [databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1)]: {
         ...metadata(TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1), inputSchema: regressionScheduleInputSchema,
         resultSchema: regressionScheduleResultSchema,
-        async run(input: ProtocolSchemaOutput<typeof regressionScheduleInputSchema>, context: PluginInvocationContext): Promise<ProtocolSchemaOutput<typeof regressionScheduleResultSchema>> {
+        async run(input: ProtocolActionSchemaInput<typeof regressionScheduleInputSchema>, context: PluginInvocationContext): Promise<ProtocolSchemaOutput<typeof regressionScheduleResultSchema>> {
             const receipt = await context.services.actions.execute('deployments.receipts.get', {
                 serverId: input.serverId, deploymentId: input.deploymentId,
             }, { signal: context.signal });
@@ -210,4 +208,4 @@ export const telemetryRegressionActions = {
                 schedule: { kind: 'once', scheduledAt: deployment.settledAtMs + input.observationDelayMs } };
         },
     },
-} satisfies Record<string, PluginActionDefinition>;
+};
