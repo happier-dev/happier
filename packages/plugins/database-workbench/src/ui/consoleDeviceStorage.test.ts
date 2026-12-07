@@ -38,16 +38,17 @@ it('persists SQL/history through the real host transport, isolating Machine and 
     try {
         const storage = createConsoleDeviceStorage(fixture.context.hostApi, descriptor);
         await expect(storage.read()).resolves.toBeNull();
-        const state = { sql: 'select $1', history: [{ sql: 'select 1', parameters: ['private'] }],
+        const history = [{ sql: 'select 1', finishedAt: 1_790_000_000_000, rowCount: '1' }, { sql: 'select 2' }];
+        const state = { sql: 'select $1', history: [{ ...history[0]!, parameters: ['private'] }, history[1]!],
             parameters: ['private'], results: [{ value: 'private' }], cellOperands: ['private'] };
         await storage.write(state);
         const reopened = createConsoleDeviceStorage(fixture.context.hostApi, descriptor);
-        await expect(reopened.read()).resolves.toEqual({ sql: 'select $1', history: [{ sql: 'select 1' }] });
+        await expect(reopened.read()).resolves.toEqual({ sql: 'select $1', history });
         const { source, ...targetFields } = descriptor.target;
         await expect(createConsoleDeviceStorage(fixture.context.hostApi, {
             ...descriptor, target: { source, ...targetFields },
-        }).read()).resolves.toEqual({ sql: 'select $1', history: [{ sql: 'select 1' }] });
-        expect([...values.values()]).toEqual([{ sql: 'select $1', history: [{ sql: 'select 1' }] }]);
+        }).read()).resolves.toEqual({ sql: 'select $1', history });
+        expect([...values.values()]).toEqual([{ sql: 'select $1', history }]);
         await expect(createConsoleDeviceStorage(fixture.context.hostApi, {
             ...descriptor, placement: { ...descriptor.placement, machineId: 'other-machine' },
         }).read()).resolves.toBeNull();

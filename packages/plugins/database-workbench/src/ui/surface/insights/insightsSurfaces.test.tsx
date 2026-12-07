@@ -244,6 +244,7 @@ describe('Database Insights surfaces', () => {
     const commits = vi.fn();
     let head: readonly (typeof selected | typeof pushed)[] = [selected];
     let refused = false;
+    let detailRefused = true;
     const content = () => {
       const snapshot = DatabaseCaptureResourceSnapshotV1Schema.parse({
         view: 'queries', coverage: { lostObservations: 2, reason: 'store_busy' },
@@ -271,6 +272,9 @@ describe('Database Insights surfaces', () => {
         }
         case databaseActionLocalIdV1(DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1):
           expect(request.input).toMatchObject({ id: selected.id });
+          if (detailRefused) throw new PluginError({
+            code: 'capture_source_unavailable', message: 'Capture is restarting; this query detail is temporarily unavailable.',
+          });
           return { ok: true, source, detail: { sql: 'select ? : : integer as id' } };
         case databaseActionLocalIdV1(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1):
           expect(request.input).toMatchObject({ traceId: selected.traceId });
@@ -365,8 +369,12 @@ describe('Database Insights surfaces', () => {
       if (!row) throw new Error('Expected the captured statement row');
       await page.press(row);
       await settle();
+      expect(await page.queryByText('Capture is restarting; this query detail is temporarily unavailable.')).toBeTruthy();
+      detailRefused = false;
+      await page.press(await page.getByRole('button', { name: 'Try again' }));
+      await settle();
       expect(await page.queryByText('select ?::integer as id')).toBeTruthy();
-      expect(reads(DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1)).toBe(1);
+      expect(reads(DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1)).toBe(2);
       expect(reads(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1)).toBe(0);
       await page.press(await page.getByRole('button', { name: 'Inspect request' }));
       await settle();
@@ -389,9 +397,9 @@ describe('Database Insights surfaces', () => {
       refused = true;
       await act(async () => page.invalidateResource(reference, content().digest));
       await settle();
-      expect(await page.queryByText('Capture could not be read')).toBeTruthy();
+      expect(await page.queryByText('capture_source_unavailable')).toBeTruthy();
       await page.press(await page.getByRole('button', { name: 'Details' }));
-      expect(await page.queryByText('target_unavailable (capture_source_unavailable)')).toBeTruthy();
+      expect(await page.queryByText('Code: target_unavailable')).toBeTruthy();
       refused = false;
       await page.press(await page.getByRole('button', { name: 'Try again' }));
       await settle();

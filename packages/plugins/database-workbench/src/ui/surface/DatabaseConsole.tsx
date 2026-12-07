@@ -29,6 +29,8 @@ import { isPluginActionConfirmationDeclined, projectPluginActionControlExecution
 import { useDatabaseAccess, useDatabaseConsole, useDatabaseConsoleEditor, useDatabaseConsoleParameters, useDatabaseMachineDisplayName, useDatabaseSavedQuery, useWorkbenchInstance } from '../hooks.js';
 import { SaveQueryFlow, SavedQueryMenu, ShareSavedQuery, savedQueryBadgeWord } from './SavedQueries.js';
 import type { ConsoleExecution } from '../console.js';
+import type { ConsoleHistoryEntry } from '../consoleState.js';
+import { formatCount } from './sizes.js';
 import { projectColumn } from '../projections.js';
 import { CellText } from './cells.js';
 import { ConsoleParameters } from './ConsoleParameters.js';
@@ -161,7 +163,7 @@ function ConsoleResult(
 
 function HistoryMenu(
   props: Readonly<{
-    history: readonly Readonly<{ sql: string }>[];
+    history: readonly ConsoleHistoryEntry[];
     onPick: (sql: string) => void;
   }>,
 ) {
@@ -171,6 +173,13 @@ function HistoryMenu(
   const [execution, setExecution] = React.useState<PluginActionExecution>({ status: 'idle' });
   if (props.history.length === 0) return null;
   const label = translate('plugins.database.console.history', 'History');
+  const describe = ({ finishedAt, rowCount, failed }: ConsoleHistoryEntry) => [
+    finishedAt === undefined ? undefined : new Date(finishedAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }),
+    failed ? translate('plugins.database.console.historyFailed', 'Failed') : undefined,
+    rowCount === undefined ? undefined : rowCount === '1'
+      ? translate('plugins.database.console.historyOneRow', '1 row')
+      : translate('plugins.database.console.historyRows', '{count} rows', { count: formatCount(rowCount, { full: true }) ?? rowCount }),
+  ].filter(Boolean).join(' · ') || undefined;
   return (
     <Popover
       open={open}
@@ -190,6 +199,7 @@ function HistoryMenu(
           <Item
             key={`${index}:${entry.sql}`}
             title={entry.sql}
+            subtitle={describe(entry)}
             titleNumberOfLines={2}
             identifier
             onPress={() => {

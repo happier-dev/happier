@@ -150,7 +150,7 @@ export function activateWorkbenchClientActions(api: PluginClientApi): void {
         return withAdmittedConsoleText(context, address.mountId, text => {
             const value = text.get();
             return section === 'draft' ? { status: 'ready', sql: value.sql }
-                : projectNativeJsonValueForTransport({ status: 'ready', history: value.history });
+                : projectNativeJsonValueForTransport({ status: 'ready', history: value.history.map(({ sql }) => ({ sql })) });
         });
     });
     api.actions.register(historyClearId, (raw, context) => {

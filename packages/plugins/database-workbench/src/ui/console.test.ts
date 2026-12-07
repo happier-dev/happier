@@ -128,7 +128,7 @@ it('prepares current SQL only when the host control asks and keeps parameters ou
         sql: 'select $1', parameters: [{ type: 'text', value: 'private parameter' }] } });
     binding.controller.onSettled({ ok: true, result: { ok: true, operation: 'statement.run', results: [] } });
     expect(console.execution.get('run').running).toBe(false);
-    expect(text.get().history).toEqual([{ sql: 'select $1' }]);
+    expect(text.get().history).toEqual([{ sql: 'select $1', finishedAt: expect.any(Number) }]);
 });
 
 it('explains the caret statement with read access and projects Unicode engine positions into the original document', async () => {

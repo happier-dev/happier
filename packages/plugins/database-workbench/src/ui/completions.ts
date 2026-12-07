@@ -7,11 +7,11 @@ export type DatabaseCompletionMetadata = Readonly<{
 }>;
 
 /** Samples already held metadata; completing SQL never scans a database. */
-export function createDatabaseCompletionSource(read: () => DatabaseCompletionMetadata): CodeEditorCompletionSource {
+export function createDatabaseCompletionSource(read: (offset: number) => DatabaseCompletionMetadata): CodeEditorCompletionSource {
     return {
-        async complete(_position, signal) {
+        async complete(position, signal) {
             if (signal.aborted) return null;
-            const metadata = read();
+            const metadata = read(position.offset);
             const items = [
                 ...(metadata.schemas ?? []).map(schema => ({ label: schema.name })),
                 ...(metadata.relations ?? []).map(relation => ({ label: relation.name, detail: relation.kind })),

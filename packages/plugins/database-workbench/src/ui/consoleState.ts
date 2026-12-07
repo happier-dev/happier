@@ -1,5 +1,12 @@
-export type ConsoleHistoryEntry = Readonly<{ sql: string }>;
+export type ConsoleHistoryEntry = Readonly<{ sql: string; finishedAt?: number; rowCount?: string; failed?: true }>;
 export type ConsoleState = Readonly<{ sql: string; history: readonly ConsoleHistoryEntry[] }>;
+export function projectConsoleHistoryEntry({ sql, finishedAt, rowCount, failed }: ConsoleHistoryEntry): ConsoleHistoryEntry {
+    return { sql,
+        ...(finishedAt === undefined ? {} : { finishedAt }),
+        ...(rowCount === undefined ? {} : { rowCount }),
+        ...(failed === true ? { failed } : {}),
+    };
+}
 /** Host-provided device storage, already scoped to Home/Account/Machine/target. */
 export interface ConsoleDeviceStorage { read(): Promise<ConsoleState | null>; write(state: ConsoleState): Promise<void>; }
 export function createConsoleState(storage: ConsoleDeviceStorage) {
@@ -16,7 +23,7 @@ export function createConsoleState(storage: ConsoleDeviceStorage) {
         hydration ??= (async () => {
             const saved = await storage.read();
             const restored: ConsoleState = saved
-                ? { sql: saved.sql, history: saved.history.map(({ sql }) => ({ sql })) }
+                ? { sql: saved.sql, history: saved.history.map(projectConsoleHistoryEntry) }
                 : { sql: '', history: [] };
             // Keep local interaction responsive while applying its intents to the saved base.
             if (saved) {
@@ -49,7 +56,7 @@ export function createConsoleState(storage: ConsoleDeviceStorage) {
         return result;
     }
     function recordMany(entries: readonly ConsoleHistoryEntry[]) {
-        const recorded = entries.map(({ sql }) => ({ sql }));
+        const recorded = entries.map(projectConsoleHistoryEntry);
         return recorded.length ? commit(current => ({ ...current, history: [...current.history, ...recorded] })) : Promise.resolve();
     }
     return {

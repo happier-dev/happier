@@ -606,9 +606,15 @@ describe('Database workbench surfaces', () => {
         cells: [{ type: 'integer', value: '48213' }, { type: 'text', value: 'INV-2026-04813' }, { type: 'text', value: 'paid' }],
       }] } });
     };
+    let refuseDownload: () => void = () => { throw new Error('Expected a pending file download'); };
     const downloadFile = vi.fn<NonNullable<PluginUiTestkitHostHandlers['downloadFile']>>(async () => ({
       success: true, status: 'completed', transferId: 'export', destinationId: 'downloads', name: 'invoices.csv',
       sizeBytes: 32, sha256: 'a'.repeat(64),
+    })).mockImplementationOnce(() => new Promise(resolve => {
+      refuseDownload = () => resolve({
+        success: false, status: 'failed', errorCode: 'download_destination_unavailable',
+        error: 'The download destination is unavailable.',
+      });
     }));
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'selected-export', mountNonce: 'selected-export' },
@@ -635,7 +641,7 @@ describe('Database workbench surfaces', () => {
       await act(async () => { rowAction?.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })); });
       expect(row?.getAttribute('aria-selected')).toBe('true');
       const toolbar = document.querySelector('[role="toolbar"][aria-label="Selection actions"]');
-      expect(toolbar).toBeTruthy();
+      if (!toolbar) throw new Error('Expected the selection actions toolbar');
       expect(await fixture.queryByRole('button', { name: 'Export 1 selected…' })).toBeUndefined();
       expect(await fixture.queryByRole('button', { name: 'Done' })).toBeUndefined();
       expect(toolbar?.querySelector('[aria-label="Clear selection"]')).toBeTruthy();
@@ -644,6 +650,16 @@ describe('Database workbench surfaces', () => {
       await act(async () => { exportSelected?.click(); });
       expect(await fixture.getByText('1 selected rows · every column')).toBeTruthy();
       await fixture.press(await fixture.findByRole('button', { name: 'Save file…' }));
+      await settle(20);
+      const selectionActionBusy = toolbar.querySelector('[aria-label="Export selected…"]')?.getAttribute('aria-busy');
+      await act(async () => refuseDownload());
+      await settle(20);
+      expect(selectionActionBusy).toBe('true');
+      expect(toolbar.querySelector('[aria-label="Export selected…"]')?.getAttribute('aria-busy')).not.toBe('true');
+      expect(await fixture.getByText('The download destination is unavailable.')).toBeTruthy();
+      await fixture.press(await fixture.findByRole('button', { name: 'Save file…' }));
+      await settle(20);
+      expect(await fixture.queryByText('The download destination is unavailable.')).toBeUndefined();
       expect(downloadFile).toHaveBeenCalledWith(expect.objectContaining({ request: expect.objectContaining({
         input: expect.objectContaining({ format: 'csv', result: expect.objectContaining({
           rows: [expect.objectContaining({ cells: expect.arrayContaining([{ type: 'text', value: 'INV-2026-04812' }]) })],
@@ -968,6 +984,55 @@ describe('Database workbench surfaces', () => {
       const visibleProposal = { ...proposal, relation: invoices };
       await act(async () => instance.drafts.stage(instance.draftKey(visibleProposal), visibleProposal));
       expect(stagedCommits.mock.calls).toEqual([[1]]);
+    } finally { await fixture.dispose(); }
+  });
+
+  it('completes qualified SQL from the held relation catalogue without requesting metadata', async () => {
+    const targetKey = databaseTargetKey(descriptor);
+    const executeAction = vi.fn(daemonAnswers([descriptor]));
+    const mounted: {
+      instance?: WorkbenchInstance;
+      editor?: ReturnType<typeof useDatabaseConsoleEditor>;
+    } = {};
+    function EditorProbe({ instance }: Readonly<{ instance: WorkbenchInstance }>) {
+      const editor = useDatabaseConsoleEditor(targetKey);
+      useEffect(() => { mounted.instance = instance; mounted.editor = editor; });
+      return null;
+    }
+    function MountedWorkbench(context: RenderContext) {
+      const instance = useWorkbenchMount(context, { scope, descriptor }, {
+        targetKey, mode: 'console', sort: [], columns: [], page: { rows: 50, offset: 0 }, fkTrail: [],
+      }, { pageLocation: false });
+      return instance ? <WorkbenchProvider instance={instance}><EditorProbe instance={instance} /></WorkbenchProvider> : null;
+    }
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'held-sql-completions', mountNonce: 'held-sql-completions' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: defineUiSurface(MountedWorkbench), surfaceContext: createSurfaceContextFixture(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), executeAction },
+    });
+    try {
+      const { instance, editor } = mounted;
+      if (!instance || !editor?.editorProps.completionSource) throw new Error('Expected the mounted Console editor');
+      await act(async () => { await instance.schemaRelations(targetKey, 'public').demand(); });
+      const completionSource = editor.editorProps.completionSource;
+      async function complete(sql: string) {
+        await act(async () => { editor?.editorProps.onChange?.(sql); });
+        const position = { offset: sql.length, line: 1, character: sql.length, explicit: true };
+        return completionSource.complete(position, new AbortController().signal);
+      }
+      const before = executeAction.mock.calls.length;
+      expect(await complete('SELECT * FROM public.inv')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ label: 'invoices' }),
+      ]));
+      expect(executeAction).toHaveBeenCalledTimes(before);
+      await act(async () => { await instance.structure(targetKey, { schema: 'public', name: 'invoices' }).demand(); });
+      const afterStructure = executeAction.mock.calls.length;
+      expect(await complete('SELECT * FROM public.invoices WHERE nu')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ label: 'number' }),
+      ]));
+      expect(executeAction).toHaveBeenCalledTimes(afterStructure);
     } finally { await fixture.dispose(); }
   });
 
@@ -3230,7 +3295,7 @@ describe('Database workbench surfaces', () => {
       for (const draft of [sql + ' ', sql + '  ', sql + '   ']) await editDraft(draft);
       await vi.waitFor(() => {
         expect(deviceState.mock.calls.map(([request]) => request)).toContainEqual(expect.objectContaining({
-          operation: 'write', value: { sql: sql + '   ', history: [{ sql }] },
+          operation: 'write', value: { sql: sql + '   ', history: [{ sql, finishedAt: expect.any(Number), rowCount: '1' }] },
         }));
       });
       expect({
@@ -3240,6 +3305,7 @@ describe('Database workbench surfaces', () => {
       }).toEqual({ writes: 1, resultRenders: 0, headerRenders: 0 });
       await editDraft(sql);
       await fixture.press(await fixture.getByRole('button', { name: 'History' }));
+      expect(document.body.textContent).toContain(' · 1 row');
       expect(clear?.request).toMatchObject({ action: databaseActionLocalIdV1(UI_DATABASE_HISTORY_CLEAR_ACTION_ID_V1) });
       deviceState.mockClear();
       await act(async () => { clear?.publish({ kind: 'prepare', requestId: 'clear-console-decline' }); });
@@ -3260,6 +3326,7 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.queryByText('Line 1: syntax error at or near "WHERE"')).toBeTruthy();
       await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
       expect(await fixture.queryByText('42601')).toBeTruthy();
+      expect(saved).toMatchObject({ history: [{ sql, finishedAt: expect.any(Number), failed: true }] });
 
       await act(async () => { run?.publish({ kind: 'prepare', requestId: 'run-unknown-console' }); });
       await settle();

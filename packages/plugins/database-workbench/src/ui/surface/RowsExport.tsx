@@ -14,14 +14,14 @@ import {
   useListMultiSelectionStoreSnapshot,
   type ListMultiSelectionStore,
 } from '@happier-dev/plugin-ui/components';
+import { projectPluginActionRejectionV1, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
 import { useWorkbenchInstance, type useRelationPage } from '../hooks.js';
 import { exportSelectedRows } from '../../selectedExport.js';
 import { countLabel } from './sizes.js';
 
 type Page = ReturnType<typeof useRelationPage>;
 type ExportScope = 'selected' | 'loaded';
-type SavingState = 'idle' | 'saving' | 'failed';
-type ExportUiState = Readonly<{ open: boolean; scope: ExportScope; saving: SavingState }>;
+type ExportUiState = Readonly<{ open: boolean; scope: ExportScope; execution: PluginActionExecution }>;
 
 const EMPTY_KEYS: readonly string[] = Object.freeze([]);
 
@@ -30,17 +30,17 @@ export type RowsExportController = Readonly<{
   get(): ExportUiState;
   setOpen(open: boolean): void;
   setScope(scope: ExportScope): void;
-  setSaving(saving: SavingState): void;
+  setExecution(execution: PluginActionExecution): void;
   openSelected(): void;
 }>;
 
 /** Lightweight local store shared by the export trigger and selection bar so neither forces the grid to re-render. */
 export function useRowsExportController(): RowsExportController {
   return React.useMemo<RowsExportController>(() => {
-    let state: ExportUiState = { open: false, scope: 'selected', saving: 'idle' };
+    let state: ExportUiState = { open: false, scope: 'selected', execution: { status: 'idle' } };
     const listeners = new Set<() => void>();
     const update = (next: ExportUiState) => {
-      if (state.open === next.open && state.scope === next.scope && state.saving === next.saving) return;
+      if (state.open === next.open && state.scope === next.scope && state.execution === next.execution) return;
       state = next;
       for (const listener of listeners) listener();
     };
@@ -52,7 +52,7 @@ export function useRowsExportController(): RowsExportController {
       get: () => state,
       setOpen: (open) => update({ ...state, open }),
       setScope: (scope) => update({ ...state, scope }),
-      setSaving: (saving) => update({ ...state, saving }),
+      setExecution: (execution) => update({ ...state, execution }),
       openSelected: () => update({ ...state, scope: 'selected', open: true }),
     };
   }, []);
@@ -93,11 +93,13 @@ export function RowsExportTrigger(
       ? page.exportInput(exportsSelected ? selectedKeys : page.rows.map((row) => row.rowKey), format)
       : null);
     if (!input) return;
-    controller.setSaving('saving');
-    // The host owns the destination, the transfer and its completion notice; a refusal or cancel is not a failure.
+    controller.setExecution({ status: 'pending' });
+    // The host owns the destination and the transfer. Carry back its typed refusal.
     instance.client.saveExport(input).then(
-      (result) => controller.setSaving(result.success || result.status === 'cancelled' ? 'idle' : 'failed'),
-      () => controller.setSaving('failed'),
+      (result) => controller.setExecution(result.success || result.status === 'cancelled'
+        ? { status: 'idle' }
+        : projectPluginActionRejectionV1({ code: result.errorCode, message: result.error }, translate)),
+      (error: unknown) => controller.setExecution(projectPluginActionRejectionV1(error, translate)),
     );
   };
   if (page.rows.length === 0 || !page.exportInput) return null;
@@ -153,13 +155,7 @@ export function RowsExportTrigger(
             )}
           />
         ) : null}
-        {ui.saving === 'failed' ? (
-          <Text
-            tone="danger"
-            variant="meta"
-            value={translate('plugins.database.export.saveFailed', 'The file wasn’t saved. Try again, or copy it instead.')}
-          />
-        ) : null}
+        <Action.Failure execution={ui.execution} />
         {/* The file is the outcome, so Save file leads; Copy puts the same text on the clipboard (lab p7AddNow/export). */}
         <Row gap="small" justify="flex-end" align="center">
           {exported ? (
@@ -171,7 +167,7 @@ export function RowsExportTrigger(
           ) : null}
           <Button
             size="small"
-            busy={ui.saving === 'saving'}
+            busy={ui.execution.status === 'pending'}
             title={translate('plugins.database.export.save', 'Save file…')}
             onPress={save}
           />
@@ -191,8 +187,8 @@ export function RowsExportSelectionBar(
   const { controller, page } = props;
   const saving = React.useSyncExternalStore(
     controller.subscribe,
-    () => controller.get().saving,
-    () => controller.get().saving,
+    () => controller.get().execution.status === 'pending',
+    () => controller.get().execution.status === 'pending',
   );
   if (page.rows.length === 0 || !page.exportInput) return null;
   return (
@@ -202,7 +198,7 @@ export function RowsExportSelectionBar(
         label: translate('plugins.database.export.selectedAction', 'Export selected…'),
         glyph: 'download',
         emphasis: 'primary',
-        busy: saving === 'saving',
+        busy: saving,
       }]}
       onAction={controller.openSelected}
     />

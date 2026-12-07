@@ -288,11 +288,11 @@ export function useWorkbenchDraft(instance: WorkbenchInstance, scope?: Readonly<
 /** Completion reads held metadata only; unopened schemas and columns stay unread. */
 export function useDatabaseCompletions(targetKey: string, relation?: DatabaseRelationV1) {
     const instance = useWorkbenchInstance();
-    return useMemo(() => createDatabaseCompletionSource(() => ({
-        schemas: instance.relations(targetKey).get().data?.schemas,
-        ...(relation ? { relations: instance.schemaRelations(targetKey, relation.schema).get().data?.relations,
-            columns: instance.structure(targetKey, relation).get().data?.columns } : {}),
-    })), [instance, targetKey, relation?.database, relation?.schema, relation?.name]);
+    return useMemo(() => createDatabaseCompletionSource(offset => {
+        const sql = instance.consoleState(targetKey).get().sql;
+        const qualifier = /([\p{L}_][\p{L}\p{N}_$]*)\.[\p{L}\p{N}_$]*$/u.exec(sql.slice(0, offset))?.[1];
+        return instance.completionMetadata(targetKey, relation, qualifier);
+    }), [instance, targetKey, relation?.database, relation?.schema, relation?.name]);
 }
 
 export function useDatabaseConsole(targetKey: string) {

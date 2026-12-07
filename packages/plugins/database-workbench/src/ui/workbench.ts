@@ -7,6 +7,7 @@ import type {
     DatabaseOperationResultV1,
     DatabaseRelationsListInputV1,
     DatabaseRelationV1,
+    DatabaseRelationStructureV1,
     DatabaseTargetV1,
     DatabaseTargetsListInputV1,
     DatabaseStatsReadV1,
@@ -18,6 +19,7 @@ import { workbenchTargetKey } from '../targetIdentity.js';
 import { inspectJsonCell } from './cellInspection.js';
 import { createConsoleState } from './consoleState.js';
 import { createConsole, type WorkbenchConsole } from './console.js';
+import type { DatabaseCompletionMetadata } from './completions.js';
 import { createStagedEdits } from './drafts.js';
 import { projectRelationPage } from './projections.js';
 import { WorkbenchOperationError } from './operationError.js';
@@ -60,6 +62,7 @@ export function cellStateFromDraft(held: WorkbenchChange | undefined, column: st
     return { kind: 'edited', old: held.change.original.find(value => value.column === column)?.value };
 }
 type ResourceScope = Readonly<{ kind: 'rows' | 'structure'; relation: DatabaseRelationV1 }>
+    | Readonly<{ kind: 'schemas' | 'relations' }>
     | Readonly<{ kind: 'access' }>
     | Readonly<{ kind: 'stats'; group: DatabaseStatsReadV1['group'] }>;
 type ApplyConflict = Extract<WorkbenchApplyOutcome, { kind: 'conflict' }>;
@@ -110,6 +113,28 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
     const draftOff = drafts.subscribeDirty(dirty => { void client.setUnsavedChanges(dirty); });
     function structure(targetKey: string, relation: DatabaseRelationV1) {
         return resource(key(['structure', targetKey, relation]), async () => success(await client.operation({ operation: 'relation.structure', target: target(targetKey).target, relation }, reads.signal), 'relation.structure').structure, targetKey, { relation, kind: 'structure' });
+    }
+    function completionMetadata(targetKey: string, relation?: DatabaseRelationV1, qualifier?: string): DatabaseCompletionMetadata {
+        const schemas = new Map<string, DatabaseRelations['schemas'][number]>();
+        const relations: Awaited<ReturnType<typeof readRelationCatalogue>>['relations'] = [];
+        const columns = new Map<string, DatabaseRelationStructureV1['columns'][number]>();
+        for (const held of resources.values()) {
+            if (held.targetKey !== targetKey) continue;
+            if (held.scope?.kind === 'schemas') {
+                const page = (held.resource as WorkbenchResource<DatabaseRelations>).get().data;
+                for (const schema of page?.schemas ?? []) schemas.set(schema.name, schema);
+            } else if (held.scope?.kind === 'relations') {
+                const page = (held.resource as WorkbenchResource<Awaited<ReturnType<typeof readRelationCatalogue>>>).get().data;
+                if (page) relations.push(...page.relations);
+            } else if (held.scope?.kind === 'structure' && (!relation || sameRelation(held.scope.relation, relation))) {
+                const detail = (held.resource as WorkbenchResource<DatabaseRelationStructureV1>).get().data;
+                for (const column of detail?.columns ?? []) columns.set(column.name, column);
+            }
+        }
+        const qualified = qualifier !== undefined && (schemas.has(qualifier) || relations.some(item => item.schema === qualifier));
+        const matching = new Map(relations.filter(item => !qualified || item.schema === qualifier).map(item => [item.name, item]));
+        if (qualified) return { relations: [...matching.values()] };
+        return { schemas: [...schemas.values()], relations: [...matching.values()], columns: [...columns.values()] };
     }
     type RelationFilters = Pick<DatabaseRelationsListInputV1, 'schema' | 'search' | 'exactName'>;
     type RelationCursor = DatabaseRelationsListInputV1['page']['after'];
@@ -263,17 +288,18 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
                 return machine?.status === 'ready' ? machine.displayName : null;
             });
         },
+        completionMetadata,
         /** Schema page only. Expanded groups demand their own relation page. */
         relations(targetKey: string, after?: string) {
             return resource<DatabaseRelations>(key(['schemas', targetKey, after]), async () => {
                 const result = success(await client.operation({ operation: 'schemas.list', target: target(targetKey).target,
                     page: { rows: options.cataloguePageRows, ...(after ? { after } : {}) } }, reads.signal), 'schemas.list');
                 return { schemas: result.schemas.map(schema => ({ name: schema.name, relations: [] })), completeness: result.completeness };
-            }, targetKey);
+            }, targetKey, { kind: 'schemas' });
         },
         schemaRelations(targetKey: string, schema: string, after?: RelationCursor) {
             return resource(key(['relations', targetKey, schema, after]), () =>
-                readRelationCatalogue(targetKey, { schema }, options.cataloguePageRows, after), targetKey);
+                readRelationCatalogue(targetKey, { schema }, options.cataloguePageRows, after), targetKey, { kind: 'relations' });
         },
         searchRelations(targetKey: string, search: string, after?: RelationCursor) {
             // The mounted search owns this page. Typing does not retain every query in the Workbench's resource map.

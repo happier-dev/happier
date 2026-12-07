@@ -2,7 +2,7 @@ import type { DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import { createCanonicalJsonSigningInput } from '@happier-dev/plugin-sdk';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import type { ConsoleDeviceStorage, ConsoleState } from './consoleState.js';
+import { projectConsoleHistoryEntry, type ConsoleDeviceStorage, type ConsoleState } from './consoleState.js';
 
 function readConsoleState(value: unknown): ConsoleState | null {
     if (value === null) return null;
@@ -17,7 +17,12 @@ function readConsoleState(value: unknown): ConsoleState | null {
             || !('sql' in entry) || typeof entry.sql !== 'string') {
             throw new TypeError('Stored database console history has an invalid shape');
         }
-        return { sql: entry.sql };
+        const finishedAt = 'finishedAt' in entry && typeof entry.finishedAt === 'number'
+            && Number.isFinite(new Date(entry.finishedAt).getTime()) ? entry.finishedAt : undefined;
+        const rowCount = 'rowCount' in entry && typeof entry.rowCount === 'string'
+            && /^\d+$/.test(entry.rowCount) ? entry.rowCount : undefined;
+        const failed = 'failed' in entry && entry.failed === true ? true : undefined;
+        return projectConsoleHistoryEntry({ sql: entry.sql, finishedAt, rowCount, failed });
     }) };
 }
 
@@ -36,7 +41,7 @@ export function createConsoleDeviceStorage(
         },
         async write(state) {
             const result = await host.deviceState({ operation: 'write', key,
-                value: { sql: state.sql, history: state.history.map(({ sql }) => ({ sql })) } });
+                value: { sql: state.sql, history: state.history.map(projectConsoleHistoryEntry) } });
             if (result.status === 'unavailable') throw new Error(`Device draft storage unavailable: ${result.reason}`);
         },
     };

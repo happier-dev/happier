@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { isPluginError } from '@happier-dev/plugin-sdk';
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import {
   DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1,
@@ -21,10 +20,11 @@ import {
 } from '@happier-dev/plugin-sdk/database';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
-import { Button, ContentInset, ErrorState, Item, ItemGroup, LoadingState, Stack, Text, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
+import { Action, Button, ContentInset, Item, ItemGroup, LoadingState, Stack, Text, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { CaptureQueries, displayDatabaseStatementShape } from '@happier-dev/plugin-ui/components';
-import { useLivePluginResourceProjection, usePluginHostApi } from '@happier-dev/plugin-ui/hostApi';
+import { projectPluginActionRejectionV1, useLivePluginResourceProjection, usePluginHostApi } from '@happier-dev/plugin-ui/hostApi';
 import { workbenchTargetKey } from '../../../targetIdentity.js';
+import { WorkbenchOperationError } from '../../operationError.js';
 
 const limit = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
 const emptyQueries: readonly DatabaseCaptureSummaryV1[] = [];
@@ -50,12 +50,7 @@ type Selection = ReturnType<typeof selectedWorktree>;
 type ReadState<TResult> =
   | { kind: 'pending' }
   | { kind: 'ready'; value: TResult }
-  | { kind: 'failed'; details?: string };
-
-function failureDetails(failure: DatabaseFailureV1) {
-  const reason = ('cause' in failure ? failure.cause?.message : undefined) ?? ('reason' in failure ? failure.reason : undefined);
-  return reason ? `${failure.code} (${reason})` : failure.code;
-}
+  | { kind: 'failed'; error: unknown };
 
 /** Mount a finite read with its demand. Changing the selected item or closing the panel ends that read. */
 function useCaptureRead<TResult extends { ok: true }>(
@@ -77,10 +72,12 @@ function useCaptureRead<TResult extends { ok: true }>(
           pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId, localId: databaseActionLocalIdV1(id),
         }, projectNativeJsonValueForTransport(request), { signal }));
         if (signal.aborted) return;
-        setSettled({ input: request, attempt, state: result.ok ? { kind: 'ready', value: result } : { kind: 'failed', details: failureDetails(result) } });
+        setSettled({ input: request, attempt, state: result.ok ? { kind: 'ready', value: result } : {
+          kind: 'failed', error: new WorkbenchOperationError(result),
+        } });
       } catch (error) {
         if (signal.aborted) return;
-        setSettled({ input: request, attempt, state: { kind: 'failed', ...(isPluginError(error) ? { details: error.code } : {}) } });
+        setSettled({ input: request, attempt, state: { kind: 'failed', error } });
       }
     }
     void read();
@@ -95,11 +92,12 @@ function CaptureReadStatus({ state, retry }: Readonly<{
   retry: () => void;
 }>) {
   const t = usePluginTranslation();
+  const error = state.kind === 'failed' ? state.error : undefined;
+  const execution = React.useMemo(() => projectPluginActionRejectionV1(error, t), [error, t]);
   // The shared loading line, the shape of what is coming, rather than a sentence about reading.
   if (state.kind === 'pending') return <LoadingState layout="line" rows={2} />;
-  return <ErrorState layout="line"
-    title={t('plugins.database.capture.readFailed', 'Capture could not be read')}
-    details={state.details} onRetry={retry} retryLabel={t('plugins.database.retry', 'Try again')} />;
+  return <Action.Failure execution={execution}
+    onRetry={retry} retryLabel={t('plugins.database.retry', 'Try again')} />;
 }
 
 export function WorktreeCaptureQueries({ target }: Readonly<{ target: DatabaseWorktreeTargetV1 }>) {
@@ -166,14 +164,17 @@ function CaptureQueryList({ selection }: Readonly<{ selection: Selection }>) {
   const more = next
     ? { onPress: () => setHistory({ before: next, anchor: held?.anchor ?? newest, items: retained }), busy: false }
     : held && state.kind === 'pending' ? { onPress: () => undefined, busy: true } : null;
-  const failure = result && !result.ok ? failureDetails(result) : head.error?.code;
-  if (!baseline && (head.error || failure)) {
-    return <CaptureReadStatus state={{ kind: 'failed', details: failure }} retry={refresh} />;
+  const failure = React.useMemo(
+    () => head.error ?? (result && !result.ok ? new WorkbenchOperationError(result) : null),
+    [head.error, result],
+  );
+  if (!baseline && failure) {
+    return <CaptureReadStatus state={{ kind: 'failed', error: failure }} retry={refresh} />;
   }
   return <Stack gap="medium" grow>
     {gap ? <ContentInset><Text tone="warning" value={gap} /></ContentInset> : null}
     <CaptureQueries items={items} loading={!baseline} locale={locale} detail={detail} more={more} />
-    {head.error ? <CaptureReadStatus state={{ kind: 'failed', details: failure }} retry={refresh} /> : null}
+    {failure ? <CaptureReadStatus state={{ kind: 'failed', error: failure }} retry={refresh} /> : null}
     {held && state.kind === 'failed' ? <CaptureReadStatus state={state} retry={retry} /> : null}
   </Stack>;
 }

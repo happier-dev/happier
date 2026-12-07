@@ -102,10 +102,19 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string)
                     const result = settled.result;
                     if (result.ok) {
                         execution.set('run', { mode, running: false, result });
-                        void text.recordMany(submitted.map(({ sql }) => ({ sql }))).catch(instance.client.presentDeviceStorageError);
+                        const finishedAt = Date.now();
+                        void text.recordMany(submitted.map(({ sql }, index) => {
+                            const statement = result.operation === 'statement.run' ? result.results[index] : undefined;
+                            const rowCount = statement?.columns.length && statement.completeness.complete
+                                ? String(statement.rows.length) : statement?.affectedRows;
+                            return { sql, finishedAt, rowCount };
+                        })).catch(instance.client.presentDeviceStorageError);
                     } else {
                         const cause = 'cause' in result ? result.cause : undefined;
                         const statement = submitted[cause?.statementIndex ?? 0];
+                        if (!explainMode && result.status === 'failed' && cause?.source === 'engine' && statement) {
+                            void text.record({ sql: statement.sql, finishedAt: Date.now(), failed: true }).catch(instance.client.presentDeviceStorageError);
+                        }
                         const characters = statement ? [...statement.sql] : [];
                         const offset = cause?.position && statement ? characters.slice(0, cause.position - 1).join('').length + statement.range.start : undefined;
                         execution.set('run', { mode, running: false, result, error: { code: result.code,
