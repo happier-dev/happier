@@ -101,17 +101,13 @@ export function TelemetryMetricWidget(
           before: null,
         };
       }
-      // Capture metrics are scoped to the collector's first matching service.
-      const service = (await reader.endpoints(1, route ? { route } : undefined))[0]?.serviceName;
+      const read = await reader.metrics(telemetryWidgetMeasure(metric.value, route));
+      const service = read.selectedServiceName;
       if (!service) throw new TelemetryWidgetQuiet();
       const compared = telemetryWidgetComparedMeasure(metric.value, route);
-      // The comparison is a fact under the number: when it cannot be read, the number still stands alone.
-      const [read, before] = await Promise.all([
-        reader.metrics(service, telemetryWidgetMeasure(metric.value, route)),
-        compared === null
-          ? Promise.resolve(null)
-          : reader.compare(service, compared).then(readComparedBeforeValue, () => null),
-      ]);
+      // The comparison is optional. Its absence leaves the current number visible.
+      const before = compared === null ? null
+        : await reader.compare(service, compared).then(readComparedBeforeValue, () => null);
       return {
         value: readMetricValue(metric.value, read),
         series: readTelemetryWidgetSeries(read, metric.value, intervalMetricValue(metric.value)),

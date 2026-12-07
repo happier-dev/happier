@@ -261,8 +261,11 @@ export async function readTelemetryMetricsOverview(
         metrics: { http, heap, gc, activeRequests } };
 }
 
-async function readRemoteKeyFlow(input: Omit<KeyFlowReadInput, 'serverId'>, context: PluginInvocationContext,
-    read: NonNullable<PluginInvocationContext['services']['healthChecks']['readCollectorTelemetry']>):
+async function readRemoteKeyFlow(
+    input: Parameters<NonNullable<PluginInvocationContext['services']['healthChecks']['readCollectorTelemetry']>>[0],
+    context: PluginInvocationContext,
+    read: NonNullable<PluginInvocationContext['services']['healthChecks']['readCollectorTelemetry']>,
+):
     Promise<Pick<KeyFlowWindow, 'measurements' | 'usage'> | undefined> {
     const { measure } = input;
     const selection = await read(input, { signal: context.signal });
@@ -354,18 +357,32 @@ export const telemetryHealthActions = {
             if ('view' in input) {
                 return projectTelemetryMetricsActionReadResultV1(await readTelemetryMetricsOverview(runtime, input, admitted, context.invokedAtMs));
             }
-            const reason = keyFlowCapabilityDisabledReason(input.measure, admitted.capabilities) ?? (!runtime ? 'collector_unavailable' : undefined);
             if (input.measure.kind === 'spend') {
                 throw new PluginError({ code: 'unsupported_action', message: 'Read App calls spend through the Account Usage query.' });
             }
-            const selected = reason ? { measurements: unknown(input, reason), routes: [], trend: [] }
-                : await readKeyFlowWindow(runtime!, { ...input, measure: input.measure });
-            const evaluate = (measurement: KeyFlowMeasurements) => evaluateKeyFlow(measurement, undefined, context.invokedAtMs, admitted.collectorMachineId);
-            return projectTelemetryMetricsActionReadResultV1({
-                result: evaluateKeyFlowWindow(selected, undefined, context.invokedAtMs, admitted.collectorMachineId),
-                routes: selected.routes.map(route => ({ method: route.method, route: route.route,
-                    result: evaluate(route.measurements) })), trend: selected.trend,
-            });
+            const measure = input.measure;
+            const lease = input.serviceName === undefined ? await localCaptureBackground.acquireRuntime(context) : undefined;
+            try {
+                const availableRuntime = lease?.runtime ?? runtime;
+                const route = measure.kind === 'route' && measure.routes.length === 1 ? measure.routes[0] : undefined;
+                // Use the same retained endpoint ordering and filters as the standalone endpoint read.
+                const automaticService = lease ? (await lease.runtime.store.endpoints({
+                    worktree: telemetryPartition(input.environmentId), since: input.since, until: input.until, limit: 1, route,
+                }))[0]?.serviceName : undefined;
+                const serviceName = input.serviceName ?? automaticService;
+                const reason = keyFlowCapabilityDisabledReason(measure, admitted.capabilities)
+                    ?? (!availableRuntime ? 'collector_unavailable' : !serviceName ? 'measurement_unavailable' : undefined);
+                const selected = reason ? { measurements: unknown(input, reason), routes: [], trend: [] }
+                    : await readKeyFlowWindow(availableRuntime!, { ...input, serviceName, measure });
+                const evaluate = (measurement: KeyFlowMeasurements) => evaluateKeyFlow(
+                    measurement, undefined, context.invokedAtMs, admitted.collectorMachineId);
+                return projectTelemetryMetricsActionReadResultV1({
+                    result: evaluateKeyFlowWindow(selected, undefined, context.invokedAtMs, admitted.collectorMachineId),
+                    routes: selected.routes.map(route => ({ method: route.method, route: route.route,
+                        result: evaluate(route.measurements) })), trend: selected.trend,
+                    ...(automaticService ? { selectedServiceName: automaticService } : {}),
+                });
+            } finally { await lease?.release(); }
         },
     },
 };

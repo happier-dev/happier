@@ -245,22 +245,20 @@ export function formatTelemetryMetric(
 
 /** "billing-api · Production" from the Environment list's own names; null while either is unknown. */
 export function describeTelemetryEnvironment(
-  listed: unknown,
+  bytes: Uint8Array,
   environmentId: string,
 ): string | null {
-  const page = readRecord(listed);
+  let payload: unknown;
+  try {
+    payload = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    return null;
+  }
+  const page = readRecord(payload);
   const items = Array.isArray(page?.items) ? page.items : [];
-  const environment =
-    items.map(readRecord).find((item) => item?.id === environmentId) ?? null;
-  if (!environment) return null;
-  const sources = Array.isArray(page?.projectSources)
-    ? page.projectSources
-    : [];
-  const source =
-    sources
-      .map(readRecord)
-      .find((item) => item?.id === environment.projectSourceId) ?? null;
-  const parts = [readText(source?.name), readText(environment.name)].filter(
+  const item = items.map(readRecord).find((row) => readRecord(row?.environment)?.id === environmentId);
+  if (!item) return null;
+  const parts = [readText(item.projectSourceName), readText(item.title)].filter(
     (part): part is string => part !== null,
   );
   return parts.length > 0 ? parts.join(' · ') : null;

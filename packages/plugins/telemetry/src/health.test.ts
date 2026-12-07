@@ -44,6 +44,44 @@ describe('published selected key-flow reads', () => {
         } finally { await host.dispose(); }
     });
 
+    it('chooses the first matching endpoint service inside one admitted metrics read', async () => {
+        const fixture = createCaptureSqliteFixture();
+        for (const migration of captureMigrations) await migration.up(fixture.db);
+        const storage = { daemon: { database: async () => fixture.db } } as unknown as PluginServices['storage'];
+        const admitTelemetryRead = vi.fn(async () => ({
+            environment: { serverId: 'home', environmentId: 'app', revision: 1 }, collectorMachineId: 'collector',
+            capabilities: resolveDeploymentTelemetryCapabilitiesV1({ metrics: true }),
+        }));
+        const deploymentDatabases = { admitTelemetryRead } as unknown as PluginServices['deploymentDatabases'];
+        const lease = await localCaptureBackground.acquireRuntime({ signal: new AbortController().signal, services: { storage } });
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
+            services: { storage, deploymentDatabases } });
+        try {
+            const span = { worktree: 'environment:app', kind: 'span', source: 'otlp', at: 1500,
+                spanKind: 2, endpointMethod: 'POST' } as const;
+            await lease.runtime.store.write([
+                { ...span, id: 'foreign', worktree: 'environment:neighbor', serviceName: 'a-foreign', endpointRoute: '/checkout', durationMs: 1 },
+                { ...span, id: 'other', serviceName: 'b-other', endpointRoute: '/other', durationMs: 2 },
+                { ...span, id: 'first', serviceName: 'c-checkout', endpointRoute: '/checkout', durationMs: 23 },
+                { ...span, id: 'later', serviceName: 'd-checkout', endpointRoute: '/checkout', durationMs: 91 },
+            ]);
+            const action = database.databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1);
+            const input = { serverId: 'home', environmentId: 'app', since: 1000, until: 2000 };
+            const route = { method: 'POST', route: '/checkout' };
+            const read = { ...input, measure: { kind: 'route', routes: [route], statistic: 'p95' } };
+            const selected = await host.invokeAction(action, read);
+            expect(selected).toMatchObject({ selectedServiceName: 'c-checkout', trend: [{ value: 23 }] });
+            expect(admitTelemetryRead).toHaveBeenCalledExactlyOnceWith({ serverId: 'home', environmentId: 'app' });
+            await expect(host.invokeAction(action, { ...read, serviceName: 'd-checkout' }))
+                .resolves.toMatchObject({ trend: [{ value: 91 }] });
+            await expect(host.invokeAction(action, { ...input, measure: { kind: 'http', statistic: 'p95' } }))
+                .resolves.toMatchObject({ selectedServiceName: 'b-other' });
+            const quiet = await host.invokeAction(action, { ...input, since: 2000, until: 3000, measure: read.measure });
+            expect(quiet).not.toHaveProperty('selectedServiceName');
+            expect(quiet).toMatchObject({ result: { status: 'unknown' }, routes: [], trend: [] });
+        } finally { await host.dispose(); await lease.release(); fixture.close(); }
+    });
+
     it('opens a selected Environment metrics overview for a metrics-only service version', async () => {
         const fixture = createCaptureSqliteFixture();
         for (const migration of captureMigrations) await migration.up(fixture.db);

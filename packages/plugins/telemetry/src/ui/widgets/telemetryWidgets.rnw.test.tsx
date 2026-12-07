@@ -7,6 +7,8 @@ import {
 } from '@happier-dev/database-protocol';
 import { formatHappierDuration } from '@happier-dev/plugin-ui/components';
 import { act } from 'react';
+import { defineUiSurface } from '@happier-dev/plugin-ui';
+import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import {
   createPluginUiTestkit,
@@ -17,7 +19,7 @@ import {
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { renderSurface as renderAppVitals } from './appVitalsWidget.js';
+import { TelemetryAppVitalsWidget, renderSurface as renderAppVitals } from './appVitalsWidget.js';
 import { renderSurface as renderMetric } from './metricWidget.js';
 import { renderSurface as renderSlowestRoutes } from './slowestRoutesWidget.js';
 
@@ -42,16 +44,8 @@ type Call = Readonly<{
 }>;
 type Answer = (localId: string, input: Record<string, unknown>) => JsonValue;
 
-const ENVIRONMENTS = {
-  ok: true,
-  items: [
-    {
-      id: 'env-production',
-      name: 'Production',
-      projectSourceId: 'source-billing',
-    },
-  ],
-  projectSources: [{ id: 'source-billing', name: 'billing-api' }],
+const ENVIRONMENT_CAPTION = {
+  items: [{ environment: { id: 'env-production' }, title: 'Production', projectSourceName: 'billing-api' }],
 };
 const ENDPOINT = (
   route: string,
@@ -73,6 +67,7 @@ const ENDPOINT = (
 function metricsAnswer(
   input: Record<string, unknown>,
   measured: Record<string, unknown>,
+  selectedServiceName: string | null = 'billing-api/Production',
 ): JsonValue {
   const since = input.since as number;
   const until = input.until as number;
@@ -89,6 +84,7 @@ function metricsAnswer(
     });
   }
   return {
+    ...(selectedServiceName ? { selectedServiceName } : {}),
     result: {
       status: 'up',
       observedAt: until,
@@ -112,7 +108,6 @@ function metricsAnswer(
 const okAnswer =
   (measured: Record<string, unknown>): Answer =>
   (localId, input) => {
-    if (localId === 'deployments.environments.list') return ENVIRONMENTS;
     if (localId === 'capture/endpoints/list') {
       return {
         ok: true,
@@ -140,6 +135,7 @@ async function mount(
   answer: Answer,
 ) {
   const calls: Call[] = [];
+  const resourceReads: unknown[] = [];
   let fixture!: PluginUiTestkit;
   await act(async () => {
     fixture = await createPluginUiTestkit({
@@ -153,6 +149,11 @@ async function mount(
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ paneHeader: true }),
       launchInput,
       handlers: {
+        readResource: async ({ resource }) => {
+          resourceReads.push(resource);
+          const bytes = new TextEncoder().encode(JSON.stringify(ENVIRONMENT_CAPTION));
+          return { contentType: 'application/json', digest: computePluginUiArtifactSha256DigestV1(bytes), bytes };
+        },
         executeAction: async ({ action, input }) => {
           const localId = typeof action === 'string' ? action : action.localId;
           calls.push({ action, localId, input: input as Record<string, unknown> });
@@ -162,13 +163,13 @@ async function mount(
     });
   });
   mounted.push(fixture);
-  return { page: fixture, calls };
+  return { page: fixture, calls, resourceReads };
 }
 
 describe('App vitals widget', () => {
   it('reads its Environment once on mount and draws requests, p95 and errors over the last 24 hours', async () => {
     const day = 24 * HOUR;
-    const { page, calls } = await mount(
+    const { page, calls, resourceReads } = await mount(
       renderAppVitals,
       { environment: ENVIRONMENT },
       okAnswer({
@@ -182,21 +183,33 @@ describe('App vitals widget', () => {
     });
     await expect(page.getByText('3.3/s')).resolves.toBeDefined();
     await expect(page.getByText('2.4%')).resolves.toBeDefined();
-    // One Environment name read, one route read for the service, one whole-service read: nothing per row or per line.
-    expect(calls.map((call) => call.localId).sort()).toEqual([
-      'capture/endpoints/list',
-      'capture/metrics/read',
-      'deployments.environments.list',
-    ]);
+    await expect(page.getByText('billing-api · Production')).resolves.toBeDefined();
+    expect(calls.map((call) => call.localId)).toEqual(['capture/metrics/read']);
+    expect(resourceReads).toEqual([{ hostRead: 'deployments.environments.list',
+      input: { serverId: ENVIRONMENT.serverId, environmentIds: [ENVIRONMENT.environmentId] } }]);
     const metrics = calls.find(
       (call) => call.localId === 'capture/metrics/read',
     )!.input;
     expect(metrics).toMatchObject({
       ...ENVIRONMENT,
-      serviceName: 'billing-api/Production',
       measure: { kind: 'http', statistic: 'p95' },
     });
     expect((metrics.until as number) - (metrics.since as number)).toBe(day);
+  });
+
+  it('reads one metrics Action per widget and shares the Environment caption demand', async () => {
+    const surfaces = defineUiSurface(({ launchInput }) => <>
+      <TelemetryAppVitalsWidget launchInput={launchInput} />
+      <TelemetryAppVitalsWidget launchInput={launchInput} />
+      <TelemetryAppVitalsWidget launchInput={launchInput} />
+    </>);
+    const { calls, resourceReads } = await mount(surfaces, { environment: ENVIRONMENT },
+      okAnswer({ p95Ms: 412 }));
+    await vi.waitFor(() => {
+      expect(calls.filter(call => call.localId === 'capture/metrics/read')).toHaveLength(3);
+      expect(calls.filter(call => call.localId === 'capture/endpoints/list')).toHaveLength(0);
+      expect(resourceReads).toHaveLength(1);
+    });
   });
 
   it('keeps a missing value a dash and a zero a zero', async () => {
@@ -212,32 +225,28 @@ describe('App vitals widget', () => {
     await expect(page.getByText('—')).resolves.toBeDefined();
   });
 
-  it('says it is waiting for traffic, without a metrics read, when the window saw no request', async () => {
+  it('says it is waiting for traffic when the one metrics read finds no endpoint', async () => {
     const { page, calls } = await mount(
       renderAppVitals,
       { environment: ENVIRONMENT },
       (localId, input) =>
-        localId === 'capture/endpoints/list'
-          ? { ok: true, source: input.source as JsonValue, items: [] }
-          : okAnswer({})(localId, input),
+        localId === 'capture/metrics/read' ? metricsAnswer(input, {}, null) : okAnswer({})(localId, input),
     );
     await vi.waitFor(async () => {
       await expect(
         page.getByText('Waiting for traffic'),
       ).resolves.toBeDefined();
     });
-    expect(calls.some((call) => call.localId === 'capture/metrics/read')).toBe(
-      false,
-    );
+    expect(calls.map(call => call.localId)).toEqual(['capture/metrics/read']);
   });
 
   it("shows the collector's typed refusal as the error block, with Retry", async () => {
     let unavailable = true;
-    const { page, calls } = await mount(
+    const { page, calls, resourceReads } = await mount(
       renderAppVitals,
       { environment: ENVIRONMENT },
       (localId, input) =>
-        unavailable && localId === 'capture/endpoints/list'
+        unavailable && localId === 'capture/metrics/read'
           ? {
               ok: false,
               code: 'collector_unreachable',
@@ -252,10 +261,11 @@ describe('App vitals widget', () => {
     });
     unavailable = false;
     await act(async () => { await page.press(await page.getByRole('button', { name: 'Retry' })); });
-    await vi.waitFor(() => {
-      expect(calls.filter(call => call.localId === 'capture/metrics/read')).toHaveLength(1);
+    await vi.waitFor(async () => {
+      expect(calls.filter(call => call.localId === 'capture/metrics/read')).toHaveLength(2);
+      await expect(page.getByText('billing-api · Production')).resolves.toBeDefined();
     });
-    expect(calls.filter(call => call.localId === 'deployments.environments.list')).toHaveLength(1);
+    expect(resourceReads).toHaveLength(1);
   });
 });
 
@@ -316,10 +326,7 @@ describe('Metric widget', () => {
         });
       },
     );
-    expect(calls.map((call) => call.localId).sort()).toEqual([
-      'deployments.environments.list',
-      TREND_LOCAL_ID,
-    ]);
+    expect(calls.map((call) => call.localId)).toEqual([TREND_LOCAL_ID]);
     const trend = calls.find((call) => call.localId === TREND_LOCAL_ID)!;
     expect(trend.action).toEqual({ pluginId: 'happier.telemetry', localId: TREND_LOCAL_ID });
     const operand = trend.input;
@@ -356,10 +363,7 @@ describe('Metric widget', () => {
         });
       },
     );
-    expect(calls.map((call) => call.localId).sort()).toEqual([
-      'deployments.environments.list',
-      FUNNEL_LOCAL_ID,
-    ]);
+    expect(calls.map((call) => call.localId)).toEqual([FUNNEL_LOCAL_ID]);
     const funnel = calls.find((call) => call.localId === FUNNEL_LOCAL_ID)!;
     expect(funnel.action).toEqual({ pluginId: 'happier.telemetry', localId: FUNNEL_LOCAL_ID });
     const operand = funnel.input;
@@ -397,15 +401,14 @@ describe('Metric widget: route, comparison and Show', () => {
       })).resolves.toBeDefined();
     });
     const routeMeasure = { kind: 'route', routes: [CHECKOUT], statistic: 'p95' };
-    // The route's own service answers both reads, with the same measure.
-    expect(calls.find((call) => call.localId === 'capture/metrics/read')!.input).toMatchObject({
-      serviceName: 'billing-api/Production', measure: routeMeasure,
-    });
+    const reads = calls.filter((call) => call.localId === 'capture/metrics/read');
+    expect(reads).toHaveLength(1);
+    expect(reads[0]!.input).toMatchObject({ ...ENVIRONMENT, measure: routeMeasure });
+    expect(reads[0]!.input).not.toHaveProperty('serviceName');
     expect(calls.find((call) => call.localId === 'capture/regressions/compare')!.input).toMatchObject({
       ...ENVIRONMENT, serviceName: 'billing-api/Production', measure: routeMeasure, windowMs: 24 * HOUR,
     });
-    expect(calls.filter(call => call.localId === 'capture/endpoints/list').map(call => call.input))
-      .toEqual([expect.objectContaining({ route: CHECKOUT, page: { limit: 1 } })]);
+    expect(calls.filter(call => call.localId === 'capture/endpoints/list')).toHaveLength(0);
   });
 
   it('keeps the number alone when the comparison is inconclusive or fails', async () => {

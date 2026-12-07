@@ -7,7 +7,7 @@ import { UsageExportInputSchema, UsageFileResultSchema } from '@happier-dev/prot
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { PluginUiActionOperationHostReadResultV1Schema, PluginUiHostApiWireEnvelopeV1Schema, PluginUiJsonValueV1Schema, type PluginUiJsonObjectV1 } from '@happier-dev/protocol/plugins/ui';
-import { useLivePluginResource, type PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
+import { useLivePluginResource, usePluginResource, type PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
 import { decodePluginUiManagedMachineInventory } from '@happier-dev/plugin-sdk/ui';
 import type { PluginUiResourceEntry } from '@happier-dev/plugin-ui/advanced';
 import { PluginHostApiProviderInternal } from '../../../../../../packages/plugin-ui/src/hostApi/context';
@@ -280,10 +280,39 @@ describe('mounted native and hosted host reads', () => {
             expect(lists()).toHaveLength(1);
             await expect(native.api.readResource({ ...resource, input: {
                 ...resource.input, serverId: 'foreign-home',
-            } })).rejects.toMatchObject({ code: 'action_account_scope_changed' });
+            } })).rejects.toMatchObject({ code: 'server_scope_mismatch' });
             expect(lists()).toHaveLength(1);
         } finally { native.dispose(); }
     });
+    it('shares one held Environment read across independent Telemetry mounts and refuses a foreign Home', async () => {
+        const requested = { hostRead: 'deployments.environments.list', input: {
+            serverId: 'mounted-test-home', environmentIds: ['env-production'],
+        } } satisfies PluginUiHostReadReferenceV1;
+        const { controller, mountAnotherController, native, lifetime, resource } = await mount(request =>
+            request.url.pathname === '/v1/deployments/environments'
+                ? Response.json({ ok: true, items: [], nextCursor: null }) : undefined,
+            true, requested, undefined, 'happier.telemetry');
+        const mounts = [controller, mountAnotherController(), mountAnotherController()];
+        const resolutions = new Map<number, PluginUiResourceSnapshot>();
+        const foreign = { ...requested, input: { ...requested.input, serverId: 'foreign-home' } };
+        function Probe({ index, read }: { index: number; read: PluginUiHostReadReferenceV1 }) {
+            resolutions.set(index, usePluginResource(read).resource);
+            return null;
+        }
+        const screen = await renderScreen(<>
+            {mounts.map((mounted, index) => <PluginHostApiProviderInternal key={index} hostApi={native.api}
+                resourceStore={mounted.resourceStore} accountLifetime={lifetime} mountedPluginId="happier.telemetry">
+                <Probe index={index} read={resource} />
+                {index === 0 ? <Probe index={mounts.length} read={foreign} /> : null}
+            </PluginHostApiProviderInternal>)}
+        </>);
+        try {
+            await expect.poll(() => mounts.every((_, index) => resolutions.get(index)?.value !== undefined)).toBe(true);
+            await expect.poll(() => resolutions.get(mounts.length)?.error?.code).toBe('server_scope_mismatch');
+            expect(home!.requests.filter(request => request.path.split('?')[0] === '/v1/deployments/environments')).toHaveLength(1);
+        } finally { await screen.unmount(); native.dispose(); }
+    });
+
     it('does not admit or read the disabled managed inventory binding of an older Machine target', async () => {
         const { controller, native, lifetime } = await mount(() => undefined);
         const resource = { hostRead: 'machines.managed.list', input: { homeId: '' } } as const;

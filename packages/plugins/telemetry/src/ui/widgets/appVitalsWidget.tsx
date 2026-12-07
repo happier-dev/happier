@@ -99,10 +99,9 @@ export function TelemetryAppVitalsWidget(
     windowMs: TELEMETRY_WIDGET_RANGE_MS['24h'],
     readKey: 'vitals',
     read: async (reader) => {
-      // The Environment's service, as its app names itself to the collector.
-      const service = (await reader.endpoints(1))[0]?.serviceName;
-      if (!service) throw new TelemetryWidgetQuiet();
-      return await reader.metrics(service, telemetryWidgetMeasure('p95'));
+      const read = await reader.metrics(telemetryWidgetMeasure('p95'));
+      if (!read.selectedServiceName) throw new TelemetryWidgetQuiet();
+      return read;
     },
   });
   const vitals = React.useMemo(

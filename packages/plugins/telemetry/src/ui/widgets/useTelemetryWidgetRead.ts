@@ -11,6 +11,7 @@
 import * as React from 'react';
 import {
   useExecutePluginAction,
+  usePluginResource,
   usePluginSurfaceActivity,
   type PluginActionExecution,
 } from '@happier-dev/plugin-ui';
@@ -72,7 +73,6 @@ export type TelemetryWidgetReader = Readonly<{
     => Promise<readonly DatabaseCaptureEndpointV1[]>;
   /** One measure for the window: the whole service's, a route's, or a runtime metric. */
   metrics: (
-    serviceName: string,
     measure: TelemetryMetricsReadInputV1['measure'],
   ) => Promise<TelemetryMetricsReadResultV1>;
   /**
@@ -163,9 +163,6 @@ export function useTelemetryWidgetRead<T>(
   retry: () => void;
 }> {
   const active = usePluginSurfaceActivity().active;
-  const { execute: listEnvironments } = useExecutePluginAction(
-    'deployments.environments.list',
-  );
   const { execute: executeEndpoints } =
     useExecutePluginAction(ENDPOINTS_ACTION);
   const { execute: executeMetrics } = useExecutePluginAction(METRICS_ACTION);
@@ -175,29 +172,20 @@ export function useTelemetryWidgetRead<T>(
   const [state, setState] = React.useState<TelemetryWidgetReadState<T>>({
     kind: 'loading',
   });
-  const [caption, setCaption] = React.useState<{
-    serverId: string; environmentId: string; value: string | null;
-  } | null>(null);
   const [attempt, setAttempt] = React.useState(0);
   const readRef = React.useRef(input.read);
   readRef.current = input.read;
   const serverId = input.environment?.serverId ?? null;
   const environmentId = input.environment?.environmentId ?? null;
   const surface = input.surface ?? null;
-  const captionResolved = caption !== null && caption.serverId === serverId && caption.environmentId === environmentId;
-
-  React.useEffect(() => {
-    if (!active || serverId === null || environmentId === null || captionResolved) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    void listEnvironments({ serverId, environmentIds: [environmentId] }, { signal }).then((execution) => {
-      if (signal.aborted || execution.status !== 'success') return;
-      setCaption({ serverId, environmentId, value: describeTelemetryEnvironment(execution.result, environmentId) });
-    });
-    return () => controller.abort();
-    // Action execution is stable for the mounted surface; Retry also recovers a failed caption read.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, serverId, environmentId, captionResolved, attempt]);
+  const { resource: captionResource, refresh: refreshCaption } = usePluginResource({
+    hostRead: 'deployments.environments.list',
+    input: { serverId: serverId ?? '', environmentIds: environmentId === null ? [] : [environmentId] },
+  }, { enabled: active && serverId !== null && environmentId !== null });
+  const captionBytes = captionResource.value?.bytes;
+  const caption = React.useMemo(() => captionBytes && environmentId !== null
+    ? describeTelemetryEnvironment(captionBytes, environmentId)
+    : null, [captionBytes, environmentId]);
 
   // What is on screen belongs to one Environment and measure: a different one starts from loading,
   // while a re-read of the same one keeps the last answer until the new one lands.
@@ -225,10 +213,10 @@ export function useTelemetryWidgetRead<T>(
           await executeEndpoints({ source, page: { limit }, ...selection, ...window }, { signal }));
         return page.items;
       },
-      metrics: async (serviceName, measure) =>
+      metrics: async (measure) =>
         settle<TelemetryMetricsReadResultV1>(
           await executeMetrics(
-            { serverId, environmentId, serviceName, ...window, measure },
+            { serverId, environmentId, ...window, measure },
             { signal },
           ),
         ),
@@ -279,10 +267,13 @@ export function useTelemetryWidgetRead<T>(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, serverId, environmentId, input.windowMs, input.readKey, surface, attempt]);
 
-  const retry = React.useCallback(() => setAttempt((value) => value + 1), []);
+  const retry = React.useCallback(() => {
+    if (captionResource.error) void refreshCaption({ supersede: false });
+    setAttempt((value) => value + 1);
+  }, [captionResource.error, refreshCaption]);
   return {
     state: serverId === null ? { kind: 'unbound' } : state,
-    caption: captionResolved ? caption.value : null,
+    caption,
     retry,
   };
 }

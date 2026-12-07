@@ -25,12 +25,17 @@ export const TelemetryKeyFlowConfigV1Schema = z.strictObject({ name: z.optional(
     windowMs: z.number().check(z.int(), z.positive()),
     threshold: z.strictObject({ operator: z.enum(['above', 'below']), value: z.number() }) });
 /** Whole-service HTTP is a demand read; it does not author a saved route check. */
-export const TelemetryMetricsReadInputV1Schema = z.strictObject({ ...selection, serverId: text, since: time, until: time,
+export const TelemetryMetricsReadInputV1Schema = z.strictObject({ ...selection,
+    // An omitted service selects the first retained endpoint (narrowed by a single route, when supplied).
+    serviceName: z.optional(text), serverId: text, since: time, until: time,
     measure: z.union([TelemetryKeyFlowMeasureV1Schema,
         z.strictObject({ kind: z.literal('http'), statistic: z.union([routeStatistic, z.literal('requests')]) })]) });
-export const TelemetryMetricsReadResultV1Schema = z.strictObject({ result,
+const metricsResult = { result,
     routes: z.array(z.strictObject({ method: z.string(), route: z.string(), result })),
-    trend: z.array(DatabaseTelemetryMetricIntervalV1Schema), usage: z.optional(UsageAnalyticsQueryResponseSchema) });
+    trend: z.array(DatabaseTelemetryMetricIntervalV1Schema), usage: z.optional(UsageAnalyticsQueryResponseSchema) };
+export const TelemetryMetricsReadResultV1Schema = z.strictObject({ ...metricsResult,
+    // Present on automatic selection, including when that service has no value for the requested measure.
+    selectedServiceName: z.optional(text) });
 export const telemetryMetricsOverviewSelection = { view: z.literal('overview'), serverId: text, environmentId: text,
     serviceName: z.optional(text), serviceVersion: z.optional(text) };
 const metricsOverviewInput = z.strictObject({ ...telemetryMetricsOverviewSelection, since: time, until: time });
@@ -53,7 +58,7 @@ export const TelemetryEnvironmentMetricsReadInputV1Schema = z.strictObject({ ...
     includeTrend: z.optional(z.literal(false)),
     measure: z.strictObject({ kind: z.literal('http'), statistic: z.literal('requests') }) });
 export const TelemetryEnvironmentMetricsReadResultV1Schema = z.strictObject({ items: z.array(z.strictObject({
-    environmentId: text, ...TelemetryMetricsReadResultV1Schema.shape,
+    environmentId: text, ...metricsResult,
 })) });
 export const telemetryMetricsActionReadInputV1Schema = z.union([
     TelemetryMetricsReadInputV1Schema, TelemetryEnvironmentMetricsReadInputV1Schema, metricsOverviewInput,
