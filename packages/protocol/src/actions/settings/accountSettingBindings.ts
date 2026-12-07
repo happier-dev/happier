@@ -359,14 +359,14 @@ function parseCommitMessageRunner(value: unknown): Readonly<{ success: true; val
     const candidate = agentTargetKey
         ? { v: 1, modelSelection: { agentTargetKey, providerConnectionId: null, modelId: 'default' }, permissionMode: 'no_tools' } : value;
     const parsed = ACCOUNT_SETTING_DEFINITIONS.scmCommitMessageGeneratorRunnerV1.parseMutationValue(candidate);
-    return parsed.success && parsed.data !== null ? { success: true, value: StrictJsonValueSchema.parse(parsed.data) } : { success: false };
+    return parsed.success ? { success: true, value: StrictJsonValueSchema.parse(parsed.data) } : { success: false };
 }
 export const commitMessageAgentStorage: PortableAccountSettingBindingV1 = { ...owner,
-    read: settings => settings.scmCommitMessageGeneratorRunnerV1 ?? { v: 1, mode: 'auto' },
+    read: settings => settings.scmCommitMessageGeneratorRunnerV1,
     parse: parseCommitMessageRunner,
     mutate: (_settings, value) => {
         const parsed = parseCommitMessageRunner(value);
-        return parsed.success ? { scmCommitMessageGeneratorRunnerV1: LlmTaskRunnerChoiceV1Schema.parse(parsed.value) } : null;
+        return parsed.success ? { scmCommitMessageGeneratorRunnerV1: parsed.value === null ? null : LlmTaskRunnerChoiceV1Schema.parse(parsed.value) } : null;
     },
 };
 export const sharingConfigStorage: PortableAccountSettingBindingV1 = { ...owner,
