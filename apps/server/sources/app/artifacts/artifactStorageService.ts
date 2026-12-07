@@ -80,6 +80,15 @@ function artifactByteRows(scope: Sql, splitHistory = false) {
         WHERE ${scope}`;
 }
 
+function communityVersionByteRows(scope: Sql) {
+    const { sql, identifier: name } = storageSql();
+    return sql.sql`
+        SELECT a.${name("publisherAccountId")} AS ${name("accountId")}, v.${name("byteSize")} AS ${name("contentBytes")}
+        FROM ${name("CommunityIndexVersion")} v INNER JOIN ${name("CommunityIndexListing")} a
+            ON v.${name("listingId")} = a.${name("id")}
+        WHERE ${scope}`;
+}
+
 /** Batch Account-scoped byte snapshot for the operator's daily background rollup. */
 export async function readArtifactBytesByAccountInTx(tx: Tx, accountIds?: readonly string[]): Promise<Map<string, number>> {
     if (accountIds?.length === 0) return new Map();
@@ -91,7 +100,13 @@ export async function readArtifactBytesByAccountInTx(tx: Tx, accountIds?: readon
     const scope = sql.sql`${accounts}${ordinary} AND ${billed}`;
     const rows = await tx.$queryRaw<Array<{ accountId: string; usedBytes: ByteCount }>>(sql.sql`
         SELECT ${identifier("accountId")}, COALESCE(SUM(${identifier("contentBytes")}), 0) AS ${identifier("usedBytes")}
-        FROM (${artifactByteRows(scope)}) content GROUP BY ${identifier("accountId")}`);
+        FROM (
+            SELECT ${identifier("accountId")}, ${identifier("contentBytes")} FROM (${artifactByteRows(scope)}) artifact
+            UNION ALL
+            ${communityVersionByteRows(accountIds
+                ? sql.sql`a.${identifier("publisherAccountId")} IN (${sql.join(accountIds)})`
+                : sql.sql`a.${identifier("publisherAccountId")} IS NOT NULL`)}
+        ) content GROUP BY ${identifier("accountId")}`);
     return new Map(rows.map(row => [row.accountId, storageSize(row.usedBytes)]));
 }
 
@@ -143,13 +158,19 @@ async function countArtifactStorageInTx(tx: Tx, accountId: string, { config, tea
     const { sql, identifier, mysql } = dialect;
     const ordinary = sql.raw(artifactOrdinarySqlPredicate(mysql));
     const billed = artifactKindBillsSql(dialect, sql.sql`a.${identifier("kind")}`);
-    const scope = teamId ? sql.sql`a.${identifier("accountId")} IN (
+    const publisherScope = (column: Sql) => teamId ? sql.sql`${column} IN (
         SELECT ${identifier("accountId")} FROM ${identifier("TeamMembership")}
         WHERE ${identifier("teamId")} = ${teamId} AND ${identifier("status")} = 'active'
-    )` : sql.sql`a.${identifier("accountId")} = ${accountId}`;
+    )` : sql.sql`${column} = ${accountId}`;
+    const scope = publisherScope(sql.sql`a.${identifier("accountId")}`);
     const rows = await tx.$queryRaw<Array<{ usedBytes: ByteCount }>>(sql.sql`
         SELECT COALESCE(SUM(${identifier("contentBytes")}), 0) AS ${identifier("usedBytes")}
-        FROM (${artifactByteRows(sql.sql`${scope} AND ${ordinary} AND ${billed}`)}) content`);
+        FROM (
+            SELECT ${identifier("accountId")}, ${identifier("contentBytes")}
+                FROM (${artifactByteRows(sql.sql`${scope} AND ${ordinary} AND ${billed}`)}) artifact
+            UNION ALL
+            ${communityVersionByteRows(publisherScope(sql.sql`a.${identifier("publisherAccountId")}`))}
+        ) content`);
     return { usedBytes: storageSize(rows[0]?.usedBytes ?? 0), limitBytes,
         documentLimitBytes: config.documentLimitBytes, revisionRetentionCount: config.revisionRetentionCount };
 }

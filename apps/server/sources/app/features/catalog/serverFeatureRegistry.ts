@@ -90,6 +90,20 @@ export const serverFeatureRegistry = Object.freeze([
     register(['machines'], (env) => resolveMachineTunnelFeature(env)),
     register(['machines'], (env) => resolvePeerMediationFeature(env)),
     register(['localServices'], (env) => resolveLocalServicesFeature(env)),
+    register(['communityIndex'], (env) => ({
+        features: { communityIndex: { enabled: readServerConfig(env, FEATURE_CONFIG.communityIndexEnabled) } },
+    })),
+    register(['happierCloud'], (env) => ({
+        features: {
+            happierCloud: {
+                recommendSignIn: { enabled: readServerConfig(env, FEATURE_CONFIG.happierCloudRecommendSignInEnabled) },
+                publishToCommunity: { enabled: readServerConfig(env, FEATURE_CONFIG.happierCloudPublishToCommunityEnabled) },
+                hostLinks: { enabled: readServerConfig(env, FEATURE_CONFIG.happierCloudHostLinksEnabled) },
+                suggest: { enabled: readServerConfig(env, FEATURE_CONFIG.happierCloudSuggestEnabled) },
+                builtInContentServices: { enabled: readServerConfig(env, FEATURE_CONFIG.happierCloudBuiltInContentServicesEnabled) },
+            },
+        },
+    })),
     register(['providers'], (env) => resolveProvidersFeature(env)),
     register(['search'], (env) => resolveSearchFeature(env)),
     register(['teams'], (env) => resolveTeamsFeature(env)),

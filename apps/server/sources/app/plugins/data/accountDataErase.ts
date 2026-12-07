@@ -11,6 +11,7 @@ import { endCollectionSharingInTx, readCollectionSharingAudienceInTx } from './c
 
 import { acquireAccountChangePublicationLocksInTx, enqueueAccountChangePublication, markAccountChanged } from "@/app/changes/markAccountChanged";
 import { withdrawPublicProfileInTx } from '@/app/account/profile/publicProfileWithdrawal';
+import { eraseCommunityIndexAccountInTx } from '@/app/communityIndex/erase';
 import { eraseAccountSupporterProfileInTx } from '@/app/supporter/supporterPerks';
 import { clearAccountPlanAddOnsInTx } from '@/app/plans/accountPlanAddOns';
 import { clearProviderPlanCandidatesInTx } from '@/app/billing/providerPlanCandidates';
@@ -1170,6 +1171,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             await anonymizeAccountDailyCostsInTx(publicationTx, deletedAccountId);
             await eraseSessionRetentionNoticeInTx(publicationTx, deletedAccountId);
             await publicationTx.simpleCache.deleteMany({ where: { key: { in: pendingKeys } } });
+            await eraseCommunityIndexAccountInTx(publicationTx, deletedAccountId);
             await publicationTx.account.delete({ where: { id: deletedAccountId } });
             await refreshTeamCredentialUsageCountersInTx(publicationTx, {
                 resourceIds: usageResources.flatMap(row => row.teamCredentialResourceId ? [row.teamCredentialResourceId] : []),

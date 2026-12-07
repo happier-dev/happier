@@ -1,10 +1,11 @@
 import proxyAddr from '@fastify/proxy-addr';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
+import type { FastifyBaseLogger, FastifyInstance, RawReplyDefaultExpression, RawRequestDefaultExpression, RawServerDefault } from 'fastify';
 import { parseIntEnv } from "@/config/env";
 
 import { API_RATE_LIMIT_GLOBAL_SERVER_CONFIG as RATE_LIMIT_CONFIG } from "./apiRateLimitDefaults";
-import { verifyRequestTokenDispositionOnce } from "./verifyRequestPrincipal";
 import { isRestrictedAuthTokenKind } from "@/app/api/utils/apiTokenRouteAdmission";
+import { verifyRequestTokenDispositionOnce } from "./verifyRequestPrincipal";
 
 export type ApiRateLimitRequest = Readonly<{
     ip?: unknown;
@@ -129,6 +130,14 @@ export function resolveApiRateLimitPluginOptions(
     }
 
     return { global: true, max: globalMax, timeWindow, keyGenerator };
+}
+
+export async function enableApiRateLimits<Logger extends FastifyBaseLogger>(
+    app: FastifyInstance<RawServerDefault, RawRequestDefaultExpression, RawReplyDefaultExpression, Logger>,
+    env: Record<string, string | undefined>,
+): Promise<void> {
+    // Install the plugin's onRoute hook before the API registers its routes.
+    await app.register(import('@fastify/rate-limit'), resolveApiRateLimitPluginOptions(env));
 }
 
 export function resolveRouteRateLimit(

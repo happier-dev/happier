@@ -20,6 +20,12 @@ datasource db {
 //
 
 model Account {
+    communityIndexListings  CommunityIndexListing[]
+    communityIndexReports   CommunityIndexReport[]
+    communityIndexUses      CommunityIndexUse[]
+    communityIndexLikes     CommunityIndexLike[]
+    communityIndexFollowers CommunityIndexFollow[] @relation("CommunityIndexFollowCreator")
+    communityIndexFollowing CommunityIndexFollow[] @relation("CommunityIndexFollowFollower")
     legalAcceptances AccountLegalAcceptance[]
     signIns AccountSignIn[]
     referralAttribution AccountReferralAttribution?
@@ -5761,4 +5767,95 @@ model EphemeralRunnerActivation {
     updatedAt                  DateTime @updatedAt
 
     @@index([creatorAccountId, draftId])
+}
+
+
+model CommunityIndexListing {
+    id                  String    @id @default(cuid())
+    slug                String    @unique
+    kind                String
+    publisherAccountId  String?
+    publisher           Account?  @relation(fields: [publisherAccountId], references: [id], onDelete: SetNull)
+    publisherByline     String
+    title               String
+    summary             String    @db.LongText
+    markdownDescription String    @db.LongText
+    galleryKeys         Json
+    tags                Json
+    cover               String?
+    category            String?
+    license             String
+    status              String    @default("live")
+    restrictionReason   String?   @db.LongText
+    restrictedBy        String?
+    restrictedAt        DateTime?
+    createdAt           DateTime  @default(now())
+    updatedAt           DateTime  @updatedAt
+    versions            CommunityIndexVersion[]
+    reports             CommunityIndexReport[]
+    uses                CommunityIndexUse[]
+    likes               CommunityIndexLike[]
+
+    @@index([publisherAccountId, updatedAt, id], map: "community_listing_publisher_order")
+    @@index([status, slug], map: "community_listing_discovery")
+}
+
+model CommunityIndexVersion {
+    id           String   @id @default(cuid())
+    listingId    String
+    listing      CommunityIndexListing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+    version      String
+    changelog    String?  @db.LongText
+    payloadBytes Bytes @db.LongBlob
+    assetPackMetadata Json?
+    byteSize     BigInt
+    createdAt    DateTime @default(now())
+
+    @@unique([listingId, version], map: "community_version_exact")
+    @@index([listingId, createdAt, id], map: "community_version_order")
+}
+
+model CommunityIndexReport {
+    id                String   @id @default(cuid())
+    listingId         String
+    listing           CommunityIndexListing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+    reporterAccountId String?
+    reporter          Account? @relation(fields: [reporterAccountId], references: [id], onDelete: SetNull)
+    kind              String
+    details           String   @db.LongText
+    status            String   @default("open")
+    createdAt         DateTime @default(now())
+
+    @@index([status, createdAt, id], map: "community_report_queue")
+    @@index([listingId, status], map: "community_report_listing_status")
+}
+
+model CommunityIndexUse {
+    listingId String
+    listing   CommunityIndexListing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+    accountId String
+    account   Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+    @@id([listingId, accountId])
+    @@index([accountId], map: "community_use_account")
+}
+
+model CommunityIndexLike {
+    listingId String
+    listing   CommunityIndexListing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+    accountId String
+    account   Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+    @@id([listingId, accountId])
+    @@index([accountId], map: "community_like_account")
+}
+
+model CommunityIndexFollow {
+    creatorAccountId  String
+    creator           Account @relation("CommunityIndexFollowCreator", fields: [creatorAccountId], references: [id], onDelete: Cascade)
+    followerAccountId String
+    follower          Account @relation("CommunityIndexFollowFollower", fields: [followerAccountId], references: [id], onDelete: Cascade)
+
+    @@id([creatorAccountId, followerAccountId])
+    @@index([followerAccountId, creatorAccountId], map: "community_follow_follower_first")
 }

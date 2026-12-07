@@ -42,6 +42,7 @@ const OFF = { type: 'boolean', default: false } as const;
 const LIVE_STREAM_CAP = { type: 'int', bounds: { min: 1 }, ...AT_STARTUP } as const;
 
 export const FEATURE_READER_DEFAULTS = {
+    communityIndexEnabled: { ...OFF, ...HOME },
     accountPublicProfilesEnabled: { ...ON, ...HOME },
     machinesPoolsEnabled: { ...ON, ...HOME },
     teamsEnabled: { ...ON, ...HOME },
@@ -276,6 +277,11 @@ export const FEATURE_READER_DEFAULTS = {
         description: 'Ports tunnels may reach (comma or space separated); unset allows none beyond the defaults.',
     },
 
+    happierCloudRecommendSignInEnabled: { ...ON, ...HOME },
+    happierCloudPublishToCommunityEnabled: { ...ON, ...HOME },
+    happierCloudHostLinksEnabled: { ...ON, ...HOME },
+    happierCloudSuggestEnabled: { ...OFF, ...HOME },
+    happierCloudBuiltInContentServicesEnabled: { ...ON, ...HOME },
     localServicesEnabled: { ...ON, ...HOME },
     localServicesManagedEnabled: { ...ON, ...HOME },
     localServicesLauncherEnabled: { ...ON, ...HOME },

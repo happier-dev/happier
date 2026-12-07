@@ -1,0 +1,210 @@
+import type { FastifyReply } from 'fastify';
+import { COMMUNITY_INDEX_ACTION_IDS_V1 as action } from '@happier-dev/protocol/actions/actionIds';
+import {
+    COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1,
+    COMMUNITY_INDEX_HTTP_PATH_V1,
+    CommunityIndexActionErrorV1Schema,
+    CommunityIndexAdoptionReceiptV1Schema,
+    CommunityIndexCreatorParamsV1Schema,
+    CommunityIndexFollowInputV1Schema,
+    CommunityIndexFollowingV1Schema,
+    CommunityIndexLikeInputV1Schema,
+    CommunityIndexListingV1Schema,
+    CommunityIndexListingUpdateReceiptV1Schema,
+    CommunityIndexMetadataPatchV1Schema,
+    CommunityIndexMineV1Schema,
+    CommunityIndexModerateInputV1Schema,
+    CommunityIndexModerationReceiptV1Schema,
+    CommunityIndexNotFoundV1Schema,
+    CommunityIndexPresentUserReportInputV1Schema,
+    CommunityIndexPublicReportInputV1Schema,
+    CommunityIndexPublishInputV1Schema,
+    CommunityIndexPublishReceiptV1Schema,
+    CommunityIndexReportDetailsInputV1Schema,
+    CommunityIndexReportParamsV1Schema,
+    CommunityIndexReportReceiptV1Schema,
+    CommunityIndexReportsV1Schema,
+    CommunityIndexRestrictedV1Schema,
+    CommunityIndexSlugParamsV1Schema,
+    CommunityIndexVersionInputV1Schema,
+    CommunityIndexVersionParamsV1Schema,
+    HappierCatalogV1Schema,
+    RegistryItemV1Schema,
+} from '@happier-dev/protocol/registries';
+
+import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
+import type { Fastify } from '@/app/api/types';
+import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCatalog';
+import { SESSION_RUNTIME_PUBLIC_AUTH_FORBIDDEN_ERROR } from '@/app/api/utils/apiTokenRouteAdmission';
+import { readOptionalPublicAuthDisposition } from '@/app/api/utils/optionalPublicAuth';
+import { requirePresentUser } from '@/app/api/utils/requirePresentUser';
+import { recordCommunityIndexAdoption, setCommunityIndexCreatorFollow } from '@/app/communityIndex/adoption';
+import { moderateCommunityIndex, readCommunityIndexOperatorReports, submitCommunityIndexReport } from '@/app/communityIndex/moderation';
+import {
+    addCommunityIndexVersion, publishCommunityIndexListing, readOwnedCommunityIndexListings,
+    updateCommunityIndexListing, withdrawCommunityIndexListing,
+} from '@/app/communityIndex/publish';
+import {
+    readCommunityIndexCatalog, readCommunityIndexListing, readCommunityIndexVersion,
+    readFollowedCommunityIndexListings, readPublishedCommunityAssetPackInTx,
+} from '@/app/communityIndex/read';
+import { createServerFeatureGatePreHandler } from '@/app/features/catalog/serverFeatureGate';
+import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
+
+import { registerExactAssetReadRoutes } from './registerExactAssetReadRoutes';
+
+const publicReadRefusals = { 403: CommunityIndexRestrictedV1Schema, 404: CommunityIndexNotFoundV1Schema };
+type ConditionalRead =
+    | { status: 'not_found' }
+    | { status: 'restricted'; reason: string }
+    | { status: 'not_modified'; etag: string }
+    | { status: 'ready'; etag: string; value: unknown };
+
+function sendPublicRead(reply: FastifyReply, result: ConditionalRead) {
+    if (result.status === 'restricted' || result.status === 'not_found') {
+        return reply.header('Cache-Control', 'no-store').code(result.status === 'restricted' ? 403 : 404).send(result);
+    }
+    reply.header('Cache-Control', 'public, no-cache, must-revalidate').header('ETag', result.etag);
+    if (result.status === 'not_modified') return reply.code(304).send();
+    return reply.send(result.value);
+}
+
+function sendResult(reply: FastifyReply, result: Readonly<{ status: number; body: unknown }>) {
+    return reply.header('Cache-Control', 'no-store').code(result.status).send(result.body);
+}
+
+export function registerCommunityIndexRoutes(app: Fastify): void {
+    const root = COMMUNITY_INDEX_HTTP_PATH_V1;
+    const listings = `${root}/listings`;
+    const listing = `${listings}/:slug`;
+    const likePath = homeDomainActionPathForMethod(action.like, 'POST');
+    const followPath = homeDomainActionPathForMethod(action.follow, 'POST');
+    const publicGate = createServerFeatureGatePreHandler('communityIndex', process.env, { status: 'not_found' });
+    const gate = createServerFeatureGatePreHandler('communityIndex');
+    const publisher = {
+        preHandler: [gate, app.authenticate],
+        config: { allowCommunityIndexPublisherToken: true as const },
+    };
+    const native = { preHandler: [gate, app.authenticate, requirePresentUser] };
+    const publicReport = {
+        preHandler: [gate],
+        config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, 'share.public.read') },
+    };
+    const params = CommunityIndexSlugParamsV1Schema;
+
+    app.get(COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1, {
+        preHandler: [publicGate],
+        schema: { response: { 200: HappierCatalogV1Schema, 404: CommunityIndexNotFoundV1Schema } },
+    }, async (request, reply) => sendPublicRead(reply, await readCommunityIndexCatalog(request.headers['if-none-match'])));
+    app.get(listing, {
+        preHandler: [publicGate],
+        schema: { params, response: { 200: CommunityIndexListingV1Schema, ...publicReadRefusals } },
+    }, async (request, reply) => sendPublicRead(reply, await readCommunityIndexListing(request.params.slug, request.headers['if-none-match'])));
+    app.get(`${listing}/versions`, {
+        preHandler: [publicGate],
+        schema: { params, response: { 200: RegistryItemV1Schema, ...publicReadRefusals } },
+    }, async (request, reply) => sendPublicRead(reply,
+        await readCommunityIndexVersion(request.params.slug, undefined, request.headers['if-none-match'])));
+    app.get(`${listing}/versions/:version`, {
+        preHandler: [publicGate],
+        schema: { params: CommunityIndexVersionParamsV1Schema, response: { 200: RegistryItemV1Schema, ...publicReadRefusals } },
+    }, async (request, reply) => sendPublicRead(reply,
+        await readCommunityIndexVersion(request.params.slug, request.params.version, request.headers['if-none-match'])));
+    registerExactAssetReadRoutes(app, readPublishedCommunityAssetPackInTx);
+
+    app.post(homeDomainActionPathForMethod(action.publish, 'POST'), { ...publisher, schema: {
+        body: CommunityIndexPublishInputV1Schema, response: { 201: CommunityIndexPublishReceiptV1Schema },
+    } }, async (request, reply) =>
+        sendResult(reply, await publishCommunityIndexListing(request.userId, request.body, await readRequestHomeEnv(request))));
+    app.patch(homeDomainActionPathForMethod(action.updateMetadata, 'PATCH'), { ...publisher, schema: {
+        params, body: CommunityIndexMetadataPatchV1Schema, response: { 200: CommunityIndexListingUpdateReceiptV1Schema },
+    } }, async (request, reply) =>
+        sendResult(reply, await updateCommunityIndexListing(request.userId, request.params.slug, request.body, await readRequestHomeEnv(request))));
+    app.post(homeDomainActionPathForMethod(action.publishVersion, 'POST'), { ...publisher, schema: {
+        params, body: CommunityIndexVersionInputV1Schema, response: { 201: CommunityIndexPublishReceiptV1Schema },
+    } }, async (request, reply) =>
+        sendResult(reply, await addCommunityIndexVersion(request.userId, request.params.slug, request.body)));
+    app.delete(homeDomainActionPathForMethod(action.withdraw, 'DELETE'), { ...publisher, schema: {
+        params, response: { 200: CommunityIndexListingUpdateReceiptV1Schema },
+    } }, async (request, reply) =>
+        sendResult(reply, await withdrawCommunityIndexListing(request.userId, request.params.slug)));
+    app.delete(listing, { ...publisher, schema: { params } }, async (request, reply) =>
+        sendResult(reply, await withdrawCommunityIndexListing(request.userId, request.params.slug)));
+    app.get(`${root}/mine`, { ...publisher, schema: { response: { 200: CommunityIndexMineV1Schema } } }, async (request, reply) =>
+        reply.header('Cache-Control', 'no-store').send(CommunityIndexMineV1Schema.parse(await readOwnedCommunityIndexListings(request.userId))));
+
+    app.post(homeDomainActionPathForMethod(action.use, 'POST'), { ...native, schema: { params, response: { 200: CommunityIndexAdoptionReceiptV1Schema } } },
+        async (request, reply) => sendResult(reply, await recordCommunityIndexAdoption(request.userId, request.params.slug, 'use')));
+    app.post(likePath, {
+        ...native, schema: { params, body: CommunityIndexLikeInputV1Schema, response: { 200: CommunityIndexAdoptionReceiptV1Schema } },
+    }, async (request, reply) => sendResult(reply, await recordCommunityIndexAdoption(
+        request.userId, request.params.slug, request.body.liked ? 'like' : 'unlike',
+    )));
+    app.post(followPath, {
+        ...native, schema: { params: CommunityIndexCreatorParamsV1Schema, body: CommunityIndexFollowInputV1Schema,
+            response: { 200: CommunityIndexAdoptionReceiptV1Schema } },
+    }, async (request, reply) => sendResult(reply, await setCommunityIndexCreatorFollow(
+        request.userId, request.params.accountId, request.body.following,
+    )));
+    for (const method of ['PUT', 'DELETE'] as const) {
+        app.route({
+            ...native, method, url: likePath, schema: { params, response: { 200: CommunityIndexAdoptionReceiptV1Schema } },
+            handler: async (request, reply) => sendResult(reply,
+                await recordCommunityIndexAdoption(request.userId, request.params.slug, method === 'PUT' ? 'like' : 'unlike')),
+        });
+        app.route({
+            ...native, method, url: followPath,
+            schema: { params: CommunityIndexCreatorParamsV1Schema, response: { 200: CommunityIndexAdoptionReceiptV1Schema } },
+            handler: async (request, reply) => sendResult(reply,
+                await setCommunityIndexCreatorFollow(request.userId, request.params.accountId, method === 'PUT')),
+        });
+    }
+    app.get(homeDomainActionPathForMethod(action.following, 'GET'), { ...native, schema: { response: { 200: CommunityIndexFollowingV1Schema } } }, async (request, reply) =>
+        reply.header('Cache-Control', 'no-store').send(await readFollowedCommunityIndexListings(request.userId)));
+
+    app.post(`${listing}/report`, { ...publicReport,
+        schema: { params, body: CommunityIndexPublicReportInputV1Schema, response: { 201: CommunityIndexReportReceiptV1Schema } },
+    }, async (request, reply) => {
+        const auth = await readOptionalPublicAuthDisposition(request.headers.authorization);
+        if (auth.status === 'session_runtime_forbidden') return reply.code(403).send({ error: SESSION_RUNTIME_PUBLIC_AUTH_FORBIDDEN_ERROR });
+        return sendResult(reply, await submitCommunityIndexReport({ ...request.body, slug: request.params.slug,
+            reporterAccountId: auth.status === 'authenticated' ? auth.principal.userId : null,
+        }));
+    });
+    app.post(`${listing}/dmca`, { ...publicReport,
+        schema: { params, body: CommunityIndexReportDetailsInputV1Schema, response: { 201: CommunityIndexReportReceiptV1Schema } },
+    }, async (request, reply) => {
+        const auth = await readOptionalPublicAuthDisposition(request.headers.authorization);
+        if (auth.status === 'session_runtime_forbidden') return reply.code(403).send({ error: SESSION_RUNTIME_PUBLIC_AUTH_FORBIDDEN_ERROR });
+        return sendResult(reply, await submitCommunityIndexReport({ ...request.body, slug: request.params.slug, kind: 'copyright_dmca',
+            reporterAccountId: auth.status === 'authenticated' ? auth.principal.userId : null,
+        }));
+    });
+    const reportResponses = { 201: CommunityIndexReportReceiptV1Schema, 404: CommunityIndexActionErrorV1Schema };
+    app.post(homeDomainActionPathForMethod(action.report, 'POST'), { ...native, config: publicReport.config,
+        schema: { params, body: CommunityIndexPresentUserReportInputV1Schema, response: reportResponses },
+    }, async (request, reply) => sendResult(reply, await submitCommunityIndexReport({
+        ...request.body, slug: request.params.slug, reporterAccountId: request.userId,
+    })));
+    app.post(homeDomainActionPathForMethod(action.appeal, 'POST'), { ...native,
+        schema: { params, body: CommunityIndexReportDetailsInputV1Schema, response: reportResponses },
+    }, async (request, reply) => sendResult(reply, await submitCommunityIndexReport({
+        ...request.body, slug: request.params.slug, kind: 'appeal_counter_notice', reporterAccountId: request.userId,
+    })));
+
+    app.get(homeDomainActionPathForMethod(action.reports, 'GET'), { ...native, schema: { response: { 200: CommunityIndexReportsV1Schema } } }, async (request, reply) =>
+        sendResult(reply, await readCommunityIndexOperatorReports(request.userId)));
+    for (const operation of ['restrict', 'restore'] as const) {
+        app.post(homeDomainActionPathForMethod(action[operation], 'POST'), {
+            ...native, schema: { params, body: CommunityIndexModerateInputV1Schema, response: { 200: CommunityIndexModerationReceiptV1Schema } },
+        }, async (request, reply) => sendResult(reply, await moderateCommunityIndex(request.userId, {
+            operation, slug: request.params.slug, reason: request.body.reason,
+        })));
+    }
+    app.post(homeDomainActionPathForMethod(action.dismiss, 'POST'), {
+        ...native, schema: { params: CommunityIndexReportParamsV1Schema, body: CommunityIndexModerateInputV1Schema,
+            response: { 200: CommunityIndexModerationReceiptV1Schema } },
+    }, async (request, reply) => sendResult(reply, await moderateCommunityIndex(request.userId, {
+        operation: 'dismiss', reportId: request.params.reportId, reason: request.body.reason,
+    })));
+}

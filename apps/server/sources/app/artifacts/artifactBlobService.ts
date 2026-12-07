@@ -10,7 +10,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { deletePrivateFile } from '@/storage/blob/files';
 import { normalizePrivateFileKey } from '@/storage/privateFiles/privateFileKeys';
 import { preparePrivateBinaryContent, openPrivateBinaryContent, type PrivateBinaryContentInput } from '@/storage/privateFiles/privateBinaryContent';
-import { readArtifactForCallerInTx } from './artifactAccessService';
+import { projectPlainArtifactSharingResourceV1, readArtifactForCallerInTx } from './artifactAccessService';
 import { artifactBlobRejectedUploadPrefix, artifactBlobWritingUploadPrefix,
     writeAccountPrivateFileCandidate, settleAccountPrivateFileUploadInTx,
     isAccountPrivateFileUploadActiveInTx, deleteAccountPrivateFileUploads, discardAccountPrivateFileCandidate } from '@/storage/privateFiles/accountPrivateFileCustody';
@@ -102,30 +102,56 @@ export async function admitArtifactBlobWriteInTx(tx: Tx, input: Readonly<{
     return input.currentBlobId === existing.id || Boolean(await tx.artifactRevision.findFirst({ where: { artifactId: input.artifactId, blobId: existing.id }, select: { bodyVersion: true } }));
 }
 
-export async function readArtifactBlob(input: Readonly<{ actorAccountId: string; artifactId: string; blobId: string; bodyVersion?: number }>) {
-    const admitted = await captureReadSnapshot({ capture: async tx => {
+type ArtifactBlobReadAddress = Readonly<{ actorAccountId: string; artifactId: string }> & (
+    | Readonly<{ blobId: string; bodyVersion?: number; plainKind?: never }>
+    | Readonly<{ blobId?: never; bodyVersion: number; plainKind: string }>
+);
+
+async function readAdmittedArtifactBlob(input: ArtifactBlobReadAddress) {
+    return captureReadSnapshot({ capture: async tx => {
         const read = await readArtifactForCallerInTx(tx, input);
         if (!read.ok) return read;
-        const row = await tx.artifactBlob.findFirst({ where: { id: input.blobId, artifactId: input.artifactId } });
-        const head = await tx.artifact.findUnique({ where: { id: input.artifactId }, select: { currentBlobId: true, bodyVersion: true } });
-        const isHead = head?.currentBlobId === input.blobId
-            && (input.bodyVersion === undefined || head.bodyVersion === input.bodyVersion);
-        if (!row || (!isHead && !await tx.artifactRevision.findFirst({
-            where: { artifactId: input.artifactId, blobId: row.id, bodyVersion: input.bodyVersion },
-        }))) {
+        // A revision-only address is for typed Plain content. An opaque Artifact
+        // keeps its caller-provided blob address and client-opened envelope.
+        if (input.plainKind !== undefined && (read.artifact.id !== input.artifactId
+            || projectPlainArtifactSharingResourceV1(read.artifact)?.header.kind !== input.plainKind)) {
             return { ok: false as const, error: 'artifact_not_found' as const };
         }
+        const head = await tx.artifact.findUnique({ where: { id: input.artifactId }, select: { currentBlobId: true, bodyVersion: true } });
+        const headMatches = head?.currentBlobId != null
+            && (input.blobId === undefined || head.currentBlobId === input.blobId)
+            && (input.bodyVersion === undefined || head.bodyVersion === input.bodyVersion);
+        const blobId = headMatches ? head.currentBlobId : (await tx.artifactRevision.findFirst({
+            where: { artifactId: input.artifactId, blobId: input.blobId, bodyVersion: input.bodyVersion },
+            select: { blobId: true },
+        }))?.blobId;
+        if (!blobId) return { ok: false as const, error: 'artifact_not_found' as const };
+        const row = await tx.artifactBlob.findFirst({ where: { id: blobId, artifactId: input.artifactId } });
+        if (!row) return { ok: false as const, error: 'artifact_not_found' as const };
         if (row.encryptionMode !== read.artifact.encryptionMode) return { ok: false as const, error: 'artifact_content_unavailable' as const };
         return { ok: true as const, row, ownerAccountId: read.artifact.ownerAccountId };
     }, materialize: async captured => {
         if (!captured.ok) return captured;
         // Private IO may be large/remote and must finish outside the database lock.
-        const bytes = privacyKit.encodeBase64(new Uint8Array(await openArtifactBlobBytes(captured.ownerAccountId, captured.row)));
-        const content: ArtifactBlobStoredContentV1 = captured.row.encryptionMode === 'plain' ? { t: 'plain', v: bytes } : { t: 'encrypted', c: bytes };
-        return { ...captured, value: { blobId: captured.row.id, content } };
+        const bytes = await openArtifactBlobBytes(captured.ownerAccountId, captured.row);
+        return { ...captured, bytes };
     } });
+}
+
+export async function readArtifactBlob(input: Readonly<{ actorAccountId: string; artifactId: string; blobId: string; bodyVersion?: number }>) {
+    const admitted = await readAdmittedArtifactBlob(input);
     if (!admitted.ok) return admitted;
-    return { ok: true as const, value: admitted.value };
+    const bytes = privacyKit.encodeBase64(new Uint8Array(admitted.bytes));
+    const content: ArtifactBlobStoredContentV1 = admitted.row.encryptionMode === 'plain' ? { t: 'plain', v: bytes } : { t: 'encrypted', c: bytes };
+    return { ok: true as const, value: { blobId: admitted.row.id, content } };
+}
+
+/** Use the Artifact's existing revision blob after ordinary owner or grant admission. */
+export async function readPlainArtifactRevisionBlob(input: Readonly<{
+    actorAccountId: string; artifactId: string; bodyVersion: number; plainKind: string;
+}>): Promise<Uint8Array | null> {
+    const admitted = await readAdmittedArtifactBlob(input);
+    return admitted.ok ? admitted.bytes : null;
 }
 
 export async function discardArtifactBlobCandidate(prepared: PreparedArtifactBlobWrite | undefined): Promise<void> {

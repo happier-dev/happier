@@ -29,6 +29,7 @@ import { connectRoutes } from "./routes/connect/connectRoutes";
 import { accountRoutes } from "./routes/account/accountRoutes";
 import { registerAccountPublicProfileRoutes } from "./routes/account/registerAccountPublicProfileRoutes";
 import { registerPublicProfileReadRoutes } from "./routes/account/registerPublicProfileReadRoutes";
+import { registerCommunityIndexRoutes } from "./routes/communityIndex/registerCommunityIndexRoutes";
 import { homeGovernanceRoutes } from "./routes/home/homeGovernanceRoutes";
 import { registerHomeIdentityRoutes } from "./routes/home/homeIdentityRoutes";
 import { changesRoutes } from "./routes/changes/changesRoutes";
@@ -265,6 +266,7 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
     billingRoutes(typed);
     registerAccountPublicProfileRoutes(typed);
     registerPublicProfileReadRoutes(typed);
+    registerCommunityIndexRoutes(typed);
     homeGovernanceRoutes(typed);
     registerHomeIdentityRoutes(typed);
     registerHomeSettingsRoutes(typed, { authEmailDelivery: authEmail.delivery });

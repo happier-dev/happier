@@ -137,6 +137,7 @@ type AuthenticatedRouteRequest = Readonly<{
             apiTokenSessionAction?: unknown;
             apiTokenSessionActionWhen?: Readonly<{ field: 'withdraw'; equals: 'true'; actionId: ActionId }>;
             allowAccountDirectoryToken?: unknown;
+            allowCommunityIndexPublisherToken?: unknown;
             allowLegacyHomeToken?: unknown;
             restrictedCredentialBinding?: RestrictedCredentialRouteBinding;
         }>;
@@ -306,6 +307,7 @@ export function isRestrictedAuthTokenKind(
             return false;
         case "api_token":
         case "account_directory":
+        case "community_index_publisher":
         case "ephemeral_session_runner":
         default:
             return true;
@@ -352,6 +354,8 @@ export function isRestrictedAuthTokenDeniedForRoute(
                 && request.routeOptions.config.allowScopedApiToken !== true;
         case "account_directory":
             return request.routeOptions?.config?.allowAccountDirectoryToken !== true;
+        case "community_index_publisher":
+            return request.routeOptions?.config?.allowCommunityIndexPublisherToken !== true;
         case "ephemeral_session_runner":
             return !isEphemeralSessionRunnerRequestBound(request);
         default:

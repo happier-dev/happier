@@ -150,6 +150,32 @@ describe("migrations (provider completeness)", () => {
         expect(migration).not.toMatch(/MODIFY\s+`providerConversationId`\s+VARCHAR\(512\)/);
     });
 
+    it("keeps Community Index exact versions and public-read indexes across providers", () => {
+        const migration = "20261206121000_community_index";
+        for (const [provider, directory] of Object.entries(MIGRATION_PROVIDER_DIRS)) {
+            const sql = readText(join(process.cwd(), ...directory, migration, "migration.sql"));
+            const quote = provider === "mysql" ? "`" : '"';
+            const columns = (...names: string[]) => `(${names.map(name => `${quote}${name}${quote}`).join(", ")})`;
+            const indexes = [
+                { name: "CommunityIndexListing_slug_key", table: "CommunityIndexListing", labels: ["slug"], unique: true },
+                { name: "community_version_exact", table: "CommunityIndexVersion", labels: ["listingId", "version"], unique: true },
+                { name: "community_listing_publisher_order", table: "CommunityIndexListing", labels: ["publisherAccountId", "updatedAt", "id"], unique: false },
+                { name: "community_listing_discovery", table: "CommunityIndexListing", labels: ["status", "slug"], unique: false },
+                { name: "community_report_queue", table: "CommunityIndexReport", labels: ["status", "createdAt", "id"], unique: false },
+                { name: "community_follow_follower_first", table: "CommunityIndexFollow", labels: ["followerAccountId", "creatorAccountId"], unique: false },
+            ];
+            for (const index of indexes) {
+                const prefix = `${index.unique ? "UNIQUE " : ""}INDEX ${quote}${index.name}${quote}`;
+                const target = provider === "mysql" ? "" : ` ON ${quote}${index.table}${quote}`;
+                expect(sql, provider).toContain(`${prefix}${target}${columns(...index.labels)}`);
+            }
+            if (provider === "mysql") {
+                expect(sql).toContain("`version` VARCHAR(191) COLLATE utf8mb4_bin NOT NULL");
+                expect(sql).toContain("`payloadBytes` LONGBLOB NOT NULL");
+            }
+        }
+    });
+
     it("includes AccountChange entity FK columns across providers", () => {
         const root = process.cwd();
         const schema = readText(join(root, "prisma", "schema.prisma"));

@@ -6,7 +6,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from "@prisma/client";
 import { AccountEncryptionMigrateExternalAuthBindingDigestV1Schema } from '@happier-dev/protocol/account/encryptionMigrate';
-import { AUTH_TOKEN_AUTHENTICATION_EVIDENCE_MAX_ITEMS, AuthTokenProvenanceSchema, AuthTokenProvenanceV2Schema, readAuthTokenProvenance, AuthTokenAuthenticationEvidenceSnapshotV1Schema, type AuthTokenAuthority, type AuthTokenKind, type AuthTokenProvenanceAny, type AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
+import { AUTH_TOKEN_AUTHENTICATION_EVIDENCE_MAX_ITEMS, AuthTokenProvenanceSchema, AuthTokenProvenanceV2Schema, readAuthTokenProvenance, AuthTokenAuthenticationEvidenceSnapshotV1Schema, CommunityIndexPublisherCredentialClaimsV1Schema, type AuthTokenAuthority, type AuthTokenKind, type AuthTokenProvenanceAny, type AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
 import { PasswordCredentialMutationDigestV1Schema } from '@happier-dev/protocol/auth/passwordMutationChallenge';
 import { parseAccountApiTokenBearerV1, AccountApiTokenCreateEncryptionV1Schema, AccountApiTokenEncryptionAccessSchema, type AccountApiTokenCreateEncryptionV1, type AccountApiTokenEncryptionAccess, type AccountApiTokenEncryptionAccessResponseV1, type ParsedAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { projectPrivateLabelForRecipientV1, serializePrivateLabelStoredV1, type PrivateLabelReadV1, type PrivateLabelStoredV1 } from '@happier-dev/protocol';
@@ -1490,10 +1490,15 @@ class AuthModule {
 
         const signIn = options.signIn;
         if (signIn === undefined) throw new Error("A signed credential must declare its sign-in lifecycle");
+        const directoryPublisher = options.kind === "community_index_publisher";
+        if (directoryPublisher && (signIn === "new" || !("existing" in signIn))) throw new AccountSignInMissingError();
         let sid: string | undefined;
         if (signIn !== "new" && "existing" in signIn) {
             const existing = signIn.existing;
-            if (!await tx.accountSignIn.findUnique({ where: { id: existing, accountId: userId }, select: { id: true } })) {
+            if (!await tx.accountSignIn.findUnique({
+                where: { id: existing, accountId: userId, ...(directoryPublisher ? { kind: "account_directory" } : {}) },
+                select: { id: true },
+            })) {
                 throw new AccountSignInMissingError();
             }
             sid = existing;
@@ -1983,6 +1988,14 @@ class AuthModule {
         }
 
         if (decoded.legacy !== options.allowLegacyHome) return null;
+
+        if (decoded.provenance.kind === "community_index_publisher") {
+            const claims = CommunityIndexPublisherCredentialClaimsV1Schema.safeParse(
+                this.asTokenExtras(decoded.extras)?.communityIndexPublisher,
+            );
+            if (!decoded.signInId || !claims.success
+                || claims.data.issuerServerIdentityId !== await getOrCreateServerIdentityId(process.env)) return null;
+        }
 
         // Cached claims still cross currentness at every request.
         const terminal = decoded.provenance.kind === "terminal" ? { extras: decoded.extras } : undefined;

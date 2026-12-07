@@ -17,6 +17,7 @@ export const FEATURE_ENV_KEYS = Object.freeze({
   sessionPinsMax: 'HAPPIER_SESSION_PINS__MAX',
   teamsMaxMembers: 'HAPPIER_TEAMS__MAX_MEMBERS',
   artifactAccountLimitBytes: 'HAPPIER_ARTIFACT_ACCOUNT_LIMIT_BYTES',
+  communityIndexEnabled: 'HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED',
 
   bugReportsEnabled: 'HAPPIER_FEATURE_BUG_REPORTS__ENABLED',
   bugReportsProviderUrl: 'HAPPIER_FEATURE_BUG_REPORTS__PROVIDER_URL',
@@ -81,6 +82,12 @@ export const FEATURE_ENV_KEYS = Object.freeze({
   machinesTunnelServerRoutedMaxConcurrentSubstreams:
     'HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__MAX_CONCURRENT_SUBSTREAMS',
   machinesTunnelAllowedPorts: 'HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS',
+
+  happierCloudRecommendSignInEnabled: 'HAPPIER_FEATURE_HAPPIER_CLOUD_RECOMMEND_SIGN_IN__ENABLED',
+  happierCloudPublishToCommunityEnabled: 'HAPPIER_FEATURE_HAPPIER_CLOUD_PUBLISH_TO_COMMUNITY__ENABLED',
+  happierCloudHostLinksEnabled: 'HAPPIER_FEATURE_HAPPIER_CLOUD_HOST_LINKS__ENABLED',
+  happierCloudSuggestEnabled: 'HAPPIER_FEATURE_HAPPIER_CLOUD_SUGGEST__ENABLED',
+  happierCloudBuiltInContentServicesEnabled: 'HAPPIER_FEATURE_HAPPIER_CLOUD_BUILT_IN_CONTENT_SERVICES__ENABLED',
 
   // Server-represented local-services settings. Preview availability also depends on
   // the canonical transport, origin, authorization and signing prerequisites.
