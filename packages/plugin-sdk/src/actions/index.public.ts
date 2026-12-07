@@ -6,9 +6,11 @@ export {
     REGISTRY_SOURCE_DETECT_ACTION_ID_V1,
     SESSION_BOARD_ACTION_IDS_V1,
     SESSION_INPUT_HANDOFF_ACTION_ID_V1,
+    SOCIAL_SCHEDULED_POST_ACTION_V1,
     WORKFLOW_RUN_GET_ACTION_ID_V1,
     WORKFLOW_RUN_START_ACTION_ID_V1,
 } from './hostActionIds.js';
+export { measureApprovalPostLength, parseQualifiedPluginActionId } from './socialPosting.js';
 export {
     CanvasCommentAskAgentInputV1Schema,
     CanvasCommentListInputV1Schema,
@@ -25,6 +27,7 @@ export {
     DiscussionMessageRefV1Schema,
     DiscussionPostResultV1Schema,
     DiscussionReadResultV1Schema,
+    DiscussionReplyInputV1Schema,
 } from './discussion.js';
 export type { DiscussionOpenedMessageV1, DiscussionReadInputV1 } from './discussion.js';
 export {

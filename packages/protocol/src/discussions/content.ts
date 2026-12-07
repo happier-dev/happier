@@ -18,6 +18,8 @@ import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { WorkflowDecimalV1Schema } from '../workflows/workflowProgressV1.js';
 import { WorkflowRunIdV1Schema, WorkflowInvocationRecordIdSchema } from '../workflows/workflowIdsV1.js';
 import { MentionRefV1Schema } from '../runtime/input/mentionRefV1.js';
+import { PortableComposerAttachmentV1Schema, readComposerExpressionV1 } from '../runtime/input/composerAttachmentV1.js';
+import { readRegistryAssetMessageReferenceV1 } from '../registries/registryAssetPackV1.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { ComposerReferenceTriggerV1Schema } from '../plugins/contributions/composerReferenceProviders.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
@@ -46,6 +48,10 @@ const DiscussionInlineReferenceV1Schema = lazyZodSchema(() => {
   return z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<typeof schema.shape, z.core.$strict>;
 });
 
+const DiscussionExpressionAttachmentV1Schema = lazyZodSchema(
+  (): z.ZodMiniType<z.infer<typeof PortableComposerAttachmentV1Schema>> => PortableComposerAttachmentV1Schema,
+);
+
 export const DiscussionMessagePartV1Schema = lazyZodSchema(() => z.discriminatedUnion('t', [
   z.strictObject({ t: z.literal('text'), text: nfcString() }),
   z.strictObject({ t: z.literal('mention'), participant: DiscussionParticipantRefV1Schema }),
@@ -55,8 +61,16 @@ export const DiscussionMessagePartV1Schema = lazyZodSchema(() => z.discriminated
       'A shared entry must identify the Task owner'),
   ) }),
   z.strictObject({ t: z.literal('attachment'), attachment: StoredAttachmentPayloadV1Schema }),
+  z.strictObject({ t: z.literal('expression'), attachment: DiscussionExpressionAttachmentV1Schema }).check(
+    z.refine(part => readComposerExpressionV1(part.attachment) !== null, { path: ['attachment'] }),
+  ),
 ]));
 export type DiscussionMessagePartV1 = z.infer<typeof DiscussionMessagePartV1Schema>;
+
+export function readDiscussionMessageExpressionV1(part: DiscussionMessagePartV1) {
+  if (part.t === 'expression') return readComposerExpressionV1(part.attachment);
+  return part.t === 'reference' ? readRegistryAssetMessageReferenceV1(part.reference) : null;
+}
 
 /** Immutable authored proposal; its disposition is separate host output. */
 export const DiscussionDocEditProposalContentV1Schema = lazyZodSchema(() => z.strictObject({
@@ -113,7 +127,7 @@ export const DiscussionTextMessageContentV1Schema = lazyZodSchema(() => z.strict
     context.addIssue({
       code: 'custom',
       path: ['parts'],
-      message: 'Discussion content must contain at least one mention, reference, attachment or non-blank text run',
+      message: 'Discussion content must contain a structured part or a non-blank text run',
     });
   }
   const roots = new Set<string>(), blobs = new Set<string>();

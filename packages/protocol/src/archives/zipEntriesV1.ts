@@ -1,6 +1,20 @@
 export type ZipEntryV1 = Readonly<{ path: string; directory: boolean; unixMode?: number;
   compressedSize: number; uncompressedSize: number; read(): Promise<Uint8Array> }>;
 
+/** Package binary files without decoding or recompressing their content. */
+export async function writeZipEntriesV1(files: Iterable<Readonly<{ path: string; bytes: Uint8Array; unixMode?: number }>>
+  | AsyncIterable<Readonly<{ path: string; bytes: Uint8Array; unixMode?: number }>>) {
+  const { Uint8ArrayReader, Uint8ArrayWriter, ZipWriter } = await import('@zip.js/zip.js');
+  const writer = new ZipWriter(new Uint8ArrayWriter());
+  for await (const file of files) {
+    await writer.add(file.path, new Uint8ArrayReader(file.bytes), {
+      level: 0, useWebWorkers: false, externalFileAttributes: ((0o100000 | (file.unixMode ?? 0o644)) << 16) >>> 0,
+      msDosCompatible: false,
+    });
+  }
+  return writer.close();
+}
+
 /** One operation-local ZIP index; content is decoded only when its entry is read. */
 export async function openZipEntriesV1(bytes: Uint8Array, signal?: AbortSignal) {
   signal?.throwIfAborted();

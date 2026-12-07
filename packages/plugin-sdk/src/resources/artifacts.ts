@@ -1,5 +1,11 @@
-export { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+export {
+    ArtifactActionInputSchemasV1,
+    ArtifactActionOutputSchemasV1,
+    ArtifactDocumentV1Schema,
+} from '@happier-dev/protocol/artifacts/artifactActionsV1';
+export { ArtifactAccessActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 export { ArtifactBlobReferenceV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+export type { ArtifactBodyV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 export {
     CanvasArtifactRefV1Schema,
     CanvasDesignIdV1Schema,

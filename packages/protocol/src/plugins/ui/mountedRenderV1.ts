@@ -37,12 +37,27 @@ export const RenderStyleObservationResultV1Schema = lazyZodSchema(() => z.strict
 }));
 export type RenderStyleObservationResultV1 = z.infer<typeof RenderStyleObservationResultV1Schema>;
 
+export const RenderGeometryObservationV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('lint/geometry'),
+  nodes: z.array(z.strictObject({
+    nodeId: id,
+    bounds: z.strictObject({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }),
+    text: z.optional(z.strictObject({
+      color: z.string(), fontSize: z.number(), fontWeight: z.string(), backgrounds: z.array(z.string()),
+    })),
+    image: z.optional(z.strictObject({ width: pixels, height: pixels, hasAlt: z.boolean() })),
+    missingAlt: z.optional(z.literal(true)),
+  })),
+}));
+export type RenderGeometryObservationV1 = z.infer<typeof RenderGeometryObservationV1Schema>;
+
 export const MountedRenderRequestV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   requesterAccountId: id,
   target: RenderTargetV1Schema,
   operation: z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('screenshot') }),
+    z.strictObject({ kind: z.literal('lint/geometry') }),
     RenderStyleObservationV1Schema,
   ]),
 }));
@@ -54,6 +69,7 @@ export const RenderObservationV1Schema = lazyZodSchema(() => z.union([
     z.strictObject({ kind: z.literal('screenshot'), pngBase64: id }),
   ]),
   z.strictObject({ kind: z.literal('styles'), observation: RenderStyleObservationResultV1Schema }),
+  RenderGeometryObservationV1Schema,
 ]));
 export type RenderObservationV1 = z.infer<typeof RenderObservationV1Schema>;
 

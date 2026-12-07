@@ -1365,6 +1365,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/execution/runs/startRequest': () => require('@happier-dev/protocol/execution/runs/startRequest'),
     '@happier-dev/protocol/execution/runs/streaming': () => require('@happier-dev/protocol/execution/runs/streaming'),
     '@happier-dev/protocol/execution/runs/waitForTerminal': () => require('@happier-dev/protocol/execution/runs/waitForTerminal'),
+    '@happier-dev/protocol/expressions/expressionRefV1': () => require('@happier-dev/protocol/expressions/expressionRefV1'),
     '@happier-dev/protocol/features': () => require('@happier-dev/protocol/features'),
     '@happier-dev/protocol/features/buildPolicy': () => require('@happier-dev/protocol/features/buildPolicy'),
     '@happier-dev/protocol/features/catalog': () => require('@happier-dev/protocol/features/catalog'),

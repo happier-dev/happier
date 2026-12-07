@@ -570,6 +570,7 @@
 | `./actions` | `DiscussionPostResultV1Schema` | value | any |
 | `./actions` | `DiscussionReadInputV1` | type | any |
 | `./actions` | `DiscussionReadResultV1Schema` | value | any |
+| `./actions` | `DiscussionReplyInputV1Schema` | value | any |
 | `./actions` | `DocCollaborationActionInputById` | type | any |
 | `./actions` | `DocCollaborationActionResultById` | type | any |
 | `./actions` | `DocEditDecisionResultV1Schema` | value | any |
@@ -817,6 +818,7 @@
 | `./actions` | `SAVED_HEALTH_ALERT_TEST_ACTION_ID` | value | any |
 | `./actions` | `SESSION_BOARD_ACTION_IDS_V1` | value | any |
 | `./actions` | `SESSION_INPUT_HANDOFF_ACTION_ID_V1` | value | any |
+| `./actions` | `SOCIAL_SCHEDULED_POST_ACTION_V1` | value | any |
 | `./actions` | `SavedHealthAlertTestResultSchema` | value | any |
 | `./actions` | `SavedSecretSharingActionInputById` | type | any |
 | `./actions` | `SavedSecretSharingActionResultById` | type | any |
@@ -944,10 +946,12 @@
 | `./actions` | `isPluginActionHandlerInvocationNotStartedAdvisory` | value | any |
 | `./actions` | `isSameActionInputOptionValue` | value | any |
 | `./actions` | `machineSetupApplyTargetFromPlanV1` | value | any |
+| `./actions` | `measureApprovalPostLength` | value | any |
 | `./actions` | `measureExternalActionResultResponseEnvelopeUtf8BytesV1` | value | any |
 | `./actions` | `normalizeActionInputByFieldHints` | value | any |
 | `./actions` | `normalizeInputByFieldHints` | value | any |
 | `./actions` | `parsePluginHostActionInvocation` | value | any |
+| `./actions` | `parseQualifiedPluginActionId` | value | any |
 | `./actions` | `pluginActionDeclarationIsReadOnlyForInput` | value | any |
 | `./actions` | `prepareCanvasDiscussionMutationV1` | value | any |
 | `./actions` | `readActionInputOptionValue` | value | any |
@@ -3030,6 +3034,7 @@
 | `./protocol` | `areDeploymentSourceLabelsEqualV1` | value | any |
 | `./protocol` | `buildDeploymentPreviewEnvironmentQueryV1` | value | any |
 | `./protocol` | `buildTranscriptAnnotationPresentationV1` | value | any |
+| `./protocol` | `createPortablePathCollisionRegistry` | value | any |
 | `./protocol` | `createProtocolStoredReadSchema` | value | any |
 | `./protocol` | `decodeBase64` | value | any |
 | `./protocol` | `defineProtocolArray` | value | any |
@@ -3049,11 +3054,13 @@
 | `./protocol` | `embedProtocolJsonSchema` | value | any |
 | `./protocol` | `encodeBase64` | value | any |
 | `./protocol` | `forgeCiRepositoryIdentityV1Schema` | value | any |
+| `./protocol` | `formatExpressionFallbackV1` | value | any |
 | `./protocol` | `formatSharedSavedSecretRefV1` | value | any |
 | `./protocol` | `internalTaskLocalRefV1` | value | any |
 | `./protocol` | `internalTaskOwnerAccountIdV1` | value | any |
 | `./protocol` | `isInternalTaskReferenceV1` | value | any |
 | `./protocol` | `isOwnServerPreviewTargetV1` | value | any |
+| `./protocol` | `isPortableRelativePath` | value | any |
 | `./protocol` | `isReadyDeploymentPreviewDomainV1` | value | any |
 | `./protocol` | `isStrictPluginJsonValue` | value | any |
 | `./protocol` | `pluginJsonValuesEqual` | value | any |
@@ -3065,6 +3072,7 @@
 | `./protocol` | `readDeploymentFailureRecoveryV1` | value | any |
 | `./protocol` | `readDeploymentReceiptArtifactV1` | value | any |
 | `./protocol` | `readDeploymentTargetLinkArtifactV1` | value | any |
+| `./protocol` | `readDiscussionMessageExpressionV1` | value | any |
 | `./protocol` | `readDiscussionMessagePartsV1` | value | any |
 | `./protocol` | `readOwnedNoticeArtifactV1` | value | any |
 | `./protocol` | `readPaddedBase64DecodedLength` | value | any |
@@ -3169,7 +3177,11 @@
 | `./providers` | `resolveProviderBindingCompatibilityWithFingerprintV1` | value | any |
 | `./providers` | `resolveProviderCatalogFormatParser` | value | any |
 | `./providers` | `resolveSessionModelSelectionIntentV1` | value | any |
+| `./resources` | `ArtifactAccessActionOutputSchemasV1` | value | any |
+| `./resources` | `ArtifactActionInputSchemasV1` | value | any |
+| `./resources` | `ArtifactActionOutputSchemasV1` | value | any |
 | `./resources` | `ArtifactBlobReferenceV1Schema` | value | any |
+| `./resources` | `ArtifactBodyV1` | type | any |
 | `./resources` | `ArtifactDocumentV1Schema` | value | any |
 | `./resources` | `ArtifactRevisionV1` | type | any |
 | `./resources` | `ArtifactRevisionV1Schema` | value | any |
@@ -3213,6 +3225,7 @@
 | `./resources` | `PluginTranscriptActivitySnapshotV1` | type | any |
 | `./resources` | `PluginTranscriptActivitySnapshotV1Schema` | value | any |
 | `./resources` | `PromptAssetContribution` | type | any |
+| `./resources` | `RegistryItemPointerV1Schema` | value | any |
 | `./resources` | `RegistryItemSummaryV1` | type | any |
 | `./resources` | `RegistryListPageV1` | type | any |
 | `./resources` | `RegistrySourceDescriptorV1` | type | any |
@@ -3224,6 +3237,7 @@
 | `./resources` | `isPluginTranscriptActivityContentTypeV1` | value | any |
 | `./resources` | `openZipEntriesV1` | value | any |
 | `./resources` | `readDesignMdDocumentV1` | value | any |
+| `./resources` | `writeZipEntriesV1` | value | any |
 | `./reviews` | `CreateReviewCommentFingerprintInput` | type | any |
 | `./reviews` | `REVIEW_ARTIFACT_KIND_V1` | value | daemon |
 | `./reviews` | `REVIEW_FINDINGS_VERIFY_AND_FIX_INSTRUCTIONS_V1` | value | daemon |
@@ -4605,6 +4619,7 @@
 | `./ui/build` | `createPublicToolchainCompatibilityV1` | value | any |
 | `./ui/build` | `createPublicToolchainScaffoldBindingsV1` | value | any |
 | `./ui/build` | `createZodMiniEnglishLocaleCompilerPlugin` | value | daemon |
+| `./ui/client` | `HostedMountedRenderGuestMessageV1` | type | any |
 | `./ui/client` | `HostedMountedRenderHostMessageV1Schema` | value | any |
 | `./ui/client` | `MountedRenderGuestTransport` | type | any |
 | `./ui/client` | `MountedRenderRequestV1` | type | any |
@@ -4613,6 +4628,7 @@
 | `./ui/client` | `PluginHostedEntityDragMount` | type | browser |
 | `./ui/client` | `PluginHostedEntityDragSourceMount` | type | browser |
 | `./ui/client` | `PluginUiThemeVariableTarget` | type | browser |
+| `./ui/client` | `RenderGeometryObservationV1` | type | any |
 | `./ui/client` | `RenderStyleObservationResultV1` | type | any |
 | `./ui/client` | `RenderStyleObservationV1Schema` | value | any |
 | `./ui/client` | `RenderTargetV1` | type | any |
@@ -4620,6 +4636,7 @@
 | `./ui/client` | `bindHostedEntityDragSource` | value | browser |
 | `./ui/client` | `bindHostedEntityDropTarget` | value | browser |
 | `./ui/client` | `buildPluginUiThemeCssVariables` | value | browser |
+| `./ui/client` | `collectDesignGeometry` | value | any |
 | `./ui/client` | `collectFixedRenderStyles` | value | any |
 | `./ui/client` | `createPluginUiHostApiClient` | value | browser |
 | `./ui/client` | `createPluginUiRenderContext` | value | browser |

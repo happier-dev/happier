@@ -13,3 +13,4 @@ export {
     REGISTRY_SOURCE_DETECT_ACTION_ID_V1,
 } from '@happier-dev/protocol/registries/registryActionIdsV1';
 export { SESSION_BOARD_ACTION_IDS_V1 } from '@happier-dev/protocol/sessions/board/actionIds';
+export { SOCIAL_SCHEDULED_POST_ACTION_V1 } from '@happier-dev/protocol/growth/actionIdsSocialPostsV1';

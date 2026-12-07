@@ -157,7 +157,7 @@ export { CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1, ProtocolCurrentUiContextSnap
 export { TRANSCRIPT_ANNOTATION_ATTACHMENT_IDENTITY_V1, ProtocolTranscriptAnnotationV1Schema, buildTranscriptAnnotationPresentationV1 } from './transcriptAnnotation.js';
 export type { TranscriptAnnotationV1 } from './transcriptAnnotation.js';
 /** Canonical Discussion content projection for human reads and previews. */
-export { readDiscussionMessagePartsV1, resolveAccountDisplayLabelV1 } from './discussionContent.js';
+export { formatExpressionFallbackV1, readDiscussionMessageExpressionV1, readDiscussionMessagePartsV1, resolveAccountDisplayLabelV1 } from './discussionContent.js';
 export type { DiscussionMessageContentV1, DiscussionMessagePartV1 } from './discussionContent.js';
 /**
  * The canonical executable parser for a complete Composer reference
@@ -212,6 +212,7 @@ export type { PluginUiActionOperationHostReadResultV1 } from './projectExecution
 export type { ActionOperationGetV1Response, ProjectSetupConsentRequiredV1 } from './projectExecution.js';
 /** Portable byte encoding; Protocol remains the single implementation owner. */
 export { encodeBase64, decodeBase64, readPaddedBase64DecodedLength } from './encoding.js';
+export { createPortablePathCollisionRegistry, isPortableRelativePath } from './portablePaths.js';
 export { projectNativeJsonValueForTransport, isStrictPluginJsonValue } from './strictJsonValue.js';
 /** Fresh exact Artifact reads for feature handoffs; stored operands are not grants. */
 export { ProtocolArtifactGetOutputV1Schema } from './artifact.js';

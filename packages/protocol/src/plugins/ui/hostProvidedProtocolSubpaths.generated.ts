@@ -1364,6 +1364,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/execution/runs/startRequest',
     '@happier-dev/protocol/execution/runs/streaming',
     '@happier-dev/protocol/execution/runs/waitForTerminal',
+    '@happier-dev/protocol/expressions/expressionRefV1',
     '@happier-dev/protocol/features',
     '@happier-dev/protocol/features/buildPolicy',
     '@happier-dev/protocol/features/catalog',

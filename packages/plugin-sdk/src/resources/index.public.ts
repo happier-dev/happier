@@ -1,5 +1,8 @@
-export { openZipEntriesV1 } from './zipEntries.js';
+export { openZipEntriesV1, writeZipEntriesV1 } from './zipEntries.js';
 export {
+    ArtifactAccessActionOutputSchemasV1,
+    ArtifactActionInputSchemasV1,
+    ArtifactActionOutputSchemasV1,
     ArtifactBlobReferenceV1Schema,
     ArtifactDocumentV1Schema,
     ArtifactRevisionV1Schema,
@@ -16,12 +19,14 @@ export {
     DESIGN_WORK_ARTIFACT_KIND_V1,
 } from './artifacts.js';
 export type {
+    ArtifactBodyV1,
     ArtifactRevisionV1,
     CanvasEditOperationV1,
     CanvasNodeRefV1,
 } from './artifacts.js';
 export {
     DESIGN_MD_REGISTRY_CONTRIBUTIONS_V1,
+    RegistryItemPointerV1Schema,
     readDesignMdDocumentV1,
 } from './registrySources.js';
 export type {

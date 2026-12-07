@@ -1,1 +1,1 @@
-export { openZipEntriesV1 } from '@happier-dev/protocol/archives/zipEntriesV1';
+export { openZipEntriesV1, writeZipEntriesV1 } from '@happier-dev/protocol/archives/zipEntriesV1';

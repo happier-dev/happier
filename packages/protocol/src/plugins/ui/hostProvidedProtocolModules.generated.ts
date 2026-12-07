@@ -1366,6 +1366,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/execution/runs/startRequest': () => import('../../execution/runs/startRequest.js'),
     '@happier-dev/protocol/execution/runs/streaming': () => import('../../execution/runs/streaming.js'),
     '@happier-dev/protocol/execution/runs/waitForTerminal': () => import('../../execution/runs/waitForTerminal.js'),
+    '@happier-dev/protocol/expressions/expressionRefV1': () => import('../../expressions/expressionRefV1.js'),
     '@happier-dev/protocol/features': () => import('../../features.js'),
     '@happier-dev/protocol/features/buildPolicy': () => import('../../features/buildPolicy.js'),
     '@happier-dev/protocol/features/catalog': () => import('../../features/catalog.js'),
