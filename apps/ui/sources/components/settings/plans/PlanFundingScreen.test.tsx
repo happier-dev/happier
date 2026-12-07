@@ -1,14 +1,15 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { PublicProviderOfferV1 } from '@happier-dev/protocol/plans/providerOffersV1';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
-import { resetProviderOffersResourceForTests } from '@/hooks/server/useProviderOffers';
+import { resetProviderOffersResourceForTests, useProviderOffers } from '@/hooks/server/useProviderOffers';
 import { resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
+import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { HAPPIER_CLOUD_SERVER_URL } from '@/sync/domains/server/serverProfiles';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
@@ -55,7 +56,7 @@ const serviceRows = (
 };
 
 describe('PlanFundingScreen', () => {
-  let offers: () => Response;
+  let offers: () => Response | Promise<Response>;
   let plan: () => Response;
   let offerReads = 0;
   let dispose: (() => void) | null = null;
@@ -143,6 +144,41 @@ describe('PlanFundingScreen', () => {
       screen.findAllHostsByTestId('plan-funding-services-empty'),
     ).not.toHaveLength(0);
     expect(screen.findAllHostsByTestId('plan-funding-offers')).toHaveLength(0);
+  });
+
+  it('keeps unchanged offer reads quiet and still reads current offers when another consumer opens', async () => {
+    const railway = offer('happier.machine.railway', 'railway', 'referral_credit');
+    offers = () => Response.json({ offers: [railway] });
+    let renders = 0;
+    const first = await renderHook(() => {
+      renders += 1;
+      return useProviderOffers(true);
+    });
+    await vi.waitFor(() => expect(first.getCurrent().offers).toEqual([railway]));
+    const settledRenders = renders;
+
+    await act(async () => first.getCurrent().retry());
+    await flush();
+    expect(offerReads).toBe(2);
+    expect(renders).toBe(settledRenders);
+
+    const changed = { ...railway, userBenefit: 'New benefit' };
+    offers = () => Response.json({ offers: [changed] });
+    const reopened = await renderHook(() => useProviderOffers(true));
+    await vi.waitFor(() => expect(reopened.getCurrent().offers).toEqual([changed]));
+    expect(first.getCurrent().offers).toEqual([changed]);
+    expect(offerReads).toBe(3);
+
+    const restoredOffers = Promise.withResolvers<Response>();
+    offers = () => restoredOffers.promise;
+    try {
+      await act(async () => retireActiveServerAccountScopeLifetime());
+      await vi.waitFor(() => expect(offerReads).toBe(4));
+      expect(first.getCurrent()).toMatchObject({ status: 'loading', offers: [] });
+    } finally {
+      await act(async () => restoredOffers.resolve(Response.json({ offers: [] })));
+    }
+    await vi.waitFor(() => expect(first.getCurrent()).toMatchObject({ status: 'ready', offers: [] }));
   });
 
   it('does not advertise Team or Supporter prices absent from a live Home projection', async () => {

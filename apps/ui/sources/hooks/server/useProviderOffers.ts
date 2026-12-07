@@ -9,6 +9,7 @@ import type {
 import { log } from '@/log';
 import { fetchProviderOffers } from '@/sync/api/account/apiProviderOffers';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { readDeviceRegionCode } from '@/text/deviceRegion';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
@@ -35,9 +36,8 @@ const LOADING: ProviderOffersEntry = Object.freeze({
   offers: NO_OFFERS,
 });
 
-const entries = new Map<string, ProviderOffersEntry>();
-/** One read per Account lifetime: a retired lifetime's read is aborted and its replacement reads again. */
-const inFlight = new Map<string, Readonly<{ account: ActiveServerAccountScopeLifetime; promise: Promise<void> }>>();
+let entries = new WeakMap<ActiveServerAccountScopeLifetime, ProviderOffersEntry>();
+let inFlight = new WeakMap<ActiveServerAccountScopeLifetime, Promise<void>>();
 const listeners = new Set<() => void>();
 
 export function readProviderOfferPlatformMode(): ProviderOfferPlatformModeV1 {
@@ -45,19 +45,17 @@ export function readProviderOfferPlatformMode(): ProviderOfferPlatformModeV1 {
   return isDesktopHost() ? 'desktop' : 'web';
 }
 
-function publish(key: string, next: ProviderOffersEntry): void {
-  if (entries.get(key) === next) return;
-  entries.set(key, next);
+function publish(account: ActiveServerAccountScopeLifetime, next: ProviderOffersEntry): void {
+  const previous = entries.get(account);
+  const result = retainDeep(previous, next);
+  if (previous === result) return;
+  entries.set(account, result);
   for (const listener of listeners) listener();
 }
 
-const keyOf = (account: ActiveServerAccountScopeLifetime) =>
-  `${account.scope.serverId}\u0000${account.scope.accountId}`;
-
 function load(account: ActiveServerAccountScopeLifetime): Promise<void> {
-  const key = keyOf(account);
-  const running = inFlight.get(key);
-  if (running?.account === account) return running.promise;
+  const running = inFlight.get(account);
+  if (running) return running;
   const controller = new AbortController();
   const retirement = account.onRetire(() => controller.abort());
   const promise = (async () => {
@@ -71,7 +69,7 @@ function load(account: ActiveServerAccountScopeLifetime): Promise<void> {
       );
       if (!account.isCurrent()) return;
       publish(
-        key,
+        account,
         result.kind === 'unavailable'
           ? { status: 'unavailable', offers: NO_OFFERS }
           : {
@@ -82,18 +80,18 @@ function load(account: ActiveServerAccountScopeLifetime): Promise<void> {
     } catch (error) {
       if (!account.isCurrent()) return;
       // A failed refresh keeps what was read before; with nothing read, the consumer says it failed.
-      const previous = entries.get(key);
+      const previous = entries.get(account);
       if (!previous || previous.status === 'loading')
-        publish(key, { status: 'error', offers: NO_OFFERS });
+        publish(account, { status: 'error', offers: NO_OFFERS });
       log.log(
         `[provider-offers] read failed: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
   })().finally(() => {
     retirement.dispose();
-    if (inFlight.get(key)?.promise === promise) inFlight.delete(key);
+    if (inFlight.get(account) === promise) inFlight.delete(account);
   });
-  inFlight.set(key, { account, promise });
+  inFlight.set(account, promise);
   return promise;
 }
 
@@ -112,29 +110,25 @@ export function useProviderOffers(
   enabled: boolean,
 ): Readonly<ProviderOffersEntry & { retry: () => void }> {
   const account = useActiveServerAccountScopeLifetime(enabled);
-  const key = account ? keyOf(account) : null;
   React.useEffect(() => {
     if (account === null) return;
-    const accountKey = keyOf(account);
-    if (!entries.has(accountKey)) publish(accountKey, LOADING);
     void load(account);
   }, [account]);
   const read = React.useCallback(
-    () => (key === null ? OFF : (entries.get(key) ?? LOADING)),
-    [key],
+    () => (account === null ? OFF : (entries.get(account) ?? LOADING)),
+    [account],
   );
   const entry = React.useSyncExternalStore(subscribe, read, read);
   const retry = React.useCallback(() => {
     if (account === null) return;
-    const accountKey = keyOf(account);
-    if (entries.get(accountKey)?.status === 'error') publish(accountKey, LOADING);
+    if (entries.get(account)?.status === 'error') publish(account, LOADING);
     void load(account);
   }, [account]);
   return React.useMemo(() => ({ ...entry, retry }), [entry, retry]);
 }
 
 export function resetProviderOffersResourceForTests(): void {
-  entries.clear();
-  inFlight.clear();
+  entries = new WeakMap();
+  inFlight = new WeakMap();
   listeners.clear();
 }
