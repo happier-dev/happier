@@ -61,6 +61,8 @@ export function projectFilesOptionId(
   value: SessionProjectFilesV1 | undefined,
 ): ProjectFilesOptionId {
   if (!value) return 'copy_once';
+  // No folder is the Code chip's Session intent, never a fifth transfer method.
+  if (value.kind === 'none') return 'copy_once';
   return value.kind === 'sync' ? value.mode : value.kind;
 }
 
@@ -81,7 +83,7 @@ export function projectFilesValueForOption(
   previous: SessionProjectFilesV1 | undefined,
 ): SessionProjectFilesV1 {
   const contentPolicy =
-    previous && previous.kind !== 'git_clone'
+    previous && previous.kind !== 'git_clone' && previous.kind !== 'none'
       ? previous.contentPolicy
       : undefined;
   const content = contentPolicy ? { contentPolicy } : {};
