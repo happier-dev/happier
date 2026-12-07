@@ -441,32 +441,37 @@ async function findV2SessionListRowsByEffectiveActivity(params: Readonly<{
 }>): Promise<V2SessionListRowCompat[]> {
     const { reader, select, userId, visibilityWhere, where, take, cursor } = params;
     const branchTake = typeof take === "number" ? take + 1 : undefined;
-    const branchRows = await Promise.all(
-        createSessionTranscriptPublicationActivityQueryBranches(
-            cursor
-                ? {
-                    sessionId: cursor.sessionId,
-                    activityAt: cursor.meaningfulActivityAt,
-                }
-                : cursor,
-        ).flatMap((branch) => (params.visibilityWhereBranches ?? [visibilityWhere]).map(branchVisibility => collectSessionTranscriptVisibleRowsBeforeTake({
-            take: branchTake,
-            fetchPage: async (page) => await reader.session.findMany({
-                where: conjoinSessionListWhereInputs(
-                    branchVisibility,
-                    where,
-                    branch.where,
-                    branch.cursorWhere,
-                ),
-                orderBy: [...branch.orderBy],
-                ...(page.skip === undefined ? {} : { skip: page.skip }),
-                ...(page.take === undefined ? {} : { take: page.take }),
-                select: withSessionContentSelect(SESSION_LIST_ACTIVITY_SELECT),
-            }).then(decodeSessionStoredContent),
-            isOwner: (row) => row.accountId === userId,
-            readPublication: (row) => row,
-        }))),
-    );
+    // Queries inside one transaction share one connection, so run branches sequentially to
+    // avoid queueing concurrent queries on one pg.PoolClient (and pg@9 deprecation warnings).
+    const branchRows: SessionListActivityRow[][] = [];
+    for (const branch of createSessionTranscriptPublicationActivityQueryBranches(
+        cursor
+            ? {
+                sessionId: cursor.sessionId,
+                activityAt: cursor.meaningfulActivityAt,
+            }
+            : cursor,
+    )) {
+        for (const branchVisibility of params.visibilityWhereBranches ?? [visibilityWhere]) {
+            branchRows.push(await collectSessionTranscriptVisibleRowsBeforeTake({
+                take: branchTake,
+                fetchPage: async (page) => await reader.session.findMany({
+                    where: conjoinSessionListWhereInputs(
+                        branchVisibility,
+                        where,
+                        branch.where,
+                        branch.cursorWhere,
+                    ),
+                    orderBy: [...branch.orderBy],
+                    ...(page.skip === undefined ? {} : { skip: page.skip }),
+                    ...(page.take === undefined ? {} : { take: page.take }),
+                    select: withSessionContentSelect(SESSION_LIST_ACTIVITY_SELECT),
+                }).then(decodeSessionStoredContent),
+                isOwner: (row) => row.accountId === userId,
+                readPublication: (row) => row,
+            }));
+        }
+    }
 
     const merged = mergeV2SessionListRowsByEffectiveActivity(branchRows.flat());
     const candidates = typeof take === "number" ? merged.slice(0, take) : merged;

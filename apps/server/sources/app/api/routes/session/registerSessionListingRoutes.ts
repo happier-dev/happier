@@ -286,7 +286,16 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                     const admission = admissions.get(session.id);
                     return admission?.status === 'allowed' && admission.access.level === 'owner';
                 }).map(session => session.id);
-                const targets = await listQueuedExecutionRunPendingTargetsForSessions({ accountId: userId, sessionIds: ownerIds, reader: tx });
+                const candidatesById = new Map(candidates.map(row => [row.id, row] as const));
+                // Run-targeted and main pending enqueues both monotonically advance `pendingVersion`.
+                // Sessions with `pendingVersion === 0 && pendingCount === 0` cannot have queued targets.
+                const pendingTargetOwnerIds = ownerIds.filter(id => {
+                    const candidate = candidatesById.get(id);
+                    return !candidate || candidate.pendingVersion > 0 || candidate.pendingCount > 0;
+                });
+                const targets = pendingTargetOwnerIds.length > 0
+                    ? await listQueuedExecutionRunPendingTargetsForSessions({ accountId: userId, sessionIds: pendingTargetOwnerIds, reader: tx })
+                    : [];
                 const pendingRuns = new Map<string, string[]>();
                 for (const target of targets) {
                     const runs = pendingRuns.get(target.sessionId) ?? [];
@@ -300,7 +309,15 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                     : undefined;
                 const launchFactIds = input.runtimeSnapshot ? [] : ownerIds;
                 const bindings = await readAcceptedSessionTeamCredentialProviderModelBindingsInTx(tx, launchFactIds);
-                const activations = await loadPendingActivationPublicationsInTx(tx, launchFactIds);
+                // Reuse the already-loaded `pendingActivationStatus` column so sessions with no
+                // pending activation avoid a duplicate `SELECT ... FROM "Session"` round-trip.
+                const activationCandidateIds = launchFactIds.filter(id => {
+                    const candidate = candidatesById.get(id);
+                    return !candidate || !('pendingActivationStatus' in candidate) || candidate.pendingActivationStatus != null;
+                });
+                const activations = activationCandidateIds.length > 0
+                    ? await loadPendingActivationPublicationsInTx(tx, activationCandidateIds)
+                    : new Map<string, Awaited<ReturnType<typeof loadPendingActivationPublicationsInTx>> extends ReadonlyMap<string, infer V> ? V : never>();
                 const owners = new Set(ownerIds);
                 const workflowOriginBindings = input.runtimeSnapshot && !verifiedSessionRuntimePrincipal && ownerIds.length
                     ? await readWorkflowOriginSessionBindingsInTx(tx, { accountId: userId, sessionIds: ownerIds })

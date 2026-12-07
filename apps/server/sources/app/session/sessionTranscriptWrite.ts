@@ -22,7 +22,7 @@ import { advanceCaughtUpViewerReadCursorsInTx, stampViewerUnreadEntryInTx } from
 import { SESSION_TRANSCRIPT_PUBLICATION_SELECT } from "./sessionTranscriptPublicationPolicy";
 import { resolveMessageAttentionImpact } from "./messageAttentionImpact";
 import { isDeepStrictEqual } from "node:util";
-import { ACCOUNT_DISPLAY_PROFILE_SELECT } from "@/app/account/profile/accountDisplayProfile";
+import { ACCOUNT_DISPLAY_PROFILE_SELECT, type AccountDisplayProfileRow } from "@/app/account/profile/accountDisplayProfile";
 
 import { resolveEncryptionWriteRejectionCode, type EncryptionPolicyRejectionCode } from "@/app/session/encryptionRejectionCodes";
 import { inTx, type Tx } from "@/storage/inTx";
@@ -280,6 +280,8 @@ export type SessionTranscriptMessageWriteParams = Readonly<{
     deliveryResolution?: SessionMessageDeliveryResolutionV1;
     /** Only the Pending admission/settlement owner may supply immutable input evidence. */
     inputAdmissionReceipt?: SessionInputAdmissionReceiptV1;
+    /** Already-locked Account display profile read in the same transaction, avoiding a redundant lookup. */
+    knownAuthorAccountProfile?: AccountDisplayProfileRow | null;
     requestEqualityEvidenceV1?: StoredPendingRequestEqualityEvidenceV1;
     surfaceItemReference?: SessionTranscriptSurfaceItemReferenceInputV1;
 }>;
@@ -403,7 +405,9 @@ export async function writeSessionTranscriptMessageInTx(
         messageRole: params.messageRole,
         inputAdmissionReceipt: params.inputAdmissionReceipt,
     });
-    const authorAccountProfile = await readSurvivingSessionMessageAuthorInTx(tx, admittedAuthorId, ACCOUNT_DISPLAY_PROFILE_SELECT);
+    const authorAccountProfile = admittedAuthorId !== null && params.knownAuthorAccountProfile?.id === admittedAuthorId
+        ? params.knownAuthorAccountProfile
+        : await readSurvivingSessionMessageAuthorInTx(tx, admittedAuthorId, ACCOUNT_DISPLAY_PROFILE_SELECT);
     const message = await tx.sessionMessage.create({
         data: prepareSessionTranscriptMessageInsertData(params, {
             seq: next.seq, createdAt, toolOutputBytes, surfaceItemReference, authorAccountId: authorAccountProfile?.id ?? null,

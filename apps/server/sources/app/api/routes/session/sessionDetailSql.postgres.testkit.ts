@@ -50,7 +50,30 @@ export async function observePostgresSessionRows(databaseUrl: string) {
                 }
                 executing.push({ kind: 'query', query, rows: 0 });
             } else if (kind === 'Q') {
-                executing.push({ kind: 'query', query: stringAt(body).value, rows: 0 }, { kind: 'sync' });
+                const raw = stringAt(body).value;
+                // PostgreSQL simple-query protocol executes semicolon-separated statements
+                // (e.g. `BEGIN ...; SET LOCAL statement_timeout = ...`) in one round-trip,
+                // returning one CommandComplete ('C') per statement before ReadyForQuery ('Z').
+                const subQueries: string[] = [];
+                let start = 0;
+                let inSingleQuote = false;
+                for (let i = 0; i < raw.length; i++) {
+                    const ch = raw[i];
+                    if (ch === "'") inSingleQuote = !inSingleQuote;
+                    else if (ch === ';' && !inSingleQuote) {
+                        const part = raw.slice(start, i).trim();
+                        if (part) subQueries.push(part);
+                        start = i + 1;
+                    }
+                }
+                const tail = raw.slice(start).trim();
+                if (tail) subQueries.push(tail);
+                if (subQueries.length === 0) {
+                    executing.push({ kind: 'query', query: raw, rows: 0 }, { kind: 'sync' });
+                } else {
+                    for (const subQuery of subQueries) executing.push({ kind: 'query', query: subQuery, rows: 0 });
+                    executing.push({ kind: 'sync' });
+                }
             } else if (kind === 'S') {
                 executing.push({ kind: 'sync' });
             } else if (kind === 'C') {

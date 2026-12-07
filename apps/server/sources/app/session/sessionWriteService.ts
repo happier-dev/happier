@@ -1,3 +1,4 @@
+import { ACCOUNT_DISPLAY_PROFILE_SELECT, type AccountDisplayProfileRow } from "@/app/account/profile/accountDisplayProfile";
 import { publishSessionUsageLimitWaitInTx } from './metadata/sessionUsageLimitWait';
 import { createHash } from 'node:crypto';
 import { eventRouter } from '@/app/events/eventRouter';
@@ -797,6 +798,8 @@ export type SessionMutationContextResult =
         sessionState: SessionMutationContextState;
         /** The same locked read's access facts for the actor, which the write's fan-out decides from. */
         deliveryAccess: SessionDeliveryAccess;
+        /** The Session owner's display profile loaded in the same joined read, avoiding a second Account lookup. */
+        sessionOwnerAccountProfile?: AccountDisplayProfileRow | null;
       }
     | { ok: false; error: "session-not-found" | "forbidden" };
 
@@ -867,11 +870,16 @@ async function readSessionMutationContextInTx(
 ): Promise<SessionMutationContextResult | SessionMutationContextTypedResult> {
     const contextSelect = SESSION_MUTATION_CONTEXT_SELECT;
     const input = { tx, accountId: params.actorUserId, sessionId: params.sessionId };
-    // One Session read (after the Session lock) serves the context, the access decision and the
-    // current recipients: the access projection already carries the recipient census's Session facts.
+    // One Session read (after the Session lock) serves the context, the access decision, the
+    // owner's display profile, and the current recipients: the access projection already joins Account.
+    const deliverySelect = buildSessionDeliveryAccessSelect([params.actorUserId],
+        await readSessionAccessProjectionContextInTx(tx, [params.actorUserId]));
     const row = await tx.session.findUnique({ where: { id: params.sessionId },
-        select: withSessionContentSelect({ ...buildSessionDeliveryAccessSelect([params.actorUserId],
-            await readSessionAccessProjectionContextInTx(tx, [params.actorUserId])), ...contextSelect }) }).then(decodeSessionStoredContent);
+        select: withSessionContentSelect({
+            ...deliverySelect,
+            ...contextSelect,
+            account: { select: { ...deliverySelect.account.select, ...ACCOUNT_DISPLAY_PROFILE_SELECT } },
+        }) }).then(decodeSessionStoredContent);
     if (!row) return { ok: false, error: "session-not-found" };
     const session = pickSelectedFields(row, contextSelect);
     const admitted: SessionCapabilityAssertion = params.kind === "owner" && !params.admittedAccess
@@ -880,6 +888,18 @@ async function readSessionMutationContextInTx(
             ? await assertSessionCapabilityInTx({ ...input, capability: params.capability, authentication: params.authentication, row })
             : params.admittedAccess ? { ok: true as const, access: params.admittedAccess } : { ok: false, reason: "unavailable" };
     if (!admitted.ok) return { ok: false, error: mapSessionMutationContextFailure(params, admitted.reason) };
+    const rawOwnerAccount = row.account as Partial<AccountDisplayProfileRow> | undefined;
+    const sessionOwnerAccountProfile: AccountDisplayProfileRow | null =
+        rawOwnerAccount && typeof rawOwnerAccount.id === "string"
+            ? {
+                id: rawOwnerAccount.id,
+                name: rawOwnerAccount.name ?? null,
+                firstName: rawOwnerAccount.firstName ?? null,
+                lastName: rawOwnerAccount.lastName ?? null,
+                username: rawOwnerAccount.username ?? null,
+                avatar: rawOwnerAccount.avatar ?? null,
+            }
+            : null;
     return {
         ok: true,
         sessionOwnerId: session.accountId,
@@ -890,6 +910,7 @@ async function readSessionMutationContextInTx(
         sessionActivityBadgeInputs: toSessionActivityBadgeInputs(session),
         sessionState: session,
         deliveryAccess: new Map([[params.actorUserId, row]]),
+        sessionOwnerAccountProfile,
     };
 }
 
@@ -1559,6 +1580,7 @@ async function createSessionMessageAttempt(
                     ? { inputAdmissionReceipt: buildSessionInputAdmissionReceipt({ issuer: "authenticatedAccount", access: access.access,
                         callerInputConstraints: params.authentication.callerInputConstraints ?? params.authentication.apiTokenGrant }) }
                     : {}),
+                knownAuthorAccountProfile: access.sessionOwnerAccountProfile,
                 ...(sourceCreatedAt ? { sourceCreatedAt } : {}),
                 ...(sourceUpdatedAt ? { sourceUpdatedAt } : {}),
                 ...(params.trustedTranscriptObservationProvenance
