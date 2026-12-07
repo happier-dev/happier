@@ -85,12 +85,19 @@ describe('presentQualifiedConnectedAccountTarget', () => {
     expect(presentation.accessibilityLabel).not.toContain(t('teams.credentials.delivery.direct'));
   });
 
-  it('marks a recorded account or pool this Home no longer lists, so a history row can omit it', () => {
-    const input = { accounts: [], groups: [], labelsByKey: {}, serviceTitle: 'ChatGPT' };
-    expect(presentQualifiedConnectedAccountTarget({ ...input, target: { kind: 'account', account: account.ref } }).targetMissing).toBe(true);
-    expect(presentQualifiedConnectedAccountTarget({ ...input, target: { kind: 'group', ...group.ref } }).targetMissing).toBe(true);
-    expect(presentQualifiedConnectedAccountTarget({ ...input, accounts: [{ ref: account.ref }],
-      target: { kind: 'account', account: account.ref } }).targetMissing).toBeUndefined();
+  it('ignores stored labels for accounts or pools that this Home no longer lists', () => {
+    const targets = [{ kind: 'account', account: account.ref }, { kind: 'group', ...group.ref }] as const;
+    const input = {
+      accounts: [], groups: [], serviceTitle: 'ChatGPT',
+      accountLabelsByAccountId: { [account.ref.accountId]: 'Old nickname' },
+      labelsByKey: { [connectedEntitySubjectKeyV1(targets[1])]: 'Old pool nickname' },
+    };
+    for (const target of targets) {
+      expect(presentQualifiedConnectedAccountTarget({ ...input, target }))
+        .toMatchObject({ targetMissing: true, primaryLabel: t('common.unavailable') });
+    }
+    expect(presentQualifiedConnectedAccountTarget({ ...input, accounts: [{ ref: account.ref }], target: targets[0] }))
+      .toMatchObject({ primaryLabel: 'Old nickname' });
   });
 
   it('keeps retained account and pool names meaningful when their descriptor title is absent', () => {
