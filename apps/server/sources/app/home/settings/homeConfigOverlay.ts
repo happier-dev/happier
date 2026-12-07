@@ -35,6 +35,24 @@ function hasAnyOwnKey(record: object): boolean {
     return false;
 }
 
+export type ReadOnlyEnvOverlayView = Readonly<{
+    base: ServerConfigEnv;
+    overrides: Readonly<Record<PropertyKey, unknown>> | null;
+    revision: number;
+}>;
+
+const readOnlyEnvOverlays = new WeakMap<object, ReadOnlyEnvOverlayView>();
+let nextReadOnlyEnvOverlayRevision = 1;
+
+/**
+ * Exposes the backing `base` and frozen `overrides` of a read-only overlay created by
+ * `createReadOnlyEnvOverlay`, allowing hot-path snapshot checks to inspect keys directly
+ * without paying per-property Proxy `get`/`has` trap overhead.
+ */
+export function readReadOnlyEnvOverlayView(env: ServerConfigEnv): ReadOnlyEnvOverlayView | null {
+    return readOnlyEnvOverlays.get(env) ?? null;
+}
+
 /**
  * Read-only view over `base` with optional `overrides` (filled live Home/inferred values and
  * provenance stamps). Avoids cloning or enumerating `base` (critical when `base === process.env`,
@@ -45,7 +63,7 @@ function createReadOnlyEnvOverlay(
     base: ServerConfigEnv,
     overrides: Readonly<Record<PropertyKey, unknown>> | null,
 ): ServerConfigEnv {
-    return new Proxy<Record<PropertyKey, unknown>>({}, {
+    const proxy = new Proxy<Record<PropertyKey, unknown>>({}, {
         get(_target, prop) {
             if (overrides && hasOwn(overrides, prop)) return overrides[prop];
             return Reflect.get(base, prop, base);
@@ -89,6 +107,12 @@ function createReadOnlyEnvOverlay(
         deleteProperty() { return false; },
         setPrototypeOf() { return false; },
     }) as ServerConfigEnv;
+    readOnlyEnvOverlays.set(proxy, {
+        base,
+        overrides,
+        revision: nextReadOnlyEnvOverlayRevision++,
+    });
+    return proxy;
 }
 
 export type ResolvedHomeSetting = Readonly<{

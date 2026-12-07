@@ -14,6 +14,7 @@ import { resolveAuthPolicyFromEnv } from '@/app/auth/authPolicy';
 import { resolveEffectiveHomeSignInServicePolicy } from '@/app/auth/methods/signInServicePolicy';
 import { resolveSetupSurfacePolicyFeature } from '../setupSurfacePolicyFeature';
 import { resolvePublishedHomeDisplayName } from '@/app/teams/invitations/joinScreenHome';
+import { readReadOnlyEnvOverlayView } from '@/app/home/settings/homeConfigOverlay';
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -49,11 +50,31 @@ function clonePlainJsonValue<T>(value: T): T {
     return copy as T;
 }
 
-const SIGNING_KEY_EXPIRES_AT_ENV_KEY = 'HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT';
+function deepFreezePlainJsonValue<T>(value: T): T {
+    if (value === null || typeof value !== 'object') return value;
+    if (Object.isFrozen(value)) return value;
+    if (Array.isArray(value)) {
+        for (let i = 0; i < value.length; i += 1) {
+            deepFreezePlainJsonValue(value[i]);
+        }
+        return Object.freeze(value);
+    }
+    const source = value as Record<string, unknown>;
+    const keys = Object.keys(source);
+    for (let i = 0; i < keys.length; i += 1) {
+        deepFreezePlainJsonValue(source[keys[i]!]);
+    }
+    return Object.freeze(value);
+}
 
-type TrackedEnvSnapshot = Readonly<{
-    gets: ReadonlyArray<readonly [string | symbol, unknown]>;
-    hasChecks: ReadonlyArray<readonly [string | symbol, boolean]>;
+const SIGNING_KEY_EXPIRES_AT_ENV_KEY = 'HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT';
+const hasOwn = (record: object, key: PropertyKey): boolean => Object.prototype.hasOwnProperty.call(record, key);
+
+export type TrackedEnvSnapshot = Readonly<{
+    getKeys: readonly (string | symbol)[];
+    getValues: readonly unknown[];
+    hasKeys: readonly (string | symbol)[];
+    hasValues: readonly boolean[];
     systemRecordsV1Active: boolean;
     signingKeyExpiresAtMs: number | null;
     signingKeyWasExpired: boolean;
@@ -92,7 +113,7 @@ function isMemoizableResolverRegistry(resolvers: readonly ServerFeatureResolver[
     return false;
 }
 
-function createTrackedEnvProxy(env: NodeJS.ProcessEnv) {
+export function createTrackedEnvProxy(env: NodeJS.ProcessEnv) {
     const gets = new Map<string | symbol, unknown>();
     const hasChecks = new Map<string | symbol, boolean>();
     let cacheable = true;
@@ -143,9 +164,23 @@ function createTrackedEnvProxy(env: NodeJS.ProcessEnv) {
                     }
                 }
             }
+            const getKeys: (string | symbol)[] = [];
+            const getValues: unknown[] = [];
+            for (const [key, value] of gets) {
+                getKeys.push(key);
+                getValues.push(value);
+            }
+            const hasKeys: (string | symbol)[] = [];
+            const hasValues: boolean[] = [];
+            for (const [key, present] of hasChecks) {
+                hasKeys.push(key);
+                hasValues.push(present);
+            }
             return {
-                gets: Array.from(gets.entries()),
-                hasChecks: Array.from(hasChecks.entries()),
+                getKeys,
+                getValues,
+                hasKeys,
+                hasValues,
                 systemRecordsV1Active,
                 signingKeyExpiresAtMs,
                 signingKeyWasExpired: signingKeyExpiresAtMs !== null && Date.now() >= signingKeyExpiresAtMs,
@@ -154,7 +189,7 @@ function createTrackedEnvProxy(env: NodeJS.ProcessEnv) {
     };
 }
 
-function matchesTrackedEnvSnapshot(
+export function matchesTrackedEnvSnapshot(
     env: NodeJS.ProcessEnv,
     snapshot: TrackedEnvSnapshot,
     systemRecordsV1Active: boolean,
@@ -166,13 +201,32 @@ function matchesTrackedEnvSnapshot(
     ) {
         return false;
     }
-    for (let i = 0; i < snapshot.gets.length; i += 1) {
-        const [key, expected] = snapshot.gets[i]!;
-        if (Reflect.get(env, key, env) !== expected) return false;
-    }
-    for (let i = 0; i < snapshot.hasChecks.length; i += 1) {
-        const [key, expected] = snapshot.hasChecks[i]!;
-        if (Reflect.has(env, key) !== expected) return false;
+    // Unwrap single-layer read-only HomeConfigOverlay views once so key checks read
+    // directly from `overrides` / `base` without crossing Proxy traps on every key.
+    const overlay = readReadOnlyEnvOverlayView(env);
+    const unwrappedSingleLayer = overlay !== null && readReadOnlyEnvOverlayView(overlay.base) === null;
+    const base = (unwrappedSingleLayer ? overlay.base : env) as Record<PropertyKey, unknown>;
+    const overrides = unwrappedSingleLayer ? overlay.overrides : null;
+    const { getKeys, getValues, hasKeys, hasValues } = snapshot;
+
+    if (overrides === null) {
+        for (let i = 0; i < getKeys.length; i += 1) {
+            if (base[getKeys[i]!] !== getValues[i]) return false;
+        }
+        for (let i = 0; i < hasKeys.length; i += 1) {
+            if ((hasKeys[i]! in base) !== hasValues[i]) return false;
+        }
+    } else {
+        for (let i = 0; i < getKeys.length; i += 1) {
+            const key = getKeys[i]!;
+            const actual = hasOwn(overrides, key) ? overrides[key] : base[key];
+            if (actual !== getValues[i]) return false;
+        }
+        for (let i = 0; i < hasKeys.length; i += 1) {
+            const key = hasKeys[i]!;
+            const actual = hasOwn(overrides, key) || (key in base);
+            if (actual !== hasValues[i]) return false;
+        }
     }
     return true;
 }
@@ -293,12 +347,14 @@ function evaluateServerFeaturePayloadUncached(
     return payload;
 }
 
-export function resolveServerFeaturePayload(
+function resolveServerFeaturePayloadInternal(
     env: NodeJS.ProcessEnv,
     resolvers: readonly ServerFeatureResolver[],
+    readOnly: boolean,
 ): FeaturesResponse {
     if (!isMemoizableResolverRegistry(resolvers)) {
-        return evaluateServerFeaturePayloadUncached(env, resolvers);
+        const payload = evaluateServerFeaturePayloadUncached(env, resolvers);
+        return readOnly ? deepFreezePlainJsonValue(clonePlainJsonValue(payload)) : payload;
     }
     const systemRecordsV1Active = isSessionSystemRecordsProtocolV1Active();
     let entries = payloadCacheByRegistry.get(resolvers);
@@ -310,7 +366,7 @@ export function resolveServerFeaturePayload(
                 entries.splice(i, 1);
                 entries.unshift(entry);
             }
-            return clonePlainJsonValue(entry.payload);
+            return readOnly ? entry.payload : clonePlainJsonValue(entry.payload);
         }
     }
 
@@ -322,12 +378,34 @@ export function resolveServerFeaturePayload(
             entries = [];
             payloadCacheByRegistry.set(resolvers, entries);
         }
-        entries.unshift({ ...snapshot, payload: clonePlainJsonValue(payload) });
+        // Always clone before freezing so shared Zod `.default(...)` objects or resolver
+        // constants are never frozen in place across later uncached evaluations.
+        const cachedPayload = deepFreezePlainJsonValue(clonePlainJsonValue(payload));
+        entries.unshift({ ...snapshot, payload: cachedPayload });
         if (entries.length > PAYLOAD_CACHE_MAX_ENTRIES) {
             entries.length = PAYLOAD_CACHE_MAX_ENTRIES;
         }
+        return readOnly ? cachedPayload : payload;
     }
-    return payload;
+    return readOnly ? deepFreezePlainJsonValue(clonePlainJsonValue(payload)) : payload;
+}
+
+export function resolveServerFeaturePayload(
+    env: NodeJS.ProcessEnv,
+    resolvers: readonly ServerFeatureResolver[],
+): FeaturesResponse {
+    return resolveServerFeaturePayloadInternal(env, resolvers, false);
+}
+
+/**
+ * Same canonical resolution and tracked-env invalidation as `resolveServerFeaturePayload`,
+ * returning the deeply frozen cached payload directly without per-call deep cloning.
+ */
+export function resolveServerFeaturePayloadReadOnly(
+    env: NodeJS.ProcessEnv,
+    resolvers: readonly ServerFeatureResolver[],
+): Readonly<FeaturesResponse> {
+    return resolveServerFeaturePayloadInternal(env, resolvers, true);
 }
 
 /** A bit-only decision from the same producers and policy, without unrelated diagnostics. */

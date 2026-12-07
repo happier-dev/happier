@@ -2,6 +2,7 @@ import {
     registerMemoizableServerFeatureRegistry,
     resolveServerFeatureDecisions,
     resolveServerFeaturePayload,
+    resolveServerFeaturePayloadReadOnly,
 } from './catalog/resolveServerFeaturePayload';
 import {
     serverFeatureRegistry,
@@ -21,6 +22,17 @@ export function resolveFeaturesFromEnv(
         registerMemoizableServerFeatureRegistry(resolvers);
     }
     return resolveServerFeaturePayload(env, resolvers);
+}
+
+/** Read-only frozen projection from the same canonical resolver cache, without per-call deep cloning. */
+export function resolveFeaturesFromEnvReadOnly(
+    env: NodeJS.ProcessEnv,
+    resolvers: readonly FeatureResolver[] = serverFeatureRegistry,
+) {
+    if (resolvers === serverFeatureRegistry) {
+        registerMemoizableServerFeatureRegistry(resolvers);
+    }
+    return resolveServerFeaturePayloadReadOnly(env, resolvers);
 }
 
 /** Typed on/off reasons for every server feature under `env` (see `resolveServerFeatureDecisions`). */

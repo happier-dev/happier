@@ -1,7 +1,13 @@
 import { TransactionConflictExhaustedError, TransactionAcquisitionUnavailableError, TransactionDeadlineExceededError, isTransactionDeadlineExceededError } from "@/storage/transactionErrors";
 export { TransactionConflictExhaustedError, TransactionAcquisitionUnavailableError, TransactionDeadlineExceededError,
     isTransactionConflictExhaustedError, isTransactionAcquisitionUnavailableError, isTransactionDeadlineExceededError } from "@/storage/transactionErrors";
-import { readDatabaseTransactionConfigFromEnv, resolveTransactionRetryDelayMs, type DatabaseTransactionConfig } from "@/config/databaseTransactions";
+import {
+    readDatabaseTransactionConfigFromEnv,
+    readDatabaseTransactionTimeoutsFromEnv,
+    resolveTransactionRetryDelayMs,
+    type DatabaseTransactionConfig,
+} from "@/config/databaseTransactions";
+import type { DbProvider } from "@/config/databaseProvider";
 import { recordDatabaseTransactionRetry } from "@/app/monitoring/metrics/sessionWriteMetrics";
 import { readDatabasePoolLogFields } from "@/app/monitoring/metrics/databaseDriverMetrics";
 import { delay } from "@/utils/runtime/delay";
@@ -66,15 +72,18 @@ export type InTxOptions = Readonly<{
 }>;
 
 /** A coherent read view, without certifying a serial ordering with writers. */
-export async function inReadSnapshot<T>(read: (tx: Tx) => Promise<T>, options?: Pick<InTxOptions, "transactionClass" | "singleStatementRead">): Promise<T> {
+export function inReadSnapshot<T>(read: (tx: Tx) => Promise<T>, options?: Pick<InTxOptions, "transactionClass" | "singleStatementRead">): Promise<T> {
     // A snapshot captures caller-owned data; only write transaction results
     // participate in terminal publication projection.
-    const captured = await inTx(async tx => ({ value: await read(tx) }), {
+    const provider = getDbProviderFromEnv(process.env, "postgres");
+    const txOptions: InTxOptions = {
         ...options,
         readOnly: true,
-        isolationLevel: getDbProviderFromEnv(process.env, "postgres") === "postgres" ? "RepeatableRead" : "Serializable",
-    });
-    return captured.value;
+        isolationLevel: provider === "postgres" ? "RepeatableRead" : "Serializable",
+    };
+    return (isSqlTelemetryEnabled()
+        ? withSqlOperationSite(() => runTransaction(read, txOptions, false, provider))
+        : runTransaction(read, txOptions, false, provider)) as Promise<T>;
 }
 
 export type TransactionReplayReason = "session-account-audience-changed"
@@ -116,7 +125,10 @@ class TransactionAttemptDeadlineExceededError extends Error {
     }
 }
 
-const symbol = Symbol();
+// Keyed by each transaction client's own JS object identity, so distinct Prisma
+// transaction proxies sharing one backing target stay completely isolated without
+// wrapping `tx` in an outer Proxy or writing properties onto the backing target.
+const transactionContexts = new WeakMap<object, TransactionContext>();
 interface TransactionContext extends TransactionContextView {
     callbacks: (() => void)[];
 }
@@ -131,7 +143,7 @@ export interface TransactionContextView {
 export function getTransactionContext(tx: Tx): object;
 export function getTransactionContext(tx: Tx, options: Readonly<{ optional: true }>): TransactionContextView | undefined;
 export function getTransactionContext(tx: Tx, options?: Readonly<{ optional: true }>): object | undefined {
-    const context = (tx as Tx & { [symbol]?: TransactionContext })[symbol];
+    const context = transactionContexts.get(tx);
     if (!context && !options?.optional) throw new Error('Account publication requires an inTx() transaction');
     return context;
 }
@@ -231,7 +243,7 @@ export function afterTx(tx: Tx, callback: () => void) {
     // - Instead, schedule them with afterTx so they only fire after commit.
     //
     // `afterTx` is only valid for transactions created via `inTx()`.
-    const context = (tx as Tx & { [symbol]?: TransactionContext })[symbol];
+    const context = transactionContexts.get(tx);
     if (!context) throw new Error('afterTx(tx, ...) called outside inTx() transaction');
     context.callbacks.push(callback);
 }
@@ -315,33 +327,46 @@ function readTransactionCallSite(stack: string | undefined): string | undefined 
 }
 
 export function inTx<T>(fn: (tx: Tx) => Promise<T>, options?: InTxOptions): Promise<ResolvedTransactionResult<T>> {
-    return withSqlOperationSite(() => runTransaction(fn, options));
+    return isSqlTelemetryEnabled()
+        ? withSqlOperationSite(() => runTransaction(fn, options, true))
+        : runTransaction(fn, options, true);
 }
 
-async function runTransaction<T>(fn: (tx: Tx) => Promise<T>, options?: InTxOptions): Promise<ResolvedTransactionResult<T>> {
+async function runTransaction<T>(
+    fn: (tx: Tx) => Promise<T>,
+    options?: InTxOptions,
+    projectTransactionResult: boolean = true,
+    knownProvider?: DbProvider,
+): Promise<ResolvedTransactionResult<T>> {
     const signal = options?.signal;
     signal?.throwIfAborted();
     const startedAtMs = Date.now();
-    const provider = getDbProviderFromEnv(process.env, "postgres");
+    const provider = knownProvider ?? getDbProviderFromEnv(process.env, "postgres");
+    const isReadOnly = options?.readOnly === true;
     if (options?.singleStatementRead && (options.prepare || options.deadlineAtMs !== undefined
         || options.timeoutMs !== undefined || options.maxWaitMs !== undefined || signal)) {
         throw new Error("singleStatementRead cannot combine with prepare or a deadline/timeout option");
     }
-    if (provider === "sqlite" && options?.readOnly) {
-        if (options.prepare) {
+    if (provider === "sqlite" && isReadOnly) {
+        if (options?.prepare) {
             const fence = await prepareTransactionAttempt(options.prepare, options.deadlineAtMs, options.transactionClass);
             return await withSqliteReadSnapshot(async tx => {
                 await fence(tx);
-                return resolveTransactionResult(await fn(tx));
+                const result = await fn(tx);
+                return projectTransactionResult ? resolveTransactionResult(result) : result as ResolvedTransactionResult<T>;
             }, { deadlineAtMs: options.deadlineAtMs });
         }
-        return await withSqliteReadSnapshot(async tx => resolveTransactionResult(await fn(tx)), {
-            deadlineAtMs: options.deadlineAtMs, singleStatement: options.singleStatementRead === true,
+        return await withSqliteReadSnapshot(async tx => {
+            const result = await fn(tx);
+            return projectTransactionResult ? resolveTransactionResult(result) : result as ResolvedTransactionResult<T>;
+        }, {
+            deadlineAtMs: options?.deadlineAtMs, singleStatement: options?.singleStatementRead === true,
         });
     }
-    if (options?.readOnly && options.singleStatementRead) {
+    if (isReadOnly && options?.singleStatementRead) {
         try {
-            return resolveTransactionResult(await fn(db));
+            const result = await fn(db);
+            return projectTransactionResult ? resolveTransactionResult(result) : result as ResolvedTransactionResult<T>;
         } catch (e) {
             const sqlState = readPostgresTransactionSqlState(e);
             if (sqlState !== "57014" && sqlState !== "55P03") throw e;
@@ -356,15 +381,21 @@ async function runTransaction<T>(fn: (tx: Tx) => Promise<T>, options?: InTxOptio
     const requestId = readWebLatencyRequestId();
     const invocation: { stack?: string } = {};
     Error.captureStackTrace(invocation, runTransaction);
-    const transactionConfig = readDatabaseTransactionConfigFromEnv(process.env, provider);
-    const configuredMaxWaitMs = options?.maxWaitMs ?? transactionConfig.maxWaitMs;
-    const configuredTimeoutMs = options?.timeoutMs ?? transactionConfig.timeoutMs;
+    let configuredMaxWaitMs = options?.maxWaitMs;
+    let configuredTimeoutMs = options?.timeoutMs;
+    if (configuredMaxWaitMs === undefined || configuredTimeoutMs === undefined) {
+        const timeouts = readDatabaseTransactionTimeoutsFromEnv(process.env, provider);
+        configuredMaxWaitMs ??= timeouts.maxWaitMs;
+        configuredTimeoutMs ??= timeouts.timeoutMs;
+    }
+    let transactionConfig: DatabaseTransactionConfig | undefined;
     // One operation owns preparation, admission, execution and retry backoff.
     // Legacy PostgreSQL callers derive it from the existing phase allowances;
     // never import SQLite's total retry budget or renew it on replay.
     const deadlineAtMs = options?.deadlineAtMs ?? (provider === "postgres"
         ? startedAtMs + configuredMaxWaitMs + configuredTimeoutMs : undefined);
     const admission = provider === "postgres" ? getPooledTransactionAdmission() : undefined;
+    const webLatencyTraceEnabled = process.env.HAPPIER_WEB_LATENCY_TRACE === '1';
     let counter = 0;
     let ambiguousAttemptFailure: { error: unknown } | undefined;
     let transactionCallbackEntered = false;
@@ -388,7 +419,7 @@ async function runTransaction<T>(fn: (tx: Tx) => Promise<T>, options?: InTxOptio
             if (Date.now() >= expiresAtMs) throw new TransactionAttemptDeadlineExceededError();
         };
         const executeCallback = async () => {
-            if (provider === "postgres" && options?.readOnly && !postgresFrame?.appliedReadOnly) {
+            if (provider === "postgres" && isReadOnly && !postgresFrame?.appliedReadOnly) {
                 await tx.$executeRaw`SET TRANSACTION READ ONLY`;
             }
             if (provider === "postgres") {
@@ -402,28 +433,42 @@ async function runTransaction<T>(fn: (tx: Tx) => Promise<T>, options?: InTxOptio
                     await applyPostgresStatementBudget(tx, timeoutMs, attemptStartedAtMs);
                 }
             }
-            // Keep all per-attempt state on this closure-owned object, rather than
-            // assigning through Prisma's proxy onto a potentially shared client.
+            // Associate per-attempt state in WeakMap keyed by the transaction client's
+            // own object identity, avoiding a per-attempt Proxy wrapper on the happy path.
+            // Fall back to a thin Proxy only if a mock client is reused concurrently.
             const context: TransactionContext = {
-                callbacks: [], readOnly: options?.readOnly === true,
+                callbacks: [], readOnly: isReadOnly,
                 transactionClass: options?.transactionClass ?? "unspecified",
                 requestId,
             };
-            tx = new Proxy(tx, {
-                get(target, property) {
-                    return property === symbol ? context : Reflect.get(target, property, target);
-                },
-            });
-            assertActive();
-            if (fence) await fence(tx);
-            assertActive();
-            const result = await timeWebLatencyPhase('db.transaction.callback', () => fn(tx), options?.transactionClass);
-            assertActive();
-            await flushAccountChangesInTx(tx);
-            if (trace) trace.publicationCompletedAtMs = Date.now();
-            const resolvedResult = resolveTransactionResult(result);
-            assertActive();
-            return { result: resolvedResult, callbacks: context.callbacks };
+            const scopedTx = transactionContexts.has(tx)
+                ? new Proxy(tx, {
+                    get(target, property) {
+                        return Reflect.get(target, property, target);
+                    },
+                })
+                : tx;
+            transactionContexts.set(scopedTx, context);
+            try {
+                assertActive();
+                if (fence) await fence(scopedTx);
+                assertActive();
+                const result = webLatencyTraceEnabled
+                    ? await timeWebLatencyPhase('db.transaction.callback', () => fn(scopedTx), options?.transactionClass)
+                    : await fn(scopedTx);
+                assertActive();
+                if (!isReadOnly) {
+                    await flushAccountChangesInTx(scopedTx);
+                }
+                if (trace) trace.publicationCompletedAtMs = Date.now();
+                const resolvedResult = projectTransactionResult
+                    ? resolveTransactionResult(result)
+                    : result as ResolvedTransactionResult<T>;
+                assertActive();
+                return { result: resolvedResult, callbacks: context.callbacks };
+            } finally {
+                transactionContexts.delete(scopedTx);
+            }
         };
 
         // The native timeout releases PostgreSQL's connection but Prisma still
@@ -455,7 +500,7 @@ async function runTransaction<T>(fn: (tx: Tx) => Promise<T>, options?: InTxOptio
         let transactionStartSubmitted = false;
         transactionCallbackEntered = false;
         transactionCallbackCompleted = false;
-        attemptTrace = process.env.HAPPIER_WEB_LATENCY_TRACE === '1' ? createWebLatencyTransactionAttempt({
+        attemptTrace = webLatencyTraceEnabled ? createWebLatencyTransactionAttempt({
             transactionClass: options?.transactionClass ?? 'unspecified', provider,
             isolationLevel: provider === 'sqlite' ? null : options?.isolationLevel ?? 'ReadCommitted',
             entryAtMs: startedAtMs, deadlineAtMs: deadlineAtMs ?? null, configuredMaxWaitMs, configuredTimeoutMs,
@@ -515,17 +560,15 @@ async function runTransaction<T>(fn: (tx: Tx) => Promise<T>, options?: InTxOptio
                 const framedStatementTimeoutMs = operatorStatementTimeoutMs !== undefined
                     ? resolvePostgresStatementBudgetMs(operatorStatementTimeoutMs, boundedTimeoutMs)
                     : undefined;
-                return await timeWebLatencyPhase(
-                    'db.transaction.attempt',
-                    () => provider === "postgres"
-                        ? runWithPostgresTransactionFrame({
-                            readOnly: options?.readOnly === true,
-                            statementTimeoutMs: framedStatementTimeoutMs,
-                        }, runDbTransaction)
-                        : runDbTransaction(),
-                    options?.transactionClass,
-                    trace,
-                );
+                const executeDbTransaction = () => provider === "postgres"
+                    ? runWithPostgresTransactionFrame({
+                        readOnly: isReadOnly,
+                        statementTimeoutMs: framedStatementTimeoutMs,
+                    }, runDbTransaction)
+                    : runDbTransaction();
+                return webLatencyTraceEnabled
+                    ? await timeWebLatencyPhase('db.transaction.attempt', executeDbTransaction, options?.transactionClass, trace)
+                    : await executeDbTransaction();
             };
             const result = admission
                 ? await admission.inLock(attempt, { deadlineAtMs: acquisitionDeadlineAtMs })
@@ -650,7 +693,10 @@ async function runTransaction<T>(fn: (tx: Tx) => Promise<T>, options?: InTxOptio
                 throw new TransactionDeadlineExceededError(ambiguousAttemptFailure?.error ?? e, options?.transactionClass,
                     !ambiguousAttemptFailure && confirmedRollback ? 'rolled_back' : undefined);
             }
-            if (retryable && counter < transactionConfig.maxRetries) {
+            if (retryable) {
+                transactionConfig ??= readDatabaseTransactionConfigFromEnv(process.env, provider);
+            }
+            if (retryable && transactionConfig && counter < transactionConfig.maxRetries) {
                 const nextAttempt = counter + 1;
                 const retryDelayMs = resolveTransactionRetryDelayMs({
                     attempt: nextAttempt,

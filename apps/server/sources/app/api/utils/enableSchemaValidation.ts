@@ -35,9 +35,28 @@ export function enableSchemaValidation<Logger extends FastifyBaseLogger>(app: Fa
 
 // Response objects already parsed by the exact schema a route declares for that status.
 // Weakly held: an entry lives only as long as the response object it describes.
+const preSerializedResponseSymbol = Symbol('pre-serialized-response');
+type PreSerializedResponse = Readonly<{
+    [preSerializedResponseSymbol]: true;
+    schema: unknown;
+    json: string;
+}>;
 const admittedResponses = new WeakMap<object, unknown>();
 // Fastify hands the serializer the parser handle installed below; map it back to the declaration.
 const declaredResponseSchemas = new WeakMap<object, unknown>();
+
+function deepFreezeAdmittedValue<T>(value: T): T {
+    if (value === null || typeof value !== 'object') return value;
+    if (Object.isFrozen(value)) return value;
+    if (Array.isArray(value)) {
+        for (let i = 0; i < value.length; i += 1) deepFreezeAdmittedValue(value[i]);
+        return Object.freeze(value);
+    }
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record);
+    for (let i = 0; i < keys.length; i += 1) deepFreezeAdmittedValue(record[keys[i]!]);
+    return Object.freeze(value);
+}
 
 /**
  * Parse a response once at its producer. When `schema` is the route's declared schema for the
@@ -47,6 +66,32 @@ const declaredResponseSchemas = new WeakMap<object, unknown>();
 export function admitResponse<TSchema extends { parse(value: unknown): unknown }>(schema: TSchema, value: unknown): ReturnType<TSchema['parse']> {
     const admitted = schema.parse(value);
     if (admitted !== null && typeof admitted === 'object') admittedResponses.set(admitted, schema);
+    return admitted as ReturnType<TSchema['parse']>;
+}
+
+/**
+ * Parse an immutable response once at its producer, deeply freeze it, and pre-serialize its JSON
+ * wire representation once. On warm reuse for the exact route schema, the serializer returns the
+ * cached JSON string directly without re-parsing or re-stringifying. Any other payload (unadmitted,
+ * admitted by a different schema, or replaced by a hook) still falls back to full schema validation.
+ */
+export function admitImmutableResponse<TSchema extends { parse(value: unknown): unknown }>(
+    schema: TSchema,
+    value: unknown,
+): ReturnType<TSchema['parse']> {
+    const admitted = schema.parse(value);
+    if (admitted !== null && typeof admitted === 'object') {
+        const json = JSON.stringify(admitted);
+        // Materialize a detached JSON copy before freezing so shared Zod `.default(...)`
+        // objects or caller-owned nested references are never frozen in place.
+        const detached = deepFreezeAdmittedValue(JSON.parse(json) as object);
+        admittedResponses.set(detached, {
+            [preSerializedResponseSymbol]: true,
+            schema,
+            json,
+        } satisfies PreSerializedResponse);
+        return detached as ReturnType<TSchema['parse']>;
+    }
     return admitted as ReturnType<TSchema['parse']>;
 }
 
@@ -61,7 +106,15 @@ export function recordAssembledResponse<T extends object>(schema: object, value:
     return value;
 }
 
-type DeclaredOrder = Readonly<{ keys: readonly string[]; members: readonly (object | undefined)[] }>;
+type NestedMemberOrder = Readonly<{
+    key: string;
+    kind: 'object' | 'array';
+    schema: object;
+}>;
+type DeclaredOrder = Readonly<{
+    keys: readonly string[];
+    nested: readonly NestedMemberOrder[];
+}>;
 const declaredOrders = new WeakMap<object, DeclaredOrder | null>();
 
 function readDefinition(schema: object): Record<string, unknown> | undefined {
@@ -102,12 +155,22 @@ function declaredOrder(schema: object): DeclaredOrder | null {
     let order = declaredOrders.get(schema);
     if (order === undefined) {
         const shape = readDefinition(schema)?.shape;
-        order = shape !== null && typeof shape === 'object' ? {
-            keys: Object.keys(shape),
-            // Only members whose order can differ (objects and arrays, possibly wrapped) are visited.
-            members: Object.values(shape as Record<string, unknown>).map(member =>
-                member !== null && typeof member === 'object' && innerObjectOrArraySchema(member) ? member : undefined),
-        } : null;
+        if (shape !== null && typeof shape === 'object') {
+            const shapeRecord = shape as Record<string, unknown>;
+            const keys = Object.keys(shapeRecord);
+            const nested: NestedMemberOrder[] = [];
+            for (let i = 0; i < keys.length; i += 1) {
+                const key = keys[i]!;
+                const member = shapeRecord[key];
+                if (member !== null && typeof member === 'object') {
+                    const inner = innerObjectOrArraySchema(member);
+                    if (inner !== null) nested.push({ key, kind: inner.kind, schema: inner.schema });
+                }
+            }
+            order = { keys, nested };
+        } else {
+            order = null;
+        }
         declaredOrders.set(schema, order);
     }
     return order;
@@ -127,29 +190,47 @@ function orderObject(schema: object, source: Record<string, unknown>): Record<st
     // Members already in declared order (and unchanged below) keep the producer's object.
     let changed = false;
     let values: Map<string, unknown> | undefined;
-    for (let index = 0; index < order.keys.length; index++) {
-        const member = order.members[index];
-        const key = order.keys[index]!;
-        if (member === undefined || !Object.hasOwn(source, key)) continue;
-        const value = orderValue(member, source[key]);
-        if (value !== source[key]) { (values ??= new Map()).set(key, value); changed = true; }
+    const nested = order.nested;
+    for (let index = 0; index < nested.length; index++) {
+        const entry = nested[index]!;
+        const key = entry.key;
+        if (!Object.hasOwn(source, key)) continue;
+        const current = source[key];
+        if (current === null || typeof current !== 'object') continue;
+        const value = entry.kind === 'array'
+            ? (Array.isArray(current) ? orderArray(entry.schema, current) : current)
+            : (Array.isArray(current) ? current : orderObject(entry.schema, current as Record<string, unknown>));
+        if (value !== current) { (values ??= new Map()).set(key, value); changed = true; }
     }
+    const keys = order.keys;
+    const sourceKeys = Object.keys(source);
     if (!changed) {
         // Declared members must lead, in declaration order; pass-through members follow.
+        const keyCount = keys.length;
+        const sourceCount = sourceKeys.length;
         let expected = 0;
-        for (const key in source) {
-            while (expected < order.keys.length && !Object.hasOwn(source, order.keys[expected]!)) expected++;
-            if (expected === order.keys.length) break;
-            if (key !== order.keys[expected]) { changed = true; break; }
+        for (let index = 0; index < sourceCount; index++) {
+            const key = sourceKeys[index]!;
+            if (expected < keyCount && key === keys[expected]) {
+                expected++;
+                continue;
+            }
+            while (expected < keyCount && !Object.hasOwn(source, keys[expected]!)) expected++;
+            if (expected === keyCount) break;
+            if (key !== keys[expected]) { changed = true; break; }
             expected++;
         }
         if (!changed) return source;
     }
     const ordered: Record<string, unknown> = {};
-    for (const key of order.keys) {
-        if (Object.hasOwn(source, key)) ordered[key] = values?.has(key) ? values.get(key) : source[key];
+    for (let index = 0; index < keys.length; index++) {
+        const key = keys[index]!;
+        if (Object.hasOwn(source, key)) ordered[key] = values !== undefined && values.has(key) ? values.get(key) : source[key];
     }
-    for (const key of Object.keys(source)) if (!Object.hasOwn(ordered, key)) ordered[key] = source[key];
+    for (let index = 0; index < sourceKeys.length; index++) {
+        const key = sourceKeys[index]!;
+        if (!Object.hasOwn(ordered, key)) ordered[key] = source[key];
+    }
     return ordered;
 }
 
@@ -192,8 +273,21 @@ const admittedResponseSerializerCompiler: typeof serializerCompiler = route => {
         ? declaredResponseSchemas.get(route.schema) ?? route.schema : route.schema;
     let validateAndSerialize: ReturnType<typeof serializerCompiler> | undefined;
     return data => {
-        if (data !== null && typeof data === 'object' && admittedResponses.get(data) === declared) {
-            return JSON.stringify(data);
+        if (data !== null && typeof data === 'object') {
+            const admitted = admittedResponses.get(data);
+            if (admitted !== undefined) {
+                if (admitted === declared) {
+                    return JSON.stringify(data);
+                }
+                if (
+                    typeof admitted === 'object'
+                    && admitted !== null
+                    && preSerializedResponseSymbol in admitted
+                    && (admitted as PreSerializedResponse).schema === declared
+                ) {
+                    return (admitted as PreSerializedResponse).json;
+                }
+            }
         }
         validateAndSerialize ??= (() => {
             const parse = compileResponseParser(route.schema);

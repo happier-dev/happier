@@ -6,8 +6,9 @@ import { readHomeHostFact } from '@happier-dev/cli-common/process';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { type Fastify } from '../../types';
 
-import { featuresSchema } from '@/app/features/types';
-import { resolveFeaturesFromEnv } from '@/app/features/registry';
+import { featuresSchema, type FeaturesResponse } from '@/app/features/types';
+import { resolveFeaturesFromEnvReadOnly } from '@/app/features/registry';
+import { admitImmutableResponse } from '@/app/api/utils/enableSchemaValidation';
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import {
     applyPublicSignupProvisioningRestrictionsToFeaturesPayload,
@@ -21,7 +22,7 @@ import {
     readHomeConnectionDescriptor,
 } from '@/app/features/homeConnectionDescriptorPublication';
 import type { HomeConnectionDescriptorContinuityStore } from '@/app/features/homeConnectionDescriptorContinuity';
-import { resolveEffectiveHomeAuthMethods } from '@/app/auth/methods/effectiveHomeAuthMethods';
+import { resolveEffectiveHomeAuthMethods, type EffectiveHomeAuthMethodsResult } from '@/app/auth/methods/effectiveHomeAuthMethods';
 import { toPublishedAuthMethods } from '@/app/auth/methods/effectiveAuthMethods';
 import { deriveLegacySignupMethodsFromAuthMethods } from '@/app/features/authFeature';
 import { isAuthEmailDeliveryReady } from '@/app/auth/email/resolveAuthEmailDelivery';
@@ -49,6 +50,19 @@ export function featuresRoutes(app: Fastify, params: Readonly<{
         (fact) => { currentHomeHostFact = fact; },
         () => { currentHomeHostFact = { kind: 'unknown' }; },
     );
+
+    type AdmittedFeaturesCacheEntry = Readonly<{
+        environmentPayload: Readonly<FeaturesResponse>;
+        effectiveHomeMethods: EffectiveHomeAuthMethodsResult;
+        serverIdentityId: string | null;
+        homeHostFact: HomeHostFact | undefined;
+        homeSearchKey: string;
+        fileStorageKey: string;
+        admittedPayload: FeaturesResponse;
+    }>;
+    const admittedFeaturesCache: AdmittedFeaturesCacheEntry[] = [];
+    const ADMITTED_FEATURES_CACHE_MAX_ENTRIES = 8;
+
     const sendFeaturesResponse = async (
         request: FastifyRequest,
         reply: FastifyReply,
@@ -65,7 +79,7 @@ export function featuresRoutes(app: Fastify, params: Readonly<{
         } catch (error: unknown) {
             homeConfigSnapshotError = error;
         }
-        const environmentPayload = resolveFeaturesFromEnv(requestHomeEnv);
+        const environmentPayload = resolveFeaturesFromEnvReadOnly(requestHomeEnv);
         const effectiveHomeMethods = homeConfigSnapshotError !== undefined
             ? (() => {
                 app.log.error({ err: homeConfigSnapshotError }, 'Failed to resolve the Home authentication policy for public features');
@@ -81,6 +95,69 @@ export function featuresRoutes(app: Fastify, params: Readonly<{
                 captureFastifyExceptionForSentry(error, request);
                 return { status: 'unavailable' as const };
             });
+        const serverIdentityId = readCachedServerIdentityIdForHotPath(process.env);
+        const homeSearch = params.resolveHomeSearchCapability?.();
+        const fileStorage = readFileStorageAvailability();
+        const effectiveDescriptorVisibility = descriptorVisibility === 'authenticated'
+            && !isRestrictedAuthTokenKind(request.authTokenKind)
+            ? 'authenticated'
+            : 'public';
+        const homeHostFact = effectiveDescriptorVisibility === 'authenticated'
+            ? currentHomeHostFact
+            : undefined;
+        // Request-time read: the descriptor always reflects the current
+        // endpoint lifecycle and is never cached beyond this response.
+        const resolvedHomeConnectionDescriptor: HomeConnectionDescriptorV1 | undefined =
+            params.homeConnectionDescriptorContinuityStore
+                ? effectiveDescriptorVisibility === 'public'
+                    ? await readCommittedHomeConnectionDescriptor({
+                        env: requestHomeEnv,
+                        continuityStore: params.homeConnectionDescriptorContinuityStore,
+                        ...(params.resolveHomeIrohEndpointState
+                            ? { resolveIrohEndpointState: params.resolveHomeIrohEndpointState }
+                            : {}),
+                    })
+                    : await readHomeConnectionDescriptor({
+                        env: requestHomeEnv,
+                        continuityStore: params.homeConnectionDescriptorContinuityStore,
+                        visibility: effectiveDescriptorVisibility,
+                        ...(params.resolveHomeIrohEndpointState
+                            ? { resolveIrohEndpointState: params.resolveHomeIrohEndpointState }
+                            : {}),
+                    })
+                : undefined;
+
+        const hasPublicProvisionDenyConfig =
+            typeof requestHomeEnv.HAPPIER_AUTH_PUBLIC_PROVISION_DENY_METHODS === 'string'
+            && requestHomeEnv.HAPPIER_AUTH_PUBLIC_PROVISION_DENY_METHODS.trim().length > 0;
+        const canUseAdmittedCache =
+            resolvedHomeConnectionDescriptor === undefined
+            && !hasPublicProvisionDenyConfig
+            && effectiveHomeMethods.status === 'ready';
+        const homeSearchKey = homeSearch === undefined ? '' : JSON.stringify(homeSearch);
+        const fileStorageKey = fileStorage === undefined ? '' : JSON.stringify(fileStorage);
+
+        reply.header("Cache-Control", "no-store");
+        if (canUseAdmittedCache) {
+            for (let i = 0; i < admittedFeaturesCache.length; i += 1) {
+                const entry = admittedFeaturesCache[i]!;
+                if (
+                    entry.environmentPayload === environmentPayload
+                    && entry.effectiveHomeMethods === effectiveHomeMethods
+                    && entry.serverIdentityId === serverIdentityId
+                    && entry.homeHostFact === homeHostFact
+                    && entry.homeSearchKey === homeSearchKey
+                    && entry.fileStorageKey === fileStorageKey
+                ) {
+                    if (i > 0) {
+                        admittedFeaturesCache.splice(i, 1);
+                        admittedFeaturesCache.unshift(entry);
+                    }
+                    return reply.send(entry.admittedPayload);
+                }
+            }
+        }
+
         const effectiveDecisions = effectiveHomeMethods.status === 'ready'
             ? effectiveHomeMethods.decisions
             : [];
@@ -158,39 +235,7 @@ export function featuresRoutes(app: Fastify, params: Readonly<{
                     },
                 };
             })();
-        const serverIdentityId = readCachedServerIdentityIdForHotPath(process.env);
-        const homeSearch = params.resolveHomeSearchCapability?.();
-        const fileStorage = readFileStorageAvailability();
-        const effectiveDescriptorVisibility = descriptorVisibility === 'authenticated'
-            && !isRestrictedAuthTokenKind(request.authTokenKind)
-            ? 'authenticated'
-            : 'public';
-        const homeHostFact = effectiveDescriptorVisibility === 'authenticated'
-            ? currentHomeHostFact
-            : undefined;
-        // Request-time read: the descriptor always reflects the current
-        // endpoint lifecycle and is never cached beyond this response.
-        const resolvedHomeConnectionDescriptor: HomeConnectionDescriptorV1 | undefined =
-            params.homeConnectionDescriptorContinuityStore
-                ? effectiveDescriptorVisibility === 'public'
-                    ? await readCommittedHomeConnectionDescriptor({
-                        env: requestHomeEnv,
-                        continuityStore: params.homeConnectionDescriptorContinuityStore,
-                        ...(params.resolveHomeIrohEndpointState
-                            ? { resolveIrohEndpointState: params.resolveHomeIrohEndpointState }
-                            : {}),
-                    })
-                    : await readHomeConnectionDescriptor({
-                        env: requestHomeEnv,
-                        continuityStore: params.homeConnectionDescriptorContinuityStore,
-                        visibility: effectiveDescriptorVisibility,
-                        ...(params.resolveHomeIrohEndpointState
-                            ? { resolveIrohEndpointState: params.resolveHomeIrohEndpointState }
-                            : {}),
-                    })
-                : undefined;
-        reply.header("Cache-Control", "no-store");
-        return reply.send(applyPublicSignupProvisioningRestrictionsToFeaturesPayload({
+        const assembledResponse = applyPublicSignupProvisioningRestrictionsToFeaturesPayload({
             payload: {
                 ...payload,
                 ...(resolvedHomeConnectionDescriptor ? { homeConnectionDescriptor: resolvedHomeConnectionDescriptor } : {}),
@@ -204,7 +249,24 @@ export function featuresRoutes(app: Fastify, params: Readonly<{
             },
             env: requestHomeEnv,
             requestIp: request.ip,
-        }));
+        });
+        if (canUseAdmittedCache) {
+            const admittedPayload = admitImmutableResponse(featuresSchema, assembledResponse);
+            admittedFeaturesCache.unshift({
+                environmentPayload,
+                effectiveHomeMethods,
+                serverIdentityId,
+                homeHostFact,
+                homeSearchKey,
+                fileStorageKey,
+                admittedPayload,
+            });
+            if (admittedFeaturesCache.length > ADMITTED_FEATURES_CACHE_MAX_ENTRIES) {
+                admittedFeaturesCache.length = ADMITTED_FEATURES_CACHE_MAX_ENTRIES;
+            }
+            return reply.send(admittedPayload);
+        }
+        return reply.send(assembledResponse);
     };
 
     app.get(

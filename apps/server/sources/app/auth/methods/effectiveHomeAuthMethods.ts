@@ -17,6 +17,11 @@ import { resolveEffectiveHomeSignInServicePolicy } from "@/app/auth/methods/sign
 import { listProviderDescriptorsInTx, listStaticHomeProviderDescriptorsIfComplete, resolveOAuthRuntimeByIdInTx, type ProviderDescriptorResolution } from "@/app/auth/providers/identityProviderCatalog";
 import { HOME_PROVIDER_CONTEXT } from "@/app/auth/providers/providerReference";
 import { resolveAccountDirectoryFeature } from "@/app/features/accountDirectoryFeature";
+import {
+    createTrackedEnvProxy,
+    matchesTrackedEnvSnapshot,
+    type TrackedEnvSnapshot,
+} from "@/app/features/catalog/resolveServerFeaturePayload";
 import { readHomeGovernancePolicyInTx, resolveTeamProviderKindPolicy, type HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
 import { applyHomeAuthenticationPolicyToEnv } from "@/app/home/governance/homeAuthenticationPolicyEnv";
 import { readTeamIdentityConnectionInTx } from "@/app/teams/identity/teamIdentityConnectionLifecycle";
@@ -177,6 +182,16 @@ export async function resolveEffectiveHomeAuthMethodsInTx(
     return (await captureHomeAuthenticationAvailabilityInTx(tx, input)).effectiveHome;
 }
 
+type CachedStaticHomeAuthMethodsEntry = Readonly<{
+    policyKey: string;
+    emailReadyKey: -1 | 0 | 1;
+    snapshot: TrackedEnvSnapshot;
+    result: EffectiveHomeAuthMethodsResult;
+}>;
+
+const STATIC_HOME_AUTH_METHODS_CACHE_MAX_ENTRIES = 16;
+const staticHomeAuthMethodsCache: CachedStaticHomeAuthMethodsEntry[] = [];
+
 export async function resolveEffectiveHomeAuthMethods(
     input: Readonly<{
         env: NodeJS.ProcessEnv;
@@ -191,14 +206,51 @@ export async function resolveEffectiveHomeAuthMethods(
             return { status: "unavailable" };
         }
         const env = applyHomeAuthenticationPolicyToEnv(input.env, authentication);
-        const staticDescriptors = listStaticHomeProviderDescriptorsIfComplete(env);
+        const policyKey = authentication.status === "inherited"
+            ? "inherited"
+            : JSON.stringify(authentication.policy);
+        const emailReadyKey: -1 | 0 | 1 = input.emailDeliveryReady === true
+            ? 1
+            : input.emailDeliveryReady === false
+                ? 0
+                : -1;
+        for (let i = 0; i < staticHomeAuthMethodsCache.length; i += 1) {
+            const entry = staticHomeAuthMethodsCache[i]!;
+            if (
+                entry.policyKey !== policyKey
+                || entry.emailReadyKey !== emailReadyKey
+                || !matchesTrackedEnvSnapshot(env, entry.snapshot, false)
+            ) {
+                continue;
+            }
+            if (i > 0) {
+                staticHomeAuthMethodsCache.splice(i, 1);
+                staticHomeAuthMethodsCache.unshift(entry);
+            }
+            return entry.result;
+        }
+        const tracker = createTrackedEnvProxy(env);
+        const staticDescriptors = listStaticHomeProviderDescriptorsIfComplete(tracker.proxy);
         if (staticDescriptors !== null) {
-            return buildEffectiveHomeAuthMethodsFromDescriptors({
-                env,
+            const effectiveHome = Object.freeze(buildEffectiveHomeAuthMethodsFromDescriptors({
+                env: tracker.proxy,
                 homeAuthenticationPolicy: authentication,
                 providerDescriptors: staticDescriptors,
                 ...(input.emailDeliveryReady === undefined ? {} : { emailDeliveryReady: input.emailDeliveryReady }),
-            }).effectiveHome;
+            }).effectiveHome);
+            const snapshot = tracker.snapshot(false);
+            if (snapshot) {
+                staticHomeAuthMethodsCache.unshift({
+                    policyKey,
+                    emailReadyKey,
+                    snapshot,
+                    result: effectiveHome,
+                });
+                if (staticHomeAuthMethodsCache.length > STATIC_HOME_AUTH_METHODS_CACHE_MAX_ENTRIES) {
+                    staticHomeAuthMethodsCache.length = STATIC_HOME_AUTH_METHODS_CACHE_MAX_ENTRIES;
+                }
+            }
+            return effectiveHome;
         }
     }
     return await inReadSnapshot(async (tx) => await resolveEffectiveHomeAuthMethodsInTx(tx, input));

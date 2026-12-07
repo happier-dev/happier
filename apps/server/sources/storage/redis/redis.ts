@@ -336,28 +336,42 @@ export function getRedisSocketClusterAdapterClient(): Redis {
             watchAdapterSubscriberResubscription(connection.rawClient);
             return connection.client;
         };
+        const noopRejection = () => {};
+        const wrappedAdapterMethods = new Map<PropertyKey, unknown>();
         _socketClusterAdapterRedis = new Proxy(root, {
             get(target, property) {
                 if (property === "duplicate") return createAdapterDuplicate;
+                const cached = wrappedAdapterMethods.get(property);
+                if (cached !== undefined) return cached;
                 const value = Reflect.get(target, property);
                 if (typeof value !== "function") return value;
-                return (...args: unknown[]) => {
-                    const result = Reflect.apply(value, target, args);
+                const fn = value as (...args: unknown[]) => unknown;
+                const isMessageWrite = SOCKET_CLUSTER_MESSAGE_WRITES.has(property);
+                const commandName = isMessageWrite ? String(property) : "";
+                const onRejected = isMessageWrite
+                    ? (error: unknown) => {
+                        if (_socketClusterRedis) {
+                            noteSocketClusterAdapterPublishLost(_socketClusterRedis, commandName, error);
+                        }
+                    }
+                    : noopRejection;
+                const wrapped = function (this: unknown) {
+                    const result = fn.apply(target, arguments as unknown as unknown[]);
                     // The upstream adapter intentionally drops some command
                     // promises (PUBLISH, XADD, and session SET) while it does
                     // await others. Keep every returned promise unchanged for
                     // callers that do await it, while marking an outage failure
                     // handled when the adapter drops it. A lost cluster message write is
                     // reported to the publish-loss owners.
-                    if (result && typeof (result as { then?: unknown }).then === "function") {
-                        void Promise.resolve(result).catch((error: unknown) => {
-                            if (SOCKET_CLUSTER_MESSAGE_WRITES.has(property) && _socketClusterRedis) {
-                                noteSocketClusterAdapterPublishLost(_socketClusterRedis, String(property), error);
-                            }
-                        });
+                    if (result instanceof Promise) {
+                        void result.then(undefined, onRejected);
+                    } else if (result && typeof (result as { then?: unknown }).then === "function") {
+                        void Promise.resolve(result).then(undefined, onRejected);
                     }
                     return result;
                 };
+                wrappedAdapterMethods.set(property, wrapped);
+                return wrapped;
             },
         }) as Redis;
     }
