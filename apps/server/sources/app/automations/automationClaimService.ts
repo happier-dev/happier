@@ -1016,7 +1016,15 @@ export async function claimAutomationRun(params: {
                 return await settleClaimRequest({ run: null, accountCurrentness: null });
             }
         }
-        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, runIds: candidateRunIds });
+        await acquireWorkflowPublicationLocksInTx(tx, {
+            accountId: params.accountId,
+            runIds: candidateRunIds,
+            includeWatchers: "if_schedule_cause",
+            includeFollowDestinations: false,
+            includeManagedWakes: false,
+            includeLegacyPendingInputSessions: false,
+            includeWorkflowRunRecipients: false,
+        });
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "content");
         if (accountFence.status === "account_not_found") {
             return { run: null, accountCurrentness: null };
@@ -1424,7 +1432,15 @@ export async function claimAutomationRun(params: {
                     candidates = [];
                     continue;
                 }
-                await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, runIds: nextIds });
+                await acquireWorkflowPublicationLocksInTx(tx, {
+                    accountId: params.accountId,
+                    runIds: nextIds,
+                    includeWatchers: "if_schedule_cause",
+                    includeFollowDestinations: false,
+                    includeManagedWakes: false,
+                    includeLegacyPendingInputSessions: false,
+                    includeWorkflowRunRecipients: false,
+                });
                 candidates = await findClaimCandidates({
                     ...candidateSearch,
                     admittedMachineInstallationId: machineInstallationId,

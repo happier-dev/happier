@@ -1,4 +1,5 @@
 import { AutomationRunLifecycleOccurrenceEvidenceV1Schema, type AutomationRunLifecycleTrigger, type AutomationRunLifecycleOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationRunLifecycle';
+import { parseAutomationStoredWorkflowDefinitionRecipeV2, type AutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -328,33 +329,78 @@ export async function prepareWorkflowRunLifecyclePoolSelections(params: Readonly
     io: MachineDaemonPresenceSocketServer;
     forwardRpcForUser: Fastify['forwardRpcForUser'];
 }>): Promise<WorkflowLifecyclePoolSelections> {
+    // Fast-path outside inReadSnapshot: one single-statement read avoids opening a
+    // RepeatableRead transaction on every workflow invocation fact and transition
+    // when zero runLifecycle watchers exist for this Run.
+    const candidateRows = await db.automationTrigger.findMany({
+        where: {
+            kind: 'runLifecycle',
+            sourceRunId: params.runId,
+            sourceRunMachineId: null,
+            deletedAt: null,
+            enabled: true,
+            remainingOccurrences: 1,
+            automation: { enabled: true, deletedAt: null },
+        },
+        select: {
+            ...workflowLifecycleWatcherSelect,
+            automation: { select: { accountId: true, templateCiphertext: true } },
+        },
+        orderBy: { id: 'asc' },
+    });
+    if (candidateRows.length === 0) return new Map();
+
     const watchers = await inReadSnapshot(async tx => {
-        const rows = await tx.automationTrigger.findMany({
-            where: { kind: 'runLifecycle', sourceRunId: params.runId, sourceRunMachineId: null,
-                deletedAt: null, enabled: true, remainingOccurrences: 1,
-                automation: { enabled: true, deletedAt: null } },
-            select: workflowLifecycleWatcherSelect,
-            orderBy: { id: 'asc' },
+        const source = await tx.automationRun.findUnique({
+            where: { id: params.runId },
+            select: {
+                id: true,
+                accountId: true,
+                workflowCustodyState: true,
+                sourceArtifactId: true,
+                visibleTeamId: true,
+            },
         });
-        if (rows.length === 0) return rows;
-        const source = await tx.automationRun.findUnique({ where: { id: params.runId },
-            select: { id: true, accountId: true, workflowCustodyState: true,
-                sourceArtifactId: true, visibleTeamId: true } });
         if (!source || source.workflowCustodyState === null) return [];
         const readable = (await resolveReadableWorkflowRunAccountsInTx(tx, [source],
-            new Map([[source.id, new Set(rows.map(row => row.automation.accountId))]]))).get(source.id);
-        return rows.filter(row => readable?.has(row.automation.accountId));
+            new Map([[source.id, new Set(candidateRows.map(row => row.automation.accountId))]]))).get(source.id);
+        return candidateRows.filter(row => readable?.has(row.automation.accountId));
     });
-    const requestsByAccount = new Map<string, Array<{ automationId: string; requestKey: string }>>();
+    const requestsByAccount = new Map<string, Array<{
+        automationId: string;
+        requestKey: string;
+        executionRecipe?: AutomationStoredWorkflowDefinitionRecipeV2;
+        hasPresetTarget: boolean;
+    }>>();
     for (const watcher of watchers) {
+        const parsed = parseAutomationStoredWorkflowDefinitionRecipeV2(watcher.automation.templateCiphertext);
+        const executionRecipe = parsed.kind === 'available' ? parsed.recipe : undefined;
         const requests = requestsByAccount.get(watcher.automation.accountId) ?? [];
-        requests.push({ automationId: watcher.automationId, requestKey: `${watcher.id}:${params.runId}` });
+        requests.push({
+            automationId: watcher.automationId,
+            requestKey: `${watcher.id}:${params.runId}`,
+            ...(executionRecipe ? { executionRecipe } : {}),
+            hasPresetTarget: executionRecipe?.presetTarget !== undefined,
+        });
         requestsByAccount.set(watcher.automation.accountId, requests);
     }
     const selections = new Map<string, ReadonlyMap<string, AutomationPresetPoolSelection>>();
     for (const [accountId, requests] of requestsByAccount) {
-        selections.set(accountId, await resolveAutomationPresetPoolSelections({ accountId, requests,
-            io: params.io, forwardRpcForUser: params.forwardRpcForUser }));
+        const presetRequests = requests.filter(request => request.hasPresetTarget);
+        if (presetRequests.length === 0) {
+            selections.set(accountId, new Map());
+            continue;
+        }
+        selections.set(accountId, await resolveAutomationPresetPoolSelections({
+            accountId,
+            requests: presetRequests.map(({ automationId, requestKey, executionRecipe }) => ({
+                automationId,
+                requestKey,
+                ...(executionRecipe ? { executionRecipe } : {}),
+            })),
+            io: params.io,
+            forwardRpcForUser: params.forwardRpcForUser,
+        }));
     }
     return selections;
 }

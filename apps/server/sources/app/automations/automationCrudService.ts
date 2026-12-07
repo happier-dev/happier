@@ -1153,17 +1153,21 @@ async function tryRejoinAutomationCreateTx(params: Readonly<{
     accountId: string;
     authentication?: DeploymentAuthentication;
     input: AutomationCurrentUpsertInput;
+    skipLocks?: boolean;
+    accountFence?: Extract<AccountEncryptionTransitionFenceResult, { status: "ready" }>;
 }>): Promise<AutomationListItem | null> {
-    await lockAutomationDeploymentEnvironmentInTx(params.tx, { automationId: params.input.automationId,
-        deploymentEnvironment: params.input.observationOnly?.deploymentEnvironment
-            ?? (params.input.executionRecipe?.v === 2 ? params.input.executionRecipe.deploymentEnvironment : undefined) });
-    await acquireWorkflowPublicationLocksInTx(params.tx, { accountId: params.accountId,
-        automationIds: [params.input.automationId],
-        sourceTriggerWhere: { automationId: params.input.automationId },
-        ...requestedLifecycleSourceScope(params.input.triggers.map(item => item.trigger), params.input.scopeSessionId),
-        machineIds: (params.input.assignments ?? []).map(assignment => assignment.machineId),
-    });
-    const fence = await acquireAccountEncryptionTransitionFenceInTx(
+    if (!params.skipLocks) {
+        await lockAutomationDeploymentEnvironmentInTx(params.tx, { automationId: params.input.automationId,
+            deploymentEnvironment: params.input.observationOnly?.deploymentEnvironment
+                ?? (params.input.executionRecipe?.v === 2 ? params.input.executionRecipe.deploymentEnvironment : undefined) });
+        await acquireWorkflowPublicationLocksInTx(params.tx, { accountId: params.accountId,
+            automationIds: [params.input.automationId],
+            sourceTriggerWhere: { automationId: params.input.automationId },
+            ...requestedLifecycleSourceScope(params.input.triggers.map(item => item.trigger), params.input.scopeSessionId),
+            machineIds: (params.input.assignments ?? []).map(assignment => assignment.machineId),
+        });
+    }
+    const fence = params.accountFence ?? await acquireAccountEncryptionTransitionFenceInTx(
         params.tx,
         params.accountId, "content",
     );
@@ -1190,7 +1194,11 @@ async function tryRejoinAutomationTriggerCreateTx(params: Readonly<{
     authentication?: DeploymentAuthentication;
     automationId: string;
     request: AutomationTriggerCreateSemanticInput;
-}>): Promise<AutomationListItem | null> {
+}>): Promise<Readonly<{
+    rejoined: AutomationListItem | null;
+    automation: AutomationListItem | null;
+    accountFence: Extract<AccountEncryptionTransitionFenceResult, { status: "ready" }> | null;
+}>> {
     await admitAutomationDeploymentMutationInTx(params.tx, params);
     await acquireWorkflowPublicationLocksInTx(params.tx, { accountId: params.accountId,
         automationIds: [params.automationId], ...requestedLifecycleSourceScope([params.request.trigger]),
@@ -1199,18 +1207,18 @@ async function tryRejoinAutomationTriggerCreateTx(params: Readonly<{
         params.tx,
         params.accountId, "exclusive",
     );
-    if (fence.status !== "ready") return null;
+    if (fence.status !== "ready") return { rejoined: null, automation: null, accountFence: null };
     const automation = await loadAutomationTx(params.tx, {
         accountId: params.accountId,
         automationId: params.automationId,
         lockForMutation: true,
     });
-    if (!automation) return null;
+    if (!automation) return { rejoined: null, automation: null, accountFence: fence };
     const existing = await params.tx.automationTrigger.findUnique({
         where: { id: params.request.triggerId },
         select: automationTriggerSelect,
     }) as AutomationTriggerItem | null;
-    if (!existing) return null;
+    if (!existing) return { rejoined: null, automation, accountFence: fence };
     if (
         existing.automationId !== automation.id
         || !automationTriggerMatchesCreateInput({
@@ -1221,7 +1229,7 @@ async function tryRejoinAutomationTriggerCreateTx(params: Readonly<{
     ) {
         throw new AutomationTriggerCreateConflictError();
     }
-    return automation;
+    return { rejoined: automation, automation, accountFence: fence };
 }
 
 /**
@@ -4162,7 +4170,12 @@ export async function matchAutomationAccountEncryptionMigrationPostStateInTx(
 export async function markAutomationChangedTx(tx: Tx, params: {
     accountId: string; automationId: string; publication?: AutomationMutationPublication;
 }): Promise<AccountChangePublication> {
-    await markSharedWorkflowTriggerSummaryChangedInTx(tx, params.automationId);
+    const needsSharedWorkflowSummary = params.publication === undefined
+        || params.publication.previous?.workflowDefinitionId != null
+        || params.publication.current?.workflowDefinitionId != null;
+    if (needsSharedWorkflowSummary) {
+        await markSharedWorkflowTriggerSummaryChangedInTx(tx, params.automationId);
+    }
     const environmentId = (params.publication?.current ?? params.publication?.previous)?.deploymentEnvironmentId;
     const cursor = await markAccountChanged(tx, {
         accountId: params.accountId,
@@ -5044,6 +5057,19 @@ function resolveAutomationCreateTriggerInputs(input: AutomationUpsertInput): rea
             }];
 }
 
+const automationScalarSelect = {
+    id: true, accountId: true, name: true, description: true, enabled: true,
+    cloudSiteId: true, cloudJobKind: true, cloudScheduledPostId: true, cloudTeamId: true, cloudMediaHandoffs: true, cloudGscTarget: true,
+    cloudDataViewId: true, cloudDataViewRevision: true,
+    priority: true, maxConcurrentRuns: true,
+    workflowDefinitionId: true, scopeSessionId: true,
+    deploymentEnvironmentId: true,
+    deploymentPreviewRole: true,
+    managedTargetHomeId: true, managedTargetManagedId: true, managedTargetIndexed: true,
+    targetType: true, templateCiphertext: true, templateVersion: true,
+    createdAt: true, updatedAt: true,
+} satisfies Prisma.AutomationSelect;
+
 /** Canonical Automation create writer, composable with Session birth in its transaction. */
 export async function createAutomationInTx(tx: Tx, params: Readonly<{
     accountId: string;
@@ -5053,32 +5079,72 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
     newbornSession?: AutomationSessionBirthContext;
     presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>;
 }>): Promise<AutomationListItem> {
-    await lockAutomationDeploymentEnvironmentInTx(tx, {
-        ...(isAutomationCurrentUpsertInput(params.input) ? { automationId: params.input.automationId,
-            deploymentEnvironment: params.input.observationOnly?.deploymentEnvironment
-                ?? (params.input.executionRecipe?.v === 2 ? params.input.executionRecipe.deploymentEnvironment : undefined) } : {}),
-    });
+    const currentUpsert = isAutomationCurrentUpsertInput(params.input) ? params.input : null;
+    const requestedDeploymentEnvironment = currentUpsert
+        ? currentUpsert.observationOnly?.deploymentEnvironment
+            ?? (currentUpsert.executionRecipe?.v === 2 ? currentUpsert.executionRecipe.deploymentEnvironment : undefined)
+        : undefined;
+    // One pre-existence + deploymentEnvironment lookup avoids duplicate findUnique,
+    // empty-row publication audience scans, and duplicate Account fences on fresh creates.
+    const existingAutomationRef = currentUpsert
+        ? await tx.automation.findUnique({
+            where: { id: currentUpsert.automationId },
+            select: { deploymentEnvironmentId: true },
+        })
+        : null;
+    if (existingAutomationRef?.deploymentEnvironmentId) {
+        await lockAutomationDeploymentEnvironmentInTx(tx, {
+            automationId: currentUpsert!.automationId,
+            deploymentEnvironment: requestedDeploymentEnvironment,
+        });
+    } else if (requestedDeploymentEnvironment) {
+        await lockAutomationDeploymentEnvironmentInTx(tx, {
+            deploymentEnvironment: requestedDeploymentEnvironment,
+        });
+    }
     const triggerInputs = resolveAutomationCreateTriggerInputs(params.input);
     const hasRunLifecycleTrigger = triggerInputs.some((item) => item.trigger.kind === "runLifecycle");
-    await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId,
-        automationIds: isAutomationCurrentUpsertInput(params.input) ? [params.input.automationId] : [],
-        ...(isAutomationCurrentUpsertInput(params.input)
-            ? { sourceTriggerWhere: { automationId: params.input.automationId },
-                automationDefinitionWrite: { id: params.input.automationId, accountId: params.accountId,
-                    workflowDefinitionId: params.input.workflowDefinitionId, scopeSessionId: params.input.scopeSessionId,
-                    executionRecipe: params.input.executionRecipe, triggers: triggerInputs.map(item => item.trigger) } } : {}),
-        ...requestedLifecycleSourceScope(triggerInputs.map(item => item.trigger), params.input.scopeSessionId),
-        machineIds: (params.input.assignments ?? []).map(assignment => assignment.machineId),
-    }, hasRunLifecycleTrigger ? { intent: "exclusive" } : undefined);
-    if (isAutomationCurrentUpsertInput(params.input)) {
+    if (currentUpsert && existingAutomationRef !== null) {
+        await acquireWorkflowPublicationLocksInTx(tx, {
+            accountId: params.accountId,
+            automationIds: [currentUpsert.automationId],
+            sourceTriggerWhere: { automationId: currentUpsert.automationId },
+            automationDefinitionWrite: {
+                id: currentUpsert.automationId,
+                accountId: params.accountId,
+                workflowDefinitionId: currentUpsert.workflowDefinitionId,
+                scopeSessionId: currentUpsert.scopeSessionId,
+                executionRecipe: currentUpsert.executionRecipe,
+            },
+            ...requestedLifecycleSourceScope(triggerInputs.map(item => item.trigger), currentUpsert.scopeSessionId),
+            machineIds: (currentUpsert.assignments ?? []).map(assignment => assignment.machineId),
+        }, hasRunLifecycleTrigger ? { intent: "exclusive" } : undefined);
         const rejoined = await tryRejoinAutomationCreateTx({
             tx,
             accountId: params.accountId,
             authentication: params.authentication,
-            input: params.input,
+            input: currentUpsert,
+            skipLocks: true,
         });
         if (rejoined) return rejoined;
+        throw new AutomationDefinitionCreateConflictError();
     }
+    await acquireWorkflowPublicationLocksInTx(tx, {
+        accountId: params.accountId,
+        ...(currentUpsert && currentUpsert.workflowDefinitionId != null
+            ? {
+                automationDefinitionWrite: {
+                    id: currentUpsert.automationId,
+                    accountId: params.accountId,
+                    workflowDefinitionId: currentUpsert.workflowDefinitionId,
+                    scopeSessionId: currentUpsert.scopeSessionId,
+                    executionRecipe: currentUpsert.executionRecipe,
+                },
+            }
+            : {}),
+        ...requestedLifecycleSourceScope(triggerInputs.map(item => item.trigger), params.input.scopeSessionId),
+        machineIds: (params.input.assignments ?? []).map(assignment => assignment.machineId),
+    }, hasRunLifecycleTrigger ? { intent: "exclusive" } : undefined);
     let currentDefinition: CurrentAutomationDefinitionWrite | null = null;
     let legacyDefinition: Readonly<{
         targetType: AutomationLegacyTargetType;
@@ -5088,7 +5154,6 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
     }> | null = null;
 
     if (isAutomationCurrentUpsertInput(params.input)) {
-
         currentDefinition = await normalizeCurrentAutomationDefinitionWriteTx({
             tx,
             accountId: params.accountId,
@@ -5224,10 +5289,11 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
             }),
             templateVersion: 1,
         },
-        select: { id: true },
+        select: automationScalarSelect,
     });
     let hasEnabledEventTrigger = false;
     let hasEnabledScheduleTrigger = false;
+    const createdTriggers: AutomationTriggerItem[] = [];
     for (const { triggerId, trigger: input } of triggerInputs) {
         const normalized = await normalizeAutomationTriggerWriteTx({
             tx,
@@ -5249,14 +5315,16 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
             newbornSession: params.newbornSession,
             now,
         });
-        await tx.automationTrigger.create({
+        const createdTrigger = await tx.automationTrigger.create({
             data: {
                 id: triggerId,
                 automationId: created.id,
                 revision: 0,
                 ...normalized.data,
             },
+            select: automationTriggerSelect,
         });
+        createdTriggers.push(createdTrigger as AutomationTriggerItem);
         hasEnabledEventTrigger ||= normalized.isEvent && input.enabled;
         hasEnabledScheduleTrigger ||= input.kind === "schedule" && input.enabled;
     }
@@ -5278,7 +5346,9 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
         assignments: params.input.assignments ?? [],
     });
 
+    let ranScheduleCursors = false;
     if (params.input.enabled && hasEnabledScheduleTrigger) {
+        ranScheduleCursors = true;
         await ensureAutomationScheduleCursorsTx({
             tx,
             automationId: created.id,
@@ -5287,10 +5357,25 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
         });
     }
 
-    const automation = await loadAutomationTx(tx, {
-        accountId: params.accountId,
-        automationId: created.id,
-    });
+    let automation: AutomationListItem | null;
+    if (ranScheduleCursors) {
+        automation = await loadAutomationTx(tx, {
+            accountId: params.accountId,
+            automationId: created.id,
+        });
+    } else {
+        const sortedTriggers = createdTriggers.length <= 1
+            ? createdTriggers
+            : [...createdTriggers].sort((left, right) => {
+                const timeDiff = left.createdAt.getTime() - right.createdAt.getTime();
+                return timeDiff !== 0 ? timeDiff : left.id.localeCompare(right.id);
+            });
+        automation = projectAutomationPullRequestWatches({
+            ...(created as Omit<AutomationListItem, "assignments" | "triggers">),
+            assignments,
+            triggers: sortedTriggers,
+        } as AutomationListItem);
+    }
     if (!automation) {
         throw new Error("Failed to load created automation");
     }
@@ -5347,10 +5432,20 @@ export async function createAutomation(params: AutomationCrudPoolPreflight & {
         durablePushEvent?.trigger.kind === "pluginEvent" ? durablePushEvent.trigger : null,
     );
     const currentInput = isAutomationCurrentUpsertInput(params.input) ? params.input : null;
-    const presetPoolSelections = currentInput ? await prepareAutomationCrudPoolSelections({ ...params,
-        automationId: currentInput.automationId,
-        ...(currentInput.executionRecipe?.v === 2 ? { executionRecipe: currentInput.executionRecipe } : {}),
-    }) : undefined;
+    const needsPresetPoolPreflight = currentInput !== null
+        && currentInput.enabled
+        && currentInput.executionRecipe?.v === 2
+        && currentInput.executionRecipe.presetTarget !== undefined
+        && triggerInputs.some(({ trigger }) =>
+            trigger.enabled && (trigger.kind === "schedule" || trigger.kind === "runLifecycle"),
+        );
+    const presetPoolSelections = needsPresetPoolPreflight
+        ? await prepareAutomationCrudPoolSelections({
+            ...params,
+            automationId: currentInput.automationId,
+            executionRecipe: currentInput.executionRecipe as AutomationStoredWorkflowDefinitionRecipeV2,
+        })
+        : undefined;
     const create = async () => await inTx((tx) => createAutomationInTx(tx, { ...params, serverIdentityId,
         ...(presetPoolSelections ? { presetPoolSelections: presetPoolSelections.get(params.accountId) } : {}),
     }), {
@@ -5414,9 +5509,15 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
     retainedLegacyTemplateRecovery?: boolean;
     sessionLifecycleMigrations?: AutomationDefinitionPatchRequest['sessionLifecycleMigrations'];
 }): Promise<AutomationListItem | null> {
-    const presetPoolSelections = await prepareAutomationCrudPoolSelections({ ...params,
-        ...(params.input.executionRecipe?.v === 2 ? { executionRecipe: params.input.executionRecipe } : {}),
-    });
+    const skipPresetPoolPreflight = params.input.enabled === false
+        || params.input.observationOnly !== undefined
+        || params.input.executionRecipe?.v === 1
+        || (params.input.executionRecipe?.v === 2 && params.input.executionRecipe.presetTarget === undefined);
+    const presetPoolSelections = skipPresetPoolPreflight
+        ? undefined
+        : await prepareAutomationCrudPoolSelections({ ...params,
+            ...(params.input.executionRecipe?.v === 2 ? { executionRecipe: params.input.executionRecipe } : {}),
+        });
     return await inTx(async (tx) => {
         await lockAutomationDeploymentEnvironmentInTx(tx, { automationId: params.automationId });
         const lockIntent = params.input.enabled !== false ? "exclusive" as const : "content" as const;
@@ -5802,8 +5903,8 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
         });
 
         const now = new Date();
-
-        if (effectiveEnabled && (scheduleChanged || existing.triggers.some((trigger) => trigger.kind === "schedule" && trigger.enabled))) {
+        const ranScheduleCursors = effectiveEnabled && (scheduleChanged || existing.triggers.some((trigger) => trigger.kind === "schedule" && trigger.enabled));
+        if (ranScheduleCursors) {
             await ensureAutomationScheduleCursorsTx({
                 tx,
                 automationId: existing.id,
@@ -5812,10 +5913,47 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
             });
         }
 
-        const updated = await loadAutomationTx(tx, {
-            accountId: params.accountId,
-            automationId: existing.id,
-        });
+        const enabledTransitionMutatedTriggers = (!existing.enabled && effectiveEnabled
+                && existing.triggers.some(trigger => trigger.kind === "pluginEvent" && trigger.enabled && trigger.observationTransport === "durablePush"))
+            || (existing.enabled && !effectiveEnabled
+                && existing.triggers.some(trigger => trigger.kind === "schedule"));
+        let updated: AutomationListItem | null;
+        if (scheduleChanged || ranScheduleCursors || enabledTransitionMutatedTriggers) {
+            updated = await loadAutomationTx(tx, {
+                accountId: params.accountId,
+                automationId: existing.id,
+            });
+        } else {
+            const nextRevision = templateSemanticsWritten
+                ? { templateVersion: existing.templateVersion + 1 }
+                : dispatchChanged
+                    ? advanceAutomationDefinitionRevision(existing)
+                    : {};
+            const nextManagedTarget = templateSemanticsWritten
+                ? (currentDefinition?.managedTarget ?? {
+                    managedTargetIndexed: true,
+                    managedTargetHomeId: null,
+                    managedTargetManagedId: null,
+                })
+                : {};
+            updated = {
+                ...existing,
+                ...dispatchUpdate,
+                workflowDefinitionId: effectiveWorkflowDefinitionId,
+                scopeSessionId: effectiveScopeSessionId,
+                ...(typeof params.input.name === "string" && params.input.name !== existing.name ? { name: params.input.name } : {}),
+                ...(params.input.description !== undefined && (params.input.description ?? null) !== existing.description
+                    ? { description: params.input.description ?? null } : {}),
+                enabled: effectiveEnabled,
+                ...(templateSemanticsWritten
+                    ? { targetType: effectiveTargetType, templateCiphertext: effectiveTemplateCiphertext }
+                    : {}),
+                ...nextManagedTarget,
+                ...nextRevision,
+                ...(Object.keys(automationUpdate).length > 0 ? { updatedAt: observationBoundaryNow } : {}),
+                assignments: assignmentChange?.assignments ?? existing.assignments,
+            };
+        }
         if (!updated) {
             return null;
         }
@@ -5867,9 +6005,15 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
     const serverIdentityId = await resolveAutomationDurablePushServerIdentityId(
         durablePushTrigger?.kind === "pluginEvent" ? durablePushTrigger : null,
     );
-    const presetPoolSelections = await prepareAutomationCrudPoolSelections({ ...params,
-        ...(params.input.executionRecipe?.v === 2 ? { executionRecipe: params.input.executionRecipe } : {}),
-    });
+    const skipPresetPoolPreflight = !params.input.enabled
+        || params.input.observationOnly !== undefined
+        || params.input.executionRecipe?.v === 1
+        || (params.input.executionRecipe?.v === 2 && params.input.executionRecipe.presetTarget === undefined);
+    const presetPoolSelections = skipPresetPoolPreflight
+        ? undefined
+        : await prepareAutomationCrudPoolSelections({ ...params,
+            ...(params.input.executionRecipe?.v === 2 ? { executionRecipe: params.input.executionRecipe } : {}),
+        });
 
     return await inTx(async (tx) => {
         await lockAutomationDeploymentEnvironmentInTx(tx, { automationId: params.automationId });
@@ -6017,6 +6161,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 executionRecipe: params.input.executionRecipe,
                 observationOnly: params.input.observationOnly,
                 expectedTemplateVersion: existing.templateVersion + 1,
+                accountFence,
             })
             : null;
         if (!currentDefinition) {
@@ -6358,27 +6503,22 @@ export async function createAutomationTrigger(params: AutomationCrudPoolPrefligh
     const serverIdentityId = await resolveAutomationDurablePushServerIdentityId(
         params.trigger.kind === "pluginEvent" ? params.trigger : null,
     );
-    const presetPoolSelections = await prepareAutomationCrudPoolSelections(params);
+    const onlyDisablesPreflight = automationTriggerPatchOnlyDisables(params);
+    const presetPoolSelections = onlyDisablesPreflight
+        ? undefined
+        : await prepareAutomationCrudPoolSelections(params);
     const request = { triggerId: params.triggerId, trigger: params.trigger };
     const create = async () => await inTx(async (tx) => {
-        const rejoined = await tryRejoinAutomationTriggerCreateTx({
+        const preflight = await tryRejoinAutomationTriggerCreateTx({
             tx,
             accountId: params.accountId,
             authentication: params.authentication,
             automationId: params.automationId,
             request,
         });
-        if (rejoined) return rejoined;
-        const accountFence = await acquireAccountEncryptionTransitionFenceInTx(
-            tx,
-            params.accountId, "exclusive",
-        );
-        if (accountFence.status !== "ready") return null;
-        const automation = await loadAutomationTx(tx, {
-            accountId: params.accountId,
-            automationId: params.automationId,
-        });
-        if (!automation) return null;
+        if (preflight.rejoined) return preflight.rejoined;
+        if (!preflight.accountFence || !preflight.automation) return null;
+        const automation = preflight.automation;
 
         if (automation.cloudSiteId !== null || automation.cloudDataViewId !== null) {
             throw new AutomationValidationError('Cloud schedules require an atomic trigger reconciliation');
@@ -6442,13 +6582,13 @@ export async function createAutomationTrigger(params: AutomationCrudPoolPrefligh
     } catch (error) {
         if (!isPrismaErrorCode(error, "P2002")) throw error;
         const rejoined = await inTx(async (tx) =>
-            await tryRejoinAutomationTriggerCreateTx({
+            (await tryRejoinAutomationTriggerCreateTx({
                 tx,
                 accountId: params.accountId,
                 authentication: params.authentication,
                 automationId: params.automationId,
                 request,
-            }), {
+            })).rejoined, {
                 // The same publication and mode locks protect semantic rejoin.
                 isolationLevel: "ReadCommitted",
                 transactionClass: "automation-trigger-create-rejoin",
@@ -6491,7 +6631,10 @@ export async function updateAutomationTrigger(params: AutomationCrudPoolPrefligh
     const serverIdentityId = await resolveAutomationDurablePushServerIdentityId(
         params.trigger?.kind === "pluginEvent" ? params.trigger : null,
     );
-    const presetPoolSelections = await prepareAutomationCrudPoolSelections(params);
+    const onlyDisablesPreflight = automationTriggerPatchOnlyDisables(params);
+    const presetPoolSelections = onlyDisablesPreflight
+        ? undefined
+        : await prepareAutomationCrudPoolSelections(params);
     return await inTx(async (tx) => {
         const onlyDisables = automationTriggerPatchOnlyDisables(params);
         await admitAutomationDeploymentMutationInTx(tx, { ...params,
@@ -6588,10 +6731,7 @@ export async function updateAutomationTrigger(params: AutomationCrudPoolPrefligh
                     accountId: params.accountId, authentication: params.authentication,
                     automation, trigger: existing, enabled: resolvedNextEnabled, nextEnvelope: params.triggerDefinitionEnvelope }));
             } else if (automationTriggerHasPrivateDefinition(existing)) {
-                const accountCurrentness = await fetchAutomationAccountCurrentnessWitnessTx(
-                    tx,
-                    params.accountId,
-                );
+                const accountCurrentness = projectAutomationAccountCurrentnessWitnessFromFence(accountFence);
                 if (!accountCurrentness) {
                     throw new AutomationStoredContentReadError("contentInvalid");
                 }

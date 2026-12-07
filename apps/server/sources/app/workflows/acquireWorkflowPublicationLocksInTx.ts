@@ -20,6 +20,8 @@ interface AcquiredWorkflowPublicationLocks {
     includedWatchers: boolean;
     includedFollowDestinations: boolean;
     includedManagedWakes: boolean;
+    includedLegacyPendingInputSessions: boolean;
+    includedWorkflowRunRecipients: boolean;
     runRecipientsByAuthority: Map<string, readonly string[]>;
 }
 
@@ -47,6 +49,8 @@ function getOrCreateAcquiredLocks(tx: Tx): AcquiredWorkflowPublicationLocks {
             includedWatchers: false,
             includedFollowDestinations: false,
             includedManagedWakes: false,
+            includedLegacyPendingInputSessions: false,
+            includedWorkflowRunRecipients: false,
             runRecipientsByAuthority: new Map(),
         };
         acquiredLocksByTx.set(key, state);
@@ -111,6 +115,8 @@ function isScopeAlreadyCovered(
     if ((scope.includeWatchers ?? true) !== false && !state.includedWatchers) return false;
     if ((scope.includeFollowDestinations ?? true) !== false && !state.includedFollowDestinations) return false;
     if ((scope.includeManagedWakes ?? true) !== false && !state.includedManagedWakes) return false;
+    if ((scope.includeLegacyPendingInputSessions ?? true) !== false && !state.includedLegacyPendingInputSessions) return false;
+    if ((scope.includeWorkflowRunRecipients ?? true) !== false && !state.includedWorkflowRunRecipients) return false;
     if (scope.discussionId !== undefined && !state.discussionIds.has(scope.discussionId)) return false;
     if (!state.accountIds.has(scope.accountId)) return false;
     for (const id of scope.additionalAccountIds ?? []) {
@@ -218,6 +224,8 @@ export async function acquireWorkflowPublicationLocksInTx(
     if (captured.includedWatchers ?? true) state.includedWatchers = true;
     if (captured.includedFollowDestinations ?? true) state.includedFollowDestinations = true;
     if (captured.includedManagedWakes ?? true) state.includedManagedWakes = true;
+    if (captured.includedLegacyPendingInputSessions ?? true) state.includedLegacyPendingInputSessions = true;
+    if (captured.includedWorkflowRunRecipients ?? true) state.includedWorkflowRunRecipients = true;
     if (captured.runRecipientsByAuthority) {
         for (const [authority, recipients] of captured.runRecipientsByAuthority) {
             state.runRecipientsByAuthority.set(authority, recipients);

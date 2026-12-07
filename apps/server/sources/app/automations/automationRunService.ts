@@ -14,7 +14,7 @@ import {
     acquireAccountEncryptionTransitionFenceInTx,
     type AccountEncryptionTransitionFenceResult,
 } from "@/app/encryption/accountEncryptionTransition";
-import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
+import { acquireWorkflowPublicationLocksInTx, acquireWorkflowRunOwnerPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
 import { readMachineAvailabilityStateInTx } from "@/app/machines/machineStateGuards";
 import { cancelWorkflowRunTx, WorkflowRunServiceError } from "@/app/workflows/workflowRunService";
 
@@ -29,8 +29,9 @@ import {
 import { applyAutomationRunTerminalEffectsTx, failAutomationRunWithoutContentInTx } from "./automationRunSucceeded";
 import { cancelCloudAutomationRunInTx } from './automationCloudClaimService';
 import { assertAutomationRunFailureDetailEnvelopeOuterForMode } from "./automationStoredContentRead";
-import { deriveStrictNewSessionCreationTag, findStrictNewSessionByRunCreationTagTx, resolveAutomationPendingInputSessionIdTx } from "./automationRunSessionTarget";
+import { deriveStrictNewSessionCreationTag, findStrictNewSessionByRunCreationTagTx } from "./automationRunSessionTarget";
 import { type AutomationRunItem } from "./automationTypes";
+import { AutomationValidationError } from "./automationValidation";
 
 function isConversationRun(run: AutomationRunItem): boolean {
     return decodeAutomationRunCause(run).kind === "conversation";
@@ -175,7 +176,7 @@ export async function retainAutomationRunProducedSession(params: {
     if (result.type !== "success") return null;
 
     return await inTx(async (tx) => {
-        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, runIds: [params.runId] });
+        await acquireWorkflowRunOwnerPublicationLocksInTx(tx, { accountId: params.accountId, runId: params.runId });
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "content");
         if (accountFence.status !== "ready") return null;
 
@@ -323,14 +324,14 @@ function parseAutomationRunResultEnvelope(
     try {
         value = JSON.parse(raw);
     } catch {
-        throw new Error("Automation Run result envelope is invalid");
+        throw new AutomationValidationError("Automation Run result envelope is invalid");
     }
     const parsed = AutomationRunResultStoredV1Schema.safeParse(value);
     if (
         !parsed.success
         || parsed.data.t === "legacySummaryCiphertext"
     ) {
-        throw new Error("Automation Run result envelope is invalid");
+        throw new AutomationValidationError("Automation Run result envelope is invalid");
     }
     return { raw, envelope: parsed.data };
 }
@@ -365,15 +366,23 @@ async function settleSucceededAutomationRun(params: {
     resultEnvelope?: string | null;
 
 }): Promise<AutomationRunItem | null> {
+    const parsedResultEnvelope = parseAutomationRunResultEnvelope(
+        params.resultEnvelope,
+    );
     return await inTx(async (tx) => {
-        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, runIds: [params.runId] });
+        await acquireWorkflowPublicationLocksInTx(tx, {
+            accountId: params.accountId,
+            runIds: [params.runId],
+            includeWatchers: "if_schedule_cause",
+            includeFollowDestinations: false,
+            includeManagedWakes: false,
+            includeLegacyPendingInputSessions: false,
+            includeWorkflowRunRecipients: false,
+        });
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "content");
         if (accountFence.status !== "ready") return null;
 
         const now = new Date();
-        const parsedResultEnvelope = parseAutomationRunResultEnvelope(
-            params.resultEnvelope,
-        );
         const resultEnvelope = parsedResultEnvelope?.raw ?? null;
         const storedResult = encodeStoredText(resultEnvelope);
         const preflightRow = await tx.automationRun.findFirst({
@@ -583,7 +592,15 @@ async function startAutomationRunInternal(params: {
 
 }): Promise<AutomationRunStartResult | null> {
     return await inTx(async (tx) => {
-        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, runIds: [params.runId] });
+        await acquireWorkflowPublicationLocksInTx(tx, {
+            accountId: params.accountId,
+            runIds: [params.runId],
+            includeWatchers: false,
+            includeFollowDestinations: false,
+            includeManagedWakes: false,
+            includeLegacyPendingInputSessions: false,
+            includeWorkflowRunRecipients: false,
+        });
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "content");
         if (accountFence.status !== "ready") return null;
 
@@ -814,7 +831,15 @@ export async function settleAutomationExecutionDispatch(params: Readonly<{
     outcome: AutomationExecutionDispatchOutcome;
 }>): Promise<AutomationRunItem | null> {
     return await inTx(async (tx) => {
-        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, runIds: [params.runId] });
+        await acquireWorkflowPublicationLocksInTx(tx, {
+            accountId: params.accountId,
+            runIds: [params.runId],
+            includeWatchers: "if_schedule_cause",
+            includeFollowDestinations: false,
+            includeManagedWakes: params.outcome.kind === "noRunCreated",
+            includeLegacyPendingInputSessions: false,
+            includeWorkflowRunRecipients: false,
+        });
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "content");
         if (accountFence.status !== "ready") return null;
         if (!matchesAutomationAccountContentIdentityAtFence(accountFence, params.accountCurrentness)) return null;
@@ -1134,7 +1159,15 @@ async function failAutomationRunInternal(params: {
 
 }): Promise<AutomationRunItem | null> {
     return await inTx(async (tx) => {
-        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, runIds: [params.runId] });
+        await acquireWorkflowPublicationLocksInTx(tx, {
+            accountId: params.accountId,
+            runIds: [params.runId],
+            includeWatchers: "if_schedule_cause",
+            includeFollowDestinations: false,
+            includeManagedWakes: false,
+            includeLegacyPendingInputSessions: false,
+            includeWorkflowRunRecipients: false,
+        });
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "content");
         if (accountFence.status !== "ready") return null;
 

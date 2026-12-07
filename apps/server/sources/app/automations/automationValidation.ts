@@ -15,6 +15,8 @@ import type {
 } from "./automationTypes";
 
 export class AutomationValidationError extends Error {
+    readonly statusCode: number = 400;
+
     constructor(message: string) {
         super(message);
         this.name = "AutomationValidationError";
