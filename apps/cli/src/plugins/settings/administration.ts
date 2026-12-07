@@ -33,6 +33,7 @@ import {
   callMachineRpc,
   readMachineRpcRequestDisposition,
 } from '@/session/transport/rpc/machineRpc';
+import type { StoredCredentials } from '@/persistence';
 
 type ParsedActionInput = Readonly<{
   pluginId: string;
