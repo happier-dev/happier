@@ -1,3 +1,4 @@
+import type { AccountChange } from '@prisma/client';
 import { afterTx, getTransactionContext, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
@@ -17,6 +18,7 @@ import { coalesceSessionProjectionChangeHintInTx, retainSessionSourceChangeHint,
     mergeSessionCoalescedHint, sessionCoalescedHintSql, sessionPointCoalescedHintSql } from './sessionProjectionChangeHint';
 import { acquireAccountSessionOwnerMetadataFencesInTx, acquireAccountSessionOwnerMetadataPublicationFencesInTx, type AccountAdmissionIntent } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { logger } from '@/utils/logging/log';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { summarizeAccountChangeRowsForLog } from './accountChangeDiagnostic';
 import { coalesceAccountKvChangeHintInTx, compactAccountKvChangeHint } from './accountKvChangeHint';
 import type { AccountChangeRowFacts } from './readAccountChangesPage';
@@ -671,21 +673,22 @@ async function publishAccountProjectionChanges(
         throw new Error("markAccountsChanged: failed to read every Account cursor");
     }
 
-    // The point writer's Prisma upsert omits an undefined hint on update.
-    // Preserve retained Session/Machine hints after taking the same Account fence.
+    // SQLite supports as few as 999 bound variables. Each identity uses three, and Prisma binds OFFSET.
     const identities = requests.map(({ accountId, entityId }) => ({ accountId, kind, entityId }));
+    const identityChunks = portableQueryChunks({ values: identities, bindingsPerValue: 3, fixedBindings: 1 });
     const workflowRunHint = kind === "account" ? readWorkflowRunChangeHintV1(hint) : null;
-    const retainedEntityHints = kind === "artifact" || kind === "session" || (kind === "machine" && hint === undefined)
-        || workflowRunHint !== null || governanceVisibility === false || teamHint !== null
-        ? await tx.accountChange.findMany({
-            where: { OR: identities },
-            select: { accountId: true, entityId: true, hint: true, cursor: true },
-        })
-        : [];
-    const retainedByIdentity = new Map(retainedEntityHints.map(row => [JSON.stringify([row.accountId, row.entityId]), row]));
-    await tx.accountChange.deleteMany({
-        where: { OR: identities },
-    });
+    const retainedByIdentity = new Map<string, Pick<AccountChange, "hint" | "cursor">>();
+    for (const identities of identityChunks) {
+        if (kind === "artifact" || kind === "session" || (kind === "machine" && hint === undefined)
+            || workflowRunHint !== null || governanceVisibility === false || teamHint !== null) {
+            const retained = await tx.accountChange.findMany({
+                where: { OR: [...identities] },
+                select: { accountId: true, entityId: true, hint: true, cursor: true },
+            });
+            for (const row of retained) retainedByIdentity.set(JSON.stringify([row.accountId, row.entityId]), row);
+        }
+        await tx.accountChange.deleteMany({ where: { OR: [...identities] } });
+    }
     const nextCursorByAccountId = new Map(cursorRows.map(row => [row.id, row.seq - counts.get(row.id)!]));
     const retainedSessionIds = kind === "session" ? new Set((await tx.session.findMany({
         where: { id: { in: [...recipientsByEntity.keys()] } }, select: { id: true },
@@ -725,9 +728,10 @@ async function publishAccountProjectionChanges(
             } : {}),
         };
     });
-    await tx.accountChange.createMany({
-        data: changes,
-    });
+    // Six base columns and at most one entity foreign key per row.
+    for (const data of portableQueryChunks({ values: changes, bindingsPerValue: 7 })) {
+        await tx.accountChange.createMany({ data: [...data] });
+    }
 
     const cursors = changes.map(({ accountId, cursor }) => ({ accountId, cursor }))
         .sort((left, right) => left.accountId < right.accountId ? -1
