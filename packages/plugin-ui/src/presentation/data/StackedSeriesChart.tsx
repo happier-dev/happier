@@ -782,18 +782,37 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     const risingEnd = before != null && before <= value.value && !geometry.buckets.slice(bucketIndex + 1).some((bucket) => drawn(bucket) !== null);
     return [{ mark, x, y, risingEnd, color: value.color ?? color(seriesIndex) }];
   }) : [];
+  const markCharPx = (text.captionStrong.fontSize ?? props.theme.typography.caption.fontSize) * HAPPIER_DATA_METRICS.averageCharacterEm;
+  const markLinePx = text.captionStrong.lineHeight ?? props.theme.typography.caption.lineHeight;
+  const markLabelInk: { start: number; end: number; top: number; bottom: number }[] = [];
   const markInk = placedMarks.length ? <View pointerEvents="none" aria-hidden importantForAccessibility="no-hide-descendants"
     style={{ position: 'absolute', left: 0, top: 0, width: plotWidth, height }}>
     <Svg width={plotWidth} height={height} style={{ position: 'absolute', left: 0, top: 0 }}>
       {placedMarks.map(({ mark, x, y, color: ink }) => <Circle key={`${mark.seriesId}:${mark.bucketId}`}
         testID={props.testID ? `${props.testID}-mark-dot-${mark.seriesId}-${mark.bucketId}` : undefined}
-        cx={Math.min(plotWidth - 4, Math.max(4, x))} cy={y} r={3.5} fill={mark.hollow ? props.theme.colors.surface : ink}
+        // A dot on the plot's top edge (a run-out on the limit) keeps its whole circle inside the drawing (D308-2).
+        cx={Math.min(plotWidth - 4, Math.max(4, x))} cy={Math.max(4, y)} r={3.5} fill={mark.hollow ? props.theme.colors.surface : ink}
         stroke={mark.hollow ? ink : props.theme.colors.surface} strokeWidth={mark.hollow ? 1.6 : HAPPIER_DATA_METRICS.barSeamPx} />)}
     </Svg>
     {placedMarks.map(({ mark, x, y, risingEnd }) => {
-      const align = x > plotWidth * 2 / 3 || (risingEnd && x >= markLabelPx) ? 'right' : x < plotWidth / 3 ? 'left' : 'center';
-      const left = align === 'right' ? x - markLabelPx : align === 'left' ? x : Math.min(plotWidth - markLabelPx, Math.max(0, x - markLabelPx / 2));
+      const preferred = x > plotWidth * 2 / 3 || (risingEnd && x >= markLabelPx) ? 'right' : x < plotWidth / 3 ? 'left' : 'center';
       const below = y < 22;
+      // One label never prints over another (D308-2: "runs out Tue 3:34 AM" over "75% now"): where its preferred place
+      // meets an earlier label's ink, it starts at its own dot, or ends at it, whichever is clear and inside the plot.
+      const inkPx = Math.min(markLabelPx, mark.label.length * markCharPx);
+      const top = below ? y + 6 : y - 6 - markLinePx;
+      const inkOf = (side: 'left' | 'right' | 'center') => {
+        const start = side === 'right' ? x - inkPx : side === 'left' ? x : Math.min(plotWidth - inkPx, Math.max(0, x - inkPx / 2));
+        return { start, end: start + inkPx, top, bottom: top + markLinePx };
+      };
+      const clear = (side: 'left' | 'right' | 'center') => {
+        const ink = inkOf(side);
+        return ink.start >= 0 && ink.end <= plotWidth
+          && !markLabelInk.some((other) => ink.start < other.end && ink.end > other.start && ink.top < other.bottom && ink.bottom > other.top);
+      };
+      const align = clear(preferred) ? preferred : (['left', 'right', 'center'] as const).find(clear) ?? preferred;
+      markLabelInk.push(inkOf(align));
+      const left = align === 'right' ? x - markLabelPx : align === 'left' ? x : Math.min(plotWidth - markLabelPx, Math.max(0, x - markLabelPx / 2));
       return <HappierText key={`${mark.seriesId}:${mark.bucketId}`} numberOfLines={1}
         testID={props.testID ? `${props.testID}-mark-${mark.seriesId}-${mark.bucketId}` : undefined}
         style={{ ...text.captionStrong, position: 'absolute', left, width: markLabelPx, textAlign: align,

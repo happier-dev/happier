@@ -72,6 +72,12 @@ export type UsageMeterRowProps = Readonly<{
         freshUntilMs?: number;
         depletesAtMs?: number | null;
     }>;
+    /**
+     * Where a run-out at this pace is said. By default a note under the bar ("runs out 4:40 PM · 45m before reset").
+     * `column`: a list whose rows each end in a verdict ("~52% left at reset") says it there, in the warning ink, so
+     * the run-out row keeps its neighbours' anatomy: same bar length, same height, verdict in the same column (D308-3).
+     */
+    depletion?: 'column';
     testID?: string;
 }>;
 
@@ -108,8 +114,11 @@ export const UsageMeterRow = React.memo(function UsageMeterRow(props: UsageMeter
         props.resetPrefix === 'next'
             ? t('connectedServicesCollection.meterNextResetIn', { time })
             : t('connectedServicesCollection.meterResetsIn', { time }));
-    const resetAt = props.resetText ?? relative ?? '';
-    const wideResetAt = props.resetText ?? (props.size === 'wide' && relative !== null && props.resetsAt !== null
+    const runsOut = pace?.depletesAtMs == null || props.remainingPct === 0 ? null : pace.depletesAtMs;
+    const verdict = props.depletion === 'column' && runsOut !== null
+        ? t('usage.board.plans.projectionRunsOut', { time: formatMoment(runsOut, now) }) : null;
+    const resetAt = verdict ?? props.resetText ?? relative ?? '';
+    const wideResetAt = verdict ?? props.resetText ?? (props.size === 'wide' && relative !== null && props.resetsAt !== null
         ? t('connectedServicesCollection.meterResetsAt', { countdown: relative, time: formatResetAtTime(props.resetsAt, now) })
         : resetAt);
     const paceLabel = pace && remaining !== null ? t('usage.board.plans.meterPaceAccessibility', {
@@ -133,6 +142,7 @@ export const UsageMeterRow = React.memo(function UsageMeterRow(props: UsageMeter
         value={value} valueKnown={valueKnown} amount={amountMode} resetText={resetAt} wideResetText={wideResetAt}
         accessibilityLabel={accessibilityLabel} wideAccessibilityLabel={wideAccessibilityLabel}
         tone={props.tone} loading={props.loading} layout={props.layout} size={props.size} pace={pace}
+        {...(verdict !== null ? { resetTone: 'warning' as const } : {})}
         neutralFillColor={theme.colors.state.neutral.foreground}
         trackColor={theme.dark ? theme.colors.surface.pressedOverlay : theme.colors.border.default}
         placeholderColor={theme.colors.surface.pressedOverlay} testID={props.testID} />;
@@ -142,9 +152,9 @@ export const UsageMeterRow = React.memo(function UsageMeterRow(props: UsageMeter
         : (props.size === 'card' ? USAGE_METER_METRICS.cardLabelWidthPx : USAGE_METER_METRICS.labelWidthPx) + USAGE_METER_METRICS.gapPx;
     return <>
         {row}
-        {pace?.depletesAtMs == null || props.remainingPct === 0 ? null : (
+        {runsOut === null || verdict !== null ? null : (
             <Text testID={props.testID && `${props.testID}:depletion`} style={[styles.depletion, { marginLeft: noteIndent }]}>
-                {formatUsagePaceDepletion(pace.depletesAtMs, now, props.resetsAt)}
+                {formatUsagePaceDepletion(runsOut, now, props.resetsAt)}
             </Text>
         )}
     </>;

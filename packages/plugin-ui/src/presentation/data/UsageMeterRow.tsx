@@ -60,6 +60,8 @@ export type UsageMeterRowProps = Readonly<{
     /** Amount values grow to fit; an uncapped amount draws no exhausted-looking bar. */
     amount?: boolean;
     resetText?: string;
+    /** The reset-column text is a verdict that needs the viewer ("runs out Tue 3:34 AM"): it reads in the warning ink. */
+    resetTone?: 'warning';
     /** Optional clock-time wording used only when a wide row has room. */
     wideResetText?: string;
     accessibilityLabel: string;
@@ -180,7 +182,7 @@ export const UsageMeterRow = React.memo(function UsageMeterRow(props: UsageMeter
                 </View>
                 {bar}
                 {resetAt ? (
-                    <Text tabularNumbers style={[styles.reset, styles.stackedReset]} numberOfLines={1}>{resetAt}</Text>
+                    <Text tabularNumbers style={[styles.reset, styles.stackedReset, props.resetTone === 'warning' ? styles.valueWarning : null]} numberOfLines={1}>{resetAt}</Text>
                 ) : null}
             </View>
         );
@@ -208,7 +210,7 @@ export const UsageMeterRow = React.memo(function UsageMeterRow(props: UsageMeter
                     <View style={styles.valuePlaceholder} />
                 </View>
             ) : !value ? (
-                resetAt ? <Text tabularNumbers style={[styles.reset, { width: resetWidth }]} numberOfLines={1}>{resetAt}</Text> : null
+                resetAt ? <Text tabularNumbers style={[styles.reset, { width: resetWidth }, props.resetTone === 'warning' ? styles.valueWarning : null]} numberOfLines={1}>{resetAt}</Text> : null
             ) : amountMode ? (
                 <>
                     <Text tabularNumbers style={[valueStyle, styles.amount]}>{value}</Text>

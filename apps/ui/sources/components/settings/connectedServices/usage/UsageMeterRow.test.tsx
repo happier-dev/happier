@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 
 import { renderScreen } from '@/dev/testkit';
 
+import { UsageMeterRow as PresentationUsageMeterRow } from '@happier-dev/plugin-ui/presentation';
 import { UsageMeterRow, UsageMeterStack } from './UsageMeterRow';
 
 const NOW = Date.UTC(2026, 8, 30, 10, 40);
@@ -195,6 +196,23 @@ describe('UsageMeterRow (lab csvc MT, the one meter)', () => {
         expect(texts(screen)).toContain('45m before reset');
         expect(screen.findByTestId('on-pace:depletion')).toBeFalsy();
         expect(screen.findByTestId('stale-pace:depletion')).toBeFalsy();
+    });
+    it('says a run-out in the verdict column where a list keeps one row anatomy (D308-3)', async () => {
+        const pace = { evenPaceRemainingFraction: 0.5, projectedRemainingFraction: 0,
+            depletesAtMs: NOW + 15 * MIN, freshUntilMs: NOW + 30 * MIN };
+        const screen = await renderScreen(<UsageMeterStack>
+            <UsageMeterRow testID="runs-out" label="Weekly" remainingPct={20} resetsAt={NOW + 60 * MIN} tone="neutral" now={NOW}
+                hideRemaining resetText="" depletion="column" pace={pace} />
+            <UsageMeterRow testID="lands" label="Four-hour" remainingPct={60} resetsAt={NOW + 60 * MIN} tone="neutral" now={NOW}
+                hideRemaining resetText="~52% left at reset" depletion="column" pace={{ ...pace, depletesAtMs: null, projectedRemainingFraction: 0.52 }} />
+        </UsageMeterStack>);
+        // The verdict is the row's reset-column text, as its neighbour's "~52% left at reset" is: no line under the bar.
+        expect(screen.findByTestId('runs-out:depletion')).toBeFalsy();
+        const rows = screen.findAllByType(PresentationUsageMeterRow);
+        expect(rows[0]!.props.resetText).toContain('runs out');
+        expect(rows[0]!.props.resetTone).toBe('warning');
+        expect(rows[1]!.props.resetText).toBe('~52% left at reset');
+        expect(rows[1]!.props.resetTone).toBeUndefined();
     });
     it('shows a reported amount in place of a percentage, and draws no bar for an amount without a cap', async () => {
         const spent = await renderScreen(<UsageMeterRow testID="spent" label="Today" remainingPct={null} amount="$1.25" resetsAt={null} tone="neutral" now={NOW} />);

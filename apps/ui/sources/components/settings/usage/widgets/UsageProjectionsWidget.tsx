@@ -367,12 +367,14 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
       iconName="warning"
       iconColor={theme.colors.state.danger.foreground}
       subject={`${depleting.name.title} · ${depleting.window.label}`}
-      title={[
-        depletingStatement.text,
-        depletingStatement.kind === 'depletes' ? t('usage.board.plans.projectionBeforeReset') : null,
-      ].filter(Boolean).join(' · ')}
+      // One clause ("runs out Tue 3:34 AM · 3d 0h before reset"), wrapped on a phone, never cut (D308-6).
+      title={depletingStatement.text}
+      wrap
     />
   ) : null;
+  // The earliest run-out is said once: by its own row's verdict in the list, by the headline when it is the window the
+  // chart shows. The line is for a run-out neither shows (a row behind Show all, another window than the chart's).
+  const depletingKey = depleting?.window.key ?? null;
   // Rows that share one old reading say its age once, under the list (82B B3); a row read apart from the others says
   // its own (`staleByWindow`).
   const sharedStale = projectionReading.sharedObservedAtMs !== null && rows.some(row => row.window.paceUnavailable === 'stale')
@@ -438,7 +440,7 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
           </Text>
         ) : null}
         {/* The run-out alert lands inside the body's remembered height; no line is held for one that may come. */}
-        {depletingNote}
+        {lead.rows.some(row => row.window.key === depletingKey) ? null : depletingNote}
         {/* The legend explains pace marks; without any pace it explains nothing. */}
         {lead.rows.some(row => row.statement.kind === 'at_reset' || row.statement.kind === 'depletes') ? <UsagePlanLegend testID={`${props.testID}.legend`} parts={[t('usage.board.plans.legendEvenPace'), t('usage.board.plans.legendHatched')]} /> : null}
         <UsagePlanAccountStates accounts={accounts} nameOf={nameOf} slice={props.slice} onRetry={props.model.refresh}
@@ -616,7 +618,7 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
           <PastCycles account={focus.account} window={focus.window} nowMs={projectionNowMs} testID={`${props.testID}.pastCycles`} />
         </UsagePlanDisclosure>
       ) : null}
-      {depletingNote}
+      {focus && pace && focus.window.key === depletingKey ? null : depletingNote}
       {targetNote ? (
         <Text style={[styles.targetNote, text.detail]} testID={`${props.testID}.target`}>{targetNote}</Text>
       ) : null}
@@ -632,7 +634,6 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
  * an estimate and says how many readings it stands on; only "runs out before the reset" is red.
  */
 function ProjectionHeadline(props: Readonly<{ window: UsagePlanWindow; nowMs: number; range: string | null; exactRange: string | null; testID: string }>) {
-  const { theme } = useUnistyles();
   const chartTheme = useUsagePluginTheme();
   const text = usePlanText();
   const statement = planWindowStatement(props.window, props.nowMs);
@@ -664,7 +665,8 @@ function ProjectionHeadline(props: Readonly<{ window: UsagePlanWindow; nowMs: nu
   // "~60% at reset" reads as one phrase beside the figure (lab p2burn B1); a run-out time keeps its label above it.
   const figure = <HappierDataMetric testID={props.testID} theme={chartTheme} size="stat"
     label={label} value={runsOut ? value : projectedPercent}
-    {...(runsOut ? { showLabel: true } : { valueFormatter: () => value, unit: t('usage.board.plans.burnAtReset') })}
+    // When this pace runs out the time is the headline, in the failed ink (lab p2burn B2); its caption says the reset.
+    {...(runsOut ? { showLabel: true, tone: 'danger' as const } : { valueFormatter: () => value, unit: t('usage.board.plans.burnAtReset') })}
     caption={basis} decorative={hasExactTooltip} />;
   return (
     <View style={styles.headline}>
@@ -672,14 +674,6 @@ function ProjectionHeadline(props: Readonly<{ window: UsagePlanWindow; nowMs: nu
         <Text style={visuallyHiddenStyle}>{[value, label, basis].filter(Boolean).join(' · ')}</Text>
         <ChartDatum testID={`${props.testID}.detail`} datum={{ keyboard: false, label: props.window.label, value: exact, subtitle: exactBasis }}>{figure}</ChartDatum>
       </> : figure}
-      {runsOut ? (
-        <NoticeLine
-          testID={`${props.testID}.beforeReset`}
-          iconName="warning"
-          iconColor={theme.colors.state.danger.foreground}
-          title={t('usage.board.plans.projectionBeforeReset')}
-        />
-      ) : null}
     </View>
   );
 }
@@ -885,6 +879,7 @@ const ProjectionRow = React.memo(function ProjectionRow(
       size={props.stacked ? 'default' : 'wide'}
       layout={props.stacked ? 'stacked' : 'inline'}
       resetText={projection}
+      depletion="column"
       pace={window.pace ?? undefined}
     />
   );

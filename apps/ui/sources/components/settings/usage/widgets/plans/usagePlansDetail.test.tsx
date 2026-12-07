@@ -1047,17 +1047,22 @@ it('chooses the earliest settled depletion consistently instead of whichever acc
   const reads = [withDepletion(later, now + 3 * HOUR), withDepletion(earlier, now + HOUR / 2)];
   const { WidgetPresentationProvider } = await import('@happier-dev/plugin-ui');
   const { UsageProjectionsWidget } = await import('../UsageProjectionsWidget');
-  const render = (quota: readonly ConnectedServiceQuotaGetResultV1[]) => wrap(<WidgetPresentationProvider value={{ size: 'medium',
+  const render = (quota: readonly ConnectedServiceQuotaGetResultV1[], size: 'medium' | 'large' = 'large') => wrap(<WidgetPresentationProvider value={{ size,
     footprint: { columns: 2, columnSpan: 1, rowSpan: 2, width: 'half', height: 'regular' }, geometry: { width: 520, height: 260 } }}>
     <UsageProjectionsWidget {...bodyProps(quota)} id="usage_projections" testID="proj" />
   </WidgetPresentationProvider>);
+  // The chart leads with the earliest run-out's own window, whose headline says it: the alert line would name another
+  // window only if the two disagreed on which is earliest, in either arrival order.
   const screen = await renderScreen(render(reads));
-  const aheadText = () => screen.findByTestId('proj.ahead')!.findAll(node => typeof node.type === 'string')
-    .flatMap(node => node.children.filter(child => typeof child === 'string')).join(' ');
-  expect(aheadText()).toContain('Account earlier');
-  expect(aheadText()).not.toContain('Account later');
+  const aheadText = () => screen.findByTestId('proj.ahead')?.findAll(node => typeof node.type === 'string')
+    .flatMap(node => node.children.filter(child => typeof child === 'string')).join(' ') ?? null;
+  expect(aheadText()).toBeNull();
   await screen.update(render([...reads].reverse()));
-  expect(aheadText()).toContain('Account earlier');
+  expect(aheadText()).toBeNull();
+  // Listed, each row says its own run-out in its verdict column, so the line repeats neither (D308-6).
+  await screen.update(render(reads, 'medium'));
+  expect(screen.findByTestId('proj.ahead')).toBeNull();
+  expect(screen.getTextContent()).toContain('Account earlier');
 });
 
 it('does not declare all projections missing when a settled paced window is behind Show all', async () => {

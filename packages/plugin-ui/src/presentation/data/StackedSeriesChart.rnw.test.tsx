@@ -1298,6 +1298,31 @@ describe('labelled points inside a line chart', () => {
     } finally { mount.unmount(); }
   });
 
+  it('never prints one mark over another, and draws a mark on the limit whole (D308-2)', () => {
+    // The run-out point sits on the plot's top a little right of "75% now": its label, set below its dot and centred,
+    // printed over the other mark's.
+    const burn = [
+      { id: 'used', label: 'Used', points: [{ id: 't0', x: 0, y: 10 }, { id: 't1', x: 40, y: 75 }] },
+      { id: 'pace', label: 'At this pace', lineStyle: 'dashed' as const,
+        points: [{ id: 't1', x: 40, y: 75 }, { id: 't2', x: 50, y: 100 }, { id: 't3', x: 100, y: 100 }] },
+    ];
+    const mount = mountThroughReactNativeWeb(<BurnUpChart theme={theme} label="Weekly" width={600} viewportHeight={150} size="full"
+      series={burn} minimumMaximum={100} testID="burn" marks={[
+        { seriesId: 'used', bucketId: 't1', label: '75% now' },
+        { seriesId: 'pace', bucketId: 't2', label: 'runs out Tue 3:34 AM', hollow: true },
+      ]} />);
+    try {
+      const now = find(mount.container, 'burn-mark-used-t1');
+      const runsOut = find(mount.container, 'burn-mark-pace-t2');
+      const dot = find(mount.container, 'burn-mark-dot-pace-t2');
+      // The later label starts at its own dot, past the end of the earlier one.
+      expect(runsOut.style.textAlign).toBe('left');
+      expect(parseFloat(runsOut.style.left)).toBeGreaterThanOrEqual(parseFloat(now.style.left) + parseFloat(now.style.width));
+      // A dot on the plot's top edge keeps its whole circle inside the drawing.
+      expect(Number(dot.getAttribute('cy'))).toBeGreaterThanOrEqual(Number(dot.getAttribute('r')));
+    } finally { mount.unmount(); }
+  });
+
   it('stands a mark at the rising end of its series above-left of its dot, clear of the line that continues from it (C93-12)', () => {
     const burn = [
       { id: 'used', label: 'Used', points: [{ id: 't0', x: 0, y: 10 }, { id: 't1', x: 50, y: 30 }] },
