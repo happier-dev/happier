@@ -6542,12 +6542,13 @@ Protocol, CLI, Plugin SDK and app sources for this closed read projection.
 The current app reads the physical Artifact amount when an earlier Home omits
 the billed field.
 
-A client holding the Account summary can request
-`application/vnd.happier.storage-inventory-page+json` with its continuation
-cursor. The Home validates the cursor and may return just `page`. Initial reads,
-Discussion-scoped reads and clients using the standard media type receive the
-full shape. A newer client also accepts a full continuation from an earlier
-Home and retains the summary from its first page.
+A client holding the summary for an Account or Discussion inventory can
+request `application/vnd.happier.storage-inventory-page+json` with its
+continuation cursor. The Home checks current Discussion access for scoped
+requests, validates the cursor and may return just `page`. Initial reads and
+clients using the standard media type receive the full shape. A newer client
+also accepts a full continuation from an earlier Home and retains the summary
+from its first page.
 
 ## Artifact query hints (0.3 development)
 
