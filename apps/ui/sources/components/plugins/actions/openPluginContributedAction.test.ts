@@ -198,6 +198,7 @@ describe('openPluginContributedAction', () => {
     it.each([
         ['stale', { kind: 'stale' as const, reason: 'action_retired' as const }, 'pluginRuntime.actionStale'],
         ['unavailable', { kind: 'unavailable' as const, reason: 'host_unavailable' as const }, 'pluginRuntime.actionUnavailable'],
+        ['not loaded', { kind: 'unavailable' as const, reason: 'action_not_loaded' as const }, 'pluginRuntime.actionUnavailable'],
     ] as const)('returns and surfaces a controller-owned %s outcome instead of silently dropping a picker selection', async (_kind, expected, copyKey) => {
         const descriptor = { ...action(), inputHints: null, kind: 'direct' as const };
         const controller = {
@@ -216,7 +217,12 @@ describe('openPluginContributedAction', () => {
         expect(Modal.alert).toHaveBeenCalledWith(
             t('common.error'),
             t(copyKey),
+            expect.any(Array),
         );
+        const technical = vi.mocked(Modal.alert).mock.calls[0]?.[2]?.find(button => button.text === t('approvals.technicalDetails'));
+        expect(technical).toBeDefined();
+        technical?.onPress?.();
+        expect(readActionFailureDetails(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1])).toMatchObject({ code: expected.reason });
     });
 
     it('presents an unexpected native presentation failure without exposing its raw error or claiming startup is pending', async () => {

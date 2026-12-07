@@ -3573,6 +3573,37 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         }
     });
 
+    it('forwards a Connected Account options refusal through the mounted declarative Action', async () => {
+        const inputHints = { fields: [{ path: 'credentialRef', title: 'Account', widget: 'select' as const, connectedAccountOptions: true as const }] };
+        const action = { id: 'connect', occurrenceId: 'daemon-action-occurrence-a', title: 'Connect',
+            description: null, icon: null, scopes: ['session'], surfaces: ['ui'], placementBindings: [], slash: null,
+            priority: null, dangerLevel: 'safe', confirmation: null, available: true, inputHints } satisfies PluginProjectionEntry['actions'][number];
+        const plugin = { pluginId: FACTS.pluginId, immutableGenerationId: FACTS.occurrenceId, title: 'Connections',
+            description: null, version: '1.0.0', enabled: true, generation: 12, generationLabel: '12', status: null,
+            provenance: null, diagnostics: [], actions: [action], resources: [], editableSettingsGroups: [] } satisfies PluginProjectionEntry;
+        const rpc = await import('@/sync/ops/machineContributionRegistryProjection');
+        const schemas = vi.spyOn(rpc, 'machinePluginActionSchemasRead').mockResolvedValue({ supported: true,
+            result: DaemonPluginActionSchemasReadResponseSchema.parse({ ok: true, inputSchema: { type: 'object' } }) });
+        const options = vi.spyOn(rpc, 'machinePluginActionFormConnectedAccountOptionsResolve').mockResolvedValue({
+            supported: true, result: { ok: true, options: [] },
+        });
+        const show = vi.spyOn(Modal, 'show').mockImplementation(config => {
+            (config.props as Readonly<{ form: import('@/components/plugins/actions/pluginContributedActionController').PluginContributedActionSelectionForm }>).form.cancel();
+            return 'connected-account-picker';
+        });
+        const controller = createBoundPluginSurfaceController({ facts: { ...FACTS, sessionId: 'session-connect',
+            pluginProjectionById: { [FACTS.pluginId]: plugin },
+            resolveContributedAction: identity => ({ ...resolveDaemonTargetAction(identity), inputHints }) } });
+        try {
+            await expect(controller.dispatchAction({ pluginId: FACTS.pluginId, localId: action.id })).resolves.toBeNull();
+            options.mockResolvedValue({ supported: true, result: { ok: false, code: 'credential_scope_denied' } });
+            await expect(controller.dispatchAction({ pluginId: FACTS.pluginId, localId: action.id }))
+                .resolves.toMatchObject({ code: 'credential_scope_denied', diagnostics: ['credential_scope_denied'] });
+        } finally {
+            controller.dispose(); schemas.mockRestore(); options.mockRestore(); show.mockRestore();
+        }
+    });
+
     it.each(['submit', 'cancel', 'retire', 'hydrate', 'unavailable'] as const)('collects omitted declarative Action input before mounted dispatch (%s)', async (settlement) => {
         const action = {
             id: 'launch', occurrenceId: 'daemon-action-occurrence-a', title: 'Launch a worker',

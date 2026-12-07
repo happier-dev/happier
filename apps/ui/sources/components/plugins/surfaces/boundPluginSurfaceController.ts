@@ -95,6 +95,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { EMPTY_PLUGIN_UI_PROJECTION, readCompletePluginUiResourceDeclarations, readPluginUiResourceProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
+import { createPluginSurfaceActionFailurePayload } from './actionFailure';
 
 import {
     createPluginSurfaceHostApiError,
@@ -1813,7 +1814,8 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             invocationSurface: 'ui',
         });
         if (selected.kind === 'unavailable') {
-            return createPluginSurfaceHostApiError('unavailable', [selected.reason]);
+            return selected.failure ? createPluginSurfaceActionFailurePayload(selected.failure)
+                : createPluginSurfaceHostApiError('unavailable', [selected.reason]);
         }
         if (selected.kind === 'form') {
             presentActionInputForm({ form: selected.form, signal: mountLifetime.signal, anchor,
@@ -1825,7 +1827,8 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         const result = selected.kind === 'form' ? await selected.result : selected.result;
         if (result.kind === 'cancelled') return null;
         if (result.kind === 'unavailable') {
-            return createPluginSurfaceHostApiError('unavailable', [result.reason]);
+            return result.failure ? createPluginSurfaceActionFailurePayload(result.failure)
+                : createPluginSurfaceHostApiError('unavailable', [result.reason]);
         }
         const structured = reconstructPluginUiSelectedActionInput(result);
         if (!structured) return createPluginSurfaceHostApiError('invalid_payload', ['select_action_input_result_invalid']);

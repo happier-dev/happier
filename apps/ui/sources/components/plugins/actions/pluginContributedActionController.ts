@@ -38,6 +38,7 @@ import {
     type PluginSurfaceHostPresentedActionInvocation,
 } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
 import { launchPluginSurfaceAction } from '@/components/plugins/surfaces/launchPluginSurfaceAction';
+import { projectPluginActionFailure } from '@/components/plugins/surfaces/actionFailure';
 import { storage } from '@/sync/domains/state/storageStore';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
@@ -304,6 +305,7 @@ export type PluginContributedActionDescriptor =
 
 export type PluginContributedActionUnavailableOutcome = Readonly<{
     kind: 'unavailable';
+    failure?: Extract<PluginSurfaceActionDispatchOutcome, Readonly<{ ok: false }>>;
     reason:
         | 'host_unavailable'
         | 'invalid_input'
@@ -1387,7 +1389,7 @@ export function createPluginContributedActionController(params: Readonly<{
             if (!result.result.ok) {
                 return result.result.code === 'plugin_occurrence_stale'
                     ? { kind: 'stale', reason: 'action_retired' }
-                    : { kind: 'unavailable', reason: 'host_unavailable' };
+                    : { kind: 'unavailable', reason: 'host_unavailable', failure: projectPluginActionFailure(result.result) };
             }
             optionsByPath.set(field.path, result.result.options.map(({ value, label }) => ({ value, label })));
             nativeChoices.push(...readNativeCredentialFormChoices(field.path, result.result.options));
@@ -1586,7 +1588,7 @@ export function createPluginContributedActionController(params: Readonly<{
         if (!result.supported) return { kind: 'unavailable', reason: 'host_unavailable' };
         if (!result.result.ok) return result.result.code === 'plugin_occurrence_stale'
             ? { kind: 'stale', reason: 'action_retired' }
-            : { kind: 'unavailable', reason: 'host_unavailable' };
+            : { kind: 'unavailable', reason: 'host_unavailable', failure: projectPluginActionFailure(result.result) };
         const options = result.result.options.map(({ value, label }) => ({ value, label }));
         try {
             return { nativeChoices: readNativeCredentialFormChoices(field.path, result.result.options), choosesConnectedAccount: true, inputHints: ActionInputHintsSchema.parse({
@@ -1693,10 +1695,11 @@ export function createPluginContributedActionController(params: Readonly<{
                 qualifiedActionId: buildQualifiedPluginContributionKey(resolved.identity),
                 ...(resolved.snapshot.host.signal ? { signal: resolved.snapshot.host.signal } : {}),
             });
-            if (!schemas.supported || !schemas.result.ok) {
-                return schemas.supported && !schemas.result.ok && schemas.result.code === 'plugin_occurrence_stale'
+            if (!schemas.supported) return { kind: 'unavailable', reason: 'host_unavailable' };
+            if (!schemas.result.ok) {
+                return schemas.result.code === 'plugin_occurrence_stale'
                     ? { kind: 'stale', reason: 'action_retired' }
-                    : { kind: 'unavailable', reason: 'host_unavailable' };
+                    : { kind: 'unavailable', reason: 'host_unavailable', failure: projectPluginActionFailure(schemas.result) };
             }
             inputSchema = schemas.result.inputSchema;
         }

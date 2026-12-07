@@ -6,7 +6,7 @@ import { t } from '@/text';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import type { PluginSurfaceActionDispatchOutcome } from '../surfaces/actionFailure';
+import { projectPluginActionFailure, type PluginSurfaceActionDispatchOutcome } from '../surfaces/actionFailure';
 
 import { presentActionInputForm } from './presentActionInputForm';
 import type {
@@ -68,7 +68,9 @@ async function presentPluginContributedActionOpen(
             opened.kind === 'stale'
             || opened.kind === 'unavailable'
         )) {
-            presentPluginActionFailure(opened.kind);
+            const failure = opened.kind === 'unavailable' && opened.failure
+                ? opened.failure : projectPluginActionFailure({ code: opened.reason });
+            presentPluginActionFailure(opened.kind, failure.layer ? failure.code : undefined, failure);
         }
         return opened;
     } catch {

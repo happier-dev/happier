@@ -43,6 +43,7 @@ import {
     type PluginSurfaceHostApiRequestOptions,
 } from './createPluginSurfaceHostApi';
 import type { PluginSurfaceContributedActionDescriptorResolver } from './pluginSurfaceActionDispatch';
+import { createPluginSurfaceActionFailurePayload } from './actionFailure';
 import { projectPluginActionInputSelectionFacts } from './pluginActionInputSelectionFacts';
 export { projectPluginActionInputSelectionFacts } from './pluginActionInputSelectionFacts';
 
@@ -57,6 +58,7 @@ function selectionFailure(
     outcome: Exclude<PluginContributedActionSelectionOutcome, Readonly<{ kind: 'direct' | 'form' }>>,
 ): PluginUiJsonValueV1 {
     if (outcome.kind === 'stale') return errorPayload('stale_surface', outcome.reason);
+    if (outcome.failure) return createPluginSurfaceActionFailurePayload(outcome.failure);
     switch (outcome.reason) {
         case 'invalid_input':
         case 'invalid_draft':

@@ -4,7 +4,8 @@ import { createMachineFixture } from '@/dev/testkit';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { connectedAccountActionFormSelectionV1JsonSchema } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
-import { openPluginContributedAction } from './openPluginContributedAction';
+import { openPluginContributedAction, openPluginContributedActionSessionReference } from './openPluginContributedAction';
+import { readActionFailureDetails } from '@/dev/testkit/fixtures/actionFailureDetails';
 import { Modal } from '@/modal';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
@@ -28,6 +29,7 @@ import type {
 import {
     PluginProjectedActionV2Schema,
     PluginProjectionInstalledPackageV2Schema,
+    DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema,
     type PluginProjectedActionV2,
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import {
@@ -2877,6 +2879,46 @@ describe('plugin contributed Action controller', () => {
             opened.form.retire();
         } finally {
             vi.useRealTimers();
+        }
+    });
+
+    it.each(['catalog', 'session reference', 'exact bound', 'exact bound schema'] as const)('retains a Connected Account options refusal through the real %s path', async (entryPoint) => {
+        const current = snapshot([action({
+            id: 'configure-account', surfaces: ['ui', 'plugin'],
+            inputSchema: { type: 'object', properties: { credentialRef: connectedAccountActionFormSelectionV1JsonSchema() } },
+            inputHints: { fields: [{ path: 'credentialRef', title: 'Account', widget: 'select', connectedAccountOptions: true }] },
+        })]);
+        const controller = createPluginContributedActionController({ resolveCurrent: () => current });
+        const [descriptor] = controller.list({ placement: 'primary', scope: 'session' });
+        if (!descriptor) throw new Error('expected eligible Action');
+        const defaultRpc = machineRpcWithServerScopeMock.getMockImplementation()!;
+        let response = DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema.parse({ ok: true, options: [] });
+        let schemaRefused = false;
+        machineRpcWithServerScopeMock.mockImplementation(async (request: ServerScopedMachineRpcParams<unknown>) => (
+            request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_FORM_CONNECTED_ACCOUNT_OPTIONS_RESOLVE ? response
+                : schemaRefused && request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ
+                    ? { ok: false, code: 'credential_scope_denied' } : defaultRpc(request)
+        ));
+        const open = () => entryPoint === 'catalog' ? controller.open(descriptor)
+            : entryPoint === 'session reference' ? controller.openSessionReference(descriptor.identity)
+                : controller.selectExactBoundActionInput({ action: descriptor.identity, expectedOccurrenceId: 'contributor-generation-a' });
+        const control = await open();
+        expect(control.kind).toBe('form');
+        if (control.kind === 'form') control.form.retire();
+        schemaRefused = entryPoint === 'exact bound schema';
+        response = DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema.parse({ ok: false, code: 'credential_scope_denied' });
+        vi.mocked(Modal.alert).mockClear();
+        const refused = entryPoint === 'catalog' ? await openPluginContributedAction({ controller, action: descriptor })
+            : entryPoint === 'session reference' ? await openPluginContributedActionSessionReference({ controller, action: descriptor.identity })
+                : await open();
+        expect(refused).toMatchObject({ kind: 'unavailable', failure: { ok: false, code: 'credential_scope_denied' } });
+        if (entryPoint === 'catalog' || entryPoint === 'session reference') {
+            const { t } = await import('@/text');
+            expect(vi.mocked(Modal.alert).mock.calls[0]?.[1]).toBe(t('errors.permissionDenied'));
+            const technical = vi.mocked(Modal.alert).mock.calls[0]?.[2]?.find(button => button.text === t('approvals.technicalDetails'));
+            expect(technical).toBeDefined();
+            technical?.onPress?.();
+            expect(readActionFailureDetails(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1])).toMatchObject({ code: 'credential_scope_denied' });
         }
     });
 
