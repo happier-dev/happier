@@ -224,7 +224,9 @@ export async function startDatabaseWorkbenchInsightsFixture(params: Readonly<{
         DatabaseTargetsConnectInputV1Schema.parse({ scope, savedSecretRef: secret.secretRef, label }));
       if (!connected.ok) throw new Error(`DBW fixture Connect refused (${connected.errorCode})`);
       const descriptor = DatabaseTargetsConnectResultV1Schema.parse(connected.result);
-      if (descriptor.target.kind !== 'manual') throw new Error('DBW fixture Connect did not return its manual association');
+      if (descriptor.target.kind !== 'connection' || descriptor.target.ownerAccountId !== context.accountId) {
+        throw new Error('DBW fixture Connect did not return a connection for its Account');
+      }
       return { ...descriptor, target: descriptor.target };
     }
     function envTarget(variable: keyof typeof envBindings) {
