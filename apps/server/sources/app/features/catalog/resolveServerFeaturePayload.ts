@@ -79,6 +79,10 @@ export type TrackedEnvSnapshot = Readonly<{
     signingKeyWasExpired: boolean;
     /** Single-layer HomeConfigOverlay revision captured when this snapshot was built. */
     overlayRevision?: number;
+    /** Backing base object of the captured single-layer overlay. */
+    overlayBase?: NodeJS.ProcessEnv;
+    /** Frozen overrides map of the captured single-layer overlay (or `null` when empty). */
+    overlayOverrides?: Readonly<Record<PropertyKey, unknown>> | null;
     /** True when the captured single-layer overlay's backing `base` is frozen (`Object.isFrozen`). */
     overlayBaseFrozen?: boolean;
     /** Subset of `getKeys` / `hasKeys` NOT shadowed by the overlay's frozen `overrides`. */
@@ -185,13 +189,28 @@ export function createTrackedEnvProxy(env: NodeJS.ProcessEnv) {
                 hasValues.push(present);
             }
             const overlay = env === process.env ? null : readReadOnlyEnvOverlayView(env);
-            const unwrappedSingleLayer = overlay !== null && readReadOnlyEnvOverlayView(overlay.base) === null;
+            const unwrappedSingleLayer = overlay !== null
+                && (overlay.base === process.env || readReadOnlyEnvOverlayView(overlay.base) === null);
+            const effectiveBase = unwrappedSingleLayer ? overlay.base : env;
+            const isProcessEnvBase = effectiveBase === process.env;
+            const dedupedHasKeys: (string | symbol)[] = [];
+            const dedupedHasValues: boolean[] = [];
+            for (let i = 0; i < hasKeys.length; i += 1) {
+                const key = hasKeys[i]!;
+                // On `process.env`, every existing key has a string value and every missing key is `undefined`,
+                // so a `get` check on the same key already proves presence/absence without a second C++ lookup.
+                if (isProcessEnvBase && gets.has(key) && ((gets.get(key) !== undefined) === hasValues[i])) {
+                    continue;
+                }
+                dedupedHasKeys.push(key);
+                dedupedHasValues.push(hasValues[i]!);
+            }
             if (!unwrappedSingleLayer) {
                 return {
                     getKeys,
                     getValues,
-                    hasKeys,
-                    hasValues,
+                    hasKeys: dedupedHasKeys,
+                    hasValues: dedupedHasValues,
                     systemRecordsV1Active,
                     signingKeyExpiresAtMs,
                     signingKeyWasExpired: signingKeyExpiresAtMs !== null && Date.now() >= signingKeyExpiresAtMs,
@@ -201,8 +220,8 @@ export function createTrackedEnvProxy(env: NodeJS.ProcessEnv) {
             const overrides = overlay.overrides;
             let overlayBaseGetKeys: (string | symbol)[] = getKeys;
             let overlayBaseGetValues: unknown[] = getValues;
-            let overlayBaseHasKeys: (string | symbol)[] = hasKeys;
-            let overlayBaseHasValues: boolean[] = hasValues;
+            let overlayBaseHasKeys: (string | symbol)[] = dedupedHasKeys;
+            let overlayBaseHasValues: boolean[] = dedupedHasValues;
             if (overrides !== null && !overlayBaseFrozen) {
                 overlayBaseGetKeys = [];
                 overlayBaseGetValues = [];
@@ -215,23 +234,25 @@ export function createTrackedEnvProxy(env: NodeJS.ProcessEnv) {
                 }
                 overlayBaseHasKeys = [];
                 overlayBaseHasValues = [];
-                for (let i = 0; i < hasKeys.length; i += 1) {
-                    const key = hasKeys[i]!;
+                for (let i = 0; i < dedupedHasKeys.length; i += 1) {
+                    const key = dedupedHasKeys[i]!;
                     if (!Object.hasOwn(overrides, key)) {
                         overlayBaseHasKeys.push(key);
-                        overlayBaseHasValues.push(hasValues[i]!);
+                        overlayBaseHasValues.push(dedupedHasValues[i]!);
                     }
                 }
             }
             return {
                 getKeys,
                 getValues,
-                hasKeys,
-                hasValues,
+                hasKeys: dedupedHasKeys,
+                hasValues: dedupedHasValues,
                 systemRecordsV1Active,
                 signingKeyExpiresAtMs,
                 signingKeyWasExpired: signingKeyExpiresAtMs !== null && Date.now() >= signingKeyExpiresAtMs,
                 overlayRevision: overlay.revision,
+                overlayBase: overlay.base,
+                overlayOverrides: overrides,
                 overlayBaseFrozen,
                 overlayBaseGetKeys,
                 overlayBaseGetValues,
@@ -257,27 +278,58 @@ export function matchesTrackedEnvSnapshot(
     // Unwrap single-layer read-only HomeConfigOverlay views once so key checks read
     // directly from `overrides` / `base` without crossing Proxy traps on every key.
     const overlay = env === process.env ? null : readReadOnlyEnvOverlayView(env);
-    if (overlay !== null && snapshot.overlayRevision !== undefined && overlay.revision === snapshot.overlayRevision) {
-        // Same immutable overlay revision: its frozen `overrides` cannot change. If its backing
-        // `base` is also frozen, no tracked key can have changed at all.
-        if (snapshot.overlayBaseFrozen) return true;
-        const base = overlay.base as Record<PropertyKey, unknown>;
-        const getKeys = snapshot.overlayBaseGetKeys ?? snapshot.getKeys;
-        const getValues = snapshot.overlayBaseGetValues ?? snapshot.getValues;
-        for (let i = 0; i < getKeys.length; i += 1) {
-            if (base[getKeys[i]!] !== getValues[i]) return false;
-        }
-        const hasKeys = snapshot.overlayBaseHasKeys ?? snapshot.hasKeys;
-        if (hasKeys.length > 0) {
-            const hasValues = snapshot.overlayBaseHasValues ?? snapshot.hasValues;
-            for (let i = 0; i < hasKeys.length; i += 1) {
-                if ((hasKeys[i]! in base) !== hasValues[i]) return false;
+    if (overlay !== null && snapshot.overlayBase !== undefined && overlay.base === snapshot.overlayBase) {
+        if (snapshot.overlayBaseFrozen) {
+            if (
+                overlay.revision === snapshot.overlayRevision
+                || overlay.overrides === snapshot.overlayOverrides
+            ) {
+                return true;
             }
+            // Same immutable frozen base, different Home overrides: only keys touched by either
+            // override map can differ from the cached snapshot!
+            const currentOverrides = overlay.overrides;
+            const snapshotOverrides = snapshot.overlayOverrides;
+            const { getKeys, getValues, hasKeys, hasValues } = snapshot;
+            const frozenBase = overlay.base as Record<PropertyKey, unknown>;
+            for (let i = 0; i < getKeys.length; i += 1) {
+                const key = getKeys[i]!;
+                const inCurrent = currentOverrides !== null && Object.hasOwn(currentOverrides, key);
+                const inSnapshot = snapshotOverrides !== null && snapshotOverrides !== undefined && Object.hasOwn(snapshotOverrides, key);
+                if (!inCurrent && !inSnapshot) continue;
+                const actual = inCurrent ? currentOverrides[key] : frozenBase[key];
+                if (actual !== getValues[i]) return false;
+            }
+            for (let i = 0; i < hasKeys.length; i += 1) {
+                const key = hasKeys[i]!;
+                const inCurrent = currentOverrides !== null && Object.hasOwn(currentOverrides, key);
+                const inSnapshot = snapshotOverrides !== null && snapshotOverrides !== undefined && Object.hasOwn(snapshotOverrides, key);
+                if (!inCurrent && !inSnapshot) continue;
+                const actual = inCurrent || (key in frozenBase);
+                if (actual !== hasValues[i]) return false;
+            }
+            return true;
         }
-        return true;
+        if (overlay.revision === snapshot.overlayRevision) {
+            const base = overlay.base as Record<PropertyKey, unknown>;
+            const getKeys = snapshot.overlayBaseGetKeys ?? snapshot.getKeys;
+            const getValues = snapshot.overlayBaseGetValues ?? snapshot.getValues;
+            for (let i = 0; i < getKeys.length; i += 1) {
+                if (base[getKeys[i]!] !== getValues[i]) return false;
+            }
+            const hasKeys = snapshot.overlayBaseHasKeys ?? snapshot.hasKeys;
+            if (hasKeys.length > 0) {
+                const hasValues = snapshot.overlayBaseHasValues ?? snapshot.hasValues;
+                for (let i = 0; i < hasKeys.length; i += 1) {
+                    if ((hasKeys[i]! in base) !== hasValues[i]) return false;
+                }
+            }
+            return true;
+        }
     }
 
-    const unwrappedSingleLayer = overlay !== null && readReadOnlyEnvOverlayView(overlay.base) === null;
+    const unwrappedSingleLayer = overlay !== null
+        && (overlay.base === process.env || readReadOnlyEnvOverlayView(overlay.base) === null);
     const base = (unwrappedSingleLayer ? overlay.base : env) as Record<PropertyKey, unknown>;
     const overrides = unwrappedSingleLayer ? overlay.overrides : null;
     const { getKeys, getValues, hasKeys, hasValues } = snapshot;

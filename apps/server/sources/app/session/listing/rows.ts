@@ -1,5 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { readSessionPlacementLifecycleReason } from "@/app/session/messages/sessionInputAdmission";
+import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 import { PrimaryTurnStatusV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SessionAwarenessOriginV1Schema } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import { parseSessionRuntimeActivityProjectionFields } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
@@ -49,8 +50,18 @@ import {
 import { parseStoredSessionRuntimeIssue } from "@/app/session/turns/parseSessionTurnState";
 export { parseStoredSessionRuntimeIssue } from "@/app/session/turns/parseSessionTurnState";
 
+let resolvedPrimaryTurnStatusSchema: typeof PrimaryTurnStatusV1Schema | undefined;
+let resolvedSessionAwarenessOriginSchema: typeof SessionAwarenessOriginV1Schema | undefined;
+
+function unwrapLazyZodSchema<TSchema extends object>(schema: TSchema): TSchema {
+    void (schema as { _zod?: unknown })._zod;
+    return getResolvedLazyDefinitionValue(schema);
+}
+
 export function parseStoredSessionLatestTurnStatus(value: string | null | undefined): V2SessionRecord["latestTurnStatus"] {
-    const parsed = PrimaryTurnStatusV1Schema.safeParse(value);
+    if (typeof value !== "string" || value.length === 0) return null;
+    const schema = resolvedPrimaryTurnStatusSchema ??= unwrapLazyZodSchema(PrimaryTurnStatusV1Schema);
+    const parsed = schema.safeParse(value);
     return parsed.success ? parsed.data : null;
 }
 
@@ -61,10 +72,15 @@ export function projectStoredSessionOrigin(row: Readonly<{
     originDiscussionId?: string | null;
     originDiscussionParticipantSlotId?: string | null;
 }>): V2SessionRecord["origin"] {
-    const origin = SessionAwarenessOriginV1Schema.safeParse({
+    const hasDiscussionParticipant = Boolean(row.originDiscussionId && row.originDiscussionParticipantSlotId);
+    if (row.originKind === "none" && !row.originRunId && !hasDiscussionParticipant) {
+        return { kind: "none" };
+    }
+    const schema = resolvedSessionAwarenessOriginSchema ??= unwrapLazyZodSchema(SessionAwarenessOriginV1Schema);
+    const origin = schema.safeParse({
         kind: row.originKind,
         ...(row.originRunId ? { runId: row.originRunId } : {}),
-        ...(row.originDiscussionId && row.originDiscussionParticipantSlotId ? { discussionParticipant: {
+        ...(hasDiscussionParticipant ? { discussionParticipant: {
             discussionId: row.originDiscussionId, participantSlotId: row.originDiscussionParticipantSlotId,
         } } : {}),
     });

@@ -41,10 +41,32 @@ export type StartupHomeEnv = Readonly<{
 }>;
 
 let currentStartupHomeEnv: StartupHomeEnv | null = null;
+let currentRuntimeHomeBaseEnv: ServerConfigEnv | null = null;
 
 /** What the running process applied at its start, or `null` before `loadStartupHomeEnv` ran. */
 export function readStartupHomeEnv(): StartupHomeEnv | null {
     return currentStartupHomeEnv;
+}
+
+/**
+ * Frozen snapshot of the post-startup deployment environment captured once by
+ * `startServer()` after startup composition finishes, or `null` outside a
+ * running server (tests that mutate `process.env` keep live reads).
+ */
+export function readRuntimeHomeBaseEnv(): ServerConfigEnv | null {
+    return currentRuntimeHomeBaseEnv;
+}
+
+/** Captures an immutable post-startup snapshot of `env` for hot-path request overlays. */
+export function freezeRuntimeHomeBaseEnv(env: ServerConfigEnv): ServerConfigEnv {
+    const frozen = Object.freeze({ ...env });
+    currentRuntimeHomeBaseEnv = frozen;
+    return frozen;
+}
+
+/** Releases the frozen runtime base snapshot on server shutdown or test teardown. */
+export function clearRuntimeHomeBaseEnv(): void {
+    currentRuntimeHomeBaseEnv = null;
 }
 
 export function buildStartupHomeEnv(params: Readonly<{

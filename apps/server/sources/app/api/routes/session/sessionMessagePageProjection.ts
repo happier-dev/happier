@@ -1,3 +1,4 @@
+import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 import { SessionMessagePageActivityV1Schema, type SessionMessagePageActivityV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import type { Prisma } from "@prisma/client";
 import type { FastifyRequest } from "fastify";
@@ -21,6 +22,22 @@ import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProv
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { recordAssembledResponse } from "@/app/api/utils/enableSchemaValidation";
 type SessionStoredMessageContent = z.infer<typeof SessionStoredMessageContentSchema>;
+
+let resolvedStoredMessageContentSchema: typeof SessionStoredMessageContentSchema | undefined;
+let resolvedObservationProvenanceSchema: typeof SessionTranscriptObservationProvenanceV1Schema | undefined;
+let resolvedSurfaceItemReferenceSchema: typeof SessionTranscriptSurfaceItemReferenceInputV1Schema | undefined;
+
+function unwrapLazyZodSchema<TSchema extends object>(schema: TSchema): TSchema {
+    void (schema as { _zod?: unknown })._zod;
+    return getResolvedLazyDefinitionValue(schema);
+}
+
+/** Resolve the lazy wrapper once and invoke the canonical stored-content schema directly per row. */
+function parseStoredSessionMessageContentFast(value: unknown): SessionStoredMessageContent | null {
+    const schema = resolvedStoredMessageContentSchema ??= unwrapLazyZodSchema(SessionStoredMessageContentSchema);
+    const parsed = schema.safeParse(value);
+    return parsed.success ? parsed.data : null;
+}
 export const SessionTranscriptStoredContentUnavailableResponseSchema = z.strictObject({
     error: z.literal("session_transcript_stored_content_unavailable"),
 });
@@ -138,7 +155,7 @@ export function readExternalShareableSequence(value: unknown): number | null {
  */
 export function projectExternalShareableReferencedUserRow(row: ExternalShareableReferencedUserSourceRow) {
     const seq = readExternalShareableSequence(row.seq);
-    const content = SessionStoredMessageContentSchema.safeParse(row.content);
+    const content = parseStoredSessionMessageContentFast(row.content);
     if (typeof row.id !== "string"
         || !row.id
         || seq === null
@@ -146,7 +163,7 @@ export function projectExternalShareableReferencedUserRow(row: ExternalShareable
         || !row.localId
         || parseSessionMessageRole(row.messageRole) !== "user"
         || row.sidechainId !== null
-        || !content.success
+        || content === null
         || !(row.createdAt instanceof Date)
         || !(row.updatedAt instanceof Date)) {
         return null;
@@ -161,7 +178,7 @@ export function projectExternalShareableReferencedUserRow(row: ExternalShareable
         seq,
         localId: row.localId,
         messageRole: "user" as const,
-        content: content.data,
+        content,
         createdAt: row.createdAt.getTime(),
         updatedAt: row.updatedAt.getTime(),
         ...(externalShareableActor ? { externalShareableActor } : {}),
@@ -196,20 +213,20 @@ export function resolveRequestedMessageRoles(query: Readonly<{
         return { ok: false };
     const roles: SessionMessageRole[] = [];
     if (query.role !== undefined) {
-        const parsed = SessionMessageRoleSchema.safeParse(query.role);
-        if (!parsed.success)
+        const parsed = parseSessionMessageRole(query.role);
+        if (parsed === null)
             return { ok: false };
-        roles.push(parsed.data);
+        roles.push(parsed);
     }
     if (query.roles !== undefined) {
         const parsedCsv = parseSessionMessageRoleCsv(query.roles);
         if (!parsedCsv.ok)
             return { ok: false };
         for (const rawRole of parsedCsv.roles) {
-            const parsed = SessionMessageRoleSchema.safeParse(rawRole);
-            if (!parsed.success)
+            const parsed = parseSessionMessageRole(rawRole);
+            if (parsed === null)
                 return { ok: false };
-            roles.push(parsed.data);
+            roles.push(parsed);
         }
     }
     return { ok: true, roles: Array.from(new Set(roles)) };
@@ -410,15 +427,15 @@ export function projectSessionMessagePage(input: Readonly<{
     afterSeq?: number;
 }>): SessionMessagePageResponse {
     const { sessionId, resultMessages, hasMore, publicationBlocked, externalShareableSnapshot, activity, availableToolOutputIds, exactToolOutput, pendingOwnsTranscriptLocalIds, turnProjectionNextBeforeSeq, pageAccountActors, sessionListPreviewProjection, externalShareableProjection, turnProjection, afterSeq } = input;
-    const parsedResultContents: SessionStoredMessageContent[] = [];
-    for (const message of resultMessages) {
-        const parsedContent = SessionStoredMessageContentSchema.safeParse(message.content);
-        if (!parsedContent.success) {
+    const parsedResultContents: SessionStoredMessageContent[] = new Array(resultMessages.length);
+    for (let i = 0; i < resultMessages.length; i += 1) {
+        const parsedContent = parseStoredSessionMessageContentFast(resultMessages[i]!.content);
+        if (parsedContent === null) {
             return { status: 503, body: {
                     error: "session_transcript_stored_content_unavailable",
                 } };
         }
-        parsedResultContents.push(parsedContent.data);
+        parsedResultContents[i] = parsedContent;
     }
     if (afterSeq !== undefined) {
         catchupFollowupReturnedCounter.inc({ type: 'session-messages-afterSeq' }, resultMessages.length);
@@ -437,80 +454,111 @@ export function projectSessionMessagePage(input: Readonly<{
             ? resultMessages[resultMessages.length - 1].seq
             : null
         : null;
+    const projectedMessages: z.output<typeof SessionTranscriptMessagePageResponseSchema>["messages"] = new Array(resultMessages.length);
+    for (let index = 0; index < resultMessages.length; index += 1) {
+        const v = resultMessages[index]!;
+        const entry: z.output<typeof SessionTranscriptMessagePageResponseSchema>["messages"][number] = {
+            id: v.id,
+            seq: v.seq,
+            content: parsedResultContents[index]!,
+            localId: v.localId,
+            createdAt: v.createdAt.getTime(),
+            updatedAt: v.updatedAt.getTime(),
+        };
+        if (!sessionListPreviewProjection && typeof v.sidechainId === "string" && v.sidechainId) {
+            entry.sidechainId = v.sidechainId;
+        }
+        const messageRole = parseSessionMessageRole(v.messageRole);
+        if (messageRole) {
+            entry.messageRole = messageRole;
+        }
+        if (!externalShareableProjection && !sessionListPreviewProjection) {
+            if (v.toolOutputExpiredAfterDays != null) {
+                entry.toolOutputAvailability = { status: "expired" as const, days: v.toolOutputExpiredAfterDays };
+            } else if (availableToolOutputIds?.has(v.id)) {
+                entry.toolOutputAvailability = { status: "available" as const };
+            }
+        }
+        if (exactToolOutput?.id === v.id) {
+            entry.toolOutputPart = exactToolOutput.part;
+        }
+        if (!sessionListPreviewProjection && v.deliveryResolution != null) {
+            const deliveryResolution = readStoredSessionMessageDeliveryResolutionV1(v.deliveryResolution);
+            if (deliveryResolution) {
+                entry.deliveryResolution = deliveryResolution;
+            }
+        }
+        if (!externalShareableProjection && !sessionListPreviewProjection) {
+            const followWake = projectSessionFollowWakeBatchDelivery(v);
+            if ("followDeliveryProjection" in followWake && followWake.followDeliveryProjection !== undefined) {
+                entry.followDeliveryProjection = followWake.followDeliveryProjection;
+            }
+        }
+        if (pendingOwnsTranscriptLocalIds?.has(v.localId ?? '')) {
+            entry.pendingOwnsTranscript = true as const;
+        }
+        if (!sessionListPreviewProjection && v.sourceCreatedAt) {
+            entry.sourceCreatedAt = v.sourceCreatedAt.getTime();
+        }
+        if (!sessionListPreviewProjection && v.sourceUpdatedAt) {
+            entry.sourceUpdatedAt = v.sourceUpdatedAt.getTime();
+        }
+        if (!sessionListPreviewProjection && v.transcriptObservationProvenance != null) {
+            const provenanceSchema = resolvedObservationProvenanceSchema ??= unwrapLazyZodSchema(SessionTranscriptObservationProvenanceV1Schema);
+            const provenance = provenanceSchema.safeParse(v.transcriptObservationProvenance);
+            if (provenance.success) {
+                entry.transcriptObservationProvenance = provenance.data;
+            }
+        }
+        if (externalShareableProjection) {
+            if (v.surfaceItemReference == null) {
+                entry.surfaceItemReference = null;
+            } else {
+                const surfaceSchema = resolvedSurfaceItemReferenceSchema ??= unwrapLazyZodSchema(SessionTranscriptSurfaceItemReferenceInputV1Schema);
+                entry.surfaceItemReference = surfaceSchema.parse(v.surfaceItemReference);
+            }
+            const externalShareableActor = deriveExternalShareableActor({
+                inputAdmissionReceipt: v.inputAdmissionReceipt,
+                messageRole: v.messageRole,
+                transcriptObservationProvenance: v.transcriptObservationProvenance,
+            });
+            if (externalShareableActor) {
+                entry.externalShareableActor = externalShareableActor;
+            }
+        } else {
+            if (!sessionListPreviewProjection && v.surfaceItemReference != null) {
+                const surfaceSchema = resolvedSurfaceItemReferenceSchema ??= unwrapLazyZodSchema(SessionTranscriptSurfaceItemReferenceInputV1Schema);
+                entry.surfaceItemReference = surfaceSchema.parse(v.surfaceItemReference);
+            }
+            if (!sessionListPreviewProjection) {
+                if (pageAccountActors !== undefined) {
+                    entry.accountActor = pageAccountActors[index] ?? null;
+                }
+                if (v.inputAdmissionReceipt != null) {
+                    const receipt = projectSessionInputAdmissionReceipt(v.inputAdmissionReceipt);
+                    if ("inputAdmissionReceipt" in receipt && receipt.inputAdmissionReceipt !== undefined) {
+                        entry.inputAdmissionReceipt = receipt.inputAdmissionReceipt;
+                    }
+                }
+            }
+        }
+        if (!sessionListPreviewProjection) {
+            const reference = issueSessionMessageActionReference({
+                sessionId,
+                messageId: v.id,
+                updatedAt: v.updatedAt,
+            });
+            if (reference) {
+                entry.messageActionReference = reference;
+            }
+        }
+        projectedMessages[index] = entry;
+    }
     // Every member below is admitted here (stored values through their own schemas,
     // the rest typed construction); the route's serializer does not parse the page again.
     return { status: 200, body: recordAssembledResponse(SessionTranscriptMessagePageResponseSchema, {
             // Members follow the response schema's order, the order its parse emitted.
-            messages: resultMessages.map((v, index) => ({
-                id: v.id,
-                seq: v.seq,
-                content: parsedResultContents[index]!,
-                localId: v.localId,
-                ...(!sessionListPreviewProjection && typeof v.sidechainId === "string" && v.sidechainId
-                    ? { sidechainId: v.sidechainId }
-                    : {}),
-                ...(() => {
-                    const messageRole = parseSessionMessageRole(v.messageRole);
-                    return messageRole ? { messageRole } : {};
-                })(),
-                ...(!externalShareableProjection && !sessionListPreviewProjection
-                    ? (v.toolOutputExpiredAfterDays != null
-                        ? { toolOutputAvailability: { status: "expired" as const, days: v.toolOutputExpiredAfterDays } }
-                        : availableToolOutputIds?.has(v.id)
-                            ? { toolOutputAvailability: { status: "available" as const } }
-                            : {})
-                    : {}),
-                ...(exactToolOutput?.id === v.id ? { toolOutputPart: exactToolOutput.part } : {}),
-                ...(!sessionListPreviewProjection && v.deliveryResolution != null ? (() => {
-                    const deliveryResolution = readStoredSessionMessageDeliveryResolutionV1(v.deliveryResolution);
-                    return deliveryResolution ? { deliveryResolution } : {};
-                })() : {}),
-                ...(!externalShareableProjection && !sessionListPreviewProjection
-                    ? projectSessionFollowWakeBatchDelivery(v) : {}),
-                ...(pendingOwnsTranscriptLocalIds?.has(v.localId ?? '') ? { pendingOwnsTranscript: true as const } : {}),
-                createdAt: v.createdAt.getTime(),
-                updatedAt: v.updatedAt.getTime(),
-                ...(!sessionListPreviewProjection && v.sourceCreatedAt
-                    ? { sourceCreatedAt: v.sourceCreatedAt.getTime() }
-                    : {}),
-                ...(!sessionListPreviewProjection && v.sourceUpdatedAt
-                    ? { sourceUpdatedAt: v.sourceUpdatedAt.getTime() }
-                    : {}),
-                ...(!sessionListPreviewProjection && v.transcriptObservationProvenance != null ? (() => {
-                    const provenance = SessionTranscriptObservationProvenanceV1Schema.safeParse(v.transcriptObservationProvenance);
-                    return provenance.success ? { transcriptObservationProvenance: provenance.data } : {};
-                })() : {}),
-                // Ordinary pages carry admitted occurrences when present. Only
-                // the explicit publication page asserts completeness with null.
-                ...(externalShareableProjection
-                    ? { surfaceItemReference: v.surfaceItemReference == null ? null : SessionTranscriptSurfaceItemReferenceInputV1Schema.parse(v.surfaceItemReference) }
-                    : !sessionListPreviewProjection && v.surfaceItemReference != null
-                        ? { surfaceItemReference: SessionTranscriptSurfaceItemReferenceInputV1Schema.parse(v.surfaceItemReference) } : {}),
-                ...(() => {
-                    if (!externalShareableProjection)
-                        return {};
-                    const externalShareableActor = deriveExternalShareableActor({
-                        inputAdmissionReceipt: v.inputAdmissionReceipt,
-                        messageRole: v.messageRole,
-                        transcriptObservationProvenance: v.transcriptObservationProvenance,
-                    });
-                    return externalShareableActor ? { externalShareableActor } : {};
-                })(),
-                // Transcript pages state object-or-null so clients can retract
-                // stale attribution. Derived evidence may omit presentation.
-                ...(externalShareableProjection || sessionListPreviewProjection
-                    ? {}
-                    : { ...(pageAccountActors === undefined ? {} : { accountActor: pageAccountActors[index] ?? null }),
-                        ...projectSessionInputAdmissionReceipt(v.inputAdmissionReceipt) }),
-                ...(!sessionListPreviewProjection ? (() => {
-                    const reference = issueSessionMessageActionReference({
-                        sessionId,
-                        messageId: v.id,
-                        updatedAt: v.updatedAt,
-                    });
-                    return reference ? { messageActionReference: reference } : {};
-                })() : {}),
-            })),
+            messages: projectedMessages,
             hasMore: sessionListPreviewProjection
                 ? false
                 : hasMore

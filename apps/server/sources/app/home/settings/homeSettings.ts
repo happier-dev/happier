@@ -27,7 +27,7 @@ import { getDbProviderFromEnv } from "@/storage/prisma";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
 
 import { buildHomeConfigEnv, composeHomeConfigEnv, projectHomeSettings, type HomeConfigEnvOrigin } from "./homeConfigOverlay";
-import { readHomeDeploymentEnv, readStartupHomeEnv, type StoredHomeSettings } from "./startupHomeEnv";
+import { readHomeDeploymentEnv, readRuntimeHomeBaseEnv, readStartupHomeEnv, type StoredHomeSettings } from "./startupHomeEnv";
 import { refreshAuthDiagnosticsLogsFlag } from "./authDiagnosticsFlag";
 
 /**
@@ -179,6 +179,7 @@ export async function readHomeConfigSnapshot(base: ServerConfigEnv = process.env
 }
 
 async function readHomeConfigSnapshotInTx(tx: Tx, base: ServerConfigEnv): Promise<HomeConfigSnapshot> {
+    const effectiveBase = base === process.env ? (readRuntimeHomeBaseEnv() ?? base) : base;
     if (resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) === "postgres") {
         // Neither singleton is required to exist. Seed the join so an empty Home
         // still yields its defaults, with settings and governance from one read.
@@ -214,7 +215,7 @@ async function readHomeConfigSnapshotInTx(tx: Tx, base: ServerConfigEnv): Promis
             },
         );
         return {
-            base,
+            base: effectiveBase,
             record: toRecord(row.revision === null ? null : { revision: row.revision, values: row.values, encryptedSecrets: row.encryptedSecrets }),
             policyValues: homeAuthenticationPolicyConfigValues(homeGovernancePolicy.authentication),
             homeGovernancePolicy,
@@ -237,7 +238,7 @@ async function readHomeConfigSnapshotInTx(tx: Tx, base: ServerConfigEnv): Promis
     ]);
     const homeGovernancePolicy = projectHomeGovernancePolicyRow(policyRow);
     return {
-        base,
+        base: effectiveBase,
         record,
         policyValues: homeAuthenticationPolicyConfigValues(homeGovernancePolicy.authentication),
         homeGovernancePolicy,

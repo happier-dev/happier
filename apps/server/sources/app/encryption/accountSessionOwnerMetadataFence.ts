@@ -118,19 +118,76 @@ export async function acquireAccountSessionOwnerMetadataFenceInTx(
     assertExactlyOneAccountRow(ids.length, accountId);
 }
 
-function ensurePostgresTransactionAttributionInTx(tx: Tx): Promise<unknown> | null {
+function peekPostgresTransactionAttributionNameInTx(tx: Tx): string | null {
     const context = getTransactionContext(tx, { optional: true });
     const owner = context as (typeof context & AdmissionContext);
     if (!owner || owner.readOnly || owner[attributionSymbol]) return null;
-    const applicationName = formatPostgresTransactionApplicationName(owner.transactionClass, owner.requestId);
+    return formatPostgresTransactionApplicationName(owner.transactionClass, owner.requestId);
+}
+
+/**
+ * Peeks the PostgreSQL transaction attribution name for a single-statement
+ * entry fence CTE without marking it applied yet (so a mocked `$queryRawUnsafe`
+ * fallback never suppresses attribution on the real path).
+ */
+export function readPendingPostgresTransactionAttributionNameInTx(tx: Tx): string | null {
+    return peekPostgresTransactionAttributionNameInTx(tx);
+}
+
+/** Marks the transaction's local `application_name` attribution as applied after SQL execution. */
+export function markPostgresTransactionAttributionAppliedInTx(tx: Tx): void {
+    const context = getTransactionContext(tx, { optional: true });
+    const owner = context as (typeof context & AdmissionContext);
+    if (!owner || owner.readOnly) return;
+    owner[attributionSymbol] = true;
+}
+
+function takePostgresTransactionAttributionNameInTx(tx: Tx): string | null {
+    const applicationName = peekPostgresTransactionAttributionNameInTx(tx);
+    if (applicationName === null) return null;
+    markPostgresTransactionAttributionAppliedInTx(tx);
+    return applicationName;
+}
+
+/** True when this managed transaction already established an Account admission cohort. */
+export function hasManagedAccountAdmissionInTx(tx: Tx): boolean {
+    const context = getTransactionContext(tx, { optional: true });
+    if (!context || context.readOnly) return false;
+    return (context as typeof context & AdmissionContext)[admissionSymbol] !== undefined;
+}
+
+/** Records Account locks acquired by an entry-level PostgreSQL combined audience+fence CTE. */
+export function recordPostgresAccountAdmissionHeldInTx(
+    tx: Tx,
+    input: Readonly<{
+        accountIds: readonly string[];
+        presentAccountIds: readonly string[];
+        intent: AccountAdmissionIntent;
+    }>,
+): void {
+    const accountIds = [...new Set(input.accountIds)].sort();
+    const present = input.presentAccountIds;
+    if (new Set(present).size !== present.length) {
+        throw new Error(`Account Session owner-metadata fence requires exactly one Account row for ${accountIds.join(", ")}`);
+    }
+    const admitted = assertManagedAdmissionAudience(tx, accountIds, admissionStrength[input.intent]);
+    if (!admitted) return;
+    for (const id of present) {
+        const admission = admitted.get(id);
+        if (admission) admission.held = true;
+    }
+}
+
+function ensurePostgresTransactionAttributionInTx(tx: Tx): Promise<unknown> | null {
+    const applicationName = takePostgresTransactionAttributionNameInTx(tx);
+    if (applicationName === null) return null;
     // A utility SET leaves the first Serializable snapshot to the
     // Account lock. SELECT set_config (including inside DO) does not.
     // The formatter restricts every component to ASCII identity characters.
-    owner[attributionSymbol] = true;
     return tx.$executeRawUnsafe(`SET LOCAL application_name = '${applicationName}'`);
 }
 
-function postgresAccountLockMode(intent: AccountAdmissionIntent): "KEY SHARE" | "NO KEY UPDATE" | "UPDATE" {
+export function postgresAccountLockMode(intent: AccountAdmissionIntent): "KEY SHARE" | "NO KEY UPDATE" | "UPDATE" {
     return intent === "content" ? "KEY SHARE" : intent === "serializing" ? "NO KEY UPDATE" : "UPDATE";
 }
 
@@ -184,17 +241,25 @@ export async function acquireAccountAndSessionFencesInTx(
         return accountIds;
     }
 
-    const attribution = ensurePostgresTransactionAttributionInTx(tx);
-    if (attribution) await attribution;
-
+    const applicationName = takePostgresTransactionAttributionNameInTx(tx);
     const mode = postgresAccountLockMode(input.intent);
-    const rows = await tx.$queryRawUnsafe<Array<{ id: string; kind: "account" | "session" }>>(
-        `WITH locked_accounts AS MATERIALIZED (SELECT "id" FROM "Account" WHERE "id" = ANY($1::text[]) ORDER BY "id" FOR ${mode}), `
-        + `locked_sessions AS MATERIALIZED (SELECT "id" FROM "Session" WHERE "id" = ANY($2::text[]) AND (SELECT COUNT(*) FROM locked_accounts) >= 0 ORDER BY "id" FOR NO KEY UPDATE) `
-        + `SELECT "id", 'account'::text AS kind FROM locked_accounts UNION ALL SELECT "id", 'session'::text AS kind FROM locked_sessions`,
-        accountIds,
-        sessionIds,
-    );
+    const rows = applicationName !== null
+        ? await tx.$queryRawUnsafe<Array<{ id: string; kind: "account" | "session" }>>(
+            `WITH tx_attr AS MATERIALIZED (SELECT set_config('application_name', $3, true) AS app_name), `
+            + `locked_accounts AS MATERIALIZED (SELECT "id" FROM "Account" WHERE "id" = ANY($1::text[]) AND (SELECT app_name FROM tx_attr) IS NOT NULL ORDER BY "id" FOR ${mode}), `
+            + `locked_sessions AS MATERIALIZED (SELECT "id" FROM "Session" WHERE "id" = ANY($2::text[]) AND (SELECT COUNT(*) FROM locked_accounts) >= 0 ORDER BY "id" FOR NO KEY UPDATE) `
+            + `SELECT "id", 'account'::text AS kind FROM locked_accounts UNION ALL SELECT "id", 'session'::text AS kind FROM locked_sessions`,
+            accountIds,
+            sessionIds,
+            applicationName,
+        )
+        : await tx.$queryRawUnsafe<Array<{ id: string; kind: "account" | "session" }>>(
+            `WITH locked_accounts AS MATERIALIZED (SELECT "id" FROM "Account" WHERE "id" = ANY($1::text[]) ORDER BY "id" FOR ${mode}), `
+            + `locked_sessions AS MATERIALIZED (SELECT "id" FROM "Session" WHERE "id" = ANY($2::text[]) AND (SELECT COUNT(*) FROM locked_accounts) >= 0 ORDER BY "id" FOR NO KEY UPDATE) `
+            + `SELECT "id", 'account'::text AS kind FROM locked_accounts UNION ALL SELECT "id", 'session'::text AS kind FROM locked_sessions`,
+            accountIds,
+            sessionIds,
+        );
     const present = rows.filter(row => row.kind === "account").map(row => row.id);
     if (new Set(present).size !== present.length) {
         throw new Error(`Account Session owner-metadata fence requires exactly one Account row for ${accountIds.join(", ")}`);

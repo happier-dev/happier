@@ -87,7 +87,7 @@ import { resolveBoundServerListener, writeStartupReceiptFromEnvironment } from '
 import { readPluginsFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
 import { readHomeConfigEnv, readStoredHomeSettingsForStartup } from '@/app/home/settings/homeSettings';
 import { refreshAuthDiagnosticsLogsFlag } from '@/app/home/settings/authDiagnosticsFlag';
-import { applyStartupHomeEnvToProcess, loadStartupHomeEnv } from '@/app/home/settings/startupHomeEnv';
+import { applyStartupHomeEnvToProcess, clearRuntimeHomeBaseEnv, freezeRuntimeHomeBaseEnv, loadStartupHomeEnv } from '@/app/home/settings/startupHomeEnv';
 import { prepareHomeIrohStartup } from '@/app/iroh/startup';
 import { createPersonalHomeAuthenticatedReadiness } from '@/app/runtime/personalHomeReadiness';
 import { createHomeConnectionDescriptorContinuityStoreForServer } from '@/app/features/homeConnectionDescriptorContinuity';
@@ -356,6 +356,12 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             throw new Error(`Unsupported HAPPY_FILES_BACKEND/HAPPIER_FILES_BACKEND: ${String(filesBackend)}`);
         }
         await initializeSessionSystemRecordsProtocolV1Activation(db);
+        // Freeze the post-startup deployment env snapshot so live request overlays
+        // avoid per-request C++ `process.env` getter scans in feature gates.
+        freezeRuntimeHomeBaseEnv(process.env);
+        onShutdown('runtime-home-base-env', async () => {
+            clearRuntimeHomeBaseEnv();
+        });
         if (sqliteWalCheckpointBusyTimeoutMs !== null) {
             sqliteWalCheckpointClient = await createDbSqliteMaintenanceClient(sqliteWalCheckpointBusyTimeoutMs);
             await applySqliteRuntimePragmas(sqliteWalCheckpointClient, process.env);
@@ -560,6 +566,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         await awaitShutdown();
         log('Shutting down...');
     } catch (error) {
+        clearRuntimeHomeBaseEnv();
         if (dbProvider === 'sqlite' && !startupCompleted) {
             unregisterDbShutdown();
             try {

@@ -2,6 +2,8 @@ import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/
 import { decodeStoredSessionMessage, decodeStoredSessionMessages } from "@/storage/sessionMessageContent";
 import { UsageTimingBoundsV1Schema, type UsageTimingBoundsV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { isPrismaErrorCode } from '@/storage/prisma';
+import { getDbProviderFromEnv } from '@/storage/prisma';
+import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import type { Prisma } from '@prisma/client';
 import { createLegacyInlineContentDigestV1, readSessionToolOutputBindingV1 } from '@happier-dev/protocol/sessions/messages/sessionToolOutputBindingV1';
 import { prepareSessionMessageToolOutputForWrite, SessionMessageToolOutputInvalidError } from '@/storage/sessionMessageToolOutput';
@@ -357,6 +359,155 @@ async function applyHostedTranscriptAttentionInTx(
     }
 }
 
+type PostgresAllocatedHostedSessionRow = Readonly<{
+    _allocated: boolean;
+    id: string | null;
+    tag: string | null;
+    accountId: string | null;
+    seq: number | string | null;
+    currentStorageState: string | null;
+    acceptedThroughServerSeq: number | string | null;
+    materializationPublicationId: string | null;
+    materializedThroughSourceAt: bigint | number | string | null;
+    publishedThroughServerSeq: number | string | null;
+}>;
+
+const POSTGRES_ALLOCATE_HOSTED_SEQ_AND_STAMP_UNREAD_SQL = `WITH allocated AS (
+    UPDATE "public"."Session"
+    SET "seq" = "seq" + 1,
+        "meaningfulActivityAt" = COALESCE(CAST($3 AS timestamp), "meaningfulActivityAt"),
+        "updatedAt" = CAST($4 AS timestamp)
+    WHERE "id" = $1 AND "currentStorageState" = $2
+    RETURNING "id", "tag", "accountId", "seq", "currentStorageState",
+              "acceptedThroughServerSeq", "materializationPublicationId",
+              "materializedThroughSourceAt", "publishedThroughServerSeq"
+),
+read_state_stamp AS (
+    UPDATE "AccountSessionReadState" AS r
+    SET "unreadSince" = CAST($4 AS timestamp)
+    FROM allocated, "Account" AS a
+    WHERE allocated."tag" <> $6
+      AND r."sessionId" = allocated."id"
+      AND r."unreadSince" IS NULL
+      AND (r."accountId" = allocated."accountId" OR r."accountId" = ANY($5::text[]))
+      AND r."lastViewedSessionSeq" < allocated."seq"
+      AND a."id" = r."accountId"
+      AND a."status" = 'active'
+),
+read_state_voice AS (
+    UPDATE "AccountSessionReadState" AS r
+    SET "lastViewedSessionSeq" = allocated."seq", "unreadSince" = NULL
+    FROM allocated, "Account" AS a
+    WHERE allocated."tag" = $6
+      AND r."sessionId" = allocated."id"
+      AND (r."accountId" = allocated."accountId" OR r."accountId" = ANY($5::text[]))
+      AND r."lastViewedSessionSeq" >= 0
+      AND r."lastViewedSessionSeq" < allocated."seq"
+      AND a."id" = r."accountId"
+      AND a."status" = 'active'
+)
+SELECT (a."id" IS NOT NULL) AS "_allocated", a.*
+FROM (SELECT 1) AS _probe
+LEFT JOIN allocated AS a ON TRUE`;
+
+const POSTGRES_ALLOCATE_HOSTED_SEQ_AND_ADVANCE_CAUGHT_UP_SQL = `WITH allocated AS (
+    UPDATE "public"."Session"
+    SET "seq" = "seq" + 1,
+        "meaningfulActivityAt" = COALESCE(CAST($3 AS timestamp), "meaningfulActivityAt"),
+        "updatedAt" = CAST($4 AS timestamp)
+    WHERE "id" = $1 AND "currentStorageState" = $2
+    RETURNING "id", "tag", "accountId", "seq", "currentStorageState",
+              "acceptedThroughServerSeq", "materializationPublicationId",
+              "materializedThroughSourceAt", "publishedThroughServerSeq"
+),
+read_state_advance AS (
+    UPDATE "AccountSessionReadState" AS r
+    SET "lastViewedSessionSeq" = allocated."seq", "unreadSince" = NULL
+    FROM allocated, "Account" AS a
+    WHERE r."sessionId" = allocated."id"
+      AND (r."accountId" = allocated."accountId" OR r."accountId" = ANY($5::text[]))
+      AND r."lastViewedSessionSeq" >= CASE WHEN allocated."tag" = $6 THEN 0 ELSE GREATEST(0, allocated."seq" - 1) END
+      AND r."lastViewedSessionSeq" < allocated."seq"
+      AND a."id" = r."accountId"
+      AND a."status" = 'active'
+)
+SELECT (a."id" IS NOT NULL) AS "_allocated", a.*
+FROM (SELECT 1) AS _probe
+LEFT JOIN allocated AS a ON TRUE`;
+
+async function tryAllocateHostedSequenceAndApplyAttentionPostgresInTx(
+    tx: Tx,
+    params: SessionTranscriptMessageWriteParams,
+    createdAt: Date,
+): Promise<
+    | Readonly<{
+        ok: true;
+        session: Readonly<{
+            tag: string;
+            accountId: string;
+            seq: number;
+            currentStorageState: string;
+            acceptedThroughServerSeq: number | null;
+            materializationPublicationId: string | null;
+            materializedThroughSourceAt: bigint | null;
+            publishedThroughServerSeq: number | null;
+        }>;
+      }>
+    | SessionTranscriptStorageModeConflict
+    | null
+> {
+    if (
+        params.writeAuthority !== "hosted"
+        || params.activelyFollowingAccountIds === undefined
+        || resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) !== "postgres"
+        || typeof (tx as { $queryRawUnsafe?: unknown }).$queryRawUnsafe !== "function"
+    ) {
+        return null;
+    }
+    const impact = resolveMessageAttentionImpact({
+        content: params.content,
+        localId: params.localId,
+        explicitAttentionImpact: params.attentionImpact,
+    });
+    const sql = impact.affectsUnread
+        ? POSTGRES_ALLOCATE_HOSTED_SEQ_AND_STAMP_UNREAD_SQL
+        : POSTGRES_ALLOCATE_HOSTED_SEQ_AND_ADVANCE_CAUGHT_UP_SQL;
+    const createdAtIso = createdAt.toISOString();
+    const rows = await tx.$queryRawUnsafe<PostgresAllocatedHostedSessionRow[]>(
+        sql,
+        params.sessionId,
+        "hosted",
+        params.recordsMeaningfulActivity ? createdAtIso : null,
+        createdAtIso,
+        [...params.activelyFollowingAccountIds],
+        VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG,
+    );
+    const row = Array.isArray(rows) ? rows[0] : undefined;
+    if (!row || typeof row._allocated !== "boolean") {
+        return null;
+    }
+    if (!row._allocated || typeof row.accountId !== "string" || typeof row.tag !== "string" || row.seq === null) {
+        return TRANSCRIPT_STORAGE_AUTHORITY_MISMATCH;
+    }
+    return {
+        ok: true as const,
+        session: {
+            tag: row.tag,
+            accountId: row.accountId,
+            seq: Number(row.seq),
+            currentStorageState: row.currentStorageState ?? "hosted",
+            acceptedThroughServerSeq: row.acceptedThroughServerSeq === null ? null : Number(row.acceptedThroughServerSeq),
+            materializationPublicationId: row.materializationPublicationId,
+            materializedThroughSourceAt: row.materializedThroughSourceAt === null
+                ? null
+                : typeof row.materializedThroughSourceAt === "bigint"
+                    ? row.materializedThroughSourceAt
+                    : BigInt(row.materializedThroughSourceAt),
+            publishedThroughServerSeq: row.publishedThroughServerSeq === null ? null : Number(row.publishedThroughServerSeq),
+        },
+    };
+}
+
 /**
  * Canonical transaction-local transcript insert.
  *
@@ -387,15 +538,33 @@ export async function writeSessionTranscriptMessageInTx(
     // Writing a transcript row changes no Session audience.
     await acquireSessionAccountCursorLocksInTx(tx, [params.sessionId], [], { reuseHeldAudience: true });
     const createdAt = params.createdAt ?? new Date();
-    const allocation = await allocateSessionTranscriptSequenceInTx(tx, {
-        sessionId: params.sessionId,
-        writeAuthority: params.writeAuthority,
-        count: 1,
-        select: withSessionContentSelect({ tag: true, ...SESSION_TRANSCRIPT_PUBLICATION_SELECT }),
-        ...(params.recordsMeaningfulActivity ? { meaningfulActivityAt: createdAt } : {}),
-    });
-    if (!allocation.ok) return allocation;
-    const next = decodeSessionStoredContent(allocation.session);
+    let attentionAppliedInAllocation = false;
+    const fastAllocation = await tryAllocateHostedSequenceAndApplyAttentionPostgresInTx(tx, params, createdAt);
+    let next: Readonly<{
+        tag: string;
+        accountId: string;
+        seq: number;
+        currentStorageState: string;
+        acceptedThroughServerSeq: number | null;
+        materializationPublicationId: string | null;
+        materializedThroughSourceAt: bigint | null;
+        publishedThroughServerSeq: number | null;
+    }>;
+    if (fastAllocation !== null) {
+        if (!fastAllocation.ok) return fastAllocation;
+        next = fastAllocation.session;
+        attentionAppliedInAllocation = true;
+    } else {
+        const allocation = await allocateSessionTranscriptSequenceInTx(tx, {
+            sessionId: params.sessionId,
+            writeAuthority: params.writeAuthority,
+            count: 1,
+            select: withSessionContentSelect({ tag: true, ...SESSION_TRANSCRIPT_PUBLICATION_SELECT }),
+            ...(params.recordsMeaningfulActivity ? { meaningfulActivityAt: createdAt } : {}),
+        });
+        if (!allocation.ok) return allocation;
+        next = decodeSessionStoredContent(allocation.session);
+    }
     const surfaceItemReference = await admitSessionTranscriptSurfaceItemReferenceInTx(tx, {
         sessionId: params.sessionId,
         sessionEncryptionMode: params.sessionEncryptionMode, surfaceItemReference: params.surfaceItemReference,
@@ -415,7 +584,7 @@ export async function writeSessionTranscriptMessageInTx(
         select: SESSION_TRANSCRIPT_WRITE_SELECT,
     }).then(row => decodeStoredSessionMessage(row));
 
-    if (params.writeAuthority === "hosted") {
+    if (params.writeAuthority === "hosted" && !attentionAppliedInAllocation) {
         await applyHostedTranscriptAttentionInTx(tx, next, params, createdAt);
     }
 

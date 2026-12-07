@@ -186,31 +186,81 @@ export type PostgresDriverTrace = Readonly<{
     query: (run: () => Promise<SqlResultSet>) => Promise<SqlResultSet>;
 }>;
 
+type PendingPostgresBegin = {
+    readonly sql: string;
+    applied: boolean;
+    restore?: () => void;
+};
+
+interface ManagedPostgresClientInstance extends pg.PoolClient {
+    __happierPendingBegin: PendingPostgresBegin | null;
+}
+
 /**
- * A pool client class that reports each statement before sending it. It lives in the pool's
- * options: after `$disconnect()` the adapter builds its next pool from those options, so every
- * later pool keeps the observer (a listener on one pool instance would stop seeing statements).
+ * A pool client class with a stable V8 hidden class (no dynamic property addition
+ * or `delete` on `conn.query`) that handles single-round-trip `BEGIN ...; SET LOCAL ...`
+ * rewriting and optional driver statement observation without rest-array allocations.
  */
-function createObservedPostgresClient(
-    Client: typeof pg.Client, onDriverStatement: DriverStatementObserver | undefined, sqlTelemetry: boolean,
+function createManagedPostgresClient(
+    Client: typeof pg.Client,
+    onDriverStatement: DriverStatementObserver | undefined,
+    sqlTelemetry: boolean,
 ): typeof pg.Client {
-    return class ObservedPostgresClient extends Client {
+    const observe = Boolean(onDriverStatement || sqlTelemetry);
+    return class ManagedPostgresClient extends Client {
+        __happierPendingBegin: PendingPostgresBegin | null = null;
+
         // Resolve `Client.prototype.query` dynamically on each call instead of binding in the
         // constructor so connections opened before `initializeServerSentry()` immediately observe
         // Sentry's `pg.Client.prototype.query` unpatch.
         // Statement-cost contracts count what reaches PostgreSQL: adapter-pg sends BEGIN and
         // SET TRANSACTION itself, outside the statements Prisma's query log reports.
-        override query(...args: unknown[]): any {
-            const [config, values] = args;
-            const text = typeof config === "string" ? config : (config as { text?: unknown } | null)?.text;
-            if (typeof text === "string") {
-                if (sqlTelemetry) recordSqlPhysicalStatement(text);
-                if (onDriverStatement) {
-                    const params = typeof config === "string" ? values : (config as { values?: unknown }).values;
-                    onDriverStatement({ query: text, params: Array.isArray(params) ? params : [] });
+        override query(config?: unknown, values?: unknown, callback?: unknown): any {
+            let effectiveConfig = config;
+            const pendingBegin = this.__happierPendingBegin;
+            if (pendingBegin !== null) {
+                this.__happierPendingBegin = null;
+                if (!pendingBegin.applied) {
+                    if (typeof config === "string" && config === "BEGIN") {
+                        pendingBegin.applied = true;
+                        effectiveConfig = pendingBegin.sql;
+                    } else if (config && typeof config === "object" && (config as { text?: unknown }).text === "BEGIN") {
+                        pendingBegin.applied = true;
+                        // Clear `values` and `name` so `node-postgres` always uses the simple
+                        // query protocol (`'Q'`), which supports `BEGIN ...; SET LOCAL ...`
+                        // in a single wire round-trip (including PgBouncer transaction mode).
+                        effectiveConfig = { ...(config as Record<string, unknown>), text: pendingBegin.sql, values: undefined, name: undefined };
+                    }
                 }
             }
-            return Reflect.apply(Client.prototype.query, this, args);
+            if (observe) {
+                const text = typeof effectiveConfig === "string"
+                    ? effectiveConfig
+                    : (effectiveConfig as { text?: unknown } | null)?.text;
+                if (typeof text === "string") {
+                    if (sqlTelemetry) recordSqlPhysicalStatement(text);
+                    if (onDriverStatement) {
+                        const params = typeof effectiveConfig === "string"
+                            ? values
+                            : (effectiveConfig as { values?: unknown }).values;
+                        onDriverStatement({ query: text, params: Array.isArray(params) ? params : [] });
+                    }
+                }
+            }
+            const baseQuery = Client.prototype.query as (...a: unknown[]) => unknown;
+            switch (arguments.length) {
+                case 1:
+                    return baseQuery.call(this, effectiveConfig);
+                case 2:
+                    return baseQuery.call(this, effectiveConfig, values);
+                case 3:
+                    return baseQuery.call(this, effectiveConfig, values, callback);
+                default: {
+                    const forwarded = Array.from(arguments);
+                    forwarded[0] = effectiveConfig;
+                    return baseQuery.apply(this, forwarded);
+                }
+            }
         }
     };
 }
@@ -266,14 +316,8 @@ function createPostgresAdapter(
             connectionTimeoutMillis: Math.round(poolTimeoutSeconds * 1000),
             ...(ssl !== undefined ? { ssl } : {}),
             ...(schema ? { options: `-c search_path=${quotePostgresIdentifier(schema)}` } : {}),
-            ...(onDriverStatement || sqlTelemetry
-                ? { Client: createObservedPostgresClient(pg.Client, onDriverStatement, sqlTelemetry) } : {}),
+            Client: createManagedPostgresClient(pg.Client, onDriverStatement, sqlTelemetry),
         });
-        type PendingPostgresBegin = {
-            readonly sql: string;
-            applied: boolean;
-            restore?: () => void;
-        };
         const pendingBeginStorage = new AsyncLocalStorage<PendingPostgresBegin>();
         const rawConnect = pool.connect.bind(pool);
         const traceCheckout = postgresTrace?.checkout;
@@ -287,36 +331,13 @@ function createPostgresAdapter(
             const connectPromise = traceCheckout ? traceCheckout(() => rawConnect()) : rawConnect();
             if (!pendingBegin) return connectPromise;
             return connectPromise.then(conn => {
-                const hadOwnQuery = Object.prototype.hasOwnProperty.call(conn, "query");
-                const originalQuery = conn.query;
-                const restore = () => {
-                    if (conn.query !== rewriteBeginQuery) return;
-                    if (hadOwnQuery) conn.query = originalQuery;
-                    else delete (conn as { query?: unknown }).query;
-                };
-                const rewriteBeginQuery = function (this: pg.PoolClient, ...args: unknown[]) {
-                    restore();
-                    const [config, ...rest] = args;
-                    if (!pendingBegin.applied) {
-                        if (typeof config === "string" && config === "BEGIN") {
-                            pendingBegin.applied = true;
-                            return Reflect.apply(originalQuery, this, [pendingBegin.sql, ...rest]);
-                        }
-                        if (config && typeof config === "object" && (config as { text?: unknown }).text === "BEGIN") {
-                            pendingBegin.applied = true;
-                            // Clear `values` and `name` so `node-postgres` always uses the simple
-                            // query protocol (`'Q'`), which supports `BEGIN ...; SET LOCAL ...`
-                            // in a single wire round-trip (including PgBouncer transaction mode).
-                            return Reflect.apply(originalQuery, this, [
-                                { ...config, text: pendingBegin.sql, values: undefined, name: undefined },
-                                ...rest,
-                            ]);
-                        }
+                const managed = conn as ManagedPostgresClientInstance;
+                managed.__happierPendingBegin = pendingBegin;
+                pendingBegin.restore = () => {
+                    if (managed.__happierPendingBegin === pendingBegin) {
+                        managed.__happierPendingBegin = null;
                     }
-                    return Reflect.apply(originalQuery, this, args);
                 };
-                pendingBegin.restore = restore;
-                conn.query = rewriteBeginQuery as typeof conn.query;
                 return conn;
             });
         }
@@ -482,24 +503,58 @@ export function withStatementTiming(
     observeMs?: (durationMs: number) => void,
     traceQuery?: PostgresDriverTrace["query"],
 ): SqlDriverAdapterFactory {
-    const timed = async <T>(run: () => Promise<T>): Promise<T> => {
-        if (!observeMs) return run();
-        const startedAt = performance.now();
-        try {
-            return await run();
-        } finally {
-            observeMs(performance.now() - startedAt);
+    if (!observeMs && !traceQuery) return factory;
+
+    const runQueryRaw = (
+        target: Pick<SqlDriverAdapter, "queryRaw">,
+        statement: SqlQuery,
+    ): Promise<SqlResultSet> => {
+        if (!observeMs) {
+            return traceQuery!(() => target.queryRaw(statement));
         }
+        const startedAt = performance.now();
+        const run = traceQuery
+            ? traceQuery(() => target.queryRaw(statement))
+            : target.queryRaw(statement);
+        return run.then(
+            (result) => {
+                observeMs(performance.now() - startedAt);
+                return result;
+            },
+            (error) => {
+                observeMs(performance.now() - startedAt);
+                throw error;
+            },
+        );
     };
-    const query = (run: () => Promise<SqlResultSet>): Promise<SqlResultSet> =>
-        timed(() => traceQuery ? traceQuery(run) : run());
+
+    const runExecuteRaw = (
+        target: Pick<SqlDriverAdapter, "executeRaw">,
+        statement: SqlQuery,
+    ): Promise<number> => {
+        if (!observeMs) {
+            return target.executeRaw(statement);
+        }
+        const startedAt = performance.now();
+        return target.executeRaw(statement).then(
+            (result) => {
+                observeMs(performance.now() - startedAt);
+                return result;
+            },
+            (error) => {
+                observeMs(performance.now() - startedAt);
+                throw error;
+            },
+        );
+    };
+
     // Explicit delegation: driver adapters keep #private state, so their methods must run on themselves.
     const timeTransaction = (transaction: Transaction): Transaction => ({
         provider: transaction.provider,
         adapterName: transaction.adapterName,
         options: transaction.options,
-        queryRaw: (statement: SqlQuery): Promise<SqlResultSet> => query(() => transaction.queryRaw(statement)),
-        executeRaw: (query: SqlQuery): Promise<number> => timed(() => transaction.executeRaw(query)),
+        queryRaw: (statement: SqlQuery): Promise<SqlResultSet> => runQueryRaw(transaction, statement),
+        executeRaw: (statement: SqlQuery): Promise<number> => runExecuteRaw(transaction, statement),
         commit: () => transaction.commit(),
         rollback: () => transaction.rollback(),
         ...(transaction.createSavepoint ? { createSavepoint: (name: string) => transaction.createSavepoint!(name) } : {}),
@@ -514,8 +569,8 @@ export function withStatementTiming(
             return {
                 provider: adapter.provider,
                 adapterName: adapter.adapterName,
-                queryRaw: (statement: SqlQuery): Promise<SqlResultSet> => query(() => adapter.queryRaw(statement)),
-                executeRaw: (query: SqlQuery): Promise<number> => timed(() => adapter.executeRaw(query)),
+                queryRaw: (statement: SqlQuery): Promise<SqlResultSet> => runQueryRaw(adapter, statement),
+                executeRaw: (statement: SqlQuery): Promise<number> => runExecuteRaw(adapter, statement),
                 executeScript: (script: string) => adapter.executeScript(script),
                 startTransaction: async (...args: Parameters<SqlDriverAdapter["startTransaction"]>) =>
                     timeTransaction(await adapter.startTransaction(...args)),

@@ -12,6 +12,11 @@ import { hasSessionFollowSessionSource } from '@/app/session/follow/sessionFollo
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 import {
   acquireAccountAndSessionFencesInTx,
+  hasManagedAccountAdmissionInTx,
+  markPostgresTransactionAttributionAppliedInTx,
+  postgresAccountLockMode,
+  readPendingPostgresTransactionAttributionNameInTx,
+  recordPostgresAccountAdmissionHeldInTx,
   type AccountAdmissionIntent,
 } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -347,6 +352,178 @@ export function sessionAccountCursorLocksHoldSessionRows(): boolean {
  * Account cursor locks are acquired only by terminal publication. MySQL retains
  * exclusive entry admission, and SQLite retains its single-writer lifecycle.
  */
+type PostgresCombinedCursorAudienceAndFenceRow = Readonly<{
+  hasCollective: boolean;
+  projectionSessionIds: readonly string[];
+  accountIds: readonly string[];
+  presentAccountIds: readonly string[];
+  lockedSessionCount: number;
+}>;
+
+/**
+ * Single-statement PostgreSQL entry admission CTE: collapses
+ * SessionFollowEdge + Session + SessionShare audience discovery,
+ * local `application_name` attribution, and ordered Account + Session row locks
+ * into one wire round-trip. Acquires 0 locks and returns `null` when any
+ * collective (team/group) grant is present so the caller falls back to the full
+ * membership horizon census.
+ */
+async function tryAcquirePostgresSessionCursorAudienceAndFencesInTx(
+  tx: Tx,
+  requestedSessionIds: readonly string[],
+  requestedAccountIds: readonly string[],
+  options?: SessionAccountCursorLockOptions,
+): Promise<readonly string[] | null> {
+  if (
+    resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) !== 'postgres' ||
+    options?.includeLifecyclePublications === true ||
+    options?.readAdditionalAccountIdsInTx !== undefined ||
+    requestedSessionIds.length === 0 ||
+    requestedSessionIds.length > POSTGRES_CURSOR_AUDIENCE_SINGLE_STATEMENT_MAX_SESSIONS ||
+    typeof (tx as { $queryRawUnsafe?: unknown }).$queryRawUnsafe !== 'function'
+  ) {
+    return null;
+  }
+  const context = getTransactionContext(tx, { optional: true }) as
+    | (ReturnType<typeof getTransactionContext> & SessionAudienceContext)
+    | undefined;
+  if (!context || context.readOnly || hasManagedAccountAdmissionInTx(tx)) {
+    return null;
+  }
+  if ((context[heldSessionAudiences]?.length ?? 0) > 0) {
+    return null;
+  }
+
+  const intent = options?.intent ?? 'content';
+  const mode = postgresAccountLockMode(intent);
+  const collaborationEnabled = isSessionCollaborationEnabled();
+  const applicationName = readPendingPostgresTransactionAttributionNameInTx(tx);
+  const rows = await tx.$queryRawUnsafe<PostgresCombinedCursorAudienceAndFenceRow[]>(
+    `WITH tx_attr AS MATERIALIZED (
+       SELECT CASE WHEN $4::text IS NULL THEN ''::text ELSE set_config('application_name', $4::text, true) END AS app_name
+     ),
+     seed_ids AS (
+       SELECT unnest($1::text[]) AS id
+     ),
+     edges AS (
+       SELECT "sourceSessionId", "destinationSessionId"
+       FROM "SessionFollowEdge"
+       WHERE "sourceSessionId" = ANY($1::text[])
+          OR "sourceExecutionRunSessionId" = ANY($1::text[])
+          OR ("relation" = 'manager' AND "destinationSessionId" = ANY($1::text[]))
+     ),
+     proj_ids AS MATERIALIZED (
+       SELECT id FROM seed_ids
+       UNION
+       SELECT "destinationSessionId" AS id FROM edges
+       UNION
+       SELECT "sourceSessionId" AS id FROM edges WHERE "sourceSessionId" IS NOT NULL
+     ),
+     session_owners AS MATERIALIZED (
+       SELECT p.id AS session_id, s."accountId" AS owner_account_id
+       FROM proj_ids p
+       INNER JOIN "Session" s ON s."id" = p.id
+     ),
+     active_grants AS MATERIALIZED (
+       SELECT g."principalKind" AS principal_kind, g."sharedWithUserId" AS grant_account_id
+       FROM session_owners so
+       INNER JOIN "SessionShare" g ON g."sessionId" = so.session_id
+       LEFT JOIN "Team" t ON g."principalKind" = 'team' AND t."id" = g."teamId"
+       LEFT JOIN "TeamGroup" tg ON g."principalKind" = 'group' AND tg."id" = g."teamGroupId"
+       LEFT JOIN "Team" tgt ON g."principalKind" = 'group' AND tgt."id" = tg."teamId"
+       WHERE g."principalKind" = 'account'
+          OR ($3::boolean AND g."principalKind" = 'team' AND t."id" IS NOT NULL AND t."archivedAt" IS NULL)
+          OR ($3::boolean AND g."principalKind" = 'group' AND tg."id" IS NOT NULL AND tg."archivedAt" IS NULL AND tgt."id" IS NOT NULL AND tgt."archivedAt" IS NULL)
+     ),
+     has_collective AS MATERIALIZED (
+       SELECT EXISTS (
+         SELECT 1 FROM active_grants WHERE principal_kind IN ('team', 'group')
+       ) AS flag
+     ),
+     target_accounts AS MATERIALIZED (
+       SELECT DISTINCT id
+       FROM (
+         SELECT unnest($2::text[]) AS id
+         UNION ALL
+         SELECT owner_account_id AS id FROM session_owners WHERE owner_account_id IS NOT NULL AND owner_account_id <> ''
+         UNION ALL
+         SELECT grant_account_id AS id FROM active_grants WHERE principal_kind = 'account' AND grant_account_id IS NOT NULL AND grant_account_id <> ''
+       ) raw_accounts
+       WHERE NOT (SELECT flag FROM has_collective)
+     ),
+     locked_accounts AS MATERIALIZED (
+       SELECT "id"
+       FROM "Account"
+       WHERE "id" = ANY(ARRAY(SELECT id FROM target_accounts))
+         AND (SELECT app_name FROM tx_attr) IS NOT NULL
+       ORDER BY "id"
+       FOR ${mode}
+     ),
+     locked_sessions AS MATERIALIZED (
+       SELECT "id"
+       FROM "Session"
+       WHERE "id" = ANY(ARRAY(SELECT id FROM proj_ids))
+         AND NOT (SELECT flag FROM has_collective)
+         AND (SELECT COUNT(*) FROM locked_accounts) >= 0
+         AND (SELECT app_name FROM tx_attr) IS NOT NULL
+       ORDER BY "id"
+       FOR NO KEY UPDATE
+     )
+     SELECT
+       (SELECT flag FROM has_collective) AS "hasCollective",
+       COALESCE((SELECT array_agg(id ORDER BY id) FROM proj_ids), ARRAY[]::text[]) AS "projectionSessionIds",
+       COALESCE((SELECT array_agg(id ORDER BY id) FROM target_accounts), ARRAY[]::text[]) AS "accountIds",
+       COALESCE((SELECT array_agg("id" ORDER BY "id") FROM locked_accounts), ARRAY[]::text[]) AS "presentAccountIds",
+       (SELECT COUNT(*)::int FROM locked_sessions) AS "lockedSessionCount"`,
+    requestedSessionIds,
+    requestedAccountIds,
+    collaborationEnabled,
+    applicationName,
+  );
+  const row = Array.isArray(rows) ? rows[0] : undefined;
+  if (
+    !row ||
+    typeof row.hasCollective !== 'boolean' ||
+    !Array.isArray(row.projectionSessionIds) ||
+    !Array.isArray(row.accountIds) ||
+    !Array.isArray(row.presentAccountIds)
+  ) {
+    return null;
+  }
+  if (applicationName !== null) {
+    markPostgresTransactionAttributionAppliedInTx(tx);
+  }
+  if (row.hasCollective) {
+    return null;
+  }
+
+  const projectionSessionIds = [...row.projectionSessionIds];
+  const accountIds = [...row.accountIds];
+  const presentAccountIds = [...row.presentAccountIds];
+  if (accountIds.length > 0) {
+    recordPostgresAccountAdmissionHeldInTx(tx, {
+      accountIds,
+      presentAccountIds,
+      intent,
+    });
+    // Register admitted Accounts with markAccountChanged's publication phase (0 SQLs).
+    await acquireAccountChangePublicationLocksInTx(tx, accountIds, {
+      includeSingleAccount: true,
+      intent,
+    });
+  }
+  (context[heldSessionAudiences] ??= []).push({
+    sessionIds: requestedSessionIds,
+    additionalAccountIds: requestedAccountIds,
+    intent,
+    includeLifecyclePublications: false,
+    readAdditionalAccountIdsInTx: undefined,
+    projectionSessionIds: new Set(projectionSessionIds),
+    accountIds: new Set(accountIds),
+  });
+  return accountIds;
+}
+
 export async function acquireSessionAccountCursorLocksInTx(
   tx: Tx,
   sessionIds: readonly string[],
@@ -374,6 +551,15 @@ export async function acquireSessionAccountCursorLocksInTx(
       getTransactionContext(tx, { optional: true }) as SessionAudienceContext | undefined,
     )?.[0];
     if (reusable) return [...reusable.accountIds];
+  }
+  const combinedFastAccounts = await tryAcquirePostgresSessionCursorAudienceAndFencesInTx(
+    tx,
+    requestedSessionIds,
+    requestedAccountIds,
+    options,
+  );
+  if (combinedFastAccounts !== null) {
+    return combinedFastAccounts;
   }
   const audience = await readSessionAccountCursorAudienceInTx(
     tx,
