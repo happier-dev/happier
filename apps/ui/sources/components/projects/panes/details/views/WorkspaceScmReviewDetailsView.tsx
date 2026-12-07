@@ -450,10 +450,10 @@ const WorkspaceReviewBody = React.memo((props: WorkspaceScmReviewDetailsViewProp
                 modelLabel={bound.viewModel?.producer?.modelId} explain={explain} onExplainChange={onExplainChange}
                 onExplainDraft={!props.workspace && bound.scope && bound.machine && comparison.kind !== 'session' && comparison.kind !== 'turnCheckpoint'
                     ? onExplainDraft : undefined}
-                renderWalkthrough={({ layout, renderBar, onShowFiles }) => <View testID="workspace-walkthrough" style={{ flex: 1, minHeight: 0 }}>
+                renderWalkthrough={({ layout, renderBar, onShowFiles, initialStopId }) => <View testID="workspace-walkthrough" style={{ flex: 1, minHeight: 0 }}>
                     <ScmWalkthroughEntry bound={bound} displayMachineId={props.machineId} serverId={props.serverId}
                         sessionId={props.host.sessionId} startedReviewRunIds={props.host.sessionId ? startedReviewRunIds : null}
-                        comparison={comparison} scopeLabel={scopeLabel} scopeDetail={scopeDetail} layout={layout}
+                        comparison={comparison} scopeLabel={scopeLabel} scopeDetail={scopeDetail} layout={layout} initialStopId={initialStopId}
                         renderBar={renderBar} onShowFiles={onShowFiles} onOpenFile={layout === 'phone' ? openCapturedFile : (path) => props.onOpenFile?.(path)}
                         onAskStop={bound.capturedComparison ? (stop, question) => {
                             if (!readingIsCurrent() || !bound.capturedComparison) return;

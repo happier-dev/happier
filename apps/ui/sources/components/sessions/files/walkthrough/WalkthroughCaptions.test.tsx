@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { createThemeFixture, standardCleanup } from '@/dev/testkit';
+import { createThemeFixture, pressTestInstanceAsync, standardCleanup } from '@/dev/testkit';
 import {
   createSessionFilesViewFixture,
   fileViewSnapshot,
@@ -193,8 +193,8 @@ describe('Files Explain line captions', () => {
           reading={reading}
           explain={explain}
           onExplainChange={setExplain}
-          renderWalkthrough={({ renderBar }) => (
-            <>{renderBar()}<WalkthroughView reading={reading} scopeLabel="Changes" layout="phone" /></>
+          renderWalkthrough={({ renderBar, initialStopId }) => (
+            <>{renderBar()}<WalkthroughView reading={reading} scopeLabel="Changes" layout="phone" initialStopId={initialStopId} /></>
           )}
           renderFiles={(chrome) => (
             <ChangedFilesReview
@@ -287,7 +287,11 @@ describe('Files Explain line captions', () => {
         .readCurrentUiContext()!
         .commands.find(row => row.description === key || row.description?.startsWith(`${key} — `));
       let requestCount = 0;
-      async function invokeCommand(key: string, input?: { path: string; letter?: string }) {
+      async function invokeCommand(
+        key: string,
+        input?: { path: string; letter?: string } | { stopId: string },
+        expected: { ok: boolean; errorCode?: string } = { ok: true },
+      ) {
         const command = await vi.waitFor(() => {
           const found = findCommand(key);
           expect(found, key).toBeDefined();
@@ -304,7 +308,7 @@ describe('Files Explain line captions', () => {
               actionRequestId: `${key}:${++requestCount}`,
             },
           );
-          expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true });
+          expect(outcome, JSON.stringify(outcome)).toMatchObject(expected);
         });
       }
 
@@ -349,8 +353,22 @@ describe('Files Explain line captions', () => {
       );
       expect(screen.findByTestId('walkthrough-caption-marker-A')).toBeNull();
       expect(findCommand('walkthrough.caption.show')).toBeUndefined();
+      expect(findCommand('walkthrough.files.read_in_walkthrough')).toBeUndefined();
       await invokeCommand('walkthrough.files.explain');
       await vi.waitFor(() => expect(screen.findByTestId('walkthrough-caption-marker-A')).not.toBeNull());
+
+      const readPlainStop = screen.findByTestId(`walkthrough-explain-${PLAIN}`)!.findAll(
+        (node) => typeof node.type === 'string' && (node.props.role ?? node.props.accessibilityRole) === 'link',
+      )[0];
+      await pressTestInstanceAsync(readPlainStop, 'Read the plain change in Walkthrough');
+      expect(currentStop()).toContain('A plain change');
+
+      await invokeCommand('walkthrough.files.show');
+      await invokeCommand('walkthrough.files.read_in_walkthrough', { stopId: 'unknown-stop' }, { ok: false, errorCode: 'stale_surface' });
+      expect(screen.findByTestId('walkthrough-view')).toBeNull();
+      await invokeCommand('walkthrough.files.read_in_walkthrough', { stopId: 'plain' });
+      expect(currentStop()).toContain('A plain change');
+      expect(findCommand('walkthrough.files.read_in_walkthrough')).toBeUndefined();
     } finally {
       await screen.unmount();
     }

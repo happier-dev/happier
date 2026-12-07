@@ -148,7 +148,10 @@ controls with `ui.current_context.read` and pass a returned command ID to
 step through the captions drawn for that file. In Walkthrough, these two commands
 step within the current stop. Use `walkthrough.stop.previous` or
 `walkthrough.stop.next` to change stops, `walkthrough.files.show` to return to
-Files, and `walkthrough.files.explain` to toggle Explain in Files.
+Files, and `walkthrough.files.explain` to toggle Explain in Files. From Files
+Explain, use `walkthrough.files.read_in_walkthrough` with `{stopId}` to open
+that stop. A saved walkthrough's stop IDs are available through
+`scm.diffSummary.result.read`.
 
 The turn card's **Open in Files** keeps the selected turn, even after a later turn.
 List/tree presentation shares the existing changed-files preference with Git.

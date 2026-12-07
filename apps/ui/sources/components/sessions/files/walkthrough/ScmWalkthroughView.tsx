@@ -57,6 +57,7 @@ export type ScmWalkthroughViewProps = Readonly<{
     scopeLabel: string;
     scopeDetail?: string | null;
     layout: WalkthroughViewLayout;
+    initialStopId?: string;
     active?: boolean;
     /** The comparison bar, drawn by the review destination above every view, with this view's own actions and menu rows. */
     renderBar: (actions: React.ReactNode, sections?: readonly ScmComparisonMenuSection[], review?: React.ReactNode) => React.ReactNode;
@@ -314,6 +315,7 @@ export const ScmWalkthroughView = React.memo(function ScmWalkthroughView(props: 
             <WalkthroughStopExchangesProvider source={exchangeSource} modelLabel={producerLabel} onOpenConversation={openConversation}>
             <WalkthroughView
                 reading={reading ?? EMPTY_WALKTHROUGH_READING}
+                initialStopId={props.initialStopId}
                 presentFileEvidence={evidence.present}
                 restoreState={bound.restoreState}
                 onRetryRestore={bound.retryRestore}

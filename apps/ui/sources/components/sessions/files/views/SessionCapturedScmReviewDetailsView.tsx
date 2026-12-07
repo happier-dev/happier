@@ -119,10 +119,10 @@ export function SessionCapturedScmReviewDetailsView(props: SessionScmReviewDetai
         reading={reading} explainEvidence={props.active !== false ? evidence : undefined} modelLabel={producerEngine?.label} marksAvailable={marksAvailable} marksPending={marks.pending}
         explain={explain} onExplainChange={setExplain}
         onStartReview={openReview} reviewDisabled={!captured.comparison || !machineReachable} reviewDisabledReason={reviewDisabledReason}
-        renderWalkthrough={({ layout, renderBar, onShowFiles }) => <SessionWalkthroughView sessionId={props.sessionId} scopeId={props.scopeId}
+        renderWalkthrough={({ layout, renderBar, onShowFiles, initialStopId }) => <SessionWalkthroughView sessionId={props.sessionId} scopeId={props.scopeId}
             {...restoration}
             serverId={props.serverId} comparison={comparison} scopeLabel={scopeLabel} layout={layout} active={props.active !== false}
-            startedReviewRunIds={startedReviewRunIds}
+            startedReviewRunIds={startedReviewRunIds} initialStopId={initialStopId}
             renderBar={renderBar} onShowFiles={onShowFiles} onOpenFile={layout === 'phone' ? openCapturedFile : openFile} onOpenComposer={goToComposer} />}
         renderFiles={(chrome) => <>
             {captured.comparison ? <CapturedComparisonFilesView activeReviewFile={activeReviewFile} comparison={captured.comparison} sessionId={props.sessionId}

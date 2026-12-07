@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { ScmComparisonBar, SCM_COMPARISON_ACTIONS_GAP_PX, ScmComparisonExplainToggle, ScmComparisonStartReview, ScmComparisonViewSwitch } from '@/components/sessions/files/comparison/ScmComparisonBar';
 import { ScmComparisonHeader } from '@/components/sessions/files/comparison/ScmComparisonHeader';
@@ -25,6 +26,7 @@ import { t } from '@/text';
 
 export type ScmReviewComparisonChrome = NonNullable<React.ComponentProps<typeof ChangedFilesReview>['comparisonChrome']>;
 const SHOW_FILES = 'walkthrough.files.show';
+const READ_IN_WALKTHROUGH = 'walkthrough.files.read_in_walkthrough';
 export type ScmReviewViewContext = Readonly<{
     layout: WalkthroughViewLayout;
     /**
@@ -34,6 +36,7 @@ export type ScmReviewViewContext = Readonly<{
      */
     renderBar: (actions?: React.ReactNode, sections?: readonly ScmComparisonMenuSection[], review?: React.ReactNode) => React.ReactNode;
     onShowFiles: () => void;
+    initialStopId?: string;
     /** Drawn inside a page that already names and heads the comparison (see `hosted`). */
     hosted?: boolean;
 }>;
@@ -155,17 +158,37 @@ export const WorkspaceScmReviewBody = React.memo(function WorkspaceScmReviewBody
         }
         props.onSelectView('files');
     }, [activeKey, props.onSelectView]);
-    const readInWalkthrough = React.useCallback(() => props.onSelectView('walkthrough'), [props.onSelectView]);
+    const comparisonKey = props.comparison ? scmComparisonKey(props.comparison) : null;
+    const [walkthroughLanding, setWalkthroughLanding] = React.useState<{ comparisonKey: string | null; stopId: string } | null>(null);
+    React.useEffect(() => {
+        if (props.view !== 'walkthrough') setWalkthroughLanding(null);
+    }, [props.view]);
+    const readInWalkthrough = React.useCallback((stopId: string) => {
+        setWalkthroughLanding({ comparisonKey, stopId });
+        props.onSelectView('walkthrough');
+    }, [comparisonKey, props.onSelectView]);
     // Explain's line captions: one pairing per comparison body, read by the notes and by each captioned file's code.
     const [captionFocus] = React.useState(createWalkthroughCaptionFocus);
     const captioned = props.explain && reading && reading.captionsByPath.size > 0 ? reading : null;
-    useWalkthroughCaptionCommands(captionFocus, props.view === 'files' && !props.filesState ? captioned?.captionsByPath ?? null : null);
+    const filesReady = props.view === 'files' && !props.filesState;
+    useWalkthroughCaptionCommands(captionFocus, filesReady ? captioned?.captionsByPath ?? null : null);
     useCurrentUiContextLocalCommands(props.view === 'walkthrough' && views.includes('files') ? [{
         key: SHOW_FILES,
         title: t('walkthrough.none.showFiles'),
         description: `${SHOW_FILES} — Show the active file in Files.`,
         invoke: showFiles,
-    }] : []);
+    }] : filesReady && props.explain && reading?.stops.length && views.includes('walkthrough') ? [{
+        key: READ_IN_WALKTHROUGH,
+        title: t('walkthrough.explain.readInWalkthrough'),
+        description: `${READ_IN_WALKTHROUGH} — Open a stop from Files Explain with {stopId: string} from the walkthrough.`,
+        invoke(input) {
+            if (!isJsonObject(input) || typeof input.stopId !== 'string') return false;
+            const stopId = input.stopId;
+            if (!reading.stops.some((stop) => stop.id === stopId)) return false;
+            readInWalkthrough(stopId);
+            return true;
+        },
+    }] : [], { contextKey: comparisonKey ?? undefined });
     const { chrome, renderBar, renderStateBar } = React.useMemo(() => {
         // An empty comparison says so once, in the review's own empty state: the bar and the stacked header
         // keep the scope's name but don't add "0 files" beside it.
@@ -272,7 +295,13 @@ export const WorkspaceScmReviewBody = React.memo(function WorkspaceScmReviewBody
         props.reviewDisabled, props.reviewDisabledReason, props.barMenuSection, props.barActions, props.barPanel,
         props.scopeDetail, props.changeCount, props.modelLabel, props.analysisMark, props.marksAvailable,
         props.marksPending, props.explain, props.explainEvidence, props.onExplainChange, props.onExplainDraft, props.rootPath, captioned, captionFocus]);
-    const context: ScmReviewViewContext = { layout: stacked ? 'phone' : rail ? 'wide' : 'narrow', renderBar, onShowFiles: showFiles, hosted };
+    const context: ScmReviewViewContext = {
+        layout: stacked ? 'phone' : rail ? 'wide' : 'narrow',
+        renderBar,
+        onShowFiles: showFiles,
+        initialStopId: walkthroughLanding && walkthroughLanding.comparisonKey === comparisonKey ? walkthroughLanding.stopId : undefined,
+        hosted,
+    };
     return <View style={{ flex: 1, minHeight: 0 }} onLayout={onLayout}>
         {stacked && props.hostSwitch ? <View style={HOST_SWITCH_STACKED_STYLE}>{props.hostSwitch}</View> : null}
         {props.view === 'walkthrough' ? props.renderWalkthrough(context)

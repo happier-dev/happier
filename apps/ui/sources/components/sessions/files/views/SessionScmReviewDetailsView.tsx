@@ -939,7 +939,7 @@ const SessionWorkingScmReviewDetailsView = React.memo(
                 barActions={reviewCommentsEnabled && (commentsOpen || (commentsCount ?? 0) > 0) ? <ReviewCommentsHeaderButton compact labels={commentsLabels} unresolvedCount={commentsCount}
           expanded={commentsOpen} onPress={toggleComments} testID="review-comments-session-trigger" /> : null}
         renderFiles={renderFiles}
-        renderWalkthrough={({ layout, renderBar, onShowFiles }) => (
+        renderWalkthrough={({ layout, renderBar, onShowFiles, initialStopId }) => (
           <SessionWalkthroughView
             sessionId={props.sessionId}
             scopeId={props.scopeId}
@@ -949,6 +949,7 @@ const SessionWorkingScmReviewDetailsView = React.memo(
             scopeLabel={scopeLabel}
             scopeDetail={scopeDetail}
             layout={layout}
+            initialStopId={initialStopId}
             active={props.active !== false}
             renderBar={renderBar}
             onShowFiles={onShowFiles}
