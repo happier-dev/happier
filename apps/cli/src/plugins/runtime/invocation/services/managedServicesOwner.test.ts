@@ -1,4 +1,5 @@
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
 import { materializeConfiguredExternalSessionSourceCandidates, resolveConfiguredExternalSessionSourceAtAdmission } from '@/session/external/configuredSourceMaterializer';
 import { PLUGIN_MANIFEST as OPENCODE_DISCOVERY_MANIFEST } from '@happier-dev/plugins-opencode/manifest';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol';
@@ -6362,10 +6363,21 @@ describe('managed-services SVC09 owner', () => {
         expect(harness.supervise).not.toHaveBeenCalled();
     });
 
-    it('cleans private files when establishment fails and does not disclose materialized secrets', async () => {
+    it.each([
+        { kind: 'untyped exception', typedCode: undefined },
+        { kind: 'typed Exec refusal', typedCode: 'plugin_exec_cwd_unavailable' },
+    ])('cleans private files after a $kind and projects only safe startup diagnostics', async ({ typedCode }) => {
         const harness = createHarness();
         const secret = 'must-not-escape';
-        harness.supervise.mockRejectedValueOnce(new Error(secret));
+        const privatePath = '/private/session-one/config';
+        const underlying = new Error(secret);
+        // The supervisor receives the Exec owner's refusal when cwd resolution fails.
+        harness.supervise.mockRejectedValueOnce(typedCode ? new PluginError({
+            code: typedCode,
+            message: secret,
+            details: { cwd: privatePath },
+            failureCause: projectActionFailureCauseV1(underlying, 'exec.prepare'),
+        }, { cause: underlying }) : underlying);
         const releaseFiles = vi.fn(async () => undefined);
         const services = harness.owner.bindScope(harness.scope, exec, {
             connectedAccounts: createConnectedAccounts(vi.fn(async () => Object.freeze({
@@ -6413,7 +6425,11 @@ describe('managed-services SVC09 owner', () => {
         expect(failure).toMatchObject({
             code: 'plugin_managed_service_establishment_failed',
         });
-        expect(String((failure as Error).message)).not.toContain(secret);
+        const attempt = readSessionRuntimeFailureCause(failure, 'client_start');
+        expect(attempt?.actionCause?.errorCode).toBe(typedCode ?? null);
+        expect(attempt?.providerErrorCode).toBe(typedCode);
+        expect(JSON.stringify({ failure, attempt })).not.toContain(secret);
+        expect(JSON.stringify({ failure, attempt })).not.toContain(privatePath);
         expect(releaseFiles).toHaveBeenCalledTimes(1);
     });
 

@@ -8,7 +8,7 @@ import { realpath } from 'node:fs/promises';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import { isDeepStrictEqual } from 'node:util';
 import { createEnvironmentServiceRecovery } from './environmentServiceRecovery';
-import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectActionFailureCauseV1, readActionErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentServiceExportV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { bindManagedWorkloadsForHost, type ManagedWorkloadAdmissionForHost } from './managedWorkloads';
 import { fetchWithCredentialRedirectRefusal, CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
@@ -399,15 +399,22 @@ function fail(code: string, message: string, options?: ErrorOptions): never {
 }
 
 function sanitizedManagedServiceFailure(error: unknown, phase: string): PluginError {
-    const failureCause = projectActionFailureCauseV1(error, phase);
+    const establishmentCode = 'plugin_managed_service_establishment_failed';
+    const pluginError = isPluginError(error) ? error : null;
+    const declaredCode = pluginError?.code === establishmentCode ? null : readActionErrorCodeV1(pluginError);
+    const projectedCause = projectActionFailureCauseV1(error, phase);
+    // An authored diagnostic may have no native code while its typed refusal still does.
+    const failureCause = projectedCause.errorCode === null && declaredCode !== null
+        ? { ...projectedCause, errorCode: declaredCode }
+        : projectedCause;
     // Summarize only classified facts: exception prose, details and environment may contain credentials.
     const cause = new PluginError({
-        code: isPluginError(error) ? error.code : failureCause.errorCode ?? 'plugin_managed_service_establishment_failed',
+        code: declaredCode ?? failureCause.errorCode ?? establishmentCode,
         message: `${failureCause.errorClass}: ${failureCause.errorCode ?? 'Managed service operation failed'}`,
-        ...(isPluginError(error) ? { retryable: error.retryable } : {}),
+        ...(pluginError ? { retryable: pluginError.retryable } : {}),
         failureCause,
     });
-    return new PluginError({ code: 'plugin_managed_service_establishment_failed',
+    return new PluginError({ code: establishmentCode,
         message: 'Managed service establishment failed', failureCause }, { cause });
 }
 
