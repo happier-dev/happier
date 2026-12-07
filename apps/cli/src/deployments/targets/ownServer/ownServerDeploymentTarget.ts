@@ -71,6 +71,7 @@ export type OwnServerDeploymentMemberReviewRequest = Readonly<{
 export type OwnServerDeploymentRetentionRequest = Readonly<{
     request: OwnServerDeploymentRequest; machineId: string; installationId: string;
     settledTargetLinkRevision: number; settledDeploymentRevision: number; activeDeploymentId: string;
+    settled?: Readonly<{ environment: DeploymentEnvironmentDetailV1; receipt: DeploymentReceiptDetailV1 }>;
 }>;
 /** The admitted rollout lends its current-U native result to the ingress owner.
  * Final receipt settlement remains the sole membership commit. */

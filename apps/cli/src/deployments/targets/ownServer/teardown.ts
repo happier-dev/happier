@@ -50,10 +50,16 @@ const unsupported = (reason: DeploymentTeardownRefusalDetailsV1['reason'], remed
 const inventory = (environmentId: string, machineId: string) => [{ id: environmentId, kind: 'workload' as const,
     machineId, ownership: 'owned' as const, disposition: 'remove' as const }];
 type NativeRuntime = Awaited<ReturnType<NonNullable<OwnServerDeploymentTargetHostInput['runtime']['acquireTeardownReview']>>>;
-function nativeRunner(runtime: NativeRuntime, context: ActionExecutorContext) {
+function createNativeDockerResolver(runtime: NativeRuntime) {
+    let resolvedTool: Promise<Awaited<ReturnType<NativeRuntime['exec']['systemTools']['resolve']>>> | undefined;
+    return () => (resolvedTool ??= runtime.exec.systemTools.resolve({
+        toolId: 'docker', purpose: 'deployment-teardown', cwd: runtime.deploymentRoot,
+    }));
+}
+function nativeRunner(runtime: NativeRuntime, context: ActionExecutorContext, resolveDocker = createNativeDockerResolver(runtime)) {
     return async (args: readonly string[]) => {
         await runtime.assertCurrent();
-        const tool = await runtime.exec.systemTools.resolve({ toolId: 'docker', purpose: 'deployment-teardown', cwd: runtime.deploymentRoot });
+        const tool = await resolveDocker();
         const launch = await authorizePluginExecLaunchForHost(runtime.exec, { executable: tool.executable, args, cwd: runtime.deploymentRoot }, { agentIsolation: null });
         try {
             await launch.recheckInputs?.();
@@ -183,7 +189,8 @@ export function createOwnServerTeardownForHost(host: Host) {
         if (!member) throw createActionExecuteFailureError({ ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' });
         const runtime = await host.runtime.acquireTeardown!({ request, ...member }, async () => {});
         try {
-            const run = nativeRunner(runtime, request.context);
+            const resolveDocker = createNativeDockerResolver(runtime);
+            const run = nativeRunner(runtime, request.context, resolveDocker);
             type BoundaryRequest = Parameters<DeploymentTeardownBoundary['observe']>[0];
             const removesImages = (operation: BoundaryRequest) => request.input.removeEnvironment === true && operation.step === 'removeTarget';
             const readImages = () => readNativeComposeDeploymentImageReferences(identity.environmentInstanceId, run);
@@ -226,20 +233,24 @@ export function createOwnServerTeardownForHost(host: Host) {
                     // complete history of a sole, never-deployed link proves it empty;
                     // a missing Docker executable alone cannot prove absence.
                     if (!mayHaveWorkload) return proved();
+                    const [containers, networks] = await Promise.all([
+                        run(['ps', '--all', '--no-trunc', '--filter', 'label=com.docker.compose.project',
+                            '--format', '{{.ID}} {{.Label "com.docker.compose.project"}}']),
+                        run(['network', 'ls', '--no-trunc', '--filter', 'label=com.docker.compose.project',
+                            '--format', '{{.ID}}\t{{.Label "com.docker.compose.project"}}']),
+                    ]);
+                    if (containers.exitCode !== 0) return { kind: 'unknown', reason: 'observation_unavailable' };
+                    for (const line of containers.stdout.trim().split(/\r?\n/u).filter(Boolean)) {
+                        const separator = line.indexOf(' ');
+                        if (separator < 0) continue;
+                        const project = line.slice(separator + 1).trim();
+                        if (projects.has(project)) return { kind: 'needed' };
+                    }
+                    if (networks.exitCode !== 0) return { kind: 'unknown', reason: 'network_observation_unavailable' };
                     const networkIds = new Set<string>();
-                    const projectObservations = await Promise.all([...projects].map(async project => {
-                        const [result, networks] = await Promise.all([
-                            run(['ps', '--all', '--no-trunc', '--filter', `label=com.docker.compose.project=${project}`, '--format', '{{.ID}}']),
-                            run(['network', 'ls', '--no-trunc', '--filter',
-                                `label=com.docker.compose.project=${project}`, '--format', '{{.ID}}']),
-                        ]);
-                        return { result, networks };
-                    }));
-                    for (const { result, networks } of projectObservations) {
-                        if (result.exitCode !== 0) return { kind: 'unknown', reason: 'observation_unavailable' };
-                        if (result.stdout.trim()) return { kind: 'needed' };
-                        if (networks.exitCode !== 0) return { kind: 'unknown', reason: 'network_observation_unavailable' };
-                        for (const id of networks.stdout.trim().split(/\r?\n/u).filter(Boolean)) networkIds.add(id);
+                    for (const line of networks.stdout.trim().split(/\r?\n/u).filter(Boolean)) {
+                        const [id, project] = line.split('\t');
+                        if (id && project && projects.has(project)) networkIds.add(id);
                         if (networkIds.size > 1) return { kind: 'needed' };
                     }
                     const networkStates = await Promise.all([...networkIds].map(networkId =>
@@ -264,7 +275,7 @@ export function createOwnServerTeardownForHost(host: Host) {
             const boundary: DeploymentTeardownBoundary = {
                 observe,
                 async execute(operation) {
-                    const tool = await runtime.exec.systemTools.resolve({ toolId: 'docker', purpose: 'deployment-teardown', cwd: runtime.deploymentRoot });
+                    const tool = await resolveDocker();
                     const launch = await authorizePluginExecLaunchForHost(runtime.exec, { executable: tool.executable, args: [], cwd: runtime.deploymentRoot }, { agentIsolation: null });
                     let engine;
                     try {
@@ -278,16 +289,21 @@ export function createOwnServerTeardownForHost(host: Host) {
                         keys, settleNative: runtime.settleNative }, async () => {
                         let undoExpectedStop: (() => void) | undefined;
                         try {
-                            const listedProjects = await Promise.all([...projects].map(async project => ({
-                                project,
-                                listed: await run(['ps', '--all', '--no-trunc', '--filter', `label=com.docker.compose.project=${project}`, '--format', '{{.ID}}']),
-                            })));
-                            const withContainers: Array<{ project: string; ids: string[] }> = [];
-                            for (const { project, listed } of listedProjects) {
-                                if (listed.exitCode !== 0) return { kind: 'unknown' as const, reason: 'observation_unavailable' };
-                                const ids = listed.stdout.trim() ? listed.stdout.trim().split('\n') : [];
-                                if (ids.length) withContainers.push({ project, ids });
+                            const listed = await run(['ps', '--all', '--no-trunc', '--filter', 'label=com.docker.compose.project',
+                                '--format', '{{.ID}} {{.Label "com.docker.compose.project"}}']);
+                            if (listed.exitCode !== 0) return { kind: 'unknown' as const, reason: 'observation_unavailable' };
+                            const byProject = new Map<string, string[]>();
+                            for (const line of listed.stdout.trim().split(/\r?\n/u).filter(Boolean)) {
+                                const separator = line.indexOf(' ');
+                                if (separator < 0) continue;
+                                const id = line.slice(0, separator);
+                                const project = line.slice(separator + 1).trim();
+                                if (!id || !projects.has(project)) continue;
+                                const ids = byProject.get(project) ?? [];
+                                ids.push(id);
+                                byProject.set(project, ids);
                             }
+                            const withContainers = [...byProject.entries()].map(([project, ids]) => ({ project, ids }));
                             if (withContainers.length) {
                                 undoExpectedStop ??= await runtime.expectEnvironmentStop({
                                     homeServerIdentityId: identity.homeServerIdentityId, environmentId: operation.environmentId,

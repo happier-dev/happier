@@ -7,19 +7,24 @@ export async function removeUnusedNativeComposeNetworks(input: Readonly<{
     run(args: readonly string[]): Promise<Readonly<{ exitCode: number | null; stdout: string; stderr?: string }>>;
 }>): Promise<string | null> {
     const networkIds = new Set<string>();
-    const format = input.retainedNetworkNames ? '{{.ID}}\t{{.Name}}' : '{{.ID}}';
-    const listedProjects = await Promise.all(input.projects.map(project =>
-        input.run(['network', 'ls', '--no-trunc', '--filter',
-            `label=com.docker.compose.project=${project}`, '--format', format])));
-    for (const networks of listedProjects) {
-        if (networks.exitCode !== 0) return 'network_observation_unavailable';
-        for (const row of networks.stdout.trim().split('\n').filter(Boolean)) {
-            const [id, name] = row.split('\t');
-            if (!id || input.retainedNetworkNames && !name) return 'network_observation_unavailable';
-            // An external declaration can reference a native network by ID.
-            if (name && (input.retainedNetworkNames?.has(name) || input.retainedNetworkNames?.has(id))) continue;
-            networkIds.add(id);
-        }
+    const projectSet = new Set(input.projects);
+    if (!projectSet.size) return null;
+    const format = input.retainedNetworkNames
+        ? '{{.ID}}\t{{.Name}}\t{{.Label "com.docker.compose.project"}}'
+        : '{{.ID}}\t{{.Label "com.docker.compose.project"}}';
+    const networks = await input.run(['network', 'ls', '--no-trunc', '--filter',
+        'label=com.docker.compose.project', '--format', format]);
+    if (networks.exitCode !== 0) return 'network_observation_unavailable';
+    for (const row of networks.stdout.trim().split(/\r?\n/u).filter(Boolean)) {
+        const parts = row.split('\t');
+        const id = parts[0];
+        const name = input.retainedNetworkNames ? parts[1] : undefined;
+        const project = input.retainedNetworkNames ? parts[2] : parts[1];
+        if (!id || (input.retainedNetworkNames && !name)) return 'network_observation_unavailable';
+        if (!project || !projectSet.has(project)) continue;
+        // An external declaration can reference a native network by ID.
+        if (name && (input.retainedNetworkNames?.has(name) || input.retainedNetworkNames?.has(id))) continue;
+        networkIds.add(id);
     }
     if (!networkIds.size) return null;
     const detached = await disconnectNativeCaddyNetworks({ networkIds: [...networkIds], onlyUnused: true }, {

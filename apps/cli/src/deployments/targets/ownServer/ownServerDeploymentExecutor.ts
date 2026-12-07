@@ -8,7 +8,7 @@ import { resolveDeploymentRestoreCaptureV1, type DeploymentRestoreResolvedCaptur
 import type { DeploymentChildExecutionProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { join } from 'node:path';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { DeploymentOwnServerContentV1Schema, OwnServerDeploymentInputBasisV1Schema, getDeploymentTargetLinkLineageV1, environmentSecretBindingIdentityV1 } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentOwnServerContentV1Schema, OwnServerDeploymentInputBasisV1Schema, getDeploymentTargetLinkLineageV1, environmentSecretBindingIdentityV1, isDeploymentSettledV1 } from '@happier-dev/deployments/contracts/v1';
 import { projectDeploymentReceiptFactsV1 } from '@happier-dev/deployments';
 import { DeploymentReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import type { DeploymentEnvironmentDetailV1, OwnServerDeploymentInputBasisV1, OwnServerDeploymentRuntimeProjectionV1, DeploymentMachineResultV1 } from '@happier-dev/deployments/contracts/v1';
@@ -681,7 +681,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             if (!host.readBuildHistory) refuse('unsupported_action');
             const receipts = new Map<string, OwnServerDeploymentReceipt>();
             for await (const receipt of host.readBuildHistory!({ environmentId: input.environmentId, targetLinkId: input.targetLinkId,
-                environment: snapshot.environment, context })) {
+                environment: snapshot.environment, context, skip: header => isDeploymentSettledV1(header.state) })) {
                 receipts.set(receipt.deployment.id, receipt);
             }
             const protectedSnapshotIds = new Set(request.protectedSnapshotIds);
@@ -1833,7 +1833,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         const cleanedMembers = await Promise.allSettled([...placements.values()].map(async member => {
                             const child = { request, machineId: member.machineId, installationId: member.installationId,
                                 settledTargetLinkRevision: link.revision, settledDeploymentRevision: receipt.deployment.revision,
-                                activeDeploymentId };
+                                activeDeploymentId,
+                                ...(member.machineId === host.machineId ? { settled: { environment, receipt } } : {}) };
                             return host.dispatchRetention ? await host.dispatchRetention(child) : await retain(child);
                         }));
                         for (const cleaned of cleanedMembers) {

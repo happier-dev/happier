@@ -179,7 +179,7 @@ it('removes only owned orphaned happier-relay containers attached to the Environ
         run: async args => {
             calls.push([...args]);
             if (args[0] === 'network' && args[1] === 'ls') {
-                return { exitCode: 0, stdout: 'net-1\n', stderr: '' };
+                return { exitCode: 0, stdout: 'net-1\thappier-env-1\nnet-foreign\tother-env\n', stderr: '' };
             }
             if (args[0] === 'container' && args[1] === 'ls') {
                 return {

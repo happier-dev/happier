@@ -317,7 +317,13 @@ else if (args[0] === 'container' && args[1] === 'ls' && args.includes('label=dev
 } else if (args[0] === 'container' && args[1] === 'inspect' && args.at(-1) === state.nativeCaddy?.Id) {
     write([state.nativeCaddy]);
 } else if (args[0] === 'container' && args[1] === 'ls' && args.some(arg => arg.startsWith('name=^/happier-cloudflared-'))) {
-    write(state.nativeCloudflare ? JSON.stringify(state.nativeCloudflare.Id)+'\n' : '');
+    const connector = state.nativeCloudflare;
+    if (connector) {
+        const format = args[args.indexOf('--format') + 1];
+        if (format === '{{json .ID}}') write(JSON.stringify(connector.Id)+'\n');
+        else if (format === '{{json .Names}}') write(JSON.stringify(connector.Name.slice(1))+'\n');
+        else throw new Error('unexpected fixture connector inventory format');
+    }
 } else if (args[0] === 'container' && args[1] === 'inspect' && args.at(-1) === state.nativeCloudflare?.Id) {
     write([state.nativeCloudflare]);
 } else if (args[0] === 'container' && args[1] === 'stop' && args.at(-1) === state.nativeCloudflare?.Id) {
@@ -862,7 +868,16 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
         const separator = label.indexOf('=');
         return separator < 0 ? Object.hasOwn(row.Labels, label)
             : row.Labels[label.slice(0, separator)] === label.slice(separator + 1);
-    })).map(row => args.includes('{{.ID}}\t{{.Name}}') ? row.Id + '\t' + row.Name : row.Id).join('\n'));
+    })).map(row => {
+        const format = args.includes('--format') ? args[args.indexOf('--format') + 1] : '';
+        if (format === '{{.ID}}\t{{.Name}}\t{{.Label "com.docker.compose.project"}}') {
+            return row.Id + '\t' + row.Name + '\t' + (row.Labels['com.docker.compose.project'] ?? '');
+        }
+        if (format === '{{.ID}}\t{{.Label "com.docker.compose.project"}}') {
+            return row.Id + '\t' + (row.Labels['com.docker.compose.project'] ?? '');
+        }
+        return format === '{{.ID}}\t{{.Name}}' ? row.Id + '\t' + row.Name : row.Id;
+    }).join('\n'));
 } else if (args[0] === 'network' && args[1] === 'connect') {
     const network = state.networks.find(row => row.Id === args[2] || row.Name === args[2]);
     const caddy = state.nativeCaddy;

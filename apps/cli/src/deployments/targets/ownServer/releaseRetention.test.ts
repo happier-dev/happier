@@ -503,3 +503,66 @@ it('admits the root once while pruning 50 manifest leaves', async () => {
         } finally { fingerprint.mockRestore(); }
     } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+it('reuses forwarded settled environment and receipt and skips off-lineage and teardown receipts in history', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-release-reuse-'));
+    const originalHome = Object.getOwnPropertyDescriptor(configuration, 'happyHomeDir')!;
+    const originalSettingsFile = Object.getOwnPropertyDescriptor(configuration, 'settingsFile')!;
+    try {
+        Object.defineProperty(configuration, 'happyHomeDir', { configurable: true, value: root });
+        Object.defineProperty(configuration, 'settingsFile', { configurable: true, value: join(root, 'settings.json') });
+        const profile = await addServerProfile({ name: 'home', serverUrl: 'https://home.test', webappUrl: 'https://home.test' });
+        await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: profile.id, observation: 'exact', descriptor: {
+            v: 1, homeServerIdentityId: 'srv_retention_reuse', canonicalServerUrl: profile.serverUrl, revision: 1,
+            endpoints: [{ kind: 'https', url: profile.serverUrl }],
+        } });
+        const { environment, link, receipt } = retentionRecords();
+        const deploymentId = 'release-current';
+        receipt.deployment = { ...receipt.deployment, id: deploymentId, environmentId: environment.environment.id, targetLinkId: link.id };
+        link.activeDeploymentId = deploymentId;
+        const readEnvironment = vi.fn(async () => structuredClone(environment));
+        const readReceipt = vi.fn(async () => structuredClone(receipt));
+        let observedSkip: ((header: typeof receipt.deployment) => boolean) | undefined;
+        const host: OwnServerDeploymentTargetHostInput = {
+            credentials: { token: 'unused', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'https://home.test', machineId: 'machine-a',
+            readEnvironment,
+            readReceipt,
+            async readRetentionHeaders() { return { environment: environment.environment, deployment: receipt.deployment, link }; },
+            async *readBuildHistory(request) {
+                observedSkip = request.skip;
+                yield structuredClone(receipt);
+            },
+            async writeTransition() { throw new Error('unused'); },
+            runtime: {
+                async acquire() { throw new Error('unused'); },
+                async acquireRetention() { throw new Error('nothing expired'); },
+            },
+        };
+        const retention = createOwnServerSourceRetention(host);
+        const request: OwnServerDeploymentRequest = { actionId: 'deployments.deploy',
+            input: { serverId: 'home', environmentId: environment.environment.id, targetLinkId: link.id,
+                expectedRevision: environment.environment.revision, expectedTargetLinkRevision: link.revision,
+                requestKey: receipt.deployment.requestKey, contentArtifactId: receipt.deployment.contentArtifactId,
+                contentHeaderVersion: receipt.deployment.contentHeaderVersion, contentBodyVersion: receipt.deployment.contentBodyVersion },
+            receipt: { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
+                deploymentId, deploymentRevision: receipt.deployment.revision, state: 'succeeded' },
+            context: {} };
+        const result = await retention.retain({
+            request, machineId: 'machine-a', installationId: 'installation-a',
+            settledTargetLinkRevision: link.revision, settledDeploymentRevision: receipt.deployment.revision,
+            activeDeploymentId: deploymentId,
+            settled: { environment, receipt },
+        } as never);
+        expect(result).toMatchObject({ ok: true });
+        expect(readEnvironment).not.toHaveBeenCalled();
+        expect(readReceipt).not.toHaveBeenCalled();
+        expect(observedSkip).toBeTypeOf('function');
+        expect(observedSkip!({ ...receipt.deployment, operation: 'teardown' })).toBe(true);
+        expect(observedSkip!({ ...receipt.deployment, targetLinkId: 'unrelated-link' })).toBe(true);
+        expect(observedSkip!(receipt.deployment)).toBe(false);
+    } finally {
+        Object.defineProperty(configuration, 'happyHomeDir', originalHome);
+        Object.defineProperty(configuration, 'settingsFile', originalSettingsFile);
+        await rm(root, { recursive: true, force: true });
+    }
+});

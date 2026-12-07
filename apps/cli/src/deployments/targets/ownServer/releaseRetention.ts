@@ -2,6 +2,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import type { DeploymentNativeCleanupWarningV1 } from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
 import { lstat, readdir, realpath, rmdir } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { isDeploymentSettledV1, getDeploymentTargetLinkLineageV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1, type DeploymentReceiptHeaderV1, type DeploymentImageV1, type DeploymentTargetLinkHeaderV1, type OwnServerDeploymentImageArchiveV1, type OwnServerDeploymentSourceV1 } from '@happier-dev/deployments/contracts/v1';
 import { deriveDeploymentMemberVersionsV1, selectDeploymentRetainedPreviousV1 } from '@happier-dev/deployments';
 import { authorizePluginExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
@@ -234,6 +235,7 @@ export async function pruneOwnServerDeploymentSource(input: Readonly<{
     };
     const unchanged = await createDeploymentManifestInputReader({ rootPath: physical, manifest: source.manifestEntries, followSourceSymlinks: false });
     const removed: string[] = [], kept: string[] = [], directories: string[] = [];
+    const leaves: Array<{ relativePath: string; selected: string }> = [];
     for (const entry of source.manifestEntries) {
         input.signal?.throwIfAborted();
         const selected = resolveContainedWorkspaceMaterializationPath({ workspaceRoot: physical, candidatePath: entry.relativePath,
@@ -242,16 +244,20 @@ export async function pruneOwnServerDeploymentSource(input: Readonly<{
             directories.push(selected);
             continue;
         }
+        leaves.push({ relativePath: entry.relativePath, selected });
+    }
+    const leafOutcomes = await mapWithConcurrency(leaves, 16, async ({ relativePath, selected }) => {
+        input.signal?.throwIfAborted();
         if (input.nativeBindSources.some(mount => within(mount, selected) || within(selected, mount))) {
-            kept.push(entry.relativePath); continue;
+            return { outcome: 'kept' as const, relativePath };
         }
         try {
             // Changed ancestors cannot redirect an admitted entry, even to a
             // different unchanged file within the same source root.
             const unchangedLeaf = async () => await realpath(dirname(selected)) === dirname(selected) && await unchanged(selected);
-            if (await realpath(dirname(selected)) !== dirname(selected)) { kept.push(entry.relativePath); continue; }
+            if (await realpath(dirname(selected)) !== dirname(selected)) return { outcome: 'kept' as const, relativePath };
             const identity = await readStoragePathIdentity(selected);
-            if (identity.kind !== 'file' && identity.kind !== 'symlink') { kept.push(entry.relativePath); continue; }
+            if (identity.kind !== 'file' && identity.kind !== 'symlink') return { outcome: 'kept' as const, relativePath };
             await removeStoragePath(selected, { allowedRoot: physical, expectedIdentity: identity, async beforeEffect() {
                 await assertLocalRoot();
                 // In-place edits retain the inode. Verify the manifest bytes
@@ -259,14 +265,18 @@ export async function pruneOwnServerDeploymentSource(input: Readonly<{
                 if (!await unchangedLeaf()) refuse('changed_since_review');
                 input.signal?.throwIfAborted();
             } });
-            removed.push(entry.relativePath);
+            return { outcome: 'removed' as const, relativePath };
         } catch (error) {
-            if (absent(error)) continue;
+            if (absent(error)) return { outcome: 'absent' as const, relativePath };
             if (error !== null && typeof error === 'object' && 'code' in error && error.code === 'changed_since_review') {
-                kept.push(entry.relativePath); continue;
+                return { outcome: 'kept' as const, relativePath };
             }
             throw error;
         }
+    }, { signal: input.signal });
+    for (const entry of leafOutcomes) {
+        if (entry.outcome === 'removed') removed.push(entry.relativePath);
+        else if (entry.outcome === 'kept') kept.push(entry.relativePath);
     }
     const log = input.operationLog;
     if (log && source.role === 'runtime' && !source.restorationForDeploymentId
@@ -287,10 +297,12 @@ export async function pruneOwnServerDeploymentSource(input: Readonly<{
 export function createOwnServerSourceRetention(host: OwnServerDeploymentTargetHostInput) {
     const read = async (input: OwnServerDeploymentRetentionRequest) => {
         const { request } = input;
-        const [environment, receipt] = await Promise.all([
-            host.readEnvironment({ environmentId: request.input.environmentId, context: request.context }),
-            host.readReceipt({ environmentId: request.input.environmentId, deploymentId: request.receipt.deploymentId, context: request.context }),
-        ]);
+        const [environment, receipt] = input.settled
+            ? [input.settled.environment, input.settled.receipt]
+            : await Promise.all([
+                host.readEnvironment({ environmentId: request.input.environmentId, context: request.context }),
+                host.readReceipt({ environmentId: request.input.environmentId, deploymentId: request.receipt.deploymentId, context: request.context }),
+            ]);
         const link = environment.targetLinks.find(value => value.targetLink.id === request.input.targetLinkId)?.targetLink;
         if (!link || link.activeDeploymentId !== input.activeDeploymentId) refuse('deployment_conflict');
         return { environment, receipt, link };
@@ -309,7 +321,9 @@ export function createOwnServerSourceRetention(host: OwnServerDeploymentTargetHo
         const liveReferences = createDeploymentLiveReferencesForHost();
         const lineage = getDeploymentTargetLinkLineageV1(snapshot.link, snapshot.environment.targetLinks.map(value => value.targetLink));
         for await (const receipt of host.readBuildHistory({ environmentId: input.request.input.environmentId,
-            targetLinkId: snapshot.link.id, environment: snapshot.environment, context: input.request.context, liveReferences })) {
+            targetLinkId: snapshot.link.id, environment: snapshot.environment, context: input.request.context, liveReferences,
+            skip: header => header.environmentId !== input.request.input.environmentId
+                || !lineage.has(header.targetLinkId) || header.operation === 'teardown' })) {
             if (receipt.deployment.environmentId === input.request.input.environmentId && lineage.has(receipt.deployment.targetLinkId)) history.push(receipt);
         }
         const expired = projectOwnServerDeploymentRetention({ ...snapshot, serverId: homeServerIdentityId, receipts: history, liveReferences });
@@ -330,9 +344,13 @@ export function createOwnServerSourceRetention(host: OwnServerDeploymentTargetHo
         if (sources.length || logs.length || archives.length || retiredProjects.size || retiredImageReferences.size) {
             const runtime = await host.runtime.acquireRetention(input, recheck);
             try {
+                let resolvedDocker: Promise<Awaited<ReturnType<typeof runtime.exec.systemTools.resolve>>> | undefined;
+                const resolveDocker = () => (resolvedDocker ??= runtime.exec.systemTools.resolve({
+                    toolId: 'docker', purpose: 'deployment-source-retention', cwd: runtime.deploymentRoot,
+                }));
                 const run = async (args: readonly string[]) => {
                     await runtime.assertCurrent();
-                    const tool = await runtime.exec.systemTools.resolve({ toolId: 'docker', purpose: 'deployment-source-retention', cwd: runtime.deploymentRoot });
+                    const tool = await resolveDocker();
                     const launch = await authorizePluginExecLaunchForHost(runtime.exec, { executable: tool.executable, args, cwd: runtime.deploymentRoot }, { agentIsolation: null });
                     try {
                         await launch.recheckInputs?.();
@@ -340,7 +358,7 @@ export function createOwnServerSourceRetention(host: OwnServerDeploymentTargetHo
                             ...(input.request.context.signal ? { signal: input.request.context.signal } : {}) });
                     } finally { await launch.release(); }
                 };
-                const tool = await runtime.exec.systemTools.resolve({ toolId: 'docker', purpose: 'deployment-source-retention', cwd: runtime.deploymentRoot });
+                const tool = await resolveDocker();
                 const launch = await authorizePluginExecLaunchForHost(runtime.exec, { executable: tool.executable, args: [], cwd: runtime.deploymentRoot }, { agentIsolation: null });
                 let engine;
                 try {
@@ -359,14 +377,14 @@ export function createOwnServerSourceRetention(host: OwnServerDeploymentTargetHo
                             : await removeNativeComposeDeploymentImageReferences(present.filter(reference => retiredImageReferences.has(reference)), run);
                         if (imageWarning) warnings.add(imageWarning);
                     }
-                    for (const archive of archives) {
+                    await mapWithConcurrency(archives, 4, async archive => {
                         try {
                             await retireOwnServerImageArchiveForHost({ archive, deploymentRoot: runtime.deploymentRoot,
                                 environmentInstanceId, environmentId: snapshot.environment.environment.id, assertCurrent: runtime.assertCurrent });
                         } catch (error) {
                             if (!absent(error)) warnings.add('image_archive_removal_failed');
                         }
-                    }
+                    }, { signal: input.request.context.signal });
                     const nativeBindSources = sources.length || logs.length
                         ? await createNativeComposeIncumbentBindReader({ projectName: '', run }).bindSources() : [];
                     for (const source of sources) {

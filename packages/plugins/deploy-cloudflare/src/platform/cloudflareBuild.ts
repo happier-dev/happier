@@ -40,26 +40,40 @@ export async function runCloudflareBuild<T>(input: CloudflareBuildInput, context
   }
 }
 
+const EXCLUDED_STAGE_NAMES = new Set(['.git', '.wrangler', 'node_modules', '.npmrc', '.yarnrc', '.yarnrc.yml', '.env']);
+
+function isAllowedStagePath(path: string): boolean {
+  const name = basename(path);
+  return !EXCLUDED_STAGE_NAMES.has(name)
+    && !name.startsWith('.env.') && name !== '.dev.vars' && !name.startsWith('.dev.vars.')
+    && !name.startsWith('.happier-pages-') && !name.startsWith('.happier-workers-');
+}
+
 async function buildInContainer<T>(input: CloudflareBuildInput, context: CloudflareBuildContext,
   product: 'pages' | 'workers', program: string, readOutput: (scratchRoot: string) => Promise<T>): Promise<T> {
   context.signal.throwIfAborted();
-  const tool = await context.exec.systemTools.resolve({ toolId: 'docker', purpose: `Prepare the reviewed Cloudflare ${product} build`,
-    cwd: input.rootPath, signal: context.signal });
-  const scratch = await createHappierTempDir({ purpose: `happier-${product}`, root: input.rootPath });
-  const project = join(scratch, 'project');
-  await mkdir(project);
-  const allowed = async (path: string) => {
-    const name = basename(path);
-    return !['.git', '.wrangler', 'node_modules', '.npmrc', '.yarnrc', '.yarnrc.yml', '.env'].includes(name)
-      && !name.startsWith('.env.') && name !== '.dev.vars' && !name.startsWith('.dev.vars.')
-      && !name.startsWith('.happier-pages-') && !name.startsWith('.happier-workers-');
+  const stageProject = async () => {
+    const scratch = await createHappierTempDir({ purpose: `happier-${product}`, root: input.rootPath });
+    const project = join(scratch, 'project');
+    await mkdir(project);
+    const tempNamespace = basename(dirname(scratch));
+    const entries = (await readdir(input.rootPath)).filter(name => name !== tempNamespace && isAllowedStagePath(join(input.rootPath, name)));
+    const concurrency = Math.min(8, entries.length);
+    let nextIndex = 0;
+    await Promise.all(Array.from({ length: concurrency }, async () => {
+      while (nextIndex < entries.length) {
+        const name = entries[nextIndex++]!;
+        context.signal.throwIfAborted();
+        await cp(join(input.rootPath, name), join(project, name), { recursive: true, filter: isAllowedStagePath, verbatimSymlinks: true });
+      }
+    }));
+    return scratch;
   };
-  const tempNamespace = basename(dirname(scratch));
-  for (const name of await readdir(input.rootPath)) {
-    if (name === tempNamespace) continue;
-    const source = join(input.rootPath, name);
-    if (await allowed(source)) await cp(source, join(project, name), { recursive: true, filter: allowed, verbatimSymlinks: true });
-  }
+  const [tool, scratch] = await Promise.all([
+    context.exec.systemTools.resolve({ toolId: 'docker', purpose: `Prepare the reviewed Cloudflare ${product} build`,
+      cwd: input.rootPath, signal: context.signal }),
+    stageProject(),
+  ]);
   context.signal.throwIfAborted();
   const owner = await stat(scratch);
   const process = await context.exec.spawn({ executable: tool.executable, cwd: input.rootPath,

@@ -77,11 +77,16 @@ export async function removeOrphanedPrivateServiceRelaysForProjects(input: Reado
     run: (args: readonly string[]) => Promise<Readonly<{ exitCode: number | null; stdout: string; stderr: string }>>;
 }>): Promise<void> {
     const networkIds = new Set<string>();
-    const networkLists = await Promise.all(input.projects.map(project =>
-        input.run(['network', 'ls', '--quiet', '--no-trunc', '--filter', `label=com.docker.compose.project=${project}`]).catch(() => null)));
-    for (const listed of networkLists) {
-        if (!listed || listed.exitCode !== 0) continue;
-        for (const id of listed.stdout.split(/\r?\n/u).map(line => line.trim()).filter(Boolean)) networkIds.add(id);
+    const projectSet = new Set(input.projects);
+    const listed = projectSet.size
+        ? await input.run(['network', 'ls', '--no-trunc', '--filter', 'label=com.docker.compose.project',
+            '--format', '{{.ID}}\t{{.Label "com.docker.compose.project"}}']).catch(() => null)
+        : null;
+    if (listed && listed.exitCode === 0) {
+        for (const row of listed.stdout.split(/\r?\n/u).map(line => line.trim()).filter(Boolean)) {
+            const [id, project] = row.split('\t');
+            if (id && project && projectSet.has(project)) networkIds.add(id);
+        }
     }
     const containerLists = await Promise.all([...networkIds].map(networkId =>
         input.run(['container', 'ls', '--all', '--no-trunc', '--filter', `network=${networkId}`,
