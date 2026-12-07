@@ -1,4 +1,4 @@
-import { readCurrentSessionPublicationAudienceInTx } from "@/app/session/access/sessionRecipients";
+import { readCurrentSessionPublicationAudienceInTx, type CurrentSessionRecipientSessionRow } from "@/app/session/access/sessionRecipients";
 import {
     isFiniteSessionTranscriptPublicationRecipient,
     loadSessionTranscriptPublication,
@@ -52,8 +52,10 @@ export async function markSessionProjectionRecipientsChanged(params: {
     /** Only canonical receiver lifecycle/presence writers mark an availability event. */
     followReceiverAvailabilityChanged?: boolean;
     recipientAccountIds?: readonly string[];
-    /** A writer's own row, returned by its Session update in this transaction; omitted reads it. */
+    /** A Session row already locked or updated by this transaction; omitted reads it. */
     publication?: SessionTranscriptPublicationFields;
+    /** A locked Session publication row including the owner's current status, for the audience census. */
+    session?: CurrentSessionRecipientSessionRow;
     hintForRecipient?: (accountId: string) => unknown;
     /** Only writers whose caller publishes the committed current view may supply this. */
     currentViewPublication?: SessionCurrentViewPublicationAudience;
@@ -68,7 +70,7 @@ export async function markSessionProjectionRecipientsChanged(params: {
     const { publication, recipientAccountIds } = params.recipientAccountIds
         ? { publication: params.publication ?? await loadSessionTranscriptPublication(params.tx, params.sessionId),
             recipientAccountIds: params.recipientAccountIds }
-        : await readCurrentSessionPublicationAudienceInTx(params.tx, { sessionId: params.sessionId });
+        : await readCurrentSessionPublicationAudienceInTx(params.tx, { sessionId: params.sessionId, session: params.session });
 
     const hints = new Map(recipientAccountIds.map(accountId => [accountId,
         projectSessionTranscriptPublicationChangeHint(
@@ -85,7 +87,7 @@ export async function markSessionProjectionRecipientsChanged(params: {
     await acquireAccountChangePublicationLocksInTx(params.tx, [
         ...[...hints].filter(([, hint]) => hint.kind === "publish").map(([accountId]) => accountId),
         ...[...destinationRecipients.values()].flat(),
-    ]);
+    ], { sqliteWriterAlreadyHeld: true }); // A managed SQLite write transaction begins IMMEDIATE.
     const currentViewPublication = params.currentViewPublication;
     const audienceReceivesUpdate = (accountId: string) => params.sessionAudienceReceivesUpdate === true
         ? !isFiniteSessionTranscriptPublicationRecipient(publication, accountId)
@@ -94,8 +96,8 @@ export async function markSessionProjectionRecipientsChanged(params: {
         tx: params.tx,
         sessionId: params.sessionId,
         accountIds: recipientAccountIds,
-        // A supplied publication is the writer's own Session update in this transaction: the row exists.
-        ...(params.publication !== undefined ? { sessionRowWrittenInTx: true as const } : {}),
+        // A supplied publication proves the row exists under the writer's lock.
+        ...(params.publication || params.session ? { sessionRowWrittenInTx: true as const } : {}),
         currentViewForAccount: currentViewPublication || params.sessionAudienceReceivesUpdate ? accountId => {
             const hint = hints.get(accountId);
             return hint?.kind === 'publish' && isSessionSystemRecordUnchangedHintV1(hint.value)

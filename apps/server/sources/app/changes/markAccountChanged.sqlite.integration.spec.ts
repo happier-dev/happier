@@ -4,11 +4,12 @@ import { buildConnectedServicesAccountChangeV1, readSessionFollowReceiverAvailab
 import { markSessionProjectionRecipientsChanged } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import { markPendingStateChangedRecipients } from "@/app/session/pending/markPendingStateChangedRecipients";
 import { invalidateSessionReviewProjectionForRunInTx } from '@/app/automations/sessionReviewProjectionInvalidation';
+import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { db } from "@/storage/db";
 import { afterTx, inTx, transactionResult } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { eventRouter } from "@/app/events/connectionEventRouter";
-import { markAccountChanged, markAccountProjectionChanges, markAccountsChanged, markSessionAccountsChanged, type MarkAccountChangedParams } from "./markAccountChanged";
+import { afterAccountChangePublication, markAccountChanged, markAccountProjectionChanges, markAccountsChanged, markSessionAccountsChanged, type MarkAccountChangedParams } from "./markAccountChanged";
 import { recordConnectedServiceAccountProfileChange } from '@/app/api/routes/connect/connectedServicesAccountProfileChange';
 import { markDiscussionPrivateReaderChangedInTx } from '@/app/discussions/changes';
 import { logger } from '@/utils/logging/log';
@@ -22,6 +23,7 @@ describe("terminal AccountChange publication on SQLite", () => {
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-account-publication-",
+            env: { HAPPIER_SQL_TELEMETRY: "1" },
             initAuth: false,
             initEncrypt: false,
             initFiles: false,
@@ -29,6 +31,88 @@ describe("terminal AccountChange publication on SQLite", () => {
     });
     afterEach(() => { eventRouter.clearIo(); });
     afterAll(async () => { await harness?.close(); });
+
+    it.each([1, 5, 25])("publishes recipient-specific Session hints with a bounded SQL budget (%i recipients)", async count => {
+        const accounts = await db.account.createManyAndReturn({ data: Array.from({ length: count }, (_, index) =>
+            ({ publicKey: `fanout-${count}-${index}` })) });
+        const session = await db.session.create({ data: { accountId: accounts[0].id, tag: 'fanout', metadata: '{}' } });
+        const ordered = accounts.map(account => account.id).sort();
+        const first = ordered[0];
+        const audience = [...ordered].reverse().concat(first);
+        await inTx(tx => markAccountChanged(tx, { accountId: first, kind: 'session', entityId: session.id,
+            hint: { updatedMessageSeq: 1 } }));
+        const { result, summary } = await captureSqlTelemetry(() => inTx(async tx => {
+            const publications = await markSessionProjectionRecipientsChanged({
+                tx, sessionId: session.id, recipientAccountIds: audience,
+                hintForRecipient: accountId => ({ pendingVersion: accountId === first ? 2 : 3 }),
+                followSourceChanged: false,
+            });
+            return transactionResult(() => publications.map(row => ({ accountId: row.accountId, cursor: row.resolveCursor() })));
+        }));
+        expect(result).toEqual(ordered.map(accountId => ({ accountId, cursor: accountId === first ? 2 : 1 })));
+        const stored = await db.accountChange.findMany({ where: { entityId: session.id }, orderBy: { accountId: 'asc' } });
+        expect(stored.map(row => ({ accountId: row.accountId, cursor: row.cursor, sessionId: row.sessionId, hint: row.hint })))
+            .toEqual(result.map(row => ({ ...row, sessionId: session.id, hint: expect.objectContaining(row.accountId === first
+                ? { pendingVersion: 2, transcriptRevisedAtCursor: 1, followSourceUnchangedSinceCursor: 1 }
+                : { pendingVersion: 3, followSourceUnchangedSinceCursor: 0 }) })));
+        expect(summary?.sqlCount).toBe(count === 1 ? 8 : 10);
+    });
+
+    it("preserves each Session wake's routing and rolls back a failed terminal fanout", async () => {
+        const [owner, collaborator] = await db.account.createManyAndReturn({ data: [
+            { publicKey: "wake-fanout-owner" }, { publicKey: "wake-fanout-collaborator" },
+        ] });
+        const session = await db.session.create({ data: { accountId: owner.id, tag: "wake-fanout", metadata: "{}" } });
+        const publish = (tx: Parameters<typeof markAccountsChanged>[0]) => markAccountsChanged(tx, {
+            accountIds: [owner.id, collaborator.id], kind: "session", entityId: session.id,
+            hintForAccount: accountId => ({ metadataVersion: accountId === owner.id ? 2 : 1 }),
+            currentViewForAccount: accountId => accountId === owner.id,
+            wakeEntityIdForAccount: accountId => accountId === collaborator.id ? "collaborator-wake" : undefined,
+        });
+        const emit = vi.spyOn(eventRouter, "emitUpdate");
+        try {
+            await expect(inTx(async tx => {
+                await publish(tx);
+                afterAccountChangePublication(tx, async () => { throw new Error("terminal projection failed"); });
+            })).rejects.toThrow("terminal projection failed");
+            expect(emit).not.toHaveBeenCalled();
+            expect(await db.accountChange.count({ where: { entityId: session.id } })).toBe(0);
+            await inTx(publish);
+            const wakes = new Map(emit.mock.calls.map(([wake]) => [wake.userId, wake]));
+            expect(wakes.size).toBe(2);
+            expect(wakes.get(owner.id)).toMatchObject({
+                accountChangeFromCursor: 1,
+                payload: { body: { t: "account-change", entityIds: [session.id] } },
+                recipientFilter: { type: "account-stored-content-v3", exceptSessionCurrentView: session.id },
+            });
+            expect(wakes.get(collaborator.id)).toMatchObject({
+                accountChangeFromCursor: 1,
+                payload: { body: { t: "account-change", entityIds: [session.id, "collaborator-wake"] } },
+                recipientFilter: { type: "account-stored-content-v3" },
+            });
+            expect(wakes.get(collaborator.id)?.recipientFilter).not.toHaveProperty("exceptSessionCurrentView");
+        } finally { emit.mockRestore(); }
+    });
+
+    it.each([130, 1100])("publishes one cursor range per Account across a large Session audience (%i recipients)", async count => {
+        const accounts = await db.account.createManyAndReturn({ data: Array.from({ length: count }, (_, index) =>
+            ({ publicKey: `large-fanout-${count}-${index}` })) });
+        const sessions = await db.session.createManyAndReturn({ data: ['a', 'b'].map(tag => ({
+            accountId: accounts[0].id, tag, metadata: '{}',
+        })) });
+        const accountIds = accounts.map(account => account.id).sort();
+        const ids = sessions.map(session => session.id).sort();
+        const recipients = new Map([...ids].reverse().map(sessionId => [sessionId, accountIds]));
+        const publish = () => inTx(async tx => {
+            const publications = await markSessionAccountsChanged(tx, recipients);
+            return transactionResult(() => publications.map(row => ({ accountId: row.accountId, cursor: row.resolveCursor() })));
+        });
+        expect(await publish()).toEqual(accountIds.flatMap(accountId => [1, 2].map(cursor => ({ accountId, cursor }))));
+        expect(await publish()).toEqual(accountIds.flatMap(accountId => [3, 4].map(cursor => ({ accountId, cursor }))));
+        const rows = await db.accountChange.findMany({ where: { entityId: { in: ids } }, orderBy: [{ accountId: 'asc' }, { cursor: 'asc' }],
+            select: { accountId: true, cursor: true, entityId: true, sessionId: true } });
+        expect(rows).toEqual(accountIds.flatMap(accountId => ids.map((entityId, index) => ({ accountId, cursor: index + 3, entityId, sessionId: entityId }))));
+    });
 
     it('retains known Artifact kinds for new recipients and keeps unknown history coarse', async () => {
         const owner = await db.account.create({ data: { publicKey: 'artifact-kind-owner' } });

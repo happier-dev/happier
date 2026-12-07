@@ -154,6 +154,43 @@ const updatePendingRequestedAction = (params: WithoutAuthentication<Parameters<t
     updatePendingRequestedActionWithAuthentication(withPresentUserAuthentication(params));
 
 describe("pendingMessageService (shared sessions)", () => {
+    it.each([1, 5])("publishes HTTP Send with a bounded SQL budget (%i recipients)", async count => {
+        harness.resetEnv({ HAPPIER_SQL_TELEMETRY: "1",
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" });
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const session = await db.session.create({ data: {
+            accountId: owner.id, tag: randomUUID(), metadata: "{}", encryptionMode: "plain", active: false,
+            currentStorageState: "hosted",
+        } });
+        const recipients = [owner.id];
+        for (let index = 1; index < count; index++) {
+            const recipient = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+            recipients.push(recipient.id);
+            await shareSession({ sessionId: session.id, ownerId: owner.id, participantId: recipient.id, accessLevel: "view" });
+        }
+        const token = await auth.createToken(owner.id, undefined, {
+            signIn: { none: "readiness" }, kind: "account", authority: "present_user",
+        });
+        const url = `/v2/sessions/${session.id}/pending`;
+        const headers = { authorization: `Bearer ${token}` };
+        await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+            expect((await app.inject({ url, headers })).statusCode).toBe(200);
+            const { result: response, summary } = await captureSqlTelemetry(() => app.inject({ method: "POST", url, headers, payload: {
+                localId: "first-send", requestedAction: { v: 1, kind: "send_now" },
+                content: { t: "plain", v: { role: "user", content: { type: "text", text: "pending input" } } },
+            } }));
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toMatchObject({ didWrite: true });
+            const rows = await db.accountChange.findMany({ where: { kind: "session", entityId: session.id }, orderBy: { accountId: "asc" } });
+            expect(rows.map(row => row.accountId)).toEqual(recipients.sort());
+            expect(rows.find(row => row.accountId === owner.id)?.hint).toMatchObject({ pendingActivationRequestId: "first-send" });
+            for (const row of rows.filter(row => row.accountId !== owner.id)) {
+                expect(row.hint).not.toHaveProperty("pendingActivationRequestId");
+            }
+            expect(summary?.sqlCount).toBeLessThanOrEqual(count === 1 ? 31 : 33);
+        }, { authentication: "real" });
+    });
+
     it("replays an identical HTTP Send without publication reads, events, or feed changes", async () => {
         harness.resetEnv({ HAPPIER_SQL_TELEMETRY: "1", HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" });
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });

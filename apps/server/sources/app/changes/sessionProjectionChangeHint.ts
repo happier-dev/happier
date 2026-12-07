@@ -191,29 +191,31 @@ export function sessionPointCoalescedHintSql(existing: string, next: string, cur
 /** The existing Account publication fence protects this exact coalesced row. */
 export async function coalesceSessionProjectionChangeHintInTx(
     tx: Tx, accountId: string, entityId: string, hint: unknown,
-    cursor?: number,
+    cursor: number,
 ): Promise<unknown> {
     const deletion = readDeletionHint(hint);
     if (deletion) return deletion;
-    const projectionOnly = hint && typeof hint === 'object' && !Array.isArray(hint)
-        && PROJECTION_ONLY_FACTS.some(([changed]) => (hint as Record<string, unknown>)[changed] === false);
-    if (cursor === undefined && hint !== undefined && !projectionOnly) return sessionChangeHint(hint);
     const current = await tx.accountChange.findUnique({
         where: { accountId_kind_entityId: { accountId, kind: 'session', entityId } },
         select: { cursor: true, hint: true },
     });
-    const merge = (next: unknown) => {
-        const incoming = { ...sessionChangeHint(next),
-            followReceiverAvailabilityChanged: sessionChangeHint(hint).followReceiverAvailabilityChanged };
-        return cursor === undefined ? incoming : mergeSessionCoalescedHint(current, incoming, cursor);
-    };
-    if (!projectionOnly) return merge(hint === undefined ? retainSessionSourceChangeHint(current?.hint) : hint);
-    const next = { ...(hint as Record<string, unknown>) };
-    // One existing coalesced-row read owns both independent projection proofs.
+    return coalesceSessionProjectionChangeHint(current, hint, cursor);
+}
+
+/** Coalesce against the row already read under the Account writer fence. */
+export function coalesceSessionProjectionChangeHint(
+    current: { hint: unknown; cursor: number } | null | undefined, hint: unknown, cursor: number,
+): Record<string, unknown> {
+    const deletion = readDeletionHint(hint);
+    if (deletion) return deletion;
+    const incoming = sessionChangeHint(hint);
+    // Generic invalidation withdraws the proof and does not create an availability event.
+    const next = hint === undefined ? { ...sessionChangeHint(retainSessionSourceChangeHint(current?.hint)),
+        followReceiverAvailabilityChanged: incoming.followReceiverAvailabilityChanged } : incoming;
     for (const [changed, unchangedSince, readSince] of PROJECTION_ONLY_FACTS) {
         if (next[changed] !== false) continue;
         const since = readSince(current?.hint);
         next[unchangedSince] = since !== null && current && since < current.cursor ? since : current?.cursor ?? 0;
     }
-    return merge(next);
+    return mergeSessionCoalescedHint(current, next, cursor);
 }

@@ -14,7 +14,7 @@ import { DISCUSSION_CHANGE_HINT_V1, readDiscussionChangeHintV1, type DiscussionC
 import { readManagedMachineInventoryChangeV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { isSessionSystemRecordUnchangedHintV1, readSessionSystemRecordChangesV1, type SessionSystemRecordInvalidationV1 } from '@happier-dev/protocol/sessions/board/changeHint';
 import { readSessionFollowReceiverChangeV1 } from '@happier-dev/protocol/sessions/follow/changes';
-import { coalesceSessionProjectionChangeHintInTx, retainSessionSourceChangeHint, sessionChangeHint,
+import { coalesceSessionProjectionChangeHint, coalesceSessionProjectionChangeHintInTx, retainSessionSourceChangeHint, sessionChangeHint,
     mergeSessionCoalescedHint, sessionCoalescedHintSql, sessionPointCoalescedHintSql } from './sessionProjectionChangeHint';
 import { acquireAccountSessionOwnerMetadataFencesInTx, acquireAccountSessionOwnerMetadataPublicationFencesInTx, type AccountAdmissionIntent } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { logger } from '@/utils/logging/log';
@@ -427,7 +427,7 @@ function scheduleAccountProjectionWakes(
 export async function acquireAccountChangePublicationLocksInTx(
     tx: Tx,
     recipientAccountIds: readonly string[],
-    options?: Readonly<{ includeSingleAccount?: boolean; intent?: AccountAdmissionIntent }>,
+    options?: Readonly<{ includeSingleAccount?: boolean; intent?: AccountAdmissionIntent; sqliteWriterAlreadyHeld?: true }>,
 ): Promise<void> {
     const accountIds = [...new Set(recipientAccountIds)].sort();
     if (accountIds.length === 0) return;
@@ -437,6 +437,7 @@ export async function acquireAccountChangePublicationLocksInTx(
         return;
     }
     recordPublicationAudience(state, accountIds);
+    if (options?.sqliteWriterAlreadyHeld && getDbProviderFromEnv(process.env, 'postgres') === 'sqlite') return;
     await acquireAccountSessionOwnerMetadataFencesInTx(tx, accountIds, options?.intent ?? 'content');
 }
 
@@ -452,8 +453,7 @@ export async function acquireAccountChangePublicationLocksInTx(
  * update is still the writer fence and all rows plus their content-free wakes
  * retain the surrounding transaction's commit boundary.
  *
- * Artifact publications with one shared hint also batch their cursor and
- * coalesced hint updates. Per-recipient publication options use the point writer.
+ * Multi-recipient Session writes carry the same hints and wake facts as the point writer.
  */
 export async function markAccountsChanged(
     tx: Tx,
@@ -479,12 +479,27 @@ export async function markAccountsChanged(
     if (!entityId) throw new Error("markAccountsChanged: entityId is required");
     if (accountIds.length === 0) return [];
 
+    if (kind === 'session' && accountIds.length > 1 && (params.hint !== undefined || params.hintForAccount
+        || params.wakeEntityId || params.wakeEntityIdForAccount || params.currentViewForAccount
+        || params.sessionRowWrittenInTx)) {
+        const sessionChanges = new Map(accountIds.map(accountId => [accountId, captureAccountChange({
+            accountId, kind, entityId,
+            hint: params.hintForAccount ? params.hintForAccount(accountId) : params.hint,
+            wakeEntityId: params.wakeEntityIdForAccount ? params.wakeEntityIdForAccount(accountId) : params.wakeEntityId,
+            currentViewSessionId: params.currentViewForAccount?.(accountId) ? entityId : undefined,
+        })]));
+        return markAccountProjectionChanges(tx, kind, new Map([[entityId, accountIds]]), undefined,
+            { changes: sessionChanges, rowWrittenInTx: params.sessionRowWrittenInTx });
+    }
+
     if (kind === 'artifact' && accountIds.length > 1 && !params.hintForAccount && !params.wakeEntityId
         && !params.wakeEntityIdForAccount && !params.currentViewForAccount) {
         return markAccountProjectionChanges(tx, kind, new Map([[entityId, accountIds]]), params.hint);
     }
 
-    if (params.hint !== undefined || params.hintForAccount || params.wakeEntityId || params.wakeEntityIdForAccount || params.currentViewForAccount
+    if ((kind === 'session' && params.sessionRowWrittenInTx)
+        || params.hint !== undefined || params.hintForAccount || params.wakeEntityId || params.wakeEntityIdForAccount
+        || params.currentViewForAccount
         || (kind !== "account" && kind !== "savedSecretResource" && kind !== "session" && kind !== "machine")) {
         // Project all caller-owned hints before locking any Account. Cursor
         // allocation and merge-sensitive hints remain solely point-writer-owned.
@@ -514,26 +529,29 @@ export async function markSessionAccountsChanged(
     return markAccountProjectionChanges(tx, "session", recipientsBySession);
 }
 
-/** Set-oriented projection publication with optional shared replacement hints.
- * Per-recipient hints remain point-writer-owned.
- */
+type SessionProjectionPublication = Readonly<{
+    changes: ReadonlyMap<string, MarkAccountChangedParams>;
+    rowWrittenInTx?: true;
+}>;
+
+/** Set-oriented projection publication with optional shared or per-Account Session facts. */
 export async function markAccountProjectionChanges(
     tx: Tx,
     kind: "account" | "savedSecretResource" | "session" | "machine" | "artifact" | "automation",
     recipientsByEntity: ReadonlyMap<string, readonly string[]>,
     hint?: unknown,
+    /** Captured only by the single-Session fanout above. */
+    sessionPublication?: SessionProjectionPublication,
 ): Promise<AccountChangePublication[]> {
     const capturedHint = hint === undefined ? undefined : structuredClone(hint);
     const recipients = new Map([...recipientsByEntity].map(([entityId, accountIds]) =>
         [entityId, [...new Set(accountIds)].sort()] as const));
     const accountIds = [...new Set([...recipients.values()].flat())].sort();
-    const pending = accountIds.flatMap(accountId => [...recipients.keys()].sort()
-        .filter(entityId => recipients.get(entityId)?.includes(accountId))
-        .map(() => pendingCursor(accountId)));
+    const pending = [...recipients.values()].flat().sort().map(pendingCursor);
     if (pending.length === 0) return [];
     const state = publicationPhase(tx);
     const publish = async (transaction: Tx) => {
-        const cursors = await publishAccountProjectionChanges(transaction, kind, recipients, capturedHint);
+        const cursors = await publishAccountProjectionChanges(transaction, kind, recipients, capturedHint, sessionPublication);
         if (cursors.length !== pending.length) throw new Error('Account publication allocation count changed');
         cursors.forEach((row, index) => pending[index].resolve(row.cursor));
     };
@@ -551,6 +569,7 @@ async function publishAccountProjectionChanges(
     kind: "account" | "savedSecretResource" | "session" | "machine" | "artifact" | "automation",
     recipientsByEntity: ReadonlyMap<string, readonly string[]>,
     hint?: unknown,
+    sessionPublication?: SessionProjectionPublication,
 ): Promise<AccountChangeCursor[]> {
     const requests = [...recipientsByEntity.keys()].sort().flatMap(entityId =>
         [...new Set(recipientsByEntity.get(entityId))].sort().map(accountId => ({ accountId, entityId })));
@@ -567,15 +586,35 @@ async function publishAccountProjectionChanges(
     const accountIds = [...counts.keys()].sort();
     const changedAt = new Date();
     const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres"));
+    const scheduleWakes = (cursors: readonly AccountChangeCursor[], storedArtifactKinds?: ReadonlyMap<string, unknown>) => {
+        if (!sessionPublication) {
+            scheduleAccountProjectionWakes(tx, kind, requests, cursors, hint, storedArtifactKinds);
+            return;
+        }
+        for (const { accountId, cursor } of cursors) {
+            const change = sessionPublication.changes.get(accountId)!;
+            scheduleAccountChangeWake(tx, accountId, cursor, kind,
+                change.wakeEntityId ? [change.entityId, change.wakeEntityId] : [change.entityId],
+                change.hint, change.currentViewSessionId);
+        }
+    };
     if (dialect === "postgres") {
         // The terminal publication owner already holds the complete ordered
         // Account writer fence; allocation must not acquire it again.
         // Artifact, Session and Machine invalidation retain the PostgreSQL
         // point writer's seq-only mutation.
+        const cursorSql = 'next."seq" - totals.total + row_number() OVER (PARTITION BY next."id" ORDER BY requested."entityId")';
+        // Conflict resolution sees the locked target row. Look up only the original
+        // incoming hint here, using one keyed aggregate of the requested records.
+        const conflictIncoming = `NULLIF(requested_hints."hints" ->
+            (jsonb_build_array(EXCLUDED."accountId", EXCLUDED."entityId")::text), 'null'::jsonb)`;
         const rows = await tx.$queryRawUnsafe<Array<{ accountId: string; cursor: number | bigint; entityId: string; hint: unknown; artifactKind?: string | null }>>(
             `WITH requested AS (
-                SELECT * FROM jsonb_to_recordset($1::jsonb) AS r("accountId" text, "entityId" text)
-            ), totals AS (
+                SELECT * FROM jsonb_to_recordset($1::jsonb) AS r("accountId" text, "entityId" text, "hint" jsonb)
+            )${sessionPublication ? `, requested_hints AS MATERIALIZED (
+                SELECT jsonb_object_agg(jsonb_build_array("accountId", "entityId")::text, "hint") AS "hints"
+                FROM requested
+            )` : ''}, totals AS (
                 SELECT "accountId", count(*)::int AS total FROM requested GROUP BY "accountId"
             ), next AS (
                 UPDATE "Account" SET "seq" = "seq" + totals.total,
@@ -590,8 +629,10 @@ async function publishAccountProjectionChanges(
                 "accountId", "kind", "entityId", "cursor", "changedAt", "hint", "sessionId", "machineId", "artifactId"
             )
             SELECT next."id", $2, requested."entityId",
-                next."seq" - totals.total + row_number() OVER (PARTITION BY next."id" ORDER BY requested."entityId"),
-                $3, CASE WHEN $2 = 'session' THEN ${sessionCoalescedHintSql('NULL::jsonb', '$4::jsonb', 'next."seq" - totals.total + row_number() OVER (PARTITION BY next."id" ORDER BY requested."entityId")')}
+                ${cursorSql},
+                $3, CASE WHEN $2 = 'session' THEN ${sessionPublication
+                    ? sessionPointCoalescedHintSql('NULL::jsonb', 'requested."hint"', cursorSql)
+                    : sessionCoalescedHintSql('NULL::jsonb', '$4::jsonb', cursorSql)}
                     WHEN $2 = 'artifact' THEN ${artifactIncomingHintSql('$4::jsonb', 'artifact_rows."kind"')}
                     WHEN $5::boolean THEN jsonb_set($4::jsonb, '{homeGovernance,sessionVisibilityChangedAtCursor}',
                         to_jsonb(next."seq" - totals.total + row_number() OVER (PARTITION BY next."id" ORDER BY requested."entityId")))
@@ -610,7 +651,11 @@ async function publishAccountProjectionChanges(
                 "cursor" = EXCLUDED."cursor",
                 "changedAt" = EXCLUDED."changedAt",
                 "hint" = CASE WHEN EXCLUDED."kind" = 'session' THEN
-                    ${sessionCoalescedHintSql('"AccountChange"."hint"', 'EXCLUDED."hint"', 'EXCLUDED."cursor"', '"AccountChange"."cursor"')}
+                    ${sessionPublication
+                        ? `(SELECT ${sessionPointCoalescedHintSql(
+                            '"AccountChange"."hint"', conflictIncoming, 'EXCLUDED."cursor"', '"AccountChange"."cursor"',
+                        )} FROM requested_hints)`
+                        : sessionCoalescedHintSql('"AccountChange"."hint"', 'EXCLUDED."hint"', 'EXCLUDED."cursor"', '"AccountChange"."cursor"')}
                     WHEN EXCLUDED."kind" = 'artifact' THEN
                         ${artifactMergedHintSql('"AccountChange"."hint"', 'EXCLUDED."hint"')}
                     WHEN NOT $5::boolean THEN
@@ -631,7 +676,10 @@ async function publishAccountProjectionChanges(
             RETURNING "accountId", "cursor", "entityId", "hint"
             ) SELECT published.*, artifact_rows."kind" AS "artifactKind" FROM published
             LEFT JOIN artifact_rows ON artifact_rows."id" = published."entityId"`,
-            JSON.stringify(requests), kind, changedAt, kind === 'session' ? JSON.stringify(sessionChangeHint(hint))
+            JSON.stringify(sessionPublication ? requests.map(request => {
+                const incoming = sessionPublication.changes.get(request.accountId)!.hint;
+                return { ...request, hint: incoming === undefined ? null : sessionChangeHint(incoming) };
+            }) : requests), kind, changedAt, kind === 'session' ? JSON.stringify(sessionChangeHint(hint))
                 : hint === undefined ? null : JSON.stringify(hint),
             governanceVisibility, teamHint !== null,
         );
@@ -647,30 +695,32 @@ async function publishAccountProjectionChanges(
         }).sort((left, right) => left.accountId < right.accountId ? -1
             : left.accountId > right.accountId ? 1 : left.cursor - right.cursor);
         const storedArtifactKinds = kind === 'artifact' ? new Map(rows.map(row => [row.entityId, row.artifactKind])) : undefined;
-        scheduleAccountProjectionWakes(tx, kind, requests, cursors, hint, storedArtifactKinds);
+        scheduleWakes(cursors, storedArtifactKinds);
         for (const row of rows) recordAccountChangeRows(tx, row.accountId, [{ cursor: Number(row.cursor), kind,
             entityId: row.entityId, changedAt, hint: row.hint ?? null }]);
         return cursors;
     }
 
-    await acquireAccountChangePublicationLocksInTx(tx, accountIds);
-    const updated = await tx.$executeRawUnsafe(
-        `UPDATE \`Account\` SET \`seq\` = \`seq\` + CASE \`id\`
-            ${accountIds.map(() => "WHEN ? THEN ?").join(" ")} END, \`updatedAt\` = ?
-            WHERE \`id\` IN (${accountIds.map(() => "?").join(", ")})`,
-        ...accountIds.flatMap(accountId => [accountId, counts.get(accountId)!]), changedAt, ...accountIds,
-    );
-    if (updated !== accountIds.length) {
-        throw new Error("markAccountsChanged: every Account recipient must exist");
-    }
-
-    const cursorRows = await tx.account.findMany({
-        where: { id: { in: accountIds } },
-        orderBy: { id: "asc" },
-        select: { id: true, seq: true },
-    });
-    if (cursorRows.length !== accountIds.length) {
-        throw new Error("markAccountsChanged: failed to read every Account cursor");
+    const nextCursorByAccountId = new Map<string, number>();
+    // Two CASE bindings and one WHERE binding per Account. Each Account's
+    // complete cursor range belongs to exactly one statement and transaction.
+    for (const ids of portableQueryChunks({ values: accountIds, bindingsPerValue: 3, fixedBindings: 1 })) {
+        const updated = await tx.$executeRawUnsafe(
+            `UPDATE \`Account\` SET \`seq\` = \`seq\` + CASE \`id\`
+                ${ids.map(() => "WHEN ? THEN ?").join(" ")} END, \`updatedAt\` = ?
+                WHERE \`id\` IN (${ids.map(() => "?").join(", ")})`,
+            ...ids.flatMap(accountId => [accountId, counts.get(accountId)!]), changedAt, ...ids,
+        );
+        if (updated !== ids.length) {
+            throw new Error("markAccountsChanged: every Account recipient must exist");
+        }
+        const cursorRows = await tx.account.findMany({
+            where: { id: { in: [...ids] } }, select: { id: true, seq: true },
+        });
+        if (cursorRows.length !== ids.length) {
+            throw new Error("markAccountsChanged: failed to read every Account cursor");
+        }
+        for (const row of cursorRows) nextCursorByAccountId.set(row.id, row.seq - counts.get(row.id)!);
     }
 
     // SQLite supports as few as 999 bound variables. Each identity uses three, and Prisma binds OFFSET.
@@ -689,16 +739,26 @@ async function publishAccountProjectionChanges(
         }
         await tx.accountChange.deleteMany({ where: { OR: [...identities] } });
     }
-    const nextCursorByAccountId = new Map(cursorRows.map(row => [row.id, row.seq - counts.get(row.id)!]));
-    const retainedSessionIds = kind === "session" ? new Set((await tx.session.findMany({
-        where: { id: { in: [...recipientsByEntity.keys()] } }, select: { id: true },
-    })).map(row => row.id)) : new Set<string>();
-    const retainedMachineIds = kind === "machine" ? new Set((await tx.machine.findMany({
-        where: { id: { in: [...recipientsByEntity.keys()] } }, select: { id: true },
-    })).map(row => row.id)) : new Set<string>();
-    const storedArtifactKinds = kind === 'artifact' ? new Map((await tx.artifact.findMany({
-        where: { id: { in: [...recipientsByEntity.keys()] } }, select: { id: true, kind: true },
-    })).map(row => [row.id, row.kind])) : undefined;
+    const retainedSessionIds = new Set<string>();
+    const retainedMachineIds = new Set<string>();
+    const storedArtifactKinds = kind === 'artifact' ? new Map<string, string | null>() : undefined;
+    for (const ids of portableQueryChunks({ values: [...recipientsByEntity.keys()], bindingsPerValue: 1, fixedBindings: 1 })) {
+        if (kind === "session" && !sessionPublication?.rowWrittenInTx) {
+            for (const row of await tx.session.findMany({ where: { id: { in: [...ids] } }, select: { id: true } })) {
+                retainedSessionIds.add(row.id);
+            }
+        }
+        if (kind === "machine") {
+            for (const row of await tx.machine.findMany({ where: { id: { in: [...ids] } }, select: { id: true } })) {
+                retainedMachineIds.add(row.id);
+            }
+        }
+        if (storedArtifactKinds) {
+            for (const row of await tx.artifact.findMany({ where: { id: { in: [...ids] } }, select: { id: true, kind: true } })) {
+                storedArtifactKinds.set(row.id, row.kind);
+            }
+        }
+    }
     const changes = requests.map(({ accountId, entityId }) => {
         const cursor = nextCursorByAccountId.get(accountId)! + 1;
         nextCursorByAccountId.set(accountId, cursor);
@@ -713,7 +773,7 @@ async function publishAccountProjectionChanges(
             : workflowRunHint === null ? hint : { workflowRun: { ...workflowRunHint, previousCursor: retained?.cursor ?? null } };
         return { accountId, kind, entityId, cursor, changedAt,
             hint: changeHint,
-            ...(kind === "session" ? { sessionId: retainedSessionIds.has(entityId) ? entityId : null } : {}),
+            ...(kind === "session" ? { sessionId: sessionPublication?.rowWrittenInTx || retainedSessionIds.has(entityId) ? entityId : null } : {}),
             ...(kind === "machine" ? { machineId: retainedMachineIds.has(entityId) ? entityId : null } : {}),
             ...(storedArtifactKinds ? {
                 artifactId: storedArtifactKinds.has(entityId) ? entityId : null,
@@ -721,9 +781,11 @@ async function publishAccountProjectionChanges(
             } : {}),
             ...(kind === "session" || kind === "machine" ? {
                 hint: kind === 'session'
-                    ? mergeSessionCoalescedHint(retained,
-                        hint === undefined ? { ...sessionChangeHint(retainSessionSourceChangeHint(retained?.hint)),
-                            followReceiverAvailabilityChanged: false } : hint, cursor)
+                    ? sessionPublication
+                        ? coalesceSessionProjectionChangeHint(retained, sessionPublication.changes.get(accountId)!.hint, cursor)
+                        : mergeSessionCoalescedHint(retained,
+                            hint === undefined ? { ...sessionChangeHint(retainSessionSourceChangeHint(retained?.hint)),
+                                followReceiverAvailabilityChanged: false } : hint, cursor)
                     : hint === undefined ? retained?.hint ?? undefined : hint,
             } : {}),
         };
@@ -736,7 +798,7 @@ async function publishAccountProjectionChanges(
     const cursors = changes.map(({ accountId, cursor }) => ({ accountId, cursor }))
         .sort((left, right) => left.accountId < right.accountId ? -1
             : left.accountId > right.accountId ? 1 : left.cursor - right.cursor);
-    scheduleAccountProjectionWakes(tx, kind, requests, cursors, hint, storedArtifactKinds);
+    scheduleWakes(cursors, storedArtifactKinds);
     for (const change of changes) recordAccountChangeRows(tx, change.accountId, [{ cursor: change.cursor, kind,
         entityId: change.entityId, changedAt, hint: change.hint ?? null }]);
     return cursors;

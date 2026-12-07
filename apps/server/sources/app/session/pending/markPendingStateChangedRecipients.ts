@@ -1,3 +1,4 @@
+import type { CurrentSessionRecipientSessionRow } from '@/app/session/access/sessionRecipients';
 import type { PendingSessionRowChangeHintV1 } from '@happier-dev/protocol/sessions/board/changeHint';
 import { markSessionProjectionRecipientsChanged, type SessionRecipientPublication } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import type { Tx } from "@/storage/inTx";
@@ -6,6 +7,7 @@ import { buildPendingActivationRequestHint } from "@/app/session/pending/publish
 export async function markPendingStateChangedRecipients(params: {
     tx: Tx;
     sessionId: string;
+    session?: CurrentSessionRecipientSessionRow;
     pendingVersion: number;
     pendingCount: number;
     pendingBlockedCount?: number;
@@ -25,6 +27,7 @@ export async function markPendingStateChangedRecipients(params: {
     return await markSessionProjectionRecipientsChanged({
         tx: params.tx,
         sessionId: params.sessionId,
+        session: params.session,
         // Queue bookkeeping is not a committed source occurrence. Promotion
         // into an original message publishes through its own writer.
         followSourceChanged: false,

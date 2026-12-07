@@ -170,7 +170,7 @@ async function resolveCurrentSessionRecipientsInTx(
 /** Reuse the publication facts already read by the current audience owner. */
 export async function readCurrentSessionPublicationAudienceInTx(
   tx: Tx,
-  params: Readonly<{ sessionId: string }>,
+  params: Readonly<{ sessionId: string; session?: CurrentSessionRecipientSessionRow }>,
 ): Promise<Readonly<{
   publication: SessionTranscriptPublicationFields;
   recipientAccountIds: readonly string[];
@@ -179,7 +179,7 @@ export async function readCurrentSessionPublicationAudienceInTx(
   let publication: SessionTranscriptPublicationFields = { currentStorageState: 'legacy_external_unknown' };
   const recipients = await resolveCurrentSessionRecipientsInTx(
     tx,
-    { sessionIds: [params.sessionId] },
+    { sessionIds: [params.sessionId], ...(params.session ? { sessions: [params.session] } : {}) },
     row => { publication = row; },
   );
   return { publication, recipientAccountIds: recipients.get(params.sessionId) ?? [] };

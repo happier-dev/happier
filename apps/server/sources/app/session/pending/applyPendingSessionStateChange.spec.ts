@@ -63,6 +63,10 @@ function createSessionTx(initialPendingCount: number) {
                 account: { status: "active" },
             }]),
             findUniqueOrThrow: vi.fn(async () => ({
+                id: "s1",
+                accountId: "owner",
+                currentStorageState: "hosted",
+                account: { status: "active" },
                 seq: 0,
                 pendingCount: state.pendingCount,
                 pendingBlockedCount: state.pendingBlockedCount,

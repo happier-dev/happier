@@ -4,7 +4,7 @@ import type { SessionRecipientPublication } from "@/app/session/changeTracking/m
 import type { Tx } from "@/storage/inTx";
 import { didSessionActivityBadgeSignalChange } from "@/app/activity/accountActivityBadge";
 import { SESSION_TRANSCRIPT_PUBLICATION_SELECT } from "@/app/session/sessionTranscriptPublicationPolicy";
-import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
+import { acquireSessionAccountCursorLocksInTx, sessionAccountCursorLocksHoldSessionRows } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 
 export async function applyPendingSessionStateChange(params: {
     tx: Tx;
@@ -29,10 +29,15 @@ export async function applyPendingSessionStateChange(params: {
     const pendingBlockedCountDelta = typeof params.pendingBlockedCountDelta === "number" && Number.isInteger(params.pendingBlockedCountDelta)
         ? params.pendingBlockedCountDelta
         : 0;
+    // SQLite keeps owner status stable across the write; row-locking providers
+    // keep the existing post-update Account status read in the audience census.
+    const reuseAudienceSession = !sessionAccountCursorLocksHoldSessionRows();
     const before = await tx.session.findUniqueOrThrow({
         where: { id: sessionId },
         select: withSessionContentSelect({
+            id: reuseAudienceSession,
             ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
+            account: reuseAudienceSession ? { select: { status: true } } : false,
             pendingCount: true,
             pendingBlockedCount: true,
             pendingVersion: true,
@@ -67,6 +72,7 @@ export async function applyPendingSessionStateChange(params: {
     const recipientCursors = await markPendingStateChangedRecipients({
         tx,
         sessionId,
+        ...(reuseAudienceSession ? { session: before } : {}),
         pendingVersion: session.pendingVersion,
         pendingCount: session.pendingCount,
         pendingBlockedCount: session.pendingBlockedCount,
