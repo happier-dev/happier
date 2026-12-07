@@ -161,9 +161,11 @@ async function sealWorkflowContextWithMeta(params: WorkflowCodecParams, input: R
       material: current.material.material, payload, randomBytes: params.randomBytes }) }
     : { t: 'plain' as const, v: payload };
   const managed = payload.inlineDefinition && readManagedMachineTriggerAction({ kind: 'inline', definition: payload.inlineDefinition });
+  const placement = payload.workspace?.sessionPlacement;
   const recipe = AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ v: 2, templateVersion: input.templateVersion,
     workflow, triggerEvidence: null, visibleTeamId: payload.visibleTeamId ?? null,
     ...(payload.workspace === undefined ? { placement: 'action_invocation' } : {}),
+    ...(placement?.kind === 'preset' ? { presetTarget: { homeId: placement.homeId, presetId: placement.presetId } } : {}),
     ...(deploymentEnvironment ? { deploymentEnvironment } : {}),
     managedTarget: managed ? { homeId: managed.input.homeId, managedId: managed.input.managedId } : null });
   return { recipe, context: payload, current };

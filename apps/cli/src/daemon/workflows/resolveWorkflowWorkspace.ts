@@ -11,6 +11,7 @@ import type {
 import type { WorkflowAcceptedSnapshotV1, WorkflowDefinitionV1, WorkflowProgressEnvelopeV1, WorkflowStep, WorkflowWorkspaceProgressV1 } from '@happier-dev/protocol';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { MANAGED_POWER_REQUIRED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
+import { readSessionPlacementProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { matchesAcceptedManagedWorkspaceRef } from '@/workspaces/acceptedManagedWorkspace';
 import { resolveSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
@@ -308,7 +309,9 @@ export async function admitWorkflowProjectWorkspace(input: Readonly<{
       checkoutRootPath: inspected?.inspection.rootPath ?? workspaceRef?.rootPath ?? normalizedTarget.directory,
       ...(refId ? { workspaceRefId: refId } : {}),
     };
-    const target = { project, ...(placement ? { sessionPlacement: placement } : {}) };
+    const projectFiles = readSessionPlacementProjectFilesV1(placement).projectFiles;
+    const target = { project, ...(placement ? { sessionPlacement: placement } : {}),
+      ...(projectFiles ? { projectFiles } : {}) };
     const originalCommittedRevision = workflowUsesOriginalCommittedRevision(definition)
       ? inspected?.inspection.committedRevision ?? null : undefined;
     if (originalCommittedRevision === null) return { ok: false, code: 'committed_revision_unavailable' };

@@ -319,6 +319,22 @@ describe('resolveWorkflowWorkspace', () => {
     if (prepared.ok) expect(WorkflowAcceptedWorkspaceTargetV1Schema.parse(prepared.workspaceTarget)).toEqual(prepared.workspaceTarget);
   });
 
+  it('freezes the authored repository and branch for a source-less preset Workflow child', async () => {
+    const projectFiles = { kind: 'git_clone' as const, source: { provider: {
+      id: 'happier.scm.forge.github/github', kind: 'github' as const, displayName: 'GitHub', baseUrl: 'https://github.com',
+    }, repository: { nameWithOwner: 'acme/web' }, protocol: 'https' as const }, branch: 'release' };
+    const sessionPlacement = { kind: 'preset' as const, homeId: 'home-1', presetId: 'cloud', projectFiles };
+    const prepared = await prepareWorkflowAcceptedWorkspaceTarget({
+      projectTarget: WorkflowProjectTargetV1Schema.parse({ machineId: 'controller', directory: '~', sessionPlacement }),
+      definition: { version: 1, inputs: [], defaults: {}, blocks: [] },
+      env: { HOME: '/controller/home' }, platform: 'linux', pathIsDirectory: async () => true,
+      inspectLocation: async () => null,
+    });
+    expect(prepared).toMatchObject({ ok: true, workspaceTarget: { projectFiles,
+      project: { machineId: 'controller', directory: '/controller/home' } } });
+    if (prepared.ok) expect(WorkflowAcceptedWorkspaceTargetV1Schema.parse(prepared.workspaceTarget)).toEqual(prepared.workspaceTarget);
+  });
+
   it.each(['missing', 'admission_unavailable', 'managed_target_access_unavailable'] as const)(
     'refuses an admitted in-place address when guest custody is %s before reading files', async denial => {
     const workspace = {
