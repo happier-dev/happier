@@ -29,12 +29,36 @@ type RequestHomeConfig = {
 
 const captures = new WeakMap<object, RequestHomeConfig>();
 
+// Coalesce only concurrent in-flight Home snapshot reads under the same sign-in
+// policy generation. Once settled, the slot clears immediately so every later
+// request still observes committed Home/policy changes on its next read.
+let inflightHomeConfigSnapshot: Readonly<{
+    signInPolicyGeneration: number;
+    promise: Promise<HomeConfigSnapshot>;
+}> | null = null;
+
+function readCoalescedHomeConfigSnapshot(signInPolicyGeneration: number): Promise<HomeConfigSnapshot> {
+    if (inflightHomeConfigSnapshot && inflightHomeConfigSnapshot.signInPolicyGeneration === signInPolicyGeneration) {
+        return inflightHomeConfigSnapshot.promise;
+    }
+    const promise = readHomeConfigSnapshot(process.env);
+    const entry = { signInPolicyGeneration, promise };
+    inflightHomeConfigSnapshot = entry;
+    promise.finally(() => {
+        if (inflightHomeConfigSnapshot === entry) inflightHomeConfigSnapshot = null;
+    }).catch(() => {});
+    return promise;
+}
+
 function captureRequestHomeConfig(request: object): RequestHomeConfig {
     const existing = captures.get(request);
     if (existing) return existing;
     // Deployment env is process-start fixed; retain its identity for startup deployment-lock provenance.
     const signInPolicyGeneration = readSignInPolicyGeneration();
-    const capture: RequestHomeConfig = { signInPolicyGeneration, snapshot: readHomeConfigSnapshot(process.env) };
+    const capture: RequestHomeConfig = {
+        signInPolicyGeneration,
+        snapshot: readCoalescedHomeConfigSnapshot(signInPolicyGeneration),
+    };
     captures.set(request, capture);
     // A failed capture refuses this read but does not poison a later retry.
     capture.snapshot.catch(() => {

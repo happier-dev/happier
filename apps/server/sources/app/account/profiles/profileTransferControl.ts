@@ -9,7 +9,7 @@ import type { Tx } from '@/storage/inTx';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import { PROFILE_TRANSFER_ACCOUNT_KV_KEY } from '@/app/kv/accountScopedKv';
 import {
-    readReservedAccountScopedKvRowInTx,
+    readReservedAccountScopedKvRowInSnapshot,
     type ReservedAccountScopedKvRowDomain,
     type ReservedAccountScopedKvRowReadResult,
 } from '@/app/kv/reservedAccountScopedKvRow';
@@ -23,7 +23,7 @@ export const profileTransferDomain: ReservedAccountScopedKvRowDomain<ProfileTran
 };
 
 export async function readProfileTransferControlInTx(tx: Tx, input: Readonly<{ accountId: string }>): Promise<ReservedAccountScopedKvRowReadResult<ProfileTransferContentV1>> {
-    return readReservedAccountScopedKvRowInTx(tx, { accountId: input.accountId, physicalKey: PROFILE_TRANSFER_ACCOUNT_KV_KEY, domain: profileTransferDomain });
+    return readReservedAccountScopedKvRowInSnapshot(tx, { accountId: input.accountId, physicalKey: PROFILE_TRANSFER_ACCOUNT_KV_KEY, domain: profileTransferDomain });
 }
 
 export function profileTransferControlReadResponseV1(result: ReservedAccountScopedKvRowReadResult<ProfileTransferContentV1>): ProfileTransferRowReadResponseV1 {

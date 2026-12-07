@@ -1,10 +1,12 @@
+import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
 import { projectPublicImageRef } from "@/storage/blob/files";
 import { fetchLinkedProvidersForAccount } from "@/app/auth/providers/linkedProviders";
 import { type Fastify } from "../../types";
 import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
-import { buildAccountConnectedServicesProjection } from "./connectedServicesProjection";
+import { buildAccountConnectedServicesProjection, type AccountConnectedServicesProjection } from "./connectedServicesProjection";
 import { afterTx, inReadSnapshot, inTx, transactionResult, type Tx } from "@/storage/inTx";
+import { prismaRuntime } from "@/storage/prisma";
 import { buildLinkedIdentityManagementProjectionInTx } from "@/app/auth/providers/accountLinkedIdentityManagement";
 import { readRequestHomeEnv, readRequestHomeGovernancePolicy } from "@/app/home/settings/requestHomeEnv";
 import { AccountNameUpdateRequestV1Schema, AccountNameUpdateResponseV1Schema, type AccountEnvelopeRepairCandidatesV1 } from "@happier-dev/protocol/account/profile";
@@ -36,6 +38,92 @@ async function readEnvelopeRepairCandidatesInTx(tx: Tx, accountId: string): Prom
         hasSessionMetadataPrivacyUpgradeCandidatesInTx(tx, accountId),
     ]);
     return { artifacts, tasks, savedSecrets, teamLabels, machinePresets: presetTeam !== null, sessionMetadataUpgrades };
+}
+
+const EMPTY_CONNECTED_SERVICES_PROJECTION: AccountConnectedServicesProjection = {
+    connectedServices: [],
+    connectedServicesV2: [],
+    connectedServiceCredentialRevisionsV1: [],
+    connectedAccountsV4: [],
+    connectedAccountGroupsV4: [],
+};
+
+type PostgresAccountIdentityJson = Readonly<{
+    provider: string;
+    providerLogin: string | null;
+    profile: unknown;
+    showOnProfile: boolean;
+    eligibilityStatus: "unknown" | "eligible" | "ineligible";
+}>;
+
+type PostgresAccountProfileSnapshotRow = Readonly<{
+    name: string | null;
+    firstName: string | null;
+    lastName: string | null;
+    username: string | null;
+    avatar: Parameters<typeof projectPublicImageRef>[0];
+    status: string;
+    publicKey: string | null;
+    encryptionMode: string;
+    identities: readonly PostgresAccountIdentityJson[] | string | null;
+    hasTokens: boolean;
+    hasGroups: boolean;
+}>;
+
+async function readPostgresAccountProfileSnapshot(accountId: string) {
+    if (resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) !== "postgres") return null;
+    const rows = await inReadSnapshot(async tx => {
+        if (typeof tx.$queryRaw !== "function") return null;
+        return tx.$queryRaw<PostgresAccountProfileSnapshotRow[]>(prismaRuntime.sql`
+            SELECT
+                a."name",
+                a."firstName",
+                a."lastName",
+                a."username",
+                a."avatar",
+                CAST(a."status" AS TEXT) AS "status",
+                a."publicKey",
+                a."encryptionMode",
+                COALESCE((
+                    SELECT jsonb_agg(jsonb_build_object(
+                        'provider', ai."provider",
+                        'providerLogin', ai."providerLogin",
+                        'profile', ai."profile",
+                        'showOnProfile', ai."showOnProfile",
+                        'eligibilityStatus', CAST(ai."eligibilityStatus" AS TEXT)
+                    ) ORDER BY ai."provider" ASC)
+                    FROM "AccountIdentity" ai
+                    WHERE ai."accountId" = a."id"
+                ), '[]'::jsonb) AS "identities",
+                EXISTS(SELECT 1 FROM "ServiceAccountToken" sat WHERE sat."accountId" = a."id") AS "hasTokens",
+                EXISTS(SELECT 1 FROM "ConnectedServiceAuthGroup" csag WHERE csag."accountId" = a."id") AS "hasGroups"
+            FROM "Account" a
+            WHERE a."id" = ${accountId}
+        `);
+    }, { singleStatementRead: true });
+    if (!Array.isArray(rows) || rows.length === 0) return null;
+    const row = rows[0]!;
+    const rawIdentities = row.identities;
+    const identities: readonly PostgresAccountIdentityJson[] = rawIdentities === null
+        ? []
+        : typeof rawIdentities === "string"
+            ? (JSON.parse(rawIdentities) as PostgresAccountIdentityJson[])
+            : rawIdentities;
+    return {
+        user: {
+            name: row.name,
+            firstName: row.firstName,
+            lastName: row.lastName,
+            username: row.username,
+            avatar: row.avatar,
+            status: row.status,
+            publicKey: row.publicKey,
+            encryptionMode: row.encryptionMode,
+            AccountIdentity: identities,
+        },
+        hasTokens: Boolean(row.hasTokens),
+        hasGroups: Boolean(row.hasGroups),
+    };
 }
 
 export function registerAccountProfileRoute(app: Fastify): void {
@@ -90,6 +178,60 @@ export function registerAccountProfileRoute(app: Fastify): void {
         ]);
         const userId = request.userId;
         const connectedServiceAccountGroupsEnabled = isServerFeatureEnabledForRequest("connectedServices.accountGroups", requestHomeEnv);
+        const includeOptionalSections = request.query.includeDeploymentArrival === '1'
+            || request.query.includeRepairCandidates === '1';
+        // On PostgreSQL, capture Account + AccountIdentity + connected-services presence
+        // in one atomic MVCC statement (0 interactive TXs, 0 pool pinning). When no
+        // connected services or linked identities exist, return immediately.
+        const pgSnapshot = !includeOptionalSections ? await readPostgresAccountProfileSnapshot(userId) : null;
+        if (pgSnapshot && !pgSnapshot.hasTokens && !pgSnapshot.hasGroups) {
+            if (pgSnapshot.user.AccountIdentity.length === 0) {
+                return reply.send({
+                    id: userId,
+                    timestamp: Date.now(),
+                    name: pgSnapshot.user.name,
+                    ...projectAccountNameToLegacyFieldsV1(pgSnapshot.user.name),
+                    username: pgSnapshot.user.username,
+                    avatar: projectPublicImageRef(pgSnapshot.user.avatar),
+                    linkedProviders: [],
+                    linkedIdentityManagementV1: [],
+                    connectedServices: EMPTY_CONNECTED_SERVICES_PROJECTION.connectedServices,
+                    connectedServicesV2: EMPTY_CONNECTED_SERVICES_PROJECTION.connectedServicesV2,
+                    connectedServiceCredentialRevisionsV1: EMPTY_CONNECTED_SERVICES_PROJECTION.connectedServiceCredentialRevisionsV1,
+                    connectedAccountsV4: EMPTY_CONNECTED_SERVICES_PROJECTION.connectedAccountsV4,
+                    connectedAccountGroupsV4: EMPTY_CONNECTED_SERVICES_PROJECTION.connectedAccountGroupsV4,
+                });
+            }
+            const [linkedProviders, linkedIdentityManagementV1] = await inReadSnapshot(tx => Promise.all([
+                fetchLinkedProvidersForAccount({
+                    tx,
+                    accountId: userId,
+                    preloadedIdentities: pgSnapshot.user.AccountIdentity,
+                    homeGovernancePolicy,
+                }),
+                buildLinkedIdentityManagementProjectionInTx(tx, {
+                    accountId: userId,
+                    env: requestHomeEnv,
+                    preloadedAccount: pgSnapshot.user,
+                    homeGovernancePolicy,
+                }),
+            ]));
+            return reply.send({
+                id: userId,
+                timestamp: Date.now(),
+                name: pgSnapshot.user.name,
+                ...projectAccountNameToLegacyFieldsV1(pgSnapshot.user.name),
+                username: pgSnapshot.user.username,
+                avatar: projectPublicImageRef(pgSnapshot.user.avatar),
+                linkedProviders,
+                linkedIdentityManagementV1,
+                connectedServices: EMPTY_CONNECTED_SERVICES_PROJECTION.connectedServices,
+                connectedServicesV2: EMPTY_CONNECTED_SERVICES_PROJECTION.connectedServicesV2,
+                connectedServiceCredentialRevisionsV1: EMPTY_CONNECTED_SERVICES_PROJECTION.connectedServiceCredentialRevisionsV1,
+                connectedAccountsV4: EMPTY_CONNECTED_SERVICES_PROJECTION.connectedAccountsV4,
+                connectedAccountGroupsV4: EMPTY_CONNECTED_SERVICES_PROJECTION.connectedAccountGroupsV4,
+            });
+        }
         const { user, connectedServiceProjection, linkedProviders, linkedIdentityManagementV1, deploymentArrival, repairCandidates } = await inReadSnapshot(async tx => {
             // Load Account and AccountIdentity once in this snapshot so linked-provider
             // presentation and linked-identity management share the same rows.

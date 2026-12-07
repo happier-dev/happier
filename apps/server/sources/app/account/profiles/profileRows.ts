@@ -23,7 +23,7 @@ import { AccountSettingsPublicationConflict, writeAccountSettingsInTx } from '@/
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
 import { PROFILE_ACCOUNT_KV_PREFIX, PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY, buildProfilePhysicalKey, parseProfilePhysicalKey } from '@/app/kv/accountScopedKv';
 import {
-    readReservedAccountScopedKvRowInTx, listReservedAccountScopedKvRowsInTx,
+    readReservedAccountScopedKvRowInSnapshot, readReservedAccountScopedKvRowInTx, listReservedAccountScopedKvRowsInTx,
     mutateReservedAccountScopedKvRowInTx, mutateReservedAccountScopedKvRowsInTx,
     readReservedAccountScopedKvRowMutationConflict,
     type ReservedAccountScopedKvRowDomain, type ReservedAccountScopedKvRowFailure,
@@ -50,7 +50,7 @@ const profileReferenceGuardDomain: ReservedAccountScopedKvRowDomain<ProfileRecor
 export async function readProfileReferenceGuardInTx(tx: Tx, input: Readonly<{ accountId: string }>): Promise<
     Readonly<{ status: 'ready'; revision: number | 'absent' }> | ReservedAccountScopedKvRowFailure
 > {
-    const result = await readReservedAccountScopedKvRowInTx(tx, { accountId: input.accountId,
+    const result = await readReservedAccountScopedKvRowInSnapshot(tx, { accountId: input.accountId,
         physicalKey: PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY, domain: profileReferenceGuardDomain });
     if (result.status === 'absent') return { status: 'ready', revision: 'absent' };
     if (result.status === 'deleted') return { status: 'ready', revision: result.revision };
@@ -74,7 +74,7 @@ export async function markProfileRowChangedInTx(tx: Tx, input: Readonly<{ accoun
 }
 
 export async function readProfileRowInTx(tx: Tx, input: Readonly<{ accountId: string; id: string }>) {
-    const result = await readReservedAccountScopedKvRowInTx(tx, { accountId: input.accountId,
+    const result = await readReservedAccountScopedKvRowInSnapshot(tx, { accountId: input.accountId,
         physicalKey: buildProfilePhysicalKey(input.id), domain: profileRecordDomain });
     if (result.status === 'present') {
         if (result.envelope.t === 'plain' && result.envelope.v.id !== input.id) return { status: 'invalid-stored-content' as const };

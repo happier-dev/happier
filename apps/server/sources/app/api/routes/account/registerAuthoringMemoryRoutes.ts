@@ -38,7 +38,7 @@ export function registerAuthoringMemoryRoutes(app: Fastify): void {
         },
     }, async (request, reply) => {
         try {
-            const result = await inReadSnapshot(tx => readAuthoringMemoryInTx(tx, { accountId: request.userId, key: request.params.key }));
+            const result = await inReadSnapshot(tx => readAuthoringMemoryInTx(tx, { accountId: request.userId, key: request.params.key }), { singleStatementRead: true });
             const response = readResponse(result);
             if (response === null) return reply.code(503).send(unavailable());
             return reply.send(response);

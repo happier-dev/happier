@@ -8,7 +8,7 @@ import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { readSessionMessagePage } from './readSessionMessagePage';
-import { SESSION_BATCH_MESSAGE_ROLES, SESSION_MESSAGE_PAGE_DEFAULT_LIMIT, SESSION_MESSAGE_PAGE_ROW_SELECT, buildRequestedMessageRoleWhere, isAdmittedSessionListPreviewRequest, findAvailableSessionToolOutputs, projectSessionMessagePage, type SessionMessagePageResponse, type SessionMessagePageRow, } from './sessionMessagePageProjection';
+import { SESSION_BATCH_MESSAGE_ROLES, SESSION_MESSAGE_PAGE_DEFAULT_LIMIT, SESSION_MESSAGE_PAGE_ROW_SELECT, buildRequestedMessageRoleWhere, isAdmittedSessionListPreviewRequest, findAvailableSessionToolOutputs, projectSessionMessagePage, POSTGRES_SESSION_MESSAGE_PAGE_COLUMNS_SQL, getPostgresSessionMessageRawReader, normalizePostgresSessionMessageRawRow, collectAvailableSessionToolOutputsFromProjection, type PostgresSessionMessagePageRawRow, type SessionMessagePageResponse, type SessionMessagePageRow, } from './sessionMessagePageProjection';
 import { SESSION_TRANSCRIPT_MAX_PAGE_ROWS_V1 } from '@happier-dev/protocol/sessions/messages/sessionTranscriptPageLimits';
 import { SESSION_LIST_PREVIEW_MESSAGE_ROLES } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { PRESENT_USER_REQUIRED_ERROR } from '@/app/api/utils/apiTokenRouteAdmission';
@@ -85,13 +85,74 @@ export async function readSessionMessagePages(input: Readonly<{
                     return [];
                 });
                 // Each indexed subquery reads at most the existing page + lookahead.
-                // Read only the per-page sequence ranges, then use the canonical
-                // Prisma row decoder/select for their bounded content.
-                // Ranges rely on writeSessionTranscriptMessageInTx allocating one
-                // immutable sequence per inserted row; duplicate/reassigned seqs
-                // would invalidate this existing transcript invariant.
-                // id + roles + optional ceiling + frontier + lookahead are the concrete binds.
+                // On PostgreSQL, one UNION ALL query returns the bounded rows and
+                // inline `hasToolOutput` boolean directly, replacing the 3-query
+                // range + findMany + findAvailableSessionToolOutputs pipeline.
+                const pgMessageReader = getPostgresSessionMessageRawReader(tx);
                 for (const chunk of portableQueryChunks({ values: allowed, bindingsPerValue: roles.length + (forward ? 4 : 3) })) {
+                    if (pgMessageReader) {
+                        const params: unknown[] = [];
+                        const orderSql = forward ? 'ASC' : 'DESC';
+                        const branches = chunk.map(session => {
+                            const ceiling = resolveSessionTranscriptPublicationCeiling(session);
+                            const afterSeq = messageAfterSeqBySessionId?.get(session.id);
+                            params.push(session.id);
+                            const clauses: string[] = [`"sessionId" = $${params.length}`];
+                            if (roles.length > 0) {
+                                params.push([...roles]);
+                                clauses.push(`("messageRole" = ANY($${params.length}::text[]) OR "messageRole" IS NULL)`);
+                            }
+                            if (mainChainOnly) {
+                                clauses.push('"sidechainId" IS NULL');
+                            }
+                            if (ceiling !== null) {
+                                params.push(ceiling);
+                                clauses.push(`"seq" <= $${params.length}`);
+                            }
+                            if (afterSeq !== undefined) {
+                                params.push(afterSeq);
+                                clauses.push(`"seq" > $${params.length}`);
+                            }
+                            params.push(readLimit);
+                            return `(SELECT ${POSTGRES_SESSION_MESSAGE_PAGE_COLUMNS_SQL} FROM "SessionMessage" WHERE ${clauses.join(' AND ')} ORDER BY "seq" ${orderSql} LIMIT $${params.length})`;
+                        });
+                        const batchSql = branches.length === 1
+                            ? branches[0]!.slice(1, -1)
+                            : `SELECT * FROM (${branches.join(' UNION ALL ')}) AS session_message_batch`;
+                        const rawRows = await pgMessageReader.$queryRawUnsafe<PostgresSessionMessagePageRawRow[]>(
+                            batchSql,
+                            ...params,
+                        );
+                        if (!rawRows.length) continue;
+                        const bySession = new Map<string, ReturnType<typeof normalizePostgresSessionMessageRawRow>[]>();
+                        for (const rawRow of rawRows) {
+                            const normalized = normalizePostgresSessionMessageRawRow(rawRow);
+                            const sessionRows = bySession.get(normalized.sessionId) ?? [];
+                            sessionRows.push(normalized);
+                            bySession.set(normalized.sessionId, sessionRows);
+                        }
+                        const visible = new Map<string, (SessionMessagePageRow & Readonly<{ hasToolOutput: boolean }>)[]>();
+                        for (const [sessionId, sessionRows] of bySession) {
+                            sessionRows.sort((left, right) => forward ? left.seq - right.seq : right.seq - left.seq);
+                            try {
+                                visible.set(sessionId, decodeStoredSessionMessages(sessionRows));
+                            } catch (reason) {
+                                failures.set(sessionId, { status: 'rejected', reason });
+                            }
+                        }
+                        const pageRows = latestMessageOnly ? [] : [...visible.values()].flatMap(rows => rows.slice(0, limit));
+                        const availableToolOutputIds = latestMessageOnly
+                            ? undefined
+                            : collectAvailableSessionToolOutputsFromProjection(pageRows);
+                        const actors = includeAccountActors ? await projectSessionMessageAccountActors(tx, pageRows) : undefined;
+                        let actorIndex = 0;
+                        for (const [sessionId, rows] of visible) {
+                            const count = Math.min(rows.length, limit);
+                            pages.set(sessionId, { rows, actors: actors?.slice(actorIndex, actorIndex + count), availableToolOutputIds });
+                            actorIndex += count;
+                        }
+                        continue;
+                    }
                     const ranges = await tx.$queryRaw<Array<{
                         session_id: string;
                         min_seq: number | bigint;

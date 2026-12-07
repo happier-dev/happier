@@ -288,7 +288,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
                 const row = { id: message.id, content: { t: "encrypted", c: value } };
                 return { status: 200, body: operation === "page" ? { messages: [row] } : { message: row } };
             };
-            expect(result.before).toMatchObject(expected("before"));
+            // Single-statement MVCC for "page" acquires its atomic snapshot after the
+            // relation lock clears (observing committed "after" coherently across Session
+            // and SessionMessage), while multi-statement "exact" retains pre-commit "before".
+            expect(result.before).toMatchObject(expected(operation === "page" ? "after" : "before"));
             expect(result.after).toMatchObject(expected("after"));
             expect(result.predicateLocks).toBe(0);
         } finally {

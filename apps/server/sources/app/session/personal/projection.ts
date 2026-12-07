@@ -333,10 +333,12 @@ export async function loadSessionViewerProjection(params: Readonly<{ accountId: 
             mode: "effective_access_v1",
             authentication: params.authentication,
         });
+        const projectionContext = accessResolution.collectiveAccessSnapshot
+            ? { collectiveAccessSnapshot: accessResolution.collectiveAccessSnapshot }
+            : await readSessionAccessProjectionContextInTx(tx, [params.accountId]);
         const row = await tx.session.findFirst({
             where: { AND: [{ id: params.sessionId }, accessResolution.where] },
-            select: withSessionContentSelect(createSessionPersonalProjectionSelect(params.accountId,
-                await readSessionAccessProjectionContextInTx(tx, [params.accountId]))),
+            select: withSessionContentSelect(createSessionPersonalProjectionSelect(params.accountId, projectionContext)),
         }).then(decodeSessionStoredContent);
         if (!row) return null;
         const failureSequences = await loadSessionLatestFailureSequencesInTx(tx, [row]);

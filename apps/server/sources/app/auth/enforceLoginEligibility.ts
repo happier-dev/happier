@@ -9,7 +9,10 @@ import { log } from "@/utils/logging/log";
 import { advanceSignInPolicyGeneration, readEnvSignInPolicyGeneration, readSignInPolicyGeneration } from "@/app/auth/signInPolicyGeneration";
 import type { VerifiedAuthToken } from "@/app/auth/auth";
 
-const DEFAULT_LOGIN_ELIGIBILITY_CACHE_TTL_MS = 1_000;
+// 15s keeps steady-state interactive requests warm across typical think intervals
+// without re-reading HomeSettings every second; Home sign-in policy changes and
+// OIDC offboarding still invalidate immediately, and Account status/epoch stay uncached.
+const DEFAULT_LOGIN_ELIGIBILITY_CACHE_TTL_MS = 15_000;
 const DEFAULT_LOGIN_ELIGIBILITY_CACHE_MAX_ENTRIES = 20_000;
 
 let loginEligibilityPositiveCache: LRUTtlMap<string, true> | null = null;

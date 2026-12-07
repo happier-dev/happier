@@ -15,7 +15,7 @@ export function registerProfileTransferRoutes(app: Fastify): void {
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, 'account.settings') },
         schema: { response: { 200: asServerProtocolZod(ProfileTransferRowReadResponseV1Schema), 500: z.strictObject({ error: z.literal('internal') }) } },
     }, async (request, reply) => {
-        const result = await inReadSnapshot(tx => readProfileTransferControlInTx(tx, { accountId: request.userId }));
+        const result = await inReadSnapshot(tx => readProfileTransferControlInTx(tx, { accountId: request.userId }), { singleStatementRead: true });
         return reply.send(profileTransferControlReadResponseV1(result));
     });
     app.post(PROFILE_TRANSFER_ROUTE_V1, {

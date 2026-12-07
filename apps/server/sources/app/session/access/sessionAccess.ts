@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { resolveResourceGrantMatchedContributionsFromFacts, projectResourceGrantRows, type ResourceGrantPrincipalFacts } from '@/app/teams/resourceGrantAccess';
+import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
 import { db } from "@/storage/db";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import type { Prisma } from "@prisma/client";
@@ -157,6 +158,316 @@ export function buildSessionDeliveryAccessSelect(accountIds: readonly string[], 
     return { ...buildSessionAccessProjectionSelectForAccounts(accountIds, context), metadataLayoutVersion: true } as const;
 }
 export type SessionDeliveryAccessRow = SessionAccessProjectionRow & Readonly<{ metadataLayoutVersion: number }>;
+export type SessionAccessTranscriptProjectionRow = SessionAccessProjectionRow & Readonly<{
+    latestTurnId: string | null;
+    updatedAt: Date;
+}>;
+
+type PostgresSessionAccessGrantJson = Readonly<{
+    id: string;
+    principalKind: string;
+    accountId: string | null;
+    teamId: string | null;
+    teamGroupId: string | null;
+    effectiveAt: string | null;
+    accessLevel: SessionAccessProjectionRow['grants'][number]['accessLevel'];
+    canApprovePermissions: boolean;
+    requiredByTeamPolicy: boolean;
+    account: Readonly<{ status: SessionAccessProjectionRow['account']['status'] }> | null;
+    team: Readonly<{
+        authenticationPolicy: Prisma.JsonValue | null;
+        memberships: readonly Readonly<{
+            accountId: string;
+            role: NonNullable<SessionAccessProjectionRow['grants'][number]['team']>['memberships'][number]['role'];
+            sessionAccessStartsAt: string | null;
+        }>[];
+    }> | null;
+    teamGroup: Readonly<{
+        teamId: string;
+        team: Readonly<{ authenticationPolicy: Prisma.JsonValue | null }>;
+        memberships: readonly Readonly<{
+            sessionAccessStartsAt: string | null;
+            teamMembership: Readonly<{ accountId: string }>;
+        }>[];
+    }> | null;
+}>;
+
+export type PostgresSessionAccessRawRow = Readonly<{
+    id: string;
+    primaryTeamId: string | null;
+    accountId: string;
+    seq: number;
+    currentStorageState: string;
+    acceptedThroughServerSeq: number | null;
+    materializationPublicationId: string | null;
+    materializedThroughSourceAt: bigint | number | string | null;
+    publishedThroughServerSeq: number | null;
+    metadataLayoutVersion: number;
+    latestTurnId: string | null;
+    updatedAt: Date | string;
+    accountStatus: SessionAccessProjectionRow['account']['status'];
+    grants: readonly PostgresSessionAccessGrantJson[] | string | null;
+}>;
+
+export const POSTGRES_SESSION_ACCESS_PROJECTION_SQL = `SELECT
+    s."id",
+    s."primaryTeamId",
+    s."accountId",
+    s."seq",
+    s."currentStorageState",
+    s."acceptedThroughServerSeq",
+    s."materializationPublicationId",
+    s."materializedThroughSourceAt",
+    s."publishedThroughServerSeq",
+    s."metadataLayoutVersion",
+    s."latestTurnId",
+    s."updatedAt",
+    CAST(owner_acc."status" AS TEXT) AS "accountStatus",
+    grant_agg."grants" AS "grants"
+FROM "Session" s
+INNER JOIN "Account" owner_acc ON owner_acc."id" = s."accountId"
+LEFT JOIN LATERAL (
+    SELECT COALESCE(jsonb_agg(grant_row), '[]'::jsonb) AS "grants"
+    FROM (
+        SELECT
+            jsonb_build_object(
+                'id', g."id",
+                'principalKind', g."principalKind",
+                'accountId', g."sharedWithUserId",
+                'teamId', g."teamId",
+                'teamGroupId', g."teamGroupId",
+                'effectiveAt', to_char(g."effectiveAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                'accessLevel', CAST(g."accessLevel" AS TEXT),
+                'canApprovePermissions', g."canApprovePermissions",
+                'requiredByTeamPolicy', g."requiredByTeamPolicy",
+                'account', jsonb_build_object('status', CAST(ga."status" AS TEXT)),
+                'team', NULL,
+                'teamGroup', NULL
+            ) AS grant_row
+        FROM "SessionShare" g
+        INNER JOIN "Account" ga ON ga."id" = g."sharedWithUserId" AND ga."status" = 'active'
+        WHERE g."sessionId" = s."id"
+          AND g."principalKind" = 'account'
+          AND g."sharedWithUserId" = ANY($2::text[])
+
+        UNION ALL
+
+        SELECT
+            jsonb_build_object(
+                'id', g."id",
+                'principalKind', g."principalKind",
+                'accountId', g."sharedWithUserId",
+                'teamId', g."teamId",
+                'teamGroupId', g."teamGroupId",
+                'effectiveAt', to_char(g."effectiveAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                'accessLevel', CAST(g."accessLevel" AS TEXT),
+                'canApprovePermissions', g."canApprovePermissions",
+                'requiredByTeamPolicy', g."requiredByTeamPolicy",
+                'account', NULL,
+                'team', jsonb_build_object(
+                    'authenticationPolicy', t."authenticationPolicy",
+                    'memberships', tm_agg."memberships"
+                ),
+                'teamGroup', NULL
+            ) AS grant_row
+        FROM "SessionShare" g
+        INNER JOIN "Team" t ON t."id" = g."teamId" AND t."archivedAt" IS NULL
+        INNER JOIN LATERAL (
+            SELECT jsonb_agg(jsonb_build_object(
+                'accountId', tm."accountId",
+                'role', CAST(tm."role" AS TEXT),
+                'sessionAccessStartsAt', to_char(tm."sessionAccessStartsAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+            )) AS "memberships"
+            FROM "TeamMembership" tm
+            INNER JOIN "Account" tma ON tma."id" = tm."accountId" AND tma."status" = 'active'
+            WHERE tm."teamId" = t."id"
+              AND tm."status" = 'active'
+              AND CAST(tm."role" AS TEXT) = ANY($4::text[])
+              AND tm."accountId" = ANY($2::text[])
+        ) tm_agg ON tm_agg."memberships" IS NOT NULL
+        WHERE $3::boolean
+          AND g."sessionId" = s."id"
+          AND g."principalKind" = 'team'
+
+        UNION ALL
+
+        SELECT
+            jsonb_build_object(
+                'id', g."id",
+                'principalKind', g."principalKind",
+                'accountId', g."sharedWithUserId",
+                'teamId', g."teamId",
+                'teamGroupId', g."teamGroupId",
+                'effectiveAt', to_char(g."effectiveAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                'accessLevel', CAST(g."accessLevel" AS TEXT),
+                'canApprovePermissions', g."canApprovePermissions",
+                'requiredByTeamPolicy', g."requiredByTeamPolicy",
+                'account', NULL,
+                'team', NULL,
+                'teamGroup', jsonb_build_object(
+                    'teamId', tg."teamId",
+                    'team', jsonb_build_object('authenticationPolicy', t."authenticationPolicy"),
+                    'memberships', tgm_agg."memberships"
+                )
+            ) AS grant_row
+        FROM "SessionShare" g
+        INNER JOIN "TeamGroup" tg ON tg."id" = g."teamGroupId" AND tg."archivedAt" IS NULL
+        INNER JOIN "Team" t ON t."id" = tg."teamId" AND t."archivedAt" IS NULL
+        INNER JOIN LATERAL (
+            SELECT jsonb_agg(jsonb_build_object(
+                'sessionAccessStartsAt', to_char(tgm."sessionAccessStartsAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                'teamMembership', jsonb_build_object('accountId', tm."accountId")
+            )) AS "memberships"
+            FROM "TeamGroupMembership" tgm
+            INNER JOIN "TeamMembership" tm ON tm."id" = tgm."teamMembershipId" AND tm."teamId" = tgm."teamId"
+            INNER JOIN "Account" tma ON tma."id" = tm."accountId" AND tma."status" = 'active'
+            WHERE tgm."teamGroupId" = tg."id"
+              AND tgm."teamId" = tg."teamId"
+              AND tm."status" = 'active'
+              AND tm."accountId" = ANY($2::text[])
+        ) tgm_agg ON tgm_agg."memberships" IS NOT NULL
+        WHERE $3::boolean
+          AND g."sessionId" = s."id"
+          AND g."principalKind" = 'group'
+    ) grant_rows
+) grant_agg ON TRUE
+WHERE s."id" = ANY($1::text[])`;
+
+function getPostgresSessionAccessRawReader(reader: unknown): Pick<Tx, "$queryRawUnsafe"> | null {
+    return resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) === "postgres"
+        && typeof reader === "object"
+        && reader !== null
+        && typeof (reader as { $queryRawUnsafe?: unknown }).$queryRawUnsafe === "function"
+        ? reader as Pick<Tx, "$queryRawUnsafe">
+        : null;
+}
+
+function parseNullableDate(value: string | Date | null): Date | null {
+    if (value === null) return null;
+    return value instanceof Date ? value : new Date(value);
+}
+
+function parseRawGrants(raw: PostgresSessionAccessRawRow["grants"]): SessionAccessProjectionRow["grants"] {
+    const parsed: readonly PostgresSessionAccessGrantJson[] = raw === null
+        ? []
+        : typeof raw === "string"
+            ? (JSON.parse(raw) as PostgresSessionAccessGrantJson[])
+            : raw;
+    return parsed.map(grant => ({
+        id: grant.id,
+        principalKind: grant.principalKind,
+        accountId: grant.accountId,
+        teamId: grant.teamId,
+        teamGroupId: grant.teamGroupId,
+        effectiveAt: parseNullableDate(grant.effectiveAt),
+        accessLevel: grant.accessLevel,
+        canApprovePermissions: grant.canApprovePermissions,
+        requiredByTeamPolicy: grant.requiredByTeamPolicy,
+        account: grant.account ? { status: grant.account.status } : null,
+        team: grant.team ? {
+            authenticationPolicy: grant.team.authenticationPolicy,
+            memberships: grant.team.memberships.map(member => ({
+                accountId: member.accountId,
+                role: member.role,
+                sessionAccessStartsAt: parseNullableDate(member.sessionAccessStartsAt),
+            })),
+        } : null,
+        teamGroup: grant.teamGroup ? {
+            teamId: grant.teamGroup.teamId,
+            team: { authenticationPolicy: grant.teamGroup.team.authenticationPolicy },
+            memberships: grant.teamGroup.memberships.map(member => ({
+                sessionAccessStartsAt: parseNullableDate(member.sessionAccessStartsAt),
+                teamMembership: { accountId: member.teamMembership.accountId },
+            })),
+        } : null,
+    }));
+}
+
+export function parsePostgresSessionAccessRawRow(
+    row: PostgresSessionAccessRawRow,
+): SessionDeliveryAccessRow & SessionAccessTranscriptProjectionRow {
+    return {
+        id: row.id,
+        primaryTeamId: row.primaryTeamId,
+        accountId: row.accountId,
+        seq: Number(row.seq),
+        currentStorageState: row.currentStorageState,
+        acceptedThroughServerSeq: row.acceptedThroughServerSeq === null ? null : Number(row.acceptedThroughServerSeq),
+        materializationPublicationId: row.materializationPublicationId,
+        materializedThroughSourceAt: row.materializedThroughSourceAt === null
+            ? null
+            : typeof row.materializedThroughSourceAt === "bigint"
+                ? row.materializedThroughSourceAt
+                : BigInt(row.materializedThroughSourceAt),
+        publishedThroughServerSeq: row.publishedThroughServerSeq === null ? null : Number(row.publishedThroughServerSeq),
+        metadataLayoutVersion: Number(row.metadataLayoutVersion),
+        latestTurnId: row.latestTurnId,
+        updatedAt: row.updatedAt instanceof Date ? row.updatedAt : new Date(row.updatedAt),
+        account: { status: row.accountStatus },
+        grants: parseRawGrants(row.grants),
+    };
+}
+
+async function readSessionAccessProjectionRowsPostgresInTx(
+    reader: Pick<Tx, "$queryRawUnsafe">,
+    sessionIds: readonly string[],
+    accountIds: readonly string[],
+): Promise<(SessionDeliveryAccessRow & SessionAccessTranscriptProjectionRow)[]> {
+    if (sessionIds.length === 0 || accountIds.length === 0) return [];
+    const rows = await reader.$queryRawUnsafe<PostgresSessionAccessRawRow[]>(
+        POSTGRES_SESSION_ACCESS_PROJECTION_SQL,
+        [...sessionIds],
+        [...accountIds],
+        isSessionCollaborationEnabled(),
+        [...TEAM_PRINCIPAL_ROLES_V1],
+    );
+    return rows.map(parsePostgresSessionAccessRawRow);
+}
+
+/**
+ * Loads one Session's canonical access projection row. On PostgreSQL, a single
+ * indexed query replaces the separate TeamMembership existence check plus wide
+ * Prisma relation compilation while preserving exact grant and horizon semantics.
+ */
+export async function readSessionAccessProjectionRowInTx(
+    reader: SessionAccessProjectionReader,
+    sessionId: string,
+    accountId: string,
+): Promise<SessionAccessProjectionRow | null> {
+    const pgReader = getPostgresSessionAccessRawReader(reader);
+    if (pgReader) {
+        const rows = await readSessionAccessProjectionRowsPostgresInTx(pgReader, [sessionId], [accountId]);
+        return rows[0] ?? null;
+    }
+    return reader.session.findUnique({
+        where: { id: sessionId },
+        select: withSessionContentSelect(buildSessionAccessProjectionSelect(
+            accountId,
+            await readSessionAccessProjectionContextInTx(reader, [accountId]),
+        )),
+    }).then(decodeSessionStoredContent);
+}
+
+/** Loads bounded Session access projection rows with transcript headers in one query on PostgreSQL. */
+export async function readSessionAccessTranscriptRowsInTx(
+    reader: SessionAccessProjectionReader,
+    sessionIds: readonly string[],
+    accountId: string,
+): Promise<SessionAccessTranscriptProjectionRow[]> {
+    if (sessionIds.length === 0) return [];
+    const pgReader = getPostgresSessionAccessRawReader(reader);
+    if (pgReader) {
+        return readSessionAccessProjectionRowsPostgresInTx(pgReader, sessionIds, [accountId]);
+    }
+    return reader.session.findMany({
+        where: { id: { in: [...sessionIds] } },
+        select: withSessionContentSelect({
+            ...buildSessionAccessProjectionSelect(accountId, await readSessionAccessProjectionContextInTx(reader, [accountId])),
+            latestTurnId: true,
+            updatedAt: true,
+        }),
+    }).then(decodeSessionStoredContent);
+}
 
 /**
  * A committed write's access facts for its recipients, by Account: each row was read inside the
@@ -171,6 +482,11 @@ export type SessionDeliveryAccess = ReadonlyMap<string, SessionDeliveryAccessRow
 export const SESSION_DELIVERY_ACCESS_ACCOUNT_BATCH_SIZE = 100;
 
 async function readSessionDeliveryAccessRowInTx(tx: Tx, sessionId: string, accountIds: readonly string[]) {
+    const pgReader = getPostgresSessionAccessRawReader(tx);
+    if (pgReader) {
+        const rows = await readSessionAccessProjectionRowsPostgresInTx(pgReader, [sessionId], accountIds);
+        return rows[0] ?? null;
+    }
     return tx.session.findUnique({ where: { id: sessionId },
         select: withSessionContentSelect(buildSessionDeliveryAccessSelect(accountIds,
             await readSessionAccessProjectionContextInTx(tx, accountIds))) }).then(decodeSessionStoredContent);
@@ -420,9 +736,9 @@ async function resolveSessionAccessCapabilityDecisionsFromRow(reader: Tx, actor:
     const exactTokenAction = tokenGrant && actor.apiTokenAction;
     if (tokenGrant && exactTokenAction && !evaluateApiTokenGrantV1({ grant: tokenGrant, actionId: exactTokenAction.actionId,
         target: { kind: 'session', sessionId: actor.sessionId }, targetMachineId: exactTokenAction.targetMachineId }).ok) return unavailable();
-    const row = suppliedRow === undefined ? await reader.session.findUnique({ where: { id: actor.sessionId },
-        select: withSessionContentSelect(buildSessionAccessProjectionSelect(actor.accountId,
-            await readSessionAccessProjectionContextInTx(reader, [actor.accountId]))) }).then(decodeSessionStoredContent) : suppliedRow;
+    const row = suppliedRow === undefined
+        ? await readSessionAccessProjectionRowInTx(reader, actor.sessionId, actor.accountId)
+        : suppliedRow;
     if (!row || row.id !== actor.sessionId) return unavailable();
     const runtimePrincipal = actor.authentication.sessionRuntimePrincipal;
     const runtimeAccess = runtimePrincipal ? projectExactSessionRuntimeAccess(row, actor.accountId, actor.authentication) : null;
@@ -517,19 +833,25 @@ async function resolveSessionAccessCapabilityDecisionsFromRow(reader: Tx, actor:
 export async function readCurrentSessionAccessForOperation(
     input: Omit<Parameters<typeof resolveSessionAccessForOperation>[1], "row">,
 ): Promise<SessionAccessOperationDecision> {
-    return await inReadSnapshot(reader => resolveSessionAccessForOperation(reader, {
-        ...input,
-        // Even a structurally wider caller cannot reuse an earlier access row.
-        row: undefined,
-    }));
+    return await inReadSnapshot(async reader => {
+        // Keep the initial membership read before the grant join so an in-flight
+        // snapshot captures a coherent pre-revocation view when SessionShare is locked.
+        const row = await reader.session.findUnique({
+            where: { id: input.sessionId },
+            select: withSessionContentSelect(buildSessionAccessProjectionSelect(
+                input.accountId,
+                await readSessionAccessProjectionContextInTx(reader, [input.accountId]),
+            )),
+        }).then(decodeSessionStoredContent);
+        return resolveSessionAccessForOperation(reader, { ...input, row });
+    });
 }
 
 /** Evidence-independent entitlement projection for internal census/preparation only. */
 export async function resolveStructuralSessionAccess(reader: SessionAccessProjectionReader, input: {
     accountId: string; sessionId: string; row?: SessionAccessProjectionRow;
 }): Promise<EffectiveSessionAccess | null> {
-    const row = input.row ?? await reader.session.findUnique({ where: { id: input.sessionId }, select: withSessionContentSelect(
-        buildSessionAccessProjectionSelect(input.accountId, await readSessionAccessProjectionContextInTx(reader, [input.accountId]))) }).then(decodeSessionStoredContent);
+    const row = input.row ?? await readSessionAccessProjectionRowInTx(reader, input.sessionId, input.accountId);
     return row && (input.row === undefined || row.id === input.sessionId) ? projectEffectiveSessionAccess(row, input.accountId, {
         includeCredentialRestrictedTeamEntitlements: true,
     }) : null;
@@ -587,12 +909,16 @@ export async function resolveSessionAccessDecisionsForSessionsInTx(
     const result = new Map<string, SessionAccessOperationDecision>();
     const sessionIds = [...new Set(requestedSessionIds)];
     // This chunks database parameters, never the authorized result set.
-    const projectionContext = sessionIds.length === 0 ? {} : await readSessionAccessProjectionContextInTx(reader, [operation.accountId]);
+    const pgReader = getPostgresSessionAccessRawReader(reader);
+    const projectionContext = sessionIds.length === 0 || pgReader ? {} : await readSessionAccessProjectionContextInTx(reader, [operation.accountId]);
     for (let offset = 0; offset < sessionIds.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
-        const rows = await reader.session.findMany({
-            where: { id: { in: sessionIds.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE) } },
-            select: withSessionContentSelect(buildSessionAccessProjectionSelect(operation.accountId, projectionContext)),
-        }).then(decodeSessionStoredContent);
+        const batchIds = sessionIds.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE);
+        const rows = pgReader
+            ? await readSessionAccessProjectionRowsPostgresInTx(pgReader, batchIds, [operation.accountId])
+            : await reader.session.findMany({
+                where: { id: { in: batchIds } },
+                select: withSessionContentSelect(buildSessionAccessProjectionSelect(operation.accountId, projectionContext)),
+            }).then(decodeSessionStoredContent);
         for (const [id, decision] of await resolveSessionAccessForRowsInTx(reader, operation, rows)) result.set(id, decision);
     }
     return result;
@@ -691,13 +1017,16 @@ export async function resolveSessionAccessForAccountsInTx(tx: Tx, input: Readonl
     }
     // Same conservative bind boundary as the structural reader below: this
     // chunks transport parameters, never the authorized result set.
+    const pgReader = getPostgresSessionAccessRawReader(tx);
     for (let offset = 0; offset < accountIds.length; offset += 100) {
         const batch = accountIds.slice(offset, offset + 100);
-        const row = await tx.session.findUnique({
-            where: { id: input.sessionId },
-            select: withSessionContentSelect(buildSessionAccessProjectionSelectForAccounts(batch,
-                await readSessionAccessProjectionContextInTx(tx, batch))),
-        }).then(decodeSessionStoredContent);
+        const row = pgReader
+            ? (await readSessionAccessProjectionRowsPostgresInTx(pgReader, [input.sessionId], batch))[0] ?? null
+            : await tx.session.findUnique({
+                where: { id: input.sessionId },
+                select: withSessionContentSelect(buildSessionAccessProjectionSelectForAccounts(batch,
+                    await readSessionAccessProjectionContextInTx(tx, batch))),
+            }).then(decodeSessionStoredContent);
         if (!row || row.id !== input.sessionId) continue;
         const qualifiedTeamIds = await resolveQualifiedSessionTeamIdsInTx(tx, {
             accountIds: batch,
@@ -730,15 +1059,18 @@ export async function resolveSessionAccessForSessionsInTx(tx: Tx, input: Readonl
     if (input.authentication.sessionRuntimePrincipal) {
         throw new Error("A Session runtime principal authorizes exactly one Session");
     }
+    const pgReader = getPostgresSessionAccessRawReader(tx);
     for (let accountOffset = 0; accountOffset < accountIds.length; accountOffset += 100) {
         const accountBatch = accountIds.slice(accountOffset, accountOffset + 100);
-        const projectionContext = await readSessionAccessProjectionContextInTx(tx, accountBatch);
+        const projectionContext = pgReader ? {} : await readSessionAccessProjectionContextInTx(tx, accountBatch);
         for (let sessionOffset = 0; sessionOffset < sessionIds.length; sessionOffset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
             const sessionBatch = sessionIds.slice(sessionOffset, sessionOffset + SESSION_ACCESS_SESSION_BATCH_SIZE);
-            const rows = await tx.session.findMany({
-                where: { id: { in: sessionBatch } },
-                select: withSessionContentSelect(buildSessionAccessProjectionSelectForAccounts(accountBatch, projectionContext)),
-            }).then(decodeSessionStoredContent);
+            const rows = pgReader
+                ? await readSessionAccessProjectionRowsPostgresInTx(pgReader, sessionBatch, accountBatch)
+                : await tx.session.findMany({
+                    where: { id: { in: sessionBatch } },
+                    select: withSessionContentSelect(buildSessionAccessProjectionSelectForAccounts(accountBatch, projectionContext)),
+                }).then(decodeSessionStoredContent);
             const teams = rows.flatMap(sessionGrantTeams);
             const qualifiedTeamIds = await resolveQualifiedSessionTeamIdsInTx(tx, {
                 accountIds: accountBatch,
@@ -765,10 +1097,13 @@ export async function resolveStructuralSessionAccessForAccountsInTx(tx: SessionA
     const accountIds = [...new Set(input.accountIds)];
     // The repeated Account filters remain below SQLite's conservative 999-bind
     // boundary. This chunks transport parameters, never the authorized result set.
+    const pgReader = getPostgresSessionAccessRawReader(tx);
     for (let offset = 0; offset < accountIds.length; offset += 100) {
         const batch = accountIds.slice(offset, offset + 100);
-        const row = await tx.session.findUnique({ where: { id: input.sessionId }, select: withSessionContentSelect(
-            buildSessionAccessProjectionSelectForAccounts(batch, await readSessionAccessProjectionContextInTx(tx, batch))) }).then(decodeSessionStoredContent);
+        const row = pgReader
+            ? (await readSessionAccessProjectionRowsPostgresInTx(pgReader, [input.sessionId], batch))[0] ?? null
+            : await tx.session.findUnique({ where: { id: input.sessionId }, select: withSessionContentSelect(
+                buildSessionAccessProjectionSelectForAccounts(batch, await readSessionAccessProjectionContextInTx(tx, batch))) }).then(decodeSessionStoredContent);
         for (const accountId of batch) result.set(accountId, row ? projectEffectiveSessionAccess(row, accountId, {
             includeCredentialRestrictedTeamEntitlements: true,
         }) : null);
@@ -793,15 +1128,18 @@ export async function resolveStructuralSessionAccessForSessionsInTx(tx: SessionA
     const accountIds = [...new Set(input.accountIds)];
     const sessionIds = [...new Set(input.sessionIds)];
     if (accountIds.length === 0 || sessionIds.length === 0) return result;
+    const pgReader = getPostgresSessionAccessRawReader(tx);
     for (let accountOffset = 0; accountOffset < accountIds.length; accountOffset += 100) {
         const accountBatch = accountIds.slice(accountOffset, accountOffset + 100);
-        const projectionContext = await readSessionAccessProjectionContextInTx(tx, accountBatch);
+        const projectionContext = pgReader ? {} : await readSessionAccessProjectionContextInTx(tx, accountBatch);
         for (let sessionOffset = 0; sessionOffset < sessionIds.length; sessionOffset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
             const sessionBatch = sessionIds.slice(sessionOffset, sessionOffset + SESSION_ACCESS_SESSION_BATCH_SIZE);
-            const rows = await tx.session.findMany({
-                where: { id: { in: sessionBatch } },
-                select: withSessionContentSelect(buildSessionAccessProjectionSelectForAccounts(accountBatch, projectionContext)),
-            }).then(decodeSessionStoredContent);
+            const rows = pgReader
+                ? await readSessionAccessProjectionRowsPostgresInTx(pgReader, sessionBatch, accountBatch)
+                : await tx.session.findMany({
+                    where: { id: { in: sessionBatch } },
+                    select: withSessionContentSelect(buildSessionAccessProjectionSelectForAccounts(accountBatch, projectionContext)),
+                }).then(decodeSessionStoredContent);
             for (const row of rows) {
                 const perAccount = result.get(row.id) ?? new Map<string, EffectiveSessionAccess | null>();
                 for (const accountId of accountBatch) perAccount.set(accountId, projectEffectiveSessionAccess(row, accountId, {

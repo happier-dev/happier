@@ -17,6 +17,7 @@ import { parseSessionMessageRole } from "@/app/session/messageRole/resolveSessio
 import { issueSessionMessageActionReference } from "@/app/session/sessionMessageActionLookup";
 import { projectSessionInputAdmissionReceipt } from "@/app/session/messages/sessionInputAdmission";
 import { projectSessionFollowWakeBatchDelivery } from "@/app/session/follow/projectSessionFollowWakeBatchDelivery";
+import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { recordAssembledResponse } from "@/app/api/utils/enableSchemaValidation";
 type SessionStoredMessageContent = z.infer<typeof SessionStoredMessageContentSchema>;
@@ -251,9 +252,118 @@ export const SESSION_MESSAGE_PAGE_ROW_SELECT = {
     inputAdmissionReceipt: true,
     authorAccountId: true,
 } as const satisfies Prisma.SessionMessageSelect;
-export type SessionMessagePageRow = Omit<Prisma.SessionMessageGetPayload<{
+type SelectedSessionMessageRow = Prisma.SessionMessageGetPayload<{
     select: typeof SESSION_MESSAGE_PAGE_ROW_SELECT;
-}>, "content" | "contentBytes"> & { content: PrismaJson.SessionMessageContent };
+}>;
+
+export type SessionMessagePageRow = Omit<SelectedSessionMessageRow, "content" | "contentBytes"> & {
+    content: PrismaJson.SessionMessageContent;
+};
+
+export type PostgresSessionMessagePageRawRow = Omit<
+    SelectedSessionMessageRow,
+    "seq" | "contentBytes" | "createdAt" | "updatedAt" | "sourceCreatedAt" | "sourceUpdatedAt"
+> & Readonly<{
+    seq: number | bigint;
+    contentBytes: Uint8Array | null;
+    createdAt: Date | string;
+    updatedAt: Date | string;
+    sourceCreatedAt: Date | string | null;
+    sourceUpdatedAt: Date | string | null;
+    hasToolOutput: boolean;
+}>;
+
+/**
+ * Canonical column list for PostgreSQL message page queries. Computing
+ * `("toolOutputBytes" IS NOT NULL)` in the same row scan avoids both transferring
+ * tool output blobs and issuing the separate `findAvailableSessionToolOutputs` query.
+ */
+export const POSTGRES_SESSION_MESSAGE_PAGE_COLUMNS_SQL = [
+    '"id"',
+    '"sessionId"',
+    '"seq"',
+    '"localId"',
+    '"sidechainId"',
+    '"messageRole"',
+    '"contentBytes"',
+    '"content"',
+    '"toolOutputExpiredAfterDays"',
+    '"deliveryResolution"',
+    '"acceptedTurnKind"',
+    '"acceptedTurnId"',
+    '"turnStartWitnessId"',
+    '"createdAt"',
+    '"updatedAt"',
+    '"sourceCreatedAt"',
+    '"sourceUpdatedAt"',
+    '"transcriptObservationProvenance"',
+    '"surfaceItemReference"',
+    '"inputAdmissionReceipt"',
+    '"authorAccountId"',
+    '("toolOutputBytes" IS NOT NULL) AS "hasToolOutput"',
+].join(', ');
+
+export type PostgresSessionMessageRawReader = Readonly<{
+    $queryRawUnsafe: <T = unknown>(query: string, ...values: unknown[]) => Promise<T>;
+}>;
+
+export function getPostgresSessionMessageRawReader(tx: unknown): PostgresSessionMessageRawReader | null {
+    return resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'postgres'
+        && typeof tx === 'object'
+        && tx !== null
+        && typeof (tx as { $queryRawUnsafe?: unknown }).$queryRawUnsafe === 'function'
+        ? tx as PostgresSessionMessageRawReader
+        : null;
+}
+
+function toMessageDate(value: Date | string): Date {
+    return value instanceof Date ? value : new Date(value);
+}
+
+function toNullableMessageDate(value: Date | string | null): Date | null {
+    return value === null ? null : toMessageDate(value);
+}
+
+export function normalizePostgresSessionMessageRawRow(row: PostgresSessionMessagePageRawRow) {
+    return {
+        id: row.id,
+        sessionId: row.sessionId,
+        seq: Number(row.seq),
+        localId: row.localId,
+        sidechainId: row.sidechainId,
+        messageRole: row.messageRole,
+        contentBytes: row.contentBytes === null
+            ? null
+            : new Uint8Array(row.contentBytes) as Uint8Array<ArrayBuffer>,
+        content: row.content,
+        toolOutputExpiredAfterDays: row.toolOutputExpiredAfterDays === null ? null : Number(row.toolOutputExpiredAfterDays),
+        deliveryResolution: row.deliveryResolution,
+        acceptedTurnKind: row.acceptedTurnKind,
+        acceptedTurnId: row.acceptedTurnId,
+        turnStartWitnessId: row.turnStartWitnessId,
+        createdAt: toMessageDate(row.createdAt),
+        updatedAt: toMessageDate(row.updatedAt),
+        sourceCreatedAt: toNullableMessageDate(row.sourceCreatedAt),
+        sourceUpdatedAt: toNullableMessageDate(row.sourceUpdatedAt),
+        transcriptObservationProvenance: row.transcriptObservationProvenance,
+        surfaceItemReference: row.surfaceItemReference,
+        inputAdmissionReceipt: row.inputAdmissionReceipt,
+        authorAccountId: row.authorAccountId,
+        hasToolOutput: Boolean(row.hasToolOutput),
+    };
+}
+
+export function collectAvailableSessionToolOutputsFromProjection(
+    rows: readonly Readonly<{ id: string; localId: string | null; toolOutputExpiredAfterDays: number | null; hasToolOutput: boolean }>[],
+): ReadonlySet<string> {
+    const available = new Set<string>();
+    for (const row of rows) {
+        if (row.localId !== null && row.toolOutputExpiredAfterDays === null && row.hasToolOutput) {
+            available.add(row.id);
+        }
+    }
+    return available;
+}
 
 export async function findAvailableSessionToolOutputs(
     tx: Pick<Prisma.TransactionClient, 'sessionMessage'>,

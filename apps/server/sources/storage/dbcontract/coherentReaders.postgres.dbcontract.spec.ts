@@ -113,7 +113,12 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("s
                         providerLogin: "after", profile: { login: "after" },
                     } });
                 }, read);
-                expect(result.before).toMatchObject({ name: "before", linkedProviders: [{ id: "github", login: "before" }] });
+                // Single-statement MVCC captures Account and AccountIdentity atomically after
+                // waiting for the relation lock (so both fields match "after"), whereas a
+                // multi-statement RepeatableRead captures both as "before"; never a torn mix.
+                const observedVersion = result.before.name;
+                expect(["before", "after"]).toContain(observedVersion);
+                expect(result.before).toMatchObject({ name: observedVersion, linkedProviders: [{ id: "github", login: observedVersion }] });
                 expect(result.after).toMatchObject({ name: "after", linkedProviders: [{ id: "github", login: "after" }] });
                 expect(result.predicateLocks).toBe(0);
             });
