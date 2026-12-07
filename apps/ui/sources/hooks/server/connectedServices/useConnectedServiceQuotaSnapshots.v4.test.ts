@@ -16,10 +16,10 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { __resetConnectedServiceQuotaSnapshotStore } from './connectedServiceQuotaSnapshotStore';
 import { __resetQualifiedConnectedAccountQuotaSnapshotStore } from '@/sync/domains/connectedServices/qualifiedConnectedAccountQuotaSnapshotStore';
-import { buildQualifiedQuotaSnapshotScopeKey, getQualifiedQuotaSnapshotEntry, loadQualifiedQuotaSnapshotOnce } from '@/sync/domains/connectedServices/qualifiedConnectedAccountQuotaSnapshotStore';
+import { buildQualifiedQuotaSnapshotScopeKey, getQualifiedQuotaSnapshotEntry, loadQualifiedQuotaSnapshotOnce, reloadQualifiedQuotaSnapshotAfterRecovery } from '@/sync/domains/connectedServices/qualifiedConnectedAccountQuotaSnapshotStore';
 import { createQualifiedQuotaTestHarness, quotaTestRef as ref, quotaTestSnapshot, quotaTestResponse,
     quotaTestProviderUsageSnapshot, quotaTestProviderUsageResponse } from './qualifiedConnectedAccountQuotaTestHarness';
-import { useConnectedServiceQuotaSnapshots } from './useConnectedServiceQuotaSnapshots';
+import { useConnectedServiceQuotaSnapshots, type ConnectedServiceQuotaSnapshotsResult } from './useConnectedServiceQuotaSnapshots';
 import { useQualifiedConnectedAccountQuota } from './useQualifiedConnectedAccountQuota';
 import { useQualifiedConnectedAccountGroups } from './useQualifiedConnectedAccountGroups';
 import { useProviderAccountUsageSnapshots } from './useProviderAccountUsageSnapshots';
@@ -125,6 +125,59 @@ describe('useConnectedServiceQuotaSnapshots V4 transport', () => {
         expect(hook.getCurrent().usageRecordIdsByKey['anthropic/work']).toBe(quotaTestResponse(snapshot).sourceResolution.recordId);
         expect(boundary.controls).toEqual([]);
         expectNoLegacyQuotaRequest();
+    });
+
+    it('does no quota render work for Profile activity when the caller already supplies the exact V4 ref', async () => {
+        const refs = [{ ref }];
+        let renders = 0;
+        const hook = await renderHook(() => {
+            renders++;
+            return useConnectedServiceQuotaSnapshots(refs);
+        }, { wrapper: Wrapper });
+        try {
+            await vi.waitFor(() => expect(Object.values(hook.getCurrent().snapshotsByKey)[0]?.fetchedAt).toBe(snapshot.fetchedAt));
+            await flushHookEffects();
+            renders = 0;
+            await act(async () => {
+                const profile = storage.getState().profile;
+                storage.getState().applyProfile({ ...profile, connectedAccountsV4: profile.connectedAccountsV4.map(account => ({
+                    ...account, lastUsedAt: 123,
+                })) });
+            });
+            expect(renders).toBe(0);
+        } finally { await hook.unmount(); }
+    });
+
+    it('keeps quota-status consumers idle when one account publishes a new snapshot', async () => {
+        const other = { ...ref, accountId: 'other' };
+        const refs = [{ ref }, { ref: other }];
+        boundary.read.mockImplementation(async account => Response.json(quotaTestResponse({ ...snapshot, ref: account })));
+        let statusCommits = 0;
+        const StatusConsumer = React.memo(function StatusConsumer(_props: Pick<ConnectedServiceQuotaSnapshotsResult,
+            'loadingByKey' | 'errorsByKey' | 'refreshingByKey' | 'readByKey' | 'backoffRetryAtByKey' | 'refreshableKeys' | 'usageRecordIdsByKey'>) {
+            React.useLayoutEffect(() => { statusCommits++; });
+            return null;
+        });
+        let current: ConnectedServiceQuotaSnapshotsResult | undefined;
+        function Rail() {
+            current = useConnectedServiceQuotaSnapshots(refs, { fetchPolicy: 'once' });
+            return React.createElement(StatusConsumer, { loadingByKey: current.loadingByKey, errorsByKey: current.errorsByKey,
+                refreshingByKey: current.refreshingByKey, readByKey: current.readByKey, backoffRetryAtByKey: current.backoffRetryAtByKey,
+                refreshableKeys: current.refreshableKeys, usageRecordIdsByKey: current.usageRecordIdsByKey });
+        }
+        const screen = await renderScreen(React.createElement(Wrapper, { children: React.createElement(Rail) }));
+        try {
+            await vi.waitFor(() => expect(Object.values(current?.snapshotsByKey ?? {}).filter(Boolean)).toHaveLength(2));
+            const before = current!;
+            const otherKey = before.profiles.find(profile => profile.kind === 'qualified' && profile.ref.accountId === other.accountId)!.key;
+            statusCommits = 0;
+            boundary.read.mockImplementationOnce(async () => Response.json(quotaTestResponse(fresh)));
+            await act(async () => reloadQualifiedQuotaSnapshotAfterRecovery({ ref, serverBasis: boundary.context(ref).serverBasis }));
+            expect(Object.values(current!.snapshotsByKey).map(value => value?.fetchedAt)).toContain(fresh.fetchedAt);
+            expect(current!.snapshotsByKey[otherKey]).toBe(before.snapshotsByKey[otherKey]);
+            expect(statusCommits).toBe(0);
+            expect(boundary.read.mock.calls.map(([account]) => account.accountId).sort()).toEqual(['other', 'work', 'work']);
+        } finally { await screen.unmount(); }
     });
 
     it('shows the retained provider retry time when the Usage popover reopens during a backoff', async () => {

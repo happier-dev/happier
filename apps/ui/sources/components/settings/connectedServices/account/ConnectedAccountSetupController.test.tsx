@@ -7,6 +7,7 @@ import { GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID } from '@happier-dev/proto
 
 import { invokeTestInstanceHandler, renderScreen } from '@/dev/testkit/render/renderScreen';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
+import { reactNativeWebAppState } from '@/dev/testkit/mocks/reactNative';
 import { CollectionDraftTitleScope, useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import { CollectionDraftRow } from '@/components/ui/lists/collection/CollectionList';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -2065,6 +2066,44 @@ describe('ConnectedAccountSetupController real ownership', () => {
             await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-device:code')).not.toBeNull());
             expect(authenticationCommands).toEqual([{ operation: 'beginConnect', service, modeId: 'device' }]);
         } finally { await screen.unmount(); }
+    });
+
+    it.each(['backgrounded host', 'parked pane'] as const)('pauses approval polling in a %s and catches up on return', async boundary => {
+        installDescription({ ...described, descriptor: { ...described.descriptor,
+            authentication: { defaultModeId: 'device', modes: [
+                { id: 'device', kind: 'oauthDeviceCode', outcomeReconciliation: 'none' }, ...authentication.modes,
+            ] } } });
+        const attemptId = 'waiting-for-device-approval';
+        handleAuthentication = command => command.operation === 'pollDevice' || command.operation === 'cancel'
+            ? { status: 'cancelled', attemptId }
+            : { status: 'awaitingDeviceAuthorization', attemptId, verificationUri: 'https://provider.example/device',
+                userCode: 'SAFE-CODE', pollIntervalMs: 1_000 };
+        await installNativeConfigurationAttemptBoundary();
+        function scene(active: boolean) {
+            return <PluginSurfaceFocusEligibilityProvider active={active}>{element()}</PluginSurfaceFocusEligibilityProvider>;
+        }
+        const screen = await renderScreen(scene(true));
+        vi.useFakeTimers();
+        try {
+            await pressReadyAction(screen, 'connected-account-device:start');
+            await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-device:code')).not.toBeNull());
+            const polls = () => authenticationCommands.filter(command => command.operation === 'pollDevice');
+            expect(polls()).toHaveLength(0);
+            if (boundary === 'backgrounded host') await act(async () => reactNativeWebAppState.emit('background'));
+            else await screen.update(scene(false));
+            await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+            expect(polls()).toHaveLength(0);
+            if (boundary === 'backgrounded host') await act(async () => reactNativeWebAppState.emit('active'));
+            else await screen.update(scene(true));
+            await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+            expect(polls()).toEqual([{ operation: 'pollDevice', attemptId }]);
+            await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+            expect(polls()).toHaveLength(1);
+        } finally {
+            await screen.unmount();
+            reactNativeWebAppState.emit('active');
+            vi.useRealTimers();
+        }
     });
 
     it('R8-9 keeps a device draft Ready without beginning authentication until the explicit action', async () => {

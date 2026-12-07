@@ -46,6 +46,10 @@ import { resolveQualifiedConnectedServiceRegistryDisplayName } from './resolveCo
  */
 const NO_GATEWAYS: readonly ProviderGatewayCollectionRow[] = Object.freeze([]);
 const NO_ACCOUNTS = Object.freeze([]);
+const INDEX_SETTINGS_KEYS = [
+    'connectedServicesDefaultProfileByServiceId',
+    'providerDefaultModelSelectionsByAgentTargetKeyV1',
+] as const;
 
 /** A gateway row with what it draws on, as the rail and the phone's index show it. */
 /** A gateway with the services it serves and the Agents whose saved default model goes through it. */
@@ -120,10 +124,7 @@ export function useConnectedServicesIndex(options: Readonly<{ agents: 'load' | '
         : gatewayCatalog && gatewayCatalog.status !== 'ready'
             ? { kind: 'catalog' as const, catalog: gatewayCatalog.catalog }
             : { kind: 'declaration' as const };
-    const settings = useSettingsValues([
-        'connectedServicesDefaultProfileByServiceId',
-        'providerDefaultModelSelectionsByAgentTargetKeyV1',
-    ]);
+    const settings = useSettingsValues(INDEX_SETTINGS_KEYS);
     const focusedRegistry = useProjectedConnectedServicesRegistry();
     const registrySnapshot = options.registry ?? focusedRegistry;
     const localizePluginText = useProjectedPluginLocalizedTextResolver();

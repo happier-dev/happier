@@ -5,6 +5,8 @@ import { resolveConnectedAccountPublicOAuthClient } from '@happier-dev/cli-commo
 import { resolveConnectedAccountAccessMode } from '@/components/settings/connectedServices/model/resolveConnectedAccountAccessMode';
 import * as React from 'react';
 import { Redirect, useLocalSearchParams, useNavigation } from '@/components/appShell/workspace/destinationRoute';
+import { allSignals, followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { readHostActivelyViewed, subscribeToHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 
 import type {
     BuiltInLegacyConnectedAccountOperation} from '@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility';
@@ -1444,33 +1446,39 @@ const ConnectedAccountServiceController = React.memo(
     }, [activeMode, attempt, beginIntent, busy, configuration, continueSubmittedManualDraft, description, errorCode, machineId, machineRequired,
         noPendingAttempt, panelIntent?.kind, pendingIntent, runAuthentication, saveConfiguration, service, targetSelection.selectedTarget]);
 
+    const attemptPresentation = useLayoutPresentationSignal();
     React.useEffect(() => {
         if (!attempt || busy) return;
         const attemptId = 'attemptId' in attempt ? attempt.attemptId : undefined;
         if (!attemptId) return;
         if (attempt.status !== 'starting' && attempt.status !== 'pending' && attempt.status !== 'awaitingDeviceAuthorization') return;
-        if (attempt.status === 'awaitingDeviceAuthorization' && (attempt.pollIntervalMs === undefined || (attempt.expiresAtMs !== undefined && attempt.expiresAtMs <= Date.now()))) return;
-        if (attempt.status === 'pending' && activeModeKind === 'oauthDeviceCode' && deviceCodeRef.current?.expiresAtMs !== undefined && deviceCodeRef.current.expiresAtMs <= Date.now()) return;
         if (attempt.status === 'pending' && activeModeKind === null) return;
+        const expiresAt = attempt.status === 'awaitingDeviceAuthorization' ? attempt.expiresAtMs
+            : attempt.status === 'pending' && activeModeKind === 'oauthDeviceCode' ? deviceCodeRef.current?.expiresAtMs : undefined;
         const delayMs = attempt.status === 'awaitingDeviceAuthorization'
             ? attempt.pollIntervalMs
             : attempt.status === 'pending'
             ? Math.max(250, attempt.retryAfterMs)
             : 250;
-        const timeout = setTimeout(() => {
-            void runAuthentication(
-                attempt.status === 'awaitingDeviceAuthorization' || attempt.status === 'pending'
-                    ? {
-                        operation: attempt.status === 'awaitingDeviceAuthorization' || activeModeKind === 'oauthDeviceCode'
-                            ? 'pollDevice'
-                            : 'reconcile',
-                        attemptId,
-                    }
-                    : { operation: 'read', attemptId },
-            );
-        }, delayMs);
-        return () => clearTimeout(timeout);
-    }, [activeModeKind, attempt, busy, runAuthentication]);
+        if (delayMs === undefined) return;
+
+        // The provider/daemon owns the cadence. Pausing an external approval check must not
+        // reset its due time, so returning can promptly show an approval that already settled.
+        let nextPollAt: number | null = Date.now() + delayMs;
+        const visible = allSignals(attemptPresentation, { get: readHostActivelyViewed, subscribe: subscribeToHostActivelyViewed });
+        return followSignal(visible, (presented) => {
+            const now = Date.now();
+            if (!presented || nextPollAt === null || (expiresAt !== undefined && expiresAt <= now)) return;
+            const timeout = setTimeout(() => {
+                nextPollAt = null;
+                if (expiresAt !== undefined && expiresAt <= Date.now()) return;
+                const operation = attempt.status === 'starting' ? 'read'
+                    : attempt.status === 'awaitingDeviceAuthorization' || activeModeKind === 'oauthDeviceCode' ? 'pollDevice' : 'reconcile';
+                void runAuthentication({ operation, attemptId });
+            }, Math.max(0, nextPollAt - now));
+            return () => clearTimeout(timeout);
+        });
+    }, [activeModeKind, attempt, attemptPresentation, busy, runAuthentication]);
 
     // Restoring a reconnect and preparing Account client settings retain their existing lifecycle.
     // A fresh method's Ready action owns beginning authentication, including after a method change.
