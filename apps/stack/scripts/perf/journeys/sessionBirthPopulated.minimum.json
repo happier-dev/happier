@@ -1,5 +1,5 @@
 {
-  "basis": "300 Sessions / 6 Machines. Existing enrolled Machine, one short first input and fake first reply. Budgets cover only the selected Machine and newborn Session. Body targets reserve small envelopes and the initial transcript. On a settled daemon, the budget for unrelated Memory transcript reads and completed legacy migration reads is zero.",
+  "basis": "300 Sessions / 6 Machines. Existing enrolled Machine, one short first input and fake first reply. Budgets cover only the selected Machine and newborn Session. Body targets reserve small envelopes and the initial transcript. An observed Project belongs in Session creation. The creator reuses its locally held key when an authenticated new-Session receipt echoes the submitted envelope. Read connected purposes, MCP and Skills only to satisfy a selected capability whose current value is missing. On a settled daemon, the budget for unrelated Memory transcript reads and completed legacy migration reads is zero.",
   "operations": [
     {
       "id": "launch",
@@ -18,7 +18,7 @@
       "id": "commit-session",
       "consumer": "Session host and requester",
       "reason": "correctness",
-      "why": "Persist Session identity, access and exact change notification atomically.",
+      "why": "Persist Session identity, observed Project placement, access and exact change notification atomically.",
       "http": [
         {
           "endpoint": "POST /v1/sessions",
