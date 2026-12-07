@@ -1,6 +1,7 @@
 import type { Tx } from '@/storage/inTx';
 import { db } from '@/storage/db';
 import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
+import type { Fastify } from '@/app/api/types';
 import { resolveAutomationPresetPoolSelections, type AutomationPresetPoolSelection } from '@/app/automations/automationPresetPoolSelection';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
@@ -17,6 +18,7 @@ export async function resolveDeploymentPreviewRetirementPoolSelections(input: Re
     projectSourceId: string;
     expectedRevision: number;
     io: MachineDaemonPresenceSocketServer;
+    forwardRpcForUser: Fastify['forwardRpcForUser'];
 }>): Promise<DeploymentPreviewRetirementPoolSelections> {
     const candidates = await db.automation.findMany({ where: {
         deploymentEnvironment: { projectSourceId: input.projectSourceId, purpose: 'standard', deletedAt: null },
@@ -30,6 +32,7 @@ export async function resolveDeploymentPreviewRetirementPoolSelections(input: Re
     }
     return new Map(await Promise.all([...byAccount].map(async ([accountId, ids]) => [accountId,
         await resolveAutomationPresetPoolSelections({ accountId, io: input.io,
+            forwardRpcForUser: input.forwardRpcForUser,
             requests: ids.map(automationId => ({ automationId,
                 requestKey: `${input.projectSourceId}:${input.expectedRevision}:${automationId}` })) })] as const)));
 }

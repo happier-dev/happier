@@ -15,6 +15,7 @@ import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWork
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { inTx, type Tx } from "@/storage/inTx";
 import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
+import type { Fastify } from '@/app/api/types';
 
 import { matchesAutomationAccountContentIdentityAtFence } from "./automationAccountCurrentness";
 import { classifyAutomationConversationTargetEligibilityV1, matchesScopedAutomationConversationTriggerTx } from "./automationConversationTargetVerificationService";
@@ -648,6 +649,7 @@ export async function admitEncryptedAutomationConversationV1(params: Readonly<{
     caller: AutomationConversationAdmissionCallerV1;
     hostEvidence: unknown;
     io?: MachineDaemonPresenceSocketServer;
+    forwardRpcForUser?: Fastify['forwardRpcForUser'];
 }> & ConversationWebhookAdmissionEvidence): Promise<AutomationConversationAdmitResultV1> {
     const hostEvidence = AutomationConversationAdmitEncryptedHostEvidenceV1Schema.parse(
         params.hostEvidence,
@@ -659,8 +661,9 @@ export async function admitEncryptedAutomationConversationV1(params: Readonly<{
         throw new AutomationConversationAdmissionCallerError();
     }
     const serverIdentityId = await getOrCreateServerIdentityId(process.env);
+    if (params.io && !params.forwardRpcForUser) throw new Error('Pool preflight RPC forwarder unavailable');
     const presetPoolSelections = params.io ? await resolveAutomationPresetPoolSelections({
-        accountId: params.accountId, io: params.io,
+        accountId: params.accountId, io: params.io, forwardRpcForUser: params.forwardRpcForUser,
         requests: [{ automationId: hostEvidence.automationId, requestKey: hostEvidence.occurrenceKey }],
     }) : undefined;
 
@@ -732,6 +735,7 @@ export async function admitAutomationConversationV1(params: Readonly<{
     input: unknown;
     replyHandoff?: unknown;
     io?: MachineDaemonPresenceSocketServer;
+    forwardRpcForUser?: Fastify['forwardRpcForUser'];
 }> & ConversationWebhookAdmissionEvidence): Promise<AutomationConversationAdmitResultV1> {
     const input = AutomationConversationAdmitInputV1Schema.parse(params.input);
     // This writer is the one place the caller-stamped machine/installation/
@@ -747,8 +751,9 @@ export async function admitAutomationConversationV1(params: Readonly<{
     const serverIdentityId = await getOrCreateServerIdentityId(process.env);
     const evidence = buildConversationEvidence({ input, caller: params.caller });
     const occurrenceKey = deriveAutomationOccurrenceKeyV1(evidence);
+    if (params.io && !params.forwardRpcForUser) throw new Error('Pool preflight RPC forwarder unavailable');
     const presetPoolSelections = params.io ? await resolveAutomationPresetPoolSelections({
-        accountId: params.accountId, io: params.io,
+        accountId: params.accountId, io: params.io, forwardRpcForUser: params.forwardRpcForUser,
         requests: [{ automationId: input.automationId, requestKey: occurrenceKey }],
     }) : undefined;
 

@@ -180,6 +180,7 @@ it('admits preview cleanup on the selected preset Pool controller in the Source 
     const unavailable = await resolveDeploymentPreviewRetirementPoolSelections({
         projectSourceId: source.source.id, expectedRevision: source.source.revision,
         io: {} as never,
+        forwardRpcForUser: (() => { throw new Error('RPC must not run without controller presence'); }) as never,
     });
     expect(unavailable.get(owner.id)?.get(cleanup.id)).toMatchObject({ kind: 'unavailable',
         homeId: serverId, presetId: preset.id });
