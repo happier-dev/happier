@@ -21,6 +21,8 @@ export type StatefulDeploymentMoveWorkflowInputV1 = Readonly<{
   writers: readonly Readonly<{ machineId: string; serviceId: string; expectedGeneration: string }>[];
   backupTarget: DeploymentBackupRunInputV1; sourceId: string;
   origin: Readonly<{ environmentId: string; targetLinkId: string }>;
+  /** Destination placement; deploymentId names the source capture receipt under source.origin.
+   * The restore owner resolves the destination's active generation independently. */
   restoreTarget: Omit<DeploymentBackupRestorePrepareInputV1, 'mode' | 'source'>;
   cutover: DeploymentEnvironmentUpdateInputV1; deploy: DeploymentDeployActionInputV1;
   health: DeploymentMoveHealthTargetV1;
@@ -165,10 +167,8 @@ export function createDeploymentDataMoveWorkflowV1(reviewed?: StatefulDeployment
     const hasResult: WorkflowCondition = { kind: 'exists', value: ref(phase.id) };
     const successful = phase.recoverRefusal ? all(hasResult, phase.success(ref)) : phase.success(ref);
     return [{ kind: 'action', id: phase.id, name: phase.name, actionId: phase.actionId, input: phase.fields(ref),
-      ...(phase.onlyWhen ? { onlyWhen: phase.onlyWhen } : {}) },
-      ...(phase.recoverRefusal ? [{ kind: 'if' as const, id: `${phase.id}Refused`, name: 'Recover the source after a refused Action',
-        runWhen: 'failure' as const, when: { kind: 'not' as const, condition: hasResult },
-        then: recovery(`${phase.id}Refused`, false), otherwise: [] }] : []),
+      ...(phase.onlyWhen ? { onlyWhen: phase.onlyWhen } : {}),
+      ...(phase.recoverRefusal ? { onFailure: { then: 'continue' as const, steps: recovery(`${phase.id}Refused`, false) } } : {}) },
       { kind: 'if', id: `${phase.id}Succeeded`, name: `Check the result: ${phase.name}`,
         when: next.length ? successful : { kind: 'not', condition: successful },
         then: next.length ? next : failed, otherwise: next.length ? (phase.recoverRefusal
@@ -220,9 +220,9 @@ export function createDeploymentDataMoveWorkflowV1(reviewed?: StatefulDeployment
       { kind: 'not', condition: { kind: 'exists', value: operand('writers', writerCount) } }),
       then: sequence([seal, ...start], 1, {}, restoreAndCutover),
       otherwise: [{ kind: 'wait', id: 'writerReview', name: 'Review source writers',
-        document: document('The reviewed writer slots do not match the supplied source writers. Review and save this Workflow with one quiesce/observe pair for every source writer before starting a new Run. No effects have been attempted.') }] },
-      { kind: 'wait', id: 'operationRecovery', name: 'Needs decision', runWhen: 'failure',
-        document: document('Inspect the exact retained child operations. Before cutover explicitly resume the reviewed source writers through machines.services.control. After acknowledged or unknown cutover, inspect the actual configuration before deciding; never blindly resume the old writer or replay an unknown restore. All source bytes remain retained.') }],
+        document: document('The reviewed writer slots do not match the supplied source writers. Review and save this Workflow with one quiesce/observe pair for every source writer before starting a new Run. No effects have been attempted.') }] }],
+    onRunFailure: [{ kind: 'wait', id: 'operationRecovery', name: 'Needs decision',
+      document: document('Inspect the exact retained child operations. Before cutover explicitly resume the reviewed source writers through machines.services.control. After acknowledged or unknown cutover, inspect the actual configuration before deciding; never blindly resume the old writer or replay an unknown restore. All source bytes remain retained.') }],
     finalOutput: result('reviewedWriters') };
 }
 
