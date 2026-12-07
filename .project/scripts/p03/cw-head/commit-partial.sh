@@ -50,6 +50,12 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 compose() { # head -> $commit, $expected
   local head=$1 idx tree p f a b
+  for p in "${patches[@]}"; do
+    if ! grep -q '^diff --git ' -- "$p"; then
+      printf 'commit-partial: %s: patch has no `diff --git` header; generate it with `git diff`\n' "$p" >&2
+      return 1
+    fi
+  done
   idx=$(mktemp "$packetDir/index.XXXXXX"); unlink "$idx"
   GIT_INDEX_FILE="$idx" git read-tree "$head"
   [ ${#files[@]} -eq 0 ] || GIT_INDEX_FILE="$idx" git add -- "${files[@]}"

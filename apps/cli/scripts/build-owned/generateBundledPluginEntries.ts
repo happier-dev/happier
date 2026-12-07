@@ -4594,6 +4594,7 @@ async function generateDaemonProjections(
   const { renderCliBundledPluginManifestAssets } = await import('./bundledPlugins/manifestAssets.ts');
   if (!options.daemonOutputRoot) assertNoBundledPluginPublicationFailures(failures, options.mode);
   if (scopedCheck) {
+    const drift: string[] = [];
     for (const asset of renderCliBundledPluginManifestAssets({ pluginPackages })) {
       const file = resolve(options.rootDir, 'apps/cli', asset.relativePath);
       try {
@@ -4601,9 +4602,11 @@ async function generateDaemonProjections(
       } catch (error) {
         if (!(error instanceof Error) || (!error.message.startsWith(`generated output differs: ${file} at byte `)
           && error.message !== `missing generated output: ${file}`)) throw error;
-        throw new BundledManifestDriftError(`generated manifest is stale: apps/cli/${asset.relativePath}`);
+        const digest = createHash('sha256').update(asset.out).digest('hex');
+        drift.push(`generated manifest is stale: apps/cli/${asset.relativePath} ${digest}`);
       }
     }
+    if (drift.length) throw new BundledManifestDriftError(drift.join('\n- '));
     return failures;
   }
   // These are precisely readCliSourceEntries' generated inputs. Normalization

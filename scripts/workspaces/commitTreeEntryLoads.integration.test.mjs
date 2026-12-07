@@ -5,10 +5,10 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
-import { runCommitGate } from './commitGate.mjs';
-import { checkCommitBundledPluginManifestFreshness, commitTreeEntryLoads, selectCommitTreeEntryGraphs } from './commitTreeEntryLoads.mjs';
+import { finalizeGatedCommit, runCommitGate } from './commitGate.mjs';
+import { checkCommitBundledPluginManifestFreshness, commitTreeEntryLoads, regenerateCommitOutputs, selectCommitTreeEntryGraphs } from './commitTreeEntryLoads.mjs';
 
 // A miniature shared checkout: this repository's HEAD objects (alternates, no copy), a full working
 // tree of HEAD with the installation mounted the way captured trees mount it, and uncommitted edits
@@ -108,6 +108,179 @@ test('a Protocol-only declaration change checks its bundled manifest at the cand
   git('add', '--', asset);
   git('commit', '-qm', 'refresh manifest');
   assert.deepEqual(await judge(git('rev-parse', 'HEAD'), [declaration, asset]), []);
+});
+
+test('bundled manifest freshness attributes inherited drift and refuses new drift in the same scope', async t => {
+  const input = 'packages/protocol/src/plugins/projection.ts';
+  const telegramAsset = 'apps/cli/assets/bundled-plugin-manifests/channel-telegram.json';
+  const designAsset = 'apps/cli/assets/bundled-plugin-manifests/design.json';
+  const { repo, write } = miniatureRevision(t, {
+    'apps/cli/package.json': '{"name":"@fixture/cli","dependencies":{"@happier-dev/protocol":"workspace:*"}}',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/plugins/channel-telegram/package.json': '{"name":"@happier-dev/plugins-channel-telegram"}',
+    'packages/plugins/channel-telegram/src/manifest.ts': 'export {};',
+    'packages/plugins/design/package.json': '{"name":"@happier-dev/plugins-design"}',
+    'packages/plugins/design/src/manifest.ts': 'export {};',
+    [input]: '["legacy", "legacy"]',
+    [telegramAsset]: 'legacy',
+    [designAsset]: 'legacy',
+    'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
+      import { readFileSync } from 'node:fs';
+      import { createHash } from 'node:crypto';
+      const read = path => readFileSync(path, 'utf8');
+      const expected = JSON.parse(read(${JSON.stringify(input)}));
+      const assets = ${JSON.stringify([telegramAsset, designAsset])};
+      const findings = assets.flatMap((asset, index) => {
+        const plugin = 'plugins-' + asset.split('/').at(-1).slice(0, -5);
+        if (!process.argv.includes(plugin) || read(asset) === expected[index]) return [];
+        return [asset + ' ' + createHash('sha256').update(expected[index]).digest('hex')];
+      });
+      if (findings.length) {
+        class BundledManifestDriftError extends Error {
+          name = 'BundledManifestDriftError';
+        }
+        throw new BundledManifestDriftError(findings.map(finding => 'generated manifest is stale: ' + finding).join('\\n- '));
+      }
+    `,
+  });
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const packet = (contents, subject) => {
+    write(input, contents);
+    git('commit', '-qam', subject);
+    return git('rev-parse', 'HEAD');
+  };
+  const introduced = packet('["telegram v2", "legacy"]', 'introduce Telegram drift');
+  const base = packet(' ["telegram v2", "legacy"]', 'preserve Telegram projection');
+  const unchanged = packet('["telegram v2", "legacy"] ', 'unrelated Protocol edit');
+  const bothStale = packet('["telegram v2", "design v2"]', 'also stale Design');
+  const changedDrift = packet('["telegram v3", "legacy"]', 'introduce a different stale Telegram projection');
+  const judge = async tree => {
+    const preexisting = [];
+    const findings = await checkCommitBundledPluginManifestFreshness({ repo, base, tree, paths: [input],
+      env: process.env, reportPreexisting: fault => preexisting.push(fault) });
+    return { findings, preexisting };
+  };
+  assert.deepEqual(await judge(unchanged), { findings: [], preexisting: [{ path: telegramAsset, introduced }] });
+  assert.deepEqual((await judge(bothStale)).findings, [`generated manifest is stale: ${designAsset}`]);
+  assert.deepEqual((await judge(changedDrift)).findings, [`generated manifest is stale: ${telegramAsset}`]);
+});
+
+test('a generated manifest repair earns priority only for a named active fault', { skip: process.platform === 'win32' }, async t => {
+  const projection = 'packages/protocol/src/plugins/projection.ts';
+  const telegram = 'apps/cli/assets/bundled-plugin-manifests/channel-telegram.json';
+  const design = 'apps/cli/assets/bundled-plugin-manifests/design.json';
+  const launcher = 'apps/stack/bin/hstack-exec';
+  const reportWriter = pathToFileURL(path.join(real, 'scripts/workspaces/bundledPluginPublicationFailure.mjs')).href;
+  const { repo, tree: clean, write } = miniatureRevision(t, {
+    'apps/cli/package.json': '{"name":"@fixture/cli","dependencies":{"@happier-dev/protocol":"workspace:*"}}',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': `
+      export const EMBEDDED_FEATURE_POLICIES_OUTPUT = 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts';
+      export function writeEmbeddedFeaturePolicies() {}
+    `,
+    'packages/plugins/channel-telegram/package.json': '{"name":"@happier-dev/plugins-channel-telegram"}',
+    'packages/plugins/design/package.json': '{"name":"@happier-dev/plugins-design"}',
+    [projection]: '["legacy", "legacy"]',
+    [telegram]: 'legacy',
+    [design]: 'legacy',
+    'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
+      import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+      import { dirname, join } from 'node:path';
+      import { writeBundledPluginPublicationFailures } from ${JSON.stringify(reportWriter)};
+      const expected = JSON.parse(readFileSync(${JSON.stringify(projection)}, 'utf8'));
+      const assets = ${JSON.stringify([telegram, design])};
+      const mode = process.argv[process.argv.indexOf('--mode') + 1];
+      if (mode === 'write') {
+        const root = process.argv[process.argv.indexOf('--daemon-output-root') + 1];
+        for (const [index, path] of assets.entries()) {
+          const output = join(root, path);
+          mkdirSync(dirname(output), { recursive: true });
+          writeFileSync(output, expected[index]);
+        }
+        writeBundledPluginPublicationFailures(root, []);
+      } else {
+        for (const [index, path] of assets.entries()) {
+          const workspace = 'plugins-' + path.split('/').at(-1).slice(0, -5);
+          if (!process.argv.includes(workspace) || readFileSync(path, 'utf8') === expected[index]) continue;
+          class BundledManifestDriftError extends Error { name = 'BundledManifestDriftError'; }
+          throw new BundledManifestDriftError('generated manifest is stale: ' + path);
+        }
+      }
+    `,
+  });
+  const launcherDir = fs.mkdtempSync(path.join('/tmp', 'happier-fixture-admission-'));
+  t.after(() => fs.rmSync(launcherDir, { recursive: true, force: true }));
+  const admission = path.join(launcherDir, 'hstack-exec');
+  fs.writeFileSync(admission, '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n', { mode: 0o755 });
+  fs.mkdirSync(path.join(repo, 'apps/stack/bin'), { recursive: true });
+  fs.symlinkSync(admission, path.join(repo, launcher));
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  write(projection, '["telegram v2", "legacy"]');
+  git('commit', '-qam', 'introduce Telegram drift');
+  const breaking = git('rev-parse', 'HEAD');
+  write('README.md', 'A later unrelated change.\n');
+  git('add', 'README.md');
+  git('commit', '-qm', 'move HEAD after drift');
+  const head = git('rev-parse', 'HEAD');
+
+  async function publish({ claim, addDrift }) {
+    const ref = `refs/heads/repair-${claim.slice(0, 7)}-${Boolean(addDrift)}`;
+    git('update-ref', ref, head);
+    write(telegram, 'telegram v2');
+    write(projection, addDrift ? '["telegram v2", "design v2"]' : '["telegram v2", "legacy"]');
+    git('add', '--', telegram, projection);
+    const tree = git('write-tree');
+    const message = `fix: refresh Telegram manifest\n\nRestores-HEAD: ${claim}\n`;
+    const createCommit = ({ tree, base }) => git('commit-tree', tree, '-p', base, '-m', message);
+    const candidate = createCommit({ tree, base: head });
+    const result = await finalizeGatedCommit({ repo, ref, label: 'manifest fixture', packet: { base: head, tree },
+      createCommit, message, candidate });
+    const ledger = fs.readFileSync(path.join(repo, '.project/tmp/commit-tree-gate/queue-head.jsonl'), 'utf8');
+    const tickets = ledger.trim().split('\n').map(JSON.parse).filter(event => event.ref === ref).map(event => event.ticket);
+    assert.ok(tickets.length > 0);
+    return { result, priority: tickets.some(ticket => ticket.startsWith('0000000000000000-')) };
+  }
+
+  const repaired = await publish({ claim: breaking });
+  assert.equal(git('show', `${repaired.result.commit}:${telegram}`), 'telegram v2');
+  assert.equal(repaired.priority, true);
+  assert.equal((await publish({ claim: clean })).priority, false);
+  const regressed = await publish({ claim: breaking, addDrift: true });
+  assert.equal(regressed.priority, false);
+  assert.equal(regressed.result.gate?.verdict, 'refused');
+});
+
+test('bundled manifest regeneration reports the failure from its private projection root', async t => {
+  const asset = 'apps/cli/assets/bundled-plugin-manifests/devcontainer.json';
+  const diagnostic = `generated manifest is stale: ${asset}`;
+  const failureWriter = pathToFileURL(path.join(real, 'scripts/workspaces/bundledPluginPublicationFailure.mjs')).href;
+  const { repo, tree } = miniatureRevision(t, {
+    'apps/cli/package.json': '{"name":"@fixture/cli"}',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': `
+      export const EMBEDDED_FEATURE_POLICIES_OUTPUT = 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts';
+      export function writeEmbeddedFeaturePolicies() {}
+    `,
+    [asset]: '{}',
+    'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
+      import { writeBundledPluginPublicationFailures } from ${JSON.stringify(failureWriter)};
+      const output = process.argv[process.argv.indexOf('--daemon-output-root') + 1];
+      writeBundledPluginPublicationFailures(output, [{
+        packageName: '@happier-dev/plugins-devcontainer',
+        pluginId: 'happier.devcontainer',
+        diagnostic: { code: 'plugin_manifest_invalid', message: ${JSON.stringify(diagnostic)} },
+      }]);
+    `,
+  });
+  await assert.rejects(regenerateCommitOutputs({ repo, tree, outputs: [asset], env: process.env, recordInputs() {} }),
+    error => error.message.includes('@happier-dev/plugins-devcontainer') && error.message.includes(diagnostic));
+  assert.equal(fs.existsSync(path.join(repo, 'apps/cli/.project/tmp/bundled-plugin-publication/failures.json')), false);
 });
 
 test('scoped bundled manifest freshness captures plugin dependencies without judging their assets', async t => {

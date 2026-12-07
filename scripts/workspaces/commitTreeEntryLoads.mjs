@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { isRuntimeImportProgressLine, probeRuntimeImport } from '../../apps/stack/scripts/utils/proc/runtimeImportProbe.mjs';
+import { isPublicRuntimeImportDiagnostic, isRuntimeImportProgressLine, probeRuntimeImport } from '../../apps/stack/scripts/utils/proc/runtimeImportProbe.mjs';
 import { readProcessJobScopeOomCount } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
 import { parsePnpmWorkspacePackages } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
@@ -510,17 +510,77 @@ async function compareSelectedEntryLoads({ repo, base, tree, installDir, root, s
 }
 
 /** Run the manifest writer's scoped check before publishing the candidate tree. */
-export async function checkCommitBundledPluginManifestFreshness({ repo, tree, paths, env, recordInputs }) {
-  const selected = new Set(paths.filter(path => !TEST_OR_DOC.test(path)).flatMap(path => {
+export async function checkCommitBundledPluginManifestFreshness({ repo, base, tree, paths, env, recordInputs, reportPreexisting }) {
+  const git = gitAt(repo);
+  const candidateDrift = await readBundledManifestDrift({ repo, git, tree, paths, env, recordInputs });
+  if (!base) return candidateDrift.map(drift => drift.finding);
+
+  const findings = [];
+  for (const drift of candidateDrift) {
+    if (!drift.path || paths.includes(drift.path)) {
+      findings.push(drift.finding);
+      continue;
+    }
+    const target = { repo, git, paths: [drift.path], env };
+    const matches = previous => sameBundledManifestDrift(previous, drift);
+    // Historical writers may stop on the first stale asset. Probe one asset at
+    // a time so an unrelated failure cannot hide this asset's parent verdict.
+    const parentDrift = await readBundledManifestDrift({ ...target, tree: base, recordInputs });
+    if (!parentDrift.some(matches)) {
+      findings.push(drift.finding);
+      continue;
+    }
+    if (reportPreexisting) {
+      try {
+        const introduced = await locateBundledManifestDrift({ ...target, base, matches });
+        reportPreexisting({ path: drift.path, introduced });
+      } catch (error) {
+        reportPreexisting({ path: drift.path, introduced: null, reason: error.message });
+      }
+    }
+  }
+  return findings;
+}
+
+async function locateBundledManifestDrift({ base, matches, ...target }) {
+  const revisions = target.git(['rev-list', '--first-parent', base]).toString().trim().split('\n');
+  const stale = async index => (await readBundledManifestDrift({ ...target, tree: revisions[index] })).some(matches);
+  // Bracket and verify an adjacent clean-to-stale transition. Most faults are
+  // recent. Exponential steps only pay for older history when drift persists.
+  let bad = 0;
+  for (let distance = 1; bad < revisions.length - 1; distance *= 2) {
+    const older = Math.min(distance, revisions.length - 1);
+    if (await stale(older)) {
+      bad = older;
+      continue;
+    }
+    let good = older;
+    while (good - bad > 1) {
+      const midpoint = Math.floor((good + bad) / 2);
+      if (await stale(midpoint)) bad = midpoint;
+      else good = midpoint;
+    }
+    break;
+  }
+  return revisions[bad];
+}
+
+export function sameBundledManifestDrift(left, right) {
+  return left.path && left.path === right.path
+    && (!left.digest || !right.digest || left.digest === right.digest);
+}
+
+export async function readBundledManifestDrift({ repo, git = gitAt(repo), tree, paths, env, recordInputs }) {
+  const changedPaths = paths.filter(path => !TEST_OR_DOC.test(path));
+  const selected = new Set(changedPaths.flatMap(path => {
     const id = /^packages\/plugins\/([a-z0-9-]+)\//u.exec(path)?.[1]
       ?? /^apps\/cli\/assets\/bundled-plugin-manifests\/([a-z0-9-]+)\.json$/u.exec(path)?.[1];
     return id ? [`plugins-${id}`] : [];
   }));
-  const protocolChanged = paths.some(path => !TEST_OR_DOC.test(path)
-    && (/^packages\/protocol\/(?:src\/|scripts\/|package\.json$)/u.test(path)
-      || path.startsWith('.github/feature-policy/')));
+  const protocolChanged = changedPaths.some(path =>
+    /^packages\/protocol\/(?:src\/|scripts\/|package\.json$)/u.test(path)
+    || path.startsWith('.github/feature-policy/'));
   if (!selected.size && !protocolChanged) return [];
-  const git = gitAt(repo);
   const graph = BUNDLED_MANIFEST_GRAPH;
   const { workspaceSourcePackageClosure } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
   const workspaces = treeWorkspacePackages(git, tree);
@@ -569,7 +629,11 @@ export async function checkCommitBundledPluginManifestFreshness({ repo, tree, pa
     });
     if (result.status === 'passed') return [];
     const detail = result.loadError.message.replaceAll(`${dir}/`, '');
-    if (result.loadError.name === 'BundledManifestDriftError') return [detail];
+    if (result.loadError.name === 'BundledManifestDriftError') return detail.split(/\r?\n- /u).map(line => {
+      const match = /^(?:generated manifest is stale: )?(apps\/cli\/assets\/bundled-plugin-manifests\/[a-z0-9-]+\.json)(?: ([a-f0-9]{64}))?$/u.exec(line);
+      const finding = match?.[2] ? `generated manifest is stale: ${match[1]}` : line;
+      return { finding, path: match?.[1], digest: match?.[2] };
+    });
     throw new Error(`manifest writer did not complete (${result.signal ?? result.exitCode}): ${detail}`);
   });
 }
@@ -695,14 +759,22 @@ export async function regenerateCommitOutputs({ repo, tree, outputs, env, record
         const graph = BUNDLED_MANIFEST_GRAPH;
         await run(graph.entry, ['--root', dir, '--mode', 'write', '--daemon-projections', '--daemon-output-root', staging]);
         verifyRendererWrites(before, sourceSnapshot(dir), () => false);
-        const {
-          BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH: failurePath, parseBundledPluginPublicationFailures,
-        } = await import(new URL('packages/cli-common/bundledPluginPublicationPolicy.mjs', tooling).href);
+        const { parseBundledPluginPublicationFailures } =
+          await import(new URL('packages/cli-common/bundledPluginPublicationPolicy.mjs', tooling).href);
+        const { resolveBundledPluginPublicationFailuresPath } = await import('./bundledPluginPublicationFailure.mjs');
+        const report = resolveBundledPluginPublicationFailuresPath(staging);
+        const failurePath = relative(staging, report).split('\\').join('/');
         const staged = sourceSnapshot(staging);
         verifyRendererWrites(new Map(), staged, path => CLI_REPLAY_OUTPUT.test(path) || path === failurePath
           || /^packages\/plugins\/[a-z0-9-]+\/\.happier-plugin\/plugin\.json$/u.test(path));
-        const failures = parseBundledPluginPublicationFailures(readFileSync(join(staging, failurePath), 'utf8'));
-        if (failures.length) throw new Error(`bundled plugin generator failed for ${failures.map(failure => failure.packageName).join(', ')}`);
+        const failures = parseBundledPluginPublicationFailures(readFileSync(report, 'utf8'));
+        if (failures.length) {
+          const diagnostics = failures.map(({ packageName, diagnostic }) => {
+            const detail = diagnostic.message.replaceAll(`${dir}/`, '');
+            return `${packageName}: ${isPublicRuntimeImportDiagnostic(detail) ? detail : diagnostic.code}`;
+          });
+          throw new Error(`bundled plugin generator failed:\n- ${diagnostics.join('\n- ')}`);
+        }
         retain('cli', staging, staged);
         if (website) {
           for (const [path, entry] of results) {

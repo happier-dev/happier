@@ -2103,7 +2103,11 @@ export function workerCommitTypeCoherence({ repo, state, env = process.env,
       },
     });
     const result = readVerdict(run);
-    if (!result) throw new Error(`Full coherence unavailable on ${run.worker ?? 'eligible workers'} (${run.failure?.code ?? run.status ?? 'missing exact verdict'})`);
+    if (!result) {
+      const reason = run.failure?.code ?? run.status ?? run.signal ?? 'missing exact verdict';
+      throw Object.assign(new Error(`Full coherence unavailable on ${run.worker ?? 'eligible workers'} (${reason})`),
+        { exitCode: COMMIT_GATE_EXIT.unavailable });
+    }
     return { ...result, base };
   };
 }

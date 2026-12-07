@@ -8,7 +8,7 @@
 //   ... --base=<head> --tree=<private-tree> --message-file=<file>  (exact tree safety gate and CAS commit)
 //   node scripts/workspaces/checkCommitTypeCoherence.mjs <commit>...     (each against its first parent)
 //
-// Exit status: 0 coherent, 1 new diagnostics or unowned sources, 2 usage or runtime failure. It reads Git objects, so it
+// Exit status: 0 coherent, 1 new diagnostics or unowned sources, 2 usage/runtime failure, 75 workers unavailable. It reads Git objects, so it
 // resolves the exact source objects on the machine that owns the repository. A full comparison
 // transfers those objects to a worker. The changed-source owner returns before compiler loading or
 // admission for zero-TS packets. For measured local TS packets the
@@ -40,6 +40,7 @@ import { uiTypedRoutesDeclaration } from '../../apps/ui/scripts/uiTypedRoutesDec
 import { commitChangedPaths, commitProducerClosure, gitIn } from './commitProducerClosure.mjs';
 import { COMMIT_COHERENCE_RESULT, commitPackageTypecheckStateDir, kickRollingHeadTypecheck, workerCommitTypeCoherence } from './commitPackageTypecheck.mjs';
 import { commitExtensionBoundaries, parseJsonc } from './commitExtensionBoundaries.mjs';
+import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 import { readStaleServerGeneratedClients, resolveServerGeneratedClients } from '../../apps/stack/scripts/build/server_generated_clients.mjs';
 import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, HEAVYWEIGHT_COMMAND_RESOURCES } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { getForegroundCommandResult, spawnForegroundCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
@@ -730,7 +731,8 @@ async function compileDiagnostics({ repo, base, tree, paths }) {
     child.once('close', (nativeCode, nativeSignal) => {
       try {
         const { status, signal } = getForegroundCommandResult(child, nativeCode, nativeSignal);
-        if (status !== 0) throw new Error(`compiler comparison exited (${signal ?? status})`);
+        if (status !== 0) throw Object.assign(new Error(`compiler comparison exited (${signal ?? status})`),
+          { exitCode: status });
         resolve(JSON.parse(output));
       } catch (error) { reject(error); }
     });
@@ -819,7 +821,7 @@ async function main(argv) {
       repo, checked: targets[0], message: readFileSync(messageFile, 'utf8'), ref: option('ref'),
     });
     if (!finalized.commit) {
-      const { COMMIT_GATE_EXIT, formatCommitGateIncomplete, formatCommitGateRefusal } = await import('./commitGate.mjs');
+      const { formatCommitGateIncomplete, formatCommitGateRefusal } = await import('./commitGate.mjs');
       const gate = finalized.checked.gate;
       if (gate?.verdict === 'incomplete') {
         console.error(formatCommitGateIncomplete(gate));
@@ -918,6 +920,6 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     process.exitCode = await main(process.argv.slice(2));
   } catch (error) {
     console.error(error?.stderr?.toString?.() || error?.message || error);
-    process.exitCode = 2;
+    process.exitCode = error?.exitCode === COMMIT_GATE_EXIT.unavailable ? COMMIT_GATE_EXIT.unavailable : 2;
   }
 }

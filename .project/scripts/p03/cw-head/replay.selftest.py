@@ -110,6 +110,44 @@ def run_case(kind):
         print(f"PASS {kind}")
 
 
+def test_missing_patch_headers():
+    with tempfile.TemporaryDirectory(prefix="p03-writer-header-") as temp:
+        repo = Path(temp)
+        env = {**os.environ, "P03_GATE_CACHE": str(repo / "cache")}
+        env.pop("P03_CP_FROZEN", None)
+
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=repo, env=env, text=True)
+
+        git("init", "-qb", "main")
+        git("config", "user.name", "Fixture")
+        git("config", "user.email", "fixture@example.invalid")
+        tracked = repo / "packet.txt"
+        tracked.write_text("before\n")
+        git("add", "packet.txt")
+        git("commit", "-qm", "base")
+        base = git("rev-parse", "HEAD")
+        (repo / "message").write_text("fix: headerless patch fixture\n")
+        patch = repo / "plain.patch"
+        patch.write_text("--- a/packet.txt\n+++ b/packet.txt\n@@ -1 +1 @@\n-before\n+after\n")
+        for args, invocation_env in (
+            (["plain.patch"], env),
+            ([], {**env, "P03_CP_FROZEN": str(patch)}),
+        ):
+            result = subprocess.run(["bash", str(WRAPPER), "message", "-", *args],
+                                    cwd=repo, env=invocation_env, capture_output=True, text=True)
+            assert result.returncode == 1, result
+            assert "patch has no `diff --git` header; generate it with `git diff`" in result.stderr, result
+            assert not (repo / ".git/p03-commit-partial.lock.writers").exists(), result
+            assert git("rev-parse", "HEAD") == base, result
+        print("PASS headerless direct and frozen patch diagnostics")
+
+
+test_missing_patch_headers()
+if sys.argv[1:] == ["--patch-headers"]:
+    sys.exit(0)
+
+
 if len(sys.argv) > 1 and sys.argv[1] == "--replay-case":
     run_case(sys.argv[2])
     sys.exit(0)

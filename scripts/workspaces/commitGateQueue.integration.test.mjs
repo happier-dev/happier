@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -368,6 +368,66 @@ test('v0.3 publication requires the exact candidate to carry its Lane trailer', 
   assert.equal(valid.status, 0, valid.stderr);
   assert.equal(git('show', '-s', '--format=%(trailers:key=Lane,valueonly)', ref), 'Fixture Lane');
 });
+
+test('a writer keeps its ticket below the disk floor and publishes when space returns',
+  { skip: !hasFlock, timeout: 35_000 }, async t => {
+    const { repo, git } = await writerFixture(t);
+    const base = git('rev-parse', 'HEAD');
+    const ref = 'refs/heads/repair';
+    git('update-ref', ref, base);
+    await writeFile(join(repo, 'notes.txt'), 'writer waits for disk\n');
+    git('add', '--', 'notes.txt');
+    const tree = git('write-tree');
+    const patch = join(repo, 'packet.patch');
+    const message = join(repo, 'message.txt');
+    const spaceReturned = join(repo, 'disk-space-returned');
+    const preload = join(repo, 'disk-observation-fixture.mjs');
+    const subject = 'fix(tooling): publish after disk recovery';
+    const candidate = git('commit-tree', tree, '-p', base, '-m', subject);
+    await writeFile(patch, git('diff', '--binary', base, tree) + '\n');
+    await writeFile(message, subject + '\n');
+    await writeFile(preload, `
+      import childProcess from 'node:child_process';
+      import { existsSync } from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const original = childProcess.spawnSync;
+      childProcess.spawnSync = function(command, args, options) {
+        if (command !== 'df' || args[0] !== '-Pk') return original(command, args, options);
+        const available = existsSync(${JSON.stringify(spaceReturned)}) ? 64 * 1024 * 1024 : 1024;
+        return { status: 0, stdout: 'Fixture 134217728 0 ' + available + ' 0% original\\n' };
+      };
+      syncBuiltinESMExports();
+    `);
+    const arrival = Date.now() - 10_000;
+    const writer = spawn(process.execPath, ['--import', preload, gate, `--candidate=${candidate}`,
+      `--ref=${ref}`, `--packet=${patch}`, `--message=${message}`], {
+      cwd: repo, env: { ...process.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(arrival) },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    const closed = once(writer, 'close');
+    t.after(async () => {
+      if (writer.exitCode === null && writer.signalCode === null) writer.kill();
+      await closed;
+    });
+    const waiting = Promise.withResolvers();
+    let stderr = '';
+    writer.stderr.setEncoding('utf8').on('data', chunk => {
+      stderr += chunk;
+      if (stderr.includes('waiting for disk capacity')) waiting.resolve(true);
+    });
+    assert.equal(await Promise.race([waiting.promise, closed.then(() => false)]), true, stderr);
+    const ticketDir = commitGateLockPath(repo) + '.writers';
+    const before = await readdir(ticketDir);
+    assert.equal(before.length, 1);
+    assert.match(before[0], new RegExp(`^${String(arrival).padStart(16, '0')}-`));
+    assert.equal(git('rev-parse', ref), base);
+    await writeFile(spaceReturned, '');
+    const [status] = await closed;
+    assert.equal(status, 0, stderr);
+    assert.equal(git('show', `${ref}:notes.txt`), 'writer waits for disk');
+    const ledger = await readFile(join(repo, '.project/tmp/commit-tree-gate/queue-head.jsonl'), 'utf8');
+    assert.deepEqual(ledger.trim().split('\n').map(line => JSON.parse(line).ticket), before);
+  });
 
 for (const dependencySucceeds of [false, true]) {
   test(

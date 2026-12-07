@@ -47,11 +47,26 @@ test('publication priority proves a compile repair on current HEAD when the hist
     const installBoundary = join(repo, 'historical-install-boundary.mjs');
     await write('historical-install-boundary.mjs', `
       import childProcess from 'node:child_process';
+      import { writeFileSync } from 'node:fs';
       import { syncBuiltinESMExports } from 'node:module';
       const fork = childProcess.fork;
+      function firstWorkerAttempt() {
+        try {
+          writeFileSync(${JSON.stringify(join(repo, 'coherence-refusal-marker'))}, '', { flag: 'wx' });
+          return true;
+        } catch (error) {
+          if (error.code !== 'EEXIST') throw error;
+          return false;
+        }
+      }
       childProcess.fork = function(module, args, options) {
         if (args?.[0] === '--happier-foreground-custody') {
           const invocation = JSON.parse(args[1]);
+          if (process.env.FIXTURE_COHERENCE_UNAVAILABLE_ONCE === '1'
+            && invocation.args.some(arg => arg.startsWith('--diagnostic-roots=')) && firstWorkerAttempt()) {
+            invocation.args = ['-e', 'console.error("both coherence workers unavailable"); process.exit(75);'];
+            return fork(module, [args[0], JSON.stringify(invocation)], options);
+          }
           if (invocation.args.includes(${JSON.stringify('--tree=' + breaking)})) {
             invocation.args = ['-e', 'console.error("ERR_PNPM_OUTDATED_LOCKFILE"); process.exit(2);'];
             return fork(module, [args[0], JSON.stringify(invocation)], options);
@@ -65,7 +80,7 @@ test('publication priority proves a compile repair on current HEAD when the hist
     const gate = fileURLToPath(new URL('./commitGate.mjs', import.meta.url));
     const packet = join(repo, 'packet.patch');
     const message = join(repo, 'message.txt');
-    const run = async (claimed, content) => {
+    const run = async (claimed, content, unavailableOnce = false) => {
       git('update-ref', ref, head);
       await write('consumer.ts', content);
       git('add', '--', 'consumer.ts');
@@ -74,7 +89,8 @@ test('publication priority proves a compile repair on current HEAD when the hist
       const candidate = git('commit-tree', tree, '-p', head, '-m', claim).trim();
       await write('message.txt', claim);
       await write('packet.patch', git('diff', '--binary', head, tree));
-      const env = { ...native.env, NODE_OPTIONS: `${native.env.NODE_OPTIONS || ''} --import=${pathToFileURL(installBoundary).href}` };
+      const env = { ...native.env, NODE_OPTIONS: `${native.env.NODE_OPTIONS || ''} --import=${pathToFileURL(installBoundary).href}`,
+        FIXTURE_COHERENCE_UNAVAILABLE_ONCE: unavailableOnce ? '1' : '0' };
       const result = spawnSync(process.execPath, [gate, `--ref=${ref}`, `--candidate=${candidate}`,
         `--packet=${packet}`, `--message=${message}`], { cwd: repo, env, encoding: 'utf8' });
       assert.equal(result.status, 0, result.stderr);
@@ -82,6 +98,10 @@ test('publication priority proves a compile repair on current HEAD when the hist
     };
     assert.match(await run(breaking, '// a later independent edit\n' + valid),
       /verified compile repair.*TS2304/u);
+    const afterRefusal = await run(breaking, '// a later independent edit\n' + valid, true);
+    assert.match(afterRefusal, /both coherence workers unavailable/u);
+    assert.match(afterRefusal, /verified compile repair.*TS2304/u);
+    assert.doesNotMatch(afterRefusal, /uses ordinary publication|did not match/u);
     assert.doesNotMatch(await run(unrelated, '// a later independent edit\n' + valid), /verified compile repair/u);
     assert.doesNotMatch(await run('not-a-sha', '// a later independent edit\n' + valid), /verified compile repair/u);
     assert.doesNotMatch(await run(breaking, shifted + '// candidate leaves the error in place\n'), /verified compile repair/u);

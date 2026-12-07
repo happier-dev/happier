@@ -860,7 +860,9 @@ and memory, budgets 7 GiB per preparation from 568 controller samples, and
 leaves one preparation's memory for a promoted writer when possible. The
 oldest ordinary writer can reach admission even with a full memory budget.
 Writers retrying an invalidated preparation after yielding their ticket retain
-that retry path.
+that retry path. A writer encountering the controller disk floor keeps its
+earned arrival and waits for disk capacity outside the publication lock.
+The gate logs the available bytes and required floor before retrying.
 
 For a packet with a measured slow preparation, run `commit-partial.sh` with
 `P03_CP_PREPARE_OFF_QUEUE=true`. An ordinary writer using this option takes its
@@ -879,10 +881,15 @@ their missing producers or edits to the affected import declarations. An exact
 compile repair uses a reachable cause SHA and compares current HEAD with the
 exact candidate. The TypeScript checker must find a diagnostic removed from
 every modified TypeScript file and zero new diagnostics in those files.
-The compiler runs
-before the writer takes a ticket. The proof expires if either exact source tree
-changes, and the repair then uses its ordinary arrival time. An exact
-replay that clears working dependency-input drift blocking fleet reload preflight
+A manifest or generated-output repair must clear an active finding introduced by
+the named ancestor without adding a finding to either freshness check. The gate
+checks the exact HEAD and candidate before taking a priority ticket. If HEAD
+advances before publication, it checks the proof again and keeps the earned
+arrival. A compile claim waits outside the writer lock if the workers cannot
+return a verdict. A claim that fails verification uses ordinary publication.
+Generated outputs still run through the normal off-queue producer replay.
+
+An exact replay that clears working dependency-input drift blocking fleet reload preflight
 also gets priority. The gate verifies that agreement at publication. Expired
 repairs use ordinary publication. A writer holding a priority ticket gets the
 next available gate preparation grant ahead of speculative gate preparations.

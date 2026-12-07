@@ -63,12 +63,15 @@ export async function withCommitLock(options, run) {
     if (updatesCheckout) published = { commit, base: head };
   };
   try {
-    let initialPreparation;
-    if (options.prepareBeforeQueue && options.plan && !options.restoresHead) {
+    const prepareOffQueue = options.prepareBeforeQueue && options.plan && (() => {
       console.error('commit gate: preparing packet before entering the writer queue');
-      initialPreparation = await withOffQueuePreparationSlot(repo, () => options.plan({ offQueue: true }));
-    }
-    return await withPreparedCommitLock({ ...options, ref, git, scopeRef, moveRef, initialPreparation }, run);
+      return withOffQueuePreparationSlot(repo, () => options.plan({
+        offQueue: true, writerPriority: Boolean(options.restoresHead),
+      }));
+    });
+    const initialPreparation = prepareOffQueue && (options.initialDiskShortage
+      ? { diskLow: options.initialDiskShortage } : await prepareOffQueue());
+    return await withPreparedCommitLock({ ...options, ref, git, scopeRef, moveRef, initialPreparation, prepareOffQueue }, run);
   } finally {
     if (published) {
       try {
@@ -82,10 +85,22 @@ export async function withCommitLock(options, run) {
 }
 
 async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label = 'commit-gate', arrival, plan, initialPreparation,
-  onPublishedHold, restoresHead, refresh, maxSpeculativePreparations, stopAfterOffQueueRetry,
-  lane, onQueueHead, headAlertMs = 5 * 60_000 }, run) {
+  prepareOffQueue, waitForDisk, capacityOnly, initialDiskShortage, onPublishedHold, restoresHead, refresh, maxSpeculativePreparations,
+  stopAfterOffQueueRetry, lane, onQueueHead, headAlertMs = 5 * 60_000 }, run) {
   const currentHead = () => git(['rev-parse', '--verify', ref]).trim();
-  const withoutLock = async () => await run(moveRef, initialPreparation ?? (plan && await plan()));
+  const prepare = async (action, result) => {
+    result ??= await action();
+    while (result?.diskLow && waitForDisk) {
+      await waitForDisk(result.diskLow);
+      result = await action();
+    }
+    return result;
+  };
+  const withoutLock = async () => {
+    if (capacityOnly) return await waitForDisk(capacityOnly);
+    const prepared = plan && await prepare(prepareOffQueue || plan, initialPreparation || undefined);
+    return await run(moveRef, prepared);
+  };
   if (process.platform === 'win32') return await withoutLock();
 
   const path = commitGateLockPath(repo);
@@ -183,17 +198,23 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
       attempt.headAt = new Date().toISOString();
       reportHead('head', attempt);
       if (attempt.alerted) return;
-      headTimer = setTimeout(() => {
-        headTimer = undefined;
-        try {
-          if (ticket !== attempt || pendingPredecessor()) return observeSafely();
-          attempt.alerted = true;
-          reportHead('alert', attempt);
-        } catch (error) {
-          console.error(`commit gate: queue head alert unavailable (${error.message})`);
-        }
-      }, headAlertMs);
-      headTimer.unref();
+      const alertAt = Date.parse(attempt.headAt) + headAlertMs;
+      const scheduleAlert = remaining => {
+        headTimer = setTimeout(() => {
+          headTimer = undefined;
+          try {
+            if (ticket !== attempt || pendingPredecessor()) return observeSafely();
+            const remaining = alertAt - Date.now();
+            if (remaining > 0) return scheduleAlert(remaining);
+            attempt.alerted = true;
+            reportHead('alert', attempt);
+          } catch (error) {
+            console.error(`commit gate: queue head alert unavailable (${error.message})`);
+          }
+        }, remaining);
+        headTimer.unref();
+      };
+      scheduleAlert(headAlertMs);
     };
     const observeSafely = () => {
       try { observeHead(); }
@@ -233,6 +254,8 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
       }
       observeSafely();
     }
+    if (capacityOnly) return await waitForDisk(capacityOnly);
+    if (!prepareOffQueue && initialDiskShortage) await waitForDisk(initialDiskShortage);
     if (plan && !initialPreparation && !restoresHead && Number.isSafeInteger(maxSpeculativePreparations) && maxSpeculativePreparations > 0) {
       let started;
       for (;;) {
@@ -251,10 +274,10 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
         queueTiming.preparationWindowEndedAt = new Date().toISOString();
       }
     }
-    let prepared = initialPreparation;
+    let prepared = prepareOffQueue ? await prepare(prepareOffQueue, initialPreparation) : undefined;
     let yielded = false;
     for (;;) {
-      if (plan && !prepared) prepared = await plan({ writerPriority: ticket.name === ticket.priorityName });
+      if (plan && !prepared) prepared = await prepare(() => plan({ writerPriority: ticket.name === ticket.priorityName }));
       await waitForPredecessors();
 
       lock = openSync(path, 'a');
@@ -285,16 +308,18 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
               await waitForPredecessors();
               console.error('commit gate: prepared ref moved again; priority recheck before publication');
               // Keep collecting reuse inputs during the priority preparation.
-              prepared = await plan({ writerPriority: true, previous: prepared, offQueue: true });
+              prepared = await prepare(() => plan({ writerPriority: true, previous: prepared, offQueue: true }));
               continue;
             }
             yielded = true;
             leaveQueue();
             console.error('commit gate: prepared ref moved; checking the new basis off queue');
-            prepared = await withOffQueuePreparationSlot(repo, async () =>
+            const recheck = () => withOffQueuePreparationSlot(repo, async () =>
               (refresh && await refresh(prepared, head, { lockHeld: false })) ?? await plan({ offQueue: true }));
+            const retried = await recheck();
             await enterQueue(false);
             if (onQueueHead) observeSafely();
+            prepared = await prepare(recheck, retried);
             continue;
           }
           prepared = refresh && await refresh(prepared, head);
@@ -315,16 +340,17 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
             // The ordinary head can recheck outside flock while keeping its FIFO turn.
             // A verified repair can still move ahead using its existing priority ticket.
             console.error('commit gate: prepared ref moved; keeping the ordinary turn during recheck');
-            prepared = await plan({ writerPriority: true });
+            prepared = await prepare(() => plan({ writerPriority: true }));
             continue;
           }
           console.error('commit gate: prepared ref moved; releasing writer ticket during recheck');
           leaveQueue();
-          prepared = await plan();
+          const retried = await plan();
           // Waiters may still be opening the previous ticket. Each admission uses a new
           // path and inode while keeping the original arrival's ordering stamp.
           await enterQueue(false);
           if (onQueueHead) observeSafely();
+          prepared = await prepare(plan, retried);
         }
       }
     }
