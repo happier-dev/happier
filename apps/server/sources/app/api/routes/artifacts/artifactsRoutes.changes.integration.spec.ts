@@ -92,7 +92,7 @@ describe("artifactsRoutes (AccountChange integration)", () => {
             header: Buffer.from(mode === 'plain' ? encodePlainArtifactStoredContent({ title: id }) : 'opaque-header', mode === 'plain' ? 'base64' : 'utf8'),
             body: Buffer.from(mode === 'plain' ? encodePlainArtifactStoredContent({ body: id }) : 'opaque-body', mode === 'plain' ? 'base64' : 'utf8'),
             dataEncryptionKey: mode === 'plain' ? Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64')
-                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
                     recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes })),
             headerVersion: 1, bodyVersion: 1, seq: 1 } });
         await withAuthenticatedTestApp(app => artifactsRoutes(app), async app => {
@@ -135,7 +135,7 @@ describe("artifactsRoutes (AccountChange integration)", () => {
         // The live failing batch had 500 documents; this is a workload, not a new product limit.
         const ids = Array.from({ length: 500 }, () => crypto.randomUUID());
         const key = mode === 'plain' ? Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64')
-            : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+            : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
                 recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes }));
         await db.artifact.createMany({ data: ids.map(id => ({ id, accountId: owner.id,
             header: Buffer.from(mode === 'plain' ? encodePlainArtifactStoredContent({ title: id }) : 'opaque-header', mode === 'plain' ? 'base64' : 'utf8'),
@@ -182,7 +182,7 @@ describe("artifactsRoutes (AccountChange integration)", () => {
             encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
         const id = crypto.randomUUID();
         const dataKey = tweetnacl.randomBytes(32);
-        const wrap = (publicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+        const wrap = (publicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
             recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes }));
         await db.artifact.create({ data: { id, accountId: owner.id, header: Buffer.from('opaque header'), body: Buffer.from('opaque body'),
             dataEncryptionKey: wrap(owner.contentPublicKey!), headerVersion: 1, bodyVersion: 1 } });

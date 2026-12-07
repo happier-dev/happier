@@ -92,7 +92,7 @@ async function fixture(run: (value: Readonly<{
         const publicKey = deriveBoxPublicKeyFromSeed(machineKey);
         const machineContentKey = new Uint8Array(randomBytes(32));
         const publishedMachineKey = mode === 'plain' ? MACHINE_PLAIN_DATA_KEY_MARKER
-            : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: machineContentKey, recipientPublicKey: publicKey,
+            : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'machine', dataKey: machineContentKey, recipientPublicKey: publicKey,
                 randomBytes: length => new Uint8Array(randomBytes(length)) }));
         const stored: StoredCredentials = { token, encryption: mode === 'plain' ? null
             : { type: 'dataKey', machineKey, publicKey } };

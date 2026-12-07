@@ -110,7 +110,7 @@ export async function runMemberInstallJourney(installRolesReceiver: boolean): Pr
         expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!, expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!,
         expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
         recipientKeyEnvelopes: [{ recipientAccountId: member.id,
-            encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: guest.machineEncryptionKey,
+            encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: guest.machineEncryptionKey,
                 recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes })),
             recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(keys.publicKey) }],
     }))).toMatchObject({ appliedRecipientAccountIds: [member.id] });

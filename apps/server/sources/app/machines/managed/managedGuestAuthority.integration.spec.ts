@@ -330,7 +330,7 @@ describe('managed guest grants and controller Manage', () => {
         const key = tweetnacl.randomBytes(32);
         const guest = await db.machine.create({ data: { id: randomUUID(), accountId: creator.id,
             installationId: randomUUID(), metadata: 'opaque-guest-content',
-            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: key, recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes }) } });
+            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key, recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes }) } });
         await db.managedMachine.update({ where: { id: row.id }, data: { enrolledMachineId: guest.id } });
         expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id,
             machineId: controller.id, principal: { kind: 'account', accountId: stranger.id }, level: 'admin' }))).toMatchObject({ kind: 'saved' });
@@ -346,7 +346,7 @@ describe('managed guest grants and controller Manage', () => {
             expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!, expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!,
             expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
             recipientKeyEnvelopes: [{ recipientAccountId: stranger.id,
-                encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: key, recipientPublicKey: recipientKeys.publicKey, randomBytes: tweetnacl.randomBytes })),
+                encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key, recipientPublicKey: recipientKeys.publicKey, randomBytes: tweetnacl.randomBytes })),
                 recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientKeys.publicKey) }] };
         expect(await inTx(tx => commitMachineRecipientKeyEnvelopesInTx(tx, commit))).toMatchObject({ appliedRecipientAccountIds: [stranger.id] });
         expect(await access()).toMatchObject({ role: 'manage', accessState: 'ready' });

@@ -797,6 +797,8 @@ describe("W3B-04 server review tx safety & query cost contracts (sqlite)", () =>
                 recipientAccountId: e2eeAccount.id,
                 recipientContentPublicKeyFingerprint: readiness.binding.contentPublicKeyFingerprint,
                 encryptedDataKey: privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+                    purpose: 'workflow-run',
+                    suite: 'legacy',
                     dataKey: runDataKey,
                     recipientPublicKey: readiness.binding.contentPublicKey,
                     randomBytes: e2eeSeal.randomBytes,

@@ -100,7 +100,7 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
     ...(accountXWingPublicKey ? { accountXWingPublicKey } : {}) });
   const randomBytes = (length: number) => new Uint8Array(length).fill(4);
   const sealViewerEnvelope = async () => {
-    if (!xWingRecipient) return sealEncryptedDataKeyEnvelopeV1({ dataKey,
+    if (!xWingRecipient) return sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey,
       recipientPublicKey: deriveBoxPublicKeyFromSeed(accountSeed), randomBytes });
     if (protectedSuite === 'self') return sealEncryptedDataKeyEnvelopeV1({ dataKey,
       suite: 'self', contentRoot, purpose: 'session', randomBytes });

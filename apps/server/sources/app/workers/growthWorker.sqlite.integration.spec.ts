@@ -484,7 +484,7 @@ describe('Growth worker SQLite execution', () => {
         const encrypted = frameSessionDataKeyBundleV0(await sealAesGcmPayloadWebCrypto(image, key));
         expect(await createArtifact({ actorUserId: owner.id, artifactId,
             header: Uint8Array.of(2, 0, 3), body: Uint8Array.of(2, 0, 4),
-            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: key,
+            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: key,
                 recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes }),
             blob: { blobId, content: { t: 'encrypted', c: encodeBase64(encrypted) } },
         })).toMatchObject({ ok: true });
@@ -493,7 +493,7 @@ describe('Growth worker SQLite execution', () => {
             scheduledAt: due.getTime(), artifactId, revision: 1, blobId,
             recipientKeyId: recipient.recipientKeyId, provider: 'instagram' };
         const handoff = { binding, bindingTag: computeScheduledArtifactBindingTag(key, binding),
-            keyEnvelope: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: key,
+            keyEnvelope: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: key,
                 recipientPublicKey: workerKeys.publicKey, randomBytes: tweetnacl.randomBytes })) };
         const admitted = await inTx(tx => admitScheduledArtifactBlobInTx(tx, handoff,
             { maxStoredBytes: 4096, maxPlaintextBytes: 4096 }));

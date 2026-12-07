@@ -105,6 +105,8 @@ export async function createDeploymentSocketHome({ encryptionMode = 'plain', cre
             installationPublicKey: new Uint8Array(keys.publicKey),
             metadata: machineEncryptionKey ? await prepareMachineContent(machineEncryptionKey, metadata) : encodePlainMachineStoredContent(metadata),
             dataEncryptionKey: contentKeys && machineEncryptionKey ? sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'machine',
+                suite: 'legacy',
                 dataKey: machineEncryptionKey, recipientPublicKey: contentKeys.publicKey, randomBytes: nacl.randomBytes,
             }) : privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
         } });

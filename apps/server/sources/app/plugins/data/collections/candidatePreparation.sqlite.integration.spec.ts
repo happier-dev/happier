@@ -1346,7 +1346,7 @@ describe("plugin Collection candidate preparation", () => {
             accessLevel: 'view', createdByAccountId: ACCOUNT_ID } });
         for (const identity of identities) await db.pluginCollectionKeyEnvelope.create({ data: { rowDbId: row.id,
             recipientAccountId: identity.accountId, recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(identity.keys.publicKey),
-            encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: identity.keys.publicKey, randomBytes: tweetnacl.randomBytes }) } });
+            encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'collection', suite: 'legacy', dataKey, recipientPublicKey: identity.keys.publicKey, randomBytes: tweetnacl.randomBytes }) } });
         await inTx(tx => backfillPluginCollectionUsageTotalsInTx({ tx, accountId: ACCOUNT_ID }));
         const before = await db.pluginCollectionKeyEnvelope.findMany({ where: { rowDbId: row.id }, orderBy: { recipientAccountId: 'asc' } });
         const binding = { source, target, candidate: { releaseVersion: TARGET_VERSION, artifactDigest: `sha256:${'a'.repeat(64)}` } } as const;

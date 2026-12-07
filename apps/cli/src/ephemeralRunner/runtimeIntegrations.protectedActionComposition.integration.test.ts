@@ -178,6 +178,8 @@ function buildRunnerBootstrapRow(contentKey: Uint8Array = RUNNER_MACHINE_CONTENT
     kind: 'ephemeral_session_runner' as const,
     installationId: INSTALLATION_ID,
     dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: contentKey,
       recipientPublicKey: decodeBase64(ACCOUNT_CONTENT_PUBLIC_KEY),
       randomBytes: (length) => new Uint8Array(length).fill(6),

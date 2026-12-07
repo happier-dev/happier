@@ -1038,7 +1038,7 @@ describe('usage query captured Resource adapter', () => {
     const secret = new Uint8Array(32).fill(7);
     const sessionKey = new Uint8Array(32).fill(9);
     const encryption = mode === 'e2ee' ? await Encryption.create(secret) : null;
-    const dataEncryptionKey = mode === 'plain' ? null : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: sessionKey,
+    const dataEncryptionKey = mode === 'plain' ? null : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionKey,
       recipientPublicKey: encryption!.contentDataKey, randomBytes: length => new Uint8Array(length).fill(3) }), 'base64');
     const stored = new Map<string, ReturnType<typeof SessionSystemRecordStoredUpsertRequestSchema.parse>['content']>();
     const credentials = { token: createServedHomeAccountToken('account-a'),
@@ -1358,7 +1358,7 @@ describe('usage query captured Resource adapter', () => {
     const encryption = await Encryption.create(secret);
     await encryption.initializeSessions(new Map([[id, sessionKey]]));
     const sessionEncryption = encryption.getSessionEncryption(id)!;
-    const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: sessionKey,
+    const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionKey,
       recipientPublicKey: encryption.contentDataKey, randomBytes: length => new Uint8Array(length).fill(3) }), 'base64');
     const privateMetadata = { ...createSessionFixture({ id }).metadata!, machineId: 'compact-fact-machine', path: '/work/compact-facts' };
     const metadata = await sessionEncryption.encryptMetadata(privateMetadata);
@@ -4595,7 +4595,7 @@ describe('usage query captured Resource adapter', () => {
       const sessionKey = new Uint8Array(32).fill(9);
       const encryption = await Encryption.create(secret);
       await encryption.initializeSessions(new Map([primary, secondary].map(id => [id, sessionKey])));
-      const dataEncryptionKey = Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey: sessionKey,
+      const dataEncryptionKey = Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionKey,
         recipientPublicKey: encryption.contentDataKey, randomBytes: length => new Uint8Array(length).fill(3) })).toString('base64');
       return { encryption, dataEncryptionKey };
     })() : undefined;

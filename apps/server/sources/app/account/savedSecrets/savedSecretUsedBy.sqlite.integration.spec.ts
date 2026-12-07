@@ -132,7 +132,7 @@ describe('Saved Secret Environment Used-by census', () => {
                 fromMode: 'plain', toMode: 'e2ee', ownerContentPublicKeyFingerprint: binding.contentPublicKeyFingerprint,
                 directive: { items: [{ resourceId, expectedRevision: 1, storedContent, ownerKeyEnvelope: {
                     recipientAccountId: owner.id, recipientContentPublicKeyFingerprint: binding.contentPublicKeyFingerprint,
-                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: content.publicKey,
+                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey, recipientPublicKey: content.publicKey,
                         randomBytes: tweetnacl.randomBytes })),
                 } }] } }));
             expect(result).toEqual({ status: 'applied' });

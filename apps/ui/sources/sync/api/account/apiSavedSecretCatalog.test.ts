@@ -150,7 +150,7 @@ describe('SavedSecret catalog captured request boundary', () => {
             : sealSavedSecretResourceStoredContentV1({ resourceId: 'passkey', mode, content, resourceDataKey: dataKey,
                 randomBytes: length => new Uint8Array(length).fill(3) });
         const recipientEnvelope = mode === 'plain' ? null : {
-            encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+            encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey,
                 recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey,
                 randomBytes: length => new Uint8Array(length).fill(5) })),
             recipientContentPublicKeyFingerprint: snapshot.contentPublicKeyFingerprint,

@@ -86,7 +86,7 @@ describe('Team setup F: Machine resource owner filters', () => {
     }
     // The public API creates real opaque records. These belong to the viewer,
     // so Team scoping must exclude them before content opening or pagination.
-    const wrap = (dataKey: Uint8Array) => Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+    const wrap = (dataKey: Uint8Array) => Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey,
       recipientPublicKey: owner.credentials.encryption.publicKey,
       randomBytes: length => new Uint8Array(randomBytes(length)) })).toString('base64');
     const unrelatedMachines = await runStressTasksWithConcurrencyLimit(Array.from({ length: 100 }, (_, index) => index),

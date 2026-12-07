@@ -214,7 +214,7 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
                     ...(input.requireE2ee ? { installationPublicKey: Buffer.from(keys.publicKey).toString('base64url') } : {}) };
             const machine = await db.machine.create({ data: { id: installed?.machineId ?? randomUUID(), accountId: account.id,
                 metadata: contentKey && input.e2ee ? input.e2ee.encodeMachine(contentKey, metadata) : encodePlainMachineStoredContent(metadata),
-                dataEncryptionKey: contentKey && input.e2ee ? Uint8Array.from(sealEncryptedDataKeyEnvelopeV1({ dataKey: contentKey,
+                dataEncryptionKey: contentKey && input.e2ee ? Uint8Array.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy', dataKey: contentKey,
                     recipientPublicKey: input.e2ee.contentPublicKey, randomBytes: tweetnacl.randomBytes }))
                     : Uint8Array.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)), active: true,
                 operationProtocolCapabilitiesRevision: 1,
@@ -354,6 +354,8 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
                     header: encode(artifact.header),
                     body: encode({ body: artifact.body }),
                     dataEncryptionKey: encryption && dataKey ? Uint8Array.from(sealEncryptedDataKeyEnvelopeV1({
+                        purpose: 'workflow-run',
+                        suite: 'legacy',
                         dataKey, recipientPublicKey: encryption.contentPublicKey, randomBytes: tweetnacl.randomBytes,
                     })) : decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
                 if (!created.ok) throw new Error(created.error);

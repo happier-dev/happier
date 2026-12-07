@@ -1003,6 +1003,8 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
             metadata: "{}", currentStorageState: "hosted",
         } });
         const envelope = sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey: tweetnacl.randomBytes(32), recipientPublicKey: keys.publicKey,
             randomBytes: tweetnacl.randomBytes,
         });
@@ -1045,11 +1047,15 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
         });
         const sessionDataKey = tweetnacl.randomBytes(32);
         const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey: sessionDataKey,
             recipientPublicKey: tweetnacl.box.keyPair().publicKey,
             randomBytes: length => tweetnacl.randomBytes(length),
         });
         const recipientEnvelope = sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey: sessionDataKey,
             recipientPublicKey: recipientKeys.publicKey,
             randomBytes: length => tweetnacl.randomBytes(length),

@@ -237,7 +237,7 @@ describe('Second opinion source admission (SQLite)', () => {
         const grant = await inTx(tx => putSessionAccessGrantInTx(tx, { actorAccountId: owner.id, authentication,
             sessionId: source.id, subject: { kind: 'account', accountId: reader.id },
             grant: { accessLevel: 'view', canApprovePermissions: false }, accountEnvelopeInput: { v: 1,
-                encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: key,
+                encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey: key,
                     recipientPublicKey: recipientKeys.publicKey, randomBytes: tweetnacl.randomBytes })) } }));
         expect(grant).toMatchObject({ ok: true, changed: true });
         const read = await inTx(tx => readCommittedSessionMessageInTx(tx, { accountId: reader.id, authentication,

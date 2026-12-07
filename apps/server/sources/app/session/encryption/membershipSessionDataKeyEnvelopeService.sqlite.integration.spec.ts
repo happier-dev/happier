@@ -96,6 +96,8 @@ describe("Membership session data-key envelope history (SQLite)", () => {
 
     function seal(dataKey: Uint8Array, recipientPublicKey: Uint8Array): Uint8Array {
         return new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey,
             recipientPublicKey,
             randomBytes: (length) => tweetnacl.randomBytes(length),

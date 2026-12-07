@@ -218,6 +218,8 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
         await withAuthenticatedTestApp(artifactsRoutes, async app => {
             expect((await app.inject({ method: 'POST', url: '/v1/artifacts', headers: headers(owner.id), payload: { id, ...write('open', 'request'),
                 dataEncryptionKey: mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER : privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                    purpose: 'artifact',
+                    suite: 'legacy',
                     dataKey: tweetnacl.randomBytes(32), recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes })) } })).statusCode).toBe(200);
             const transitions = ['approved', 'executing', 'executed', 'executed'] as const;
             for (const [index, status] of transitions.entries()) {
@@ -336,7 +338,7 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
             body: mode === 'plain' ? encodePlainArtifactStoredContent({ body: { blobId, mime: 'application/octet-stream',
                 sizeBytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') } }) : content,
             dataEncryptionKey: mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER
-                : privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+                : privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
                     recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes })) };
         const ttlMs = readFiniteTransferConfig(process.env).ttlMs;
         const clock = vi.spyOn(Date, 'now');
@@ -586,6 +588,8 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
         const bytes = Uint8Array.of(0, 255, 12);
         const encoded = privacyKit.encodeBase64(bytes);
         const encryptedKey = privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'artifact',
+            suite: 'legacy',
             dataKey: tweetnacl.randomBytes(32), recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes,
         })));
         const ciphertext = privacyKit.encodeBase64(Uint8Array.of(2, 0, 3));
@@ -823,6 +827,8 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
         const encoded = privacyKit.encodeBase64(bytes);
         const content = mode === "plain" ? { t: "plain", v: encoded } : { t: "encrypted", c: encoded };
         const key = mode === "plain" ? ARTIFACT_PLAIN_DATA_KEY_MARKER : privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'artifact',
+            suite: 'legacy',
             dataKey: tweetnacl.randomBytes(32), recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes,
         })));
         const reference = { blobId, mime: "application/octet-stream", sizeBytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
@@ -1064,7 +1070,7 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
         const editor = await db.account.create({ data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding() } });
         const id = crypto.randomUUID();
         const key = tweetnacl.randomBytes(32);
-        const wrap = (publicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: key, recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes }));
+        const wrap = (publicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: key, recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes }));
         const original = new Uint8Array([1, 2, 3, 4]);
         const replacement = new Uint8Array([5, 6, 7, 8]);
         const restoredHeader = new Uint8Array([9, 10, 11, 12]);

@@ -41,7 +41,7 @@ export function prepareWorkflowRunDataKeyV1(params: Readonly<{
   if (runDataKey.length !== 32) throw new Error('workflow_run_key_unavailable');
   const owner: WorkflowRunRecipientKeyEnvelopeV1 = {
     recipientAccountId: params.accountId,
-    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: runDataKey,
+    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'workflow-run', dataKey: runDataKey,
       recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey(params.encryption)).publicKey,
       randomBytes: params.randomBytes })),
     recipientContentPublicKeyFingerprint: params.encryption.material.contentPublicKeyFingerprint,

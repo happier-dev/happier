@@ -124,7 +124,7 @@ export function createMachineDataEncryptionKeyV1(params: Readonly<{
     material: params.material, ...(params.dataKeyPublicKey ? { dataKeyPublicKey: params.dataKeyPublicKey } : {}) });
   const accountSecret = resolveAccountContentSecretKey(snapshot.material);
   try {
-    const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ dataKey: encryptionKey,
+    const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: encryptionKey,
       recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(accountSecret).publicKey, randomBytes: params.randomBytes });
     return { encryptionKey, encryptionVariant: 'dataKey', dataEncryptionKey };
   } finally {

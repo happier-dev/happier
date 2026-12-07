@@ -1452,7 +1452,7 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                     content: { v: 1, name: 'Duplicate credential', kind: 'token', value: secretValue },
                     randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) }),
                 keyEnvelopes: [{ recipientAccountId: home.accountId,
-                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: resourceDataKey,
+                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: resourceDataKey,
                         recipientPublicKey: home.encryption.publicKey, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) }), 'base64'),
                     recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(home.encryption.publicKey) }] });
             resourceDataKey.fill(0);
@@ -1870,7 +1870,7 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                     content: { v: 1, name: 'Runtime credential', kind: 'token', value: p42Secret },
                     randomBytes: length => crypto.getRandomValues(new Uint8Array(length)),
                 }), keyEnvelopes: [{ recipientAccountId: home.accountId,
-                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: resourceDataKey,
+                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: resourceDataKey,
                         recipientPublicKey: home.encryption.publicKey, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) }), 'base64'),
                     recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(home.encryption.publicKey),
                 }] });
@@ -2904,7 +2904,7 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                     content: { v: 1, name: 'Database read role', kind: 'token', value: rolePassword },
                     randomBytes: length => crypto.getRandomValues(new Uint8Array(length)),
                 }), keyEnvelopes: [{ recipientAccountId: home.accountId,
-                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: roleDataKey,
+                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: roleDataKey,
                         recipientPublicKey: home.encryption.publicKey, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) }), 'base64'),
                     recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(home.encryption.publicKey),
                 }] });

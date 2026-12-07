@@ -78,6 +78,8 @@ async function createMachineForAccount(input: Readonly<{
                 : encodePlainMachineStoredContent(metadata),
             dataEncryptionKey: input.e2eePublicKey && machineEncryptionKey
                 ? sealEncryptedDataKeyEnvelopeV1({
+                    purpose: 'session',
+                    suite: 'legacy',
                     dataKey: machineEncryptionKey,
                     recipientPublicKey: input.e2eePublicKey,
                     randomBytes: nacl.randomBytes,
@@ -986,6 +988,8 @@ describe('R14: Session-originated cross-Machine deployments.logs.read build log 
                         create: [{
                             recipientAccountId: home.accountId,
                             encryptedDataKey: Uint8Array.from(sealEncryptedDataKeyEnvelopeV1({
+                                purpose: 'session',
+                                suite: 'legacy',
                                 dataKey: sessionDataKey,
                                 recipientPublicKey: home.encryption!.publicKey,
                                 randomBytes: nacl.randomBytes,

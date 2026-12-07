@@ -260,7 +260,7 @@ describe('target Session input authoring through HTTP', () => {
     const dek = new Uint8Array(32).fill(19);
     const ctx = { encryptionKey: dek, encryptionVariant: 'dataKey' as const };
     const publicKey = nacl.box.keyPair.fromSecretKey(machineKey).publicKey;
-    const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: dek, recipientPublicKey: publicKey,
+    const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: dek, recipientPublicKey: publicKey,
       randomBytes: length => new Uint8Array(length).fill(11) }));
     const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret },
       ownerMetadata: SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { machineId: 'machine-a', path: '/workspace' },

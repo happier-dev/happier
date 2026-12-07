@@ -14,6 +14,8 @@ function encryptedPoolLabel() {
     const recipientSecretKey = new Uint8Array(32).fill(7);
     const recipientPublicKey = tweetnacl.box.keyPair.fromSecretKey(recipientSecretKey).publicKey;
     const encryptedDataKey = sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'private-label',
+        suite: 'legacy',
         dataKey: new Uint8Array(32).fill(3),
         recipientPublicKey,
         randomBytes: (length) => new Uint8Array(length).fill(9),

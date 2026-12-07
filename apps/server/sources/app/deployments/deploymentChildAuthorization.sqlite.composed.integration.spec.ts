@@ -317,12 +317,12 @@ describe('deployment children retain their controller Action authority', () => {
                 metadata: contentMode === 'plain' ? encodePlainMachineStoredContent(metadata)
                     : privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(metadata, contentKey))),
                 dataEncryptionKey: contentMode === 'plain' ? privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)
-                    : sealEncryptedDataKeyEnvelopeV1({ dataKey: contentKey, recipientPublicKey: accountId === account.id
+                    : sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: contentKey, recipientPublicKey: accountId === account.id
                         ? accountKeys.publicKey : memberContentKeys.publicKey, randomBytes: nacl.randomBytes }),
                 active: true, installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey) } });
             if (contentMode === 'e2ee' && accountId !== account.id && row.dataEncryptionKey) await db.machineKeyEnvelope.create({ data: {
                 machineId: row.id, recipientAccountId: account.id,
-                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: contentKey,
+                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: contentKey,
                     recipientPublicKey: accountKeys.publicKey, randomBytes: nacl.randomBytes }),
                 machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(row.dataEncryptionKey),
                 recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(accountKeys.publicKey),
@@ -352,7 +352,7 @@ describe('deployment children retain their controller Action authority', () => {
                 kind: `v1:other:${kind}`,
                 header: await seal(header), body: await seal(body),
                 dataEncryptionKey: contentMode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-                    : sealEncryptedDataKeyEnvelopeV1({ dataKey: contentKey, recipientPublicKey: options.separateContentOwner
+                    : sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: contentKey, recipientPublicKey: options.separateContentOwner
                         ? memberContentKeys.publicKey : accountKeys.publicKey, randomBytes: nacl.randomBytes }) });
             if (!result.ok) throw new Error(result.error);
             artifactKeys.set(result.artifact.id, contentKey);
@@ -360,7 +360,7 @@ describe('deployment children retain their controller Action authority', () => {
             if (contentMode === 'e2ee' && options.separateContentOwner) await db.artifactKeyEnvelope.create({ data: {
                 artifactId: result.artifact.id, recipientAccountId: account.id,
                 recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(accountKeys.publicKey),
-                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: contentKey,
+                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: contentKey,
                     recipientPublicKey: accountKeys.publicKey, randomBytes: nacl.randomBytes }),
             } });
             return { contentArtifactId: result.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
@@ -416,7 +416,7 @@ describe('deployment children retain their controller Action authority', () => {
             await admitWorkflowRun({ accountId: account.id, machineId: controller.id, runId: workflowActionOrigin.runId,
                 ...(contentMode === 'e2ee' ? { recipientKeyEnvelopes: [{ recipientAccountId: account.id,
                     recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(accountKeys.publicKey),
-                    encryptedDataKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: runDataKey,
+                    encryptedDataKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy', dataKey: runDataKey,
                         recipientPublicKey: accountKeys.publicKey, randomBytes: nacl.randomBytes })) }] } : {}),
                 accountCurrentness, origin: { kind: 'direct' }, acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(
                     sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...(contentMode === 'plain' ? { mode: 'plain' as const }
@@ -2187,7 +2187,7 @@ describe('deployment children retain their controller Action authority', () => {
                     const metadata = privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(
                         { host: 'Child', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/child', happyHomeDir: '/home/child/.happier' },
                         encryptionKey)));
-                    const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ dataKey: encryptionKey,
+                    const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: encryptionKey,
                         recipientPublicKey: f.accountKeys.publicKey, randomBytes: nacl.randomBytes });
                     await inTx(async tx => {
                         await tx.account.update({ where: { id: f.account.id }, data: { encryptionMode: 'e2ee',
@@ -6517,7 +6517,7 @@ describe('deployment children retain their controller Action authority', () => {
                 ? { resourceId, mode: contentMode, content: resourceContent }
                 : { resourceId, mode: contentMode, content: resourceContent, resourceDataKey: resourceKey, randomBytes: nacl.randomBytes }),
             ...(contentMode === 'e2ee' ? { keyEnvelopes: [{ recipientAccountId: f.account.id,
-                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: resourceKey, recipientPublicKey: f.accountKeys.publicKey,
+                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: resourceKey, recipientPublicKey: f.accountKeys.publicKey,
                     randomBytes: nacl.randomBytes }), recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(f.accountKeys.publicKey) }] } : {}) })))
             .toMatchObject({ ok: true });
         const requestKey = crypto.randomUUID();
@@ -6607,7 +6607,7 @@ describe('deployment children retain their controller Action authority', () => {
                 ? { resourceId, mode: contentMode, content: resourceContent }
                 : { resourceId, mode: contentMode, content: resourceContent, resourceDataKey: resourceKey, randomBytes: nacl.randomBytes }),
             ...(contentMode === 'e2ee' ? { keyEnvelopes: [{ recipientAccountId: f.account.id,
-                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: resourceKey, recipientPublicKey: f.accountKeys.publicKey,
+                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: resourceKey, recipientPublicKey: f.accountKeys.publicKey,
                     randomBytes: nacl.randomBytes }), recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(f.accountKeys.publicKey) }] } : {}) })))
             .toMatchObject({ ok: true });
         const requestKey = crypto.randomUUID();
@@ -6690,7 +6690,7 @@ describe('deployment children retain their controller Action authority', () => {
                 header: await seal({ kind: 'deployment-environment.v1', title: content.name }),
                 body: await seal({ body: JSON.stringify(content) }),
                 dataEncryptionKey: contentMode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-                    : sealEncryptedDataKeyEnvelopeV1({ dataKey: key, recipientPublicKey: f.accountKeys.publicKey, randomBytes: nacl.randomBytes }) });
+                    : sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: key, recipientPublicKey: f.accountKeys.publicKey, randomBytes: nacl.randomBytes }) });
             if (!created.ok) throw new Error(created.error);
             return { contentArtifactId: created.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
         };
@@ -7824,7 +7824,7 @@ describe('deployment children retain their controller Action authority', () => {
                 ? { resourceId, mode: contentMode, content: secret }
                 : { resourceId, mode: contentMode, content: secret, resourceDataKey: resourceKey, randomBytes: nacl.randomBytes }),
             ...(contentMode === 'e2ee' ? { keyEnvelopes: [{ recipientAccountId: f.account.id,
-                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: resourceKey, recipientPublicKey: f.accountKeys.publicKey,
+                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: resourceKey, recipientPublicKey: f.accountKeys.publicKey,
                     randomBytes: nacl.randomBytes }), recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(f.accountKeys.publicKey) }] } : {}) })))
             .toMatchObject({ ok: true });
         const selected = { purpose: 'dataRole', targetLinkId: managedLink.id, role: 'write',
@@ -8046,7 +8046,7 @@ describe('deployment children retain their controller Action authority', () => {
                     : { resourceId: id, mode: contentMode, content: stored, resourceDataKey, randomBytes: nacl.randomBytes }),
                 ...(contentMode === 'e2ee' ? { keyEnvelopes: [{ recipientAccountId: f.account.id,
                     recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(f.accountKeys.publicKey),
-                    encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: resourceDataKey,
+                    encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: resourceDataKey,
                         recipientPublicKey: f.accountKeys.publicKey, randomBytes: nacl.randomBytes }) }] } : {}) })))
                 .toMatchObject({ ok: true });
             return sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: f.environment.id,
@@ -9244,7 +9244,7 @@ describe('deployment children retain their controller Action authority', () => {
         const candidate = ArtifactJsonCreateHttpInputV1Schema.parse({ id: artifactId, kind: 'v1:other:deployment-environment.v1',
             header: await seal({ kind: 'deployment-environment.v1', title: 'Configured' }),
             body: await seal({ body: '{}' }), dataEncryptionKey: mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER
-                : privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+                : privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
                     recipientPublicKey: f.accountKeys.publicKey, randomBytes: nacl.randomBytes })) });
         expect(await verify('POST', '/v1/artifacts', candidate, candidate)).not.toBeNull();
         const substitutedCandidate = { ...candidate, id: crypto.randomUUID() };
@@ -9472,7 +9472,7 @@ describe('deployment children retain their controller Action authority', () => {
         const createBody = ArtifactJsonCreateHttpInputV1Schema.parse({ id: artifactId, kind: 'v1:other:deployment-environment.v1',
             header: await seal({ kind: 'deployment-environment.v1', title: content.name }), body: await seal({ body: JSON.stringify(content) }),
             dataEncryptionKey: mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER
-                : privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+                : privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
                     recipientPublicKey: f.accountKeys.publicKey, randomBytes: nacl.randomBytes })) });
         const headers = (method: string, path: string, body?: unknown, active = authorization) => ({
             ...currentAccountStoredContentCompatibilityHeaders,
@@ -9573,7 +9573,7 @@ describe('deployment children retain their controller Action authority', () => {
         const createBody = ArtifactJsonCreateHttpInputV1Schema.parse({ id: artifactId, kind: 'v1:other:deployment-domain.v1',
             header: await seal({ kind: 'deployment-domain.v1', title: '' }), body: await seal({ body: JSON.stringify(content) }),
             dataEncryptionKey: mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER
-                : privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+                : privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
                     recipientPublicKey: f.accountKeys.publicKey, randomBytes: nacl.randomBytes })) });
         const headers = (method: string, path: string, body?: unknown) => ({
             ...currentAccountStoredContentCompatibilityHeaders,
@@ -13010,7 +13010,7 @@ describe('deployment children retain their controller Action authority', () => {
             kind: DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, header: privacyKit.encodeBase64(new Uint8Array(stored.artifact.header)),
             body: privacyKit.encodeBase64(new Uint8Array(stored.artifact.body)),
             dataEncryptionKey: contentMode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER
-                : privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: contentKey,
+                : privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: contentKey,
                     recipientPublicKey: f.accountKeys.publicKey, randomBytes: nacl.randomBytes })) });
         if (change === 'withdrawal') {
             if (!f.team) throw new Error('Withdrawal requires a Source Team');

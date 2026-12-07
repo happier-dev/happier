@@ -21,7 +21,7 @@ describe("machinesRoutes (contentPublicKey guard)", () => {
         binding = createSignedAccountContentBinding();
         accountId = (await db.account.create({ data: { ...binding, encryptionMode: "e2ee" } })).id;
         incumbent = await db.machine.create({ data: { id: "m1", accountId, metadata: "meta-old", metadataVersion: 1,
-            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: randomBytes(32), recipientPublicKey: binding.contentPublicKey, randomBytes }), active: true } });
+            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: randomBytes(32), recipientPublicKey: binding.contentPublicKey, randomBytes }), active: true } });
     });
     afterEach(async () => { await db.machine.deleteMany(); await db.accountChange.deleteMany(); await db.account.deleteMany(); });
     afterAll(async () => { if (harness) await harness.close(); });

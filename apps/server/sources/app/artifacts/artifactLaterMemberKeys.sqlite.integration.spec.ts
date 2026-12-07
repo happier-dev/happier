@@ -54,7 +54,7 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
     const artifact = await db.artifact.create({ data: {
       id: crypto.randomUUID(), accountId: owner.id,
       header: new TextEncoder().encode('opaque header'), body: new TextEncoder().encode('opaque body'),
-      dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: owner.publicKey, randomBytes: tweetnacl.randomBytes })),
+      dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: owner.publicKey, randomBytes: tweetnacl.randomBytes })),
       headerVersion: 1, bodyVersion: 1,
     } });
     return { id: artifact.id, dataKey };
@@ -192,7 +192,7 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
           headers: { 'x-test-user-id': owner.id, ...protocolHeaders }, payload: { id, kind: storedKind,
             header: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0({ kind }, dataKey)),
             body: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(document, dataKey)),
-            dataEncryptionKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+            dataEncryptionKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
               recipientPublicKey: owner.publicKey, randomBytes: tweetnacl.randomBytes })),
           } });
         expect(response.statusCode, response.body).toBe(200);

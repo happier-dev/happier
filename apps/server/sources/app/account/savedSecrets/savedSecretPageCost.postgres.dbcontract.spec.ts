@@ -43,7 +43,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
             storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey: dataKey,
                 content: { v: 1, name: 'Encrypted', kind: 'token', value: 'synthetic-secret' }, randomBytes: tweetnacl.randomBytes }),
             keyEnvelopes: [{ recipientAccountId: owner.id, recipientContentPublicKeyFingerprint: verified.contentPublicKeyFingerprint,
-                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes }) }],
+                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey, recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes }) }],
         }))).toMatchObject({ ok: true });
         const check = async (materialStatus: string) => {
             const result = await inTx(tx => listSavedSecretResourcePageForAccountInTx(tx, { actorAccountId: owner.id, limit: 1 }));

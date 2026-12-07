@@ -86,7 +86,7 @@ describe('signed deployment preparation for a Team Project Source', () => {
             if (!source.ok) throw new Error(source.error);
 
             const wrapKey = (dataKey: Uint8Array, recipientPublicKey: Uint8Array) => privacyKit.encodeBase64(
-                sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey, randomBytes: nacl.randomBytes }));
+                sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey, randomBytes: nacl.randomBytes }));
             const publication = (id: string, kind = DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 as string) => {
                 const dataKey = nacl.randomBytes(32);
                 const body = ArtifactJsonCreateHttpInputV1Schema.parse({
@@ -245,7 +245,7 @@ describe('signed deployment preparation for a Team Project Source', () => {
             name: 'Team bindings destination', owner: teamOwner }));
         if (!source.ok) throw new Error(source.error);
         const wrapKey = (dataKey: Uint8Array, recipientPublicKey: Uint8Array) => privacyKit.encodeBase64(
-            sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey, randomBytes: nacl.randomBytes }));
+            sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey, randomBytes: nacl.randomBytes }));
         const publication = (id: string) => {
             const dataKey = nacl.randomBytes(32);
             const body = ArtifactJsonCreateHttpInputV1Schema.parse({ id, kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
@@ -331,14 +331,14 @@ describe('signed deployment preparation for a Team Project Source', () => {
             { teamId: team.id, accountId: account.id, role: 'owner' }, { teamId: team.id, accountId: custodian.id, role: 'member' },
         ] });
         const wrapKey = (dataKey: Uint8Array, recipientPublicKey: Uint8Array) => privacyKit.encodeBase64(
-            sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey, randomBytes: nacl.randomBytes }));
+            sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey, randomBytes: nacl.randomBytes }));
         const installationKey = nacl.sign.keyPair();
         const machineId = randomUUID();
         const installationId = randomUUID();
         const machineDataKey = nacl.randomBytes(32);
         const machineOwnerDek = encryptionMode === 'plain'
             ? privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)
-            : sealEncryptedDataKeyEnvelopeV1({ dataKey: machineDataKey, recipientPublicKey: custodian.contentPublicKey!, randomBytes: nacl.randomBytes });
+            : sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineDataKey, recipientPublicKey: custodian.contentPublicKey!, randomBytes: nacl.randomBytes });
         await db.machine.create({ data: { id: machineId, accountId: custodian.id, installationId,
             installationPublicKey: new Uint8Array(installationKey.publicKey),
             metadata: encryptionMode === 'plain'
@@ -351,7 +351,7 @@ describe('signed deployment preparation for a Team Project Source', () => {
         if (encryptionMode === 'e2ee') {
             await db.machineKeyEnvelope.create({ data: {
                 machineId, recipientAccountId: account.id,
-                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: machineDataKey, recipientPublicKey: account.contentPublicKey!, randomBytes: nacl.randomBytes }),
+                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineDataKey, recipientPublicKey: account.contentPublicKey!, randomBytes: nacl.randomBytes }),
                 machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(machineOwnerDek),
                 recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(account.contentPublicKey!),
             } });

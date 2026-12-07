@@ -122,6 +122,8 @@ function managedPresetRandomBytes(initialValue: number): (length: number) => Uin
 
 function sealTestDataKey(recipientPublicKey: Uint8Array): Uint8Array {
     return sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'saved-secret',
+        suite: 'legacy',
         dataKey: new Uint8Array(32).fill(7),
         recipientPublicKey,
         randomBytes: (length) => new Uint8Array(length).fill(9),

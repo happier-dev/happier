@@ -39,6 +39,8 @@ describe('applySocketArtifactUpdate stale guards', () => {
         const encryption = await Encryption.createFromContentKeyPair({ publicKey: recipient.publicKey, machineKey: recipient.secretKey })
         const privateKey = tweetnacl.randomBytes(32)
         const wrap = (dataKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'artifact',
+            suite: 'legacy',
             dataKey, recipientPublicKey: recipient.publicKey, randomBytes: tweetnacl.randomBytes,
         }))
         const actor = { savedBy: { kind: 'person' as const, accountId: 'owner' } }

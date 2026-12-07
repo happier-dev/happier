@@ -125,7 +125,7 @@ it('re-admits an encrypted cold pending intent through compact Deploy and clears
         descriptor: { v: 1, homeServerIdentityId: serverId, canonicalServerUrl: 'https://cancel-home.invalid', revision: 1,
             endpoints: [{ kind: 'https', url: 'https://cancel-home.invalid' }] } });
     if (fixture.credentials.encryption?.type !== 'dataKey') throw new Error('Expected encrypted requester');
-    dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: key,
+    dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: key,
         recipientPublicKey: fixture.credentials.encryption.publicKey, randomBytes: size => new Uint8Array(size).fill(17) }));
     fixture.setAccountSettings({ actionsSettingsV1: setActionApprovalOverride({ settings: normalizeActionsSettingsV1(null),
         actionId: 'deployments.deploy', surface: 'ui', approvalRequired: false }) });

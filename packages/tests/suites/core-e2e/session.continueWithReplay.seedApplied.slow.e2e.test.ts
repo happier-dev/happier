@@ -187,6 +187,8 @@ describe('core e2e: replaySeedV1 is applied to the first provider prompt but not
 
     const sessionDekPlain = Uint8Array.from(randomBytes(32));
     const sealedDek = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: sessionDekPlain,
       recipientPublicKey: deriveBoxPublicKeyFromSeed(auth.accountMachineKey),
       randomBytes: (length) => Uint8Array.from(randomBytes(length)),

@@ -77,7 +77,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Machine publica
         const dataKey = randomBytes(32);
         const old = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,
             metadata: encodeBase64(encryptFixtureContent({ host: 'old' }, dataKey)),
-            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: binding.contentPublicKey, randomBytes }),
+            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: binding.contentPublicKey, randomBytes }),
             active: true, lastActiveAt: new Date() } });
         const replacement = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,
             metadata: old.metadata, dataEncryptionKey: old.dataEncryptionKey, active: true, lastActiveAt: new Date() } });
@@ -225,7 +225,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Machine publica
                     ? { replacementMachineId: current.replacement.id, confirmActiveOldMachine: true }
                     : { machineId: current.old.id, expected: { dataEncryptionKey: encodeBase64(current.old.dataEncryptionKey!),
                         metadataVersion: current.old.metadataVersion, daemonStateVersion: current.old.daemonStateVersion },
-                        next: { dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: nextKey,
+                        next: { dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: nextKey,
                             recipientPublicKey: current.binding.contentPublicKey, randomBytes })),
                             metadata: encodeBase64(encryptFixtureContent({ host: 'new' }, nextKey)), daemonState: null } } }),
             });

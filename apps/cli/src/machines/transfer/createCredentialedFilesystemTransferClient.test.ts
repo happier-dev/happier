@@ -61,7 +61,7 @@ describe('credentialed deployment archive byte transport', () => {
         const issuer = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(81));
         const trustRoot = { keyId: 'archive-issuer', publicKey: Buffer.from(issuer.publicKey).toString('base64url') };
         const holderKey = new Uint8Array(32).fill(82);
-        const publishedKey = Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey: holderKey,
+        const publishedKey = Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: holderKey,
             recipientPublicKey: nacl.box.keyPair.fromSecretKey(fixture.machineKey).publicKey,
             randomBytes: nacl.randomBytes })).toString('base64');
         const codec = createMachineContentCodec({ encryptionKey: holderKey, encryptionVariant: 'dataKey' });

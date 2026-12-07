@@ -36,7 +36,7 @@ describe('Template accepted versions through Artifact sharing (real SQLite)', ()
             body: mode === 'plain' ? privacyKit.decodeBase64(encodePlainArtifactStoredContent({ opaque: true }))
                 : new TextEncoder().encode('encrypted release'),
             dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
                     recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes })), headerVersion: 1, bodyVersion: 1 } });
         await db.artifactGrant.createMany({ data: [recipient, other].map(account => ({ principalKind: 'account', artifactId: artifact.id,
             accountId: account.id, accessLevel: 'view' as const, createdByAccountId: owner.id })) });

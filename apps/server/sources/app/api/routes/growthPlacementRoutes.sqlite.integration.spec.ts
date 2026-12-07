@@ -291,6 +291,8 @@ it('serves admitted encrypted media through the DB-backed ingress and refuses re
     const written = await createArtifact({
         actorUserId: owner.id, artifactId, header: Uint8Array.of(2, 0, 3), body: Uint8Array.of(2, 0, 4),
         dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'artifact',
+            suite: 'legacy',
             dataKey: key, recipientPublicKey: owner.contentPublicKey!, randomBytes,
         }),
         blob: { blobId, content: { t: 'encrypted', c: encodeBase64(ciphertext) } },

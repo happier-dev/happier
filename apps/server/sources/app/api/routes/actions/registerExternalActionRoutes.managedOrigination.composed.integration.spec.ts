@@ -2898,6 +2898,8 @@ describe('composed CLI managed Action origination', () => {
         const custodianKey = selected.account.contentPublicKey!;
         const recipientKey = requester.account.contentPublicKey!;
         const sealFor = (recipientPublicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'machine',
+            suite: 'legacy',
             dataKey, recipientPublicKey, randomBytes: tweetnacl.randomBytes,
         }));
         const ownerEnvelope = sealFor(custodianKey);

@@ -39,7 +39,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('T
         const retained = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id,
             kind: 'v1:other:contributed.v1', header: new TextEncoder().encode('private encrypted header'),
             body: new TextEncoder().encode('private encrypted body'), headerVersion: 1, bodyVersion: 1,
-            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
                 recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes }),
         } });
         await db.artifactGrant.create({ data: { artifactId: retained.id, principalKind: 'team', teamId: team.id,

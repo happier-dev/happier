@@ -605,7 +605,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         const contentPublic = x25519.getPublicKey(contentSecret);
         const fingerprint = computeContentPublicKeyFingerprint(contentPublic);
         const signature = signAccountContentKeyBindingV1({ accountSigningSecretKey: new Uint8Array([...signingSecret, ...signingPublic]), contentPublicKey: contentPublic });
-        const oldEnvelope = Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey: randomBytes(32), recipientPublicKey: contentPublic, randomBytes })).toString('base64');
+        const oldEnvelope = Buffer.from(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'artifact', dataKey: randomBytes(32), recipientPublicKey: contentPublic, randomBytes })).toString('base64');
         const workflowHeader = { kind: 'workflow-definition.v1', definitionId: artifactId,
             revision: { headerVersion: 1, bodyVersion: 3 }, metadata: { title: '  Shared  ' } };
         const expectedWorkflowHeader = { kind: workflowHeader.kind, definitionId: artifactId, metadata: { title: 'Shared' } };

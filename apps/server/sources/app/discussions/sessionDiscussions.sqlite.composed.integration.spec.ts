@@ -211,7 +211,7 @@ describe('First-class Discussions service (SQLite)', () => {
         const keys = tweetnacl.box.keyPair();
         const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(keys.publicKey) } });
         const session = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'e2ee', metadata: '{}' } });
-        const encryptedDataKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+        const encryptedDataKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
             recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes }));
         const request: DiscussionCreateRequestV1 = {
             creationLocalId: crypto.randomUUID(), creationEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'A'.repeat(43) },
@@ -874,7 +874,7 @@ describe('First-class Discussions service (SQLite)', () => {
         const created = await createDiscussion({ authentication, actorAccountId: owner.id, request: {
             creationLocalId: crypto.randomUUID(), titleContent: { t: 'encrypted', c: 'opaque-title' },
             creationEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'A'.repeat(43) },
-            dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+            dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
                 recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes })),
             expectedOwnerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(keys.publicKey),
             firstMessage: { localId: crypto.randomUUID(), content: { t: 'encrypted', c: 'opaque-question' }, mentionedAccountIds: [],

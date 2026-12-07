@@ -124,6 +124,8 @@ export function buildEncryptedArtifactCreateRequestForCliAccessKey(params: Reado
   }
 
   const encryptedDataKey = sealEncryptedDataKeyEnvelopeV1({
+    purpose: 'artifact',
+    suite: 'legacy',
     dataKey: dataEncryptionKey,
     recipientPublicKey: credentials.publicKey,
     randomBytes: params.randomBytes ?? randomBytes,

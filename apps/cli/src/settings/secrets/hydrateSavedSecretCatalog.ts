@@ -581,7 +581,7 @@ export function prepareSavedSecretResourceCreateForOperation(input: Readonly<{
       resourceId: input.resourceId, displayName: input.displayName, kind: input.kind, encryptionMode: 'e2ee',
       storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: input.resourceId, mode: 'e2ee', content, resourceDataKey, randomBytes }),
       keyEnvelopes: [{ recipientAccountId: input.accountId,
-        encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: resourceDataKey, recipientPublicKey: publicKey, randomBytes })),
+        encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: resourceDataKey, recipientPublicKey: publicKey, randomBytes })),
         recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) }],
       accountGrants: [], teamGrants: [], groupGrants: [],
     });

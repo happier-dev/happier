@@ -149,7 +149,7 @@ it('J12 Session cleanup exemption never bypasses agent or MCP removal approval',
     const session = await createSessionWithCiphertexts({ baseUrl: fixture.server.baseUrl, token: actor.credentials.token,
       metadataCiphertextBase64: encryptDataKeyBase64({ v: 1, path: machine.workspaceDir, homeDir: machine.homeDir,
         machineId: machine.target.machineId, host: 'fin-trigger-owner', flavor: 'claude', version: '0.0.0-test' }, dataKey),
-      dataEncryptionKeyBase64: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+      dataEncryptionKeyBase64: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy', dataKey,
         recipientPublicKey: actor.credentials.encryption.publicKey, randomBytes })).toString('base64'),
       agentStateCiphertextBase64: encryptDataKeyBase64({ requests: {}, completedRequests: {} }, dataKey) });
     const sessionCreated = await actor.execute('workflow.trigger.add', {

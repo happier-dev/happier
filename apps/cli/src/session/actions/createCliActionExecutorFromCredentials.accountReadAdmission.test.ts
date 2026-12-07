@@ -195,6 +195,8 @@ describe('original CLI Account admission', () => {
                 const dataKey = new Uint8Array(32).fill(4);
                 try {
                     const encryptedDataKey = sealEncryptedDataKeyEnvelopeV1({
+                        purpose: 'session',
+                        suite: 'legacy',
                         dataKey,
                         recipientPublicKey: accountPublicKey,
                         randomBytes: length => new Uint8Array(length).fill(9),

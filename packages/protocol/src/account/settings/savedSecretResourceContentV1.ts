@@ -75,6 +75,8 @@ export function sealSavedSecretResourceRecipientEnvelopeV1(params: Readonly<{
   }
   return {
     encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'saved-secret',
+      suite: 'legacy',
       dataKey: params.resourceDataKey,
       recipientPublicKey: params.recipientContentPublicKey,
       randomBytes: params.randomBytes,

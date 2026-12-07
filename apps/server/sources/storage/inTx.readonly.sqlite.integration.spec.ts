@@ -127,6 +127,8 @@ describe("SQLite read snapshots", () => {
         const artifact = await db.artifact.create({ data: {
             id: "44444444-4444-4444-8444-444444444444", accountId: account.id, header: Buffer.from("header"), headerVersion: 1,
             body: Buffer.from("body"), bodyVersion: 1, dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'artifact',
+                suite: 'legacy',
                 dataKey: tweetnacl.randomBytes(32), recipientPublicKey: account.contentPublicKey!,
                 randomBytes: tweetnacl.randomBytes,
             }), seq: 1,

@@ -1191,7 +1191,7 @@ describe('admitted requester Action projection', () => {
       encryptRaw: async (value: unknown) => holderCodec.encodeRpc(value),
       decryptRaw: async (value: string) => holderCodec.decodeRpc(value),
     } };
-    const publishedKey = Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey: holderKey,
+    const publishedKey = Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: holderKey,
       recipientPublicKey: nacl.box.keyPair.fromSecretKey(machineKey).publicKey, randomBytes: nacl.randomBytes })).toString('base64');
     let machineMode: 'e2ee' | undefined = 'e2ee';
     let machineReads = 0;

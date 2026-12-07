@@ -1980,7 +1980,7 @@ describe('Session access HTTP adapter', () => {
       encryptionMode: 'e2ee', metadataLayoutVersion: 1, metadataVersion: 1, share: null, agentState: null, agentStateVersion: 0,
       metadata: encode(encrypt(sessionKey, 'dataKey', { v: 1 })),
       ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'dataKey', machineKey: holder.secretKey }, ownerMetadata: opened.ownerMetadata, randomBytes: getRandomBytes }),
-      dataEncryptionKey: encode(sealEncryptedDataKeyEnvelopeV1({ dataKey: sessionKey, recipientPublicKey: holder.publicKey, randomBytes: getRandomBytes })) } }));
+      dataEncryptionKey: encode(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionKey, recipientPublicKey: holder.publicKey, randomBytes: getRandomBytes })) } }));
     app.get('/v1/account/encryption/currentness', async () => ({
       mode: 'e2ee', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
     app.patch('/v2/sessions/session-team', async (request) => {
@@ -2147,6 +2147,8 @@ describe('Session access HTTP adapter', () => {
       contentPublicKey: recipientContentKey.publicKey,
     });
     const publishedCallerEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey: sessionDataKey,
       recipientPublicKey: callerPublicKey,
       randomBytes: (length) => new Uint8Array(length).fill(3),
@@ -2375,6 +2377,8 @@ describe('Session access HTTP adapter', () => {
         id: 'session-legacy',
         encryptionMode: 'e2ee',
         dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+          purpose: 'machine',
+          suite: 'legacy',
           dataKey: new Uint8Array(32).fill(31),
           recipientPublicKey: deriveBoxPublicKeyFromSeed(callerMachineKey),
           randomBytes: getRandomBytes,
@@ -2455,6 +2459,8 @@ describe('Session access HTTP adapter', () => {
     const recipientSigningKey = tweetnacl.sign.keyPair();
     const sessionDataKey = new Uint8Array(32).fill(19);
     const ownerEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey: sessionDataKey,
       recipientPublicKey: managerKey.publicKey,
       randomBytes: (length) => new Uint8Array(length).fill(3),
@@ -2624,6 +2630,8 @@ describe('Session access HTTP adapter', () => {
     const callerPublicKey = deriveBoxPublicKeyFromSeed(callerMachineKey);
     const sessionDataKey = new Uint8Array(32).fill(23);
     const callerEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey: sessionDataKey,
       recipientPublicKey: callerPublicKey,
       randomBytes: (length) => new Uint8Array(length).fill(7),
@@ -3092,6 +3100,8 @@ describe('Session access HTTP adapter', () => {
     const callerPublicKey = deriveBoxPublicKeyFromSeed(callerMachineKey);
     const sessionDataKey = new Uint8Array(32).fill(29);
     const publishedCallerEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey: sessionDataKey,
       recipientPublicKey: callerPublicKey,
       randomBytes: (length) => new Uint8Array(length).fill(3),

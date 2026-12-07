@@ -30,6 +30,8 @@ const authentication = createPresentUserSessionAccessAuthentication();
 
 function sealFor(recipientPublicKey: Uint8Array, dataKey: Uint8Array): Uint8Array<ArrayBuffer> {
     const sealed = sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'session',
+        suite: 'legacy',
         dataKey,
         recipientPublicKey,
         randomBytes: (length) => tweetnacl.randomBytes(length),

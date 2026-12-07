@@ -536,7 +536,7 @@ it.each(["plain", "e2ee"] as const)("projects %s collection keys without per-Run
         if (readiness.status !== "available") throw new Error("Fixture signing binding unavailable");
         return { runId: run.id, recipientAccountId: owner.id,
             recipientContentPublicKeyFingerprint: readiness.binding.contentPublicKeyFingerprint,
-            encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: run.dataKey,
+            encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy', dataKey: run.dataKey,
                 recipientPublicKey: readiness.binding.contentPublicKey, randomBytes: tweetnacl.randomBytes })) };
     });
     if (envelopes.length) await db.workflowRunDataKeyEnvelope.createMany({ data: envelopes });

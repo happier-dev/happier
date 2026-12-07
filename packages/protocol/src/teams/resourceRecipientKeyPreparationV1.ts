@@ -155,7 +155,7 @@ export function prepareVerifiedResourceRecipientEnvelopesV1<Recipient extends Re
     const keys = prepare(recipient, current, dataKey => {
       binding ??= verifyBinding();
       if (!binding) { unverifiable = true; return ''; }
-      return encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: binding.contentPublicKey, randomBytes: params.randomBytes }));
+      return encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', dataKey, recipientPublicKey: binding.contentPublicKey, randomBytes: params.randomBytes }));
     });
     if (keys && !unverifiable) prepared.push({ ...keys, recipientAccountId: recipient.recipientAccountId,
       recipientContentPublicKeyFingerprint: recipient.contentPublicKeyFingerprint! });

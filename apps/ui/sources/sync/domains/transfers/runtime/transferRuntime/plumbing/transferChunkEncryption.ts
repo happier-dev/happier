@@ -86,6 +86,8 @@ export async function createEncryptedTransferChunkEnvelope(params: Readonly<{
     encryptedChunk.set(ciphertext, 1 + nonce.length);
 
     const encryptedDataKeyEnvelope = sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'transfer-key',
+        suite: 'legacy',
         dataKey,
         recipientPublicKey: parseRecipientPublicKeyBase64(params.recipientPublicKeyBase64),
         randomBytes,

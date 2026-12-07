@@ -824,6 +824,8 @@ describe('SessionHandle System Records capability', () => {
       activeAt: 1,
       encryptionMode: 'e2ee',
       dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'session',
+        suite: 'legacy',
         dataKey: sessionDataKey,
         recipientPublicKey: publicKey,
         randomBytes: (length) => new Uint8Array(length).fill(3),

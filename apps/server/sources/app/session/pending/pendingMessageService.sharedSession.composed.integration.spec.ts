@@ -716,7 +716,7 @@ describe("pendingMessageService (shared sessions)", () => {
                 material: { type: 'dataKey', machineKey: ownerKey.secretKey }, payload: { v: 1 }, randomBytes: tweetnacl.randomBytes }) }),
             metadata: encodeBase64(encrypt(encryptionKey, 'dataKey', { v: 1 })) } });
         await db.sessionDataKeyEnvelope.create({ data: { sessionId: session.id, recipientAccountId: editor.id,
-            encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: encryptionKey,
+            encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: encryptionKey,
                 recipientPublicKey: editorKey.publicKey, randomBytes: tweetnacl.randomBytes }) } });
         const basePath = `/v2/sessions/${session.id}/pending`;
         const refused = 'editor-refused';

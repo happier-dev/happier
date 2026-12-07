@@ -145,7 +145,7 @@ describe('Task Discussion first comment', () => {
         const created = await createDiscussion({ actorAccountId: owner.id, authentication, request });
         if (!created.ok) throw new Error(created.error);
         const { discussion, firstMessage } = created.value;
-        const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+        const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
             recipientPublicKey: tweetnacl.box.keyPair().publicKey, randomBytes: tweetnacl.randomBytes }));
         const result = await inTx(tx => migrateDiscussionAccountEncryptionInTx(tx, {
             accountId: owner.id, fromMode: 'plain', toMode: 'e2ee', directive: { items: [{ discussionId: discussion.id,
@@ -260,6 +260,8 @@ describe('Task Discussion first comment', () => {
         const anchor = { kind: 'task' as const, entry };
         const dek = tweetnacl.randomBytes(32);
         const ownerEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'discussion',
+            suite: 'legacy',
             dataKey: dek, recipientPublicKey: ownerKeys.pair.publicKey, randomBytes: tweetnacl.randomBytes,
         }));
         const createRequest = buildDiscussionMutationRequestBodyV1({
@@ -316,6 +318,8 @@ describe('Task Discussion first comment', () => {
         expect(census).toMatchObject({ ok: true });
         if (!census.ok) throw new Error(census.error);
         const teammateEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'discussion',
+            suite: 'legacy',
             dataKey: dek, recipientPublicKey: teammateKeys.pair.publicKey, randomBytes: tweetnacl.randomBytes,
         }));
         const committed = await commitDiscussionRecipientKeyEnvelopes({
@@ -375,6 +379,8 @@ describe('Task Discussion first comment', () => {
                 titleContent: { t: 'encrypted', c: 'dup-title' },
                 anchor,
                 dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                    purpose: 'discussion',
+                    suite: 'legacy',
                     dataKey: tweetnacl.randomBytes(32), recipientPublicKey: teammateKeys.pair.publicKey, randomBytes: tweetnacl.randomBytes,
                 })),
                 expectedOwnerContentPublicKeyFingerprint: teammateKeys.fingerprint,

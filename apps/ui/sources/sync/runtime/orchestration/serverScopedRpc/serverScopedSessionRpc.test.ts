@@ -149,6 +149,8 @@ async function useRealScopedEncryption() {
   const { sealEncryptedDataKeyEnvelopeV1} = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
   const account = await Encryption.create(scopedAccountSecret);
   const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+    purpose: 'session',
+    suite: 'legacy',
     dataKey: scopedSessionDataKey,
     recipientPublicKey: account.contentDataKey,
     randomBytes: (length) => new Uint8Array(length).fill(3),
@@ -813,6 +815,8 @@ describe('sessionRpcWithServerScope', () => {
     // This is a valid envelope for the right recipient, but contains the wrong
     // Session DEK. Opening the envelope alone cannot establish its freshness.
     let publishedEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey: new Uint8Array(32).fill(10),
       recipientPublicKey: account.contentDataKey,
       randomBytes: (length) => new Uint8Array(length).fill(4),

@@ -40,7 +40,7 @@ describe('CLI admitted passkey activation', () => {
     vi.mocked(axios.get).mockImplementation(async rawUrl => {
       expect(new URL(String(rawUrl)).pathname).toBe('/v1/account/saved-secrets/resources/materials');
       return { status: 200, data: { resources: [{ resourceId, encryptionMode: mode, storedContent,
-        recipientEnvelope: mode === 'plain' ? null : { encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey: resourceDataKey,
+        recipientEnvelope: mode === 'plain' ? null : { encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: resourceDataKey,
           recipientPublicKey: keys.publicKey, randomBytes: n => new Uint8Array(n).fill(23) })).toString('base64'), recipientContentPublicKeyFingerprint: 'recipient' },
         entry: { ref, source: 'shared_resource', relationship: 'owner', ownerAccountId: accountId, name: content.name, kind: 'other', revision: 3,
           materialStatus: 'ready', capabilities: { use, rename: true, rotate: true, manageAccess: true, delete: true } } }] } };

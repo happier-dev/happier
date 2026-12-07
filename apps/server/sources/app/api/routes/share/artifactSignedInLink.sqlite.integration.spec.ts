@@ -150,6 +150,8 @@ describe('signed-in Artifact links through authenticated HTTP', () => {
         const plainRecipient = await account('plain');
         const dataKey = tweetnacl.randomBytes(32);
         const wrap = (publicKey: Uint8Array) => privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'artifact',
+            suite: 'legacy',
             dataKey, recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes,
         })));
         const released: BotTemplateArtifactV1 = { v: 1, state: 'released', release: { v: 1, version: '1.0.0', releasedAtMs: 1,

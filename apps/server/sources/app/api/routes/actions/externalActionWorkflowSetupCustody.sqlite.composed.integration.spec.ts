@@ -153,7 +153,7 @@ it.each([
             accountCurrentness, origin: { kind: 'direct' }, acceptedEnvelope,
             ...(mode === 'e2ee' ? { recipientKeyEnvelopes: [{ recipientAccountId: server.accountId,
                 recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentBinding.contentPublicKey),
-                encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: secret,
+                encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy', dataKey: secret,
                     recipientPublicKey: contentBinding.contentPublicKey, randomBytes: length => new Uint8Array(randomBytes(length)) })),
             }] } : {}),
         });

@@ -728,7 +728,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             if (readiness.status !== "available") throw new Error("fixture recipient binding unavailable");
             return { recipientAccountId: account.id,
                 recipientContentPublicKeyFingerprint: readiness.binding.contentPublicKeyFingerprint,
-                encryptedDataKey: privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: key,
+                encryptedDataKey: privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy', dataKey: key,
                     recipientPublicKey: readiness.binding.contentPublicKey, randomBytes: tweetnacl.randomBytes }))) };
         };
         const ownerEnvelope = envelopeFor(owner);

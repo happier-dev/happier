@@ -72,6 +72,8 @@ async function createHydrationContext() {
     await encryption.initializeSessions(new Map([[sessionId, dataKey]]), { serverId });
     const metadata = await encryption.getSessionEncryption(sessionId)!.encryptRaw(sharedMetadata);
     const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'session',
+        suite: 'legacy',
         dataKey, recipientPublicKey: keys.publicKey,
         randomBytes: (length) => new Uint8Array(length).fill(3),
     }));

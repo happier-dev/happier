@@ -331,6 +331,8 @@ function runnerMachineContentKeyBindingPayload(input: Readonly<{
 
 function sealedDataKeyEnvelopeBase64(dataKey: Uint8Array, recipientPublicKey: Uint8Array): string {
     return Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'machine',
+        suite: 'legacy',
         dataKey,
         recipientPublicKey,
         randomBytes: (length) => tweetnacl.randomBytes(length),

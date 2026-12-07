@@ -463,9 +463,9 @@ describe("account encryption migration .7 SQLite matrix", () => {
         });
         const app = createTestApp();
         const headers = { 'x-test-user-id': owner.id, ...currentCompatibilityHeaders() };
-        const encryptedKey = privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: new Uint8Array(32).fill(7),
+        const encryptedKey = privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey: new Uint8Array(32).fill(7),
             recipientPublicKey: privacyKit.decodeBase64(binding.contentPublicKey), randomBytes: length => new Uint8Array(length).fill(9) }));
-        const recipientKey = privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: new Uint8Array(32).fill(7),
+        const recipientKey = privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey: new Uint8Array(32).fill(7),
             recipientPublicKey: recipientBinding.contentPublicKey, randomBytes: length => new Uint8Array(length).fill(8) }));
         try {
             for (const toMode of ['e2ee', 'plain'] as const) {
@@ -591,6 +591,8 @@ describe("account encryption migration .7 SQLite matrix", () => {
         // The server's E2EE boundary is deliberately opaque. Client codec
         // round-trip tests separately prove these replacement bodies are opened.
         const encryptedKey = privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'artifact',
+            suite: 'legacy',
             dataKey: new Uint8Array(32).fill(27), recipientPublicKey: privacyKit.decodeBase64(binding.contentPublicKey),
             randomBytes: length => new Uint8Array(length).fill(29),
         })));

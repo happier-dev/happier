@@ -50,6 +50,8 @@ function labelFor(recipients: readonly ResourceRecipientAccountRow[]) {
                 accountId: account.id,
                 envelope: {
                     encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+                        purpose: 'private-label',
+                        suite: 'legacy',
                         dataKey,
                         recipientPublicKey: readiness.binding.contentPublicKey,
                         randomBytes: tweetnacl.randomBytes,

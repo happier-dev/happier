@@ -32,7 +32,7 @@ describe('Review authenticated audience boundary', () => {
             header: await seal({ kind, v: 1, reviewId: id, title: 'Private code review' }),
             body: await seal({ body: JSON.stringify({ v: 1, rounds: [] }) }),
             dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: key, recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes })) } });
+                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: key, recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes })) } });
         return { id, accountId: owner.id, encryptedDataKey: mode === 'e2ee'
             ? sealPublicShareDataKeyV1({ dataKey: key, secret: 'fragment-secret', randomBytes: tweetnacl.randomBytes }) : undefined };
     }

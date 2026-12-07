@@ -70,6 +70,8 @@ const sourceKey = new Uint8Array(32).fill(11);
 const runnerKey = new Uint8Array(32).fill(13);
 const randomBytes = (length: number) => new Uint8Array(length).fill(17);
 const sealKey = (dataKey: Uint8Array) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+  purpose: 'session',
+  suite: 'legacy',
   dataKey, recipientPublicKey: credentials.encryption.publicKey, randomBytes,
 }));
 

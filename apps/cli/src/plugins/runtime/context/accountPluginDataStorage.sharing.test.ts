@@ -33,6 +33,8 @@ function createPromotedBoundary(activeContract = contract, retireDuringKeyOpen =
     if (encoded.status !== 'encoded') throw new Error('Invalid fixture');
     let row: PluginCollectionRowV1 = { rowId: encoded.rowId, revision: 1, content: encoded.content,
         projection: encoded.projection, encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'collection',
+            suite: 'legacy',
             dataKey: rowKey, recipientPublicKey: publicKey, randomBytes })).toString('base64') };
     const paths: string[] = [];
     const stages: Array<Readonly<{ content: PluginCollectionRowV1['content']; projection: PluginCollectionRowV1['projection'] }>> = [];

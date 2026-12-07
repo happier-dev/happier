@@ -43,7 +43,7 @@ it.each(['plain', 'e2ee'] as const)('issues requester-bound Browser and Computer
         metadata: mode === 'plain' ? encodePlainMachineStoredContent({ host: 'shared', platform: 'linux',
             happyCliVersion: 'test', homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' }) : 'encrypted-metadata',
         dataEncryptionKey: mode === 'plain' ? decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')
-            : sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: owner.keys.publicKey, randomBytes: nacl.randomBytes }),
+            : sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: owner.keys.publicKey, randomBytes: nacl.randomBytes }),
         installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey),
         operationProtocolCapabilitiesRevision: 1,
         operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } } } });
@@ -57,7 +57,7 @@ it.each(['plain', 'e2ee'] as const)('issues requester-bound Browser and Computer
             expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,
             expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!, expectedMetadataVersion: census.content.metadataVersion,
             expectedDaemonStateVersion: census.content.daemonStateVersion, recipientKeyEnvelopes: [{ recipientAccountId: guest.id,
-                encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: guest.keys.publicKey,
+                encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: guest.keys.publicKey,
                     randomBytes: nacl.randomBytes })), recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(guest.keys.publicKey) }] })))
             .toMatchObject({ appliedRecipientAccountIds: [guest.id] });
     }

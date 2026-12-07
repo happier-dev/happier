@@ -107,7 +107,7 @@ describe("Session listing predicate composition (SQLite)", () => {
             contentPublicKeySig: Buffer.from(binding.contentPublicKeySig),
         } });
         const { sealEncryptedDataKeyEnvelopeV1 } = await import("@happier-dev/protocol");
-        const envelope = sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+        const envelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
             recipientPublicKey: binding.contentPublicKey, randomBytes: tweetnacl.randomBytes });
         for (let index = 0; index < 3; index += 1) {
             await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: "{}",
@@ -143,7 +143,7 @@ describe("Session listing predicate composition (SQLite)", () => {
             contentPublicKeySig: Buffer.from(binding.contentPublicKeySig),
         } });
         const { sealEncryptedDataKeyEnvelopeV1 } = await import("@happier-dev/protocol");
-        const envelope = sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+        const envelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
             recipientPublicKey: binding.contentPublicKey, randomBytes: tweetnacl.randomBytes });
         for (let index = 0; index < 6; index += 1) {
             await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: "{}",

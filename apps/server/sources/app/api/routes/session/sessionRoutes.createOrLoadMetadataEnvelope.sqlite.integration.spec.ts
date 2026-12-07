@@ -32,6 +32,8 @@ const ENCRYPTED_OWNER_METADATA = {
 
 function createSessionDataKeyEnvelope() {
     return Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'session',
+        suite: 'legacy',
         dataKey: tweetnacl.randomBytes(32),
         recipientPublicKey: tweetnacl.box.keyPair().publicKey,
         randomBytes: (length) => tweetnacl.randomBytes(length),

@@ -62,7 +62,7 @@ describe('Machine current access (real SQLite)', () => {
     async function fixture(mode: 'plain' | 'e2ee' = 'plain') {
         const owner = await account(mode);
         const key = tweetnacl.randomBytes(32);
-        const envelope = mode === 'plain' ? null : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: key, recipientPublicKey: owner.keys.publicKey, randomBytes: tweetnacl.randomBytes }));
+        const envelope = mode === 'plain' ? null : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key, recipientPublicKey: owner.keys.publicKey, randomBytes: tweetnacl.randomBytes }));
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
             metadata: mode === 'plain' ? encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }) : 'metadata',
             daemonState: mode === 'plain' ? encodePlainMachineStoredContent({ status: 'running' }) : 'state', installationId: 'install', active: false,
@@ -523,7 +523,7 @@ describe('Machine current access (real SQLite)', () => {
                 expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!,
                 expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
                 recipientKeyEnvelopes: [{ recipientAccountId: requester.id,
-                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: f.key,
+                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: f.key,
                         recipientPublicKey: requester.keys.publicKey, randomBytes: tweetnacl.randomBytes })),
                     recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(requester.keys.publicKey) }],
             }))).toMatchObject({ appliedRecipientAccountIds: [requester.id] });
@@ -1284,7 +1284,7 @@ describe('Machine current access (real SQLite)', () => {
                 expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!,
                 expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
                 recipientKeyEnvelopes: [{ recipientAccountId: requester.id,
-                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: f.key,
+                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: f.key,
                         recipientPublicKey: requester.keys.publicKey, randomBytes: tweetnacl.randomBytes })),
                     recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(requester.keys.publicKey) }],
             }))).toMatchObject({ appliedRecipientAccountIds: [requester.id] });
@@ -1871,7 +1871,7 @@ describe('Machine current access (real SQLite)', () => {
         if ('kind' in census) throw new Error(census.code);
         const input = { actorAccountId: f.owner.id, machineId: f.machine.id, expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,
             expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!, expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
-            recipientKeyEnvelopes: [{ recipientAccountId: recipient.id, encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: f.key, recipientPublicKey: recipient.keys.publicKey, randomBytes: tweetnacl.randomBytes })), recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipient.keys.publicKey) }] };
+            recipientKeyEnvelopes: [{ recipientAccountId: recipient.id, encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: f.key, recipientPublicKey: recipient.keys.publicKey, randomBytes: tweetnacl.randomBytes })), recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipient.keys.publicKey) }] };
         expect(await inTx(tx => access.commitMachineRecipientKeyEnvelopesInTx(tx, input))).toMatchObject({ appliedRecipientAccountIds: [recipient.id] });
         expect(await access.resolveMachineAdmission({ actorAccountId: recipient.id, machineId: f.machine.id })).toMatchObject({ kind: 'admitted', role: 'manage' });
         const opening = await admittedOpening();
@@ -1884,7 +1884,7 @@ describe('Machine current access (real SQLite)', () => {
         expect(foreignCensus.callerDataEncryptionKey).toBe(input.recipientKeyEnvelopes[0].encryptedDataKey);
         expect(await grant(recipient.id, f.machine.id, third.id, 'admin')).toMatchObject({ kind: 'saved', readiness: 'key_pending' });
         const managerCommit = { ...input, actorAccountId: recipient.id, expectedCallerDataEncryptionKey: foreignCensus.callerDataEncryptionKey!,
-            recipientKeyEnvelopes: [{ recipientAccountId: third.id, encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: f.key, recipientPublicKey: third.keys.publicKey, randomBytes: tweetnacl.randomBytes })), recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(third.keys.publicKey) }] };
+            recipientKeyEnvelopes: [{ recipientAccountId: third.id, encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: f.key, recipientPublicKey: third.keys.publicKey, randomBytes: tweetnacl.randomBytes })), recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(third.keys.publicKey) }] };
         await grant(f.owner.id, f.machine.id, recipient.id, 'view');
         expect(await inTx(tx => access.commitMachineRecipientKeyEnvelopesInTx(tx, managerCommit))).toEqual({ kind: 'refused', code: 'access_denied' });
         expect(await db.machineKeyEnvelope.count({ where: { machineId: f.machine.id, recipientAccountId: third.id } })).toBe(0);
@@ -1896,7 +1896,7 @@ describe('Machine current access (real SQLite)', () => {
         expect(await inTx(tx => access.commitMachineRecipientKeyEnvelopesInTx(tx, input))).toEqual({ kind: 'refused', code: 'recipient_binding_changed' });
         expect(await access.resolveMachineAdmission({ actorAccountId: recipient.id, machineId: f.machine.id })).toEqual({ kind: 'denied', code: 'recipient_key_pending' });
         expect(await admittedOpening()).toMatchObject({ access: { accessState: 'key_pending' }, callerDataEncryptionKey: null });
-        await db.machine.update({ where: { id: f.machine.id }, data: { dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32), recipientPublicKey: f.owner.keys.publicKey, randomBytes: tweetnacl.randomBytes })) } });
+        await db.machine.update({ where: { id: f.machine.id }, data: { dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: tweetnacl.randomBytes(32), recipientPublicKey: f.owner.keys.publicKey, randomBytes: tweetnacl.randomBytes })) } });
         expect(await inTx(tx => access.commitMachineRecipientKeyEnvelopesInTx(tx, input))).toEqual({ kind: 'refused', code: 'machine_key_changed' });
     });
 
@@ -1904,7 +1904,7 @@ describe('Machine current access (real SQLite)', () => {
         const f = await fixture('e2ee'); const manager = await account('e2ee');
         await grant(f.owner.id, f.machine.id, manager.id, 'admin');
         await db.machineKeyEnvelope.create({ data: { machineId: f.machine.id, recipientAccountId: manager.id,
-            encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: f.key, recipientPublicKey: manager.keys.publicKey, randomBytes: tweetnacl.randomBytes })),
+            encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: f.key, recipientPublicKey: manager.keys.publicKey, randomBytes: tweetnacl.randomBytes })),
             machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(f.machine.dataEncryptionKey!),
             recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(manager.keys.publicKey) } });
         const census = (actorAccountId: string) => inTx(async tx => {
@@ -1952,7 +1952,7 @@ describe('Machine current access (real SQLite)', () => {
         expect(pages.flatMap(page => page.value.recipients).map(row => row.recipientAccountId))
             .toEqual(recipients.map(row => row.id));
         const entries = recipients.map(recipient => ({ recipientAccountId: recipient.id,
-            encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: f.key,
+            encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: f.key,
                 recipientPublicKey: recipient.keys.publicKey, randomBytes: tweetnacl.randomBytes })),
             recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipient.keys.publicKey) }));
         const input = { ...actor, expectedMachineOwnerEnvelopeFingerprint: first.value.machineOwnerEnvelopeFingerprint!,
@@ -2065,7 +2065,7 @@ describe('Machine current access (real SQLite)', () => {
             expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!,
             expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
             recipientKeyEnvelopes: [{ recipientAccountId: eligible.id,
-                encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: f.key, recipientPublicKey: eligible.keys.publicKey, randomBytes: tweetnacl.randomBytes })),
+                encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: f.key, recipientPublicKey: eligible.keys.publicKey, randomBytes: tweetnacl.randomBytes })),
                 recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(eligible.keys.publicKey) }],
         }));
         expect(await inTx(tx => access.setMachineAccessGrantInTx(tx, { ...actor, principal, level: 'admin' })))

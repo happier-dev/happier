@@ -38,7 +38,7 @@ describe('E2EE CLI pairing and retained Machine discovery (real SQLite)', () => 
         const account = await db.account.create({ data: { ...binding, encryptionMode: 'e2ee' } });
         const dataKey = tweetnacl.randomBytes(32);
         const encryptionVariant = mode === 'resource-envelope' ? 'dataKey' : 'legacy';
-        const envelope = mode === 'resource-envelope' ? sealEncryptedDataKeyEnvelopeV1({ dataKey,
+        const envelope = mode === 'resource-envelope' ? sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey,
             recipientPublicKey: content.publicKey, randomBytes: tweetnacl.randomBytes }) : null;
         const machineId = randomUUID();
         const installationId = randomUUID();

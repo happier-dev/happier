@@ -434,7 +434,7 @@ describe('fetchAndApplySessionById', () => {
   it('uses the embed envelope at the hydration producer and never opens the Account row envelope', async () => {
     const frame = await createEmbedEncryption();
     const otherFrame = await createEmbedEncryption();
-    const seal = (publicKey: string) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+    const seal = (publicKey: string) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'session',
       dataKey: sessionDataKey(), recipientPublicKey: decodeBase64(publicKey, 'base64url'),
       randomBytes: (length) => new Uint8Array(length).fill(5),
     }), 'base64');

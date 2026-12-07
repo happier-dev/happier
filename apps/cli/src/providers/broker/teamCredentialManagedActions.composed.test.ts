@@ -263,7 +263,7 @@ describe('two-Account Team provisioner managed entry point', () => {
       ...(contentKey ? { metadata: createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: machineKey,
         encryptionVariant: 'dataKey' }).encodeStored({ host: 'Hetzner controller', platform: 'linux', happyCliVersion: 'test',
           homeDir: '/fixture', happyHomeDir: '/fixture', installationPublicKey: encodeBase64(signing.publicKey, 'base64url') }),
-        dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: machineKey,
+        dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey,
           recipientPublicKey: contentKey.publicKey, randomBytes }) } : {}),
       operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
     await db.machine.update({ where: { id: broker.id }, data: { installationId: brokerInstallationId, installationPublicKey: brokerKeys.publicKey } });

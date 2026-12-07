@@ -23,7 +23,7 @@ describe('advertised SDK key preparation on a distinct trusted key holder', () =
     const recipient = nacl.box.keyPair();
     const signing = nacl.sign.keyPair();
     const dataKey = new Uint8Array(32).fill(19);
-    const callerDataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+    const callerDataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey,
       recipientPublicKey: manager.publicKey, randomBytes: nacl.randomBytes }));
     const fingerprint = computeContentPublicKeyFingerprint(recipient.publicKey);
     const resource = { serverId: 'home', machineId: 'alice-resource' };

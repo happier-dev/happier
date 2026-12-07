@@ -67,7 +67,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
         const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: target.id, role: 'member' } });
         const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'e2ee' } });
         await db.sessionGrant.create({ data: { principalKind: 'team', sessionId: session.id, teamId: team.id, accessLevel: 'view', effectiveAt: new Date() } });
-        const seal = (key: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32), recipientPublicKey: key, randomBytes: tweetnacl.randomBytes }));
+        const seal = (key: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: tweetnacl.randomBytes(32), recipientPublicKey: key, randomBytes: tweetnacl.randomBytes }));
         await db.sessionDataKeyEnvelope.create({ data: { sessionId: session.id, recipientAccountId: owner.id, encryptedDataKey: seal(ownerBinding.contentPublicKey) } });
         const originalTransaction = db.$transaction;
         let revoke: Promise<void> | undefined;
@@ -170,6 +170,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
         const recipient = await db.account.create({ data: { ...recipientBinding, encryptionMode: 'e2ee' } });
         const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'e2ee' } });
         const envelope = (recipientPublicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey: tweetnacl.randomBytes(32), recipientPublicKey, randomBytes: tweetnacl.randomBytes,
         }));
         const recipientEnvelope = envelope(recipientBinding.contentPublicKey);

@@ -97,6 +97,8 @@ describe('hydrateMemorySearchSessionTargets', () => {
         const owner = createSessionOwnerMetadataV1({ metadata: seed.metadata });
         if (!owner.ok) throw new Error('Expected canonical fixture owner metadata');
         const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey: sessionKey, recipientPublicKey: writer.contentDataKey,
             randomBytes: length => new Uint8Array(length).fill(3),
         }), 'base64');

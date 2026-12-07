@@ -181,7 +181,7 @@ it('TS.D.homeDemand offers the latest joined Team with setup without demanding i
   const { act } = await import('react-test-renderer');
   const { storage } = await import('../../../../apps/ui/sources/sync/domains/state/storage');
   const dataKey = randomBytes(32);
-  const wrapped = sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: memberAccount.credentials.encryption.publicKey,
+  const wrapped = sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey, recipientPublicKey: memberAccount.credentials.encryption.publicKey,
     randomBytes: length => randomBytes(length) });
   const node = screen.findByTestId(offerTestId(latest.id));
   if (!node) throw new Error('Rendered Team setup tile missing');

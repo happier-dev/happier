@@ -42,6 +42,8 @@ const machineKey = deriveAccountMachineKeyFromRecoverySecret(secret);
 const publicKey = nacl.box.keyPair.fromSecretKey(machineKey).publicKey;
 const e2eeCredentials = { token: 'test-token', encryption: { type: 'dataKey', machineKey, publicKey } } as const;
 const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+  purpose: 'session',
+  suite: 'legacy',
   dataKey: new Uint8Array(32).fill(19),
   recipientPublicKey: publicKey,
   randomBytes: (length) => new Uint8Array(length).fill(11),
@@ -265,6 +267,8 @@ describe('getSessionStatus awareness acquisition', () => {
     vi.mocked(axios.patch).mockImplementation(async () => {
       row = createSessionRecordFixture({ ...row, metadata: winner.sharedMetadata.ciphertext, ownerMetadata: winner.ownerMetadata,
         agentState: winner.agentState, metadataVersion: 8, dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+          purpose: 'session',
+          suite: 'legacy',
           dataKey: winnerKey, recipientPublicKey: publicKey, randomBytes: length => new Uint8Array(length).fill(12) })) });
       return { status: 409, data: { code: 'session_metadata_version_conflict', metadataLayoutVersion: 1,
         sharedMetadata: { version: 8 }, agentState: { version: 4 } } };

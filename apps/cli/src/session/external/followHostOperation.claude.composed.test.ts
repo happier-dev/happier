@@ -87,7 +87,7 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
   const accountSecret = new Uint8Array(32).fill(19);
   const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'follow-account' })).toString('base64url')}.signature`,
     encryption: encrypted ? { type: 'legacy' as const, secret: accountSecret } : null };
-  const dataEncryptionKey = encrypted ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: encryptionKey,
+  const dataEncryptionKey = encrypted ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: encryptionKey,
     recipientPublicKey: libsodiumPublicKeyFromSecretKey(deriveAccountMachineKeyFromRecoverySecret(accountSecret)),
     randomBytes: getRandomBytes })) : null;
   const previousConfigDir = process.env.CLAUDE_CONFIG_DIR;

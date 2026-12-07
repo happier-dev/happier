@@ -81,7 +81,7 @@ describe('public Domain storage and native custody', () => {
                 body: await seal({ body: JSON.stringify(candidateContent ?? (kind === 'deployment-domain.v1' ? { hostname: 'qa-domain-1101-ingress.localhost',
                     target: domainTarget, healthCheck: { path: '/', expectStatus: 200 } } : { hostname: 'private.example.test' })) }),
                 dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-                    : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: contentKeys.publicKey, randomBytes: nacl.randomBytes })) });
+                    : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: contentKeys.publicKey, randomBytes: nacl.randomBytes })) });
             if (!artifact.ok) throw new Error(artifact.error);
             return { contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
         };

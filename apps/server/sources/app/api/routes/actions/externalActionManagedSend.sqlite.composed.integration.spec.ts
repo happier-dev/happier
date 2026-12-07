@@ -114,7 +114,7 @@ it.each([
         active: false, encryptionMode: 'e2ee',
         metadata: encodeBase64(encrypt(sessionKey, 'dataKey', { machineId: guest.id, path: '/workspace' })),
         dataKeyEnvelopes: { create: { recipientAccountId: server.accountId,
-            encryptedDataKey: Uint8Array.from(sealEncryptedDataKeyEnvelopeV1({ recipientPublicKey: publicKey,
+            encryptedDataKey: Uint8Array.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', recipientPublicKey: publicKey,
                 dataKey: sessionKey, randomBytes: tweetnacl.randomBytes })) } } } });
     expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: server.accountId,
         sessionId: session.id, machineId: guest.id,

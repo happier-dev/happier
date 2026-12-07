@@ -32,10 +32,25 @@ function deterministicRandomBytesFactory(): (length: number) => Uint8Array {
 }
 
 describe('encryptedDataKeyEnvelopeV1', () => {
+  it('refuses to create an envelope without its suite', () => {
+    const recipientSecretKey = new Uint8Array(32).fill(9);
+    const recipientPublicKey = tweetnacl.box.keyPair.fromSecretKey(recipientSecretKey).publicKey;
+    // JavaScript callers can cross the runtime boundary without the typed write contract.
+    const input = {
+      purpose: 'session',
+      dataKey: new Uint8Array(32).fill(4),
+      recipientPublicKey,
+      randomBytes: deterministicRandomBytesFactory(),
+    };
+    expect(() => Reflect.apply(sealEncryptedDataKeyEnvelopeV1, undefined, [input])).toThrow(TypeError);
+  });
+
   it('parses the exact envelope shape emitted for a 32-byte data key', () => {
     const recipientSecretKey = new Uint8Array(32).fill(9);
     const recipientPublicKey = tweetnacl.box.keyPair.fromSecretKey(recipientSecretKey).publicKey;
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey: new Uint8Array(32).fill(4),
       recipientPublicKey,
       randomBytes: deterministicRandomBytesFactory(),
@@ -66,6 +81,8 @@ describe('encryptedDataKeyEnvelopeV1', () => {
     const dataKey = new Uint8Array(32).fill(4);
 
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey,
       recipientPublicKey,
       randomBytes: deterministicRandomBytesFactory(),
@@ -84,6 +101,8 @@ describe('encryptedDataKeyEnvelopeV1', () => {
     const recipientSecretKey = new Uint8Array(32).fill(9);
     const recipientPublicKey = tweetnacl.box.keyPair.fromSecretKey(recipientSecretKey).publicKey;
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey: new Uint8Array(32).fill(4),
       recipientPublicKey,
       randomBytes: deterministicRandomBytesFactory(),
@@ -102,6 +121,8 @@ describe('encryptedDataKeyEnvelopeV1', () => {
     const dataKey = new Uint8Array(32).fill(1);
 
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey,
       recipientPublicKey,
       randomBytes: deterministicRandomBytesFactory(),
@@ -122,6 +143,8 @@ describe('encryptedDataKeyEnvelopeV1', () => {
     const dataKey = new Uint8Array(32).fill(4);
 
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey,
       recipientPublicKey,
       randomBytes: deterministicRandomBytesFactory(),
@@ -180,6 +203,8 @@ describe('encryptedDataKeyEnvelopeV1', () => {
 
     for (const length of [31, 33]) {
       expect(() => sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'session',
+        suite: 'legacy',
         dataKey: new Uint8Array(length).fill(4),
         recipientPublicKey,
         randomBytes: deterministicRandomBytesFactory(),

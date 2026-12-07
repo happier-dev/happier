@@ -164,7 +164,7 @@ it('delivers another Account decision to mounted plain and encrypted Review view
                         kind: deriveArtifactStoredKindV1({ kind: 'doc.v1' }),
                         header: await encode({ kind: 'doc.v1', title: `Unrelated ${index}` }), body: await encode({ body: '' }),
                         dataEncryptionKey: mode === 'plain' ? Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64')
-                            : Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey: key, recipientPublicKey: ownerKeys.publicKey, randomBytes })) })).toMatchObject({ ok: true });
+                            : Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: key, recipientPublicKey: ownerKeys.publicKey, randomBytes })) })).toMatchObject({ ok: true });
                 }
                 await vi.waitFor(() => expect(unrelatedIds.filter(id => consumed.has(id))).toHaveLength(unrelatedIds.length));
             } finally { release(); }

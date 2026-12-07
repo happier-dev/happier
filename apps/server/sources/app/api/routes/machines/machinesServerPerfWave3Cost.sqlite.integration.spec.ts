@@ -90,6 +90,8 @@ describe('Machines Server Wave 3 Perf Cost Contracts (SQLite — W3-9)', () => {
     async function createE2eeMachine(owner: { account: { id: string }; keyPair: tweetnacl.BoxKeyPair }) {
         const rawDataKey = new Uint8Array(32).fill(7);
         const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'machine',
+            suite: 'legacy',
             dataKey: rawDataKey,
             recipientPublicKey: owner.keyPair.publicKey,
             randomBytes: size => new Uint8Array(randomBytes(size)),

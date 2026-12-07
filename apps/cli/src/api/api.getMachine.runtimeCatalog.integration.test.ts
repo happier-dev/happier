@@ -76,7 +76,7 @@ describe('ApiClient.getMachine capability authority', () => {
       happyCliVersion: 'test', happyHomeDir: '/home/winner/.happier', happyLibDir: '/tmp/lib' };
     const daemonState = { status: 'running' };
     const machine = { id: 'winning-machine',
-      dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: winnerKey, recipientPublicKey: publicKey, randomBytes: getRandomBytes })),
+      dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: winnerKey, recipientPublicKey: publicKey, randomBytes: getRandomBytes })),
       metadata: encodeBase64(encrypt(winnerKey, 'dataKey', metadata)), metadataVersion: 4,
       daemonState: encodeBase64(encrypt(winnerKey, 'dataKey', daemonState)), daemonStateVersion: 3 };
     let firstRead = true;
@@ -139,7 +139,7 @@ describe('ApiClient.getMachine capability authority', () => {
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
     const resourceKey = new Uint8Array(32).fill(31);
     const metadata = { host: 'another', homeDir: '/home/owner', platform: 'linux', happyCliVersion: 'test', happyHomeDir: '/home/owner/.happier' };
-    const machine = { id: 'another-machine', dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: resourceKey,
+    const machine = { id: 'another-machine', dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: resourceKey,
       recipientPublicKey: publicKey, randomBytes: getRandomBytes })), metadata: encodeBase64(encrypt(resourceKey, 'dataKey', metadata)), metadataVersion: 1,
       daemonState: null, daemonStateVersion: 0 };
     const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {

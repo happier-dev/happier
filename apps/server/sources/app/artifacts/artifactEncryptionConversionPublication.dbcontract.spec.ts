@@ -55,6 +55,8 @@ it('publishes one batched Artifact change for all unprepared recipients during A
 
     const dataKey = tweetnacl.randomBytes(32);
     const wrap = (publicKey: Uint8Array) => Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'artifact',
+        suite: 'legacy',
         dataKey, recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes,
     })).toString('base64');
     const replacementHeader = Buffer.from(await sealSessionDataKeyBundleV0(header, dataKey)).toString('base64');

@@ -88,7 +88,7 @@ describe('requester Session private credential custody', () => {
     if (!child) throw new Error('Missing guest Session credentials');
     const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(recoverySecret)).publicKey;
     const sessionKey = tweetnacl.randomBytes(32);
-    const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: sessionKey, recipientPublicKey: contentPublicKey,
+    const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionKey, recipientPublicKey: contentPublicKey,
       randomBytes: tweetnacl.randomBytes }));
     expect(openSessionDataEncryptionKey({ credential: child, encryptedDataEncryptionKeyBase64: envelope })).toEqual(sessionKey);
   });

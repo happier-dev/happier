@@ -124,7 +124,7 @@ describe('original external Session Action currentness composition', () => {
             })), active: true, lastActiveAt: new Date(),
         } });
         if (sessionMode === 'e2ee') await db.sessionDataKeyEnvelope.create({ data: { sessionId: session.id,
-            recipientAccountId: account.id, encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: sessionKey,
+            recipientAccountId: account.id, encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionKey,
                 recipientPublicKey: contentKey, randomBytes: length => new Uint8Array(length).fill(25) }),
         } });
         await db.accessKey.create({ data: { accountId: account.id, machineId, sessionId: session.id, data: 'opaque' } });

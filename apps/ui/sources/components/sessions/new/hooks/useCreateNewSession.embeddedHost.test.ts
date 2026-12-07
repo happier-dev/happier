@@ -361,6 +361,8 @@ describe('useCreateNewSession (embedded new chat)', () => {
     const embedEncryption = await createEmbedEncryption();
     const sessionDataKey = new Uint8Array(32).fill(61);
     const sessionKey = encryptionMode === 'e2ee' ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey: sessionDataKey,
       recipientPublicKey: decodeBase64(embedEncryption.embedPublicKey, 'base64url'),
       randomBytes: (length) => new Uint8Array(length).fill(62),

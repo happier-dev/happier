@@ -273,6 +273,8 @@ describe('provider link preparation through the installed Action host', () => {
             const credentials: StoredCredentials = { token: `h.${Buffer.from(JSON.stringify({ sub: recipient })).toString('base64url')}.s`,
                 encryption: mode === 'plain' ? null : { type: 'dataKey', machineKey: secret, publicKey: x25519.getPublicKey(secret) } };
             const envelope = mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER : encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'artifact',
+                suite: 'legacy',
                 dataKey, recipientPublicKey: x25519.getPublicKey(comparison === 'wrong-key' ? randomBytes(32) : secret), randomBytes }));
             envelopes.push(envelope);
             vi.spyOn(axios, 'post').mockImplementation(async (url, data) => {
@@ -288,7 +290,7 @@ describe('provider link preparation through the installed Action host', () => {
                     const artifact = { ...stored, dataEncryptionKey: envelope,
                         ...(comparison === 'mode-mismatch' ? { encryptionMode: 'e2ee' as const } : {}) };
                     const censusKey = comparison === 'mode-mismatch'
-                        ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: x25519.getPublicKey(secret), randomBytes }))
+                        ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: x25519.getPublicKey(secret), randomBytes }))
                         : artifact.dataEncryptionKey;
                     return { status: 200, data: { items: artifactIds.map(artifactId => ({
                         artifactId, ok: true, artifact,

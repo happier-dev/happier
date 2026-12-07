@@ -265,7 +265,7 @@ describe('Saved Secret catalog hydration', () => {
           randomBytes: (length) => new Uint8Array(length).fill(12),
           content: { v: 1, name: 'Bob token', kind: 'token', value: 'bob-private-material' } }),
       recipientEnvelope: mode === 'plain' ? null : {
-        encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey: resourceDataKey, recipientPublicKey: publicKey,
+        encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: resourceDataKey, recipientPublicKey: publicKey,
           randomBytes: (length) => new Uint8Array(length).fill(13) })).toString('base64'),
         recipientContentPublicKeyFingerprint: 'bob-content-fingerprint',
       },
@@ -1196,6 +1196,8 @@ describe('Saved Secret catalog hydration', () => {
           storedContent: { t: 'encrypted', c: corruptedBytes.toString('base64') },
           recipientEnvelope: {
             encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+              purpose: 'saved-secret',
+              suite: 'legacy',
               dataKey: resourceDataKey,
               recipientPublicKey: accountPublicKey,
               randomBytes: (length) => new Uint8Array(length).fill(13),

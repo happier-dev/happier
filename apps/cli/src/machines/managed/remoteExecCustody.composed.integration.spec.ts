@@ -292,7 +292,7 @@ async function createManagedExecFixture(initialPower: 'running' | 'stopped' = 'r
     const guest = await db.machine.create({ data: { id: randomUUID(), accountId: home.accountId, active: false,
         metadata: createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: guestKey, encryptionVariant: 'dataKey' })
             .encodeStored({ host: 'Offline guest', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/happier', happyHomeDir: '/home/happier/.happier' }),
-        dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: guestKey, recipientPublicKey: home.encryption!.publicKey,
+        dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: guestKey, recipientPublicKey: home.encryption!.publicKey,
             randomBytes: nacl.randomBytes }), installationId: randomUUID(), installationPublicKey: nacl.sign.keyPair().publicKey } });
     const identity = { kind: 'dedicatedDaemonUser' as const, username: 'happier' as const, serviceMode: 'user' as const,
         role: 'deployTarget' as const, adminAccessAtCreation: 'none' as const };
@@ -365,6 +365,8 @@ async function createManagedExecFixture(initialPower: 'running' | 'stopped' = 'r
             expectedDaemonStateVersion: census.content.daemonStateVersion, recipientKeyEnvelopes: [{ recipientAccountId: account.id,
                 recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(keys.publicKey),
                 encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                    purpose: 'machine',
+                    suite: 'legacy',
                     dataKey: guestKey, recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes })) }],
         }))).toMatchObject({ appliedRecipientAccountIds: [account.id] });
         const credentials = decodeStoredCredentials(encodeStoredCredentials({

@@ -155,6 +155,8 @@ function publishedMachineDataEncryptionKey(params: Readonly<{
   recipientPublicKey: Uint8Array;
 }>): string {
   return encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+    purpose: 'machine',
+    suite: 'legacy',
     dataKey: params.contentKey,
     recipientPublicKey: params.recipientPublicKey,
     randomBytes: getRandomBytes,

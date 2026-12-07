@@ -156,7 +156,7 @@ it.each(['plain', 'e2ee'] as const)('routes declared and host-attached Session s
     const metadataWithoutMachine = accountKeys ? encryptSessionPayload({ ctx: { encryptionKey: sessionKey, encryptionVariant: 'dataKey' },
         payload: {} }) : '{}';
     let sessionHasMachine = true;
-    const dataEncryptionKey = accountKeys ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: sessionKey,
+    const dataEncryptionKey = accountKeys ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionKey,
         recipientPublicKey: accountKeys.publicKey, randomBytes: nacl.randomBytes })) : null;
     app.get(`/v2/sessions/${sessionId}`, async () => ({ session: { id: sessionId, seq: 1, createdAt: 1, updatedAt: 1,
         active: false, activeAt: 1, encryptionMode, metadata: sessionHasMachine ? metadata : metadataWithoutMachine, metadataVersion: 1,

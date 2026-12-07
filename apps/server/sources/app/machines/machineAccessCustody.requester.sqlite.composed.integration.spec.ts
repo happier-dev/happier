@@ -1251,7 +1251,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
             daemonState: version === 2 ? 'opaque-daemon-state' : encodePlainMachineStoredContent({ status: 'running' }),
             operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] }, externalActionExecutionAuthorization: { protocolVersions: [1] } },
             operationProtocolCapabilitiesRevision: 1, dataEncryptionKey: version === 1 ? new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'))
-                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: machineKey, recipientPublicKey: custodianKeys.publicKey, randomBytes: tweetnacl.randomBytes })) } });
+                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey, recipientPublicKey: custodianKeys.publicKey, randomBytes: tweetnacl.randomBytes })) } });
         const source = await createMachine(sourceKeys), target = await createMachine(targetKeys);
         for (const machine of [source, target]) expect(await inTx(tx => setMachineAccessGrantInTx(tx, {
             actorAccountId: custodian.id, machineId: machine.id, principal: { kind: 'account', accountId: actor.id }, level: 'admin' })))
@@ -1263,7 +1263,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
                 expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!, expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!,
                 expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
                 recipientKeyEnvelopes: [{ recipientAccountId: actor.id, recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentPublicKey),
-                    encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey: machineKey, recipientPublicKey: contentPublicKey, randomBytes: tweetnacl.randomBytes })).toString('base64') }] })))
+                    encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey, recipientPublicKey: contentPublicKey, randomBytes: tweetnacl.randomBytes })).toString('base64') }] })))
                 .toMatchObject({ appliedRecipientAccountIds: [actor.id] });
         }
         const admitted = await resolveMachineAdmission({ actorAccountId: actor.id, machineId: source.id, requiredRole: 'manage' });

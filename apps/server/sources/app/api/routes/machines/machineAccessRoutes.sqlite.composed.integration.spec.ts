@@ -251,7 +251,7 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
             } });
             content = { metadata: privacyKit.encodeBase64(encryptWithDataKey({ host: 'private-worker' }, key)),
                 daemonState: privacyKit.encodeBase64(encryptWithDataKey({ status: 'running' }, key)),
-                dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: key,
+                dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key,
                     recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes })) };
             await db.machine.update({ where: { id: machine.id }, data: content });
         }
@@ -337,7 +337,7 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
         const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(keys.publicKey) } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id,
             installationId: randomUUID(), metadata: 'encrypted-metadata', daemonState: 'encrypted-state',
-            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
                 recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes }) } });
         const phases: string[] = [];
         const previousLogLevel = logger.level;
@@ -372,6 +372,8 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
         const recipient = await db.account.create({ data: { ...createSignedAccountContentBinding(recipientKeys.publicKey), encryptionMode: 'e2ee' } });
         const dataKey = tweetnacl.randomBytes(32);
         const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'machine',
+            suite: 'legacy',
             dataKey, recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes,
         });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id,
@@ -418,6 +420,8 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
                 machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(ownerEnvelope),
                 recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientKeys.publicKey),
                 encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({
+                    purpose: 'machine',
+                    suite: 'legacy',
                     dataKey, recipientPublicKey: recipientKeys.publicKey, randomBytes: tweetnacl.randomBytes,
                 }) } });
             const shared = await snapshot(otherTerminal);
@@ -812,7 +816,7 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
         const recipient = await db.account.create({ data: { ...createSignedAccountContentBinding(recipientKeys.publicKey), encryptionMode: 'e2ee' } });
         await makeShareEligibleForTest(owner.id, recipient.id);
         const dataKey = tweetnacl.randomBytes(32);
-        const envelope = sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes });
+        const envelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes });
         const machine = await db.machine.create({ data: {
             id: `machine-${randomUUID()}`, accountId: owner.id,
             metadata: privacyKit.encodeBase64(encryptWithDataKey({ host: 'workstation', platform: 'linux', happyCliVersion: '0.3.0', homeDir: '/home/alice', happyHomeDir: '/home/alice/.happier' }, dataKey)),
@@ -840,7 +844,7 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
             const ownerCensusResponse = await app.inject({ method: 'GET', url: `${base}/data-key-envelopes`, headers: headers(owner.id) });
             expect(ownerCensusResponse.statusCode, ownerCensusResponse.body).toBe(200);
             const census = MachineAccessRecipientCensusResponseV1Schema.parse(ownerCensusResponse.json());
-            const recipientEnvelope = privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: recipientKeys.publicKey, randomBytes: tweetnacl.randomBytes }));
+            const recipientEnvelope = privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: recipientKeys.publicKey, randomBytes: tweetnacl.randomBytes }));
             const committed = await app.inject({ method: 'PATCH', url: `${base}/data-key-envelopes`, headers: headers(owner.id), payload: {
                 expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint,
                 expectedCallerDataEncryptionKey: census.callerDataEncryptionKey,
@@ -1045,7 +1049,7 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
             machineId: machine.id,
             expected: { dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, metadataVersion: machine.metadataVersion, daemonStateVersion: machine.daemonStateVersion },
             next: {
-                dataEncryptionKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: wrappingKey.publicKey, randomBytes: tweetnacl.randomBytes })),
+                dataEncryptionKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: wrappingKey.publicKey, randomBytes: tweetnacl.randomBytes })),
                 metadata: privacyKit.encodeBase64(encryptWithDataKey({ host: 'converted' }, dataKey)), daemonState: null,
             },
         };

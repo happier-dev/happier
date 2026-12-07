@@ -2906,7 +2906,7 @@ describe('mounted Usage page scope commands', () => {
         const sessionKey = new Uint8Array(32).fill(9);
         const encryption = await Encryption.create(secret);
         await encryption.initializeSessions(new Map(ids.map(id => [id, sessionKey])));
-        const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: sessionKey,
+        const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionKey,
             recipientPublicKey: encryption.contentDataKey, randomBytes: length => new Uint8Array(length).fill(3) }), 'base64');
         const records = await Promise.all(ids.map(async id => {
             const { ownerMetadata: _owner, displayProjectionV1: _display, ...base } = createPlainSessionWithDisplayRecordFixture({ id, seq: 1 });
@@ -3052,7 +3052,7 @@ describe('mounted Usage page scope commands', () => {
         await encryption.initializeSessions(new Map([[id, sessionKey]]));
         const { ownerMetadata: _owner, displayProjectionV1: _display, ...base } = createPlainSessionWithDisplayRecordFixture({ id, seq: 6 });
         const session = { ...base, metadataLayoutVersion: 0, encryptionMode: 'e2ee' as const,
-            dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: sessionKey,
+            dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionKey,
                 recipientPublicKey: encryption.contentDataKey, randomBytes: length => new Uint8Array(length).fill(3) }), 'base64'),
             metadata: await encryption.getSessionEncryption(id)!.encryptMetadata(createSessionFixture({ id }).metadata!), agentState: null };
         const credentials = { token: createServedHomeAccountToken('account-a'), secret: encodeBase64(secret, 'base64url') };

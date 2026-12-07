@@ -462,6 +462,8 @@ async function createScenario(params: Readonly<{
   });
   const sealedOwnerDataKey = dataKey
     ? sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'machine',
+        suite: 'legacy',
         dataKey,
         recipientPublicKey: deriveBoxPublicKeyFromSeed(requireAccountMachineKey(owner)),
         randomBytes: (length) => Uint8Array.from(randomBytes(length)),
@@ -501,6 +503,8 @@ async function createScenario(params: Readonly<{
 
   const recipientDataKey = dataKey
     ? Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'machine',
+        suite: 'legacy',
         dataKey,
         recipientPublicKey: deriveBoxPublicKeyFromSeed(requireAccountMachineKey(recipient)),
         randomBytes: (length) => Uint8Array.from(randomBytes(length)),

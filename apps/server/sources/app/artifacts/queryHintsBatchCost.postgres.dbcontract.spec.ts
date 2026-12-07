@@ -32,6 +32,7 @@ async function encryptedHintArtifacts(kinds: readonly (string | null)[]) {
         // The server forwards E2EE content as opaque bytes; only the wrapped key has a parsed envelope.
         header: randomBytes(96), body: randomBytes(4096),
         dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'artifact', suite: 'legacy',
             dataKey: randomBytes(32), recipientPublicKey: binding.contentPublicKey, randomBytes,
         }),
     })) });

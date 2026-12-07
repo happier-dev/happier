@@ -381,7 +381,7 @@ describe('SDK embed helpers', () => {
           archiveReason: 'private archive reason' } }), randomBytes: randomness });
     let session = V2SessionByIdResponseSchema.parse({ session: { ...plainSession,
       metadataLayoutVersion: 1, share: null, encryptionMode: 'e2ee', ownerMetadata,
-      dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+      dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey,
         recipientPublicKey: deriveBoxPublicKeyFromSeed(accountSeed), randomBytes: randomness }), 'base64') } }).session;
     let bootstraps = 0;
     const paths: string[] = [];
@@ -471,6 +471,8 @@ describe('SDK embed helpers', () => {
       session = { ...plainSession, encryptionMode: 'e2ee', dataEncryptionKey: 'invalid-envelope' };
       await expect(client.embed.createCredential(input)).rejects.toMatchObject({ code: 'session_key_not_transferable' });
       session = { ...plainSession, encryptionMode: 'e2ee', dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'session',
+        suite: 'legacy',
         dataKey: new Uint8Array(32).fill(29), recipientPublicKey: deriveBoxPublicKeyFromSeed(new Uint8Array(32).fill(19)),
         randomBytes: (length) => new Uint8Array(length).fill(31),
       }), 'base64') };

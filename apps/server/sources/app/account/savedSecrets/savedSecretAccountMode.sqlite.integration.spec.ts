@@ -101,6 +101,8 @@ function resealToOwner(
       recipientContentPublicKeyFingerprint: fingerprint,
       encryptedDataKey: privacyKit.encodeBase64(
         sealEncryptedDataKeyEnvelopeV1({
+          purpose: 'saved-secret',
+          suite: 'legacy',
           dataKey,
           recipientPublicKey: keys.content.publicKey,
           randomBytes: tweetnacl.randomBytes,

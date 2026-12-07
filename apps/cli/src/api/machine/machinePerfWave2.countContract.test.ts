@@ -215,7 +215,7 @@ describe('BL229 Machines CLI Daemon Wave 2 Perf & Count Contracts', () => {
       const dataKey = new Uint8Array(32).fill(7);
       const manager = nacl.box.keyPair();
       const callerDataEncryptionKey = encodeBase64(
-        sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: manager.publicKey, randomBytes: nacl.randomBytes }),
+        sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: manager.publicKey, randomBytes: nacl.randomBytes }),
       );
       const ownerFingerprint = computeMachineOwnerEnvelopeFingerprintV1(decodeBase64(callerDataEncryptionKey));
       const codec = createMachineContentCodec({

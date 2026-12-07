@@ -3433,6 +3433,8 @@ describe('createCliActionExecutor', () => {
     const publicKey = deriveBoxPublicKeyFromSeed(machineKey);
     const sessionDek = new Uint8Array(32).fill(9);
     const encryptedDek = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey: sessionDek,
       recipientPublicKey: publicKey,
       randomBytes: (length) => new Uint8Array(length).fill(3),

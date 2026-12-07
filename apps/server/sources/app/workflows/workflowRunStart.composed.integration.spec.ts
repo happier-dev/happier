@@ -70,7 +70,7 @@ describe("composed saved Workflow start admission", () => {
         await createTrustedMachineInstallation({ accountId: account.id, machineId, installationId, keyPair });
         await db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: new Date(),
             dataEncryptionKey: mode === 'plain' ? new Uint8Array(privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER))
-                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: machineDataKey,
+                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineDataKey,
                     recipientPublicKey: contentKeys.publicKey, randomBytes: tweetnacl.randomBytes })),
             metadata: mode === 'plain' ? encodePlainMachineStoredContent(machineMetadata)
                 : privacyKit.encodeBase64(encryptWithDataKey(machineMetadata, machineDataKey)),
@@ -120,7 +120,7 @@ describe("composed saved Workflow start admission", () => {
                 body: mode === 'plain' ? new Uint8Array(privacyKit.decodeBase64(encodePlainArtifactStoredContent(body)))
                     : new Uint8Array(encryptWithDataKey({ body }, artifactKey)),
                 dataEncryptionKey: mode === 'plain' ? new Uint8Array(privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER))
-                    : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: artifactKey,
+                    : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: artifactKey,
                         recipientPublicKey: contentKeys.publicKey, randomBytes: tweetnacl.randomBytes })) } });
         }
         const unused = async (): Promise<never> => { throw new Error("unexpected_artifact_mutation"); };

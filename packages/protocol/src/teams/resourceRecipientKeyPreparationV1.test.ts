@@ -15,7 +15,7 @@ function fixture() {
   const signingSecret = randomBytes(32), signingPublic = ed25519.getPublicKey(signingSecret);
   const contentSecret = randomBytes(32), contentPublic = x25519.getPublicKey(contentSecret);
   const dataKey = randomBytes(32);
-  const ownerEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: contentPublic, randomBytes }));
+  const ownerEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'discussion', dataKey, recipientPublicKey: contentPublic, randomBytes }));
   const recipient = { recipientAccountId: 'peer',
     contentKey: { status: 'available' as const, accountSigningPublicKey: bytesToHex(signingPublic),
       contentPublicKey: encodeBase64(contentPublic), contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({

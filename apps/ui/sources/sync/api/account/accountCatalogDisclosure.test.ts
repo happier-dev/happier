@@ -312,6 +312,8 @@ it.each([...disclosureCases, ...encryptedCases])('admits privately opened $kind 
             const content = { v: 1 as const, name: 'Held', kind: 'token' as const, value: 'must-stay-private' };
             const payload = kind !== 'remote-host' ? { resources: [{ resourceId: 'held', encryptionMode: accountMode,
                 recipientEnvelope: encryption ? { encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                    purpose: 'artifact',
+                    suite: 'legacy',
                     dataKey: resourceDataKey, recipientPublicKey: encryption.contentDataKey, randomBytes: tweetnacl.randomBytes }), 'base64'),
                     recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption.contentDataKey) } : null,
                 storedContent: encrypted ? sealSavedSecretResourceStoredContentV1({ resourceId: 'held', mode: 'e2ee',

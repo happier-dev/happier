@@ -328,7 +328,7 @@ describe("Saved Secret resource audience lifecycle (SQLite integration)", () => 
             const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
             if (readiness.status !== "available") throw new Error("Fixture recipient is unavailable");
             return { recipientAccountId: account.id, recipientContentPublicKeyFingerprint: readiness.binding.contentPublicKeyFingerprint,
-                encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+                encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
                     recipientPublicKey: account.contentPublicKey!, randomBytes: tweetnacl.randomBytes })) };
         };
         const resource = (id: string, ownerAccountId: string, encryptionMode: "e2ee" | "plain", grants: readonly string[], envelopes: readonly ReturnType<typeof envelopeFor>[]) =>

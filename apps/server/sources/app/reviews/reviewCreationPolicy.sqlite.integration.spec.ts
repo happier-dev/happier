@@ -98,7 +98,7 @@ describe('Review Team creation policy (real storage)', () => {
             expect(await createArtifact({ actorUserId: owner.id, artifactId, kind: 'v1:other:review.v1',
                 header: await sealSessionDataKeyBundleV0(header, dataKey),
                 body: await sealSessionDataKeyBundleV0({ body: JSON.stringify(body) }, dataKey),
-                dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes }),
+                dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes }),
                 reviewMetadata: { projectSourceId: source.source.id, workflowId: null, subjectKind: 'comparison',
                     sourceKind: 'direct', state: 'running', currentRoundOrdinal: 1, startedAt: 10, finishedAt: null },
             })).toMatchObject({ ok: true, didWrite: true });

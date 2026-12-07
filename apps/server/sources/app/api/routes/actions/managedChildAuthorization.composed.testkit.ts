@@ -123,7 +123,7 @@ export function registerManagedChildAuthorizationCharacterization(): void {
                     encryptionMode: 'e2ee', ...createSignedAccountContentBinding(contentKeys.publicKey) } });
                 await db.machine.updateMany({ where: { id: { in: [f.machine.id, guest.id] } }, data: {
                     metadata: codec.encodeStored(decodePlainMachineStoredContent(f.machine.metadata)),
-                    dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: material.machineKey,
+                    dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: material.machineKey,
                         recipientPublicKey: contentKeys.publicKey, randomBytes: nacl.randomBytes }) } });
                 const binding = root.binding;
                 if (!('authentication' in binding)) throw new Error('managed_acquire_account_binding_required');

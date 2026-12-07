@@ -364,7 +364,7 @@ async function seedUnrelatedInventory(accountId: string) {
   const databaseUrl = fixture?.server.databaseUrl;
   if (!databaseUrl) throw new Error('Selected effects growth requires the isolated PostgreSQL fixture');
   const dataKey = randomBytes(32);
-  const wrapped = sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: existingMember.credentials.encryption.publicKey,
+  const wrapped = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: existingMember.credentials.encryption.publicKey,
     randomBytes: length => randomBytes(length) });
   const machines = Array.from({ length: 100 }, () => ({ id: randomUUID(), accountId, dataEncryptionKey: wrapped,
     metadata: encryptDataKeyBase64({ host: 'unrelated', platform: 'linux', homeDir: '/home/unrelated',

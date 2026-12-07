@@ -507,6 +507,8 @@ describe('useUserMessageHistory server role query', () => {
             id: sessionId, seq: 7, createdAt: 1, updatedAt: 70, active: false, activeAt: 1,
             encryptionMode: 'e2ee', metadata, metadataVersion: 1, agentState: null, agentStateVersion: 0, share: null,
             dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'session',
+                suite: 'legacy',
                 dataKey, recipientPublicKey: writer.contentDataKey, randomBytes: length => new Uint8Array(length).fill(3),
             }), 'base64'),
         } }) });

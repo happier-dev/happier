@@ -35,7 +35,7 @@ it('admits only an exact encrypted Artifact and opens its key for the bound work
     const ciphertext = frameSessionDataKeyBundleV0(await sealAesGcmPayloadWebCrypto(plaintext, dataKey));
     const artifact = await db.artifact.create({ data: { id: artifactId, accountId: owner.id,
         header: Uint8Array.of(2, 1), body: Uint8Array.of(2, 2), bodyVersion: 3,
-        currentBlobId: blobId, dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ dataKey,
+        currentBlobId: blobId, dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
             recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes }) } });
     const prepared = await prepareArtifactBlobWrite({ accountId: owner.id, artifactId, blob: {
         blobId, content: { t: 'encrypted', c: encodeBase64(ciphertext) },
@@ -47,7 +47,7 @@ it('admits only an exact encrypted Artifact and opens its key for the bound work
     const binding = { requesterAccountId: owner.id, teamId: null, scheduledPostId: randomUUID(), scheduledAt: 123456,
         artifactId, revision: artifact.bodyVersion, blobId, recipientKeyId, provider: 'instagram' } as const;
     const handoff = { binding, bindingTag: computeScheduledArtifactBindingTag(dataKey, binding),
-        keyEnvelope: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+        keyEnvelope: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
         recipientPublicKey: workerKeys.publicKey, randomBytes: tweetnacl.randomBytes })) };
     const admit = (value: typeof handoff, maxStoredBytes = ciphertext.length, maxPlaintextBytes = plaintext.length) =>
         inTx(tx => admitScheduledArtifactBlobInTx(tx, value, { maxStoredBytes, maxPlaintextBytes }));

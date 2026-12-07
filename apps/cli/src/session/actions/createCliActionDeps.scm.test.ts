@@ -105,6 +105,8 @@ describe('Session-backed SCM owner workspace', () => {
       const sessionKey = new Uint8Array(32).fill(21);
       const rawSession = createSessionRecordFixture({ id: sessionId, encryptionMode: scenario === 'e2eeSession' ? 'e2ee' : 'plain', share: null,
         dataEncryptionKey: scenario === 'e2eeSession' ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+          purpose: 'session',
+          suite: 'legacy',
           dataKey: sessionKey, recipientPublicKey: encryptedCredentials.encryption.publicKey,
           randomBytes: (length) => new Uint8Array(length).fill(22),
         })) : null,

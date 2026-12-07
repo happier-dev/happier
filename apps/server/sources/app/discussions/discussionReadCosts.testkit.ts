@@ -596,7 +596,7 @@ export function discussionReadCostContracts() {
         expect(measured.reads.length).toBeLessThanOrEqual(2);
         const keys = tweetnacl.box.keyPair();
         await db.account.update({ where: { id: owner.id }, data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(keys.publicKey) } });
-        const envelope = sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32), recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes });
+        const envelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey: tweetnacl.randomBytes(32), recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes });
         await db.discussion.updateMany({ where: { ownerAccountId: owner.id }, data: { encryptionMode: 'e2ee', dataEncryptionKey: envelope,
             titleContent: { t: 'encrypted', c: 'AA==' } } });
         await db.discussionMessage.updateMany({ where: { discussion: { ownerAccountId: owner.id } }, data: { content: { t: 'encrypted', c: 'AA==' } } });
@@ -617,7 +617,7 @@ export function discussionReadCostContracts() {
         await db.discussion.update({ where: { id: discussionId }, data: { encryptionMode: 'e2ee', dataEncryptionKey: new Uint8Array([1]) } });
         expect(await readDiscussionAttention({ actorAccountId: owner.id, authentication, limit: 1 }))
             .toEqual({ ok: true, value: { incomplete: true, discussions: [], nextCursor: null } });
-        const envelope = sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32), recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes });
+        const envelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey: tweetnacl.randomBytes(32), recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes });
         await db.discussion.update({ where: { id: readyId }, data: { encryptionMode: 'e2ee', dataEncryptionKey: envelope } });
         expect(await readDiscussionAttention({ actorAccountId: owner.id, authentication, discussionId: readyId, limit: 1 }))
             .toEqual({ ok: true, value: { incomplete: false, discussions: [], nextCursor: null } });
@@ -703,7 +703,7 @@ export function discussionReadCostContracts() {
         const ownerKeys = tweetnacl.box.keyPair(), viewerKeys = tweetnacl.box.keyPair();
         await db.account.update({ where: { id: owner.id }, data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(ownerKeys.publicKey) } });
         await db.account.update({ where: { id: viewer.id }, data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(viewerKeys.publicKey) } });
-        const seal = (publicKey: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32), recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes });
+        const seal = (publicKey: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey: tweetnacl.randomBytes(32), recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes });
         const [discussionId] = await seedDiscussions(owner.id, 1);
         await db.discussion.update({ where: { id: discussionId }, data: { encryptionMode: 'e2ee', dataEncryptionKey: seal(ownerKeys.publicKey) } });
         await db.discussionGrant.create({ data: { principalKind: 'account', discussionId, accountId: viewer.id, accessLevel: 'view', createdByAccountId: owner.id } });

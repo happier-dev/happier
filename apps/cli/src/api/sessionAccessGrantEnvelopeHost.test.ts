@@ -43,6 +43,7 @@ function serveSession(overrides: Readonly<{
     ...(metadataLayoutVersion === 1 ? { ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
       material: { type: 'dataKey', machineKey: holder.secretKey }, ownerMetadata: opened.ownerMetadata, randomBytes: getRandomBytes }) } : {}),
     dataEncryptionKey: encodeBase64(overrides.protectedEnvelope ?? sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session', suite: 'legacy',
       dataKey: overrides.servedKey ?? sessionKey, recipientPublicKey: overrides.envelopeRecipient ?? holder.publicKey,
       randomBytes: getRandomBytes,
     })) };

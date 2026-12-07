@@ -43,6 +43,8 @@ it('F1 discovers the same selected target without scanning unrelated Home Machin
       const credentials = fixture.owner.credentials;
       if (!('encryption' in credentials)) throw new Error('Discovery fixture requires E2EE Machine and Session envelopes');
       const wrapped = sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'machine',
+        suite: 'legacy',
         dataKey, recipientPublicKey: credentials.encryption.publicKey, randomBytes,
       });
       const machines = Array.from({ length: 100 }, () => ({

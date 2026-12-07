@@ -65,7 +65,7 @@ describe('Duplicate through the Environment create HTTP/storage boundary', () =>
                 header: await seal({ kind, title: name }),
                 body: await seal({ body: JSON.stringify(content) }),
                 dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-                    : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: resourceKey,
+                    : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: resourceKey,
                         recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes })) });
             if (!result.ok) throw new Error(result.error);
             return { contentArtifactId: result.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };

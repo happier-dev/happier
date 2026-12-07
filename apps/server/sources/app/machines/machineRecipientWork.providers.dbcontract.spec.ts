@@ -39,7 +39,7 @@ describe.skipIf(provider === 'mysql')('Machine recipient work (real provider)', 
         const key = tweetnacl.randomBytes(32);
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id,
             installationId: randomUUID(), metadata: 'encrypted-metadata', daemonState: 'encrypted-state',
-            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: key, recipientPublicKey: owner.keys.publicKey, randomBytes: tweetnacl.randomBytes }) } });
+            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key, recipientPublicKey: owner.keys.publicKey, randomBytes: tweetnacl.randomBytes }) } });
         return { owner, machine, key };
     }
     const grant = async (actorAccountId: string, machineId: string, accountId: string) => {
@@ -273,7 +273,7 @@ describe.skipIf(provider === 'mysql')('Machine recipient work (real provider)', 
         const census = await inTx(tx => access.readMachineRecipientCensusInTx(tx, { actorAccountId: f.owner.id, machineId }));
         if ('kind' in census) throw new Error(census.code);
         expect(census.recipients.map(row => row.recipientAccountId)).toEqual([recipient.id]);
-        const encryptedDataKey = sealEncryptedDataKeyEnvelopeV1({ dataKey: f.key,
+        const encryptedDataKey = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: f.key,
             recipientPublicKey: recipient.keys.publicKey, randomBytes: tweetnacl.randomBytes });
         expect(await inTx(tx => access.commitMachineRecipientKeyEnvelopesInTx(tx, { actorAccountId: f.owner.id, machineId,
             expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,

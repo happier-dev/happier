@@ -322,7 +322,7 @@ describe('Account recovery key rotation', () => {
             const labelDataKey = randomBytes(32);
             const oldLabel = sealPrivateLabelV1({ mode: 'e2ee', binding: stableLabel, value: labelValue, dataKey: labelDataKey,
                 recipients: [{ accountId, envelope: {
-                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: labelDataKey,
+                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: labelDataKey,
                         recipientPublicKey: publicLabelKey, randomBytes })),
                     recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicLabelKey),
                 } }], randomBytes });

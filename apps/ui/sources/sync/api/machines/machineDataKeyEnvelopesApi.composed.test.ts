@@ -300,7 +300,7 @@ describe('captured Machine recipient preparation transport', () => {
         const signing = nacl.sign.keyPair();
         // Observed ../0.2 f2dd8f01185784676b639cec5cf8a5ed79973301 legacy factory:
         // recovery-secret ciphertext, encryptionVariant='legacy', dataEncryptionKey=null.
-        let ownerEnvelope: string | null = usesDataKey ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: owner.secretKey, recipientPublicKey: owner.publicKey, randomBytes: nacl.randomBytes }))
+        let ownerEnvelope: string | null = usesDataKey ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'saved-secret', dataKey: owner.secretKey, recipientPublicKey: owner.publicKey, randomBytes: nacl.randomBytes }))
             : variant === 'malformed-present' ? encodeBase64(new Uint8Array([0, 1, 2])) : null;
         const editedMetadata = { host: 'host', platform: 'linux', happyCliVersion: '0.2', homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier', displayName: 'Edited workstation', username: 'alice' };
         const editedState = { status: 'running', pid: 42, httpPort: 4321 };

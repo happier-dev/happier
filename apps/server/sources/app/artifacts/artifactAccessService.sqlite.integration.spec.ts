@@ -289,7 +289,7 @@ describe("Artifact document grants (real SQLite)", () => {
         const body = await sealSessionDataKeyBundleV0({ receipt: true }, key);
         const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
             kind: 'v1:other:approval_request.v1', approvalState: 'open', approvalSessionId: 'session', header, body, headerVersion: 1, bodyVersion: 1,
-            dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ recipientPublicKey: ownerKeys.publicKey, dataKey: key, randomBytes: tweetnacl.randomBytes })) } });
+            dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', recipientPublicKey: ownerKeys.publicKey, dataKey: key, randomBytes: tweetnacl.randomBytes })) } });
         await withAuthenticatedTestApp(artifactsRoutes, async app => {
             const headers = { 'x-test-user-id': owner.id, ...protocolHeaders };
             const bodyOnly = await app.inject({ method: 'POST', url: `/v1/artifacts/${artifact.id}`, headers,
@@ -558,7 +558,7 @@ describe("Artifact document grants (real SQLite)", () => {
         await db.artifact.createMany({ data: ids.map((id, index) => ({
             id, accountId: owner.id, kind: kinds[index], headerVersion: 1, bodyVersion: 1,
             header: tweetnacl.randomBytes(96), body: tweetnacl.randomBytes(96),
-            dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+            dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
                 recipientPublicKey: binding.contentPublicKey, randomBytes: tweetnacl.randomBytes })),
         })) });
         return { owner, ids };
@@ -1050,7 +1050,7 @@ describe("Artifact document grants (real SQLite)", () => {
         await db.account.createMany({ data: recipients.slice(1).map(id => ({ id, encryptionMode: 'plain' as const })) });
         await db.account.create({ data: { id: rotatingId, encryptionMode: 'e2ee', ...firstBinding } });
         const dataKey = tweetnacl.randomBytes(32);
-        const envelope = new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+        const envelope = new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
             recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes }));
         const artifactIds = Array.from({ length: 16 }, (_, index) => `${index}-${owner.id}`);
         const missingId = `missing-${owner.id}`;
@@ -1069,7 +1069,7 @@ describe("Artifact document grants (real SQLite)", () => {
         await db.artifactGrant.createMany({ data: teams.map((team, index) => ({ principalKind: 'team',
             artifactId: artifactIds[index]!, teamId: team.id, accessLevel: 'view' as const, createdByAccountId: owner.id,
         })) });
-        const wrapped = new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+        const wrapped = new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
             recipientPublicKey: firstBinding.contentPublicKey, randomBytes: tweetnacl.randomBytes }));
         await db.artifactKeyEnvelope.create({ data: {
             artifactId: artifactIds[1]!, recipientAccountId: rotatingId, encryptedDataKey: wrapped,
@@ -1357,7 +1357,7 @@ describe("Artifact document grants (real SQLite)", () => {
         const body = await sealSessionDataKeyBundleV0({ body: 'Old body' }, key);
         const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: owner.id, kind: storedKind,
             header, body, headerVersion: 1, bodyVersion: 1,
-            dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ recipientPublicKey: ownerKeys.publicKey, dataKey: key, randomBytes: tweetnacl.randomBytes })) } });
+            dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', recipientPublicKey: ownerKeys.publicKey, dataKey: key, randomBytes: tweetnacl.randomBytes })) } });
         await withAuthenticatedTestApp(app => artifactsRoutes(app), async app => {
             const headers = { 'x-test-user-id': owner.id, ...protocolHeaders };
             const unsafeHint = await app.inject({ method: 'POST', url: `/v1/artifacts/${artifact.id}`, headers,
@@ -1508,7 +1508,7 @@ describe("Artifact document grants (real SQLite)", () => {
         const metadata = ArtifactPrivateRevisionMetadataV1Schema.parse({ v: 1, artifactId, bodyVersion: 2, provenance });
         const seal = async (value: unknown, key: Uint8Array) => new Uint8Array(mode === 'plain'
             ? privacyKit.decodeBase64(encodePlainArtifactStoredContent(value)) : await sealSessionDataKeyBundleV0(value, key));
-        const wrap = (key: Uint8Array, publicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: key, recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes }));
+        const wrap = (key: Uint8Array, publicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: key, recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes }));
         await db.artifact.create({ data: { id: artifactId, accountId: owner.id,
             header: await seal({ title: 'Published output' }, contentKey),
             body: await seal({ body: 'export const output = 1;' }, contentKey),
@@ -1564,6 +1564,8 @@ describe("Artifact document grants (real SQLite)", () => {
         const remaining = await db.account.create({ data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding() } });
         const dataKey = tweetnacl.randomBytes(32);
         const wrap = (publicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'artifact',
+            suite: 'legacy',
             dataKey, recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes,
         }));
         const artifact = await db.artifact.create({ data: {
@@ -1690,6 +1692,8 @@ describe("Artifact document grants (real SQLite)", () => {
         const oldKey = tweetnacl.randomBytes(32);
         const replacementKey = tweetnacl.randomBytes(32);
         const wrap = (key: Uint8Array, publicKey: Uint8Array) => Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'artifact',
+            suite: 'legacy',
             dataKey: key, recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes,
         })).toString('base64');
         const sourceOwnerEnvelope = wrap(oldKey, owner.contentPublicKey!);
@@ -1871,6 +1875,8 @@ describe("Artifact document grants (real SQLite)", () => {
         const plain = await plainAccount();
         const key = tweetnacl.randomBytes(32);
         const wrap = (publicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'artifact',
+            suite: 'legacy',
             dataKey: key, recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes,
         }));
         const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
@@ -1912,7 +1918,7 @@ describe("Artifact document grants (real SQLite)", () => {
         const team = await db.team.create({ data: { name: "Encrypted documents" } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: editor.id, role: "member" } });
         const dataKey = tweetnacl.randomBytes(32);
-        const ownerKey = new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes }));
+        const ownerKey = new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes }));
         const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
             header: new TextEncoder().encode("opaque header"), body: new TextEncoder().encode("opaque body"), dataEncryptionKey: ownerKey,
             headerVersion: 1, bodyVersion: 1 } });
@@ -1927,7 +1933,7 @@ describe("Artifact document grants (real SQLite)", () => {
             expect(before.recipients).toContainEqual(expect.objectContaining({ recipientAccountId: plain.id,
                 contentKey: { status: "unavailable", reason: "plain_account" } }));
             const editorRow = before.recipients.find((row: { recipientAccountId: string }) => row.recipientAccountId === editor.id);
-            const editorKey = privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+            const editorKey = privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
                 recipientPublicKey: editor.contentPublicKey!, randomBytes: tweetnacl.randomBytes })));
             const commit = await app.inject({ method: "POST", url: commitUrl, headers, payload: { artifactId: artifact.id,
                 expectedDataEncryptionKey: privacyKit.encodeBase64(ownerKey), recipientKeyEnvelopes: [{ recipientAccountId: editor.id,
@@ -1949,7 +1955,7 @@ describe("Artifact document grants (real SQLite)", () => {
             const lateRow = editorCensus.json().recipients.find((row: { recipientAccountId: string }) => row.recipientAccountId === late.id);
             expect(lateRow.encryptedDataKey).toBeNull();
             await db.teamMembership.delete({ where: { id: lateMembership.id } });
-            const lateEnvelope = privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+            const lateEnvelope = privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
                 recipientPublicKey: late.contentPublicKey!, randomBytes: tweetnacl.randomBytes })));
             const removed = await app.inject({ method: "POST", url: commitUrl, headers: { "x-test-user-id": editor.id }, payload: {
                 artifactId: artifact.id, expectedDataEncryptionKey: privacyKit.encodeBase64(ownerKey), recipientKeyEnvelopes: [{

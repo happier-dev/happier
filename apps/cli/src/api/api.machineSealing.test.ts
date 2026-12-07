@@ -140,7 +140,7 @@ it('opens a selected foreign collector with the recipient envelope and refuses i
   const recipientSecret = deriveAccountMachineKeyFromRecoverySecret(f.secret);
   const recipientPublicKey = deriveBoxPublicKeyFromSeed(recipientSecret);
   const dataKey = randomBytes(32);
-  const seal = (publicKey: Uint8Array) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+  const seal = (publicKey: Uint8Array) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey,
     recipientPublicKey: publicKey, randomBytes: size => new Uint8Array(randomBytes(size)) }));
   const custodianEnvelope = seal(deriveBoxPublicKeyFromSeed(randomBytes(32)));
   f.publish({ metadata: encodeBase64(encrypt(dataKey, 'dataKey', f.metadata)), dataEncryptionKey: seal(recipientPublicKey),

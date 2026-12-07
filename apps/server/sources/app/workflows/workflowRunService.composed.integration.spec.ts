@@ -3192,7 +3192,7 @@ describe("workflowRunService (integration)", () => {
         const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
         if (readiness.status !== "available") throw new Error("Expected an available signed recipient fixture");
         return { recipientAccountId: accountId, recipientContentPublicKeyFingerprint: readiness.binding.contentPublicKeyFingerprint,
-            encryptedDataKey: privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: e2eeWorkflowContent.runDataKey,
+            encryptedDataKey: privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy', dataKey: e2eeWorkflowContent.runDataKey,
                 recipientPublicKey: readiness.binding.contentPublicKey, randomBytes: e2eeWorkflowContent.randomBytes }))) };
     }
 

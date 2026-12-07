@@ -34,7 +34,7 @@ describe('Doc thread executable invitations through authenticated HTTP', () => {
         const ownerKeys = mode === 'e2ee' ? tweetnacl.box.keyPair() : null;
         const writerKeys = mode === 'e2ee' ? tweetnacl.box.keyPair() : null;
         const dataKey = mode === 'e2ee' ? tweetnacl.randomBytes(32) : null;
-        const envelope = (recipientPublicKey: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({ dataKey: dataKey!,
+        const envelope = (recipientPublicKey: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey: dataKey!,
             recipientPublicKey, randomBytes: tweetnacl.randomBytes });
         const seal = (payload: Parameters<typeof sealSessionStoredContent>[0]['payload']) => sealSessionStoredContent(dataKey
             ? { mode: 'e2ee', ctx: { encryptionKey: dataKey, encryptionVariant: 'dataKey' }, payload }

@@ -50,7 +50,7 @@ export async function writeAccountNotice(input: Readonly<{
             header: key ? await sealSessionDataKeyBundleV0(header, key) : Buffer.from(encodePlainArtifactStoredContent(header), 'base64'),
             body: key ? await sealSessionDataKeyBundleV0(bodyEnvelope, key) : Buffer.from(encodePlainArtifactStoredContent(bodyEnvelope), 'base64'),
             dataEncryptionKey: key && recipient
-                ? sealEncryptedDataKeyEnvelopeV1({ dataKey: key, recipientPublicKey: recipient, randomBytes: length => new Uint8Array(randomBytes(length)) })
+                ? sealEncryptedDataKeyEnvelopeV1({ purpose: 'account-sign-in-notice', suite: 'legacy', dataKey: key, recipientPublicKey: recipient, randomBytes: length => new Uint8Array(randomBytes(length)) })
                 : Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64'),
         });
         if (result.ok) return artifactId;

@@ -129,6 +129,8 @@ describe("Collection Account-encryption transition inventory", () => {
         const rowKey = randomBytes(32);
         const wraps = identities.map(identity => ({ recipientAccountId: identity.accountId,
             recipientContentPublicKeyFingerprint: identity.fingerprint, encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'collection',
+                suite: 'legacy',
                 dataKey: rowKey, recipientPublicKey: identity.fields.contentPublicKey, randomBytes })) }));
         const encrypted = { t: 'encrypted' as const, k: 'collection' as const, c: sealPluginCollectionPrivatePayloadV1({
             material: { type: 'dataKey', machineKey: rowKey }, payload: {}, randomBytes }) };

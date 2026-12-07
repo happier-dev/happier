@@ -55,6 +55,8 @@ describe("Membership Session access effects (SQLite integration)", () => {
             return { ...account, contentPublicKey: binding.contentPublicKey };
         };
         const sealFor = (recipientPublicKey: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey: crypto.getRandomValues(new Uint8Array(32)), recipientPublicKey, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)),
         });
         const [owner, admitted, excluded, stranger] = [await e2eeAccount(), await e2eeAccount(), await e2eeAccount(), await e2eeAccount()];

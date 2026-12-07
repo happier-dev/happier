@@ -205,7 +205,7 @@ describe('plugin notification Account Artifact custody', () => {
               : decryptWithDataKey(decodeBase64(row.body), key!);
             const targetKey = randomBytes(32);
             row.dataEncryptionKey = targetMode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER
-              : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: targetKey, recipientPublicKey: x25519.getPublicKey(secret), randomBytes }));
+              : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: targetKey, recipientPublicKey: x25519.getPublicKey(secret), randomBytes }));
             row.header = targetMode === 'plain' ? encodePlainArtifactStoredContent(header) : encodeBase64(encryptWithDataKey(header, targetKey));
             row.body = targetMode === 'plain' ? encodePlainArtifactStoredContent(body) : encodeBase64(encryptWithDataKey(body, targetKey));
           }

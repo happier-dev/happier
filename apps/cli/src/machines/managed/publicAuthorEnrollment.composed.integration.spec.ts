@@ -159,7 +159,7 @@ it.skipIf(process.platform !== 'linux')('public-only author enrolls its retained
         expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!, expectedMetadataVersion: census.content.metadataVersion,
         expectedDaemonStateVersion: census.content.daemonStateVersion,
         recipientKeyEnvelopes: [{ recipientAccountId: member.id,
-            encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: guest.machineEncryptionKey,
+            encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: guest.machineEncryptionKey,
                 recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes })),
             recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(keys.publicKey) }],
     }))).toMatchObject({ appliedRecipientAccountIds: [member.id] });

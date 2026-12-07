@@ -36,6 +36,8 @@ const accountSigningPublicKeyHex = Buffer.from(signingKeyPair.publicKey).toStrin
 
 function sealedEnvelopeB64(): string {
   return encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+    purpose: 'session',
+    suite: 'legacy',
     dataKey: tweetnacl.randomBytes(32),
     recipientPublicKey: recipientBoxKeyPair.publicKey,
     randomBytes: (length) => tweetnacl.randomBytes(length),

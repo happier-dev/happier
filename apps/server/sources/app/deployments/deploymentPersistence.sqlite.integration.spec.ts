@@ -80,7 +80,7 @@ describe('deployment storage real SQLite boundary', () => {
             const created = await createArtifact({ actorUserId: owner.id, artifactId: crypto.randomUUID(), kind: `v1:other:${kind}`,
                 header: await seal({ kind, title: 'Template binding preparation' }), body: await seal({ body: JSON.stringify(body) }),
                 dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-                    : sealEncryptedDataKeyEnvelopeV1({ dataKey: key, recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes }) });
+                    : sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: key, recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes }) });
             if (!created.ok) throw new Error(created.error);
             return { contentArtifactId: created.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
         };
@@ -93,7 +93,7 @@ describe('deployment storage real SQLite boundary', () => {
             storedContent: sealSavedSecretResourceStoredContentV1(mode === 'plain' ? { resourceId, mode, content: secret }
                 : { resourceId, mode, content: secret, resourceDataKey: key, randomBytes: nacl.randomBytes }),
             ...(mode === 'e2ee' ? { keyEnvelopes: [{ recipientAccountId: owner.id,
-                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: key,
+                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: key,
                     recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes }),
                 recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(keys.publicKey) }] } : {}) }));
         if (!resource.ok) throw new Error(resource.error);
@@ -282,7 +282,7 @@ describe('deployment storage real SQLite boundary', () => {
                 kind: `v1:other:${kind}`, header: await seal({ kind, title: 'Domain inventory' }),
                 body: await seal({ body: JSON.stringify(body) }),
                 dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-                    : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: resourceKey,
+                    : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: resourceKey,
                         recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes })) });
             if (!created.ok) throw new Error(created.error);
             return { contentArtifactId: created.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
@@ -802,7 +802,7 @@ describe('deployment storage real SQLite boundary', () => {
                 kind: 'v1:other:deployment-environment.v1', header: await seal({ kind: 'deployment-environment.v1', title: 'Backup CAS' }),
                 body: await seal({ body: JSON.stringify(content) }),
                 dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-                    : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: resourceKey,
+                    : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: resourceKey,
                         recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes })) });
             if (!artifact.ok) throw new Error(artifact.error);
             return { contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
@@ -979,7 +979,7 @@ describe('deployment storage real SQLite boundary', () => {
             header: await seal({ kind: 'deployment-environment.v1', title: 'Protection edit' }),
             body: await seal({ body: JSON.stringify({ name: 'Protection edit', retainPreviousDeployments: 1, definition, bindings: [] }) }),
             dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: resourceKey,
+                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: resourceKey,
                     recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes })) });
         if (!artifact.ok) throw new Error(artifact.error);
         const artifactBefore = await db.artifact.findUniqueOrThrow({ where: { id: artifact.artifact.id } });

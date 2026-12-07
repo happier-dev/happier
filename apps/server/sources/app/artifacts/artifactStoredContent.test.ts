@@ -28,6 +28,8 @@ afterAll(() => vi.unstubAllEnvs());
 it("admits protected Artifact writes only with an exact owner envelope", async () => {
     const dataKey = tweetnacl.randomBytes(32);
     const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'artifact',
+        suite: 'legacy',
         dataKey, recipientPublicKey: tweetnacl.box.keyPair().publicKey, randomBytes: tweetnacl.randomBytes,
     });
     const content = { mode: "e2ee" as const, header: Uint8Array.of(128), body: Uint8Array.of(129) };

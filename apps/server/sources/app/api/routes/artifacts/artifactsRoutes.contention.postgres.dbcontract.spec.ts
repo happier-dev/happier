@@ -89,6 +89,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
             await makeShareEligibleForTest(owner.id, recipient.id);
             const key = tweetnacl.randomBytes(32);
             const wrap = (publicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'artifact',
+                suite: 'legacy',
                 dataKey: key, recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes,
             }));
             const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id,

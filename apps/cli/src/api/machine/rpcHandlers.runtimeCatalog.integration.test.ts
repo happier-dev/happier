@@ -1999,6 +1999,8 @@ describe('registerMachineRpcHandlers', () => {
 
     const sessionEncryptionKey = new Uint8Array(32).fill(5);
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: sessionEncryptionKey,
       recipientPublicKey: publicKey,
       randomBytes: (length: number) => new Uint8Array(length).fill(7),
@@ -2219,6 +2221,8 @@ describe('registerMachineRpcHandlers', () => {
 
     const sessionEncryptionKey = new Uint8Array(32).fill(5);
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: sessionEncryptionKey,
       recipientPublicKey: publicKey,
       randomBytes: (length: number) => new Uint8Array(length).fill(7),
@@ -2338,6 +2342,8 @@ describe('registerMachineRpcHandlers', () => {
 
     const sessionEncryptionKey = new Uint8Array(32).fill(5);
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: sessionEncryptionKey,
       recipientPublicKey: publicKey,
       randomBytes: (length: number) => new Uint8Array(length).fill(7),
@@ -2456,6 +2462,8 @@ describe('registerMachineRpcHandlers', () => {
 
     const sessionEncryptionKey = new Uint8Array(32).fill(5);
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: sessionEncryptionKey,
       recipientPublicKey: publicKey,
       randomBytes: (length: number) => new Uint8Array(length).fill(7),
@@ -2973,6 +2981,8 @@ describe('registerMachineRpcHandlers', () => {
 
     const sessionEncryptionKey = new Uint8Array(32).fill(5);
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: sessionEncryptionKey,
       recipientPublicKey: publicKey,
       randomBytes: (length: number) => new Uint8Array(length).fill(7),
@@ -3394,6 +3404,8 @@ describe('registerMachineRpcHandlers', () => {
 
     const sessionEncryptionKey = new Uint8Array(32).fill(5);
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: sessionEncryptionKey,
       recipientPublicKey: publicKey,
       randomBytes: (length: number) => new Uint8Array(length).fill(7),
@@ -3543,6 +3555,8 @@ describe('registerMachineRpcHandlers', () => {
 
     const sessionEncryptionKey = new Uint8Array(32).fill(5);
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: sessionEncryptionKey,
       recipientPublicKey: publicKey,
       randomBytes: (length: number) => new Uint8Array(length).fill(7),
@@ -3943,6 +3957,8 @@ describe('registerMachineRpcHandlers', () => {
 
     const sessionEncryptionKey = new Uint8Array(32).fill(5);
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: sessionEncryptionKey,
       recipientPublicKey: publicKey,
       randomBytes: (length: number) => new Uint8Array(length).fill(7),
@@ -4099,6 +4115,8 @@ describe('registerMachineRpcHandlers', () => {
 
     const sessionEncryptionKey = new Uint8Array(32).fill(5);
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: sessionEncryptionKey,
       recipientPublicKey: publicKey,
       randomBytes: (length: number) => new Uint8Array(length).fill(7),
@@ -4677,6 +4695,8 @@ describe('registerMachineRpcHandlers', () => {
 
     const sessionEncryptionKey = new Uint8Array(32).fill(3);
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: sessionEncryptionKey,
       recipientPublicKey: publicKey,
       randomBytes: (length: number) => new Uint8Array(length).fill(4),
@@ -4973,11 +4993,15 @@ describe('registerMachineRpcHandlers', () => {
     const rootKey = new Uint8Array(32).fill(5);
     const childKey = new Uint8Array(32).fill(6);
     const rootEnvelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: rootKey,
       recipientPublicKey: publicKey,
       randomBytes: (length: number) => new Uint8Array(length).fill(7),
     });
     const childEnvelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: childKey,
       recipientPublicKey: publicKey,
       randomBytes: (length: number) => new Uint8Array(length).fill(8),
@@ -6827,6 +6851,8 @@ describe('registerMachineRpcHandlers', () => {
 
     const sessionEncryptionKey = new Uint8Array(32).fill(5);
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: sessionEncryptionKey,
       recipientPublicKey: publicKey,
       randomBytes: (length: number) => new Uint8Array(length).fill(7),

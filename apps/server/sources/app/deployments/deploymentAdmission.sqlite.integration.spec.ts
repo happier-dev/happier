@@ -708,7 +708,7 @@ describe('current Source deployment authority', () => {
                 body: mode === 'plain' ? privacyKit.decodeBase64(encodePlainArtifactStoredContent(value))
                     : new Uint8Array(await sealSessionDataKeyBundleV0(value, key)),
                 dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-                    : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: key, recipientPublicKey: contentKeys.publicKey,
+                    : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: key, recipientPublicKey: contentKeys.publicKey,
                         randomBytes: nacl.randomBytes })) });
             if (!created.ok) throw new Error(created.error);
             return { contentArtifactId: created.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
@@ -815,7 +815,7 @@ describe('current Source deployment authority', () => {
                 metadata: mode === 'plain' ? encodePlainMachineStoredContent(metadata)
                     : privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(metadata, key))),
                 dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)
-                    : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: key, recipientPublicKey: contentKeys.publicKey, randomBytes: nacl.randomBytes })),
+                    : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key, recipientPublicKey: contentKeys.publicKey, randomBytes: nacl.randomBytes })),
             } });
         }));
         const edge = machines[2]!;
@@ -833,7 +833,7 @@ describe('current Source deployment authority', () => {
                 body: mode === 'plain' ? privacyKit.decodeBase64(encodePlainArtifactStoredContent(value))
                     : new Uint8Array(await sealSessionDataKeyBundleV0(value, key)),
                 dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-                    : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: key,
+                    : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: key,
                         recipientPublicKey: contentKeys.publicKey, randomBytes: nacl.randomBytes })) });
             if (!result.ok) throw new Error(result.error);
             return { contentArtifactId: result.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
@@ -973,7 +973,7 @@ describe('current Source deployment authority', () => {
             body: mode === 'plain' ? privacyKit.decodeBase64(encodePlainArtifactStoredContent(body))
                 : new Uint8Array(await sealSessionDataKeyBundleV0(body, key)),
             dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: key,
+                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: key,
                     recipientPublicKey: contentKeys.publicKey, randomBytes: nacl.randomBytes })) });
         if (!content.ok) throw new Error(content.error);
         if (team) {
@@ -1058,7 +1058,7 @@ describe('current Source deployment authority', () => {
             const created = await createArtifact({ actorUserId: creator.id, artifactId: crypto.randomUUID(), kind: storedKind,
                 header: new Uint8Array(await sealSessionDataKeyBundleV0({ kind, title: 'Private binding intent' }, key)),
                 body: new Uint8Array(await sealSessionDataKeyBundleV0({ body: JSON.stringify(content) }, key)),
-                dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: key,
+                dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: key,
                     recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes })) });
             if (!created.ok) throw new Error(created.error);
             await db.artifactGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: creator.id }), artifactId: created.artifact.id } });
@@ -1087,7 +1087,7 @@ describe('current Source deployment authority', () => {
                 content: { v: 1, name: 'Exact credential', kind: 'token', value: 'private-test-material' }, randomBytes: nacl.randomBytes }),
             keyEnvelopes: [{ recipientAccountId: creator.id,
                 recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(keys.publicKey),
-                encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: resourceDataKey,
+                encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: resourceDataKey,
                     recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes })) }] }));
         if (!secret.ok) throw new Error(`Expected admitted Saved Secret: ${secret.error}`);
         const bindings = [{ purpose: 'variable' as const, phase, name: 'TOKEN',
@@ -1196,7 +1196,7 @@ describe('current Source deployment authority', () => {
         const key = nacl.randomBytes(32);
         const seal = async (value: unknown) => mode === 'plain'
             ? privacyKit.decodeBase64(encodePlainArtifactStoredContent(value)) : new Uint8Array(await sealSessionDataKeyBundleV0(value, key));
-        const wrap = (publicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: key,
+        const wrap = (publicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: key,
             recipientPublicKey: publicKey, randomBytes: nacl.randomBytes }));
         const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: creator.id,
             kind: 'v1:other:project-deployment-defaults.v1', headerVersion: 1, bodyVersion: 1,

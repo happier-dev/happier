@@ -25,7 +25,7 @@ describe('retained Machine codec admissions consume the stored-content mode owne
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
             installationId: crypto.randomUUID(), metadata: mode === 'plain' ? encodePlainMachineStoredContent(plainContent) : 'encrypted-content',
             dataEncryptionKey: mode === 'plain' ? decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)
-                : sealEncryptedDataKeyEnvelopeV1({ dataKey: nacl.randomBytes(32), recipientPublicKey: contentKeys.publicKey, randomBytes: nacl.randomBytes }) } });
+                : sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: nacl.randomBytes(32), recipientPublicKey: contentKeys.publicKey, randomBytes: nacl.randomBytes }) } });
         const binding = {
             accountId: requester.id, custodianAccountId: custodian.id, authentication: { kind: 'account', tokenEpoch: 0 },
             serverIdentityId: 'home', machineId: machine.id, installationId: machine.installationId!,

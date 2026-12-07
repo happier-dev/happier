@@ -67,8 +67,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
         const owner = await db.account.create({ data: { ...(mode === 'e2ee' ? createSignedAccountContentBinding(ownerKeys.publicKey) : {}), encryptionMode: mode, name: 'Custodian' } });
         const recipient = await db.account.create({ data: { ...createSignedAccountContentBinding(recipientKeys.publicKey), encryptionMode: 'e2ee' } });
         const dataKey = tweetnacl.randomBytes(32);
-        const ownerEnvelope = new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes }));
-        const recipientEnvelope = new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: recipientKeys.publicKey, randomBytes: tweetnacl.randomBytes }));
+        const ownerEnvelope = new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes }));
+        const recipientEnvelope = new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: recipientKeys.publicKey, randomBytes: tweetnacl.randomBytes }));
         const content = mode === 'plain' ? {
             metadata: encodePlainMachineStoredContent({ host: 'workstation', platform: 'linux', happyCliVersion: '0.3.0', homeDir: '/home/alice', happyHomeDir: '/home/alice/.happier' }),
             daemonState: encodePlainMachineStoredContent({ status: 'running' }),
@@ -136,6 +136,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
                 // Re-delivery can reseal the same Machine key to the same recipient
                 // without changing the owner's wrapper, versions, or access state.
                 const rotated = new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+                    purpose: 'machine',
+                    suite: 'legacy',
                     dataKey: data.dataKey, recipientPublicKey: data.recipientKeys.publicKey, randomBytes: tweetnacl.randomBytes,
                 }));
                 await db.machineKeyEnvelope.update({

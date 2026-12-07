@@ -478,7 +478,7 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
                     ...keyFreeGrant,
                     accountEnvelopeInput: {
                         v: 1 as const,
-                        encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                        encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'session',
                             dataKey: sessionKey!,
                             recipientPublicKey: decodeBase64(recipient.contentPublicKey, 'base64'),
                             randomBytes: getRandomBytes,
@@ -503,7 +503,7 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
         const machineEncryption = input.encryption.getMachineEncryption(binding.machineId);
         if (!machineEncryption) throw new RunnerMaterializationPreparationError('runner_account_encryption_mismatch');
         machineMetadata = await machineEncryption.encryptMetadata(reviewedMetadata.machineMetadata);
-        machineDataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+        machineDataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'machine',
             dataKey: input.custody.machineContentKey,
             recipientPublicKey: decodeBase64(binding.endpointFactsRecipient.contentPublicKey, 'base64url'),
             randomBytes: getRandomBytes,

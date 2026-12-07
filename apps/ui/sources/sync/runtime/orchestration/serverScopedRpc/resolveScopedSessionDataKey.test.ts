@@ -150,6 +150,8 @@ describe('resolveScopedSessionDataKey', () => {
       const otherRecipient = await Encryption.create(new Uint8Array(32).fill(8));
       const sessionKey = new Uint8Array(32).fill(9);
       const sealTo = (recipientPublicKey: Uint8Array) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'session',
+        suite: 'legacy',
         dataKey: sessionKey,
         recipientPublicKey,
         randomBytes: (length) => new Uint8Array(length).fill(3),

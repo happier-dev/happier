@@ -438,6 +438,8 @@ describe('plugin install approval Artifact rejoin', () => {
         homeDir: root, happyHomeDir, installationPublicKey: installation.publicKey,
       }),
       dataEncryptionKey: encryption?.type === 'dataKey' ? Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'machine',
+        suite: 'legacy',
         dataKey: machineContentKey, recipientPublicKey: encryption.publicKey,
         randomBytes: length => new Uint8Array(length).fill(9),
       })).toString('base64') : MACHINE_PLAIN_DATA_KEY_MARKER,

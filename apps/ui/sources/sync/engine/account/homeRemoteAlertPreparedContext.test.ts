@@ -121,7 +121,7 @@ describe('native remote-alert exact-Home prepared context', () => {
         for (const { credentials, contentPublicKey } of cases) {
             const sessionDataKey = bytes(32);
             // The Home seals the viewer's Session data key to the Account content public key.
-            const envelope = sealEncryptedDataKeyEnvelopeV1({ dataKey: sessionDataKey, recipientPublicKey: contentPublicKey, randomBytes: bytes });
+            const envelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionDataKey, recipientPublicKey: contentPublicKey, randomBytes: bytes });
             const credential = buildHomeRemoteAlertPreparedCredential(credentials, { mode: 'e2ee' });
             if (!credential || credential.encryptionMode === 'plain' || !credential.machineKey) throw new Error('expected a legacy opener');
             // Native opens with the canonical envelope codec from standard base64.

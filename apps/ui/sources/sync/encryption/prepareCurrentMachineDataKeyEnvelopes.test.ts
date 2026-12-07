@@ -16,7 +16,7 @@ const key = new Uint8Array(32).fill(37);
 const holder = nacl.box.keyPair();
 const recipient = nacl.box.keyPair();
 const signing = nacl.sign.keyPair();
-const ownerEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: key, recipientPublicKey: holder.publicKey, randomBytes: nacl.randomBytes }));
+const ownerEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key, recipientPublicKey: holder.publicKey, randomBytes: nacl.randomBytes }));
 const fingerprint = computeContentPublicKeyFingerprint(recipient.publicKey);
 const page: MachineAccessRecipientCensusResponseV1 = {
     machineId: 'machine', custodianAccountId: 'offline-custodian', encryptionMode: 'e2ee',
@@ -72,7 +72,7 @@ describe('Machine current key preparation', () => {
     });
     it('custodian material selection rejects Account borrowing and opens an independent current owner key', async () => {
         const encryption = await Encryption.createFromContentKeyPair({ publicKey: holder.publicKey, machineKey: holder.secretKey });
-        const borrowedEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: holder.secretKey, recipientPublicKey: holder.publicKey, randomBytes: nacl.randomBytes }));
+        const borrowedEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: holder.secretKey, recipientPublicKey: holder.publicKey, randomBytes: nacl.randomBytes }));
         expect(await encryption.readTransferableMachineDataKey(borrowedEnvelope)).toBeNull();
         expect(await encryption.readTransferableMachineDataKey(ownerEnvelope)).toEqual(key);
     });

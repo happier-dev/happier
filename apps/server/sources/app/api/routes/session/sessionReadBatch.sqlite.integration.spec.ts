@@ -641,7 +641,7 @@ describe('Session id-batched reads (SQLite integration)', () => {
         const body = { tag: crypto.randomUUID(), metadataLayoutVersion: 1, encryptionMode: 'e2ee',
             sharedMetadata: { ciphertext: encodeBase64(await sealSessionDataKeyBundleV0(sharedMetadata, sessionKey), 'base64') },
             ownerMetadata: metadataEnvelope, agentState: null, displayProjectionV1,
-            dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: sessionKey,
+            dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionKey,
                 recipientPublicKey: new Uint8Array(owner.contentPublicKey), randomBytes: random }), 'base64') };
         const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await withAuthenticatedTestApp(app => { registerSessionReadRoutes(app); registerSessionCreateOrLoadRoute(app); }, async app => {
@@ -1397,6 +1397,8 @@ describe('Session id-batched reads (SQLite integration)', () => {
             encryptionMode: 'e2ee', metadataLayoutVersion: 1, metadata: row.metadata, ownerMetadata: row.ownerMetadata })) });
         await db.sessionDataKeyEnvelope.createMany({ data: rows.map(row => ({ sessionId: row.id,
             recipientAccountId: owner.id, encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'session',
+                suite: 'legacy',
                 dataKey: row.key, recipientPublicKey: binding.contentPublicKey, randomBytes,
             })) })) });
         await withAuthenticatedTestApp(registerSessionReadRoutes, async app => {

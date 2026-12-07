@@ -264,14 +264,14 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   const sourceResource = sourceResourceKey ? { encryptionKey: sourceResourceKey.encryptionKey,
     ownerDataEncryptionKey: encodeBase64(sourceResourceKey.dataEncryptionKey), ownerPublicKey: sourcePublicKey,
     requesterPublicKey: tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey,
-    requesterDataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: sourceResourceKey.encryptionKey,
+    requesterDataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: sourceResourceKey.encryptionKey,
       recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey, randomBytes: tweetnacl.randomBytes })),
     metadata: encodeBase64(encrypt(sourceResourceKey.encryptionKey, 'dataKey', sourceMetadata)) } : null;
   const targetResource = targetResourceKey ? { encryptionKey: targetResourceKey.encryptionKey,
     ownerDataEncryptionKey: encodeBase64(targetResourceKey.dataEncryptionKey),
     ownerPublicKey: tweetnacl.box.keyPair.fromSecretKey(targetMaterial.machineKey).publicKey,
     requesterPublicKey: tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey,
-    requesterDataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: targetResourceKey.encryptionKey,
+    requesterDataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: targetResourceKey.encryptionKey,
       recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey, randomBytes: tweetnacl.randomBytes })),
     metadata: encodeBase64(encrypt(targetResourceKey.encryptionKey, targetResourceKey.encryptionVariant, targetMetadata)) } : null;
   const rowCipher = createProjectAccountRowCipherV1({ mode: accountMode,

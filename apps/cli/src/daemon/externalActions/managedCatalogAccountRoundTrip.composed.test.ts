@@ -391,6 +391,8 @@ describe('managed catalog original Account transport', () => {
       return sealPrivateLabelV1({ mode, binding, value, dataKey, randomBytes: tweetnacl.randomBytes,
         recipients: [{ accountId: recipient.id, envelope: {
           encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'private-label',
+            suite: 'legacy',
             dataKey, recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes,
           }), 'base64'),
           recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey),
@@ -3186,7 +3188,7 @@ describe('managed catalog original Account transport', () => {
     const target = { serverId: configuration.activeServerId, machineId: `shared-inventory-${mode}` };
     const dataKey = tweetnacl.randomBytes(32);
     const ownerEnvelope = mode === 'plain' ? Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')
-      : sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: ownerPublicKey, randomBytes: tweetnacl.randomBytes });
+      : sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: ownerPublicKey, randomBytes: tweetnacl.randomBytes });
     const publishedMetadata = { host: 'Shared inventory host', platform: 'linux', happyCliVersion: 'test',
       homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' };
     await db.machine.create({ data: { id: target.machineId, accountId: owner.id, installationId,
@@ -3197,7 +3199,7 @@ describe('managed catalog original Account transport', () => {
     expect(await inTx(tx => setMachineAccessGrantInTx(tx, { machineId: target.machineId, actorAccountId: owner.id,
       principal: { kind: 'account', accountId: requester.id }, level: 'admin' }))).toMatchObject({ kind: 'saved' });
     if (mode === 'e2ee') await db.machineKeyEnvelope.create({ data: { machineId: target.machineId, recipientAccountId: requester.id,
-      encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes }),
+      encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes }),
       machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(ownerEnvelope),
       recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) } });
     const token = await createAccountTokenForTests(requester.id, { kind: 'account', authority: 'present_user' });
@@ -3617,7 +3619,7 @@ describe('managed catalog original Account transport', () => {
       return mode === 'plain'
         ? { metadata: encodePlainMachineStoredContent(metadata), dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') }
         : { metadata: encodeBase64(encrypt(machineKey, 'dataKey', metadata)),
-          dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: machineKey, recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes }) };
+          dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey, recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes }) };
     };
     await db.machine.create({ data: { id: controller.machineId, accountId: account.id, installationId: controller.installationId,
       installationPublicKey: installation.publicKey, active: true, lastActiveAt: new Date(), ...machineContent(installation.publicKey),

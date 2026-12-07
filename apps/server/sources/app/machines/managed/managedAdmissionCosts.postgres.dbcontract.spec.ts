@@ -229,6 +229,8 @@ it('shares a controller opening across Accounts while selecting only their eligi
     } });
     await db.machine.update({ where: { id: controller.id }, data: {
         metadata: 'encrypted metadata', dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'machine',
+            suite: 'legacy',
             dataKey: tweetnacl.randomBytes(32), recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes,
         })),
     } });

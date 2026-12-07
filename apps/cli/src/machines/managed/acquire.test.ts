@@ -4763,7 +4763,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
             ? sealSavedSecretResourceStoredContentV1({ resourceId, mode, content })
             : sealSavedSecretResourceStoredContentV1({ resourceId, mode, content, resourceDataKey, randomBytes: (length) => new Uint8Array(length).fill(12) });
         const recipientEnvelope = mode === 'plain' ? null : {
-            encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey: resourceDataKey, recipientPublicKey: publicKey, randomBytes: (length) => new Uint8Array(length).fill(13) })).toString('base64'),
+            encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: resourceDataKey, recipientPublicKey: publicKey, randomBytes: (length) => new Uint8Array(length).fill(13) })).toString('base64'),
             recipientContentPublicKeyFingerprint: cryptoSnapshot!.contentPublicKeyFingerprint,
         };
         const retained = ManagedMachineV1Schema.parse({ ...machine, homeId: nativeHomeId, allocation: 'bound',

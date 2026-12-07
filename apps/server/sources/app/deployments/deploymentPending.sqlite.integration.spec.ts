@@ -81,7 +81,7 @@ describe('protected deployment pending storage', () => {
             metadata: mode === 'plain' ? encodePlainMachineStoredContent(machineMetadata)
                 : privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(machineMetadata, machineContentKey))),
             dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)
-                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: machineContentKey,
+                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineContentKey,
                     recipientPublicKey: accountKey.publicKey, randomBytes: nacl.randomBytes })), installationId,
             installationPublicKey: new Uint8Array(installationKey.publicKey) } });
         if (team) await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id }), accessLevel: 'view', machineId } });
@@ -97,7 +97,7 @@ describe('protected deployment pending storage', () => {
                 expectedCallerDataEncryptionKey: privacyKit.encodeBase64(ownerEnvelope),
                 recipientKeyEnvelopes: [{ recipientAccountId: replayActor.id,
                     recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(replayKey.publicKey),
-                    encryptedDataKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: machineContentKey,
+                    encryptedDataKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineContentKey,
                         recipientPublicKey: replayKey.publicKey, randomBytes: nacl.randomBytes })) }],
             }));
             expect(delivered).toEqual({ appliedRecipientAccountIds: [replayActor.id], skippedRecipientAccountIds: [] });
@@ -110,12 +110,12 @@ describe('protected deployment pending storage', () => {
                     kind: `v1:other:${kind}`, headerVersion: 1, bodyVersion: 1,
                     header: new Uint8Array(await sealSessionDataKeyBundleV0({ kind, title: 'Private deployment intent' }, contentKey)),
                     body: new Uint8Array(await sealSessionDataKeyBundleV0({ body: JSON.stringify(body) }, contentKey)),
-                    dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: contentKey,
+                    dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: contentKey,
                         recipientPublicKey: accountKey.publicKey, randomBytes: nacl.randomBytes })) } });
                 if (team) await db.artifactGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: owner.id }), artifactId: artifact.id } });
                 if (replayActor) await db.artifactKeyEnvelope.create({ data: { artifactId: artifact.id,
                     recipientAccountId: replayActor.id, recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(replayKey.publicKey),
-                    encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: contentKey,
+                    encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: contentKey,
                         recipientPublicKey: replayKey.publicKey, randomBytes: nacl.randomBytes })) } });
                 return { contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
             }

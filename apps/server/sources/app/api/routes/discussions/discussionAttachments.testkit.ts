@@ -660,7 +660,7 @@ export function discussionAttachmentContracts(): void {
         const input = buildDiscussionMutationRequestBodyV1({ kind: 'create', creationLocalId: randomUUID(), participants,
             creationEqualityEvidenceV1: evidence(serializeDiscussionMutationEqualityIntentV1({ kind: 'create', title, participants, firstMessage: first })),
             titleContent: { t: 'encrypted', c: encodeBase64(await sealSessionDataKeyBundleV0(title, dataKey)) },
-            dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: recipient.publicKey,
+            dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey, recipientPublicKey: recipient.publicKey,
                 randomBytes: tweetnacl.randomBytes })),
             expectedOwnerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(binding.contentPublicKey),
             firstMessage: { localId: first.localId, authoredContent: authored, mentionedAccountIds: [],

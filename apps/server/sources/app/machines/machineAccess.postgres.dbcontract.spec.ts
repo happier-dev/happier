@@ -107,6 +107,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
         const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: recipient.id, role: 'member' } });
         const key = tweetnacl.randomBytes(32);
         const wrap = (publicKey: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'machine',
+            suite: 'legacy',
             dataKey: key, recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes,
         });
         const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id,
@@ -288,7 +290,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
             ...createSignedAccountContentBinding(earlierKeys.publicKey) } });
         const dataKey = tweetnacl.randomBytes(32);
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, installationId: randomUUID(),
-            metadata: 'opaque', dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+            metadata: 'opaque', dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey,
                 recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes })) } });
         await db.machineGrant.create({ data: { principalKind: 'account', machineId: machine.id, accountId: recipient.id,
             accessLevel: 'view', createdByAccountId: owner.id } });
@@ -310,11 +312,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
                         expectedCallerDataEncryptionKey: census.callerDataEncryptionKey,
                         expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
                         recipientKeyEnvelopes: [{ recipientAccountId: earlier.id,
-                            encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+                            encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey,
                                 recipientPublicKey: earlierKeys.publicKey, randomBytes: tweetnacl.randomBytes })),
                             recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(earlierKeys.publicKey) },
                         { recipientAccountId: recipient.id,
-                            encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+                            encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey,
                                 recipientPublicKey: recipientKeys.publicKey, randomBytes: tweetnacl.randomBytes })),
                             recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientKeys.publicKey) }],
                     } });

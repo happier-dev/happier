@@ -30,6 +30,8 @@ describe('happier session history (integration)', () => {
     const machineKeySeed = new Uint8Array(32).fill(8);
     const recipientPublicKey = deriveBoxPublicKeyFromSeed(machineKeySeed);
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey: dek,
       recipientPublicKey,
       randomBytes: (length) => new Uint8Array(length).fill(5),
@@ -147,6 +149,8 @@ describe('happier session history (integration)', () => {
       metadataLayoutVersion: 1,
       share: undefined,
       dataEncryptionKey: encodeBase64Session(sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'session',
+        suite: 'legacy',
         dataKey: dek,
         recipientPublicKey: memberPublicKey,
         randomBytes: length => new Uint8Array(length).fill(12),

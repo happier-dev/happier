@@ -215,7 +215,7 @@ async function prepareBootstrapCredential(params: ManagedMachineReconciliationIn
                 accountGrants: [], teamGrants: [], groupGrants: [],
                 keyEnvelopes: resourceDataKey && recipientPublicKey ? [{
                     recipientAccountId: machine.custodianAccountId,
-                    encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey: resourceDataKey, recipientPublicKey, randomBytes })).toString('base64'),
+                    encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: resourceDataKey, recipientPublicKey, randomBytes })).toString('base64'),
                     recipientContentPublicKeyFingerprint: cryptoSnapshot!.contentPublicKeyFingerprint,
                 }] : [],
             });

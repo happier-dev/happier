@@ -58,7 +58,7 @@ export async function createConnectedAccountSocketHome({ encryptionMode = 'plain
             metadata: machineCodec.encodeStored({ host: 'OAuth fixture', platform: 'linux', happyCliVersion: 'test',
                 homeDir: harness.baseDir, happyHomeDir: harness.baseDir }),
             dataEncryptionKey: contentKeys && machineEncryptionKey
-                ? sealEncryptedDataKeyEnvelopeV1({ dataKey: machineEncryptionKey, recipientPublicKey: contentKeys.publicKey,
+                ? sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: machineEncryptionKey, recipientPublicKey: contentKeys.publicKey,
                     randomBytes: nacl.randomBytes })
                 : new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
         } });

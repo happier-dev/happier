@@ -32,7 +32,7 @@ async function createMachineKeyOpeningFixture() {
     const credentials = { token: 'token-b', secret: encodeBase64(secret, 'base64') };
     const readTransport = createCapturedServerReadTransport({ serverId: 'server-b',
         profile: { serverUrl: 'https://server-b.example.test' }, credentials });
-    const seal = (value: number) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: new Uint8Array(32).fill(value),
+    const seal = (value: number) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: new Uint8Array(32).fill(value),
         recipientPublicKey: encryption.contentDataKey, randomBytes: length => new Uint8Array(length).fill(3) }), 'base64');
     return { encryption, credentials, readTransport, openedEnvelopes, seal };
 }
@@ -268,7 +268,7 @@ describe('scoped data-key resolution coalesces concurrent callers', () => {
         const encryption = await Encryption.create(secret);
         encryption.configureNativeCryptoWorker({ routing: { mode: 'off' } });
         const key = new Uint8Array(32).fill(9);
-        const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: key,
+        const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key,
             recipientPublicKey: encryption.contentDataKey, randomBytes: length => new Uint8Array(length).fill(3) }), 'base64');
         const credentials = { token: 'token', secret: encodeBase64(secret, 'base64') };
         const readTransport = createCapturedServerReadTransport({ serverId: 's-id',
@@ -300,7 +300,7 @@ describe('scoped data-key resolution coalesces concurrent callers', () => {
         const secret = new Uint8Array(32).fill(7);
         const encryption = await Encryption.create(secret);
         encryption.configureNativeCryptoWorker({ routing: { mode: 'off' } });
-        const seal = (value: number) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: new Uint8Array(32).fill(value),
+        const seal = (value: number) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: new Uint8Array(32).fill(value),
             recipientPublicKey: encryption.contentDataKey, randomBytes: length => new Uint8Array(length).fill(3) }), 'base64');
         const envelopes = { first: seal(1), second: seal(2) };
         const credentials = { token: 'token', secret: encodeBase64(secret, 'base64') };

@@ -151,6 +151,8 @@ function sharedMaterial(options: FixtureOptions, settings: SettingsOptions, acco
   const resourceDataKey = new Uint8Array(32).fill(11);
   const recipientEnvelope = providerSecretMode === 'e2ee' ? {
     encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'saved-secret',
+      suite: 'legacy',
       dataKey: resourceDataKey,
       recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(resolveAccountContentSecretKey({ type: 'legacy', secret: accountSecret })).publicKey,
       randomBytes: length => new Uint8Array(length).fill(13),

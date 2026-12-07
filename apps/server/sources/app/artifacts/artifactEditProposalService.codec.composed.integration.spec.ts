@@ -37,7 +37,7 @@ describe('Doc decision host codec → C3 transaction → Artifact writer', () =>
         const owner = await db.account.create({ data: { encryptionMode: mode,
             ...(mode === 'e2ee' ? createSignedAccountContentBinding(keys.publicKey) : {}) } });
         const docKey = tweetnacl.randomBytes(32), discussionKey = tweetnacl.randomBytes(32);
-        const sealKey = (dataKey: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({ dataKey,
+        const sealKey = (dataKey: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
             recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes });
         const encodeArtifact = (value: unknown) => mode === 'plain'
             ? privacyKit.decodeBase64(encodePlainArtifactStoredContent(value)) : encrypt(docKey, 'dataKey', value);
@@ -202,7 +202,7 @@ describe('Doc decision host codec → C3 transaction → Artifact writer', () =>
         const editorKeys = tweetnacl.box.keyPair();
         const editor = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(editorKeys.publicKey) } });
         const recipientContentPublicKeyFingerprint = computeContentPublicKeyFingerprint(editorKeys.publicKey);
-        const envelope = (dataKey: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({ dataKey,
+        const envelope = (dataKey: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
             recipientPublicKey: editorKeys.publicKey, randomBytes: tweetnacl.randomBytes });
         await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: f.doc.ref.artifactId, accountId: editor.id, accessLevel: 'edit', createdByAccountId: f.owner.id } });
         await db.artifactKeyEnvelope.create({ data: { artifactId: f.doc.ref.artifactId, recipientAccountId: editor.id,

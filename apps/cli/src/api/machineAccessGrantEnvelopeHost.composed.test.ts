@@ -30,7 +30,7 @@ const dataKey = new Uint8Array(32).fill(19);
 const manager = nacl.box.keyPair();
 const recipient = nacl.box.keyPair();
 const signing = nacl.sign.keyPair();
-const callerDataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: manager.publicKey, randomBytes: nacl.randomBytes }));
+const callerDataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: manager.publicKey, randomBytes: nacl.randomBytes }));
 const recipientFingerprint = computeContentPublicKeyFingerprint(recipient.publicKey);
 const page: MachineAccessRecipientCensusResponseV1 = {
   machineId: 'machine', custodianAccountId: 'offline-custodian', encryptionMode: 'e2ee',
@@ -206,7 +206,7 @@ describe('trusted Machine key envelope continuation', () => {
     const ownerSecret = variant === 'dataKey' ? historicalKey : deriveAccountMachineKeyFromRecoverySecret(historicalKey);
     const ownerPublic = nacl.box.keyPair.fromSecretKey(ownerSecret).publicKey;
     const historicalCodec = createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: historicalKey, encryptionVariant: variant === 'dataKey' ? 'dataKey' : 'legacy' });
-    let ownerEnvelope: string | null = variant === 'dataKey' ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: historicalKey, recipientPublicKey: ownerPublic, randomBytes: nacl.randomBytes })) : null;
+    let ownerEnvelope: string | null = variant === 'dataKey' ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: historicalKey, recipientPublicKey: ownerPublic, randomBytes: nacl.randomBytes })) : null;
     const editedMetadata = { host: 'host', platform: 'linux', happyCliVersion: '0.3', homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier', displayName: 'Edited workstation',
       ...(variant === 'mixed-legacy' ? {} : { privateWorkspace: { token: 'retained-private-content' } }) };
     let metadata = historicalCodec.encodeStored(editedMetadata);

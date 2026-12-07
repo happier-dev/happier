@@ -257,7 +257,7 @@ describe('UI mounted and retained Artifact package custody', () => {
         getStorage().setState({ settingsScope: { serverId: home.id, accountId: 'recipient' } });
         const dataKey = new Uint8Array(32).fill(7);
         const codec = mode === 'e2ee' ? new ArtifactEncryption(dataKey) : null;
-        const dataEncryptionKey = codec ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey,
+        const dataEncryptionKey = codec ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey,
             randomBytes: length => new Uint8Array(length).fill(31) })) : ARTIFACT_PLAIN_DATA_KEY_MARKER;
         const header = { v: 1, title: 'Private Design', kind: DESIGN_WORK_ARTIFACT_KIND_V1 };
         const packages = await Promise.all([2, 3].map(async version => {

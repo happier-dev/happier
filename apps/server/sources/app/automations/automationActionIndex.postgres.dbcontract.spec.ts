@@ -219,7 +219,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Action index se
         const recipient = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } });
         accounts.push(owner.id, recipient.id);
         const key = tweetnacl.randomBytes(32);
-        const wrap = (publicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: key,
+        const wrap = (publicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy', dataKey: key,
             recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes }));
         const workflow = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id,
             header: new TextEncoder().encode('opaque header'), body: new TextEncoder().encode('opaque body'),

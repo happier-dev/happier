@@ -56,7 +56,7 @@ it('composes requester bound-v2 client, real Home sockets and guest inventory/pr
     const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(ownerKeys.publicKey) } });
     const requester = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(requesterKeys.publicKey) } });
     const installation = tweetnacl.sign.keyPair(), dataKey = tweetnacl.randomBytes(32);
-    const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes });
+    const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes });
     const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, metadata: 'opaque',
         dataEncryptionKey: ownerEnvelope, installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(installation.publicKey),
         active: true, lastActiveAt: new Date() } });
@@ -65,7 +65,7 @@ it('composes requester bound-v2 client, real Home sockets and guest inventory/pr
         principal: { kind: 'account', accountId: requester.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
     const census = await inTx(tx => machineAccess.readMachineRecipientCensusInTx(tx, { actorAccountId: owner.id, machineId: machine.id }));
     if ('kind' in census) throw new Error(census.code);
-    const recipientEnvelope = sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: requesterKeys.publicKey, randomBytes: tweetnacl.randomBytes });
+    const recipientEnvelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: requesterKeys.publicKey, randomBytes: tweetnacl.randomBytes });
     expect(await inTx(tx => machineAccess.commitMachineRecipientKeyEnvelopesInTx(tx, {
         actorAccountId: owner.id, machineId: machine.id,
         expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,

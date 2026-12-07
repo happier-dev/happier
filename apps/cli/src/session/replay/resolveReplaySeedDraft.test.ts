@@ -55,6 +55,8 @@ describe('replay seed recipe budget through real source hydration', () => {
       metadata: JSON.stringify({ v: 1 }), metadataVersion: 0, ownerMetadata,
       agentState: null, agentStateVersion: 0, pendingCount: 0, pendingVersion: 0,
       dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'session',
+        suite: 'legacy',
         dataKey,
         recipientPublicKey: nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey,
         randomBytes: length => new Uint8Array(length).fill(5),

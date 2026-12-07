@@ -236,6 +236,8 @@ async function createEncryptedSessionFixture(sessionId: string) {
     const metadataValue = { path: '/repo', host: 'host' };
     const agentStateValue = { controlledByUser: true, requests: {}, completedRequests: {} };
     const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'session',
+        suite: 'legacy',
         dataKey, recipientPublicKey: encryption.contentDataKey,
         randomBytes: (length) => new Uint8Array(length).fill(3),
     }), 'base64');
@@ -1469,6 +1471,8 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         await writer.initializeSessions(new Map([[sessionId, sessionKey]]));
         const metadata = await writer.getSessionEncryption(sessionId)!.encryptRaw({ path: '/repo', host: 'host' });
         const envelope = sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey: sessionKey, recipientPublicKey: encryption.contentDataKey,
             randomBytes: (length) => new Uint8Array(length).fill(3),
         });

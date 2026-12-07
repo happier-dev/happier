@@ -244,6 +244,8 @@ async function openReadSetup(mode: ReadSetupMode, setup: ReadSetup, owner: 'acco
                       recipientAccountId: home.accountId,
                       recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(home.encryption.publicKey),
                       encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({
+                        purpose: 'artifact',
+                        suite: 'legacy',
                         dataKey: resourceDataKey,
                         recipientPublicKey: home.encryption.publicKey,
                         randomBytes: nacl.randomBytes,

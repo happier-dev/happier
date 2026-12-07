@@ -18,6 +18,8 @@ export async function seedPerfProfile(params: {
   const credentials = buildTestAccountCliAuthCredentials({ auth: params.auth, mode: 'dataKey' });
   if (!('encryption' in credentials)) throw new Error('Performance E2EE fixture requires canonical data-key credentials');
   const wrap = (key: Uint8Array) => Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+    purpose: 'machine',
+    suite: 'legacy',
     dataKey: key, recipientPublicKey: Buffer.from(credentials.encryption.publicKey, 'base64'), randomBytes,
   })).toString('base64');
   const machines = await runStressTasksWithConcurrencyLimit(profile.machines, params.concurrency, async (machine, index) => {

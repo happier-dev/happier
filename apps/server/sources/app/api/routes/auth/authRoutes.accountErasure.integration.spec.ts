@@ -38,6 +38,8 @@ async function createE2eeAccount() {
 
 function sealFor(recipientPublicKey: Uint8Array, dataKey: Uint8Array): Uint8Array {
     return sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'session',
+        suite: 'legacy',
         dataKey,
         recipientPublicKey,
         randomBytes: (length) => tweetnacl.randomBytes(length),

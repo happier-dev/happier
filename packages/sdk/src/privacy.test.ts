@@ -149,6 +149,8 @@ function buildRunnerBootstrapRow(overrides: Readonly<{
     }),
     installationId,
     dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: contentKey,
       recipientPublicKey: decodeBase64(pins.contentPublicKey),
       randomBytes: (length) => new Uint8Array(length).fill(6),

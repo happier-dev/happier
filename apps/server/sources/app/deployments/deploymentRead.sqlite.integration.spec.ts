@@ -609,7 +609,7 @@ describe('deployment detail admission cost', () => {
                 ? privacyKit.decodeBase64(encodePlainArtifactStoredContent(value))
                 : new Uint8Array(await sealSessionDataKeyBundleV0(value, dataKey));
             const ownerEnvelope = mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: ownerKey.publicKey, randomBytes: nacl.randomBytes }));
+                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: ownerKey.publicKey, randomBytes: nacl.randomBytes }));
             const artifact = await createArtifact({ actorUserId: owner.id, artifactId: randomUUID(), kind: `v1:other:${kind}`,
                 header: await seal({ kind, title: 'Source content readers' }),
                 body: await seal({ body: JSON.stringify(body) }), dataEncryptionKey: ownerEnvelope });

@@ -619,7 +619,7 @@ describe('Usage page batch', () => {
     const encryption = await Encryption.create(secret);
     await encryption.initializeSessions(new Map([[id, sessionKey]]));
     const sessionEncryption = encryption.getSessionEncryption(id)!;
-    const sealedEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: sessionKey,
+    const sealedEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionKey,
       recipientPublicKey: encryption.contentDataKey, randomBytes: length => new Uint8Array(length).fill(3) }), 'base64');
     const facts = createUsageSessionFactRecordsV1({ id, seq: 1, metadataVersion: 1, agentStateVersion: 1,
       metadata: null, agentState: null }, { status: 'partial', acceptedInputs: [], phaseEvents: [],

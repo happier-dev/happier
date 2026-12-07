@@ -154,11 +154,11 @@ describe('private installed Environment secret launch transport', () => {
                 body: mode === 'plain' ? privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(content) }))
                     : new Uint8Array(await sealSessionDataKeyBundleV0({ body: JSON.stringify(content) }, dataKey)),
                 dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-                    : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: ownerKey.publicKey, randomBytes: nacl.randomBytes })) });
+                    : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: ownerKey.publicKey, randomBytes: nacl.randomBytes })) });
             if (!created.ok) throw new Error(created.error);
             await db.artifactGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: owner.id }), artifactId: created.artifact.id } });
             if (mode === 'e2ee') await db.artifactKeyEnvelope.create({ data: { artifactId: created.artifact.id,
-                recipientAccountId: requester.id, encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+                recipientAccountId: requester.id, encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
                     recipientPublicKey: requesterKey.publicKey, randomBytes: nacl.randomBytes })),
                 recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(requesterKey.publicKey) } });
             return { contentArtifactId: created.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
@@ -183,7 +183,7 @@ describe('private installed Environment secret launch transport', () => {
         const resourceContent = { v: 1 as const, name: 'Delivery credential', kind: 'token' as const, value: secretValue };
         const envelopes = (dataKey: Uint8Array, recipients: readonly Readonly<{ id: string; publicKey: Uint8Array }>[]) =>
             mode === 'plain' ? [] : recipients.map(recipient => ({ recipientAccountId: recipient.id,
-                encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: recipient.publicKey,
+                encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey, recipientPublicKey: recipient.publicKey,
                     randomBytes: nacl.randomBytes })), recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipient.publicKey) }));
         const recipients = [{ id: owner.id, publicKey: ownerKey.publicKey }, { id: requester.id, publicKey: requesterKey.publicKey }];
         async function createCredential() {
@@ -1588,7 +1588,7 @@ describe('private installed Environment secret launch transport', () => {
             metadata: mode === 'plain' ? encodePlainMachineStoredContent(metadata)
                 : encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(metadata, machineDataKey))),
             dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)
-                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: machineDataKey,
+                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineDataKey,
                     recipientPublicKey: accountKeys.publicKey, randomBytes: nacl.randomBytes })),
             installationId, installationPublicKey: new Uint8Array(keys.publicKey) } });
         const source = await inTx(tx => createProjectSourceInTx(tx, manager.id, { serverId, requestKey: crypto.randomUUID(),
@@ -1606,7 +1606,7 @@ describe('private installed Environment secret launch transport', () => {
                 body: mode === 'plain' ? privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(value) }))
                     : new Uint8Array(await sealSessionDataKeyBundleV0({ body: JSON.stringify(value) }, dataKey)),
                 dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-                    : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: accountKeys.publicKey, randomBytes: nacl.randomBytes })) });
+                    : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: accountKeys.publicKey, randomBytes: nacl.randomBytes })) });
             if (!created.ok) throw new Error(created.error);
             return { contentArtifactId: created.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
         }
@@ -1642,7 +1642,7 @@ describe('private installed Environment secret launch transport', () => {
         const resource = await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: manager.id, resourceId,
             displayName: resourceContent.name, kind: 'token', encryptionMode: mode, teamGrants: [], accountGrants: [],
             keyEnvelopes: mode === 'plain' ? [] : [{ recipientAccountId: manager.id,
-                encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: resourceKey,
+                encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: resourceKey,
                     recipientPublicKey: accountKeys.publicKey, randomBytes: nacl.randomBytes })),
                 recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(accountKeys.publicKey) }],
             storedContent: sealSavedSecretResourceStoredContentV1(mode === 'plain'

@@ -62,7 +62,7 @@ describe('external after-idle retained guest authority (real SQLite)', () => {
         const requester = await db.account.create({ data: { encryptionMode: mode,
             ...(mode === 'e2ee' ? createSignedAccountContentBinding(requesterContent.publicKey) : {}) } });
         const dataKey = tweetnacl.randomBytes(32);
-        const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: ownerContent.publicKey, randomBytes: tweetnacl.randomBytes });
+        const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: ownerContent.publicKey, randomBytes: tweetnacl.randomBytes });
         const keys = tweetnacl.sign.keyPair();
         const guestKeys = tweetnacl.sign.keyPair();
         const createMachine = (publicKey: Uint8Array, guest = false) => db.machine.create({ data: {
@@ -71,7 +71,7 @@ describe('external after-idle retained guest authority (real SQLite)', () => {
             metadata: mode === 'plain' ? encodePlainMachineStoredContent({ host: 'managed', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier' }) : 'encrypted-metadata',
             dataEncryptionKey: mode === 'plain' ? new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'))
-                : new Uint8Array(guest && requesterGuest ? sealEncryptedDataKeyEnvelopeV1({ dataKey,
+                : new Uint8Array(guest && requesterGuest ? sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey,
                     recipientPublicKey: requesterContent.publicKey, randomBytes: tweetnacl.randomBytes }) : ownerEnvelope),
         } });
         const controller = await createMachine(keys.publicKey);
@@ -86,7 +86,7 @@ describe('external after-idle retained guest authority (real SQLite)', () => {
                     expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!, expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!,
                     expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
                     recipientKeyEnvelopes: [{ recipientAccountId: requester.id,
-                        encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: requesterContent.publicKey, randomBytes: tweetnacl.randomBytes })).toString('base64'),
+                        encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: requesterContent.publicKey, randomBytes: tweetnacl.randomBytes })).toString('base64'),
                         recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(requesterContent.publicKey) }] }));
             }
         }

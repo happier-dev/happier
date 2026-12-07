@@ -381,7 +381,7 @@ describe('fork visual seed', () => {
         const childCrypto = { mode: 'e2ee' as const, ctx: { encryptionKey: new Uint8Array(32).fill(23), encryptionVariant: 'dataKey' as const } };
         for (const [sessionId, crypto] of [['parent', sourceCrypto], ['child', childCrypto]] as const) {
             app.get(`/v2/sessions/${sessionId}`, async () => ({ session: { ...rawSession(sessionId), encryptionMode: 'e2ee',
-                dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: crypto.ctx.encryptionKey,
+                dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: crypto.ctx.encryptionKey,
                     recipientPublicKey: publicKey, randomBytes: length => new Uint8Array(length).fill(11) })) } }));
         }
         app.get('/v1/sessions/parent/messages', async () => ({ messages: toolRows('encrypted-visual', 1).map(row => ({

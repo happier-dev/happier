@@ -4171,6 +4171,8 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         const { sealEncryptedDataKeyEnvelopeV1} = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
         const daemonAccount = await Encryption.create(accountSecret);
         const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey: sessionDataKey,
             recipientPublicKey: daemonAccount.contentDataKey,
             randomBytes: (length) => new Uint8Array(length).fill(3),

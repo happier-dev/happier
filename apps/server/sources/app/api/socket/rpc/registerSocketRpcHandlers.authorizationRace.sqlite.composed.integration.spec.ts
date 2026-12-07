@@ -275,7 +275,7 @@ describe("Session RPC final access admission on SQLite", () => {
             installationId: randomUUID(), metadata: mode === 'plain' ? encodePlainMachineStoredContent({ host: 'worker', platform: 'linux',
                 happyCliVersion: 'test', homeDir: '/worker', happyHomeDir: '/worker/.happier' }) : 'encrypted-metadata',
             dataEncryptionKey: mode === 'plain' ? decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')
-                : sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes }) } });
+                : sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes }) } });
         await db.machineGrant.create({ data: { principalKind: 'account' as const, machineId: machine.id, accountId: actor.id,
             accessLevel: 'admin', createdByAccountId: owner.id } });
         if (mode === 'e2ee') {
@@ -285,7 +285,7 @@ describe("Session RPC final access admission on SQLite", () => {
                 expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,
                 expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!, expectedMetadataVersion: census.content.metadataVersion,
                 expectedDaemonStateVersion: census.content.daemonStateVersion, recipientKeyEnvelopes: [{ recipientAccountId: actor.id,
-                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: actorKeys.publicKey,
+                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: actorKeys.publicKey,
                         randomBytes: tweetnacl.randomBytes })), recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(actorKeys.publicKey) }] }));
         }
         const content: SocketRpcContent = mode === 'plain' ? { mode } : { mode, cipher: {

@@ -856,7 +856,7 @@ describe("external Action execution authorization", () => {
         const seal = async (value: unknown) => decodeBase64(mode === 'plain' ? encodePlainArtifactStoredContent(value)
             : encodeBase64(await sealSessionDataKeyBundleV0(value, contentKey)));
         const dataEncryptionKey = mode === 'plain' ? decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-            : sealEncryptedDataKeyEnvelopeV1({ recipientPublicKey: ownerPublicKey, dataKey: contentKey, randomBytes: tweetnacl.randomBytes });
+            : sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', recipientPublicKey: ownerPublicKey, dataKey: contentKey, randomBytes: tweetnacl.randomBytes });
         const homeId = await getOrCreateServerIdentityId();
         const source = await inTx(tx => createProjectSourceInTx(tx, fixture.account.id, {
             serverId: homeId, requestKey: crypto.randomUUID(), name: 'Receipt Project', audience: [],
@@ -1028,7 +1028,7 @@ describe("external Action execution authorization", () => {
             kind: 'v1:other:deployment-environment.v1', header: await seal({ kind: 'deployment-environment.v1', title: 'Observe' }),
             body: await seal({ body: JSON.stringify(createDeploymentEnvironmentDetailV1().content) }),
             dataEncryptionKey: mode === 'plain' ? decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-                : sealEncryptedDataKeyEnvelopeV1({ recipientPublicKey: ownerPublicKey, dataKey: contentKey, randomBytes: tweetnacl.randomBytes }) });
+                : sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', recipientPublicKey: ownerPublicKey, dataKey: contentKey, randomBytes: tweetnacl.randomBytes }) });
         if (!artifact.ok) throw new Error(artifact.error);
         const environment = await inTx(tx => createDeploymentEnvironmentInTx(tx, fixture.account.id, {
             serverId: homeId, projectSourceId: source.source.id, requestKey: crypto.randomUUID(),
@@ -1314,6 +1314,8 @@ describe("external Action execution authorization", () => {
         const seal = async (value: unknown) => mode === 'plain' ? encodePlainArtifactStoredContent(value)
             : encodeBase64(await sealSessionDataKeyBundleV0(value, contentKey));
         const ownerEnvelope = mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER : encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             recipientPublicKey: ownerPublicKey, dataKey: contentKey, randomBytes: tweetnacl.randomBytes,
         }));
         const environmentArtifact = await createArtifact({ actorUserId: fixture.account.id, artifactId: crypto.randomUUID(),
@@ -1398,7 +1400,7 @@ describe("external Action execution authorization", () => {
             expect((await send('GET', `${unrelatedPath}/access/recipients`)).statusCode).toBe(401);
             let preparedCommit: unknown;
             if (mode === 'e2ee') {
-                const recipientEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ recipientPublicKey: recipientKeys.publicKey,
+                const recipientEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', recipientPublicKey: recipientKeys.publicKey,
                     dataKey: contentKey, randomBytes: tweetnacl.randomBytes }));
                 const commit = ArtifactRecipientKeyEnvelopeCommitInputV1Schema.parse({ artifactId: scope.contentArtifactId,
                     expectedDataEncryptionKey: ownerEnvelope, recipientKeyEnvelopes: [{ recipientAccountId: recipient.id,
@@ -1407,7 +1409,7 @@ describe("external Action execution authorization", () => {
                 expect((await send('POST', `${unrelatedPath}/access/key-envelopes`, {
                     ...commit, artifactId: environmentArtifact.artifact.id,
                 })).statusCode).toBe(401);
-                const staleKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ recipientPublicKey: ownerPublicKey,
+                const staleKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', recipientPublicKey: ownerPublicKey,
                     dataKey: tweetnacl.randomBytes(32), randomBytes: tweetnacl.randomBytes }));
                 const stale = await send('POST', `${path}/access/key-envelopes`, { ...commit, expectedDataEncryptionKey: staleKey });
                 expect(stale.statusCode).toBe(409);
@@ -1469,7 +1471,7 @@ describe("external Action execution authorization", () => {
                     expect(await inTx(tx => requestCancelDeploymentInTx(tx, fixture.account.id, {
                         ...history, expectedReceiptRevision: receipt.deploymentRevision,
                     }))).toMatchObject({ ok: true });
-                    const recipientEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ recipientPublicKey: recipientKeys.publicKey,
+                    const recipientEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', recipientPublicKey: recipientKeys.publicKey,
                         dataKey: contentKey, randomBytes: tweetnacl.randomBytes }));
                     const recipientToken = await auth.createToken(recipient.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
                     const recipientRequestId = crypto.randomUUID();
@@ -5121,7 +5123,7 @@ describe("external Action execution authorization", () => {
                     contentKeyFingerprint: accountCurrentness.contentKeyFingerprint },
                 ...(runDataKey && contentPublicKey ? { recipientKeyEnvelopes: [{ recipientAccountId: fixture.account.id,
                     recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentPublicKey),
-                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: runDataKey,
+                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy', dataKey: runDataKey,
                         recipientPublicKey: contentPublicKey, randomBytes: tweetnacl.randomBytes })) }] } : {}),
             });
             expect(admitted.statusCode, `Run admission: ${admitted.statusCode}`).toBe(200);
@@ -5868,7 +5870,7 @@ describe("external Action execution authorization", () => {
             const artifact = await createArtifact({ actorUserId: accountId, artifactId: crypto.randomUUID(),
                 header: await seal({ kind: 'deployment-environment.v1', title: 'Funnel' }),
                 body: await seal({ body: JSON.stringify(content) }),
-                dataEncryptionKey: key ? sealEncryptedDataKeyEnvelopeV1({ recipientPublicKey: ownerPublicKey,
+                dataEncryptionKey: key ? sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', recipientPublicKey: ownerPublicKey,
                     dataKey: key, randomBytes: tweetnacl.randomBytes }) : decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
             if (!artifact.ok) throw new Error(artifact.error);
             const reference = { contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };

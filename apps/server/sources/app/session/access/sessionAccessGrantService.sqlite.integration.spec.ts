@@ -562,6 +562,8 @@ describe("Session access grant service (SQLite integration)", () => {
         await db.session.update({ where: { id: fixture.session.id }, data: { encryptionMode: "e2ee" } });
         const dataKey = tweetnacl.randomBytes(32);
         const envelope = sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey, recipientPublicKey: binding.contentPublicKey,
             randomBytes: length => tweetnacl.randomBytes(length),
         });

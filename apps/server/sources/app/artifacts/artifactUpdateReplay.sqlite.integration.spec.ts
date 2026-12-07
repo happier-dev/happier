@@ -34,7 +34,7 @@ it('refuses a binary upload with the missing private bucket reason while public 
         putObject.mockClear();
         const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
         const artifactId = crypto.randomUUID();
-        const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+        const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
             recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes });
         const frame = encodeArtifactUploadFrameV1({ kind: 'create', artifactId, blobId: crypto.randomUUID(),
             header: 'AgAD', body: 'AgAE', dataEncryptionKey: encodeBase64(dataEncryptionKey) }, { t: 'encrypted', c: 'AQ==' });
@@ -79,7 +79,7 @@ it('returns typed storage unavailability when an under-cap private upload hits a
             S3_PRIVATE_BUCKET: 'private', S3_ACCESS_KEY: 'key', S3_SECRET_KEY: 'secret' });
         await loadFiles();
         const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
-        const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+        const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
             recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes }));
         const content = { t: 'encrypted', c: 'AQ==' } as const;
         const destination = () => ({ kind: 'create', artifactId: crypto.randomUUID(), blobId: crypto.randomUUID(),
@@ -113,7 +113,7 @@ it('returns typed storage unavailability when an under-cap private upload hits a
 
 it('skips private IO for a full Artifact budget and removes the candidate that loses a concurrent quota check', async () => {
     const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
-    const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+    const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
         recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes }));
     const pendingBlobId = crypto.randomUUID();
     let started!: () => void;
@@ -226,7 +226,7 @@ it.each(['plain', 'e2ee'] as const)('recovers the accepted %s CAS operation with
     const body = mode === 'plain' ? encodePlainArtifactStoredContent({ body: 'before' }) : encodeBase64(Uint8Array.of(2, 0, 4));
     const acceptedBody = mode === 'plain' ? encodePlainArtifactStoredContent({ body: 'accepted effect' }) : encodeBase64(Uint8Array.of(2, 0, 5));
     const dataEncryptionKey = mode === 'plain' ? Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64')
-        : sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+        : sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
             recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes });
     await db.artifact.create({ data: { id, accountId: owner.id, header: Buffer.from(header, 'base64'),
         body: Buffer.from(body, 'base64'), dataEncryptionKey,
@@ -262,7 +262,7 @@ it.each(['plain', 'e2ee'] as const)('replays a framed %s HTTP upload after a los
     const header = mode === 'plain' ? encodePlainArtifactStoredContent({ title: 'Binary replay' }) : encodeBase64(Uint8Array.of(2, 0, 3));
     const body = mode === 'plain' ? encodePlainArtifactStoredContent({ body: 'before' }) : encodeBase64(Uint8Array.of(2, 0, 4));
     const dataEncryptionKey = mode === 'plain' ? Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64')
-        : sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+        : sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
             recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes });
     await db.artifact.create({ data: { id, accountId: owner.id,
         header: Buffer.from(header, 'base64'), body: Buffer.from(body, 'base64'),

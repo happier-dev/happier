@@ -22,7 +22,7 @@ it.each(['attach', 'audience', 'recipient_refused'] as const)('prepares the prop
   const signingSecret = randomBytes(32);
   const signingPublic = ed25519.getPublicKey(signingSecret);
   const key = randomBytes(32);
-  const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: key, recipientPublicKey: ownerPublic, randomBytes }));
+  const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: key, recipientPublicKey: ownerPublic, randomBytes }));
   const projectSourcePatch = { owner: { kind: 'team' as const, teamId: 'team' }, audience: [] };
   const attachment = { purpose: 'setup' as const, ref: { kind: 'doc' as const, artifactId: 'setup' }, contentRevision: { headerVersion: 1, bodyVersion: 1 } };
   const source = ProjectSourceV1Schema.parse({ id: 'source', revision: 1, name: 'App', audience: [], createdByAccountId: 'owner', attachments: [attachment] });

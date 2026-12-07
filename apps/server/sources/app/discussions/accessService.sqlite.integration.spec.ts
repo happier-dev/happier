@@ -77,7 +77,7 @@ describe("Discussion grant service (SQLite)", () => {
         } : {
             creationLocalId: crypto.randomUUID(), titleContent: { t: 'encrypted' as const, c: 'opaque-title' },
             creationEqualityEvidenceV1: { kind: 'e2eeTag' as const, tag: 'A'.repeat(43) },
-            dataEncryptionKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+            dataEncryptionKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
                 recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes })),
             expectedOwnerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(keys.publicKey),
             firstMessage: { localId: crypto.randomUUID(), content: { t: 'encrypted' as const, c: 'opaque-message' },
@@ -130,6 +130,8 @@ describe("Discussion grant service (SQLite)", () => {
         await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: foreign.id, createdByAccountId: colleague.id, accountId: owner.id, accessLevel: 'edit' } });
         const dataKey = tweetnacl.randomBytes(32);
         const envelope = (recipientPublicKey: Uint8Array) => privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'discussion',
+            suite: 'legacy',
             dataKey, recipientPublicKey, randomBytes: tweetnacl.randomBytes,
         }));
         const request = {
@@ -393,6 +395,8 @@ describe("Discussion grant service (SQLite)", () => {
         const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: "member", status: "active" } });
         const dataKey = tweetnacl.randomBytes(32);
         const seal = (publicKey: Uint8Array) => privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'discussion',
+            suite: 'legacy',
             dataKey, recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes,
         }));
         const ownerEnvelope = seal(ownerKeys.publicKey);
@@ -463,9 +467,9 @@ describe("Discussion grant service (SQLite)", () => {
         const invitee = await db.account.create({ data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding(inviteeKeys.publicKey) } });
         await makeShareEligibleForTest(owner.id, invitee.id);
         const dataKey = tweetnacl.randomBytes(32);
-        const ownerEnvelope = privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes }));
+        const ownerEnvelope = privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey, recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes }));
         const recipientEnvelope = { recipientAccountId: invitee.id,
-            encryptedDataKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: inviteeKeys.publicKey, randomBytes: tweetnacl.randomBytes })),
+            encryptedDataKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey, recipientPublicKey: inviteeKeys.publicKey, randomBytes: tweetnacl.randomBytes })),
             recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(inviteeKeys.publicKey) };
         const creationLocalId = crypto.randomUUID();
         const session = agent ? await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'e2ee' } }) : null;

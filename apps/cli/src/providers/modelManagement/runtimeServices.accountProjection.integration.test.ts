@@ -84,7 +84,7 @@ it.each(guestProviderCases)('uses the requester’s $mode Saved Secret for the O
       content: { v: 1, kind: 'apiKey', name: 'Probe key', value: 'a-private-probe' },
     });
     const recipientEnvelope = mode === 'plain' ? null : {
-      encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey: resourceDataKey,
+      encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: resourceDataKey,
         recipientPublicKey: publicKey, randomBytes: length => new Uint8Array(length).fill(13) })).toString('base64'),
       recipientContentPublicKeyFingerprint: 'requester-content-fingerprint',
     };

@@ -209,6 +209,8 @@ function encryptedDirectoryLabelForAccountKey(accountContentPrivateKey: Uint8Arr
   const dataKey = new Uint8Array(32).fill(29);
   try {
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'private-label',
+      suite: 'legacy',
       dataKey,
       recipientPublicKey,
       randomBytes: (length) => new Uint8Array(length).fill(31),

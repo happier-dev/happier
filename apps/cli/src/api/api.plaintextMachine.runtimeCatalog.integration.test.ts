@@ -167,7 +167,7 @@ describe('ApiClient.getMachine published content key', () => {
     app.get(`${machinesPath}/scoped`, async () => ({
       machine: {
         id: 'scoped',
-        dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: scopedKey, recipientPublicKey: publicKey, randomBytes: getRandomBytes })),
+        dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: scopedKey, recipientPublicKey: publicKey, randomBytes: getRandomBytes })),
         metadata: encodeBase64(encrypt(scopedKey, 'dataKey', metadata)), metadataVersion: 1,
         daemonState: null, daemonStateVersion: 0,
       },

@@ -645,6 +645,8 @@ describe('fetchAndApplySessionById locked continuity', () => {
         await wrongWriter.initializeSessions(new Map([['s_locked', kind === 'wrong_key' ? new Uint8Array(32).fill(9) : sessionKey]]));
         const ciphertext = await wrongWriter.getSessionEncryption('s_locked')!.encryptRaw(kind === 'null' ? null : false);
         const envelope = sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey: sessionKey,
             recipientPublicKey: encryption.contentDataKey,
             randomBytes: (length) => new Uint8Array(length).fill(3),

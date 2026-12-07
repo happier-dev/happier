@@ -660,7 +660,7 @@ describe('Source catalog real SQLite owner', () => {
         const row = await source(publisher.id, [{ principal: { kind: 'group', teamId: team.id, groupId: group.id }, level: 'view' }]);
         const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: publisher.id,
             kind: PROJECT_SETUP_ARTIFACT_STORED_KIND_V1, header: new Uint8Array([1]), body: new Uint8Array([2]),
-            dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+            dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
                 recipientPublicKey: publisher.contentPublicKey!, randomBytes: tweetnacl.randomBytes })),
             headerVersion: 1, bodyVersion: 1 } });
         const { readArtifactRecipientCensusInTx } = await import('@/app/artifacts/artifactAccessService');
@@ -681,7 +681,7 @@ describe('Source catalog real SQLite owner', () => {
             expectedRevision: row.revision, patch: { audience: [{ principal: { kind: 'account', accountId: recipient.id }, level: 'view' }] } }));
         if (!shared.ok) throw new Error(shared.error);
         const dataKey = tweetnacl.randomBytes(32);
-        const wrap = (publicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+        const wrap = (publicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
             recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes }));
         const ownerKey = wrap(publisher.contentPublicKey!);
         const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: publisher.id,

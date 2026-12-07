@@ -31,6 +31,8 @@ describe('Session Browser live-stream content', () => {
         const fixture = createPlainSessionByIdResponseFixture(createSessionFixture({ id: sessionId,
             metadataLayoutVersion: 1, metadata: null, ownerMetadataView: null, access: createSessionAccessFixture('view') }));
         const dataEncryptionKey = mode === 'missing-key' ? null : encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey: sessionKey, recipientPublicKey: encryption.contentDataKey,
             randomBytes: length => new Uint8Array(length).fill(3),
         }), 'base64');

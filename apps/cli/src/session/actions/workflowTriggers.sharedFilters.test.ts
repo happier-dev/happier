@@ -31,7 +31,7 @@ it.each(['plain', 'e2ee'] as const)('evaluates a shared filtered check with the 
     const recipient = config?.headers?.Authorization === `Bearer ${actor.token}` ? actor : author;
     return { status: 200, data: { ...stored, access: recipient === author ? 'owner' : 'view',
       dataEncryptionKey: resource.mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER
-        : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: resource.dataKey,
+        : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'workflow-run', dataKey: resource.dataKey,
           recipientPublicKey: recipient.encryption.publicKey, randomBytes: getRandomBytes })) } };
   });
   const authorStore = createAccountArtifactStore({ credentials: author, getAccountEncryptionMode: async () => mode });

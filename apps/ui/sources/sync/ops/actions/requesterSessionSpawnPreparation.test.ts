@@ -22,7 +22,7 @@ describe('requester Session spawn credential disposition', () => {
         const bob = await Encryption.create(secret);
         expect(sent.encryption?.publicKey).toBe(encodeBase64(bob.contentDataKey, 'base64'));
         const sessionKey = tweetnacl.randomBytes(32);
-        const envelope = sealEncryptedDataKeyEnvelopeV1({ dataKey: sessionKey, recipientPublicKey: bob.contentDataKey,
+        const envelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionKey, recipientPublicKey: bob.contentDataKey,
             randomBytes: tweetnacl.randomBytes });
         expect(openEncryptedDataKeyEnvelopeV1({ envelope,
             recipientSecretKeyOrSeed: decodeBase64(sent.encryption!.machineKey, 'base64') })).toEqual(sessionKey);

@@ -104,7 +104,7 @@ describe('FIN selected Muse Review and convergence through public Actions', () =
     const dataKey = randomBytes(32);
     const source = await createSessionWithCiphertexts({ baseUrl: fixture!.server.baseUrl, token: account.auth.token,
       metadataCiphertextBase64: encryptDataKeyBase64({ path: machine.workspaceDir }, dataKey),
-      dataEncryptionKeyBase64: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+      dataEncryptionKeyBase64: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy', dataKey,
         recipientPublicKey: account.credentials.encryption.publicKey, randomBytes })).toString('base64'),
     });
     await postEncryptedSessionMessage({ baseUrl: fixture!.server.baseUrl, token: account.auth.token,

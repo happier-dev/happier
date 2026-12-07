@@ -23,7 +23,7 @@ export function createSecretUseMaterialFixture(mode: 'plain' | 'e2ee', input: Re
     const ref = `happier:shared-secret:v1:${input.resourceId}`;
     const resources = SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [{ resourceId: input.resourceId, encryptionMode: mode, storedContent,
         recipientEnvelope: mode === 'plain' ? null : {
-            encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey: resourceDataKey, recipientPublicKey: publicKey,
+            encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: resourceDataKey, recipientPublicKey: publicKey,
                 randomBytes: length => new Uint8Array(length).fill(13) })).toString('base64'),
             recipientContentPublicKeyFingerprint: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
                 material: { type: 'dataKey', machineKey }, dataKeyPublicKey: publicKey }).contentPublicKeyFingerprint,

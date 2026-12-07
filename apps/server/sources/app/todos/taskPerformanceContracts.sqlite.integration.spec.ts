@@ -114,11 +114,15 @@ describe('Task server performance cost contracts (R2-BE-1, R2-BE-2, R2-BE-3)', (
                 },
             });
             const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'task',
+                suite: 'legacy',
                 dataKey,
                 recipientPublicKey: owner.contentPublicKey,
                 randomBytes: tweetnacl.randomBytes,
             });
             const earlyEnvelope = sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'task',
+                suite: 'legacy',
                 dataKey,
                 recipientPublicKey: early.contentPublicKey,
                 randomBytes: tweetnacl.randomBytes,
@@ -195,6 +199,8 @@ describe('Task server performance cost contracts (R2-BE-1, R2-BE-2, R2-BE-3)', (
         // Real-change control: committing the owed recipient key for one task removes it from owed.
         const first = createdTasks[0]!;
         const laterEnvelope = sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'task',
+            suite: 'legacy',
             dataKey: first.dataKey,
             recipientPublicKey: later.contentPublicKey,
             randomBytes: tweetnacl.randomBytes,
@@ -371,11 +377,15 @@ describe('Task server performance cost contracts (R2-BE-1, R2-BE-2, R2-BE-3)', (
         const e2eeTaskId = `commit-perf-${randomUUID()}`;
         const dataKey = tweetnacl.randomBytes(32);
         const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'task',
+            suite: 'legacy',
             dataKey,
             recipientPublicKey: owner.contentPublicKey,
             randomBytes: tweetnacl.randomBytes,
         });
         const viewerEnvelope = sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'task',
+            suite: 'legacy',
             dataKey,
             recipientPublicKey: viewer.contentPublicKey,
             randomBytes: tweetnacl.randomBytes,

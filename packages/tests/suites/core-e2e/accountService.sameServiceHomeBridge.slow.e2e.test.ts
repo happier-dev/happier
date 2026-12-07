@@ -115,6 +115,8 @@ describe('core e2e: existing Account signs in to its Account Service and reaches
         const metadata = JSON.stringify({ v: 1 });
         const dataEncryptionKey = mode === 'e2ee' && accountMachineKey
             ? Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'session',
+                suite: 'legacy',
                 dataKey: tweetnacl.randomBytes(32),
                 recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(accountMachineKey).publicKey,
                 randomBytes: (length) => tweetnacl.randomBytes(length),

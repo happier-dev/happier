@@ -91,6 +91,8 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
         const contentKey = tweetnacl.randomBytes(32);
         const privateKey = tweetnacl.randomBytes(32);
         const wrap = (key: Uint8Array) => privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'artifact',
+            suite: 'legacy',
             dataKey: key, recipientPublicKey: binding.contentPublicKey, randomBytes: tweetnacl.randomBytes,
         })));
         const encode = async (value: unknown, key: Uint8Array) => privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(value, key)));
@@ -122,6 +124,8 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
         const contentKey = tweetnacl.randomBytes(32);
         const privateKey = tweetnacl.randomBytes(32);
         const wrap = (key: Uint8Array, recipientPublicKey: Uint8Array) => privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'artifact',
+            suite: 'legacy',
             dataKey: key, recipientPublicKey, randomBytes: tweetnacl.randomBytes,
         })));
         const encode = async (value: unknown, key: Uint8Array) => privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(value, key)));
@@ -197,6 +201,8 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
         const encode = async (value: unknown, key: Uint8Array) => mode === 'plain' ? encodePlainArtifactStoredContent(value)
             : privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(value, key)));
         const wrap = (key: Uint8Array, recipientPublicKey: Uint8Array) => privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'artifact',
+            suite: 'legacy',
             dataKey: key, recipientPublicKey, randomBytes: tweetnacl.randomBytes,
         })));
         const ownerPrivateWrap = mode === 'e2ee' ? wrap(privateKey, owner.contentPublicKey!) : undefined;

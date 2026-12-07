@@ -15,7 +15,7 @@ const sessionKey = new Uint8Array(32).fill(41);
 const returnedRow = (servedKey: Uint8Array | null, metadata: string, metadataLayoutVersion = 1) => ({
   id: 'created', metadataLayoutVersion, metadata,
   dataEncryptionKey: servedKey
-    ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: servedKey, recipientPublicKey: holder.publicKey, randomBytes: getRandomBytes }))
+    ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: servedKey, recipientPublicKey: holder.publicKey, randomBytes: getRandomBytes }))
     : null,
 });
 

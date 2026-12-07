@@ -76,6 +76,8 @@ describe("Session data-key envelope full-page PATCH measurement (SQLite)", () =>
                 sessionId: session.id,
                 recipientAccountId: owner.id,
                 encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+                    purpose: 'session',
+                    suite: 'legacy',
                     dataKey,
                     recipientPublicKey: ownerContent.publicKey,
                     randomBytes: length => new Uint8Array(length).fill(17),
@@ -119,6 +121,8 @@ describe("Session data-key envelope full-page PATCH measurement (SQLite)", () =>
         const entries = recipients.map(recipient => ({
             recipientAccountId: recipient.id,
             encryptedDataKey: encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'session',
+                suite: 'legacy',
                 dataKey,
                 recipientPublicKey: recipient.content.publicKey,
                 randomBytes: length => tweetnacl.randomBytes(length),

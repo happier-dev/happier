@@ -85,7 +85,9 @@ function createEncryptedFixtureStorage(auth: TestSigningAuth | TestAuth) {
     mode: 'e2ee' as const,
     auth,
     credentials,
-    wrapDataKey: (dataKey: Uint8Array) => Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+    wrapDataKey: (dataKey: Uint8Array, purpose: 'machine' | 'session') => Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+      suite: 'legacy',
+      purpose,
       dataKey, recipientPublicKey, randomBytes,
     })).toString('base64'),
   };
@@ -205,7 +207,7 @@ export async function seedQaBedAccount(params: Readonly<{
         content = { metadata: encodePlainMachineStoredContent(machineMetadata), dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, compatibilityHeaders };
       } else {
         const dataKey = randomBytes(32);
-        content = { metadata: encryptDataKeyBase64(machineMetadata, dataKey), dataEncryptionKey: storage.wrapDataKey(dataKey) };
+        content = { metadata: encryptDataKeyBase64(machineMetadata, dataKey), dataEncryptionKey: storage.wrapDataKey(dataKey, 'machine') };
       }
       const registered = await registerMachineIdentity({ ...registration, ...content });
       if (registered.status !== 200) throw new QaBedSeedError('machine_registration', registered.status);
@@ -236,7 +238,7 @@ export async function seedQaBedAccount(params: Readonly<{
         const dataKey = randomBytes(32);
         const created = await createSessionWithCiphertexts({
           baseUrl, token: auth.token, tag, metadataCiphertextBase64: encryptDataKeyBase64(metadata, dataKey),
-          dataEncryptionKeyBase64: storage.wrapDataKey(dataKey), agentStateCiphertextBase64: encryptDataKeyBase64(agentState, dataKey),
+          dataEncryptionKeyBase64: storage.wrapDataKey(dataKey, 'session'), agentStateCiphertextBase64: encryptDataKeyBase64(agentState, dataKey),
         });
         sessionId = created.sessionId;
         encodeMessage = (value) => ({ t: 'encrypted', c: encryptDataKeyBase64(value, dataKey) });

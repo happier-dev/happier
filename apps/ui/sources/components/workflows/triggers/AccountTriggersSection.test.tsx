@@ -203,7 +203,7 @@ beforeEach(async () => {
     storage.getState().applySettingsForScope({ serverId, accountId: 'account-a' }, settingsDefaults, 0);
     // This plain Account retains predecessor Session keys as history, not active Account authority.
     const encryption = await createEncryptionFromAuthCredentials(credentials);
-    const encryptedKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: new Uint8Array(32).fill(9),
+    const encryptedKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy', dataKey: new Uint8Array(32).fill(9),
         recipientPublicKey: encryption.contentDataKey, randomBytes: length => new Uint8Array(length).fill(3) }), 'base64');
     home.answer(serverId, '/v2/sessions/session-old', { body: { session: { id: 'session-old', seq: 1,
         createdAt: 1, updatedAt: 1, active: false, activeAt: 1, encryptionMode: 'e2ee', metadata: 'encrypted-metadata',

@@ -173,6 +173,8 @@ describe("protected Session share", () => {
                 where: { sessionId_recipientAccountId: { sessionId: session.id, recipientAccountId: recipient.id } },
             });
             const v0 = sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'session',
+                suite: 'legacy',
                 recipientPublicKey: legacyContentPublicKey, dataKey: ownerOpenedKey, randomBytes: tweetnacl.randomBytes,
             });
             const predecessor = await post("set", { ...grant, accountEnvelopeInput: { v: 1, encryptedDataKey: encodeBase64(v0, "base64") } });
@@ -211,6 +213,8 @@ describe("protected Session share", () => {
                 encryptionMode: "e2ee", currentStorageState: "hosted",
             } });
             const predecessorOwnerEnvelope = sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'session',
+                suite: 'legacy',
                 dataKey, recipientPublicKey: ownerClassicalKeys.publicKey, randomBytes,
             });
             expect(await inTx(tx => writeSessionDataKeyEnvelopeInTx(tx, {
@@ -310,12 +314,13 @@ describe("protected Session share", () => {
             await expect(retiredKv.seal(payload)).rejects.toMatchObject({ code: "re_link_required" });
             await expect(retiredKv.sealEncrypted(payload)).rejects.toMatchObject({ code: "re_link_required" });
             const ownerArtifactKey = randomBytes(32);
-            const staleArtifactWrap = sealEncryptedDataKeyEnvelopeV1({ dataKey: ownerArtifactKey,
+            const staleArtifactWrap = sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: ownerArtifactKey,
                 recipientPublicKey: legacyContentPublicKey, randomBytes });
             const currentArtifactWrap = sealEncryptedDataKeyEnvelopeV1({ suite: "self", purpose: "artifact", dataKey: ownerArtifactKey,
                 contentRoot: rotatedContentRoot, randomBytes });
             const ownerProvenanceKey = randomBytes(32);
-            const staleProvenanceWrap = sealEncryptedDataKeyEnvelopeV1({ dataKey: ownerProvenanceKey,
+            const staleProvenanceWrap = sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy',
+                purpose: 'artifact-provenance', dataKey: ownerProvenanceKey,
                 recipientPublicKey: legacyContentPublicKey, randomBytes });
             const sealProvenance = (artifactId: string, bodyVersion: number) => sealSessionDataKeyBundleV0({
                 v: 1, artifactId, bodyVersion, provenance: { savedBy: { kind: "person", accountId: recipient.id } },
@@ -384,7 +389,7 @@ describe("protected Session share", () => {
                 ...createSignedAccountContentBinding(discussionOwnerKeys.publicKey) } });
             await db.userRelationship.create({ data: { fromUserId: discussionOwner.id, toUserId: recipient.id, status: "friend" } });
             const encodeRecipientKey = (recipientPublicKey: Uint8Array) =>
-                encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey, randomBytes }));
+                encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey, recipientPublicKey, randomBytes }));
             const admission = await inTx(tx => validateInitialDiscussionGrantsInTx(tx, {
                 actorAccountId: discussionOwner.id, authentication: createPresentUserSessionAccessAuthentication(),
                 request: {
@@ -576,6 +581,8 @@ describe("protected Session share", () => {
             }))).toEqual(v0);
 
             const machineOwnerEnvelope = new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'session',
+                suite: 'legacy',
                 dataKey, recipientPublicKey: ownerClassicalKeys.publicKey, randomBytes,
             }));
             const machine = await db.machine.create({ data: {
@@ -651,7 +658,7 @@ describe("protected Session share", () => {
                 keyEnvelopes: [{
                     recipientAccountId: recipient.id,
                     recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(legacyContentPublicKey),
-                    encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: legacyContentPublicKey, randomBytes }),
+                    encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey, recipientPublicKey: legacyContentPublicKey, randomBytes }),
                 }],
             }));
             expect.soft(secretGrant).toEqual({ ok: false, error: "invalid_resource" });

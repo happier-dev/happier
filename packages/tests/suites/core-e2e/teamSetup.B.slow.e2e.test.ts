@@ -523,7 +523,7 @@ it('TS.B.environment: two opted-in worktrees receive distinct retained ports and
     const token = starter.credentials.token;
     const encryption = starter.credentials.encryption;
     if (encryption.type !== 'dataKey') throw new Error('B encrypted census requires the fixture Account data key');
-    const wrap = (dataKey: Uint8Array) => Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+    const wrap = (dataKey: Uint8Array, purpose: 'machine' | 'session') => Buffer.from(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose, dataKey,
         recipientPublicKey: encryption.publicKey,
         randomBytes: length => new Uint8Array(randomBytes(length)),
     })).toString('base64');
@@ -533,7 +533,7 @@ it('TS.B.environment: two opted-in worktrees receive distinct retained ports and
             const created = await registerMachineIdentity({ baseUrl, token,
                 metadata: encryptDataKeyBase64({ host: `unrelated-${index}`, platform: 'linux',
                     homeDir: '/home/test', happyHomeDir: '/home/test/.happier', happyCliVersion: 'test' }, dataKey),
-                dataEncryptionKey: wrap(dataKey) });
+                dataEncryptionKey: wrap(dataKey, 'machine') });
             expect(created.status).toBe(200);
             return created.machineId;
         });
@@ -542,7 +542,7 @@ it('TS.B.environment: two opted-in worktrees receive distinct retained ports and
         return createSessionWithCiphertexts({ baseUrl, token,
             metadataCiphertextBase64: encryptDataKeyBase64({ path: `/home/test/unrelated-${index}`,
                 machineId: unrelatedMachines[index % unrelatedMachines.length], host: 'unrelated', flavor: 'claude' }, dataKey),
-            dataEncryptionKeyBase64: wrap(dataKey),
+            dataEncryptionKeyBase64: wrap(dataKey, 'session'),
             agentStateCiphertextBase64: encryptDataKeyBase64({ requests: {}, completedRequests: {} }, dataKey) });
     });
     await Promise.all(workspaces.map(workspace => start(workspace)));

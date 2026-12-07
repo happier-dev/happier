@@ -49,7 +49,7 @@ describe.runIf(process.platform === 'linux')('cold Tailscale setup credential br
       const encryption = fixture.credentials.encryption;
       if (mode === 'e2ee' && encryption?.type !== 'dataKey') throw new Error('Expected receiver content custody');
       const recipientEnvelope = mode === 'e2ee' && encryption?.type === 'dataKey' ? {
-        encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey: resourceDataKey,
+        encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: resourceDataKey,
           recipientPublicKey: encryption.publicKey, randomBytes })).toString('base64'),
         recipientContentPublicKeyFingerprint: 'receiver-content-fingerprint',
       } : null;

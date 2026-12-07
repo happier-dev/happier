@@ -731,7 +731,7 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
         ] });
         const dataKey = tweetnacl.randomBytes(32);
         const encryptionFields = { accountEncryptionMode: mode, dataEncryptionKey: mode === "e2ee"
-            ? encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: ownerContent.publicKey, randomBytes: tweetnacl.randomBytes })))
+            ? encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey, recipientPublicKey: ownerContent.publicKey, randomBytes: tweetnacl.randomBytes })))
             : null };
         const created = await inTx((tx) => createOrRejoinLayout1SessionByTagInTx(tx, prepared({
             ...encryptionFields,
@@ -947,6 +947,8 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
             tag,
             accountEncryptionMode: "e2ee",
             dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'session',
+                suite: 'legacy',
                 dataKey: tweetnacl.randomBytes(32),
                 recipientPublicKey: content.publicKey,
                 randomBytes: (length) => tweetnacl.randomBytes(length),
@@ -1165,6 +1167,8 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
                     tag: `e2ee-publication-failure-${entry}`,
                     accountEncryptionMode: "e2ee",
                     dataEncryptionKey: encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+                        purpose: 'session',
+                        suite: 'legacy',
                         dataKey: tweetnacl.randomBytes(32),
                         recipientPublicKey: content.publicKey,
                         randomBytes: tweetnacl.randomBytes,

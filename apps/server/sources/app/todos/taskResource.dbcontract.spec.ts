@@ -217,7 +217,7 @@ describe('Task resource HTTP authority (native database)', () => {
         const dataKey = tweetnacl.randomBytes(32);
         for (const [account, binding] of [[owner, ownerBinding], [ready, readyBinding], [rotated, rotatedBinding]] as const) {
             await db.taskKeyEnvelope.create({ data: { taskId: row.id, recipientAccountId: account.id,
-                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: binding.contentPublicKey, randomBytes: tweetnacl.randomBytes }),
+                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'task', suite: 'legacy', dataKey, recipientPublicKey: binding.contentPublicKey, randomBytes: tweetnacl.randomBytes }),
                 recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(binding.contentPublicKey) } });
         }
         await db.account.update({ where: { id: rotated.id }, data: createSignedAccountContentBinding() });
@@ -332,7 +332,7 @@ describe('Task resource HTTP authority (native database)', () => {
         const row = await db.userKVStore.create({ data: { accountId: owner.id, key: `todo.${taskId}`, value: new TextEncoder().encode(JSON.stringify(personal)), version: 2 } });
         const key = tweetnacl.randomBytes(32);
         const envelope = (recipientAccountId: string, binding: typeof ownerBinding) => ({ recipientAccountId,
-            encryptedDataKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: key, recipientPublicKey: binding.contentPublicKey, randomBytes: tweetnacl.randomBytes })),
+            encryptedDataKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'task', suite: 'legacy', dataKey: key, recipientPublicKey: binding.contentPublicKey, randomBytes: tweetnacl.randomBytes })),
             recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(binding.contentPublicKey) });
         const ownerEnvelope = envelope(owner.id, ownerBinding);
         const readerEnvelope = envelope(reader.id, readerBinding);

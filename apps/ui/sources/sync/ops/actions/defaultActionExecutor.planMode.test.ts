@@ -328,7 +328,7 @@ describe('default Action executor mode and catalog contracts', () => {
       await encryption.initializeSessions(new Map([[sessionId, dataKey]]));
       if (typeof initialRow.metadata !== 'string' || initialRow.ownerMetadata?.t !== 'plain') throw new Error('Invalid encrypted intent fixture');
       initialRow = SessionCurrentProjectionRecordV1Schema.parse({ ...initialRow, encryptionMode: 'e2ee',
-        dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes })),
+        dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey, recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes })),
         metadata: await encryption.getSessionEncryption(sessionId)!.encryptRaw(JSON.parse(initialRow.metadata)),
         ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'dataKey', machineKey: keys.secretKey },
           ownerMetadata: initialRow.ownerMetadata.v, randomBytes: nacl.randomBytes }),

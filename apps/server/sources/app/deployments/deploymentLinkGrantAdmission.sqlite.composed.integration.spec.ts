@@ -140,6 +140,7 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
                 header: new Uint8Array(header),
                 body: new Uint8Array(body),
                 dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+                    purpose: 'artifact', suite: 'legacy',
                     dataKey,
                     recipientPublicKey: owner.publicKey,
                     randomBytes: tweetnacl.randomBytes,
@@ -2312,6 +2313,8 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
                         keyEnvelope: {
                             recipientAccountId: outsider.id,
                             encryptedDataKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                                suite: 'legacy',
+                                purpose: 'artifact',
                                 dataKey: primary.linkContent.dataKey,
                                 recipientPublicKey: outsider.publicKey,
                                 randomBytes: tweetnacl.randomBytes,
@@ -2364,6 +2367,8 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
                         header: new Uint8Array(await sealSessionDataKeyBundleV0({ v: 1 }, unclassifiedKey)),
                         body: new Uint8Array(await sealSessionDataKeyBundleV0({ v: 1 }, unclassifiedKey)),
                         dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+                            suite: 'legacy',
+                            purpose: 'artifact',
                             dataKey: unclassifiedKey,
                             recipientPublicKey: owner.publicKey,
                             randomBytes: tweetnacl.randomBytes,

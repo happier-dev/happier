@@ -548,6 +548,8 @@ describe('happier resume', () => {
 
       const sessionEncryptionKey = new Uint8Array(32).fill(5);
       const envelope = sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'session',
+        suite: 'legacy',
         dataKey: sessionEncryptionKey,
         recipientPublicKey: publicKey,
         randomBytes: deterministicRandomBytesFactory(),

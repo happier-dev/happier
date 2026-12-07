@@ -75,7 +75,7 @@ export async function createResourceDataKey(params: Readonly<{
     ? withResourceContentRoot(encryption, contentRoot => sealEncryptedDataKeyEnvelopeV1({
       suite: 'self', purpose: selfPurpose, dataKey, contentRoot, randomBytes: getRandomBytes,
     }))
-    : sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: publicKey, randomBytes: getRandomBytes });
+    : sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', dataKey, recipientPublicKey: publicKey, randomBytes: getRandomBytes });
   return { mode: 'e2ee', dataKey, dataEncryptionKey: encodeBase64(envelope, 'base64') };
 }
 

@@ -33,6 +33,8 @@ function recipient(accountId: string, keyByte: number) {
   const secretKey = new Uint8Array(32).fill(keyByte);
   const publicKey = tweetnacl.box.keyPair.fromSecretKey(secretKey).publicKey;
   const encryptedDataKey = sealEncryptedDataKeyEnvelopeV1({
+    purpose: 'private-label',
+    suite: 'legacy',
     dataKey: new Uint8Array(32).fill(4),
     recipientPublicKey: publicKey,
     randomBytes: deterministicRandomBytesFactory(),

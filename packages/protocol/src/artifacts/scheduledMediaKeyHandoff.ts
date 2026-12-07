@@ -69,7 +69,7 @@ export function prepareScheduledMediaKeyHandoff(input: Readonly<{
       blobId: blob.data.blobId, recipientKeyId: input.recipient.recipientKeyId, provider: request.provider };
   return ScheduledArtifactKeyHandoffSchema.parse({
     binding,
-    keyEnvelope: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+    keyEnvelope: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
       recipientPublicKey: publicKey, randomBytes: input.randomBytes })),
     bindingTag: computeScheduledArtifactBindingTag(dataKey, binding),
   });

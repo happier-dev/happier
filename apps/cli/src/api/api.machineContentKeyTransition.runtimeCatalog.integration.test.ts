@@ -17,7 +17,7 @@ describe('ApiClient Machine content-key preparation', () => {
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
     const row = { id: 'withheld', storageMode: 'e2ee', metadata: null, metadataVersion: 0,
       daemonState: null, daemonStateVersion: 0, dataEncryptionKey: keyKind === 'legacy' ? null
-        : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: new Uint8Array(32).fill(31), recipientPublicKey: publicKey, randomBytes: getRandomBytes })) };
+        : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: new Uint8Array(32).fill(31), recipientPublicKey: publicKey, randomBytes: getRandomBytes })) };
     const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => url.endsWith('/v1/machines/withheld')
       ? { status: 200, data: { machine: row } } : { status: 200, data: { mode: 'e2ee', updatedAt: 1 } });
     const post = vi.spyOn(axios, 'post').mockRejectedValue(new Error('Unexpected transition'));
@@ -76,7 +76,7 @@ describe('ApiClient Machine content-key preparation', () => {
     const completeMetadata = { ...metadata, legacyExtension: { preserve: 'entire old blob' } };
     const daemonState = { status: 'running', pid: 42 };
     let row = { id: 'legacy-machine', storageMode: 'e2ee' as const,
-      dataEncryptionKey: type === 'legacy' ? null : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: machineKey, recipientPublicKey: publicKey, randomBytes: getRandomBytes })),
+      dataEncryptionKey: type === 'legacy' ? null : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey, recipientPublicKey: publicKey, randomBytes: getRandomBytes })),
       metadata: encodeBase64(encrypt(oldKey, type, completeMetadata)), metadataVersion: 4,
       daemonState: encodeBase64(encrypt(oldKey, type, daemonState)), daemonStateVersion: 3 };
     const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => url.endsWith('/v1/machines/legacy-machine')

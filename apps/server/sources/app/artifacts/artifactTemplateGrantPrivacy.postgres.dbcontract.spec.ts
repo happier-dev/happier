@@ -30,6 +30,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('T
         const peer = await account();
         const dataKey = tweetnacl.randomBytes(32);
         const seal = (publicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'artifact',
+            suite: 'legacy',
             dataKey, recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes,
         }));
         const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id,

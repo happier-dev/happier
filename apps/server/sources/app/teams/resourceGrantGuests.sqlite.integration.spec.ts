@@ -55,7 +55,7 @@ describe('Team guests at real resource routes (SQLite, real bearer authenticatio
         const dataKey = tweetnacl.randomBytes(32);
         const wrap = (recipient: typeof owner) => {
             if (!recipient.contentPublicKey) throw new Error('Encrypted fixture requires a verified content key');
-            return privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+            return privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: kind, suite: 'legacy', dataKey,
                 recipientPublicKey: recipient.contentPublicKey, randomBytes: tweetnacl.randomBytes }));
         };
         const ownerEnvelope = encrypted ? wrap(owner) : ARTIFACT_PLAIN_DATA_KEY_MARKER;

@@ -239,7 +239,7 @@ describe('ApiMachineClient updates', () => {
     const key = new Uint8Array(32).fill(41);
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature`;
     const credential = { token, encryption: { type: 'dataKey' as const, publicKey: holder.publicKey, machineKey: holder.secretKey } };
-    const caller = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: key, recipientPublicKey: holder.publicKey, randomBytes: getRandomBytes }));
+    const caller = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key, recipientPublicKey: holder.publicKey, randomBytes: getRandomBytes }));
     const fingerprint = computeContentPublicKeyFingerprint(recipient.publicKey);
     let delivered: Uint8Array | null = null;
     let teamJoined = false;
@@ -523,7 +523,7 @@ describe('ApiMachineClient updates', () => {
     const key = new Uint8Array(32).fill(43);
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature`;
     const credential = { token, encryption: { type: 'dataKey' as const, publicKey: holder.publicKey, machineKey: holder.secretKey } };
-    const caller = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: key, recipientPublicKey: holder.publicKey, randomBytes: getRandomBytes }));
+    const caller = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key, recipientPublicKey: holder.publicKey, randomBytes: getRandomBytes }));
     const metadata = encodeBase64(encrypt(key, 'dataKey', { host: 'bob', platform: 'linux', happyCliVersion: '0.3', homeDir: '/home/bob', happyHomeDir: '/home/bob/.happier' }));
     let ownWriteCommitted = false;
     const ownEnvelopeReads: string[] = [];
@@ -599,7 +599,7 @@ describe('ApiMachineClient updates', () => {
     const key = new Uint8Array(32).fill(47);
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'carol' })).toString('base64url')}.signature`;
     const credential = { token, encryption: { type: 'dataKey' as const, publicKey: holder.publicKey, machineKey: holder.secretKey } };
-    const caller = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: key, recipientPublicKey: holder.publicKey, randomBytes: getRandomBytes }));
+    const caller = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key, recipientPublicKey: holder.publicKey, randomBytes: getRandomBytes }));
     const metadata = encodeBase64(encrypt(key, 'dataKey', { host: 'carol', platform: 'linux', happyCliVersion: '0.3', homeDir: '/home/carol', happyHomeDir: '/home/carol/.happier' }));
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({
       features: {}, capabilities: { serverIdentity: { serverIdentityId: 'fixture-home' } },
@@ -725,7 +725,7 @@ describe('ApiMachineClient updates', () => {
     const key = new Uint8Array(32).fill(53);
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'alice' })).toString('base64url')}.signature`;
     const credential = { token, encryption: { type: 'dataKey' as const, publicKey: owner.publicKey, machineKey: owner.secretKey } };
-    const sealToOwner = (dataKey: Uint8Array) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: owner.publicKey, randomBytes: getRandomBytes }));
+    const sealToOwner = (dataKey: Uint8Array) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: owner.publicKey, randomBytes: getRandomBytes }));
     const ownerEnvelope = sealToOwner(key);
     const servedRow = serveSessionRow(key);
     const openedOwnerMetadata = createSessionOwnerMetadataV1({ metadata: { path: '/work', host: 'alice' } });
@@ -846,7 +846,7 @@ describe('ApiMachineClient updates', () => {
     const key = new Uint8Array(32).fill(19);
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(accountKey).publicKey;
     const row = { id: 'machine-1', storageMode: 'e2ee',
-      dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: key,
+      dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key,
         recipientPublicKey: publicKey, randomBytes: getRandomBytes })),
       metadata: null, metadataVersion: 1, daemonState: null, daemonStateVersion: 0 };
     let readFailure: typeof failure | null = null;
@@ -858,7 +858,7 @@ describe('ApiMachineClient updates', () => {
           { status: 503, statusText: 'Service Unavailable', data: {}, headers: {}, config: { headers: new axios.AxiosHeaders() } });
         if (readFailure === 'network') throw new axios.AxiosError('Connection reset', 'ECONNRESET');
         return { status: 200, data: { machine: readFailure === 'unopenable-key' ? { ...row,
-          dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: new Uint8Array(32).fill(29),
+          dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: new Uint8Array(32).fill(29),
             recipientPublicKey: tweetnacl.box.keyPair().publicKey, randomBytes: getRandomBytes })),
           metadataVersion: 2 } : row } };
       }
@@ -909,7 +909,7 @@ describe('ApiMachineClient updates', () => {
     const oldKey = new Uint8Array(32).fill(19);
     const currentKey = new Uint8Array(32).fill(29);
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(accountKey).publicKey;
-    const envelope = (key: Uint8Array) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: key,
+    const envelope = (key: Uint8Array) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key,
       recipientPublicKey: publicKey, randomBytes: getRandomBytes }));
     const metadata = { host: 'old', homeDir: '/home/owner', platform: 'linux', happyCliVersion: 'test', happyHomeDir: '/home/owner/.happier' };
     let row = { id: 'machine-1', storageMode: 'e2ee', dataEncryptionKey: envelope(oldKey),
@@ -1042,6 +1042,8 @@ describe('ApiMachineClient updates', () => {
     const key = new Uint8Array(32).fill(61);
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(accountKey).publicKey;
     const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: key, recipientPublicKey: publicKey, randomBytes: getRandomBytes,
     }));
     const metadata = { host: 'startup', homeDir: '/home/owner', platform: 'linux',
@@ -1219,7 +1221,7 @@ describe('ApiMachineClient updates', () => {
     const accountKey = new Uint8Array(32).fill(11);
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(accountKey).publicKey;
     const row = { id: 'machine-1', storageMode: 'e2ee',
-      dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: key,
+      dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key,
         recipientPublicKey: publicKey, randomBytes: getRandomBytes })),
       metadata: encodeBase64(encrypt(key, 'dataKey', metadata)), metadataVersion: 1,
       daemonState: null, daemonStateVersion: 0 };

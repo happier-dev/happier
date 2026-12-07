@@ -32,6 +32,8 @@ describe('happier session run stream-* (integration)', () => {
     const machineKeySeed = new Uint8Array(32).fill(8);
     const recipientPublicKey = deriveBoxPublicKeyFromSeed(machineKeySeed);
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey: dek,
       recipientPublicKey,
       randomBytes: (length) => new Uint8Array(length).fill(5),

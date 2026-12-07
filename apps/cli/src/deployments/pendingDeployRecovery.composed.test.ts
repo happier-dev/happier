@@ -155,7 +155,7 @@ it.each([
     installationId = fixture.installation.installationId;
     if (mode === 'e2ee') {
         if (fixture.credentials.encryption?.type !== 'dataKey') throw new Error('Expected requester encryption material');
-        dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: resourceKey,
+        dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: resourceKey,
             recipientPublicKey: fixture.credentials.encryption.publicKey, randomBytes: length => new Uint8Array(length).fill(17) }));
     }
     const fresh = await fixture.prepareRoot();

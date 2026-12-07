@@ -61,7 +61,7 @@ describe("machinesRoutes (AccountChange integration)", () => {
 
     it("delivers compact revoked census rows while exact reads and incumbent clients retain full rows", async () => {
         const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
-        const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+        const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
             recipientPublicKey: account.contentPublicKey!, randomBytes: tweetnacl.randomBytes });
         const presenceTransitions = { v: 1, revision: 2, online: { revision: 1, occurredAt: 100 }, offline: { revision: 2, occurredAt: 200 } };
         const content = {
@@ -163,7 +163,7 @@ describe("machinesRoutes (AccountChange integration)", () => {
     it("compacts offline state on the opted-in roster without changing exact reads or incumbent clients", async () => {
         const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
         const key = tweetnacl.randomBytes(tweetnacl.secretbox.keyLength);
-        const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ dataKey: key,
+        const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key,
             recipientPublicKey: account.contentPublicKey!, randomBytes: tweetnacl.randomBytes });
         const activeAt = new Date("2026-12-01T10:00:00Z");
         const seal = (bytes: number) => {

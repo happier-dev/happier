@@ -37,7 +37,7 @@ it.each(['plain', 'e2ee', 'unavailable'] as const)('opens %s recipient labels be
   const stored = mode === 'plain' ? sealPrivateLabelV1({ mode, binding, value: 'Shared cloud' })
     : sealPrivateLabelV1({ mode: 'e2ee', binding, value: 'Shared cloud', dataKey,
       recipients: [{ accountId: 'recipient', envelope: {
-        encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: publicKey,
+        encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'private-label', suite: 'legacy', dataKey, recipientPublicKey: publicKey,
           randomBytes: length => new Uint8Array(length).fill(17) })),
         recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey),
       } }], randomBytes: length => new Uint8Array(length).fill(19) });

@@ -258,6 +258,8 @@ describe('socket update handling cursor isolation', () => {
         const metadata = { path: '/shared', host: 'shared-host', name: 'Shared session' };
         const ciphertext = await writer.getSessionEncryption(sessionId)!.encryptRaw(metadata);
         const envelope = sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey: sessionKey,
             recipientPublicKey: encryption.contentDataKey,
             randomBytes: (length) => new Uint8Array(length).fill(3),
@@ -328,6 +330,8 @@ describe('socket update handling cursor isolation', () => {
         const metadataCiphertext = await writer.getSessionEncryption('s_new')!.encryptRaw(metadata);
         const agentStateCiphertext = await writer.getSessionEncryption('s_new')!.encryptRaw({});
         const envelope = sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey: sessionDataKey,
             recipientPublicKey: encryption.contentDataKey,
             randomBytes: (length) => new Uint8Array(length).fill(3),

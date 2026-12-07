@@ -195,7 +195,7 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
   }) : undefined;
   const machine: Machine = { id: machineId, ...(encryptionMode === 'plain' ? { encryptionMode } : {
     encryptionMode, encryptionKey: new Uint8Array(32).fill(7), encryptionVariant: 'dataKey',
-    dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey: new Uint8Array(32).fill(7),
+    dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: new Uint8Array(32).fill(7),
       recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(accountMachineKey).publicKey, randomBytes })).toString('base64'),
   }), metadata: {
     host: 'worker', platform: 'linux', happyCliVersion: 'dev', homeDir: directory, happyHomeDir: configuration.happyHomeDir,

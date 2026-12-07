@@ -15,6 +15,8 @@ describe('Machine whole-content transition seam', () => {
   });
   it('projects stored row additions but closes transition authority and preserves null state', () => {
     const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: new Uint8Array(32).fill(7), recipientPublicKey: deriveBoxPublicKeyFromSeed(new Uint8Array(32).fill(11)),
       randomBytes: (length) => new Uint8Array(length).fill(13),
     }));

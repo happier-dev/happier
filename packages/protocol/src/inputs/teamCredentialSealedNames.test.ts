@@ -49,7 +49,7 @@ const dataKey = new Uint8Array(32).fill(7);
 function encryptedName(id: string): PrivateLabelReadV1 {
   return projectPrivateLabelForRecipientV1({ stored: sealPrivateLabelV1({ mode: 'e2ee',
     binding: { entity: 'team_credential_resource', field: 'displayName', id }, value: `${id} account`,
-    dataKey, recipients: [{ accountId: 'viewer', envelope: { encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(9)).publicKey, randomBytes: length => new Uint8Array(length).fill(5) })), recipientContentPublicKeyFingerprint: `content-public-key-sha256:${'a'.repeat(64)}` } }], randomBytes: length => new Uint8Array(length).fill(3) }), recipientAccountId: 'viewer' });
+    dataKey, recipients: [{ accountId: 'viewer', envelope: { encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey, recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(9)).publicKey, randomBytes: length => new Uint8Array(length).fill(5) })), recipientContentPublicKeyFingerprint: `content-public-key-sha256:${'a'.repeat(64)}` } }], randomBytes: length => new Uint8Array(length).fill(3) }), recipientAccountId: 'viewer' });
 }
 // A keyholding host delegates to the actual cipher owner; HTTP and daemon RPC are the only faked boundaries.
 import { createCliPrivateLabelActionOpener } from '../../../../apps/cli/src/api/privateLabels.js';

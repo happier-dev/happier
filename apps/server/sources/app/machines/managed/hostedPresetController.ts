@@ -242,7 +242,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
             const cipher = createCipheriv('aes-256-gcm', dataKey, nonce);
             const ciphertext = Buffer.concat([cipher.update(serializeSessionDataKeyValue(initialMetadata), 'utf8'), cipher.final()]);
             metadata = encodeBase64(packSessionDataKeyBundle({ nonce, ciphertext, authTag: cipher.getAuthTag(), version: 0 }));
-            dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: currentness.currentness.contentPublicKey, randomBytes });
+            dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: currentness.currentness.contentPublicKey, randomBytes });
         } finally {
             dataKey.fill(0);
         }

@@ -61,8 +61,12 @@ function harness(options: Readonly<{
   const ownerWitness = ownerMaterial ? { mode: 'e2ee' as const, version: 8, contentKeyFingerprint: ownerMaterial.contentPublicKeyFingerprint }
     : { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
   const ownerKeyEnvelope = ownerMachineKey && runDataKey ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+    purpose: 'workflow-run',
+    suite: 'legacy',
     dataKey: runDataKey, recipientPublicKey: x25519.getPublicKey(ownerMachineKey), randomBytes })) : null;
   const callerKeyEnvelope = callerMachineKey && runDataKey ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+    purpose: 'workflow-run',
+    suite: 'legacy',
     dataKey: runDataKey, recipientPublicKey: x25519.getPublicKey(callerMachineKey), randomBytes })) : null;
   const definition = options.definition ?? program;
   const run = WorkflowRunSummaryV1Schema.parse({ sourceArtifactId: null, ownerAccountId: 'account-1', visibleTeamId: null, id: runId, origin: { kind: 'direct' }, state: 'waiting_for_review', revision: 7,

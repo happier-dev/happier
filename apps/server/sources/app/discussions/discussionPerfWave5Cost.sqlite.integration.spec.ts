@@ -223,6 +223,8 @@ describe("Discussion Wave 5 performance cost contracts (W5-LOCAL-2, W5-LOCAL-5, 
         await makeShareEligibleForTest(owner.id, participants.map(p => p.id));
 
         const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'discussion',
+            suite: 'legacy',
             dataKey,
             recipientPublicKey: ownerKeys.publicKey,
             randomBytes: tweetnacl.randomBytes,
@@ -230,6 +232,8 @@ describe("Discussion Wave 5 performance cost contracts (W5-LOCAL-2, W5-LOCAL-5, 
         const recipientKeyEnvelopes = participants.map(p => ({
             recipientAccountId: p.id,
             encryptedDataKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'discussion',
+                suite: 'legacy',
                 dataKey,
                 recipientPublicKey: p.publicKey,
                 randomBytes: tweetnacl.randomBytes,

@@ -1579,6 +1579,8 @@ describe('runtime provider services', () => {
         storedContent: resource.storedContent,
         recipientEnvelope: {
           encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'saved-secret',
+            suite: 'legacy',
             dataKey: resourceDataKey, recipientPublicKey: publicKey,
             randomBytes: length => new Uint8Array(length).fill(13),
           })).toString('base64'),

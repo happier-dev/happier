@@ -134,11 +134,15 @@ describe("Membership history envelope 10k measurement (SQLite)", () => {
         }))).map(data => ({ ...data, principalKind: 'team' as const })) });
         const dataKey = new Uint8Array(32).fill(73);
         const managerEnvelope = sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey,
             recipientPublicKey: managerContent.publicKey,
             randomBytes: length => new Uint8Array(length).fill(17),
         });
         targetEnvelope = Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey,
             recipientPublicKey: targetContent.publicKey,
             randomBytes: length => new Uint8Array(length).fill(29),

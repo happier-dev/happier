@@ -133,6 +133,8 @@ describe("active Account migration of current Workflow content (real SQLite)", (
             recipientAccountId: account.id,
             recipientContentPublicKeyFingerprint: verifiedBinding.contentPublicKeyFingerprint,
             encryptedDataKey: privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'workflow-run',
+                suite: 'legacy',
                 dataKey: runDataKey, recipientPublicKey: keyPair.publicKey, randomBytes: tweetnacl.randomBytes,
             }))),
         };

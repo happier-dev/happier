@@ -34,6 +34,8 @@ describe('Template grant privacy through Artifact HTTP (real SQLite)', () => {
         })) });
         const dataKey = tweetnacl.randomBytes(32);
         const seal = (publicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'artifact',
+            suite: 'legacy',
             dataKey, recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes,
         }));
         const header = mode === 'plain' ? privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'bot_template.v1' }))

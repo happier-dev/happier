@@ -294,6 +294,8 @@ describe('core e2e: simulator relay RPC and production UI ingestion (L6 transpor
     const machineDataKey = new Uint8Array(randomBytes(32));
     const accountContentPublicKey = tweetnacl.box.keyPair.fromSecretKey(auth.accountMachineKey).publicKey;
     const dataEncryptionKey = toBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: machineDataKey,
       recipientPublicKey: accountContentPublicKey,
       randomBytes,

@@ -393,6 +393,8 @@ describe('buildUpdatedSessionFromSocketUpdate (plaintext)', () => {
     const encryption = await Encryption.create(new Uint8Array(32).fill(7));
     const otherRecipient = await Encryption.create(new Uint8Array(32).fill(8));
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey: new Uint8Array(32).fill(9),
       recipientPublicKey: otherRecipient.contentDataKey,
       randomBytes: (length) => new Uint8Array(length).fill(3),

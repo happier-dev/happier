@@ -242,7 +242,7 @@ describe('Memory decision source disclosure at the Artifact HTTP boundary', () =
         const id = randomUUID();
         const header = privacyKit.encodeBase64(new TextEncoder().encode('opaque-header'));
         const body = privacyKit.encodeBase64(new TextEncoder().encode('opaque-decision-body'));
-        const dataEncryptionKey = privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+        const dataEncryptionKey = privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
             recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes })));
         await withAuthenticatedTestApp(artifactsRoutes, async app => {
             const response = await app.inject({ method: 'POST', url: memoryDecisionCreateUrl, headers: { ...protocolHeaders, 'x-test-user-id': owner.id },

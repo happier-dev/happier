@@ -82,7 +82,7 @@ async function pickerHome(options: Readonly<{ query?: 'loading' | 'error'; prepa
         metadata: await sourceReader.encryptRaw(JSON.parse(sourceBase.metadata)),
         ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: sourceBase.ownerMetadata.v,
             material: { type: 'legacy', secret }, randomBytes: length => new Uint8Array(length).fill(4) }),
-        dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: sourceKey,
+        dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sourceKey,
             recipientPublicKey: encryption.contentDataKey, randomBytes: length => new Uint8Array(length).fill(3) })),
     });
     const destinationBase = createPlainSessionCurrentProjectionRecordFixture({ id: 'destination-a', active: true,

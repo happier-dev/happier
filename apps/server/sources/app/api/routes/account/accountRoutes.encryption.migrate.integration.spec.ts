@@ -1821,6 +1821,8 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             envelope: {
                 encryptedDataKey: privacyKit.encodeBase64(
                     sealEncryptedDataKeyEnvelopeV1({
+                        purpose: 'saved-secret',
+                        suite: 'legacy',
                         dataKey: tweetnacl.randomBytes(32),
                         recipientPublicKey: contentBinding.contentPublicKey,
                         randomBytes: tweetnacl.randomBytes,
@@ -3908,6 +3910,8 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             envelope: {
                 encryptedDataKey: privacyKit.encodeBase64(
                     sealEncryptedDataKeyEnvelopeV1({
+                        purpose: 'machine',
+                        suite: 'legacy',
                         dataKey: tweetnacl.randomBytes(32),
                         recipientPublicKey: contentBinding.contentPublicKeyBytes,
                         randomBytes: tweetnacl.randomBytes,

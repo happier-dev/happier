@@ -318,6 +318,8 @@ export async function materializeSessionAccessGrantEnvelope(params: Readonly<{
   }
 
   const encryptedDataKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+    purpose: 'session',
+    suite: 'legacy',
     dataKey: sessionDataKey,
     recipientPublicKey: recipientContentPublicKey,
     randomBytes: getRandomBytes,

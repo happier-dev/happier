@@ -147,7 +147,7 @@ describe('installed Session proposal admission at the Home mint route', () => {
         storage.account.encryptionMode = 'e2ee';
         const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(7) };
         Object.assign(storage.state, { metadata: 'encrypted-controller-metadata',
-            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: material.machineKey,
+            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: material.machineKey,
                 recipientPublicKey: tweetnacl.box.keyPair().publicKey, randomBytes: tweetnacl.randomBytes }) });
         const privateName = 'Private builders';
         const privateDescription = 'Private purpose';
@@ -236,7 +236,7 @@ describe('installed Session proposal admission at the Home mint route', () => {
         storage.account.encryptionMode = 'e2ee';
         const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(7) };
         Object.assign(storage.state, { metadata: 'encrypted-controller-metadata',
-            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: material.machineKey,
+            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: material.machineKey,
                 recipientPublicKey: tweetnacl.box.keyPair().publicKey, randomBytes: tweetnacl.randomBytes }) });
         const actionId = 'teams.groups.update';
         const intent = { v: 1 as const, teamId: 'team', groupId: 'group', name: 'Private builders', description: 'Private purpose' };
@@ -299,7 +299,7 @@ describe('installed Session proposal admission at the Home mint route', () => {
         const previousMode = storage.account.encryptionMode;
         storage.account.encryptionMode = 'e2ee';
         Object.assign(storage.state, { metadata: 'encrypted-controller-metadata',
-            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: new Uint8Array(32).fill(7),
+            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: new Uint8Array(32).fill(7),
                 recipientPublicKey: tweetnacl.box.keyPair().publicKey, randomBytes: tweetnacl.randomBytes }) });
         storage.state.operationProtocolCapabilities = { externalActionExecutionAuthorization: { protocolVersions: [1] } };
         storage.state.operationProtocolCapabilitiesRevision = 1;
@@ -864,7 +864,7 @@ describe('installed Session proposal admission at the Home mint route', () => {
         storage.state.operationProtocolCapabilitiesRevision = 1;
         const material = { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) } satisfies Parameters<typeof sealExternalActionRequestV2>[0]['material'];
         if (mode === 'e2ee') Object.assign(storage.state, { metadata: 'encrypted-controller-metadata',
-            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: material.machineKey,
+            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: material.machineKey,
                 recipientPublicKey: tweetnacl.box.keyPair().publicKey, randomBytes: tweetnacl.randomBytes }) });
         const actionId = 'registries.updates.check';
         const input = { kind: 'app', environments: [{ environmentId: 'staging', expectedRevision: 1 }] };
@@ -1505,7 +1505,7 @@ describe('installed Session proposal admission at the Home mint route', () => {
         const previousMode = storage.account.encryptionMode;
         storage.account.encryptionMode = mode;
         if (mode === 'e2ee') Object.assign(storage.state, { metadata: 'encrypted-controller-metadata',
-            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: new Uint8Array(32).fill(7),
+            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: new Uint8Array(32).fill(7),
                 recipientPublicKey: tweetnacl.box.keyPair().publicKey, randomBytes: tweetnacl.randomBytes }) });
         const serverId = 'srv_proposal_admission';
         const content = { serverId, environmentId: 'staging', expectedRevision: 1,

@@ -62,7 +62,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('Task Account-m
         const dataKey = tweetnacl.randomBytes(32);
         const envelope = (recipientAccountId: string, contentPublicKey: Uint8Array) => ({ recipientAccountId,
             recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentPublicKey),
-            encryptedDataKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: contentPublicKey, randomBytes: tweetnacl.randomBytes })) });
+            encryptedDataKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'task', suite: 'legacy', dataKey, recipientPublicKey: contentPublicKey, randomBytes: tweetnacl.randomBytes })) });
         const targetKeys = [envelope(owner.id, ownerBinding.contentPublicKey), envelope(recipient.id, recipientBinding.contentPublicKey)];
         const sealed = { t: 'encrypted', k: 'task', c: 'resource-ciphertext' };
         await withAuthenticatedTestApp(registerAccountEncryptionMigrateRoutes, async app => {
@@ -110,7 +110,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('Task Account-m
         const row = await db.userKVStore.create({ data: { accountId: owner.id, key: `todo.${randomUUID()}`, version: 2,
             value: bytes({ t: 'encrypted', k: 'task', c: 'retained-resource-ciphertext' }) } });
         await db.taskGrant.create({ data: { principalKind: 'account', taskId: row.id, accountId: recipient.id, accessLevel: 'view', createdByAccountId: owner.id } });
-        const key = privacyKit.decodeBase64(privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32), recipientPublicKey: binding.contentPublicKey, randomBytes: tweetnacl.randomBytes })));
+        const key = privacyKit.decodeBase64(privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'task', suite: 'legacy', dataKey: tweetnacl.randomBytes(32), recipientPublicKey: binding.contentPublicKey, randomBytes: tweetnacl.randomBytes })));
         await db.taskKeyEnvelope.create({ data: { taskId: row.id, recipientAccountId: owner.id, encryptedDataKey: key,
             recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(binding.contentPublicKey) } });
         await db.userKVStore.create({ data: { accountId: owner.id, key: 'todo.index', value: new Uint8Array([1, 2, 3]), version: 1 } });

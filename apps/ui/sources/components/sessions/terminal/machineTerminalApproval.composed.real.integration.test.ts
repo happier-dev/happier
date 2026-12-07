@@ -328,7 +328,7 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
         const homeId = await initializeServerIdentityCache();
         if (!homeId) throw new Error('Home startup identity missing');
         const machineKey = new Uint8Array(32).fill(44);
-        const ownerEnvelope = ownerMode === 'e2ee' ? sealEncryptedDataKeyEnvelopeV1({ dataKey: machineKey,
+        const ownerEnvelope = ownerMode === 'e2ee' ? sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey,
             recipientPublicKey: ownerKeys.publicKey, randomBytes: nacl.randomBytes }) : null;
         const codec = createMachineContentCodec(ownerMode === 'e2ee'
             ? { encryptionMode: 'e2ee', encryptionKey: machineKey, encryptionVariant: 'dataKey' } : { encryptionMode: 'plain' });
@@ -340,7 +340,7 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
         if (requester.id !== owner.id) await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { machineId: machine.id, actorAccountId: owner.id,
             principal: { kind: 'account', accountId: requester.id }, level: 'view' }));
         if (ownerEnvelope && requester.id !== owner.id) await db.machineKeyEnvelope.create({ data: { machineId: machine.id,
-            recipientAccountId: requester.id, encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: machineKey,
+            recipientAccountId: requester.id, encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey,
                 recipientPublicKey: requesterKeys.publicKey, randomBytes: nacl.randomBytes }),
             machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(ownerEnvelope),
             recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(requesterKeys.publicKey) } });

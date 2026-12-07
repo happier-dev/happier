@@ -39,6 +39,8 @@ function envelopeFor(account: ResourceRecipientAccountRow): ResourceRecipientEnv
     return {
         accountId: account.id,
         encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'saved-secret',
+            suite: 'legacy',
             dataKey: tweetnacl.randomBytes(32),
             recipientPublicKey: readiness.binding.contentPublicKey,
             randomBytes: tweetnacl.randomBytes,

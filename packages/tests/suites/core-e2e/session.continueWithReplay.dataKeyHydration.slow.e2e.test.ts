@@ -176,6 +176,8 @@ describe('core e2e: machine RPC session.continueWithReplay hydrates transcript i
     // significantly more reliable than going through daemon /spawn-session (which involves starting a runner).
     const dekPlain = Uint8Array.from(randomBytes(32));
     const sealedDek = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: dekPlain,
       recipientPublicKey: deriveBoxPublicKeyFromSeed(auth.accountMachineKey),
       randomBytes: (length) => Uint8Array.from(randomBytes(length)),

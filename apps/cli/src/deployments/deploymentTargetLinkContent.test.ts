@@ -35,7 +35,7 @@ describe('private target link content through the canonical Account Artifact rea
             seq: 1, createdAt: 1, updatedAt: 1 };
         const secrets = [randomBytes(32), randomBytes(32)];
         const envelopes = secrets.map(secret => mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER
-            : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: x25519.getPublicKey(secret), randomBytes })));
+            : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: x25519.getPublicKey(secret), randomBytes })));
         if (mode === 'e2ee') expect(envelopes[0]).not.toEqual(envelopes[1]);
         const opened = [];
         for (const [index, secret] of secrets.entries()) {
@@ -60,6 +60,8 @@ describe('private target link content through the canonical Account Artifact rea
         const dataKey = randomBytes(32);
         const row = { id: reference.contentArtifactId, ownerAccountId: 'other-owner', access: 'view', publicAudience: 'none',
             encryptionMode: 'e2ee', dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'artifact',
+                suite: 'legacy',
                 dataKey, recipientPublicKey: x25519.getPublicKey(recipient), randomBytes })),
             header: encodeBase64(encryptWithDataKey(header, dataKey)),
             body: encodeBase64(encryptWithDataKey({ body: JSON.stringify(content) }, dataKey)),

@@ -68,6 +68,8 @@ function material(
         ? {
             encryptedDataKey: encodeBase64(
               sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'saved-secret',
+                suite: 'legacy',
                 dataKey,
                 recipientPublicKey: input.ownerKey!,
                 randomBytes: tweetnacl.randomBytes,

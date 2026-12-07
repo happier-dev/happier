@@ -153,6 +153,8 @@ describe('fetchSessionMetadataV2', () => {
     });
     const ownerMetadata = createOwnerMetadata();
     const encryptedDataKey = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey: sessionDataKey,
       recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(accountMachineKey).publicKey,
       randomBytes: (length) => Uint8Array.from({ length }, (_, index) => index + 1),

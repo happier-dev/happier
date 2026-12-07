@@ -1533,7 +1533,7 @@ describe('UI Workflow Action front door', () => {
             });
             const encryption = await createEncryptionFromAuthCredentials({ token: h.account.credentials.token,
                 secret: encodeBase64(new Uint8Array(32).fill(custody === 'wrong-envelope' ? 8 : 7), 'base64url') });
-            const encryptedKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: new Uint8Array(32).fill(9),
+            const encryptedKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy', dataKey: new Uint8Array(32).fill(9),
                 recipientPublicKey: encryption.contentDataKey, randomBytes: (length) => new Uint8Array(length).fill(3) }), 'base64');
             const request = runtimeFetch.getMockImplementation()!;
             await loadSyncSingletonForTests();
@@ -1606,7 +1606,7 @@ describe('UI Workflow Action front door', () => {
                 triggers: [storedTrigger('scheduled', scheduleTrigger)],
             });
             const encryption = await createEncryptionFromAuthCredentials(h.account.credentials);
-            const encryptedKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: new Uint8Array(32).fill(9),
+            const encryptedKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy', dataKey: new Uint8Array(32).fill(9),
                 recipientPublicKey: encryption.contentDataKey, randomBytes: length => new Uint8Array(length).fill(3) }), 'base64');
             const request = runtimeFetch.getMockImplementation()!;
             const sessionBoundary = createSessionReadBatchHttpBoundary(request => request.path === '/v2/sessions/session-old'

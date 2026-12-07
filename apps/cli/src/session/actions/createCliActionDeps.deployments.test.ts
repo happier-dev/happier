@@ -375,7 +375,7 @@ it.each([['plain', 'session'], ['e2ee', 'session'], ['plain', 'daemon'], ['e2ee'
       return { artifactId: id, ok: true, artifact: { id, ownerAccountId: 'deployment-account', access: 'owner',
         publicAudience: 'none', encryptionMode: mode,
         dataEncryptionKey: mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER
-          : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: credentials.encryption!.publicKey, randomBytes })),
+          : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey, recipientPublicKey: credentials.encryption!.publicKey, randomBytes })),
         header: mode === 'plain' ? encodePlainArtifactStoredContent(header) : encodeBase64(encryptWithDataKey(header, dataKey)),
         headerVersion: id === 'content-2' ? 2 : 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
     }) } };

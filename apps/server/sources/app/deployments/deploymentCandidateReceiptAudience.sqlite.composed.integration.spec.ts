@@ -54,7 +54,7 @@ describe('deployment candidate receipt E2EE ProjectSource.audience key envelopes
     });
 
     const wrapKey = (dataKey: Uint8Array, recipientPublicKey: Uint8Array) => privacyKit.encodeBase64(
-        sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey, randomBytes: nacl.randomBytes }),
+        sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey, randomBytes: nacl.randomBytes }),
     );
 
     const createE2eeArtifactInput = (id: string, kind: string, ownerPublicKey: Uint8Array) => {

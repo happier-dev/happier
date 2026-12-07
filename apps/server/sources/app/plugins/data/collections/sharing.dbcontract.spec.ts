@@ -411,7 +411,7 @@ describe('Collection sharing database contract', () => {
         const wrap = (actor: typeof owner) => {
             if (!actor.contentPublicKey) throw new Error('Encrypted fixture needs a verified recipient key');
             return { recipientAccountId: actor.id, recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(actor.contentPublicKey),
-                encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: actor.contentPublicKey, randomBytes: tweetnacl.randomBytes })) };
+                encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'collection', suite: 'legacy', dataKey, recipientPublicKey: actor.contentPublicKey, randomBytes: tweetnacl.randomBytes })) };
         };
         try {
             const [ref] = await inTx(tx => materializePluginCollectionContractsFromManifestTx({ tx, manifest }));

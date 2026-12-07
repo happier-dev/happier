@@ -299,7 +299,7 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
             name: 'Child launch token', kind: 'token', revision: 1, materialStatus: 'ready',
             capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
           storedContent: resourceContent, recipientEnvelope: mode === 'plain' ? null : {
-            encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey: resourceDataKey,
+            encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: resourceDataKey,
               recipientPublicKey: accountPublicKey, randomBytes: length => new Uint8Array(length).fill(13) })).toString('base64'),
             recipientContentPublicKeyFingerprint: 'fixture-content-key' },
         }] })); return;

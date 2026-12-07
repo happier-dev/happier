@@ -2100,7 +2100,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         host: 'worker', work: { authoringOriginV1: draft.authoringOrigin } } });
       if (!owner.ok) throw new Error('Expected authoring owner metadata');
       committed = SessionCurrentProjectionRecordV1Schema.parse({ ...committed, encryptionMode: 'e2ee',
-        dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: writer.contentDataKey,
+        dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey, recipientPublicKey: writer.contentDataKey,
           randomBytes: length => new Uint8Array(length).fill(3) })),
         metadata: await cipher.encryptRaw(JSON.parse(committed.metadata)),
         ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret },

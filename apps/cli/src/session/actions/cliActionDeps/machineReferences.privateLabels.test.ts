@@ -68,6 +68,8 @@ describe('CLI managed Machine reference Pool labels', () => {
     const dataKey = new Uint8Array(32).fill(23);
     try {
       const envelope = sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'machine',
+        suite: 'legacy',
         dataKey,
         recipientPublicKey,
         randomBytes: (length) => new Uint8Array(length).fill(29),

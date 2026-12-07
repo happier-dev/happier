@@ -201,9 +201,13 @@ describe("machinesRoutes API-token admission (integration)", () => {
         });
         const recipientPublicKey = tweetnacl.box.keyPair().publicKey;
         const sealedEnvelope = new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'machine',
+            suite: 'legacy',
             dataKey: new Uint8Array(32).fill(7), recipientPublicKey, randomBytes: tweetnacl.randomBytes,
         }));
         const persistentEnvelope = new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'machine',
+            suite: 'legacy',
             dataKey: new Uint8Array(32).fill(3), recipientPublicKey, randomBytes: tweetnacl.randomBytes,
         }));
         const binding = {

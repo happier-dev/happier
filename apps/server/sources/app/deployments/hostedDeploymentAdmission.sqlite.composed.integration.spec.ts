@@ -56,7 +56,7 @@ async function storeArtifact(accountId: string, kind: string, content: object, r
         header: recipientKey ? new Uint8Array(await sealSessionDataKeyBundleV0(header, key)) : privacyKit.decodeBase64(encodePlainArtifactStoredContent(header)),
         body: recipientKey ? new Uint8Array(await sealSessionDataKeyBundleV0(body, key)) : privacyKit.decodeBase64(encodePlainArtifactStoredContent(body)),
         dataEncryptionKey: recipientKey
-            ? new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: key, recipientPublicKey: recipientKey, randomBytes: nacl.randomBytes }))
+            ? new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: key, recipientPublicKey: recipientKey, randomBytes: nacl.randomBytes }))
             : privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
     });
     if (!artifact.ok) throw new Error(artifact.error);

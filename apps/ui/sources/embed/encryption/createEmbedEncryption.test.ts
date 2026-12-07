@@ -17,6 +17,8 @@ describe('ephemeral embed encryption', () => {
         const root = await createEmbedEncryption();
         const dataKey = new Uint8Array(32).fill(11);
         const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey, recipientPublicKey: decodeBase64(root.embedPublicKey, 'base64url'), randomBytes,
         }), 'base64');
         const sessionDataKeys = new Map<string, Uint8Array>();
@@ -40,6 +42,8 @@ describe('ephemeral embed encryption', () => {
         const root = await createEmbedEncryption();
         const wrongRoot = await createEmbedEncryption();
         const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey: new Uint8Array(32).fill(11),
             recipientPublicKey: decodeBase64(wrongRoot.embedPublicKey, 'base64url'), randomBytes,
         }), 'base64');

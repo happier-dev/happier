@@ -27,7 +27,7 @@ export function approvalIdentityContract() {
             return {
                 id: row.id,
                 dataEncryptionKey: mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER
-                    : privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: key,
+                    : privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: key,
                         recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes })),
                 encode: async (value: unknown) => mode === 'plain' ? encodePlainArtifactStoredContent(value)
                     : privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(value, key)),

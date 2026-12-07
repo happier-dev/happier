@@ -497,7 +497,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
             ] });
             const inputFor = (account: typeof member) => ({
                 actorUserId: account.id, artifactId: randomUUID(), header, body,
-                dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+                dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
                     recipientPublicKey: account.contentPublicKey!, randomBytes: tweetnacl.randomBytes }),
                 blob: { blobId: randomUUID(), content: { t: "encrypted" as const, c: privacyKit.encodeBase64(blobBytes) } },
             });

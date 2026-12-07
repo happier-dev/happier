@@ -78,6 +78,8 @@ it.each([
   const projectRowCipher = createProjectAccountRowCipherV1({ mode: 'e2ee',
     material: { type: 'dataKey', machineKey }, randomBytes });
   const seal = (key: Uint8Array) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+    purpose: 'session',
+    suite: 'legacy',
     dataKey: key, recipientPublicKey: publicKey, randomBytes,
   }));
   const row = (id: string, key: Uint8Array) => ({ ...createSessionNotificationContextFixture(id),

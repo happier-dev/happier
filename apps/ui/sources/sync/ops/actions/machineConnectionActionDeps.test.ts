@@ -163,7 +163,7 @@ describe('UI machine connection Actions', () => {
         const label = mode === 'plain' ? sealPrivateLabelV1({ mode, binding, value: 'Private builders' })
             : sealPrivateLabelV1({ mode, binding, value: 'Private builders', dataKey,
                 recipients: [{ accountId: 'alice', envelope: {
-                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: publicKey,
+                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: publicKey,
                         randomBytes: length => new Uint8Array(length).fill(17) })),
                     recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey),
                 } }], randomBytes: length => new Uint8Array(length).fill(19) });

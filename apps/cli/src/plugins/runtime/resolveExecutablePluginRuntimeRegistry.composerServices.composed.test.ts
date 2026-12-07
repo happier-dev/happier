@@ -506,6 +506,8 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
                 metadata: keys ? encryptSessionPayload({ ctx: { encryptionKey: sessionKey, encryptionVariant: 'dataKey' },
                     payload: { machineId: 'composer-fixture-machine' } }) : JSON.stringify({ machineId: 'composer-fixture-machine' }),
                 metadataVersion: 1, dataEncryptionKey: keys?.type === 'dataKey' ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                    purpose: 'session',
+                    suite: 'legacy',
                     dataKey: sessionKey, recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes,
                 })) : null, agentState: null, agentStateVersion: 0, responsibleAccountId: null, responsibleAccount: null,
                 effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }], capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) },

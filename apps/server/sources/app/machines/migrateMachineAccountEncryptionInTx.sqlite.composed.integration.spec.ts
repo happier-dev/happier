@@ -111,6 +111,8 @@ describe("migrateMachineAccountEncryptionInTx (SQLite integration)", () => {
         const recipientCursor = recipient.seq;
         const key = randomBytes(32);
         const envelope = Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'machine',
+            suite: 'legacy',
             dataKey: key, recipientPublicKey: tweetnacl.box.keyPair().publicKey, randomBytes,
         })).toString("base64");
         const items = machines.map((machine) => ({

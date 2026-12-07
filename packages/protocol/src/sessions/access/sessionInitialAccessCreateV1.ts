@@ -67,6 +67,8 @@ export async function materializeSessionInitialAccessCreateFields(params: Readon
       accountEnvelopeInput: {
         v: 1 as const,
         encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+          purpose: 'session',
+          suite: 'legacy',
           dataKey: params.sessionDataKey,
           recipientPublicKey: recipientContentPublicKey,
           randomBytes: params.randomBytes,

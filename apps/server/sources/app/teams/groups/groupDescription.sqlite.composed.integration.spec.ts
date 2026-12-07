@@ -77,7 +77,7 @@ describe('Team Group description privacy through HTTP and storage', () => {
         });
         if (!dataKey) throw new Error('Fixture key unavailable');
         const recipients = [a, b].map(f => ({ accountId: f.account.id, envelope: {
-            encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+            encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'private-label', suite: 'legacy', dataKey,
                 recipientPublicKey: f.content!.publicKey, randomBytes: tweetnacl.randomBytes }), 'base64'),
             recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(f.content!.publicKey),
         } }));
@@ -96,7 +96,7 @@ describe('Team Group description privacy through HTTP and storage', () => {
         expect(JSON.parse(stored.description!).content).toEqual(description.content);
         // A current member cannot poison an already valid recipient envelope with a well-formed wrong key.
         const poisonedRecipients = [a, b].map(f => ({ accountId: f.account.id, envelope: {
-            encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+            encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'private-label', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
                 recipientPublicKey: f.content!.publicKey, randomBytes: tweetnacl.randomBytes }), 'base64'),
             recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(f.content!.publicKey),
         } }));
@@ -118,7 +118,7 @@ describe('Team Group description privacy through HTTP and storage', () => {
                 contentPublicKey: rotatedContent.publicKey }),
         } });
         const rotatedEnvelope = {
-            encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+            encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'private-label', suite: 'legacy', dataKey,
                 recipientPublicKey: rotatedContent.publicKey, randomBytes: tweetnacl.randomBytes }), 'base64'),
             recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(rotatedContent.publicKey),
         };

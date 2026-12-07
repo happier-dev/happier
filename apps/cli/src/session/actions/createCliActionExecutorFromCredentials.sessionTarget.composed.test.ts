@@ -49,7 +49,7 @@ describe('original CLI Session Action delivery', () => {
                 ...(role === 'archived editor' ? { archivedAt: 42 } : {}),
                 metadataLayoutVersion: 1,
                 metadata: encryptSessionPayload({ ctx: { encryptionKey: sessionKey, encryptionVariant: 'dataKey' }, payload: { v: 1 } }),
-                dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey: sessionKey, recipientPublicKey: publicKey,
+                dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionKey, recipientPublicKey: publicKey,
                     randomBytes: length => new Uint8Array(length).fill(22) })).toString('base64'),
                 ...(owner ? { share: null, machineId: 'alice-machine',
                     ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
@@ -437,7 +437,7 @@ describe('original CLI Session Action delivery', () => {
             const session = createCurrentSessionProjectionRecordFixture({
                 id: sessionId, active: true, encryptionMode: 'e2ee', metadataLayoutVersion: 1,
                 metadata: encryptSessionPayload({ ctx, payload: { v: 1 } }),
-                dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey: ctx.encryptionKey,
+                dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: ctx.encryptionKey,
                     recipientPublicKey: publicKey, randomBytes: length => new Uint8Array(length).fill(36) })).toString('base64'),
                 effectiveAccess: { v: 1, level: 'edit', sources: [{ kind: 'team', teamId: 'team', requiredByTeamPolicy: false }],
                     capabilities: projectSessionAccessCapabilitiesV1({ owner: false,

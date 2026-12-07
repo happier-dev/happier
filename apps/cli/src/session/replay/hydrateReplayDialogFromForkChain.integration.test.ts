@@ -1091,6 +1091,8 @@ describe('hydrateReplayDialogFromForkChain (integration)', () => {
       encryptionMode: 'e2ee',
       metadata: encodeBase64(encrypt(contentKey, variant, { flavor: 'claude', path: '/tmp' })),
       dataEncryptionKey: variant === 'legacy' ? null : encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'session',
+        suite: 'legacy',
         dataKey: contentKey,
         recipientPublicKey: nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey,
         randomBytes: (length) => new Uint8Array(length).fill(5),

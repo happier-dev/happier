@@ -277,6 +277,8 @@ describe("protected SDK Session-targeted transport dispatch to a restricted Runn
             randomBytes: (length) => new Uint8Array(length).fill(10),
         });
         const runnerDataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'machine',
+            suite: 'legacy',
             dataKey: runnerContentKey,
             recipientPublicKey: accountContent.publicKey,
             randomBytes: (length) => new Uint8Array(length).fill(11),

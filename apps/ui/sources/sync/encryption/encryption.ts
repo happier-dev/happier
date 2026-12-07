@@ -1342,7 +1342,7 @@ export class Encryption {
                     if (!envelope) throw new PairingContentRelinkRequiredError();
                     return envelope;
                 }
-                return sealEncryptedDataKeyEnvelopeV1({
+                return sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy',
                     dataKey: key,
                     recipientPublicKey: this.contentDataKey,
                     randomBytes: getRandomBytes,

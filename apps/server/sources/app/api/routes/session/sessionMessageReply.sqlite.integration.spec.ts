@@ -437,7 +437,7 @@ describe('original Session input reply custody', () => {
         const [source, target, child] = await Promise.all([0, 1, 2].map(() => db.session.create({ data: {
             accountId: account.id, tag: randomUUID(), encryptionMode: 'e2ee', metadata: '{}', active: true, lastActiveAt: new Date() } })));
         const machine = await db.machine.create({ data: { id: randomUUID(), installationId: randomUUID(), accountId: account.id,
-            metadata: 'encrypted-metadata', dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+            metadata: 'encrypted-metadata', dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
                 recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes })),
             operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] }, sessionMessageReply: { protocolVersions: [1] } },
             operationProtocolCapabilitiesRevision: 1 } });
@@ -508,13 +508,13 @@ describe('original Session input reply custody', () => {
         const machine = await db.machine.create({ data: { id: randomUUID(), installationId: randomUUID(), accountId: alice.id,
             metadata: encryptionMode === 'plain' ? encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }) : 'encrypted-metadata',
             dataEncryptionKey: encryptionMode === 'plain' ? decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)
-                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32), recipientPublicKey: keys[0]!.publicKey, randomBytes: tweetnacl.randomBytes })),
+                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: tweetnacl.randomBytes(32), recipientPublicKey: keys[0]!.publicKey, randomBytes: tweetnacl.randomBytes })),
             operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] }, sessionMessageReply: { protocolVersions: [1] } },
             operationProtocolCapabilitiesRevision: 1 } });
         await db.accessKey.create({ data: { accountId: alice.id, machineId: machine.id, sessionId: target.id, data: 'encrypted' } });
         const returnMachine = await db.machine.create({ data: { id: randomUUID(), installationId: randomUUID(), accountId: bob.id,
             metadata: machine.metadata, dataEncryptionKey: encryptionMode === 'plain' ? machine.dataEncryptionKey
-                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32), recipientPublicKey: keys[1]!.publicKey, randomBytes: tweetnacl.randomBytes })),
+                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: tweetnacl.randomBytes(32), recipientPublicKey: keys[1]!.publicKey, randomBytes: tweetnacl.randomBytes })),
             operationProtocolCapabilities: machine.operationProtocolCapabilities, operationProtocolCapabilitiesRevision: 1 } });
         const sourceHost = await db.machine.create({ data: { id: randomUUID(), installationId: randomUUID(), accountId: bob.id,
             metadata: returnMachine.metadata, dataEncryptionKey: returnMachine.dataEncryptionKey,
@@ -745,7 +745,7 @@ describe('original Session input reply custody', () => {
         const machine = await db.machine.create({ data: { id: randomUUID(), installationId: randomUUID(), accountId: account.id,
             metadata: encryptionMode === 'plain' ? encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }) : 'encrypted-metadata',
             dataEncryptionKey: encryptionMode === 'plain' ? decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)
-                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32), recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes })),
+                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: tweetnacl.randomBytes(32), recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes })),
             operationProtocolCapabilities,
             operationProtocolCapabilitiesRevision: 1 } });
         await db.accessKey.create({ data: { accountId: account.id, machineId: machine.id, sessionId: target.id, data: 'encrypted' } });

@@ -29,6 +29,8 @@ it.each((['plain', 'e2ee'] as const).flatMap(mode =>
     const sourceSessionId = 'c333333333333333333333333';
     const source = { ...createSessionNotificationContextFixture(sourceSessionId), ownerAccountId: 'account-1',
       encryptionMode: mode, dataEncryptionKey: mode === 'plain' ? null : encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'session',
+        suite: 'legacy',
         dataKey: key, recipientPublicKey: publicKey, randomBytes: length => new Uint8Array(length).fill(17) })),
       metadata: mode === 'plain' ? JSON.stringify({ path: '/work', host: 'host', machineId: 'machine' })
         : encodeBase64(encrypt(key, 'dataKey', { path: '/work', host: 'host', machineId: 'machine' })),

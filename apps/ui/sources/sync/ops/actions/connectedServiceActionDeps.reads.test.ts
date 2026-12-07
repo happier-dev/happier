@@ -274,7 +274,7 @@ it('reads brokered quota over the requester’s encrypted Machine RPC from a fre
     access: { ...baseRow.access, resourceMode: 'e2ee' as const },
     metadata: await content.cipher.encryptRaw({ name: 'Recipient Machine' }),
     storageMode: 'e2ee' as const,
-    dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey: machineKey,
+    dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey,
       recipientPublicKey: daemon.contentDataKey, randomBytes: length => new Uint8Array(length).fill(5) })).toString('base64'),
   };
   const foreignRow = { ...row, id: 'custodian-machine', access: { ...row.access,

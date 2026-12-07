@@ -112,6 +112,8 @@ describe('Q020 Link-only Guest mint carrier key & redacted Environment reads (re
                 header: new Uint8Array(header),
                 body: new Uint8Array(body),
                 dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+                    purpose: 'artifact',
+                    suite: 'legacy',
                     dataKey,
                     recipientPublicKey: owner.publicKey,
                     randomBytes: tweetnacl.randomBytes,

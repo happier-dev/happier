@@ -135,7 +135,7 @@ describe('CLI Account Service authentication', () => {
     const legacyRecipient = tweetnacl.box.keyPair.fromSecretKey(legacyContentKey).publicKey;
     const label = sealPrivateLabelV1({ mode: 'e2ee', binding: labelBinding, value: 'Existing Home', dataKey,
       recipients: [{ accountId, envelope: {
-        encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: legacyRecipient, randomBytes: tweetnacl.randomBytes })),
+        encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'private-label', suite: 'legacy', dataKey, recipientPublicKey: legacyRecipient, randomBytes: tweetnacl.randomBytes })),
         recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(legacyRecipient),
       } }], randomBytes: tweetnacl.randomBytes });
     expect(openCliPrivateLabel({ binding: labelBinding, label: projectPrivateLabelForRecipientV1({ stored: label, recipientAccountId: accountId }),

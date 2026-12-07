@@ -30,7 +30,7 @@ describe("Machine content key transition (real route and SQLite)", () => {
         const nextKey = randomBytes(32);
         const content = { host: "old-host", displayName: "User edit", finitePolicyV1: { accepting: false, runAtMost: 2 } };
         const daemonState = { status: "running", pid: 42 };
-        const seal = (key: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({ dataKey: key, recipientPublicKey: binding.contentPublicKey, randomBytes });
+        const seal = (key: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key, recipientPublicKey: binding.contentPublicKey, randomBytes });
         const encode = (value: unknown, key: Uint8Array) => Buffer.from(encryptWithDataKey(value, key)).toString("base64");
         const machine = await db.machine.create({ data: {
             id: randomUUID(), accountId: account.id, metadata: encode(content, oldKey), metadataVersion: 2,
@@ -235,7 +235,7 @@ describe("Machine content key transition (real route and SQLite)", () => {
             metadataVersion: 0, daemonState: null, daemonStateVersion: 0, dataEncryptionKey: null,
         } });
         const expected = { dataEncryptionKey: null, metadataVersion: 0, daemonStateVersion: 0 };
-        const next = { dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey: key, recipientPublicKey: binding.contentPublicKey, randomBytes })).toString("base64"), metadata: machine.metadata, daemonState: null };
+        const next = { dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key, recipientPublicKey: binding.contentPublicKey, randomBytes })).toString("base64"), metadata: machine.metadata, daemonState: null };
         const malformedEnvelope = Buffer.from(next.dataEncryptionKey, "base64");
         malformedEnvelope[0] = 255;
         await withAuthenticatedTestApp(machinesRoutes, async (app) => {

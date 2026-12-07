@@ -287,7 +287,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
                 : sealSavedSecretResourceStoredContentV1({ resourceId, mode, resourceDataKey: dataKey, content, randomBytes: tweetnacl.randomBytes }),
             ...(mode === 'e2ee' ? { keyEnvelopes: [{ recipientAccountId: owner.id,
                 recipientContentPublicKeyFingerprint: verifiedBinding.contentPublicKeyFingerprint,
-                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes }) }] } : {}),
+                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey, recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes }) }] } : {}),
             nextSettings: null, profileMutations: [], referenceCensus: { scope: 'catalogs', accountMode: mode, catalogs: {} },
             connectedAccountCredentialMutation: { ref, authenticationModeId: 'token', expectedCredentialRevision: null,
                 metadata: { scopes: [] }, savedSecretResourceIds: [resourceId],

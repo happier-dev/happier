@@ -64,6 +64,8 @@ beforeAll(async () => {
 /** The caller's own canonical Session envelope, exactly as the historical GET returns it. */
 function callerEnvelopeFor(seed: number): string {
     return encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'session',
+        suite: 'legacy',
         dataKey: dataKeyFor(seed),
         recipientPublicKey: callerContentKeyPair.publicKey,
         randomBytes: (length) => tweetnacl.randomBytes(length),

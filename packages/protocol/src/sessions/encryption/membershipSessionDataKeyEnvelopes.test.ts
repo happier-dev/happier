@@ -21,6 +21,8 @@ import {
 
 function sealedEnvelopeBase64(fill: number): string {
   return encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+    purpose: 'session',
+    suite: 'legacy',
     dataKey: new Uint8Array(32).fill(fill),
     recipientPublicKey: new Uint8Array(32).fill(9),
     randomBytes: (length) => new Uint8Array(length).fill(fill),

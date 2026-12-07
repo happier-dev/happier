@@ -66,7 +66,7 @@ type OtherMaterial = OtherContext & Readonly<{ kem: XWingDraft11Kem; digest?: XW
 const emptyContext = new Uint8Array(0);
 
 export function sealEncryptedDataKeyEnvelopeV1(params: SealInput & (
-  | Readonly<{ suite?: undefined; recipientPublicKey: Uint8Array }>
+  | Readonly<{ suite: 'legacy'; purpose?: EncryptedDataKeyPurpose; recipientPublicKey: Uint8Array }>
   | Readonly<{ suite: 'self' }> & SelfMaterial
   | Readonly<{ suite: 'other'; recipientPublicKey: Uint8Array }> & OtherMaterial
 )): Uint8Array<ArrayBuffer> {
@@ -91,6 +91,7 @@ export function sealEncryptedDataKeyEnvelopeV1(params: SealInput & (
     }
   }
 
+  if (params.suite !== 'legacy') throw new TypeError('An envelope suite is required');
   const bundle = sealBoxBundle({
     plaintext: params.dataKey,
     recipientPublicKey: params.recipientPublicKey,

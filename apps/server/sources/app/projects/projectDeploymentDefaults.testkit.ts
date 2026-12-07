@@ -29,7 +29,7 @@ export async function exerciseProjectDefaultsStorage(mode: 'plain' | 'e2ee', ser
     const key = tweetnacl.randomBytes(32);
     const seal = async (value: unknown) => mode === 'plain'
         ? privacyKit.decodeBase64(encodePlainArtifactStoredContent(value)) : new Uint8Array(await sealSessionDataKeyBundleV0(value, key));
-    const wrap = (publicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: key,
+    const wrap = (publicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: key,
         recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes }));
     const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id,
         kind: 'v1:other:project-deployment-defaults.v1', headerVersion: 1, bodyVersion: 1,

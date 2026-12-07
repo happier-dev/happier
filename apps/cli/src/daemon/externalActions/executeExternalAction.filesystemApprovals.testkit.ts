@@ -368,7 +368,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     const material = { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) };
     const recipientPublicKey = new Uint8Array(tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey);
     protectedMoveCredentials = { token: credentials.token, encryption: { ...material, publicKey: recipientPublicKey } };
-    const sealMachineKey = () => Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+    const sealMachineKey = () => Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
       recipientPublicKey, randomBytes: tweetnacl.randomBytes })).toString('base64');
     protectedMachineKeys = { source: sealMachineKey(), worker: sealMachineKey() };
     const sourceContent = publishedMachineContent('source');

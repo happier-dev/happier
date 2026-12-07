@@ -629,7 +629,7 @@ describe('Doc passage Discussions through the canonical writer and client codec 
         const keys = tweetnacl.box.keyPair();
         const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(keys.publicKey) } });
         const docKey = tweetnacl.randomBytes(32), discussionKey = tweetnacl.randomBytes(32);
-        const sealKey = (dataKey: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({ dataKey,
+        const sealKey = (dataKey: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey,
             recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes });
         const createdDoc = await createArtifact({ actorUserId: owner.id, artifactId: randomUUID(),
             header: encrypt(docKey, 'dataKey', { title: 'Source', kind: 'markdown' }),
@@ -639,7 +639,7 @@ describe('Doc passage Discussions through the canonical writer and client codec 
             revision: { headerVersion: createdDoc.artifact.headerVersion, bodyVersion: createdDoc.artifact.bodyVersion } };
         const recipientKeys = tweetnacl.box.keyPair();
         const recipient = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(recipientKeys.publicKey) } });
-        const envelope = (dataKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+        const envelope = (dataKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey,
             recipientPublicKey: recipientKeys.publicKey, randomBytes: tweetnacl.randomBytes }));
         const recipientFingerprint = computeContentPublicKeyFingerprint(recipientKeys.publicKey);
         await db.artifactGrant.create({ data: { principalKind: 'account' as const, artifactId: doc.ref.artifactId, accountId: recipient.id,

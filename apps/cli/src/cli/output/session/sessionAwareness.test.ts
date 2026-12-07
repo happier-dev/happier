@@ -371,6 +371,8 @@ describe('projectCliSessionAwarenessV1 content availability', () => {
   const credentials = { token: 'test', encryption: { type: 'dataKey', machineKey, publicKey } } as const;
   const dek = new Uint8Array(32).fill(19);
   const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+    purpose: 'session',
+    suite: 'legacy',
     dataKey: dek,
     recipientPublicKey: publicKey,
     randomBytes: (length) => new Uint8Array(length).fill(11),

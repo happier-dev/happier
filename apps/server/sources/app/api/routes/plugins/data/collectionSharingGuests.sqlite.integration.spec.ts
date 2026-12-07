@@ -177,7 +177,7 @@ describe('Collection sharing Team guests through authenticated routes', () => {
                 c: sealPluginCollectionPrivatePayloadV1({ material: { type: 'dataKey', machineKey: dataKey },
                     payload: privatePayload, randomBytes }) };
             const wrap = (account: typeof owner) => ({ recipientAccountId: account.id,
-                encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+                encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'collection', suite: 'legacy', dataKey,
                     recipientPublicKey: account.content.publicKey, randomBytes })),
                 recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(account.content.publicKey) });
             const ownerWrap = wrap(owner), recipientWrap = wrap(recipient);

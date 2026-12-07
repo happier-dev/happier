@@ -58,7 +58,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
             const recipient = await account();
             const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id,
                 installationId: randomUUID(), metadata: 'encrypted-metadata', daemonState: 'encrypted-state',
-                dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+                dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
                     recipientPublicKey: owner.keys.publicKey, randomBytes: tweetnacl.randomBytes }) } });
             await db.machineGrant.create({ data: { principalKind: 'account', machineId: machine.id,
                 accountId: recipient.id, accessLevel: 'view', createdByAccountId: owner.id } });

@@ -174,6 +174,8 @@ describe('Deploy from CI with an Environment-scoped API token (integration)', ()
             ? privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)
             : new Uint8Array(
                 sealEncryptedDataKeyEnvelopeV1({
+                  purpose: 'machine',
+                  suite: 'legacy',
                   dataKey: machineKey,
                   recipientPublicKey: contentKeys.publicKey,
                   randomBytes: nacl.randomBytes,
@@ -228,6 +230,8 @@ describe('Deploy from CI with an Environment-scoped API token (integration)', ()
             ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
             : new Uint8Array(
                 sealEncryptedDataKeyEnvelopeV1({
+                  purpose: 'artifact',
+                  suite: 'legacy',
                   dataKey: key,
                   recipientPublicKey: contentKeys.publicKey,
                   randomBytes: nacl.randomBytes,

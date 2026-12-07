@@ -246,7 +246,7 @@ describe('signed template parent HTTP purposes', () => {
             await expect(f.verify(authorization, { method: 'POST', path, body: {}, routeInput })).resolves.not.toBeNull();
             const recipientKey = tweetnacl.box.keyPair();
             const keyEnvelope = { recipientAccountId: f.account.id,
-                encryptedDataKey: encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+                encryptedDataKey: encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
                     recipientPublicKey: recipientKey.publicKey, randomBytes: tweetnacl.randomBytes }))),
                 recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientKey.publicKey) };
             await expect(f.verify(authorization, { method: 'POST', path, body: { keyEnvelope },

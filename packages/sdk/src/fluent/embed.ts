@@ -187,7 +187,7 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
           sessionOptions = encodeBase64(sealBoxBundle({ plaintext, recipientPublicKey: publicKey, randomBytes }), 'base64url');
         }
         const sessionKey = dataKey === undefined ? undefined : encodeBase64(
-          sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: publicKey, randomBytes }), 'base64');
+          sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey, recipientPublicKey: publicKey, randomBytes }), 'base64');
         return { ...EmbedCredentialV1Schema.parse({ token: credential.token, expiresAt: credential.expiresAt,
           ...(sessionKey === undefined ? {} : { sessionKey }),
           ...(sessionOptions === undefined ? {} : { sessionOptions }) }),

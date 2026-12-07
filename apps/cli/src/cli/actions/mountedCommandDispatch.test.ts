@@ -48,6 +48,8 @@ describe('compiled mounted-client CLI command daemon ingress', () => {
     const dataKey = new Uint8Array(32).fill(19);
     const publicKey = nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey;
     const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey, recipientPublicKey: publicKey,
       randomBytes: length => new Uint8Array(length).fill(11),
     }));

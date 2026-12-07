@@ -152,6 +152,8 @@ export function createEncryptedTransferChunkEnvelope(params: Readonly<{
   Buffer.from(nonce).copy(encryptedChunk, 1);
   Buffer.from(ciphertextAndTag).copy(encryptedChunk, 1 + TRANSFER_CHUNK_NONCE_BYTES);
   const encryptedDataKeyEnvelope = sealEncryptedDataKeyEnvelopeV1({
+    purpose: 'transfer-key',
+    suite: 'legacy',
     dataKey,
     recipientPublicKey: parseTransferRecipientPublicKeyBase64(params.recipientPublicKeyBase64),
     randomBytes: randomBytesFn,

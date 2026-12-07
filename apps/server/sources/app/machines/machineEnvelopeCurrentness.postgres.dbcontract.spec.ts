@@ -54,7 +54,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
             return { id: row.id, publicKey: keys.publicKey };
         }));
         const dataKey = tweetnacl.randomBytes(32);
-        const seal = (recipientPublicKey: Uint8Array) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey, randomBytes: tweetnacl.randomBytes }));
+        const seal = (recipientPublicKey: Uint8Array) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey, randomBytes: tweetnacl.randomBytes }));
         const ownerEnvelope = seal(ownerKeys.publicKey);
         const machine = await db.machine.create({ data: {
             id: randomUUID(), accountId: owner.id, installationId: randomUUID(), dataEncryptionKey: decodeBase64(ownerEnvelope),

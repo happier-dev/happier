@@ -86,6 +86,8 @@ describe("Session data-key envelope collection (SQLite)", () => {
 
     function envelopeFor(contentPublicKey: Uint8Array): Uint8Array {
         return new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey: tweetnacl.randomBytes(32),
             recipientPublicKey: contentPublicKey,
             randomBytes: (length) => tweetnacl.randomBytes(length),
@@ -398,6 +400,8 @@ describe("Session data-key envelope collection (SQLite)", () => {
         await shareWith(session.id, owner.id, recipient.id, "view");
         const dataKey = tweetnacl.randomBytes(32);
         const wrap = (recipientPublicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey, recipientPublicKey, randomBytes: length => tweetnacl.randomBytes(length),
         }));
         await db.sessionDataKeyEnvelope.update({ where: {
@@ -825,11 +829,15 @@ describe("Session data-key envelope collection (SQLite)", () => {
         await db.sessionDataKeyEnvelope.update({
             where: { sessionId_recipientAccountId: { sessionId: session.id, recipientAccountId: owner.id } },
             data: { encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'session',
+                suite: 'legacy',
                 dataKey, recipientPublicKey: owner.binding.contentPublicKey,
                 randomBytes: length => tweetnacl.randomBytes(length),
             })) },
         });
         const encryptedDataKey = encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey, recipientPublicKey: recipient.binding.contentPublicKey,
             randomBytes: length => tweetnacl.randomBytes(length),
         })));
@@ -884,11 +892,15 @@ describe("Session data-key envelope collection (SQLite)", () => {
         await db.sessionDataKeyEnvelope.update({
             where: { sessionId_recipientAccountId: { sessionId: session.id, recipientAccountId: owner.id } },
             data: { encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'session',
+                suite: 'legacy',
                 dataKey, recipientPublicKey: owner.binding.contentPublicKey,
                 randomBytes: length => tweetnacl.randomBytes(length),
             })) },
         });
         const sealed = encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey, recipientPublicKey: recipient.binding.contentPublicKey,
             randomBytes: length => tweetnacl.randomBytes(length),
         })));

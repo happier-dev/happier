@@ -22,7 +22,7 @@ describe('exact Artifact content capture and request admission', () => {
         const body = Buffer.from(mode === 'plain' ? encodePlainArtifactStoredContent({ body: 'Exact revision' }) : 'opaque-body', mode === 'plain' ? 'base64' : 'utf8');
         const stored = await db.artifact.create({ data: { id, accountId: owner.id, header, body,
             dataEncryptionKey: mode === 'plain' ? Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64')
-                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
                     recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes })),
             headerVersion: 3, bodyVersion: 7, seq: 1 } });
         const reader = await withSqliteReadSnapshot(async tx => tx);

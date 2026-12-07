@@ -48,7 +48,7 @@ it.each([
         metadata: mode === 'plain' ? encodePlainMachineStoredContent(machineMetadata)
             : privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(machineMetadata, machineKey))),
         dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)
-            : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: machineKey, recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes })) } });
+            : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey, recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes })) } });
     const dataKey = nacl.randomBytes(32);
     const seal = async (content: unknown) => mode === 'plain'
         ? privacyKit.decodeBase64(encodePlainArtifactStoredContent(content))
@@ -57,7 +57,7 @@ it.each([
         const created = await createArtifact({ actorUserId: owner.id, artifactId: crypto.randomUUID(), kind: `v1:other:${kind}`,
             header: await seal({ kind, title: 'Platform site' }), body: await seal({ body: JSON.stringify(content) }),
             dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes })) });
+                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes })) });
         if (!created.ok) throw new Error(created.error);
         return { contentArtifactId: created.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
     };
@@ -98,7 +98,7 @@ it.each([
         if (readiness.status !== 'available') throw new Error('Fixture Account recipient is unavailable');
         await db.savedSecretResourceKeyEnvelope.create({ data: { resourceId, recipientAccountId: owner.id,
             recipientContentPublicKeyFingerprint: readiness.binding.contentPublicKeyFingerprint,
-            encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: resourceKey,
+            encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: resourceKey,
                 recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes })) } });
     }
     expect(await inTx(tx => readSavedSecretResourcesForAccountInTx(tx, owner.id, undefined, [resourceId])))

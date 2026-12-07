@@ -53,7 +53,7 @@ describe('background Session RPC through real Home and Account owners', () => {
         const secret = new Uint8Array(32).fill(21);
         const sessionDataKey = new Uint8Array(32).fill(9);
         const account = await Encryption.create(secret);
-        const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: sessionDataKey,
+        const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionDataKey,
             recipientPublicKey: account.contentDataKey, randomBytes: length => new Uint8Array(length).fill(3) }), 'base64');
         await account.initializeSessions(new Map([['session-1', sessionDataKey]]));
         const daemon = account.getSessionEncryption('session-1');

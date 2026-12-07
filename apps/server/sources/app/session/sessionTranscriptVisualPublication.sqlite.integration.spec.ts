@@ -44,7 +44,7 @@ describe('approved visual publication on the existing native transcript row', ()
         const encode = async (value: unknown) => mode === 'plain' ? encodePlainArtifactStoredContent(value)
             : privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(value, key));
         const dataEncryptionKey = mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER
-            : privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: key,
+            : privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: key,
                 recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes }));
         const machineId = randomUUID();
         await db.machine.create({ data: { id: machineId, accountId: owner.id, metadata: '{}' } });

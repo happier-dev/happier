@@ -109,6 +109,8 @@ async function createSharedMetadataFixture() {
     const manager = await createEstablishedMachineFixture("shared-manager");
     const dataKey = tweetnacl.randomBytes(32);
     const ownerEnvelope = new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'machine',
+        suite: 'legacy',
         dataKey, recipientPublicKey: owner.content.publicKey, randomBytes: tweetnacl.randomBytes,
     }));
     const originalMetadata = encodeBase64(await sealSessionDataKeyBundleV0({ finitePolicyV1: { accepting: false, runAtMost: null } }, dataKey));
@@ -126,6 +128,8 @@ async function createSharedMetadataFixture() {
     }));
     if ("kind" in census) throw new Error(census.code);
     const recipientEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'machine',
+        suite: 'legacy',
         dataKey, recipientPublicKey: manager.content.publicKey, randomBytes: tweetnacl.randomBytes,
     }));
     expect(await inTx(tx => machineAccess.commitMachineRecipientKeyEnvelopesInTx(tx, {
@@ -628,6 +632,8 @@ describe("Machine authority mutations on an established socket", () => {
         const subject = await createEstablishedMachineFixture("predecessor-write");
         const dataKey = tweetnacl.randomBytes(32);
         const dataEncryptionKey = new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'machine',
+            suite: 'legacy',
             dataKey, recipientPublicKey: subject.content.publicKey, randomBytes: tweetnacl.randomBytes,
         }));
         const metadata = encodeBase64(await sealSessionDataKeyBundleV0(PUBLISHED_METADATA, dataKey));
@@ -715,7 +721,7 @@ describe("Machine authority mutations on an established socket", () => {
         const beforeCursor = (await db.account.findUniqueOrThrow({ where: { id: f.manager.accountId } })).seq;
         const nextKey = tweetnacl.randomBytes(32);
         const next = {
-            dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: nextKey, recipientPublicKey: f.owner.content.publicKey, randomBytes: tweetnacl.randomBytes })),
+            dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: nextKey, recipientPublicKey: f.owner.content.publicKey, randomBytes: tweetnacl.randomBytes })),
             metadata: encodeBase64(await sealSessionDataKeyBundleV0({ finitePolicyV1: { accepting: false, runAtMost: null } }, nextKey)),
             daemonState: encodeBase64(await sealSessionDataKeyBundleV0({ status: "offline" }, nextKey)),
         };
@@ -829,6 +835,8 @@ describe("Machine authority mutations on an established socket", () => {
         await f.grant("admin");
         await db.machine.update({ where: { id: f.owner.machineId }, data: {
             dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'machine',
+                suite: 'legacy',
                 dataKey: tweetnacl.randomBytes(32), recipientPublicKey: f.owner.content.publicKey, randomBytes: tweetnacl.randomBytes,
             })),
         } });
@@ -845,6 +853,8 @@ describe("Machine authority mutations on an established socket", () => {
         const retiredKey = tweetnacl.randomBytes(32);
         const currentKey = tweetnacl.randomBytes(32);
         const envelope = (key: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'machine',
+            suite: 'legacy',
             dataKey: key, recipientPublicKey: subject.content.publicKey, randomBytes: tweetnacl.randomBytes,
         }));
         const retiredEnvelope = encodeBase64(envelope(retiredKey));
