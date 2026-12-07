@@ -685,17 +685,30 @@ describe('SessionModelPicker source browsing', () => {
   });
 
   it('drops an old native scope when the Agent changes in the mounted picker', async () => {
-    const picker = (agentTargetKey: string) => <SessionModelSourceBrowseHandoffContext.Provider value={{
+    const nativeModels = [{ value: 'native-model', label: 'Native model' }];
+    const favorite = { agentTargetKey: AGENT, providerConnectionId: null, modelId: 'native-model' };
+    const favorites = [{ ref: favorite }, { ref: gatewayRow('gateway-model', 'Gateway model').ref }];
+    const providerGroups = [] as const;
+    const onSelect = vi.fn();
+    const handoff = {
       request: { agentTargetKey: AGENT, scope: { connectionId: null, label: 'Codex' }, key: 1 },
       browse: () => {},
-    }}>
+    };
+    const picker = (agentTargetKey: string, resolving = false) => <SessionModelSourceBrowseHandoffContext.Provider value={handoff}>
       <SessionModelPicker agentTargetKey={agentTargetKey}
-        nativeModels={[{ value: 'native-model', label: 'Native model' }]}
-        providerGroups={[]} providerProjectionAuthoritative selected={null}
-        onSelect={() => {}} />
+        nativeModels={nativeModels} favoriteEntries={favorites}
+        providerGroups={providerGroups} providerProjectionAuthoritative providerProjectionResolving={resolving} selected={null}
+        onSelect={onSelect} />
     </SessionModelSourceBrowseHandoffContext.Provider>;
     const screen = await renderScreen(picker(AGENT));
     expect(screen.findByTestId('model-picker-source-scope-back')).not.toBeNull();
+    const listSections = (): React.ComponentProps<typeof SelectionList>['rootStep']['sections'] =>
+      screen.findByType(SelectionList).props.rootStep.sections;
+    const sections = listSections();
+    await screen.update(picker(AGENT, true));
+    expect(listSections()).toBe(sections);
+    await screen.pressByTestIdAsync(`model-picker-overlay-option:${sessionModelSelectionKey(favorite)}`);
+    expect(onSelect).toHaveBeenCalledWith(favorite);
     await screen.update(picker('agent:acme.agent/reviewer'));
     expect(screen.findByTestId('model-picker-source-scope-back')).toBeNull();
   });

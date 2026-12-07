@@ -11,7 +11,7 @@ import type { ThemeSelectionSurfaceBinding } from '@happier-dev/plugin-ui/presen
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { SELECTION_LIST_CARD_CONTENT_INSET_PX } from '@/components/ui/selectionList/_constants';
-import { providerDeclarationContext, readAccountAgentCatalogConnectedServices, type ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
+import { PROVIDER_DECLARATION_CONTEXT_SECTIONS, providerDeclarationContext, readAccountAgentCatalogConnectedServices, type ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { providerCatalogPermitsUnlistedModelIdV1 } from '@happier-dev/protocol/providers/catalog/merge';
 import { isFavoriteModelRefSelectable, type FavoriteModelRef } from '@happier-dev/protocol/providers/modelFavoritesV1';
@@ -294,11 +294,21 @@ export type SessionModelPickerProps = Readonly<{
  * options). It also owns the one piece of local navigation Design A adds: browsing a single source
  * that is hidden from the main list. The scope is forgotten when the pane closes.
  */
-type SessionModelPickerRenderProps = Omit<SessionModelPickerProps, 'selected'> & Readonly<{
+type SessionModelPickerRenderProps = Omit<SessionModelPickerProps, 'declarationContext' | 'selected'> & Readonly<{
+    declarationContext: ProviderDeclarationContext;
     selected: SessionModelPickerValue;
 }>;
 
 export function SessionModelPicker(input: SessionModelPickerProps) {
+    const machineId = input.sourceBrowse?.machineId;
+    const declarations = useDaemonMergedProjectionInputs({ machineId,
+        sections: PROVIDER_DECLARATION_CONTEXT_SECTIONS, serverId: input.sourceBrowse?.serverId,
+        enabled: input.declarationContext === undefined && Boolean(machineId) });
+    const declarationProjection = declarations.phase === 'ready' ? declarations.inputs?.pluginProjectionV2 : null;
+    const declarationContext = React.useMemo(
+        () => input.declarationContext ?? providerDeclarationContext(machineId, declarationProjection),
+        [input.declarationContext, machineId, declarationProjection],
+    );
     const selectedTeam = isTeamCredentialProviderModelPickerValue(input.selected) ? input.selected : null;
     const favoriteReasoningEffortByKey = React.useMemo(
         () => input.favoriteReasoningEffortByKey ?? (input.favoriteEntries
@@ -311,6 +321,7 @@ export function SessionModelPicker(input: SessionModelPickerProps) {
         [favoriteReasoningEffortByKey, input.favoriteKeys],
     );
     const props: SessionModelPickerRenderProps = { ...input,
+        declarationContext,
         favoriteReasoningEffortByKey,
         favoriteKeys,
         selected: isTeamCredentialProviderModelPickerValue(input.selected) ? null : input.selected,
@@ -327,19 +338,12 @@ function SessionAccountModelPicker({ picker, connectedServices, sourceBrowse }: 
     connectedServices: ConnectedServiceBindingsV2;
     sourceBrowse: NonNullable<SessionModelPickerProps['sourceBrowse']>;
 }>) {
-    const declarations = useDaemonMergedProjectionInputs({ machineId: sourceBrowse.machineId,
-        sections: ['agentsById', 'familiesById.providers'], serverId: sourceBrowse.serverId,
-        enabled: picker.declarationContext === undefined && Boolean(sourceBrowse.machineId) });
-    const declarationProjection = declarations.phase === 'ready' ? declarations.inputs?.pluginProjectionV2 : null;
-    const context = React.useMemo(
-        () => picker.declarationContext ?? providerDeclarationContext(sourceBrowse.machineId, declarationProjection),
-        [picker.declarationContext, sourceBrowse.machineId, declarationProjection],
-    );
     const accountSources = React.useMemo(
         () => picker.includeProviderConnectedAccounts ? connectedServices
-            : readAccountAgentCatalogConnectedServices(picker.agentTargetKey, context, connectedServices),
-        [picker.includeProviderConnectedAccounts, picker.agentTargetKey, context, connectedServices],
+            : readAccountAgentCatalogConnectedServices(picker.agentTargetKey, picker.declarationContext, connectedServices),
+        [picker.includeProviderConnectedAccounts, picker.agentTargetKey, picker.declarationContext, connectedServices],
     );
+    // The host's projection describes saved Provider connections. This request is for Account/Pool sources.
     const projection = useProviderModelProjection({ enabled: accountSources !== null, ...sourceBrowse,
         agentTargetKey: picker.agentTargetKey, ...(accountSources ? { connectedServices: accountSources } : {}),
         ...(picker.selected && !('source' in picker.selected) ? { currentSelection: picker.selected } : {}) });
@@ -355,8 +359,11 @@ function SessionAccountModelPicker({ picker, connectedServices, sourceBrowse }: 
         if (!picker.projectionFailures?.length) return accountFailures;
         return [...picker.projectionFailures, ...accountFailures];
     }, [accountFailures, picker.projectionFailures]);
-    if (!accountSources) return <SessionModelPickerContent {...picker} declarationContext={context} />;
-    return <SessionModelPickerContent {...picker} declarationContext={context}
+    const probe = React.useMemo(() => accountSources ? mergeOptionPickerProbes([picker.probe, {
+        phase: projection.loading ? 'loading' : 'idle', onRefresh: () => { void projection.refresh(); },
+    }]) : picker.probe, [accountSources, picker.probe, projection.loading, projection.refresh]);
+    if (!accountSources) return <SessionModelPickerContent {...picker} />;
+    return <SessionModelPickerContent {...picker}
         providerGroups={providerGroups}
         providerProjectionAuthoritative={picker.providerProjectionAuthoritative && projection.status === 'success'}
         providerProjectionResolving={picker.providerProjectionResolving || projection.status === 'pending'}
@@ -364,8 +371,7 @@ function SessionAccountModelPicker({ picker, connectedServices, sourceBrowse }: 
         projectionFailures={projectionFailures}
         retryProjection={projection.error ? projection.refresh : picker.retryProjection}
         projectionApproval={projection.pendingApproval ?? picker.projectionApproval}
-        probe={mergeOptionPickerProbes([picker.probe, { phase: projection.loading ? 'loading' : 'idle',
-            onRefresh: () => { void projection.refresh(); } }])} />;
+        probe={probe} />;
 }
 
 function SessionModelPickerContent(props: SessionModelPickerRenderProps) {
@@ -391,6 +397,14 @@ function SessionModelPickerContent(props: SessionModelPickerRenderProps) {
     const exitBrowse = React.useCallback(() => setBrowseScope(null), []);
     const scope = React.useMemo(() => browseScope ? { scope: browseScope, onExit: exitBrowse, attachEntry } : undefined,
         [browseScope, exitBrowse, attachEntry]);
+    const browsingNative = browseScope?.connectionId === null;
+    const nativeFavorites = React.useMemo(() => browsingNative
+        ? props.favoriteEntries?.filter(entry => !isSessionModelRefSourceBound(entry.ref))
+        : undefined, [browsingNative, props.favoriteEntries]);
+    const onSelectNative = useEventCallback((ref: SessionModelPickerOptionValue) => {
+        if (browseScope && browseScope === requested?.scope) requested.onSelect?.();
+        return props.onSelect(ref);
+    });
     if (browseScope) {
         if (browseScope.connectionId === null) {
             return <SessionModelPickerPane
@@ -401,12 +415,9 @@ function SessionModelPickerContent(props: SessionModelPickerRenderProps) {
                 currentSelectionRecovery={null}
                 teamCredentialResources={undefined}
                 selectedTeamCredentialModel={undefined}
-                favoriteEntries={props.favoriteEntries?.filter(entry => !isSessionModelRefSourceBound(entry.ref))}
+                favoriteEntries={nativeFavorites}
                 scope={scope}
-                onSelect={(ref) => {
-                    if (browseScope === requested?.scope) requested.onSelect?.();
-                    return props.onSelect(ref);
-                }}
+                onSelect={onSelectNative}
             />;
         }
         if (props.sourceBrowse) return <SessionModelSourceBrowse picker={props} sourceBrowse={props.sourceBrowse}
@@ -453,6 +464,14 @@ function SessionModelSourceBrowse(props: Readonly<{
     const notes = React.useMemo(() => [t('agentInput.model.nativeSubagentNote')], []);
     const sourceAuthorization = projection.data?.groups.find(group => group.connectionId === props.scope.connectionId)?.authorization;
     const authorizationError = sourceAuthorization?.authorized === false ? sourceAuthorization.error : null;
+    const favoriteEntries = React.useMemo(() => picker.favoriteEntries
+        ?.filter(entry => readSessionModelRefProviderConnectionId(entry.ref) === props.scope.connectionId),
+    [picker.favoriteEntries, props.scope.connectionId]);
+    // One refresh for the whole source: its models and its balance.
+    const probe = React.useMemo<OptionPickerProbeState>(() => projection.loading || sourceUsage.refreshing
+        ? { phase: 'loading' }
+        : { phase: 'idle', onRefresh: () => { void projection.refresh(); void sourceUsage.refresh?.(); } },
+    [projection.loading, projection.refresh, sourceUsage.refreshing, sourceUsage.refresh]);
     return (
         <SessionModelPickerPane
             agentTargetKey={picker.agentTargetKey}
@@ -471,7 +490,7 @@ function SessionModelSourceBrowse(props: Readonly<{
             canEnterCustomValue={false}
             selected={picker.selected}
             reportedModel={picker.reportedModel}
-            favoriteEntries={picker.favoriteEntries?.filter(entry => readSessionModelRefProviderConnectionId(entry.ref) === props.scope.connectionId)}
+            favoriteEntries={favoriteEntries}
             favoriteKeys={picker.favoriteKeys}
             favoriteReasoningEffortByKey={picker.favoriteReasoningEffortByKey}
             onToggleFavorite={picker.onToggleFavorite}
@@ -479,10 +498,7 @@ function SessionModelSourceBrowse(props: Readonly<{
             onUpdateFavoriteModelReasoningEffort={picker.onUpdateFavoriteModelReasoningEffort}
             favoriteActionVisibility={picker.favoriteActionVisibility}
             notes={notes}
-            // One refresh for the whole source: its models and its balance.
-            probe={projection.loading || sourceUsage.refreshing
-                ? { phase: 'loading' }
-                : { phase: 'idle', onRefresh: () => { void projection.refresh(); void sourceUsage.refresh?.(); } }}
+            probe={probe}
             experimentalConfirmation={picker.experimentalConfirmation}
             purpose={picker.purpose}
             fillAvailableSpace={picker.fillAvailableSpace}
@@ -513,13 +529,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
     scope?: Readonly<{ scope: SessionModelBrowseScope; onExit: () => void; attachEntry: ReturnType<typeof useInlineLevelFocusReturn>['attachEntry'] }>;
 }>) {
     const canConfirmExperimental = Boolean(props.experimentalConfirmation);
-    const declarations = useDaemonMergedProjectionInputs({ machineId: props.sourceBrowse?.machineId,
-        sections: ['agentsById', 'familiesById.providers'],
-        serverId: props.sourceBrowse?.serverId, enabled: props.declarationContext === undefined && Boolean(props.sourceBrowse?.machineId) });
-    const projection = declarations.phase === 'ready' ? declarations.inputs?.pluginProjectionV2 : null;
-    const declarationContext = React.useMemo(() => props.declarationContext
-        ?? providerDeclarationContext(props.sourceBrowse?.machineId, projection),
-        [props.declarationContext, props.sourceBrowse?.machineId, projection]);
+    const { declarationContext } = props;
     const router = useRouter();
     const selectedOptionControls = React.useMemo(() => {
         const selected = props.selectedTeamCredentialModel ?? props.selected;
