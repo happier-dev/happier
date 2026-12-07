@@ -41,6 +41,7 @@ import {
   DAEMON_PLUGIN_TOOL_CATALOG_UNAVAILABLE_CODE,
   DAEMON_PLUGIN_TOOL_CATALOG_UNAVAILABLE_PREVIEW,
 } from '@/mcp/pluginToolCatalogError';
+import { unwrapTerminalHostCreationError } from '@/integrations/terminal/host/errors';
 
 export type PrimarySessionRuntimeIssueCause =
   | 'status_error'
@@ -86,6 +87,7 @@ export function readSessionPreparationFailureDiagnostic(error: unknown): Readonl
   originalCode: string; reason: string; contextSource: string;
   failureCause?: NonNullable<SessionRuntimeIssueV1['failureCause']>;
 }> {
+  error = unwrapTerminalHostCreationError(error);
   const readDataField = (value: unknown, key: string): unknown => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
     try {
@@ -532,6 +534,10 @@ function readTeamCredentialDenial(error: unknown): TeamCredentialDenial | null {
 export function classifyPrimarySessionRuntimeIssue(
   input: ClassifyPrimarySessionRuntimeIssueInput,
 ): SessionRuntimeIssueV1 & Readonly<{ sanitizedPreview: string }> {
+  const unwrapped = input.cause === 'session_error' ? unwrapTerminalHostCreationError(input.error) : input.error;
+  if (unwrapped !== input.error) {
+    return classifyPrimarySessionRuntimeIssue({ ...input, error: unwrapped });
+  }
   const attachedDiagnostic = input.cause === 'session_error'
     ? AgentRuntimeDiagnosticDataV1Schema.safeParse(readRecord(input.error)?.diagnostic) : null;
   if (attachedDiagnostic?.success) {

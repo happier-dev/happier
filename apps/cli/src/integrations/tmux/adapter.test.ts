@@ -84,6 +84,24 @@ describe('createTmuxTerminalHostAdapter', () => {
       await rmdir(dirname(scriptPath));
     }
   });
+  it('preserves classified OS spawnFailure errno on the TerminalHostCreationError cause', async () => {
+    const utility = createUtility({
+      spawnInTmux: vi.fn(async () => ({
+        success: false,
+        creationDisposition: 'not_created' as const,
+        spawnFailure: { reason: 'other' as const, errno: 'EACCES', nativeErrno: -13 },
+        error: 'spawn EACCES',
+      })),
+    });
+    const adapter = createTmuxTerminalHostAdapter({ tmux: utility });
+    await expect(adapter.createOrAttachHost({
+      sessionName: 'owned-session', workingDirectory: '/workspace', spawnArgv: ['native'], spawnEnv: {}, isolatedEnv: true,
+    })).rejects.toMatchObject({
+      creationDisposition: 'not_created',
+      cause: expect.objectContaining({ code: 'EACCES' }),
+    });
+  });
+
   it('routes a persisted custom tmux root through the host handle', () => {
     expect(resolveTmuxCommandEnvironmentForHostHandle({
       kind: 'tmux',

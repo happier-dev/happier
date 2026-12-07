@@ -210,7 +210,10 @@ export function createTmuxTerminalHostAdapter(params?: Readonly<{
         requireNewSession: true,
       }, { ...opts.spawnEnv });
       if (!result.success) {
-        const error = new Error(result.error ?? 'Failed to create tmux terminal host');
+        const error = Object.assign(
+          new Error(result.error ?? 'Failed to create tmux terminal host'),
+          result.spawnFailure?.errno ? { code: result.spawnFailure.errno } : {},
+        );
         throw new TerminalHostCreationError([error], error.message, {
           creationDisposition: result.creationDisposition,
           cleanupIncomplete: result.cleanupIncomplete === true,

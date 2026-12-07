@@ -160,6 +160,20 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
     expect(issue.sanitizedPreview).toContain('machine owner');
     expect(JSON.stringify(issue)).not.toContain('PRIVATE_');
   });
+  it('unwraps TerminalHostCreationError so wrapped isolation refusals do not collapse into agent_session_error', async () => {
+    const { TerminalHostCreationError } = await import('@/integrations/terminal/host/errors');
+    const inner = new PluginError({ code: 'agent_isolation_unavailable', retryable: false,
+      message: 'PRIVATE_MACHINE_DETAILS' });
+    const wrapped = new TerminalHostCreationError([inner], 'Native launch admission failed before terminal creation', {
+      creationDisposition: 'not_created', cleanupIncomplete: false,
+    });
+    expect(readSessionPreparationFailureDiagnostic(wrapped)).toEqual({
+      originalCode: 'agent_isolation_unavailable', reason: 'agent_isolation_unavailable', contextSource: 'unknown',
+    });
+    const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: wrapped, startupPhase: 'client_start', occurredAt: 100 });
+    expect(issue).toMatchObject({ code: 'agent_isolation_unavailable', source: 'dependency_failure' });
+    expect(JSON.stringify(issue)).not.toContain('PRIVATE_');
+  });
   it('keeps plugin-projected startup auth recovery through a retained failure diagnostic', () => {
     const input = { cause: 'session_error' as const, provider: 'codex', occurredAt: 100 };
     const original = classifyPrimarySessionRuntimeIssue({ ...input, error: new PluginError({

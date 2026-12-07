@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   projectSessionSpawnNewActionResultV1,
+  projectSessionSpawnNewRefusalFailureV1,
   readSessionSpawnNewActionResultV1,
   SessionSpawnNewActionResultV1Schema,
   SessionAgentUpdateNoticeV1Schema,
   SessionSpawnNewResultV1Schema,
 } from './sessionSpawnNewResultV1.js';
+import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
 import { createProviderErrorV1 } from '../../providers/errors.js';
 import { completeSpawnActionResult, settleActionOutput } from '../../actions/executor/resultProjection.js';
 import { SessionSpawnNewResultV1Schema as preObservationResultSchema } from './testFixtures/sessionSpawnResultBeforeCommitObservation.js';
@@ -252,5 +254,32 @@ describe('Session creation initial-access failures', () => {
     expect(SessionSpawnNewResultV1Schema.safeParse({ ...result, retryable: !retryable }).success).toBe(false);
     expect(SessionSpawnNewResultV1Schema.safeParse({ ...result, details: { publicKey: 'secret' } }).success).toBe(false);
     expect(SessionSpawnNewResultV1Schema.safeParse({ ...result, providerError: { code: 'provider_unknown', retryable: false } }).success).toBe(false);
+  });
+});
+
+describe('projectSessionSpawnNewRefusalFailureV1', () => {
+  it('preserves OS spawnFailure errno and reason on SPAWN_NO_PID without leaking cwd', () => {
+    const refusal = {
+      type: 'error' as const,
+      code: 'spawn_failed' as const,
+      retryable: true,
+      launchError: {
+        kind: 'launch_error' as const,
+        code: 'SPAWN_NO_PID',
+        message: 'Failed to spawn Happier process - no PID returned',
+        spawnFailure: { reason: 'other' as const, errno: 'EACCES', nativeErrno: -13, cwd: '/private/work' },
+      },
+    };
+    const projected = projectSessionSpawnNewRefusalFailureV1(refusal);
+    expect(projected.failureCause).toEqual({
+      phase: 'session.launch',
+      errorClass: 'Error',
+      errorCode: 'SPAWN_NO_PID',
+      nativeErrorCode: 'EACCES',
+      nativeErrorReason: 'other',
+      httpStatus: null,
+    });
+    expect(ActionFailureCauseV1Schema.safeParse(projected.failureCause).success).toBe(true);
+    expect(JSON.stringify(projected.failureCause)).not.toContain('/private/work');
   });
 });

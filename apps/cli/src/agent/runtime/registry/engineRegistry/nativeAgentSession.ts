@@ -16,6 +16,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 import { nativeIdleCompactionOpenPreference, resolveSessionIdleCompactionSeed } from '@/settings/agents/idleCompactionSeed';
 import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 import { AsyncLock } from '@/utils/lock';
+import { unwrapTerminalHostCreationError } from '@/integrations/terminal/host/errors';
 import { probeMcpStdioServerTools } from '@/mcp/servers/probeMcpStdioServerTools';
 import { isToolAllowedForSession } from '@/agent/permissions/permissionToolIdentifier';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
@@ -6611,7 +6612,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 throw error;
             }
             } catch (error) {
-                const failure = originalConstructionFailure ?? error;
+                const failure = unwrapTerminalHostCreationError(originalConstructionFailure ?? error);
                 const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: failure,
                     startupPhase: 'client_start' });
                 // Lack of an effect acknowledgement is not proof of failed construction.
@@ -6629,7 +6630,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     const attestSessionOpen = params.attestSessionOpen;
                     if (request && attestSessionOpen) {
                         const typedCause = readSessionRuntimeFailureCause(failure, 'client_start');
-                        const projectedCause = typedCause ?? projectSessionRuntimeFailureCause(failure, 'client_start');
+                        const projectedCause = typedCause ?? projectSessionRuntimeFailureCause(failure, 'client_start', 'session.launch.client_start');
                         const actionCause = projectedCause?.actionCause;
                         const internalException = !typedCause && issue.code === 'agent_session_error'
                             && actionCause?.errorCode === null ? actionCause : undefined;

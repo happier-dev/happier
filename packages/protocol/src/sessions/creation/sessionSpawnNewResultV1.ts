@@ -276,12 +276,12 @@ export function projectSessionSpawnNewRefusalFailureV1(
   refusal: Extract<SessionSpawnNewResultV1 | SessionSpawnNewActionResultV1, { type: 'error' }>,
 ): Extract<ActionExecuteResult, { ok: false }> {
   const launchError = 'launchError' in refusal ? refusal.launchError : undefined;
-  const { agentIsolationRefusal, connectionPhase, failureCause: runtimeCause } = launchError ?? {};
+  const { agentIsolationRefusal, connectionPhase, failureCause: runtimeCause, spawnFailure } = launchError ?? {};
   const specificLaunchCode = launchError && launchError.code.toLowerCase() !== refusal.code
     ? launchError.code : undefined;
   const failureCause: ActionFailureCauseV1 | undefined =
     ('failureCause' in refusal ? refusal.failureCause : undefined) ?? runtimeCause?.actionCause
-    ?? (launchError && (specificLaunchCode || agentIsolationRefusal || runtimeCause || connectionPhase)
+    ?? (launchError && (specificLaunchCode || agentIsolationRefusal || runtimeCause || connectionPhase || spawnFailure)
       ? {
         phase: agentIsolationRefusal ? `agent_isolation.${agentIsolationRefusal.phase}`
           : runtimeCause ? `session.launch.${runtimeCause.phase}`
@@ -289,7 +289,9 @@ export function projectSessionSpawnNewRefusalFailureV1(
         errorClass: 'Error',
         errorCode: specificLaunchCode ?? runtimeCause?.code ?? launchError.code,
         httpStatus: runtimeCause?.httpStatus ?? launchError.currentnessFailure?.statusCode ?? null,
-        ...(agentIsolationRefusal ? { nativeErrorReason: agentIsolationRefusal.reason } : {}),
+        ...(spawnFailure?.errno ? { nativeErrorCode: spawnFailure.errno } : {}),
+        ...(agentIsolationRefusal ? { nativeErrorReason: agentIsolationRefusal.reason }
+          : spawnFailure?.reason ? { nativeErrorReason: spawnFailure.reason } : {}),
       } : undefined);
   return {
     ok: false,
