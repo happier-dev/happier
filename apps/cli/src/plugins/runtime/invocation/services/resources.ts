@@ -5,8 +5,7 @@ import { lstat, open, realpath } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
 import { isPluginError, PluginError, type Disposable } from '@happier-dev/plugin-sdk';
-import { type PluginDynamicResourceInvocationOptionsV1, type ResourceDescriptor as PluginResourceDescriptor, type PluginResourceKind, type ResourcesService as PluginResourcesService } from '@happier-dev/plugin-sdk/resources';
-import type { PluginRuntimeRegistration } from '@/plugins/runtime/api/registrationScope';
+import { type PluginDynamicResourceInvocationOptionsV1, type PluginDynamicResourceRuntime, type ResourceDescriptor as PluginResourceDescriptor, type PluginResourceKind, type ResourcesService as PluginResourcesService } from '@happier-dev/plugin-sdk/resources';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
 import { isDynamicPluginResourceContributionV2, PluginDynamicResourceScopeV1Schema, PluginResourceKindV2Schema, PluginResourceContextV1Schema, PluginResourceSourceV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
@@ -269,8 +268,6 @@ function resourceDescriptor(
  * plugin registered during activation (§3.6.1). Packaged resources have no
  * producer and never appear here.
  */
-/** The registered runtime behind one dynamic resource, derived from the canonical registration union. */
-type PluginDynamicResourceRuntime = Extract<PluginRuntimeRegistration, { family: 'resources' }>['value'];
 type DynamicResourceInvalidatedScopes = NonNullable<PluginDynamicResourceInvocationOptionsV1['invalidatedScopes']>;
 type ContextDynamicResourceProducer = Awaited<ReturnType<NonNullable<PluginDynamicResourceRuntime['createProducer']>>>;
 type DynamicResourceRuntimeBinding = Readonly<{
