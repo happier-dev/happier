@@ -369,7 +369,7 @@ test('v0.3 publication requires the exact candidate to carry its Lane trailer', 
   assert.equal(git('show', '-s', '--format=%(trailers:key=Lane,valueonly)', ref), 'Fixture Lane');
 });
 
-test('a writer keeps its ticket below the disk floor and publishes when space returns',
+test('a writer keeps its ticket below the disk floor and publishes below the old floor',
   { skip: !hasFlock, timeout: 35_000 }, async t => {
     const { repo, git } = await writerFixture(t);
     const base = git('rev-parse', 'HEAD');
@@ -382,6 +382,10 @@ test('a writer keeps its ticket below the disk floor and publishes when space re
     const message = join(repo, 'message.txt');
     const spaceReturned = join(repo, 'disk-space-returned');
     const preload = join(repo, 'disk-observation-fixture.mjs');
+    // df reports whole KiB. Bracket the 30,898,008,064-byte floor.
+    const floorKiB = 30_898_008_064 / 1024;
+    const belowFloorKiB = floorKiB - 1;
+    const aboveFloorKiB = floorKiB + 1;
     const subject = 'fix(tooling): publish after disk recovery';
     const candidate = git('commit-tree', tree, '-p', base, '-m', subject);
     await writeFile(patch, git('diff', '--binary', base, tree) + '\n');
@@ -393,7 +397,7 @@ test('a writer keeps its ticket below the disk floor and publishes when space re
       const original = childProcess.spawnSync;
       childProcess.spawnSync = function(command, args, options) {
         if (command !== 'df' || args[0] !== '-Pk') return original(command, args, options);
-        const available = existsSync(${JSON.stringify(spaceReturned)}) ? 64 * 1024 * 1024 : 1024;
+        const available = existsSync(${JSON.stringify(spaceReturned)}) ? ${aboveFloorKiB} : ${belowFloorKiB};
         return { status: 0, stdout: 'Fixture 134217728 0 ' + available + ' 0% original\\n' };
       };
       syncBuiltinESMExports();
@@ -422,8 +426,12 @@ test('a writer keeps its ticket below the disk floor and publishes when space re
     assert.match(before[0], new RegExp(`^${String(arrival).padStart(16, '0')}-`));
     assert.equal(git('rev-parse', ref), base);
     await writeFile(spaceReturned, '');
-    const [status] = await closed;
+    const [status] = await Promise.race([
+      closed,
+      delay(20_000, ['still waiting'], { ref: false }),
+    ]);
     assert.equal(status, 0, stderr);
+    assert.ok(stderr.includes(`has ${belowFloorKiB * 1024} bytes available; requires 30898008064`), stderr);
     assert.equal(git('show', `${ref}:notes.txt`), 'writer waits for disk');
     const ledger = await readFile(join(repo, '.project/tmp/commit-tree-gate/queue-head.jsonl'), 'utf8');
     assert.deepEqual(ledger.trim().split('\n').map(line => JSON.parse(line).ticket), before);
