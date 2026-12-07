@@ -32,6 +32,62 @@ it('uses the held read connection for Run and Explain without borrowing it for w
     expect(reads).toEqual([descriptor.target, descriptor.target]);
 });
 
+it('runs a reopened saved revision without borrowing demand or parameters from the previous Console statement', async () => {
+    const text = createConsoleState({ read: async () => null, write: async () => {} });
+    let demandReads = 0;
+    const console = createConsole({
+        consoleState: () => text,
+        target: () => descriptor,
+        statementRanges: databaseStatementRangesV1,
+        client: {
+            presentDeviceStorageError(error) { throw error; },
+            async readDemandSubscriptionId() { demandReads++; return 'held-connection'; },
+        },
+    }, 'target');
+    await console.setText('select $1');
+    console.setParameters([[{ type: 'text', value: 'previous statement value' }]]);
+    await console.openSaved({
+        ownerAccountId: 'owner', rowId: 'query:1', revision: 1, queryId: 'query',
+        label: 'Saved query', connectionRef: { ownerAccountId: 'owner', connectionId: 'connection' },
+        status: 'verified', visibility: 'private', contentDigest: 'a'.repeat(64),
+        sql: 'select $1', parameters: [{ name: '$1', defaultValue: { type: 'text', value: 'saved default' } }],
+    });
+
+    const preparation = await console.run().controller.prepare({ signal: new AbortController().signal });
+    expect({ input: preparation?.input, demandReads }).toEqual({
+        input: {
+            operation: 'statement.run', mode: 'read',
+            savedQuery: { ownerAccountId: 'owner', rowId: 'query:1', revision: 1 },
+            parameters: [],
+        },
+        demandReads: 0,
+    });
+});
+
+it('runs the highlighted SQL fragment instead of the full saved revision', async () => {
+    const text = createConsoleState({ read: async () => null, write: async () => {} });
+    const console = createConsole({
+        consoleState: () => text,
+        target: () => descriptor,
+        statementRanges: databaseStatementRangesV1,
+        client: { presentDeviceStorageError(error) { throw error; } },
+    }, 'target');
+    const fragment = 'select 1';
+    await console.openSaved({
+        ownerAccountId: 'owner', rowId: 'query:1', revision: 1, queryId: 'query',
+        label: 'Saved query', connectionRef: { ownerAccountId: 'owner', connectionId: 'connection' },
+        status: 'verified', visibility: 'private', contentDigest: 'a'.repeat(64),
+        sql: fragment + ' union all select 2', parameters: [],
+    });
+    console.setSelection({ start: 0, end: fragment.length });
+
+    const preparation = await console.run().controller.prepare({ signal: new AbortController().signal });
+    expect(preparation?.input).toEqual({
+        operation: 'statement.run', mode: 'read', target: descriptor.target,
+        statement: { sql: fragment, parameters: [] },
+    });
+});
+
 it('binds only the parameters used by the current Console statement', async () => {
     const text = createConsoleState({ read: async () => null, write: async () => {} });
     const console = createConsole({ consoleState: () => text, target: () => descriptor,

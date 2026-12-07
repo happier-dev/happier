@@ -54,7 +54,8 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string)
                 const mode = execution.get('run').mode;
                 const sql = text.get().sql;
                 const { engine, target } = instance.target(targetKey);
-                const statements = selectConsoleStatements(sql, selection.get('selection'), explainMode ? 'read' : mode,
+                const selected = selection.get('selection');
+                const statements = selectConsoleStatements(sql, selected, explainMode ? 'read' : mode,
                     instance.statementRanges(sql, engine));
                 if (!statements.length) return null;
                 void flushDraft();
@@ -72,7 +73,13 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string)
                 }
                 const operands: DatabaseStatementV1[] = statements.map((statement, index) => ({ sql: statement.sql,
                     parameters: (values[index] ?? []).filter((value): value is DatabaseValueV1 => value !== undefined) }));
-                const subscriptionId = explainMode || mode === 'read'
+                const held = saved.get('saved');
+                // The saved-query Action resolves the pinned revision and its connection itself.
+                const savedOperand = !explainMode && mode === 'read' && held?.sql !== undefined
+                    && normalizeSavedQuerySql(sql) === held.sql
+                    && (selected.start === selected.end || normalizeSavedQuerySql(statements[0]!.sql) === held.sql)
+                    ? held : null;
+                const subscriptionId = !savedOperand && (explainMode || mode === 'read')
                     ? await instance.client.readDemandSubscriptionId?.(target, signal)
                     : undefined;
                 if (closed || signal.aborted || execution.get('run').running) return null;
@@ -80,10 +87,6 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string)
                 submitted = statements;
                 submittedSql = sql;
                 execution.set('run', { mode: execution.get('run').mode, running: true });
-                const held = saved.get('saved');
-                // An unedited saved revision runs as itself: the Workbench resolves its SQL and connection, P3 admits it.
-                const savedOperand = !explainMode && mode === 'read' && held?.sql !== undefined
-                    && normalizeSavedQuerySql(sql) === held.sql ? held : null;
                 return { input: projectNativeJsonValueForTransport(savedOperand
                     ? { operation: 'statement.run', mode, savedQuery: savedQueryRef(savedOperand), parameters: values[0] ?? [] }
                     : explainMode
@@ -139,6 +142,8 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string)
         openSaved(query: SavedQuery & { sql: string }) {
             if (closed) return;
             saved.set('saved', query);
+            // Leave parameter defaults to the saved-query Action when the Console has no overrides.
+            parameterInputs.set('parameters', []);
             const held = execution.get('run');
             execution.set('run', { mode: 'read', running: held.running });
             return text.edit(query.sql).catch(instance.client.presentDeviceStorageError);
