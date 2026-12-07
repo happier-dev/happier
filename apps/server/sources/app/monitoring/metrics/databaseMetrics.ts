@@ -1,11 +1,25 @@
 import { Counter, Gauge, Histogram } from "prom-client";
 
+import { getDbProviderFromEnv } from "@/config/databaseProvider";
 import { db } from "@/storage/db";
 
 import { getOrCreateMetric, register } from "./registry";
 
-/** Exact counts are taken only when enabled (metrics endpoint on, concurrent database). */
+/** Table row counts are taken only when enabled (metrics endpoint on, concurrent database). */
 let databaseRecordCountsEnabled = false;
+let inFlightDatabaseMetricsUpdate: Promise<void> | null = null;
+
+const POSTGRES_RECORD_COUNT_TABLES = [
+    ["Account", "accounts"],
+    ["Session", "sessions"],
+    ["SessionMessage", "messages"],
+    ["Machine", "machines"],
+] as const;
+
+type PostgresTableRowEstimate = Readonly<{
+    tableName: string;
+    rowCount: bigint | number | string | null;
+}>;
 
 export const databaseRecordCountGauge = getOrCreateMetric("database_records_total", () => new Gauge({
     name: "database_records_total",
@@ -52,7 +66,40 @@ export const sqliteMaintenanceDurationHistogram = getOrCreateMetric("sqlite_main
     registers: [register],
 }));
 
-export async function updateDatabaseMetrics(): Promise<void> {
+function normalizeRowCount(value: bigint | number | string | null | undefined): number {
+    if (typeof value === "bigint") {
+        return value > 0n ? Number(value) : 0;
+    }
+    const parsed = typeof value === "number" ? value : Number(value);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+async function readDatabaseRecordCounts(): Promise<void> {
+    if (getDbProviderFromEnv(process.env, "postgres") === "postgres") {
+        // Read PostgreSQL catalog/statistics estimates in one O(1) index lookup on
+        // pg_class (using pg_stat_get_live_tuples directly to avoid the full-catalog
+        // HashAggregate inside pg_stat_user_tables) instead of four COUNT(*) scans.
+        const rows = await db.$queryRaw<PostgresTableRowEstimate[]>`
+            SELECT
+                c.relname AS "tableName",
+                CASE
+                    WHEN pg_stat_get_live_tuples(c.oid) > 0 OR c.reltuples <= 0 THEN pg_stat_get_live_tuples(c.oid)::bigint
+                    WHEN c.reltuples >= 0 THEN c.reltuples::bigint
+                    ELSE 0::bigint
+                END AS "rowCount"
+            FROM pg_class c
+            INNER JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = current_schema()
+              AND c.relkind = 'r'
+              AND c.relname IN ('Account', 'Session', 'SessionMessage', 'Machine')
+        `;
+        const countsByTable = new Map(rows.map((row) => [row.tableName, normalizeRowCount(row.rowCount)]));
+        for (const [tableName, label] of POSTGRES_RECORD_COUNT_TABLES) {
+            databaseRecordCountGauge.set({ table: label }, countsByTable.get(tableName) ?? 0);
+        }
+        return;
+    }
+
     const [accountCount, sessionCount, messageCount, machineCount] = await Promise.all([
         db.account.count(),
         db.session.count(),
@@ -64,6 +111,19 @@ export async function updateDatabaseMetrics(): Promise<void> {
     databaseRecordCountGauge.set({ table: "sessions" }, sessionCount);
     databaseRecordCountGauge.set({ table: "messages" }, messageCount);
     databaseRecordCountGauge.set({ table: "machines" }, machineCount);
+}
+
+export async function updateDatabaseMetrics(): Promise<void> {
+    if (inFlightDatabaseMetricsUpdate) {
+        return await inFlightDatabaseMetricsUpdate;
+    }
+    const pending = readDatabaseRecordCounts().finally(() => {
+        if (inFlightDatabaseMetricsUpdate === pending) {
+            inFlightDatabaseMetricsUpdate = null;
+        }
+    });
+    inFlightDatabaseMetricsUpdate = pending;
+    await pending;
 }
 
 export function enableDatabaseRecordCountsOnScrape(): void {

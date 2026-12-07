@@ -34,7 +34,11 @@ import {
     publishSettledSessionFinishedInTx,
 } from "@/app/session/sessionWriteService";
 import { readExactCurrentPublisherAuthorityInTx } from "@/app/session/pending/hasExactCurrentPublisherAuthorityInTx";
-import { SESSION_TRANSCRIPT_PUBLICATION_SELECT } from "@/app/session/sessionTranscriptPublicationPolicy";
+import {
+    SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT,
+    SESSION_TRANSCRIPT_PUBLICATION_SELECT,
+    type SessionTranscriptPublicationRecipientProjectionRow,
+} from "@/app/session/sessionTranscriptPublicationPolicy";
 import { inReadSnapshot, inTx, transactionResult } from "@/storage/inTx";
 import { afterTx } from '@/storage/inTx';
 import { isProjectedSessionStalledV1 } from '@happier-dev/protocol/sessions/awareness/runtime';
@@ -298,6 +302,7 @@ export type ExpireSessionPublisherResult =
         activeAt: Date;
         recipientCursors: readonly SessionRecipientCursor[];
         badgeAttentionChanged: boolean;
+        recipientProjection?: SessionTranscriptPublicationRecipientProjectionRow;
         activationHint?: Readonly<{
             activationTarget: PendingActivationTarget;
             pendingCount: number;
@@ -321,7 +326,8 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
             readAdditionalAccountIdsInTx: currentTx => readSessionProviderBrokerCustodianAccountIdsInTx(currentTx, sessionIds),
         });
         const select = withSessionContentSelect({
-            id: true, ...sessionActivityBadgeSelect, lastActiveAt: true, latestTurnId: true,
+            id: true, ...SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT, ...sessionActivityBadgeSelect,
+            lastActiveAt: true, latestTurnId: true,
             account: { select: { status: true } },
         });
         const readCandidates = (ids: readonly string[]) => tx.session.findMany({
@@ -393,6 +399,21 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
                     session satisfies SessionActivityBadgeInputs,
                     { ...session, active: false },
                 ),
+                recipientProjection: {
+                    accountId: session.accountId,
+                    seq: session.seq,
+                    currentStorageState: session.currentStorageState,
+                    acceptedThroughServerSeq: session.acceptedThroughServerSeq,
+                    materializationPublicationId: session.materializationPublicationId,
+                    materializedThroughSourceAt: session.materializedThroughSourceAt,
+                    publishedThroughServerSeq: session.publishedThroughServerSeq,
+                    latestReadyEventSeq: session.latestReadyEventSeq,
+                    latestReadyEventAt: session.latestReadyEventAt,
+                    createdAt: session.createdAt,
+                    updatedAt: session.updatedAt,
+                    meaningfulActivityAt: session.meaningfulActivityAt,
+                    lastActiveAt: session.lastActiveAt,
+                },
                 ...(authorization?.status === "waiting"
                     ? {
                         activationHint: {

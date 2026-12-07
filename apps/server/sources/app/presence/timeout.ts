@@ -37,6 +37,11 @@ export interface PresenceTimeoutConfig {
     tickMs: number;
 }
 
+/** Bounded per-transaction expiry chunk so mass-disconnect waves cannot exceed interactive tx budgets. */
+export const SESSION_PRESENCE_EXPIRY_BATCH_SIZE = 250;
+/** Bounded keyset page size for startup active Machine deadline enrollment. */
+export const MACHINE_PRESENCE_BOOTSTRAP_PAGE_SIZE = 1_000;
+
 export function resolvePresenceTimeoutConfig(env: NodeJS.ProcessEnv = process.env): PresenceTimeoutConfig {
     return {
         sessionTimeoutMs: readServerConfig(env, SERVER_CONFIG.HAPPIER_PRESENCE_SESSION_TIMEOUT_MS),
@@ -183,9 +188,23 @@ export function createMachinePresenceDeadlineOwner(timeoutMs = resolvePresenceTi
         schedule(observation: MachinePresenceObservation): void { schedule(observation); },
         renew(observation: MachinePresenceObservation): void { schedule(observation, undefined, true); },
         async start(): Promise<void> {
-            const machines = await db.machine.findMany({ where: { active: true, revokedAt: null, replacedByMachineId: null },
-                select: { id: true, accountId: true, lastActiveAt: true } });
-            for (const machine of machines) schedule({ ...machine, machineId: machine.id });
+            let afterId: string | undefined;
+            while (!stopped) {
+                const machines = await db.machine.findMany({
+                    where: {
+                        active: true,
+                        revokedAt: null,
+                        replacedByMachineId: null,
+                        ...(afterId ? { id: { gt: afterId } } : {}),
+                    },
+                    orderBy: { id: "asc" },
+                    take: MACHINE_PRESENCE_BOOTSTRAP_PAGE_SIZE,
+                    select: { id: true, accountId: true, lastActiveAt: true },
+                });
+                for (const machine of machines) schedule({ ...machine, machineId: machine.id });
+                if (machines.length < MACHINE_PRESENCE_BOOTSTRAP_PAGE_SIZE) break;
+                afterId = machines[machines.length - 1]!.id;
+            }
         },
         async stop(): Promise<void> {
             stopped = true;
@@ -223,70 +242,89 @@ export async function stopLocalMachinePresenceTimeout(): Promise<void> {
 /** Session batching retains the publisher's lifecycle effects; Machines never scan. */
 export async function runPresenceTimeoutTick(timeoutConfig: PresenceTimeoutConfig): Promise<void> {
     try {
-        const sessions = await db.session.findMany({
-            where: {
-                active: true,
-                archivedAt: null,
-                lastActiveAt: {
-                    lte: new Date(Date.now() - timeoutConfig.sessionTimeoutMs)
+        const cutoff = new Date(Date.now() - timeoutConfig.sessionTimeoutMs);
+        let cursor: Readonly<{ lastActiveAt: Date; id: string }> | undefined;
+        while (true) {
+            const sessions = await db.session.findMany({
+                where: {
+                    active: true,
+                    archivedAt: null,
+                    lastActiveAt: {
+                        lte: cutoff,
+                    },
+                    ...(cursor
+                        ? {
+                            OR: [
+                                { lastActiveAt: { gt: cursor.lastActiveAt } },
+                                { lastActiveAt: cursor.lastActiveAt, id: { gt: cursor.id } },
+                            ],
+                        }
+                        : {}),
+                },
+                orderBy: [{ lastActiveAt: "asc" }, { id: "asc" }],
+                take: SESSION_PRESENCE_EXPIRY_BATCH_SIZE,
+                select: { id: true, accountId: true, lastActiveAt: true },
+            });
+            if (sessions.length === 0) break;
+            const candidateBySessionId = new Map(sessions.map((session) => [session.id, session]));
+            const expiryResults = await expireSessionPublisherCandidates({
+                candidates: sessions.map((session) => ({
+                    sessionId: session.id,
+                    observedFence: session.lastActiveAt,
+                })),
+            });
+            for (const result of expiryResults) {
+                if (result.status !== "expired") continue;
+                const session = result.recipientProjection
+                    ?? await loadSessionTranscriptPublicationRecipientProjection(result.sessionId);
+                if (session) {
+                    for (const { accountId, cursor: recipientCursor } of result.recipientCursors) {
+                        const projection = projectSessionTranscriptPublicationRealtimeProjection(
+                            { active: false, activeAt: result.activeAt.getTime() },
+                            session,
+                            accountId,
+                        );
+                        if (projection.kind === "suppress") continue;
+                        eventRouter.emitUpdate({
+                            userId: accountId,
+                            payload: buildUpdateSessionUpdate(
+                                result.sessionId,
+                                recipientCursor,
+                                randomKeyNaked(12),
+                                undefined,
+                                undefined,
+                                projection.value,
+                            ),
+                            recipientFilter: { type: "all-interested-in-session", sessionId: result.sessionId },
+                        });
+                    }
                 }
-            },
-            select: { id: true, accountId: true, lastActiveAt: true },
-        });
-        const candidateBySessionId = new Map(sessions.map((session) => [session.id, session]));
-        const expiryResults = await expireSessionPublisherCandidates({
-            candidates: sessions.map((session) => ({
-                sessionId: session.id,
-                observedFence: session.lastActiveAt,
-            })),
-        });
-        for (const result of expiryResults) {
-            if (result.status !== "expired") continue;
-            const session = await loadSessionTranscriptPublicationRecipientProjection(result.sessionId);
-            if (session) {
-                for (const { accountId, cursor } of result.recipientCursors) {
-                    const projection = projectSessionTranscriptPublicationRealtimeProjection(
-                        { active: false, activeAt: result.activeAt.getTime() },
-                        session,
-                        accountId,
-                    );
-                    if (projection.kind === "suppress") continue;
-                    eventRouter.emitUpdate({
-                        userId: accountId,
-                        payload: buildUpdateSessionUpdate(
-                            result.sessionId,
-                            cursor,
-                            randomKeyNaked(12),
-                            undefined,
-                            undefined,
-                            projection.value,
-                        ),
-                        recipientFilter: { type: "all-interested-in-session", sessionId: result.sessionId },
+                scheduleTrackedSessionBadgeRefresh({
+                    badgeAttentionChanged: result.badgeAttentionChanged,
+                    sessionId: result.sessionId,
+                });
+                if (result.activationHint) {
+                    await emitPendingActivationHint({
+                        sessionId: result.sessionId,
+                        changedByAccountId: result.activationHint.activationTarget.accountId,
+                        pendingCount: result.activationHint.pendingCount,
+                        pendingBlockedCount: result.activationHint.pendingBlockedCount,
+                        pendingVersion: result.activationHint.pendingVersion,
+                        recipientCursors: [...result.recipientCursors],
+                        activationTarget: result.activationHint.activationTarget,
                     });
                 }
-            }
-            scheduleTrackedSessionBadgeRefresh({
-                badgeAttentionChanged: result.badgeAttentionChanged,
-                sessionId: result.sessionId,
-            });
-            if (result.activationHint) {
-                await emitPendingActivationHint({
-                    sessionId: result.sessionId,
-                    changedByAccountId: result.activationHint.activationTarget.accountId,
-                    pendingCount: result.activationHint.pendingCount,
-                    pendingBlockedCount: result.activationHint.pendingBlockedCount,
-                    pendingVersion: result.activationHint.pendingVersion,
-                    recipientCursors: [...result.recipientCursors],
-                    activationTarget: result.activationHint.activationTarget,
+                const candidate = candidateBySessionId.get(result.sessionId);
+                if (!candidate) continue;
+                eventRouter.emitEphemeral({
+                    userId: candidate.accountId,
+                    payload: buildSessionActivityEphemeral(result.sessionId, false, result.activeAt.getTime(), false),
+                    recipientFilter: { type: 'user-scoped-only' }
                 });
             }
-            const candidate = candidateBySessionId.get(result.sessionId);
-            if (!candidate) continue;
-            eventRouter.emitEphemeral({
-                userId: candidate.accountId,
-                payload: buildSessionActivityEphemeral(result.sessionId, false, result.activeAt.getTime(), false),
-                recipientFilter: { type: 'user-scoped-only' }
-            });
+            if (sessions.length < SESSION_PRESENCE_EXPIRY_BATCH_SIZE) break;
+            const last = sessions[sessions.length - 1]!;
+            cursor = { lastActiveAt: last.lastActiveAt, id: last.id };
         }
     } catch (error) {
         if (!isRetryableSqliteWriteError(error)) throw error;

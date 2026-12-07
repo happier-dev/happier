@@ -112,9 +112,98 @@ export function resolveServerSentryConfig(env: NodeJS.ProcessEnv): ServerSentryC
     };
 }
 
+const SERVER_SENTRY_PRELOAD_INTEGRATIONS = [
+    "Http",
+    "Fastify",
+    "Postgres",
+    "Mysql",
+    "Mysql2",
+    "Redis",
+] as const;
+
+const SERVER_SENTRY_ALL_PRELOADED_INSTRUMENTATION_NAMES = [
+    "Fastify",
+    "Fastify.v3",
+    "Postgres",
+    "PostgresJs",
+    "Mysql",
+    "Mysql2",
+    "Redis.IORedis",
+    "Redis.Redis",
+] as const;
+
+const SERVER_SENTRY_TRACING_ONLY_INSTRUMENTATION_NAMES: ReadonlySet<string> = new Set([
+    "Postgres",
+    "PostgresJs",
+    "Mysql",
+    "Mysql2",
+    "Redis.IORedis",
+    "Redis.Redis",
+]);
+
+type PreloadedSentryInstrumentation = Readonly<{
+    disable?: () => void;
+    enable?: () => void;
+}>;
+
+const NOT_PRELOADED_SENTRY_INSTRUMENTATION = Symbol("not-preloaded-sentry-instrumentation");
+
+function readPreloadedSentryInstrumentations(): Array<readonly [string, PreloadedSentryInstrumentation]> {
+    let generateInstrumentOnce: typeof Sentry.generateInstrumentOnce | undefined;
+    try {
+        generateInstrumentOnce = Sentry.generateInstrumentOnce;
+    } catch {
+        // Partial module mocks in unit tests may omit `generateInstrumentOnce`.
+        return [];
+    }
+    if (typeof generateInstrumentOnce !== "function") return [];
+    const found: Array<readonly [string, PreloadedSentryInstrumentation]> = [];
+    for (const name of SERVER_SENTRY_ALL_PRELOADED_INSTRUMENTATION_NAMES) {
+        try {
+            // `generateInstrumentOnce` queries the live `INSTRUMENTED` registry in the exact
+            // `@sentry/node` module graph populated by `preloadOpenTelemetry` (ESM or CJS).
+            // Throwing a sentinel in the creator leaves the registry untouched when absent.
+            const lookup = generateInstrumentOnce(name, () => {
+                throw NOT_PRELOADED_SENTRY_INSTRUMENTATION;
+            });
+            const instance = lookup() as unknown as PreloadedSentryInstrumentation | undefined;
+            if (instance && typeof instance === "object") {
+                found.push([name, instance]);
+            }
+        } catch (error) {
+            if (error !== NOT_PRELOADED_SENTRY_INSTRUMENTATION) {
+                // Best-effort lookup: never fail startup if an instrumentation probe throws.
+            }
+        }
+    }
+    return found;
+}
+
+function disablePreloadedSentryInstrumentations(mode: "all" | "tracing-only"): void {
+    for (const [name, instance] of readPreloadedSentryInstrumentations()) {
+        if (mode === "tracing-only" && !SERVER_SENTRY_TRACING_ONLY_INSTRUMENTATION_NAMES.has(name)) {
+            continue;
+        }
+        try {
+            instance.disable?.();
+        } catch {
+            // Best-effort unpatch: never fail server startup if an instrumentation refuses disable.
+        }
+    }
+}
+
 /** Instrument runtime dependencies before import without fixing the client to deployment-only config. */
 export function prepareServerSentryInstrumentation(): void {
-    Sentry.preloadOpenTelemetry();
+    Sentry.preloadOpenTelemetry({
+        integrations: [...SERVER_SENTRY_PRELOAD_INTEGRATIONS],
+    });
+    for (const [, instance] of readPreloadedSentryInstrumentations()) {
+        try {
+            instance.enable?.();
+        } catch {
+            // Ignore instrumentation re-enable errors if already enabled or mocked.
+        }
+    }
 }
 
 export function initializeServerSentry(env: NodeJS.ProcessEnv): void {
@@ -122,7 +211,13 @@ export function initializeServerSentry(env: NodeJS.ProcessEnv): void {
     if (Sentry.getClient()) return;
 
     const resolved = resolveServerSentryConfig(env);
-    if (!resolved) return;
+    if (!resolved) {
+        // Sentry is disabled for this process lifetime (SENTRY_DSN is restart-applied):
+        // detach preloaded OpenTelemetry monkey-patches (notably pg.Client.prototype.query)
+        // so disabled Sentry adds zero per-query CPU overhead.
+        disablePreloadedSentryInstrumentations("all");
+        return;
+    }
 
     cachedConfig = resolved;
     const shouldConfigureIntegrations = resolved.tracesSampleRate > 0 || resolved.profileSessionSampleRate > 0 || resolved.enableLogs;
@@ -177,6 +272,11 @@ export function initializeServerSentry(env: NodeJS.ProcessEnv): void {
               }
             : null),
     });
+    if (resolved.tracesSampleRate <= 0) {
+        // Error capture stays active with HTTP isolation, while high-frequency DB/Redis
+        // tracing wrappers are detached when distributed tracing is off.
+        disablePreloadedSentryInstrumentations("tracing-only");
+    }
 }
 
 export function captureFastifyExceptionForSentry(error: unknown, request: {

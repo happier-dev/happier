@@ -15,6 +15,8 @@ import { resolveEqualJitterRetryDelayMs } from './retryBackoff';
 const queryScope = { transactionClass: 'hosted-deployment' };
 const defaultStaleRunningAfterMs = 5 * 60_000;
 const defaultExecutionTimeoutMs = 4 * 60_000;
+/** Bounded stale-recovery page size so recovery wakes never scan every live running deployment. */
+export const HOSTED_DEPLOYMENT_RECOVERY_BATCH_SIZE = 100;
 
 function hostedOperationScope() {
     return { acceptedControllerMachineId: null, acceptedHostedOperation: { not: getActivePrismaRuntime().DbNull } } as const;
@@ -94,26 +96,50 @@ export function startDeploymentWorker(options: Readonly<{
     async function recoverRunning() {
         // Read after draining so a receipt claimed by another worker during the
         // queue scan still gets a recovery deadline if that worker disappears.
-        const running = await db.deployment.findMany({
-            where: { state: 'running', ...hostedOperationScope(), startedAt: { not: null } },
-            select: { id: true, environmentId: true, startedAt: true },
-        });
         const now = Date.now();
         const startedAtOrBefore = new Date(now - staleRunningAfterMs);
-        let nextDeadline = Infinity;
-        for (const row of running) {
-            if (stopped) break;
-            if (!row.startedAt) continue;
-            const deadline = row.startedAt.getTime() + staleRunningAfterMs;
-            if (deadline > now) {
-                nextDeadline = Math.min(nextDeadline, deadline);
-                continue;
+        let cursor: Readonly<{ startedAt: Date; id: string }> | undefined;
+        while (!stopped) {
+            const stale = await db.deployment.findMany({
+                where: {
+                    state: 'running',
+                    ...hostedOperationScope(),
+                    startedAt: { lte: startedAtOrBefore },
+                    ...(cursor
+                        ? {
+                            OR: [
+                                { startedAt: { gt: cursor.startedAt } },
+                                { startedAt: cursor.startedAt, id: { gt: cursor.id } },
+                            ],
+                        }
+                        : {}),
+                },
+                orderBy: [{ startedAt: 'asc' }, { id: 'asc' }],
+                take: HOSTED_DEPLOYMENT_RECOVERY_BATCH_SIZE,
+                select: { id: true, environmentId: true, startedAt: true },
+            });
+            for (const row of stale) {
+                if (stopped) return Infinity;
+                await inTx(tx => recoverStaleHostedDeploymentInTx(tx, {
+                    deploymentId: row.id, environmentId: row.environmentId, startedAtOrBefore,
+                }), { ...queryScope, isolationLevel: deploymentWriteIsolationLevel() });
             }
-            await inTx(tx => recoverStaleHostedDeploymentInTx(tx, {
-                deploymentId: row.id, environmentId: row.environmentId, startedAtOrBefore,
-            }), { ...queryScope, isolationLevel: deploymentWriteIsolationLevel() });
+            if (stale.length < HOSTED_DEPLOYMENT_RECOVERY_BATCH_SIZE) break;
+            const last = stale[stale.length - 1]!;
+            if (!last.startedAt) break;
+            cursor = { startedAt: last.startedAt, id: last.id };
         }
-        return nextDeadline;
+        if (stopped) return Infinity;
+        const nextRunning = await db.deployment.findFirst({
+            where: {
+                state: 'running',
+                ...hostedOperationScope(),
+                startedAt: { gt: startedAtOrBefore },
+            },
+            orderBy: [{ startedAt: 'asc' }, { id: 'asc' }],
+            select: { startedAt: true },
+        });
+        return nextRunning?.startedAt ? nextRunning.startedAt.getTime() + staleRunningAfterMs : Infinity;
     }
 
     function scheduleWake(delayMs: number) {

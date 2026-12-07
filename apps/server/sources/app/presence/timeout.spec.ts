@@ -253,4 +253,106 @@ describe("runPresenceTimeoutTick", () => {
         expect(emitEphemeral).toHaveBeenCalledTimes(1);
         expect(emitEphemeral).toHaveBeenCalledWith(expect.objectContaining({ userId: "u2" }));
     });
+
+    it("reuses recipientProjection from expireSessionPublisherCandidates with zero N+1 session reads", async () => {
+        const { runPresenceTimeoutTick } = await importTimeoutModule();
+        const oldActiveAt = new Date("2026-01-01T00:00:00.000Z");
+        const candidates = Array.from({ length: 5 }, (_, index) => ({
+            id: `s-${index}`,
+            accountId: `u-${index}`,
+            lastActiveAt: oldActiveAt,
+        }));
+        dbMocks.db.session.findMany.mockResolvedValueOnce(candidates);
+        expireSessionPublisherCandidates.mockResolvedValueOnce(
+            candidates.map((candidate, index) => ({
+                status: "expired" as const,
+                sessionId: candidate.id,
+                activeAt: oldActiveAt,
+                recipientCursors: [{ accountId: candidate.accountId, cursor: 100 + index }],
+                badgeAttentionChanged: false,
+                recipientProjection: { ...HOSTED_RECIPIENT_PROJECTION, accountId: candidate.accountId },
+            })),
+        );
+
+        await runPresenceTimeoutTick(config);
+
+        expect(dbMocks.db.session.findUnique).not.toHaveBeenCalled();
+        expect(emitUpdate).toHaveBeenCalledTimes(5);
+        expect(emitEphemeral).toHaveBeenCalledTimes(5);
+    });
+
+    it("bounds session timeout expiry scans with deterministic orderBy and take, draining multi-batch waves", async () => {
+        const { runPresenceTimeoutTick, SESSION_PRESENCE_EXPIRY_BATCH_SIZE } = await importTimeoutModule();
+        const oldActiveAt = new Date("2026-01-01T00:00:00.000Z");
+        const firstBatch = Array.from({ length: SESSION_PRESENCE_EXPIRY_BATCH_SIZE }, (_, index) => ({
+            id: `s-${String(index).padStart(4, "0")}`,
+            accountId: `u-${index}`,
+            lastActiveAt: oldActiveAt,
+        }));
+        const secondBatch = [
+            { id: "s-9999", accountId: "u-last", lastActiveAt: oldActiveAt },
+        ];
+        dbMocks.db.session.findMany
+            .mockResolvedValueOnce(firstBatch)
+            .mockResolvedValueOnce(secondBatch);
+        expireSessionPublisherCandidates
+            .mockResolvedValueOnce(firstBatch.map((candidate) => ({
+                status: "expired" as const,
+                sessionId: candidate.id,
+                activeAt: oldActiveAt,
+                recipientCursors: [],
+                badgeAttentionChanged: false,
+                recipientProjection: { ...HOSTED_RECIPIENT_PROJECTION, accountId: candidate.accountId },
+            })))
+            .mockResolvedValueOnce(secondBatch.map((candidate) => ({
+                status: "expired" as const,
+                sessionId: candidate.id,
+                activeAt: oldActiveAt,
+                recipientCursors: [],
+                badgeAttentionChanged: false,
+                recipientProjection: { ...HOSTED_RECIPIENT_PROJECTION, accountId: candidate.accountId },
+            })));
+
+        await runPresenceTimeoutTick(config);
+
+        expect(dbMocks.db.session.findMany).toHaveBeenCalledTimes(2);
+        expect(dbMocks.db.session.findMany).toHaveBeenNthCalledWith(1, expect.objectContaining({
+            orderBy: [{ lastActiveAt: "asc" }, { id: "asc" }],
+            take: SESSION_PRESENCE_EXPIRY_BATCH_SIZE,
+        }));
+        expect(expireSessionPublisherCandidates).toHaveBeenCalledTimes(2);
+        expect(emitEphemeral).toHaveBeenCalledTimes(SESSION_PRESENCE_EXPIRY_BATCH_SIZE + 1);
+    });
+
+    it("paginates startup active Machine enrollment in bounded keyset pages", async () => {
+        const { createMachinePresenceDeadlineOwner, MACHINE_PRESENCE_BOOTSTRAP_PAGE_SIZE } = await importTimeoutModule();
+        const activeAt = new Date("2026-01-01T00:19:50.000Z");
+        const firstPage = Array.from({ length: MACHINE_PRESENCE_BOOTSTRAP_PAGE_SIZE }, (_, index) => ({
+            id: `m-${String(index).padStart(5, "0")}`,
+            accountId: `u-${index}`,
+            lastActiveAt: activeAt,
+        }));
+        const secondPage = [{ id: "m-99999", accountId: "u-last", lastActiveAt: activeAt }];
+        dbMocks.db.machine.findMany
+            .mockResolvedValueOnce(firstPage)
+            .mockResolvedValueOnce(secondPage);
+
+        const owner = createMachinePresenceDeadlineOwner(60_000);
+        try {
+            await owner.start();
+        } finally {
+            await owner.stop();
+        }
+
+        expect(dbMocks.db.machine.findMany).toHaveBeenCalledTimes(2);
+        expect(dbMocks.db.machine.findMany).toHaveBeenNthCalledWith(1, expect.objectContaining({
+            orderBy: { id: "asc" },
+            take: MACHINE_PRESENCE_BOOTSTRAP_PAGE_SIZE,
+        }));
+        expect(dbMocks.db.machine.findMany).toHaveBeenNthCalledWith(2, expect.objectContaining({
+            where: expect.objectContaining({ id: { gt: firstPage[firstPage.length - 1]!.id } }),
+            orderBy: { id: "asc" },
+            take: MACHINE_PRESENCE_BOOTSTRAP_PAGE_SIZE,
+        }));
+    });
 });
