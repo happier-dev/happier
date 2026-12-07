@@ -827,4 +827,111 @@ describe('Deployment step logs on a platform receipt (TYPES-ODEPLOY TS18047)', (
       await homes.reset();
     }
   });
+
+  it('survives log projection transitions between available and unavailable without violating Rules of Hooks', async () => {
+    const { DeploymentLogBand } = await import('./DeploymentStepLogs');
+    const serverId = await homes.addHome({
+      name: 'Log Transition Home',
+      serverUrl: 'https://log-transition.test',
+      serverIdentityId: `srv_${'k'.repeat(32)}`,
+      accountId: 'alice',
+      currentAccount: true,
+    });
+    const account = await captureLazyActionAccountContext(serverId);
+    const machine = createMachineFixture({
+      id: 'transition-machine',
+      installationId: 'transition-installation',
+      active: true,
+      activeAt: Date.now(),
+      storageMode: 'plain',
+    });
+    const receipt = createDeploymentReceiptDetailV1();
+    receipt.content.machines = [machine.id];
+    receipt.content.steps = [];
+    const baseFacts = projectDeploymentReceiptFactsV1(receipt);
+    const makeFacts = (ref: string) => {
+      const reference = {
+        kind: 'build' as const,
+        ref,
+        environmentId: receipt.deployment.environmentId,
+        deploymentId: receipt.deployment.id,
+        targetLinkId: receipt.deployment.targetLinkId,
+        machineId: machine.id,
+        installationId: 'transition-installation',
+      };
+      return {
+        ...baseFacts,
+        placement: 'machine' as const,
+        steps: [
+          {
+            id: ref,
+            label: ref,
+            state: 'failed' as const,
+            logs: [],
+            stageLogs: [{ ref, range: { start: 0, end: null }, reference }],
+          },
+        ],
+      };
+    };
+
+    const readLogs = vi.fn<NonNullable<React.ComponentProps<typeof DeploymentLogBand>['readLogs']>>(async (input) => {
+      if (input.ref === 'unavailable-step') {
+        return {
+          ...input,
+          ok: true,
+          kind: 'build',
+          logs: { kind: 'unavailable', reason: 'denied' },
+        };
+      }
+      return {
+        ...input,
+        ok: true,
+        kind: 'build',
+        logs: {
+          kind: 'page',
+          page: {
+            sourceRevision: `rev-${input.ref ?? 'default'}`,
+            text: `log output for ${input.ref ?? 'default'}\n`,
+            truncated: false,
+            nextCursor: null,
+          },
+        },
+      };
+    });
+
+    const renderBand = (ref: string) => (
+      <DeploymentLogBand
+        testID="transition-band"
+        serverId={serverId}
+        running={false}
+        facts={makeFacts(ref)}
+        readLogs={readLogs}
+        lines={3}
+        active
+      />
+    );
+
+    let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    try {
+      await publishMachineInventoryForTest(account.accountLifetime.scope, [machine]);
+
+      // 1. Start available (projection.kind === 'index').
+      screen = await renderScreen(renderBand('available-step'));
+      await vi.waitFor(() => expect(screen!.findByTestId('transition-band.log.lines')).not.toBeNull());
+      expect(screen.getTextContent()).toContain('log output for available-step');
+
+      // 2. Transition available -> unavailable (projection.kind === 'unavailable').
+      await screen.update(renderBand('unavailable-step'));
+      await vi.waitFor(() => expect(screen!.findByTestId('transition-band.log.unavailable')).not.toBeNull());
+
+      // 3. Transition unavailable -> available again (projection.kind === 'index').
+      await screen.update(renderBand('recovered-step'));
+      await vi.waitFor(() => expect(screen!.findByTestId('transition-band.log.lines')).not.toBeNull());
+      expect(screen.getTextContent()).toContain('log output for recovered-step');
+    } finally {
+      await screen?.unmount();
+      account.dispose();
+      await homes.reset();
+    }
+  });
 });

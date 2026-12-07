@@ -543,6 +543,30 @@ function StepLogBody(
   const bandRunning = effectiveTail !== undefined && props.running === true;
   const id = `${props.testID}.log`;
   const projection = logs.projection;
+  const viewer = logs.viewer;
+  // Tint error lines in the card's log band with the theme's danger ink via AnsiText's standard danger mapping (f-e9, f-e6),
+  // and offset line numbers from the log's real start line (Fix 6).
+  const lineNumberOffset = Math.max(0, (props.logLineStart ?? 1) - 1);
+  const viewerLinesForBand = projection?.kind === 'unavailable' ? null : (viewer?.lines ?? null);
+  const bandLines = React.useMemo(() => {
+    if (effectiveTail === undefined || !viewerLinesForBand) return viewerLinesForBand;
+    let changed = false;
+    const mapped = viewerLinesForBand.map((line) => {
+      const shiftedNumber = lineNumberOffset > 0 ? line.number + lineNumberOffset : line.number;
+      const numberChanged = shiftedNumber !== line.number;
+      const isError = DEPLOYMENT_LOG_ERROR_LINE.test(line.plainText)
+        && !line.tokens.some((token) => token.style.foreground !== undefined);
+      if (!numberChanged && !isError) return line;
+      changed = true;
+      const tokens = isError
+        ? (line.tokens.length > 0
+            ? line.tokens.map((token) => ({ ...token, style: { ...token.style, foreground: '#ff0000' } }))
+            : [{ text: line.plainText, start: 0, end: line.plainText.length, style: { foreground: '#ff0000' } }])
+        : line.tokens;
+      return { ...line, number: shiftedNumber, tokens };
+    });
+    return changed ? mapped : viewerLinesForBand;
+  }, [effectiveTail, lineNumberOffset, viewerLinesForBand]);
   const retry = {
     label: t('common.retry'),
     onPress: () => {
@@ -573,29 +597,6 @@ function StepLogBody(
       </View>
     );
   }
-  const viewer = logs.viewer;
-  // Tint error lines in the card's log band with the theme's danger ink via AnsiText's standard danger mapping (f-e9, f-e6),
-  // and offset line numbers from the log's real start line (Fix 6).
-  const lineNumberOffset = Math.max(0, (props.logLineStart ?? 1) - 1);
-  const bandLines = React.useMemo(() => {
-    if (effectiveTail === undefined || !viewer?.lines) return viewer?.lines ?? null;
-    let changed = false;
-    const mapped = viewer.lines.map((line) => {
-      const shiftedNumber = lineNumberOffset > 0 ? line.number + lineNumberOffset : line.number;
-      const numberChanged = shiftedNumber !== line.number;
-      const isError = DEPLOYMENT_LOG_ERROR_LINE.test(line.plainText)
-        && !line.tokens.some((token) => token.style.foreground !== undefined);
-      if (!numberChanged && !isError) return line;
-      changed = true;
-      const tokens = isError
-        ? (line.tokens.length > 0
-            ? line.tokens.map((token) => ({ ...token, style: { ...token.style, foreground: '#ff0000' } }))
-            : [{ text: line.plainText, start: 0, end: line.plainText.length, style: { foreground: '#ff0000' } }])
-        : line.tokens;
-      return { ...line, number: shiftedNumber, tokens };
-    });
-    return changed ? mapped : viewer.lines;
-  }, [effectiveTail, lineNumberOffset, viewer?.lines]);
   if (!logs.index || !viewer) {
     const first = logs.first;
     let state: React.ReactNode;
