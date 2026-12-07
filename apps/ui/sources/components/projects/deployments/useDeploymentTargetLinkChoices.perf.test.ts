@@ -37,11 +37,11 @@ describe('useDeploymentTargetLinkChoices performance (D5)', () => {
             contentBodyVersion: bodyVersion,
         });
 
-        let lastResult: ReturnType<typeof useDeploymentTargetLinkChoices> | null = null;
+        const lastResult: { current: ReturnType<typeof useDeploymentTargetLinkChoices> | null } = { current: null };
         function Harness(props: Readonly<{ bodyVersion: number; tick: number }>) {
             // Fresh targets array & fresh link object on every parent re-render (mimics detail refresh)
             const targets = [{ targetLink: makeLink(props.bodyVersion) }];
-            lastResult = useDeploymentTargetLinkChoices({
+            lastResult.current = useDeploymentTargetLinkChoices({
                 lifetime,
                 environmentId: 'env-1',
                 targets,
@@ -54,7 +54,7 @@ describe('useDeploymentTargetLinkChoices performance (D5)', () => {
         try {
             await vi.waitFor(() => {
                 expect(readTargetLinks).toHaveBeenCalledTimes(1);
-                expect(lastResult?.choices.kind).toBe('ready');
+                expect(lastResult.current?.choices.kind).toBe('ready');
             });
 
             // 3 unrelated parent re-renders with identical targetLink versions -> 0 extra E2EE fetches!
@@ -65,7 +65,7 @@ describe('useDeploymentTargetLinkChoices performance (D5)', () => {
                 });
             }
             expect(readTargetLinks).toHaveBeenCalledTimes(1);
-            expect(lastResult?.choices.kind).toBe('ready');
+            expect(lastResult.current?.choices.kind).toBe('ready');
 
             // Real-change control: bumped contentBodyVersion DOES trigger a fresh read!
             await act(async () => {
