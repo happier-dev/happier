@@ -13,7 +13,7 @@ import { ProviderConnectionIdSchema } from '../../../providers/ids.js';
 import { SessionMessageExplicitReplyV1Schema } from '../../../sessions/messages/sessionMessageReplyV1.js';
 import { AutonomousExchangeControlRequestV1Schema } from '../../../sessions/messages/autonomousExchangeV1.js';
 import type { ActionExecutorContext } from '../types.js';
-import { PendingLocalIdSchema } from '../../../sessions/pending/pendingLocalId.js';
+import { deriveActionRequestPendingLocalId, PendingLocalIdSchema } from '../../../sessions/pending/pendingLocalId.js';
 import { readNonEmptyString } from '../../../inputs/inputRecords.js';
 import type { DispatchFacts } from '../coreInvocation.js';
 import type { SessionMessageSendAdmission } from '../callerContext.js';
@@ -28,7 +28,7 @@ function resolveSessionMessageSendLocalId(
   if (explicitLocalId.success) return explicitLocalId.data;
   const actionRequestId = readNonEmptyString(ctx.actionRequestId);
   return actionRequestId
-    ? PendingLocalIdSchema.parse(`action-request:${actionRequestId}`)
+    ? deriveActionRequestPendingLocalId(actionRequestId)
     : null;
 }
 

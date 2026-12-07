@@ -7,6 +7,8 @@ import {
 import { SessionTurnMutationV1Schema, type SessionTurnMutationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 
 import { createSessionTurnLifecycle } from './lifecycle';
+import { createRuntimeFailureTranscriptProjector } from '../transcripts/runtimeFailureTranscript';
+import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import { projectAutomationSessionLifecycleLaunchProfileId } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { logger } from '@/ui/logger';
@@ -309,6 +311,50 @@ describe('createSessionTurnLifecycle', () => {
             expect.objectContaining({ action: 'session_opened', sessionId: 'confirmed-session' }),
         ]);
         expect(lifecycle.hasActiveTurn()).toBe(false);
+    });
+
+    it.each([
+        { code: 'provider_runtime_ended', source: 'stream_error' },
+        { code: 'usage_limit', source: 'usage_limit' },
+    ])('publishes one correlated admitted Send issue for $source to status and History', async ({ code, source }) => {
+        const sessionId = 'signed-send-session';
+        const turnId = 'signed-send-turn';
+        const requestId = '69e42a63-a91e-4923-a2a3-5554b4bffb43';
+        const statusIssues: unknown[] = [];
+        const historyIssues: unknown[] = [];
+        const failed = canonicalRuntimeEvent({
+            kind: 'turn-failed', sessionId, turnId, emittedAtMs: 200,
+            diagnostic: { code, severity: 'error', details: { v: 1, source } },
+        });
+        if (failed.kind !== 'turn-failed') throw new Error('Expected canonical turn failure');
+        const projectHistory = createRuntimeFailureTranscriptProjector({
+            provider: 'claude', providerName: 'Claude',
+            session: { sessionId, async enqueueAgentMessageCommitted(_provider, _body, { meta }) {
+                if (meta?.runtimeIssueV1) historyIssues.push(meta.runtimeIssueV1);
+                return { persisted: true, delivered: true };
+            } },
+        });
+        const lifecycle = createSessionTurnLifecycle({
+            session: { sessionId, async enqueueSessionTurnMutation(rawMutation) {
+                const mutation = SessionTurnMutationV1Schema.parse(rawMutation);
+                if (mutation.action !== 'fail') return;
+                await projectHistory(failed, { issue: mutation.issue });
+                statusIssues.push(projectRuntimeIssueForServer(mutation.issue));
+            } },
+        });
+        lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({
+            kind: 'turn-start', sessionId, turnId, emittedAtMs: 100,
+            startingInputId: `action-request:${requestId}`,
+        }));
+        lifecycle.observeRuntimeEvent(failed);
+        lifecycle.observeRuntimeEvent(failed);
+        await lifecycle.drainAcceptedLifecycle();
+
+        expect(statusIssues).toEqual([expect.objectContaining({
+            source, failureCause: expect.objectContaining({ requestId }),
+        })]);
+        // The existing diagnostic row and terminal marker carry the same issue.
+        expect(historyIssues).toEqual([statusIssues[0], statusIssues[0]]);
     });
 
     it('publishes the exact accepted failure issue once per turn to the recovery observer', async () => {

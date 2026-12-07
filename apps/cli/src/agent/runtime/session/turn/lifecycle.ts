@@ -1,6 +1,7 @@
 import type { SessionBrokerApplicationFailureEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { createHash, randomUUID } from 'node:crypto';
 
+import { readActionRequestIdFromPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import type { SessionTurnProgressV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/turnProgress';
 import { projectAutomationSessionLifecycleLaunchProfileId } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { isForegroundTurnRuntimeTranscriptEvent } from '../events/runtimeTranscriptScope';
@@ -102,6 +103,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             ? projectAutomationSessionLifecycleLaunchProfileId(metadata.profileId) : null } : undefined;
     };
     let activeTurnId: string | null = null;
+    let activeSendRequestId: string | undefined;
     let toolsRan: boolean | undefined;
     // Unknown until first observation: remove any fact retained from a prior runner.
     let turnProgress: SessionTurnProgressV1 | null | undefined;
@@ -177,6 +179,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
         }
         const enqueue = params.session.enqueueSessionTurnMutation;
         if (!enqueue) return;
+        const sendRequestId = mutation.action === 'fail' ? activeSendRequestId : undefined;
         const enqueueResolvedMutation = async () => {
             const recordEnrichment = (outcome: 'applied' | 'skipped', reason?: 'evidence_absent') => {
                 if (!('turnId' in mutation)) return;
@@ -214,6 +217,13 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                     logger.debug('[session-turn] Broker refusal evidence unavailable');
                     recordEnrichment('skipped', 'evidence_absent');
                 }
+            }
+            if (mutation.action === 'fail' && sendRequestId !== undefined) {
+                const cause = mutation.issue.failureCause ?? {
+                    phase: 'turn',
+                    failureReason: mutation.issue.source === 'usage_limit' ? 'usage_limit' : 'unknown',
+                } as const;
+                mutation = { ...mutation, issue: { ...mutation.issue, failureCause: { ...cause, requestId: sendRequestId } } };
             }
             const result = await (transcriptPreview === undefined
                 ? enqueue.call(params.session, mutation)
@@ -380,6 +390,9 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
 
             if (event.kind === 'turn-start') {
                 if (activeTurnId !== event.turnId) {
+                    // The native host stamps startingInputId from the admitted input.
+                    activeSendRequestId = event.startingInputId === undefined
+                        ? undefined : readActionRequestIdFromPendingLocalId(event.startingInputId);
                     projectTurnProgress(null, event.emittedAtMs);
                     // A provider-started or continued turn can include earlier, unobserved tool activity.
                     toolsRan = event.startedBy === 'host' && !event.continuationId ? false : undefined;

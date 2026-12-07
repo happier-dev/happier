@@ -1,3 +1,4 @@
+import { ExternalActionRequestIdV1Schema } from '../../actions/externalActionRequestId.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -42,3 +43,15 @@ export const PendingLocalIdSchema = lazyZodSchema(() => z.string().apply((base) 
 })) as typeof base & z.ZodMiniType<string, z.input<typeof base>>));
 
 export type PendingLocalId = z.infer<typeof PendingLocalIdSchema>;
+
+const ACTION_REQUEST_LOCAL_ID_PREFIX = 'action-request:';
+
+export function deriveActionRequestPendingLocalId(requestId: string): PendingLocalId {
+  return PendingLocalIdSchema.parse(`${ACTION_REQUEST_LOCAL_ID_PREFIX}${requestId}`);
+}
+
+/** Read the diagnostic correlation carried by a default Action input ID. */
+export function readActionRequestIdFromPendingLocalId(localId: string): string | undefined {
+  if (!localId.startsWith(ACTION_REQUEST_LOCAL_ID_PREFIX)) return undefined;
+  return ExternalActionRequestIdV1Schema.safeParse(localId.slice(ACTION_REQUEST_LOCAL_ID_PREFIX.length)).data;
+}
