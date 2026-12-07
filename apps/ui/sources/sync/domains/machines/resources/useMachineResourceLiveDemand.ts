@@ -20,14 +20,42 @@ type Demand = Readonly<{ binding: NonNullable<ReturnType<typeof useMachineDaemon
 type ReadIdentity = ReturnType<typeof useMachineDaemonReadIdentities>[number];
 type Target = { key: string; identity: ReadIdentity; binding: Demand['binding']; indices: number[] };
 
+function areResourceKeysEqual(
+    left: readonly MachineResourceKey[],
+    right: readonly MachineResourceKey[],
+    includeDaemonStateVersion: boolean,
+): boolean {
+    if (left === right) return true;
+    if (left.length !== right.length) return false;
+    for (let index = 0; index < left.length; index++) {
+        const a = left[index]!;
+        const b = right[index]!;
+        if (a.machineId !== b.machineId
+            || (a.serverId ?? null) !== (b.serverId ?? null)
+            || (a.expectedAccountId ?? null) !== (b.expectedAccountId ?? null)
+            || (includeDaemonStateVersion && a.daemonStateVersion !== b.daemonStateVersion)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /**
  * Mounted visible surfaces own demand; passive row readers never start an RPC. A machine whose monitoring is
  * Off is never demanded: Off is the person's choice, so no surface asks it to read while it holds.
  */
 export function useMachineResourceLiveDemand(machineKeys: readonly MachineResourceKey[], options: Readonly<{ detail: MachineVitalsView; enabled?: boolean }>): void {
-    const enabledKeys = options.enabled === false ? NO_MACHINE_RESOURCE_KEYS : machineKeys;
-    const monitoring = useMonitoringTargets(enabledKeys);
-    const identities = useMachineDaemonReadIdentities(enabledKeys);
+    const rawEnabledKeys = options.enabled === false ? NO_MACHINE_RESOURCE_KEYS : machineKeys;
+    const stableEnabledKeysRef = React.useRef<readonly MachineResourceKey[]>(NO_MACHINE_RESOURCE_KEYS);
+    const enabledKeys = areResourceKeysEqual(stableEnabledKeysRef.current, rawEnabledKeys, true)
+        ? stableEnabledKeysRef.current
+        : (stableEnabledKeysRef.current = rawEnabledKeys);
+    const stableMonitoringKeysRef = React.useRef<readonly MachineResourceKey[]>(NO_MACHINE_RESOURCE_KEYS);
+    const monitoringKeys = areResourceKeysEqual(stableMonitoringKeysRef.current, enabledKeys, false)
+        ? stableMonitoringKeysRef.current
+        : (stableMonitoringKeysRef.current = enabledKeys);
+    const monitoring = useMonitoringTargets(monitoringKeys);
+    const identities = useMachineDaemonReadIdentities(monitoringKeys);
     const versions = React.useRef(new WeakMap<(typeof identities)[number], number | null | undefined>());
     const demandKeys = React.useMemo(() => new WeakMap<ReadIdentity, string>(), [options.detail]);
     const projection = React.useRef<{ monitoring: typeof monitoring; targets: Map<string, Target> } | null>(null);
@@ -44,7 +72,7 @@ export function useMachineResourceLiveDemand(machineKeys: readonly MachineResour
     }, [identities, enabledKeys]);
 
     React.useEffect(() => {
-        monitoring.configure(enabledKeys);
+        monitoring.configure(monitoringKeys);
         const previous = projection.current;
         const changed = new Set<Target>();
         const targets = new Map<string, Target>();
@@ -109,7 +137,7 @@ export function useMachineResourceLiveDemand(machineKeys: readonly MachineResour
             const target = targetsByIndex.get(index);
             if (target) reconcile(target);
         }));
-    }, [demandKeys, enabledKeys, identities, monitoring, options.detail]);
+    }, [demandKeys, identities, monitoring, monitoringKeys, options.detail]);
 
     React.useEffect(() => () => {
         projection.current = null;

@@ -89,15 +89,127 @@ export async function isMachineScopedSocketAdmissionCurrent(socket: Socket, acco
     return verifiedInstallationId === null || machine.installationId === verifiedInstallationId;
 }
 
+const RECONFIRM_BATCH_CHUNK_SIZE = 500;
+
+function chunkStrings(values: ReadonlySet<string>, size: number): string[][] {
+    const all = [...values];
+    const chunks: string[][] = [];
+    for (let index = 0; index < all.length; index += size) {
+        chunks.push(all.slice(index, index + size));
+    }
+    return chunks;
+}
+
 /** Cluster backstop: reconfirm local Machine and terminal-credential sockets after a possibly lost push. */
 export async function reconfirmMachineScopedSocketAdmissions(sockets: Iterable<Socket>): Promise<void> {
+    type Candidate = {
+        socket: Socket;
+        accountId: string;
+        machineId: string | null;
+        signedCredential: Parameters<typeof auth.isSignedCredentialCurrent>[1] | undefined;
+    };
+    const candidates: Candidate[] = [];
+    const machineIds = new Set<string>();
+    const signInIds = new Set<string>();
+    const accountOnlyIds = new Set<string>();
+
     for (const socket of [...sockets]) {
-        const accountId = (socket.data as { userId?: unknown } | undefined)?.userId;
-        if (typeof accountId !== 'string' || (!readAuthenticatedMachineId(socket)
-            && typeof socket.data.signInId !== 'string')) continue;
+        const data = socket.data as {
+            userId?: unknown;
+            signInId?: unknown;
+            signedCredential?: Parameters<typeof auth.isSignedCredentialCurrent>[1];
+        } | undefined;
+        const accountId = data?.userId;
+        const machineId = readAuthenticatedMachineId(socket);
+        if (typeof accountId !== 'string' || (!machineId && typeof data?.signInId !== 'string')) continue;
+        const signedCredential = data?.signedCredential;
+        candidates.push({ socket, accountId, machineId, signedCredential });
+        if (machineId) machineIds.add(machineId);
+        if (signedCredential && signedCredential.tokenEpoch !== undefined
+            && !signedCredential.terminal && signedCredential.expectedAccountMode === undefined) {
+            if (signedCredential.signInId !== undefined) signInIds.add(signedCredential.signInId);
+            else accountOnlyIds.add(signedCredential.accountId);
+        }
+    }
+    if (candidates.length === 0) return;
+
+    const machinesById = new Map<string, {
+        id: string; accountId: string; revokedAt: Date | null; replacedByMachineId: string | null; installationId: string | null;
+    }>();
+    const signInsById = new Map<string, {
+        id: string; accountId: string; account: { tokenEpoch: number; status: string; legacySignInsRevoked: boolean };
+    }>();
+    const accountsById = new Map<string, {
+        id: string; tokenEpoch: number; status: string; legacySignInsRevoked: boolean;
+    }>();
+
+    try {
+        for (const chunk of chunkStrings(machineIds, RECONFIRM_BATCH_CHUNK_SIZE)) {
+            const rows = await db.machine.findMany({
+                where: { id: { in: chunk } },
+                select: { id: true, accountId: true, revokedAt: true, replacedByMachineId: true, installationId: true },
+            });
+            for (const row of rows) machinesById.set(row.id, row);
+        }
+        for (const chunk of chunkStrings(signInIds, RECONFIRM_BATCH_CHUNK_SIZE)) {
+            const rows = await db.accountSignIn.findMany({
+                where: { id: { in: chunk } },
+                select: { id: true, accountId: true, account: { select: { tokenEpoch: true, status: true, legacySignInsRevoked: true } } },
+            });
+            for (const row of rows) signInsById.set(row.id, row);
+        }
+        for (const chunk of chunkStrings(accountOnlyIds, RECONFIRM_BATCH_CHUNK_SIZE)) {
+            const rows = await db.account.findMany({
+                where: { id: { in: chunk } },
+                select: { id: true, tokenEpoch: true, status: true, legacySignInsRevoked: true },
+            });
+            for (const row of rows) accountsById.set(row.id, row);
+        }
+    } catch (error) {
+        log({ module: 'websocket', level: 'warn', event: 'machine_socket_reconfirm_failed', error },
+            'Machine socket admission re-check after a possibly lost cluster push failed; the socket stays connected');
+        return;
+    }
+
+    for (const { socket, accountId, machineId, signedCredential } of candidates) {
         try {
-            if ((socket.data.signedCredential && !await auth.isSignedCredentialCurrent(db, socket.data.signedCredential))
-                || !await isMachineScopedSocketAdmissionCurrent(socket, accountId)) socket.disconnect(true);
+            let credentialCurrent = true;
+            if (signedCredential) {
+                if (signedCredential.tokenEpoch === undefined
+                    || (signedCredential.signInId !== undefined && signedCredential.expectedAccountMode !== undefined)) {
+                    credentialCurrent = false;
+                } else if (!signedCredential.terminal && signedCredential.expectedAccountMode === undefined) {
+                    if (signedCredential.signInId !== undefined) {
+                        const signIn = signInsById.get(signedCredential.signInId);
+                        credentialCurrent = Boolean(
+                            signIn
+                            && signIn.accountId === signedCredential.accountId
+                            && auth.isSignedCredentialAccountCurrent(signIn.account, signedCredential.tokenEpoch)
+                            && !(signedCredential.legacySignIn && signIn.account.legacySignInsRevoked),
+                        );
+                    } else {
+                        const account = accountsById.get(signedCredential.accountId);
+                        credentialCurrent = Boolean(
+                            account
+                            && auth.isSignedCredentialAccountCurrent(account, signedCredential.tokenEpoch)
+                            && !(signedCredential.legacySignIn && account.legacySignInsRevoked),
+                        );
+                    }
+                } else {
+                    credentialCurrent = Boolean(await auth.isSignedCredentialCurrent(db, signedCredential));
+                }
+            }
+            let machineCurrent = true;
+            if (machineId) {
+                const machine = machinesById.get(machineId);
+                if (!machine || machine.accountId !== accountId || machine.revokedAt || machine.replacedByMachineId) {
+                    machineCurrent = false;
+                } else {
+                    const verifiedInstallationId = readVerifiedMachineSocketInstallationIdFromSocketData(socket.data);
+                    machineCurrent = verifiedInstallationId === null || machine.installationId === verifiedInstallationId;
+                }
+            }
+            if (!credentialCurrent || !machineCurrent) socket.disconnect(true);
         } catch (error) {
             log({ module: 'websocket', level: 'warn', event: 'machine_socket_reconfirm_failed', error },
                 'Machine socket admission re-check after a possibly lost cluster push failed; the socket stays connected');

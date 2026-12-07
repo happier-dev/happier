@@ -18,6 +18,38 @@ async function hasLocalGitMetadata(path: string): Promise<boolean> {
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
 }
 
+type WorkspaceTreeEntry = { path: string; dev: number; ino: number; uid: number; gid: number; mode: number; directory: boolean };
+
+function createConcurrencyLimiter(maxConcurrent: number) {
+    let active = 0;
+    const queue: Array<() => void> = [];
+    const acquire = async (): Promise<void> => {
+        if (active < maxConcurrent) { active += 1; return; }
+        await new Promise<void>(resolve => queue.push(resolve));
+        active += 1;
+    };
+    const release = () => {
+        active -= 1;
+        const next = queue.shift();
+        if (next) next();
+    };
+    return async <T>(fn: () => Promise<T>): Promise<T> => {
+        await acquire();
+        try { return await fn(); }
+        finally { release(); }
+    };
+}
+
+function desiredWorkspaceEntryMode(entry: Pick<WorkspaceTreeEntry, 'mode' | 'directory'>): number {
+    // Shared writable files must not retain executable privilege bits.
+    const ordinaryMode = entry.mode & ~(entry.directory ? 0o4000 : 0o6000);
+    return ordinaryMode | 0o060 | (entry.directory || (entry.mode & 0o111) ? 0o010 : 0) | (entry.directory ? 0o2000 : 0);
+}
+
+function isWorkspaceEntryCompliant(entry: WorkspaceTreeEntry, targetGid: number): boolean {
+    return entry.gid === targetGid && entry.mode === desiredWorkspaceEntryMode(entry);
+}
+
 /** Only the setup interpreter walks a reviewed tree; launches read held roots. */
 export function createWorkspaceAccessBackend(run: NativeRun) {
     const requirePath = async (path: string) => {
@@ -27,17 +59,29 @@ export function createWorkspaceAccessBackend(run: NativeRun) {
             if (parent === dirname(parent)) break;
         }
     };
-    const tree = async (root: string) => {
+    const tree = async (root: string): Promise<WorkspaceTreeEntry[]> => {
         await requirePath(root);
-        const entries: { path: string; dev: number; ino: number; uid: number; gid: number; mode: number; directory: boolean }[] = [];
-        const visit = async (path: string): Promise<void> => {
-            const stat = await lstat(path);
-            if (stat.isSymbolicLink()) return;
+        const limit = createConcurrencyLimiter(32);
+        type TreeNode = { entry: WorkspaceTreeEntry; children: TreeNode[] };
+        const visit = async (path: string): Promise<TreeNode | null> => {
+            const stat = await limit(() => lstat(path));
+            if (stat.isSymbolicLink()) return null;
             if (!stat.isDirectory() && !stat.isFile()) throw new MachineSetupEffectError('foreign_effect_conflict');
-            entries.push({ path, dev: stat.dev, ino: stat.ino, uid: stat.uid, gid: stat.gid, mode: stat.mode & 0o7777, directory: stat.isDirectory() });
-            if (stat.isDirectory()) for (const name of (await readdir(path)).sort()) await visit(join(path, name));
+            const entry: WorkspaceTreeEntry = { path, dev: stat.dev, ino: stat.ino, uid: stat.uid, gid: stat.gid, mode: stat.mode & 0o7777, directory: stat.isDirectory() };
+            if (!stat.isDirectory()) return { entry, children: [] };
+            const names = (await limit(() => readdir(path))).sort();
+            const rawChildren = await Promise.all(names.map(name => visit(join(path, name))));
+            const children: TreeNode[] = [];
+            for (const child of rawChildren) if (child) children.push(child);
+            return { entry, children };
         };
-        await visit(root);
+        const rootNode = await visit(root);
+        const entries: WorkspaceTreeEntry[] = [];
+        const flatten = (node: TreeNode) => {
+            entries.push(node.entry);
+            for (const child of node.children) flatten(child);
+        };
+        if (rootNode) flatten(rootNode);
         return entries;
     };
     // Checkout metadata is Agent-writable. Even config-only Git must run with
@@ -87,20 +131,24 @@ export function createWorkspaceAccessBackend(run: NativeRun) {
         async observe(step: WorkspaceStep): Promise<MachineSetupStepObservationV1> {
             if (step.kind === 'pathTraversal') return observeTraversal(step);
             await requirePath(step.path);
-            const user = await readLocalAccount(run, 'passwd', step.agentUsername);
-            const group = await readLocalAccount(run, 'group', step.group);
-            const entries = await tree(step.path);
-            const gitMetadata = await hasLocalGitMetadata(step.path);
-            const shared = user && gitMetadata ? await git(step, ['--get', 'core.sharedRepository']) : null;
-            const safe = user && gitMetadata ? await trust(step, ['--get-all', 'safe.directory']) : null;
+            const [user, group, entries, gitMetadata] = await Promise.all([
+                readLocalAccount(run, 'passwd', step.agentUsername),
+                readLocalAccount(run, 'group', step.group),
+                tree(step.path),
+                hasLocalGitMetadata(step.path),
+            ]);
+            const [shared, safe] = user && gitMetadata
+                ? await Promise.all([
+                    git(step, ['--get', 'core.sharedRepository']),
+                    trust(step, ['--get-all', 'safe.directory']),
+                ])
+                : [null, null];
             if (safe && safe.code !== 0 && safe.code !== 1) throw new MachineSetupEffectError('required_fact_unavailable');
             const trusted = gitMetadata ? safe?.stdout.trim().split('\n').includes(step.path) === true : null;
             const sharedGit = gitMetadata ? shared?.code === 0 && ['group', '1', 'true', '2', 'all', 'world', 'everybody'].includes(shared.stdout.trim()) : null;
             const gid = group ? Number(group[2]) : null;
-            const ready = !!user && gid !== null && (!gitMetadata || trusted && sharedGit) && entries.every(entry => entry.gid === gid
-                && !(entry.mode & (entry.directory ? 0o4000 : 0o6000))
-                && (entry.mode & 0o060) === 0o060 && (!entry.directory && !(entry.mode & 0o111) || (entry.mode & 0o010) !== 0)
-                && (!entry.directory || (entry.mode & 0o2000) !== 0));
+            const ready = !!user && gid !== null && (!gitMetadata || trusted && sharedGit)
+                && entries.every(entry => isWorkspaceEntryCompliant(entry, gid));
             return { stepId: step.id, status: ready ? 'satisfied' : 'drifted', facts: {
                 groupId: gid, agentUid: user ? Number(user[2]) : null, gitMetadata, sharedGit, trusted,
                 treeDigest: createHash('sha256').update(JSON.stringify(entries)).digest('hex'),
@@ -128,7 +176,10 @@ export function createWorkspaceAccessBackend(run: NativeRun) {
             }
             const group = await readLocalAccount(run, 'group', step.group);
             if (!group) throw new MachineSetupEffectError('required_fact_unavailable');
-            for (const entry of await tree(step.path)) {
+            const targetGid = Number(group[2]);
+            const drifted = (await tree(step.path)).filter(entry => !isWorkspaceEntryCompliant(entry, targetGid));
+            const applyLimit = createConcurrencyLimiter(16);
+            await Promise.all(drifted.map(entry => applyLimit(async () => {
                 // Pin the reviewed inode without following a replacement link.
                 // Path-based chown/chmod would follow a swap after lstat.
                 const file = await open(entry.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -138,12 +189,11 @@ export function createWorkspaceAccessBackend(run: NativeRun) {
                         || current.isDirectory() !== entry.directory || !current.isDirectory() && !current.isFile()) {
                         throw new MachineSetupEffectError('foreign_effect_conflict');
                     }
-                    await file.chown(entry.uid, Number(group[2]));
-                    // Shared writable files must not retain executable privilege bits.
-                    const ordinaryMode = entry.mode & ~(entry.directory ? 0o4000 : 0o6000);
-                    await file.chmod(ordinaryMode | 0o060 | (entry.directory || entry.mode & 0o111 ? 0o010 : 0) | (entry.directory ? 0o2000 : 0));
+                    if (current.gid !== targetGid) await file.chown(entry.uid, targetGid);
+                    const desiredMode = desiredWorkspaceEntryMode(entry);
+                    if ((current.mode & 0o7777) !== desiredMode) await file.chmod(desiredMode);
                 } finally { await file.close(); }
-            }
+            })));
             if (!await hasLocalGitMetadata(step.path)) return;
             if ((await git(step, ['core.sharedRepository', 'group'])).code !== 0) throw new MachineSetupEffectError('native_effect_failed');
             const safe = await trust(step, ['--get-all', 'safe.directory']);

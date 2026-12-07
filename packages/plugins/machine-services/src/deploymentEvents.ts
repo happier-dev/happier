@@ -235,6 +235,7 @@ export function createDeploymentReceiptEventSourceAdapter(host: BackgroundServic
         else if (!accountChanges) accountChanges = host.subscribe({
             eventId: '@happier/account/entities-invalidated', scope: { kind: 'account' },
         }, async event => {
+            const toWake = new Set<string>();
             for (const entityId of event.payload.entityIds) {
                 const change = readDeploymentAccountChangeV1({ kind: 'account', entityId });
                 if (!change || change.activityChanged) continue;
@@ -248,8 +249,11 @@ export function createDeploymentReceiptEventSourceAdapter(host: BackgroundServic
                     };
                     entries.set(state.config.serverId, entry);
                     state.pending.set(change.deploymentId ?? `environment:${change.environmentId}`, entry);
-                    await wakeSources?.(id);
+                    toWake.add(id);
                 }
+            }
+            if (toWake.size > 0 && wakeSources) {
+                await Promise.all([...toWake].map(id => wakeSources!(id)));
             }
         });
     };
@@ -384,8 +388,14 @@ async function mapWithConcurrency<TInput, TOutput>(
                     // The adapter belongs to one authenticated Account. Share the
                     // receipt owner's facts only within the same Home/Environment;
                     // each source keeps its own projection and checkpoint.
-                    const entries = retained.map(receipt => [receipt.id, { receipt: { ...receipt }, environmentId: receipt.environmentId,
-                        ...(source.previewChildren ? { templateEnvironmentId: source.environmentId } : {}) }] as const);
+                    const entries = retained.map(receipt => {
+                        const environment = environments.get(receipt.environmentId);
+                        return [receipt.id, {
+                            receipt: { ...receipt, ...(environment ? { environment } : {}) },
+                            environmentId: receipt.environmentId,
+                            ...(source.previewChildren ? { templateEnvironmentId: source.environmentId } : {}),
+                        }] as const;
+                    });
                     for (const sibling of states.values()) {
                         if (!sibling.fullRead || sibling.config.serverId !== source.serverId
                             || sibling.config.environmentId !== source.environmentId
@@ -583,14 +593,16 @@ async function mapWithConcurrency<TInput, TOutput>(
                 const entry: PendingReceipt = { environmentId: address.environmentId, completion };
                 // Use the committed receipt wake while a deployment is still
                 // pending. The Account feed also reconciles receipts and Domains.
+                const toWake = new Set<string>();
                 for (const [id, state] of states) if (state.config.serverId === address.serverId
                     && (state.config.previewChildren || state.config.environmentId === undefined || state.config.environmentId === address.environmentId)) {
                     const pending = state.pending.get(address.deploymentId);
                     if (outcomes[state.event].state !== 'outcome_unknown' || pending?.completion?.state !== 'outcome_unknown') {
                         state.pending.set(address.deploymentId, entry);
                     }
-                    await wake(id);
+                    toWake.add(id);
                 }
+                if (toWake.size > 0) await Promise.all([...toWake].map(id => wake(id)));
                 if (!completionContext || completion === null) return;
                 // A woken source may already have opened this invalidated receipt for the same Account and Environment.
                 let nativeReceipt = entry.receipt;

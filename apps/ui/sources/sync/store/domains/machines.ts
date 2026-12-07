@@ -31,6 +31,7 @@ import { areSessionValuesDeepEqual } from './areStoredSessionsEqual';
 import { applyWorkspaceSyncRuntimeEvent } from '../../domains/sessionHandoff/applyWorkspaceSyncRuntimeEvent';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { buildMachineActivityPlaceholder, publishMachineActivities, readMachineActivity, readMachinePresenceAnswer, type MachineActivityPublication, type MachineActivityUpdate } from '@/sync/domains/machines/machineActivity';
+import { markChangedStorageKeys } from '@/sync/domains/state/storageSubscriptions';
 
 import type { StoreGet, StoreSet } from './_shared';
 import { indexMachineInventory, mergeMachineInventory } from './machines/machineInventory';
@@ -311,7 +312,11 @@ export function createMachinesDomain<S extends MachinesDomain & MachinesDomainDe
                 if (!serverId || state.machineListStatusByServerId[serverId] === 'idle') return state;
                 return {
                     ...state,
-                    machineListStatusByServerId: { ...state.machineListStatusByServerId, [serverId]: 'idle' },
+                    machineListStatusByServerId: markChangedStorageKeys(
+                        { ...state.machineListStatusByServerId, [serverId]: 'idle' },
+                        state.machineListStatusByServerId,
+                        [serverId],
+                    ),
                 };
             }),
         markMachineListUnavailable: (serverIdRaw) =>
@@ -320,7 +325,11 @@ export function createMachinesDomain<S extends MachinesDomain & MachinesDomainDe
                 if (!serverId || state.machineListStatusByServerId[serverId] === 'error') return state;
                 return {
                     ...state,
-                    machineListStatusByServerId: { ...state.machineListStatusByServerId, [serverId]: 'error' },
+                    machineListStatusByServerId: markChangedStorageKeys(
+                        { ...state.machineListStatusByServerId, [serverId]: 'error' },
+                        state.machineListStatusByServerId,
+                        [serverId],
+                    ),
                 };
             }),
         applyMachineActivityUpdates: (updates, options) => {
@@ -395,12 +404,14 @@ export function createMachinesDomain<S extends MachinesDomain & MachinesDomainDe
                 if (sourceServerId) {
                     const previousPresence = state.machinePresenceByServerId[sourceServerId] ?? {};
                     let nextPresence = previousPresence;
+                    const changedScopedPresenceIds: string[] = [];
                     if (replace) {
                         const retainedIds = new Set(normalizedMachines.map((machine) => machine.id));
                         for (const id of Object.keys(previousPresence)) {
                             if (retainedIds.has(id)) continue;
                             if (nextPresence === previousPresence) nextPresence = { ...previousPresence };
                             delete nextPresence[id];
+                            changedScopedPresenceIds.push(id);
                         }
                     }
                     for (const [index, machine] of normalizedMachines.entries()) {
@@ -412,9 +423,15 @@ export function createMachinesDomain<S extends MachinesDomain & MachinesDomainDe
                         if (presence === previous) continue;
                         if (nextPresence === previousPresence) nextPresence = { ...previousPresence };
                         nextPresence[machine.id] = presence;
+                        changedScopedPresenceIds.push(machine.id);
                     }
                     if (nextPresence !== previousPresence) {
-                        machinePresenceByServerId = { ...state.machinePresenceByServerId, [sourceServerId]: nextPresence };
+                        markChangedStorageKeys(nextPresence, previousPresence, changedScopedPresenceIds);
+                        machinePresenceByServerId = markChangedStorageKeys(
+                            { ...state.machinePresenceByServerId, [sourceServerId]: nextPresence },
+                            state.machinePresenceByServerId,
+                            [sourceServerId],
+                        );
                     }
                 }
                 const nextInventory = sourceServerId
@@ -422,14 +439,26 @@ export function createMachinesDomain<S extends MachinesDomain & MachinesDomainDe
                     : null;
                 const nextScopedMachines = nextInventory?.machines ?? currentScopedMachines;
                 const machineListByServerId = sourceServerId && nextScopedMachines !== currentScopedMachines
-                    ? {
-                        ...state.machineListByServerId,
-                        [sourceServerId]: nextScopedMachines ?? null,
-                    }
+                    ? markChangedStorageKeys(
+                        {
+                            ...state.machineListByServerId,
+                            [sourceServerId]: nextScopedMachines ?? null,
+                        },
+                        state.machineListByServerId,
+                        [sourceServerId],
+                    )
                     : state.machineListByServerId;
+                const previousScopedRecords = sourceServerId ? state.machineRecordsByServerId[sourceServerId] : undefined;
+                if (sourceServerId && nextInventory && nextInventory.byId !== previousScopedRecords && previousScopedRecords) {
+                    markChangedStorageKeys(nextInventory.byId, previousScopedRecords, changedMachineIds);
+                }
                 const machineRecordsByServerId = sourceServerId && nextInventory
                     && nextInventory.byId !== state.machineRecordsByServerId[sourceServerId]
-                    ? { ...state.machineRecordsByServerId, [sourceServerId]: nextInventory.byId }
+                    ? markChangedStorageKeys(
+                        { ...state.machineRecordsByServerId, [sourceServerId]: nextInventory.byId },
+                        state.machineRecordsByServerId,
+                        [sourceServerId],
+                    )
                     : state.machineRecordsByServerId;
                 if (sourceServerId && nextInventory && machineRecordsByServerId !== state.machineRecordsByServerId
                     && state.machineRecordsByServerId[sourceServerId]
@@ -454,7 +483,11 @@ export function createMachinesDomain<S extends MachinesDomain & MachinesDomainDe
                 // Only the list reader settles it; incremental rows preserve a
                 // completed read or its failure until that owner reports recovery.
                 const machineListStatusByServerId = sourceServerId && state.machineListStatusByServerId[sourceServerId] === undefined
-                    ? { ...state.machineListStatusByServerId, [sourceServerId]: 'loading' as const }
+                    ? markChangedStorageKeys(
+                        { ...state.machineListStatusByServerId, [sourceServerId]: 'loading' as const },
+                        state.machineListStatusByServerId,
+                        [sourceServerId],
+                    )
                     : state.machineListStatusByServerId;
 
                 const scopedMachines = sourceServerId ? machineListByServerId[sourceServerId] : null;
@@ -513,12 +546,14 @@ export function createMachinesDomain<S extends MachinesDomain & MachinesDomainDe
                     };
                 }
 
+                const changedActivePresenceIds: string[] = [];
                 if (replace) {
                     const retainedIds = new Set(normalizedMachines.map((machine) => machine.id));
                     for (const id of Object.keys(state.machinePresenceById)) {
                         if (retainedIds.has(id)) continue;
                         if (machinePresenceById === state.machinePresenceById) machinePresenceById = { ...state.machinePresenceById };
                         delete machinePresenceById[id];
+                        changedActivePresenceIds.push(id);
                     }
                 }
                 for (const [index, machine] of normalizedMachines.entries()) {
@@ -528,10 +563,16 @@ export function createMachinesDomain<S extends MachinesDomain & MachinesDomainDe
                     if (presence === previous) continue;
                     if (machinePresenceById === state.machinePresenceById) machinePresenceById = { ...state.machinePresenceById };
                     machinePresenceById[machine.id] = presence;
+                    changedActivePresenceIds.push(machine.id);
+                }
+                if (machinePresenceById !== state.machinePresenceById) {
+                    markChangedStorageKeys(machinePresenceById, state.machinePresenceById, changedActivePresenceIds);
                 }
 
                 let mergedMachines = state.machines;
                 let mergedMachineDisplays = state.machineDisplayById;
+                const changedActiveMachineIds: string[] = [];
+                const changedActiveDisplayIds: string[] = [];
                 let hasDisplaySemanticChanges = false;
                 const machinesWithAdvancedDaemonState = new Set<string>();
 
@@ -541,12 +582,14 @@ export function createMachinesDomain<S extends MachinesDomain & MachinesDomainDe
                         if (retainedIds.has(id)) continue;
                         if (mergedMachines === state.machines) mergedMachines = { ...state.machines };
                         delete mergedMachines[id];
+                        changedActiveMachineIds.push(id);
                     }
                     for (const id of Object.keys(mergedMachineDisplays)) {
                         if (retainedIds.has(id)) continue;
                         hasDisplaySemanticChanges = true;
                         if (mergedMachineDisplays === state.machineDisplayById) mergedMachineDisplays = { ...state.machineDisplayById };
                         delete mergedMachineDisplays[id];
+                        changedActiveDisplayIds.push(id);
                     }
                 }
                 const warmDisplays = options?.warmDisplays
@@ -563,6 +606,7 @@ export function createMachinesDomain<S extends MachinesDomain & MachinesDomainDe
                             mergedMachines = { ...state.machines };
                         }
                         mergedMachines[machine.id] = retainedMachine;
+                        changedActiveMachineIds.push(machine.id);
                     }
                     const warmDisplay = warmDisplays?.get(machine.id);
                     const nextDisplay = buildMachineDisplayRenderableFromMachine(machine,
@@ -575,8 +619,15 @@ export function createMachinesDomain<S extends MachinesDomain & MachinesDomainDe
                             mergedMachineDisplays = { ...state.machineDisplayById };
                         }
                         mergedMachineDisplays[machine.id] = retainedDisplay;
+                        changedActiveDisplayIds.push(machine.id);
                     }
                 });
+                if (mergedMachines !== state.machines) {
+                    markChangedStorageKeys(mergedMachines, state.machines, changedActiveMachineIds);
+                }
+                if (mergedMachineDisplays !== state.machineDisplayById) {
+                    markChangedStorageKeys(mergedMachineDisplays, state.machineDisplayById, changedActiveDisplayIds);
+                }
 
                 if (
                     mergedMachines === state.machines

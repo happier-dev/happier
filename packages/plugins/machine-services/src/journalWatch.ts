@@ -94,15 +94,32 @@ export async function watchJournal(selected: JournalSelection, request: ManagedS
                 });
             }
         };
-        for (const file of source.files) {
-            const observation = await context.services.fs.observeMachinePath({ absolutePath: file.path }, event => {
-                if (event.kind === 'changed') schedule();
-                else {
-                    emit(unavailableFor(event.code));
-                }
-            }, { signal });
-            observations.push(observation);
-            snapshots.push(observation.identity === null ? null : { identity: observation.identity, size: observation.size! });
+        const indexedObservations = new Array<Observation | undefined>(source.files.length);
+        const indexedSnapshots = new Array<Snapshot | undefined>(source.files.length);
+        const attachLimit = Math.min(8, source.files.length);
+        let nextFileIndex = 0;
+        const attachWorker = async () => {
+            while (true) {
+                const index = nextFileIndex++;
+                if (index >= source.files.length) return;
+                const file = source.files[index]!;
+                const observation = await context.services.fs.observeMachinePath({ absolutePath: file.path }, event => {
+                    if (event.kind === 'changed') schedule();
+                    else {
+                        emit(unavailableFor(event.code));
+                    }
+                }, { signal });
+                // Track immediately so disposal cleans up every attached handle even if a sibling fails.
+                observations.push(observation);
+                indexedObservations[index] = observation;
+                indexedSnapshots[index] = observation.identity === null ? null : { identity: observation.identity, size: observation.size! };
+            }
+        };
+        await Promise.all(Array.from({ length: attachLimit }, () => attachWorker()));
+        observations.length = 0;
+        for (let index = 0; index < source.files.length; index++) {
+            observations.push(indexedObservations[index]!);
+            snapshots.push(indexedSnapshots[index]!);
         }
         const attached = await observeJournalSource(selected, signal, context);
         if (attached.kind === 'failure') { emit(attached.result); await dispose(); return { dispose }; }

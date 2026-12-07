@@ -8,7 +8,7 @@ import {
 
 import type { Fastify } from "../../types";
 import { machineContentRootUpgradeInTx } from "@/app/machines/machineContentRootUpgrade";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
 
 export function registerMachineContentRootUpgradeRoutes(app: Fastify): void {
     if (!pqcWriterActivationEnabled) return;
@@ -25,7 +25,10 @@ export function registerMachineContentRootUpgradeRoutes(app: Fastify): void {
         preHandler: app.authenticate,
         schema: { params, response: { ...errors, 200: MachineContentRootUpgradeStateV1Schema } },
     }, async (request, reply) => {
-        const result = await inTx(tx => machineContentRootUpgradeInTx(tx, request, request.params.id));
+        const result = await inReadSnapshot(
+            tx => machineContentRootUpgradeInTx(tx, request, request.params.id),
+            { transactionClass: "machine-content-root-upgrade-read" },
+        );
         if (result.status === 200 && "state" in result) return reply.send(result.state);
         if (result.status === 403) return reply.code(403).send(forbidden);
         return reply.code(409).send(unavailable);

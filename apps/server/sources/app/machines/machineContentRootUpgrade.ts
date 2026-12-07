@@ -62,11 +62,13 @@ export async function machineContentRootUpgradeInTx(
     if (legacy ? !["account", "terminal"].includes(request.authTokenKind ?? "") : !ownSignIn) return forbidden;
     if ((direct && legacy) || (operation?.op === "deliver" && !holder) || (operation?.op === "request" && !legacy)) return forbidden;
 
-    try {
-        await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, "exclusive");
-    } catch (error) {
-        if (error instanceof AccountSessionOwnerMetadataFenceAccountNotFoundError) return forbidden;
-        throw error;
+    if (operation) {
+        try {
+            await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, "exclusive");
+        } catch (error) {
+            if (error instanceof AccountSessionOwnerMetadataFenceAccountNotFoundError) return forbidden;
+            throw error;
+        }
     }
     const account = await tx.account.findUnique({
         where: { id: accountId, encryptionMode: "e2ee" },

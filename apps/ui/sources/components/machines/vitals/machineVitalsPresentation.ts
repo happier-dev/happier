@@ -779,18 +779,49 @@ export function selectMachineVitalsExtras(
   latest: MachineVitalsSampleV1,
   samples: readonly MachineVitalsSampleV1[],
 ): MachineVitalsExtras {
-  const recent = [latest, ...[...samples].reverse()].filter(
-    (sample) => latest.sampledAt - sample.sampledAt <= EXTRAS_HELD_MS,
-  );
-  const pick = <K extends keyof MachineVitalsExtras>(
-    key: K,
-  ): MachineVitalsExtras[K] =>
-    recent.find((sample) => sample[key] !== undefined)?.[key];
-  return {
-    gpu: pick('gpu'),
-    battery: pick('battery'),
-    thermal: pick('thermal'),
-    sharedMemory: pick('sharedMemory'),
-    limits: pick('limits'),
-  };
+  let gpu = latest.gpu;
+  let battery = latest.battery;
+  let thermal = latest.thermal;
+  let sharedMemory = latest.sharedMemory;
+  let limits = latest.limits;
+  const n = samples.length;
+  if (
+    n > 0 &&
+    (gpu === undefined ||
+      battery === undefined ||
+      thermal === undefined ||
+      sharedMemory === undefined ||
+      limits === undefined)
+  ) {
+    const cutoff = latest.sampledAt - EXTRAS_HELD_MS;
+    // Live vitals buffers are chronological; break early once older than the 30s window.
+    const isChronological =
+      n === 1 || samples[0]!.sampledAt <= samples[n - 1]!.sampledAt;
+    for (let index = n - 1; index >= 0; index--) {
+      const sample = samples[index]!;
+      if (sample.sampledAt < cutoff) {
+        if (isChronological) break;
+        continue;
+      }
+      if (gpu === undefined && sample.gpu !== undefined) gpu = sample.gpu;
+      if (battery === undefined && sample.battery !== undefined)
+        battery = sample.battery;
+      if (thermal === undefined && sample.thermal !== undefined)
+        thermal = sample.thermal;
+      if (sharedMemory === undefined && sample.sharedMemory !== undefined)
+        sharedMemory = sample.sharedMemory;
+      if (limits === undefined && sample.limits !== undefined)
+        limits = sample.limits;
+      if (
+        gpu !== undefined &&
+        battery !== undefined &&
+        thermal !== undefined &&
+        sharedMemory !== undefined &&
+        limits !== undefined
+      ) {
+        break;
+      }
+    }
+  }
+  return { gpu, battery, thermal, sharedMemory, limits };
 }

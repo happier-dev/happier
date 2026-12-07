@@ -38,6 +38,13 @@ function parseNsswitchServices(rawValue: string): readonly string[] {
         .filter(Boolean);
 }
 
+function hasNisCompatLines(content: string): boolean {
+    for (const rawLine of content.split(/\r?\n/)) {
+        if (rawLine.startsWith('+') || rawLine.startsWith('-')) return true;
+    }
+    return false;
+}
+
 function parseExactLocalAccountRecord(content: string, database: 'passwd' | 'group', name: string): readonly string[] | null {
     if (!name || /[\0\r\n:]/.test(name)) return null;
     const expectedFieldCount = database === 'passwd' ? 7 : 4;
@@ -223,21 +230,63 @@ export function createNativeSystemBackend(
             || step.locked !== undefined && facts.locked !== step.locked || !groupsMatch ? 'drifted' : 'satisfied', facts);
     };
     const inspectGroup = async (step: Extract<SystemStep, { kind: 'group' }>): Promise<MachineSetupStepObservationV1> => {
-        const row = await readLocalAccount(run, 'group', step.name);
+        let groupContent: string | null | undefined;
+        let passwdContent: string | null | undefined;
+        let nsswitch: Readonly<{ content: string | null; missing: boolean }> | undefined;
+        if (etcFiles) {
+            const [groupRead, passwdRead, nsswitchRead] = await Promise.all([
+                etcFiles.readFile('/etc/group').catch(() => null),
+                etcFiles.readFile('/etc/passwd').catch(() => null),
+                etcFiles.readFile('/etc/nsswitch.conf').then(
+                    content => ({ content, missing: false }),
+                    (error: unknown) => ({ content: null, missing: (error as NodeJS.ErrnoException | null)?.code === 'ENOENT' }),
+                ),
+            ]);
+            groupContent = groupRead;
+            passwdContent = passwdRead;
+            nsswitch = nsswitchRead;
+        }
+        const canUseLocalGroupFile = groupContent !== undefined && groupContent !== null && !hasNisCompatLines(groupContent);
+        const row = canUseLocalGroupFile
+            ? parseExactLocalAccountRecord(groupContent!, 'group', step.name)
+            : await readLocalAccount(run, 'group', step.name, null, groupContent);
         if (!row) return observation(step, step.state === 'absent' ? 'satisfied' : step.existingOnly ? 'unsupported' : 'drifted',
             { present: false, missingMembers: [...step.members], presentMembers: [] }, step.state !== 'absent' && step.existingOnly ? 'required_fact_unavailable' : undefined);
         const members = new Set(row[3]!.split(',').filter(Boolean));
         const missingMembers: string[] = [], presentMembers: string[] = [];
-        for (const member of step.members) {
-            if (step.state !== 'absent' && members.has(member)) { presentMembers.push(member); continue; }
-            const account = await readLocalAccount(run, 'passwd', member);
-            if (!account) { missingMembers.push(member); continue; }
-            if (step.state === 'absent' && account[3] === row[2]) return observation(step, 'unavailable', { present: true }, 'foreign_effect_conflict');
-            const groups = await run('id', ['-G', member], locale);
-            const ids = groups.stdout.trim().split(/\s+/);
-            if (groups.code !== 0 || !ids.every(id => /^\d+$/.test(id))) return unavailable(step);
-            if (members.has(member) || ids.includes(row[2]!)) presentMembers.push(member);
-            else missingMembers.push(member);
+        const canUseLocalPasswdAndGroups = canUseLocalGroupFile
+            && passwdContent !== undefined && passwdContent !== null && !hasNisCompatLines(passwdContent)
+            && nsswitch !== undefined && isLocalOnlyGroupNsswitch(nsswitch);
+        if (canUseLocalPasswdAndGroups) {
+            for (const member of step.members) {
+                if (step.state !== 'absent' && members.has(member)) { presentMembers.push(member); continue; }
+                const account = parseExactLocalAccountRecord(passwdContent!, 'passwd', member);
+                if (!account) { missingMembers.push(member); continue; }
+                if (step.state === 'absent' && account[3] === row[2]) return observation(step, 'unavailable', { present: true }, 'foreign_effect_conflict');
+                const ids = readLocalUserGroupIdsFromEtcGroup(groupContent!, member, account[3]!);
+                if (ids === null) return unavailable(step);
+                if (members.has(member) || ids.includes(row[2]!)) presentMembers.push(member);
+                else missingMembers.push(member);
+            }
+        } else {
+            type MemberOutcome = 'present' | 'missing' | 'conflict' | 'unavailable';
+            const outcomes = await Promise.all(step.members.map(async (member): Promise<MemberOutcome> => {
+                if (step.state !== 'absent' && members.has(member)) return 'present';
+                const account = await readLocalAccount(run, 'passwd', member, null, passwdContent);
+                if (!account) return 'missing';
+                if (step.state === 'absent' && account[3] === row[2]) return 'conflict';
+                const groups = await run('id', ['-G', member], locale);
+                const ids = groups.stdout.trim().split(/\s+/);
+                if (groups.code !== 0 || !ids.every(id => /^\d+$/.test(id))) return 'unavailable';
+                return members.has(member) || ids.includes(row[2]!) ? 'present' : 'missing';
+            }));
+            for (let index = 0; index < step.members.length; index++) {
+                const outcome = outcomes[index]!;
+                if (outcome === 'conflict') return observation(step, 'unavailable', { present: true }, 'foreign_effect_conflict');
+                if (outcome === 'unavailable') return unavailable(step);
+                if (outcome === 'present') presentMembers.push(step.members[index]!);
+                else missingMembers.push(step.members[index]!);
+            }
         }
         return observation(step, (step.state === 'absent' ? presentMembers : missingMembers).length ? 'drifted' : 'satisfied',
             { present: true, gid: Number(row[2]), members: [...members].sort(), missingMembers, presentMembers });
@@ -286,9 +335,9 @@ export function createNativeSystemBackend(
     return {
         observe,
         async apply(step, observed) {
-            if (step.kind === 'package') return packages.apply(step);
+            if (step.kind === 'package') return packages.apply(step, observed);
             if (step.kind === 'packageHold') return applyNativeUpdateHold(run, step, observed);
-            let state = await observe(step);
+            let state = observed && observed.stepId === step.id ? observed : await observe(step);
             if (state.status === 'satisfied') return;
             if (state.status !== 'drifted') throw new MachineSetupEffectError(state.reason === 'package_manager_busy' ? 'package_manager_busy'
                 : state.reason === 'foreign_effect_conflict' ? 'foreign_effect_conflict' : 'required_fact_unavailable');
@@ -328,13 +377,13 @@ export function createNativeSystemBackend(
                     if (step.existingOnly || step.state === 'absent') throw new MachineSetupEffectError('required_fact_unavailable');
                     await effect('groupadd', ['--', step.name]);
                 }
-                const current = await inspectGroup(step);
+                const current = !state.facts.present ? await inspectGroup(step) : state;
                 if (current.status !== 'drifted' && current.status !== 'satisfied') throw new MachineSetupEffectError(current.reason === 'foreign_effect_conflict'
                     ? 'foreign_effect_conflict' : 'required_fact_unavailable');
                 const changed = step.state === 'absent' ? current.facts.presentMembers : current.facts.missingMembers;
                 if (!Array.isArray(changed)) throw new MachineSetupEffectError('required_fact_unavailable');
                 for (const member of changed) {
-                    if (typeof member !== 'string' || !await readLocalAccount(run, 'passwd', member)) throw new MachineSetupEffectError('required_fact_unavailable');
+                    if (typeof member !== 'string' || !await readLocalAccount(run, 'passwd', member, etcFiles)) throw new MachineSetupEffectError('required_fact_unavailable');
                     if (step.state === 'absent') await effect('gpasswd', ['--delete', member, '--', step.name]);
                     else await effect('usermod', ['--append', '--groups', step.name, '--', member]);
                 }

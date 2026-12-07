@@ -106,9 +106,43 @@ function controlRecords(value: string): Readonly<Record<string, string>>[] {
         return match ? [[match[1]!, match[2]!]] : [];
     })));
 }
+function parseAptPolicySections(stdout: string, names: readonly string[]): ReadonlyMap<string, string> | null {
+    if (names.length === 1) return new Map([[names[0]!, stdout]]);
+    const requested = new Set(names);
+    const sections = new Map<string, string[]>();
+    let current: string[] | null = null;
+    for (const line of stdout.split(/\r?\n/)) {
+        const header = /^([^\s:]+):\s*$/.exec(line);
+        if (header && requested.has(header[1]!)) {
+            current = sections.get(header[1]!) ?? [];
+            sections.set(header[1]!, current);
+            continue;
+        }
+        if (current) current.push(line);
+        else if (line.trim()) return null;
+    }
+    return new Map([...sections.entries()].map(([name, lines]) => [name, lines.join('\n')]));
+}
+async function mapBounded<T, R>(items: readonly T[], concurrency: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
+    const limit = Math.max(1, Math.min(concurrency, items.length));
+    const results = new Array<R>(items.length);
+    let nextIndex = 0;
+    const worker = async () => {
+        while (true) {
+            const index = nextIndex++;
+            if (index >= items.length) return;
+            results[index] = await fn(items[index]!, index);
+        }
+    };
+    await Promise.all(Array.from({ length: limit }, () => worker()));
+    return results;
+}
 async function apt(run: NativeRun, step: PackageStep) {
-    const architecture = await run('dpkg', ['--print-architecture'], locale), arch = architecture.stdout.trim();
-    const manager = await run('apt-get', ['--version'], locale);
+    const [architecture, manager] = await Promise.all([
+        run('dpkg', ['--print-architecture'], locale),
+        run('apt-get', ['--version'], locale),
+    ]);
+    const arch = architecture.stdout.trim();
     if (manager.errorCode === 'ENOENT') return unsupported(step, 'packageManager');
     if (architecture.code !== 0 || !/^[a-z0-9-]+$/.test(arch) || manager.code !== 0) return unavailable(step, { requiredFact: 'packageManager', manager: 'apt' });
     const result = await run('dpkg-query', ['--show', '--showformat=${binary:Package}\t${Status}\t${Version}\t${Architecture}\n', '--', ...step.packages.map(pkg => pkg.name)], locale);
@@ -135,24 +169,48 @@ async function apt(run: NativeRun, step: PackageStep) {
     }, 'needs_admin_to_check');
     if (step.state === 'absent') return observation(step, 'drifted', facts);
     const unresolved: string[] = [];
-    for (const pkg of changes) {
+    const toResolve = changes.filter(pkg => {
         const current = installed.get(packageKey(pkg));
-        if (current?.configurationPending && (pkg.version === undefined || pkg.version === current.version)) continue;
-        const policy = await run('apt-cache', ['policy', '--', pkg.name], locale);
+        return !(current?.configurationPending && (pkg.version === undefined || pkg.version === current.version));
+    });
+    if (toResolve.length) {
+        const uniqueNames = [...new Set(toResolve.map(pkg => pkg.name))];
+        const policy = await run('apt-cache', ['policy', '--', ...uniqueNames], locale);
         if (policy.code !== 0) return unavailable(step, facts);
-        const candidate = /^\s*Candidate:\s*(\S+)$/m.exec(policy.stdout)?.[1];
-        const versions = [...policy.stdout.matchAll(/^\s+(?:\*\*\*\s+)?(\S+)\s+\d+(?:\s+\(phased \d+%\))?\s*$/gm)].map(match => match[1]);
-        if (!candidate && policy.stdout.trim()) return unavailable(step, facts);
-        // CHECK is read-only: an incomplete index is not evidence of an unsupported
-        // package. Apply refreshes unresolved candidates before deciding availability.
-        if (!candidate || candidate === '(none)' || pkg.version !== undefined && !versions.includes(pkg.version)) {
-            unresolved.push(pkg.name); continue;
+        const sections = parseAptPolicySections(policy.stdout, uniqueNames);
+        if (!sections) return unavailable(step, facts);
+        const resolvedSpecs: Array<{ pkg: Package; targetVersion: string; spec: string }> = [];
+        for (const pkg of toResolve) {
+            const section = sections.get(pkg.name) ?? '';
+            const candidate = /^\s*Candidate:\s*(\S+)$/m.exec(section)?.[1];
+            const versions = [...section.matchAll(/^\s+(?:\*\*\*\s+)?(\S+)\s+\d+(?:\s+\(phased \d+%\))?\s*$/gm)].map(match => match[1]);
+            if (!candidate && section.trim()) return unavailable(step, facts);
+            // CHECK is read-only: an incomplete index is not evidence of an unsupported
+            // package. Apply refreshes unresolved candidates before deciding availability.
+            if (!candidate || candidate === '(none)' || pkg.version !== undefined && !versions.includes(pkg.version)) {
+                unresolved.push(pkg.name); continue;
+            }
+            const targetVersion = pkg.version ?? candidate;
+            resolvedSpecs.push({ pkg, targetVersion, spec: `${pkg.name}=${targetVersion}` });
         }
-        const available = await run('apt-cache', ['show', '--', `${pkg.name}=${pkg.version ?? candidate}`], locale);
-        if (available.code !== 0) return unavailable(step, facts);
-        const matches = controlRecords(available.stdout).filter(record => record.Package === pkg.name && record.Version === (pkg.version ?? candidate));
-        if (!matches.length) return unavailable(step, facts);
-        if (!matches.some(record => record.Architecture === arch || record.Architecture === 'all')) return unsupported(step, 'packageArchitecture', { ...facts, package: pkg.name });
+        if (resolvedSpecs.length) {
+            const uniqueSpecs = [...new Set(resolvedSpecs.map(item => item.spec))];
+            const available = await run('apt-cache', ['show', '--', ...uniqueSpecs], locale);
+            if (available.code !== 0) return unavailable(step, facts);
+            const recordsByKey = new Map<string, Readonly<Record<string, string>>[]>();
+            for (const record of controlRecords(available.stdout)) {
+                if (!record.Package || !record.Version) continue;
+                const key = `${record.Package}\0${record.Version}`;
+                const list = recordsByKey.get(key);
+                if (list) list.push(record);
+                else recordsByKey.set(key, [record]);
+            }
+            for (const { pkg, targetVersion } of resolvedSpecs) {
+                const matches = recordsByKey.get(`${pkg.name}\0${targetVersion}`) ?? [];
+                if (!matches.length) return unavailable(step, facts);
+                if (!matches.some(record => record.Architecture === arch || record.Architecture === 'all')) return unsupported(step, 'packageArchitecture', { ...facts, package: pkg.name });
+            }
+        }
     }
     return observation(step, 'drifted', { ...facts, unresolvedPackages: unresolved });
 }
@@ -190,12 +248,41 @@ async function dnf(run: NativeRun, step: PackageStep) {
     if (!changes.length) return observation(step, 'satisfied', facts);
     if (step.state === 'absent') return observation(step, 'drifted', facts);
     const candidates: string[] = [];
-    for (const pkg of changes) {
-        const available = await run('dnf', ['--quiet', '--setopt=exit_on_lock=True', 'repoquery-n', ...(pkg.version ? [] : ['--latest-limit=1']), '--archlist', `${arch},noarch`, '--queryformat', '%{name}\t%{epoch}:%{version}-%{release}\t%{arch}', '--', pkg.name], locale);
-        if (available.code === 200) return observation(step, 'unavailable', facts, 'package_manager_busy');
-        if (available.code !== 0) return unavailable(step, facts);
+    const queryGroup = async (group: readonly Package[], latestOnly: boolean): Promise<
+        { error: MachineSetupStepObservationV1 } | { byName: ReadonlyMap<string, string[][]> }
+    > => {
+        const uniqueNames = [...new Set(group.map(pkg => pkg.name))];
+        const requestedSet = new Set(uniqueNames);
+        const available = await run('dnf', ['--quiet', '--setopt=exit_on_lock=True', 'repoquery-n', ...(latestOnly ? ['--latest-limit=1'] : []), '--archlist', `${arch},noarch`, '--queryformat', '%{name}\t%{epoch}:%{version}-%{release}\t%{arch}', '--', ...uniqueNames], locale);
+        if (available.code === 200) return { error: observation(step, 'unavailable', facts, 'package_manager_busy') };
+        if (available.code !== 0) return { error: unavailable(step, facts) };
         const availableRows = rows(available.stdout);
-        if (availableRows.some(([name, version, nativeArch]) => name !== pkg.name || !version || !nativeArch)) return unavailable(step, facts);
+        const byName = new Map<string, string[][]>();
+        for (const row of availableRows) {
+            const [name, version, nativeArch] = row;
+            if (!name || !requestedSet.has(name) || !version || !nativeArch) return { error: unavailable(step, facts) };
+            const list = byName.get(name);
+            if (list) list.push(row);
+            else byName.set(name, [row]);
+        }
+        return { byName };
+    };
+    const unversioned = changes.filter(pkg => pkg.version === undefined);
+    const versioned = changes.filter(pkg => pkg.version !== undefined);
+    let unversionedRows: ReadonlyMap<string, string[][]> = new Map();
+    let versionedRows: ReadonlyMap<string, string[][]> = new Map();
+    if (unversioned.length) {
+        const queried = await queryGroup(unversioned, true);
+        if ('error' in queried) return queried.error;
+        unversionedRows = queried.byName;
+    }
+    if (versioned.length) {
+        const queried = await queryGroup(versioned, false);
+        if ('error' in queried) return queried.error;
+        versionedRows = queried.byName;
+    }
+    for (const pkg of changes) {
+        const availableRows = (pkg.version === undefined ? unversionedRows : versionedRows).get(pkg.name) ?? [];
         const match = availableRows.find(([name, version, nativeArch]) => name === pkg.name
             && (nativeArch === arch || nativeArch === 'noarch') && version !== undefined
             && /^\d+:[A-Za-z0-9][A-Za-z0-9.+~_-]*$/.test(version) && (pkg.version === undefined || version === pkg.version || version === `0:${pkg.version}`));
@@ -217,7 +304,10 @@ async function brew(run: NativeRun, step: PackageStep) {
     const manager = await run('brew', ['--version'], brewEnv);
     if (manager.errorCode === 'ENOENT') return unsupported(step, 'packageManager', { remedy: 'install_homebrew' });
     if (manager.code !== 0) return unavailable(step);
-    const user = await run('id', ['-u'], locale), prefix = await run('brew', ['--prefix'], brewEnv);
+    const [user, prefix] = await Promise.all([
+        run('id', ['-u'], locale),
+        run('brew', ['--prefix'], brewEnv),
+    ]);
     const uid = Number(user.stdout.trim()), path = prefix.stdout.trim();
     if (user.code !== 0 || !/^\d+$/.test(user.stdout.trim()) || prefix.code !== 0 || !isAbsolute(path)) return unavailable(step);
     if (uid === 0) return unsupported(step, 'packageManagerIdentity');
@@ -225,10 +315,15 @@ async function brew(run: NativeRun, step: PackageStep) {
     if (!stat.isDirectory() || stat.uid !== uid || stat.isSymbolicLink()) return unsupported(step, 'packageManagerIdentity');
     const installed = new Map<string, Installed>(), candidates: string[] = [];
     const packages: Facts[] = [];
-    for (const kind of ['formula', 'cask'] as const) {
-        const requested = step.packages.filter(pkg => pkg.kind === kind);
-        if (!requested.length) continue;
-        const result = await run('brew', ['info', '--json=v2', `--${kind}`, '--', ...requested.map(pkg => pkg.name)], brewEnv);
+    const activeKinds = (['formula', 'cask'] as const)
+        .map(kind => ({ kind, requested: step.packages.filter(pkg => pkg.kind === kind) }))
+        .filter(entry => entry.requested.length > 0);
+    const kindResults = await Promise.all(activeKinds.map(async ({ kind, requested }) => ({
+        kind,
+        requested,
+        result: await run('brew', ['info', '--json=v2', `--${kind}`, '--', ...requested.map(pkg => pkg.name)], brewEnv),
+    })));
+    for (const { kind, requested, result } of kindResults) {
         if (result.code !== 0) {
             const qualified = requested.filter(pkg => pkg.name.split('/').length === 3 && !pkg.name.startsWith('homebrew/'));
             if (!qualified.length) return unavailable(step);
@@ -307,32 +402,43 @@ async function winget(run: NativeRun, step: PackageStep) {
     if (identity.code !== 0 || !sid) return unsupported(step, 'packageManagerIdentity');
     const packages: Facts[] = [], candidates: string[] = [], candidateInstallerTypes: string[] = [], portablePackages: string[] = [];
     let changed = false;
-    for (const pkg of step.packages) {
+    type WingetProbeOutcome =
+        | { kind: 'error'; observation: MachineSetupStepObservationV1 }
+        | { kind: 'ok'; pkgFact: Facts; changed: boolean; candidate?: string; installer?: string; portableKey?: string };
+    const outcomes = await mapBounded<Package, WingetProbeOutcome>(step.packages, 4, async pkg => {
         const result = await run('winget.exe', ['list', ...wingetArgs(pkg), '--details'], locale);
         const missing = result.code === noWingetPackage || result.code === 0x8a150014;
-        if (result.code !== 0 && !missing) return unavailable(step);
+        if (result.code !== 0 && !missing) return { kind: 'error', observation: unavailable(step) };
         let version: string | undefined;
+        let portableKey: string | undefined;
         if (!missing) {
-            if (!wingetIdentity(result.stdout, pkg.name)) return unavailable(step);
+            if (!wingetIdentity(result.stdout, pkg.name)) return { kind: 'error', observation: unavailable(step) };
             version = detail(result.stdout, 'Version');
             const scope = detail(result.stdout, 'Installed Scope'), installer = detail(result.stdout, 'Installer Category');
-            if (!version || (scope !== 'user' && scope !== 'machine') || pkg.scope !== undefined && scope !== pkg.scope || !installer) return unavailable(step);
-            if (installer === 'portable') portablePackages.push(packageKey(pkg));
+            if (!version || (scope !== 'user' && scope !== 'machine') || pkg.scope !== undefined && scope !== pkg.scope || !installer) return { kind: 'error', observation: unavailable(step) };
+            if (installer === 'portable') portableKey = packageKey(pkg);
         }
-        packages.push({ manager: 'winget', name: pkg.name, source: pkg.source!, ...(pkg.scope ? { scope: pkg.scope } : {}), present: !missing, ...(version ? { version } : {}) });
-        if (step.state === 'absent' ? !missing : missing || pkg.version !== undefined && version !== pkg.version) {
-            changed = true;
-            if (step.state === 'absent') continue;
+        const pkgFact: Facts = { manager: 'winget', name: pkg.name, source: pkg.source!, ...(pkg.scope ? { scope: pkg.scope } : {}), present: !missing, ...(version ? { version } : {}) };
+        const pkgChanged = step.state === 'absent' ? !missing : missing || pkg.version !== undefined && version !== pkg.version;
+        if (pkgChanged && step.state !== 'absent') {
             const available = await run('winget.exe', ['show', ...wingetArgs(pkg), ...(pkg.version ? ['--version', pkg.version] : [])], locale);
-            if (available.code === noWingetPackage || available.code === 0x8a150014) return unsupported(step, 'packageAvailability');
-            if (available.code !== 0) return unavailable(step);
+            if (available.code === noWingetPackage || available.code === 0x8a150014) return { kind: 'error', observation: unsupported(step, 'packageAvailability') };
+            if (available.code !== 0) return { kind: 'error', observation: unavailable(step) };
             const candidate = detail(available.stdout, 'Version');
-            if (!wingetIdentity(available.stdout, pkg.name) || !candidate || pkg.version !== undefined && candidate !== pkg.version) return unsupported(step, 'packageVersion');
+            if (!wingetIdentity(available.stdout, pkg.name) || !candidate || pkg.version !== undefined && candidate !== pkg.version) return { kind: 'error', observation: unsupported(step, 'packageVersion') };
             const installer = detail(available.stdout, 'Installer Type');
-            if (!installer || /^\s*Dependencies:/m.test(available.stdout)) return unsupported(step, 'packageInstallerAuthority');
-            candidates.push(candidate);
-            candidateInstallerTypes.push(installer);
+            if (!installer || /^\s*Dependencies:/m.test(available.stdout)) return { kind: 'error', observation: unsupported(step, 'packageInstallerAuthority') };
+            return { kind: 'ok', pkgFact, changed: true, candidate, installer, portableKey };
         }
+        return { kind: 'ok', pkgFact, changed: pkgChanged, portableKey };
+    });
+    for (const outcome of outcomes) {
+        if (outcome.kind === 'error') return outcome.observation;
+        if (outcome.portableKey) portablePackages.push(outcome.portableKey);
+        packages.push(outcome.pkgFact);
+        if (outcome.changed) changed = true;
+        if (outcome.candidate !== undefined) candidates.push(outcome.candidate);
+        if (outcome.installer !== undefined) candidateInstallerTypes.push(outcome.installer);
     }
     return observation(step, changed ? 'drifted' : 'satisfied', { manager: 'winget', sid, packages, candidates, candidateInstallerTypes, portablePackages });
 }
@@ -348,9 +454,9 @@ export function createNativePackageBackend(currentProcessRun: NativeRun, runAsDa
         if (step.manager === 'winget') return winget(run, step);
         return Promise.resolve(observation(step, 'unsupported', {}, 'required_fact_unavailable'));
     };
-    return { observe, async apply(step: PackageStep) {
+    return { observe, async apply(step: PackageStep, observed?: MachineSetupStepObservationV1) {
         const run = executionRun(step);
-        let state = await observe(step);
+        let state = observed && observed.stepId === step.id ? observed : await observe(step);
         if (state.status === 'satisfied') return;
         if (state.status !== 'drifted') throw new MachineSetupEffectError(state.reason === 'package_manager_busy' ? 'package_manager_busy' : 'required_fact_unavailable');
         const effect = async (executable: string, args: readonly string[], env: Readonly<Record<string, string>> = locale) => {
@@ -407,7 +513,22 @@ export function createNativePackageBackend(currentProcessRun: NativeRun, runAsDa
                 await effect('dnf', ['--assumeyes', '--setopt=exit_on_lock=True', 'install-nevra', '--', ...state.facts.candidates]);
             }
         } else if (step.manager === 'brew') {
-            for (const pkg of changes) await effect('brew', [step.state === 'absent' ? 'uninstall' : installed.has(packageKey(pkg)) ? 'reinstall' : 'install', `--${pkg.kind}`, '--', pkg.name], brewEnv);
+            const batches: Array<{ action: 'uninstall' | 'reinstall' | 'install'; kind: Package['kind']; names: string[] }> = [];
+            const batchByKey = new Map<string, typeof batches[number]>();
+            for (const pkg of changes) {
+                const action = step.state === 'absent' ? 'uninstall' : installed.has(packageKey(pkg)) ? 'reinstall' : 'install';
+                const key = `${action}:${pkg.kind}`;
+                let batch = batchByKey.get(key);
+                if (!batch) {
+                    batch = { action, kind: pkg.kind, names: [] };
+                    batchByKey.set(key, batch);
+                    batches.push(batch);
+                }
+                batch.names.push(pkg.name);
+            }
+            for (const batch of batches) {
+                await effect('brew', [batch.action, `--${batch.kind}`, '--', ...batch.names], brewEnv);
+            }
         } else if (step.manager === 'winget') {
             for (const [index, pkg] of changes.entries()) {
                 const candidates = state.facts.candidates;

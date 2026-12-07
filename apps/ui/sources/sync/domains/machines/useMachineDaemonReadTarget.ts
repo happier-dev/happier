@@ -83,29 +83,34 @@ function projectMachineDaemonReadIdentity(
 export function useMachineDaemonReadIdentities(inputs: readonly MachineDaemonReadTargetInput[]): readonly MachineDaemonReadIdentity[] {
     const activeServerId = getActiveServerSnapshot().serverId;
     const profileGeneration = getServerProfilesGeneration();
-    const normalized = React.useMemo(() => {
-        void activeServerId;
-        void profileGeneration;
-        return new WeakMap<MachineDaemonReadTargetInput, IdentityTarget>();
-    }, [activeServerId, profileGeneration]);
-    const singleton = React.useRef<IdentityTarget | undefined>(undefined);
+    const retainedTargets = React.useRef<{
+        byKey: Map<string, IdentityTarget>;
+        previousTargets: readonly IdentityTarget[];
+    }>({
+        byKey: new Map(),
+        previousTargets: [],
+    });
     const targets = React.useMemo(() => {
-        if (inputs.length === 1) {
-            const input = readIdentityTarget(inputs[0]!, activeServerId);
-            const previous = singleton.current;
-            if (previous && input.machineId === previous.machineId && input.serverId === previous.serverId
-                && input.expectedAccountId === previous.expectedAccountId && input.enabled === previous.enabled) return [previous];
-            singleton.current = input;
-            return [input];
-        }
-        return inputs.map(input => {
-            const previous = normalized.get(input);
-            if (previous) return previous;
-            const target = readIdentityTarget(input, activeServerId);
-            normalized.set(input, target);
+        void profileGeneration;
+        const cache = retainedTargets.current;
+        const previousByKey = cache.byKey;
+        const nextByKey = new Map<string, IdentityTarget>();
+        const nextTargets = inputs.map(input => {
+            const candidate = readIdentityTarget(input, activeServerId);
+            const semanticKey = `${candidate.serverId}\0${candidate.machineId}\0${candidate.expectedAccountId ?? ''}\0${candidate.enabled ? '1' : '0'}`;
+            const reused = nextByKey.get(semanticKey) ?? previousByKey.get(semanticKey);
+            const target = reused ?? candidate;
+            nextByKey.set(semanticKey, target);
             return target;
         });
-    }, [inputs, normalized, activeServerId]);
+        cache.byKey = nextByKey;
+        const previous = cache.previousTargets;
+        if (nextTargets.length === previous.length && nextTargets.every((target, index) => target === previous[index])) {
+            return previous;
+        }
+        cache.previousTargets = nextTargets;
+        return nextTargets;
+    }, [inputs, activeServerId, profileGeneration]);
     const serverIds = React.useMemo(() => [...new Set(targets.map(input => input.serverId))], [targets]);
     const states = useServerCredentialAccountScopeStates(serverIds);
     const hostViewed = useHostActivelyViewed();

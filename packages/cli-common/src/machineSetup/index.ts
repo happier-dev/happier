@@ -203,15 +203,57 @@ export function findMachineSetupBlockingObservationV1(plan: Pick<MachineSetupEff
             return fact.status === 'unavailable' || !plan.steps.length || selected === undefined || selected.has(fact.stepId);
         });
 }
+function observationLockKey(item: MachineRecipeStepV1 | MachineRecipeCheckV1): string | null {
+    if ((item.kind === 'package' || item.kind === 'packageHold') && item.manager !== 'apt') {
+        return `pkg:${item.manager}`;
+    }
+    return null;
+}
+
+async function observeItemsBounded<T extends MachineRecipeStepV1 | MachineRecipeCheckV1>(
+    items: readonly T[],
+    observe: (item: T) => Promise<MachineSetupStepObservationV1>,
+    signal?: AbortSignal,
+): Promise<MachineSetupStepObservationV1[] | null> {
+    if (items.length === 0) return [];
+    const results = new Array<MachineSetupStepObservationV1>(items.length);
+    const lockChains = new Map<string, Promise<void>>();
+    const concurrency = Math.min(8, items.length);
+    let nextIndex = 0;
+    let cancelled = false;
+    const runOne = async (item: T): Promise<MachineSetupStepObservationV1> => {
+        const key = observationLockKey(item);
+        if (!key) return observe(item);
+        const prev = lockChains.get(key) ?? Promise.resolve();
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        lockChains.set(key, prev.then(() => gate));
+        await prev;
+        try { return await observe(item); }
+        finally { release(); }
+    };
+    const worker = async () => {
+        while (true) {
+            if (signal?.aborted) { cancelled = true; return; }
+            const index = nextIndex++;
+            if (index >= items.length) return;
+            results[index] = await runOne(items[index]!);
+        }
+    };
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    if (cancelled || signal?.aborted) return null;
+    return results;
+}
+
 export async function checkMachineSetupEffectPlan(input: Readonly<{
     basis: MachineSetupEffectPlanV1['basis']; steps: MachineRecipeStepV1[]; checks?: MachineRecipeCheckV1[]; selectedCheckIds?: string[]; backend: MachineSetupBackend;
 }>): Promise<MachineSetupEffectPlanV1> {
-    const checkFacts: MachineSetupStepObservationV1[] = [];
-    for (const check of input.checks ?? []) checkFacts.push(await input.backend.observe(check));
-    const nativeFacts: MachineSetupStepObservationV1[] = [];
-    for (const step of input.steps) nativeFacts.push(await input.backend.observe(step));
-    return createMachineSetupEffectPlan({ basis: input.basis, steps: input.steps, nativeFacts,
-        ...(input.checks !== undefined ? { checks: input.checks, checkFacts } : {}),
+    const [checkFacts, nativeFacts] = await Promise.all([
+        input.checks !== undefined ? observeItemsBounded(input.checks, item => input.backend.observe(item)) : Promise.resolve(undefined),
+        observeItemsBounded(input.steps, item => input.backend.observe(item)),
+    ]);
+    return createMachineSetupEffectPlan({ basis: input.basis, steps: input.steps, nativeFacts: nativeFacts ?? [],
+        ...(input.checks !== undefined ? { checks: input.checks, checkFacts: checkFacts ?? [] } : {}),
         ...(input.selectedCheckIds !== undefined ? { selectedCheckIds: input.selectedCheckIds } : {}) });
 }
 /** The interpreter cannot mutate a satisfied prefix before its first effect.
@@ -323,20 +365,21 @@ export async function applyMachineSetupEffectPlans(input: Readonly<{
                 if (!input.backend.establishAdministrator) return result('unsupported', target.id, 'required_fact_unavailable');
                 administratorStep = target;
             }
-            const checkFacts: MachineSetupStepObservationV1[] = [];
-            for (const check of ('checks' in plan ? plan.checks : undefined) ?? []) {
-                if (input.signal?.aborted) return result('cancelled');
-                const fact = await input.backend.observe(check);
-                checkFacts.push(fact);
+            const planChecks = ('checks' in plan ? plan.checks : undefined) ?? [];
+            const checkFacts = await observeItemsBounded(planChecks, check => input.backend.observe(check), input.signal);
+            if (checkFacts === null) return result('cancelled');
+            for (let i = 0; i < planChecks.length; i++) {
+                const check = planChecks[i]!;
+                const fact = checkFacts[i]!;
                 input.onProgress?.({ planIndex, stepId: check.id, phase: 'check', status: fact.status, ...(fact.reason ? { reason: fact.reason } : {}) });
             }
-            const nativeFacts: MachineSetupStepObservationV1[] = [];
             // Re-observe every prerequisite in the executing process before its first
             // mutation. A daemon-only check cannot authorize this process's effects.
-            for (const step of plan.steps) {
-                if (input.signal?.aborted) return result('cancelled');
-                const fact = await input.backend.observe(step);
-                nativeFacts.push(fact);
+            const nativeFacts = await observeItemsBounded(plan.steps, step => input.backend.observe(step), input.signal);
+            if (nativeFacts === null) return result('cancelled');
+            for (let i = 0; i < plan.steps.length; i++) {
+                const step = plan.steps[i]!;
+                const fact = nativeFacts[i]!;
                 input.onProgress?.({ planIndex, stepId: step.id, phase: 'check', status: fact.status, ...(fact.reason ? { reason: fact.reason } : {}) });
             }
             const current = createMachineSetupEffectPlan({ basis: plan.basis, steps: plan.steps, nativeFacts,
@@ -452,7 +495,7 @@ export async function applyMachineSetupEffectPlans(input: Readonly<{
                         if (handler && (service?.kind !== 'serviceUnit' || !input.backend.onChange)) {
                             throw new MachineSetupEffectError('required_fact_unavailable');
                         }
-                        const applied = step.kind === 'packageHold' ? await input.backend.apply(step, observed)
+                        const applied = accountStep === step ? await input.backend.apply(accountStep, observed)
                             : await input.backend.apply(accountStep);
                         createdUser = applied?.createdUser === true;
                         completedStepIds.push(step.id);

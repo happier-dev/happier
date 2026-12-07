@@ -7,7 +7,7 @@ import { eventRouter } from '@/app/events/connectionEventRouter';
 import { readMachineAccessKeySessionBindingsInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { log } from '@/utils/logging/log';
-import { resolveEffectiveMachineRoleInTx, resolveMachineAdmissionInTx } from './machineAccess';
+import { resolveEffectiveMachineAccessForMachinesInTx, resolveEffectiveMachineRoleInTx, resolveMachineAdmissionInTx } from './machineAccess';
 import type { RpcAckResponseEmitter } from '@/app/api/socket/rpc/_types';
 
 type MachineCustody = Readonly<{ machineId: string;
@@ -76,21 +76,18 @@ async function forwardMachineAccessCustody(input: MachineCustody, callParams: Ma
     return { kind: 'incomplete', reason: `forward_failed:${knownCode ?? 'unknown'}` };
 }
 
-/** Home's existing role snapshot projects full loss or Machine-only Manage withdrawal to cleanup. */
-export async function dispatchMachineAccessLossCustody(input: CustodyLoss): Promise<MachineAccessLossCustodyOutcome> {
+async function settleMachineAccessLossCustody(
+    input: CustodyLoss,
+    remainingRole: 'use' | null,
+    readCurrent: () => Promise<CurrentCustodyAdmission | IncompleteCustody | null>,
+): Promise<MachineAccessLossCustodyOutcome> {
     let response: Awaited<ReturnType<typeof forwardMachineAccessCustody>>;
     try {
-        const current = await inReadSnapshot(async tx => {
-            const role = await resolveEffectiveMachineRoleInTx(tx, { actorAccountId: input.subjectAccountId, machineId: input.machineId });
-            if (role === 'manage') return null;
-            return { custody: await readCurrentCustodyInTx(tx, input), remainingRole: role };
-        });
-        if (!current) return { kind: 'settled' };
         response = await forwardMachineAccessCustody(input, { v: 1, subjectAccountId: input.subjectAccountId,
-            ...(current.remainingRole === 'use' ? { remainingRole: 'use' } : {}),
+            ...(remainingRole === 'use' ? { remainingRole: 'use' } : {}),
         // Cleanup lasts as long as the person's admitted turn (it ends at its boundary), not the
         // Home's ordinary request deadline; a disconnect still ends the forward and reconnect re-dispatches.
-        }, async () => current.custody, { timeoutMs: null });
+        }, readCurrent, { timeoutMs: null });
     } catch {
         response = { kind: 'incomplete', reason: 'custody_unavailable' };
     }
@@ -103,20 +100,75 @@ export async function dispatchMachineAccessLossCustody(input: CustodyLoss): Prom
     return outcome;
 }
 
+/** Home's existing role snapshot projects full loss or Machine-only Manage withdrawal to cleanup. */
+export async function dispatchMachineAccessLossCustody(input: CustodyLoss): Promise<MachineAccessLossCustodyOutcome> {
+    let current: { custody: CurrentCustodyAdmission | IncompleteCustody; remainingRole: 'use' | null } | null;
+    try {
+        current = await inReadSnapshot(async tx => {
+            const role = await resolveEffectiveMachineRoleInTx(tx, { actorAccountId: input.subjectAccountId, machineId: input.machineId });
+            if (role === 'manage') return null;
+            return { custody: await readCurrentCustodyInTx(tx, input), remainingRole: role === 'use' ? 'use' : null };
+        });
+    } catch {
+        const outcome: IncompleteCustody = { kind: 'incomplete', reason: 'custody_unavailable' };
+        log({ module: 'machine-access', level: 'warn', machineId: input.machineId,
+            subjectAccountId: input.subjectAccountId, reason: outcome.reason }, 'Requester work cleanup remains incomplete');
+        return outcome;
+    }
+    if (!current) return { kind: 'settled' };
+    return settleMachineAccessLossCustody(input, current.remainingRole, async () => current.custody);
+}
+
 /** History and live attribution supply subjects; only current access loss authorizes cleanup. */
 export async function recoverMachineAccessLossCustody(input: MachineCustody): Promise<void> {
-    const admission = await inReadSnapshot(tx => readCurrentCustodyInTx(tx, input));
-    if (admission.kind === 'incomplete') return;
-    const bindings = await inReadSnapshot(tx => readMachineAccessKeySessionBindingsInTx(tx, {
-        accountId: input.expectedCustodianAccountId, machineId: input.machineId,
-    }));
-    const subjects = new Set(bindings.map(binding => binding.accountId));
-    const response = await forwardMachineAccessCustody(input, { v: 1, kind: 'requesters' }, async () => admission);
+    const initial = await inReadSnapshot(async tx => {
+        const admission = await readCurrentCustodyInTx(tx, input);
+        if (admission.kind === 'incomplete') return null;
+        const bindings = await readMachineAccessKeySessionBindingsInTx(tx, {
+            accountId: input.expectedCustodianAccountId, machineId: input.machineId,
+        });
+        return { admission, bindings };
+    });
+    if (!initial) return;
+    const subjects = new Set(initial.bindings.map(binding => binding.accountId));
+    const response = await forwardMachineAccessCustody(input, { v: 1, kind: 'requesters' }, async () => initial.admission);
     const census = response?.kind === 'forwarded' ? MachineAccessLossRequesterCensusResponseV1Schema.safeParse(response.result) : null;
     if (census?.success) for (const accountId of census.data.accountIds) subjects.add(accountId);
     if (!census?.success || census.data.coverage !== 'complete') {
         log({ module: 'machine-access', level: 'warn', machineId: input.machineId }, 'Reconnect requester work census remains incomplete');
     }
+    if (subjects.size === 0) return;
+    const subjectList = [...subjects];
+    let postCensus: {
+        roles: ReadonlyMap<string, 'manage' | 'use' | null>;
+        custody: CurrentCustodyAdmission | IncompleteCustody;
+    } | null;
+    try {
+        postCensus = await inReadSnapshot(async tx => {
+            const rolesByMachine = await resolveEffectiveMachineAccessForMachinesInTx(tx, {
+                machineIds: [input.machineId], accountIds: subjectList,
+            });
+            const roles = rolesByMachine.get(input.machineId) ?? new Map<string, 'manage' | 'use' | null>();
+            if (!subjectList.some(accountId => roles.get(accountId) !== 'manage')) return null;
+            return { roles, custody: await readCurrentCustodyInTx(tx, input) };
+        });
+    } catch {
+        for (const subjectAccountId of subjectList) {
+            log({ module: 'machine-access', level: 'warn', machineId: input.machineId,
+                subjectAccountId, reason: 'custody_unavailable' }, 'Requester work cleanup remains incomplete');
+        }
+        return;
+    }
+    if (!postCensus) return;
+    const { roles, custody } = postCensus;
     // Each person's cleanup lasts as long as their own turn; one long turn never delays another person.
-    await Promise.all([...subjects].map(subjectAccountId => dispatchMachineAccessLossCustody({ ...input, subjectAccountId })));
+    await Promise.all(subjectList.map(subjectAccountId => {
+        const role = roles.get(subjectAccountId) ?? null;
+        if (role === 'manage') return Promise.resolve({ kind: 'settled' as const });
+        return settleMachineAccessLossCustody(
+            { ...input, subjectAccountId },
+            role === 'use' ? 'use' : null,
+            async () => custody,
+        );
+    }));
 }
