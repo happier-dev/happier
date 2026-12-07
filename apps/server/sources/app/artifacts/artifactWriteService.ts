@@ -1,5 +1,5 @@
 import { REVIEW_ARTIFACT_KIND_V1, type ReviewMetadataWriteV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import { writeReviewRoundState } from '@/app/reviews/reviewRecordService';
+import { InvalidReviewRoundStateError, writeReviewRoundState } from '@/app/reviews/reviewRecordService';
 import { resolveReviewCreationPolicyInTx } from '@/app/reviews/reviewCreationPolicy';
 import { isTransactionStorageError } from '@/storage/transactionErrors';
 import { readArtifactReviewGraphsInTx, artifactReviewGraphMatches, artifactReviewGraphReplacementValid, writeArtifactReviewGraphInTx } from './artifactReviewGraphAccountEncryptionMigration';
@@ -880,6 +880,7 @@ export async function createArtifact(params: {
                 return { ok: false, error: "internal" };
             }
         }
+        if (error instanceof InvalidReviewRoundStateError) return { ok: false, error: 'invalid-params' };
         // inTx already owns conflict/acquisition recovery. Preserve its terminal
         // typed refusal for HTTP callers rather than starting another budget.
         if (isTransactionStorageError(error) || error instanceof PrivateStorageUnavailableError) throw error;
@@ -1359,7 +1360,7 @@ export async function updateArtifact(params: {
         await cleanupArtifactOrphanBlobsAfterCommit(artifactId, obsolete);
         return result;
     } catch (error) {
-        if (error instanceof InvalidApprovalTranscriptVisualPublicationError) return { ok: false, error: 'invalid-params' };
+        if (error instanceof InvalidApprovalTranscriptVisualPublicationError || error instanceof InvalidReviewRoundStateError) return { ok: false, error: 'invalid-params' };
         if (isTransactionStorageError(error) || error instanceof PrivateStorageUnavailableError) throw error;
         return { ok: false, error: "internal" };
     } finally {

@@ -6,8 +6,15 @@ import { admitReviewRequestedReviewersInTx } from './reviewReviewerAdmission';
 import { buildSessionAccessWhere } from '@/app/session/access/sessionAccessWhere';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 
+export class InvalidReviewRoundStateError extends Error {
+    readonly code = 'invalid-params' as const;
+    constructor() {
+        super('invalid-params');
+    }
+}
+
 function notAdmitted(): never {
-    throw Object.assign(new Error('invalid-params'), { code: 'invalid-params' });
+    throw new InvalidReviewRoundStateError();
 }
 
 /** Admission only. The admitted materializer carries this binding through its later writes. */
