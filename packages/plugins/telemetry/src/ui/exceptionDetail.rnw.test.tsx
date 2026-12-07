@@ -521,6 +521,7 @@ describe('the Happier exception detail', () => {
         if (fail)
           throw new PluginError({
             code: 'collector_unavailable',
+            message: 'The collector is applying a configuration change.',
             retryable: true,
           });
         return await okRead(input);
@@ -528,7 +529,7 @@ describe('the Happier exception detail', () => {
     );
     await vi.waitFor(async () => {
       await expect(
-        page.getByText('The collector isn’t answering'),
+        page.getByText('The collector is applying a configuration change.'),
       ).resolves.toBeDefined();
     });
     fail = false;
@@ -539,5 +540,29 @@ describe('the Happier exception detail', () => {
       await expect(page.getByText('v1.43 · api-2')).resolves.toBeDefined();
     });
     expect(calls).toHaveLength(2);
+  });
+
+  it('keeps the displayed occurrences and shows why the next page was refused', async () => {
+    const older = OCCURRENCES[1]!;
+    const { page } = await mount(
+      (await detailInput(false, 'occurrences')) as unknown as JsonValue,
+      async (input) => {
+        if (input.page && typeof input.page === 'object' && 'before' in input.page) {
+          throw new PluginError({
+            code: 'collector_unavailable',
+            message: 'Older occurrences are temporarily unavailable during collector maintenance.',
+          });
+        }
+        return { status: 'ok', items: OCCURRENCES, nextCursor: { at: older.at, id: older.id } };
+      },
+    );
+    await vi.waitFor(async () => {
+      await expect(page.getByRole('button', { name: 'Older occurrences' })).resolves.toBeDefined();
+    });
+    await page.press(await page.getByRole('button', { name: 'Older occurrences' }));
+    await vi.waitFor(async () => {
+      await expect(page.getByText('Older occurrences are temporarily unavailable during collector maintenance.')).resolves.toBeDefined();
+    });
+    await expect(page.getByText('v1.43 · api-2')).resolves.toBeDefined();
   });
 });

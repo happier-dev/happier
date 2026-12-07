@@ -359,8 +359,7 @@ function CollectorUnavailable({ failure, onRetry }: Readonly<{ failure: Exceptio
       kind="unavailable"
       title="The collector isn’t answering"
       titleKey="plugins.telemetry.exceptions.collectorUnavailable"
-      description="Occurrences and stacks come back when it does. The issue, its counts and its status are here."
-      descriptionKey="plugins.telemetry.exceptions.collectorUnavailable.description"
+      description={failure.message}
       details={failure.code}
       onRetry={onRetry}
     />
@@ -430,10 +429,7 @@ function OccurrencesPanel({
             tone="warning"
             asOf={state.readAtMs}
             now={nowMs}
-            reason={text(
-              'plugins.telemetry.exceptions.collectorBehind',
-              'The collector isn’t answering; these occurrences were read earlier',
-            )}
+            reason={state.failure.message}
             action={{
               label: text('plugins.telemetry.exceptions.retry', 'Retry'),
               onPress: controller.retry,
