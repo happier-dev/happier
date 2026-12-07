@@ -2488,8 +2488,9 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           ?? (workspaceMachineId ? { kind: 'machine' as const, machineId: workspaceMachineId } : undefined);
         if (sessionDispatch) {
           // Message input uses its live publisher or the Machine enqueue/resume
-          // path. Placement-only Actions keep their exact Session in the envelope.
-          target = reconciliation.kind === 'ready' && reconciliation.sessionPlacementFromTarget
+          // path. Board write proofs and placement-only Actions bind the Session before signing.
+          target = reconciliation.kind === 'ready' && (reconciliation.sessionPlacementFromTarget
+            || spec.originalExecution?.nativePurpose === 'session_board_write')
             ? { kind: 'session', sessionId: sessionDispatch.sessionId }
             : actionId === 'session.message.send' ? resolveProtectedSessionInputActionTarget(sessionDispatch)
               : { kind: 'machine', machineId: sessionDispatch.machineId };

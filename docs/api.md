@@ -2789,7 +2789,10 @@ or host authority.
 The mutating Board Actions — `session.board.item.upsert`, `session.board.item.remove`
 and `session.board.layout.update` — declare this route as their `serverTransport`, so
 UI, CLI and Agent callers share one writer. `session.board.get` declares no transport
-and composes the System Record reads above. Layout placements may carry an optional
+and composes the System Record reads above. A signed CLI upsert binds its exact
+Session before Home issues the authorization. Its Session detail and Board reads
+and upsert use that same target. For installed Session callers, the target also
+matches the originating Session. Layout placements may carry an optional
 `frameStyle: 'card' | 'plain'` override. Editors set it through
 `session.board.layout.update` with
 `{ op: 'item.frameStyle', tabId, itemId, frameStyle }`; `null` clears the override.

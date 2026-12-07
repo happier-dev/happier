@@ -4451,6 +4451,13 @@ function isUsageHistoryHttpPurpose(verified: VerifiedSignedChildRequest, proof: 
     return proof.path === buildSessionMessagesPath({ sessionId, scope: 'all', roles: ['user', 'agent', 'event'], beforeSeq: Number(beforeSeq) });
 }
 
+function isUsageCoachSuppressionsHttpRead(proof: ExternalActionExecutionRequestProof): boolean {
+    const key = USAGE_COACH_SUPPRESSIONS_KV_KEY;
+    return proof.method.toUpperCase() === 'GET' && proof.body === undefined
+        && proof.path === `/v1/kv/${encodeURIComponent(key)}`
+        && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, { key }));
+}
+
 async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     proof: ExternalActionExecutionRequestProof, snapshotBatch: SessionReadBatchRequestV1 | null): Promise<boolean | null> {
     const root = verified.binding.actionId;
@@ -4684,9 +4691,9 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
         return verified.effectActionId === root && isPublicProfilePreparedMutationHttpPurpose(root, proof);
     }
     if ((root === 'usage.coach.dismiss' || root === 'usage.coach.snooze') && verified.effectActionId === root) {
+        if (isUsageCoachSuppressionsHttpRead(proof)) return true;
         if (proof.method.toUpperCase() === 'GET' && proof.body === undefined
-            && ['/v1/account/encryption/currentness', '/v2/account/settings',
-                `/v1/kv/${encodeURIComponent(USAGE_COACH_SUPPRESSIONS_KV_KEY)}`].includes(proof.path)
+            && ['/v1/account/encryption/currentness', '/v2/account/settings'].includes(proof.path)
             && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, {}))) return true;
         if (proof.method.toUpperCase() === 'POST' && proof.path === '/v1/kv') {
             const request = KvMutationRequestSchema.safeParse(proof.body);
@@ -4721,10 +4728,10 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
                     : proof.path === USAGE_SESSION_EVIDENCE_PATH && UsageSessionEvidenceRequestSchema.safeParse(proof.body).success;
             return admitted && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, proof.body));
         }
-        return proof.method.toUpperCase() === 'GET' && proof.body === undefined
-            && ['/v1/account/encryption/currentness', '/v2/account/settings', '/v1/account/profile',
-                `/v1/kv/${encodeURIComponent(USAGE_COACH_SUPPRESSIONS_KV_KEY)}`].includes(proof.path)
-            && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, {}));
+        return isUsageCoachSuppressionsHttpRead(proof)
+            || (proof.method.toUpperCase() === 'GET' && proof.body === undefined
+                && ['/v1/account/encryption/currentness', '/v2/account/settings', '/v1/account/profile'].includes(proof.path)
+                && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, {})));
     }
     if (isUsagePublicRecapActionIdV1(root)) {
         // The installed executor signs this consumed safe-view read under its
@@ -5805,8 +5812,11 @@ export async function verifyExternalActionDomainExecutionRequest(
     } else if (nativePurpose === 'session_board_write') {
         const target = verified.binding.target;
         const origin = verified.binding.sessionActionOrigin;
-        if (verified.effectActionId !== verified.binding.actionId || target.kind !== 'session'
-            || !origin || origin.caller.sessionId !== target.sessionId) return refuse('verification_purpose');
+        if (verified.effectActionId !== verified.binding.actionId || target.kind !== 'session') return refuse('verification_purpose');
+        // An original Account caller binds the exact Session at mint and signs with its own Machine.
+        const admitsCaller = origin ? origin.caller.sessionId === target.sessionId
+            : 'authentication' in verified.binding && !verified.binding.workflowActionOrigin && isRequesterOwnMachineRequest(verified);
+        if (!admitsCaller) return refuse('verification_purpose');
         const url = new URL(proof.path, 'http://home.invalid');
         const sessionPath = `/v2/sessions/${encodeURIComponent(target.sessionId)}`;
         const method = proof.method.toUpperCase();
@@ -5818,8 +5828,7 @@ export async function verifyExternalActionDomainExecutionRequest(
             ? SessionSystemRecordAddressSchema.safeParse(query) : null;
         const readsSurface = address?.success && address.data.owner === 'host' && address.data.namespace === 'surface'
             && (address.data.kind === 'item.v1' || address.data.kind === 'layout.v1' && address.data.localId === 'layout');
-        const readsSession = method === 'GET' && proof.body === undefined && url.pathname === sessionPath
-            && (url.search === '' || url.search === '?accessProjectionVersion=1');
+        const readsSession = isExactSessionDetailHttpRead(proof, target.sessionId);
         if (!readsSession && !readsSurface && !(mutation?.success && mutation.data.operation === 'upsert_item')) return refuse('verification_purpose');
     } else if (nativePurpose === 'pending_reset_start') {
         const admission = verified.binding.pendingResetStartAdmission;

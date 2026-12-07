@@ -8213,6 +8213,10 @@ record through its existing `workspace` inventory and transaction; an omitted
 nonempty namespace refuses conversion. This namespace owns Account JSON records,
 including SCM reviewed marks, without requiring a Workspace identity.
 
+Signed Usage queries and Coach dismissal and snooze Actions read the exact
+suppression key under the authenticated requester's Account. The dedicated
+dismissal and snooze Actions also carry the signed CAS write purpose for this key.
+
 An absent KV record reads as empty. Historical dismissals and snoozes stored only
 in 0.3 development Settings are not migrated; those findings may reappear once
 and can be dismissed again. An existing KV record, including an empty one, is

@@ -287,14 +287,16 @@ describe('original CLI Session Action delivery', () => {
                     source: { kind: 'declarative', document: { version: 1, root: { kind: 'markdown', text: 'On Machine B' } } } } };
             const { sessionId: _sessionId, ...withoutSession } = input;
             const invokedInput = selector === 'default' ? withoutSession : selector === 'tag' ? { ...input, sessionId: 'remote-board' } : input;
-            const context = { surface: 'cli' as const, ...(selector === 'default' ? { defaultSessionId: sessionId } : {}) };
+            const context = { surface: 'cli' as const, ...(selector === 'default' ? { defaultSessionId: sessionId } : {}),
+                ...(selector === 'id' ? { externalActionTarget: { kind: 'machine' as const, machineId } } : {}) };
             expect(getActionSpec(actionId).inputSchema.safeParse(input).success).toBe(true);
             const execution = { ok: true as const, result: getActionSpec(actionId).outputSchema!.parse({
                 v: 1, serverId: 'srv_home', sessionId, destination: null, itemDestination: 'transcript',
                 result: { operation: 'upsert_item', itemId: input.itemId, outcome: 'created', itemRevision: 'ssr1.AAAACHN5c3JlY18xAAAAAQ' },
             }) };
             const material = { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(secret) };
-            const delivered: unknown[] = [];
+            const delivered: Array<ReturnType<typeof ExternalActionRequestEnvelopeSchema.parse>> = [];
+            const exactTarget = { kind: 'session' as const, sessionId };
             // Substitute HTTP only: keep credentials, Session opening, origin routing,
             // encrypted envelope production and receiver reconciliation real.
             vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -313,18 +315,16 @@ describe('original CLI Session Action delivery', () => {
                 if (url.endsWith('/v2/sessions/lookup-by-tags')) return { status: 200, data: { sessions: [session] } };
                 expect(url).toBe(`https://home.test/v1/actions/${actionId}`);
                 const envelope = ExternalActionRequestEnvelopeSchema.parse(body);
-                const target = { kind: 'machine' as const, machineId };
-                expect(envelope.target).toEqual(target);
                 expect(envelope).not.toHaveProperty('machineRuntimeDemand');
-                delivered.push(body);
+                delivered.push(envelope);
                 if (offline) return { status: 200, data: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId,
                     requestId: envelope.requestId, execution: { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' } }) };
                 const binding = { serverIdentityId: 'srv_home', accountId: 'owner', authentication: { kind: 'account' as const, tokenEpoch: 4 },
-                    actionId, requestId: envelope.requestId!, target };
+                    actionId, requestId: envelope.requestId!, target: exactTarget };
                 const decoded = envelope.v === 2 ? openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope, binding, material })?.input : envelope.input;
                 expect(decoded).toEqual(input);
-                expect(reconcileExternalActionTarget({ actionId, rawInput: decoded, target, currentMachineId: machineId }))
-                    .toMatchObject({ kind: 'ready', target: { kind: 'session', sessionId } });
+                expect(reconcileExternalActionTarget({ actionId, rawInput: decoded, target: exactTarget, currentMachineId: machineId }))
+                    .toMatchObject({ kind: 'ready', target: exactTarget });
                 return { status: 200, data: envelope.v === 2
                     ? prepareExternalActionResponseV2({ request: envelope, binding, material, executedMachineId: machineId,
                         randomBytes: length => new Uint8Array(length).fill(6), execution }).response
@@ -338,8 +338,9 @@ describe('original CLI Session Action delivery', () => {
             const result = method === 'execute' ? await executor.execute(actionId, invokedInput, context)
                 : await executor.prepare(actionId, invokedInput, context).then(prepared => prepared.kind === 'ready'
                     ? prepared.invocation.run() : prepared.result);
+            expect(delivered.map(envelope => envelope.target)).toEqual([exactTarget]);
             expect(result).toEqual(offline ? { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable',
-                requestId: ExternalActionRequestEnvelopeSchema.parse(delivered[0]).requestId } : execution);
+                requestId: delivered[0]?.requestId } : execution);
             expect(await executor.execute(actionId, input, { surface: 'cli', externalActionTarget: { kind: 'machine', machineId: 'machine-a' } }))
                 .toMatchObject({ ok: false, errorCode: 'target_unavailable' });
             expect(await createCliActionExecutorFromCredentials({ ...options, machineId: 'machine-a' }).execute(actionId, input, { surface: 'cli' }))

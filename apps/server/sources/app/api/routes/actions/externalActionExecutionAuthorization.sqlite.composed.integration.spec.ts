@@ -8174,6 +8174,85 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it('admits signed CLI Board preflight for the resolved owned Session only', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const outsider = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const createSession = (accountId: string) => db.session.create({
+            data: { accountId, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' },
+        });
+        const [session, otherSession, foreignSession] = await Promise.all([
+            createSession(fixture.account.id), createSession(fixture.account.id), createSession(outsider.id),
+        ]);
+        await db.accessKey.createMany({ data: [session, otherSession].map(({ id }) => ({
+            accountId: fixture.account.id, machineId: fixture.machine.id, sessionId: id, data: 'opaque-source-key',
+        })) });
+        const { app } = await createApp(fixture.team.id, false, async () => fixture.machine.id, undefined, false,
+            registerSessionSystemRecordRoutes);
+        const token = await auth.createToken(fixture.account.id, undefined, {
+            signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+        });
+        const actionId = 'session.board.item.upsert';
+        const item = { v: 1, title: 'Visual', frame: 'frameless', height: { mode: 'auto', fallback: 'regular' },
+            source: { kind: 'declarative', document: { version: 1, root: { kind: 'markdown', text: 'hello' } } } };
+        const target = { kind: 'session' as const, sessionId: session.id };
+        const envelope = { ...fixture.envelope, target, requestId: crypto.randomUUID(), input: { sessionId: session.id,
+            itemId: 'visual', expectedItemRevision: null, destination: 'transcript', item } };
+        const mint = (body: ExternalActionRequestEnvelopeV1) => app.inject({ method: 'POST',
+            url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId), headers: { authorization: `Bearer ${token}` },
+            payload: { v: 1, machineId: fixture.machine.id, envelope: body } });
+        try {
+            const issued = await mint(envelope);
+            expect(issued.statusCode, issued.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+            expect(authorization.binding.target).toEqual(target);
+            authorizationRequests.set(authorization.token, { target, installationId: fixture.machine.installationId!,
+                requestId: envelope.requestId });
+            const readSession = (path: string, resolvedTarget = target) => app.inject({ method: 'GET', url: path,
+                headers: {
+                    ...machineHeaders({ authorizationToken: authorization.token, effectActionId: actionId,
+                        method: 'GET', path, body: undefined, privateKey: fixture.keyPair.secretKey, target: resolvedTarget }),
+                    [SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER]: SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE,
+                } });
+            for (const id of [otherSession.id, foreignSession.id]) {
+                const refused = await readSession(`/v2/sessions/${id}`);
+                expect(refused.statusCode, refused.body).toBe(401);
+                const retargeted = await readSession(`/v2/sessions/${id}`, { ...target, sessionId: id });
+                expect(retargeted.statusCode, retargeted.body).toBe(401);
+            }
+            const machineEnvelope = { ...envelope, requestId: crypto.randomUUID(), target: fixture.envelope.target };
+            const machineIssued = await mint(machineEnvelope);
+            expect(machineIssued.statusCode, machineIssued.body).toBe(200);
+            const machineAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse(machineIssued.json());
+            authorizationRequests.set(machineAuthorization.token, { target: machineAuthorization.binding.target,
+                installationId: fixture.machine.installationId!, requestId: machineEnvelope.requestId });
+            const path = `/v2/sessions/${session.id}`;
+            const machineOnly = await app.inject({ method: 'GET', url: path,
+                headers: machineHeaders({ authorizationToken: machineAuthorization.token, effectActionId: actionId, target,
+                    method: 'GET', path, body: undefined, privateKey: fixture.keyPair.secretKey }) });
+            expect(machineOnly.statusCode, machineOnly.body).toBe(401);
+            for (const suffix of ['', '?accessProjectionVersion=1']) {
+                const detail = await readSession(`${path}${suffix}`);
+                expect.soft(detail.statusCode, detail.body).toBe(200);
+                if (detail.statusCode === 200) expect(detail.json()).toMatchObject({ session: { id: session.id } });
+            }
+            const boardPath = `${path}/board`;
+            const mutation = { operation: 'upsert_item', itemId: 'visual', expectedItemRevision: null,
+                destination: 'transcript', itemContent: { t: 'plain', v: item } };
+            const updated = await app.inject({ method: 'PUT', url: boardPath, payload: mutation,
+                headers: machineHeaders({ authorizationToken: authorization.token, effectActionId: actionId,
+                    method: 'PUT', path: boardPath, body: mutation, privateKey: fixture.keyPair.secretKey }) });
+            expect.soft(updated.statusCode, updated.body).toBe(200);
+            if (updated.statusCode === 200) expect(updated.json()).toMatchObject({ operation: 'upsert_item', outcome: 'created' });
+            const record = await readSession(`${path}/system-records/record?owner=host&namespace=surface&kind=item.v1&localId=visual`);
+            expect.soft(record.statusCode, record.body).toBe(200);
+            if (record.statusCode === 200) expect(record.json()).toMatchObject({ record: {
+                address: { owner: 'host', namespace: 'surface', kind: 'item.v1', localId: 'visual' },
+            } });
+            const unrelated = await readSession(`${path}/system-records/record?owner=host&namespace=permission&kind=remote_grant.v1&localId=visual`);
+            expect(unrelated.statusCode, unrelated.body).toBe(401);
+        } finally { await app.close(); }
+    });
+
     it.each(['account', 'terminal'] as const)('binds Session visual creator proof to its installed current publisher with %s credentials', async kind => {
         const fixture = await createFixture({ qualifiedPat: false });
         const session = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
@@ -8557,7 +8636,7 @@ describe("external Action execution authorization", () => {
         }
     });
 
-    it('keeps Coach suppression signed HTTP purpose exclusive to the dedicated Coach roots', async () => {
+    it('admits signed Coach suppression reads under Usage query and suppression controls for the requester only', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const session = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(),
             encryptionMode: 'plain', metadata: '{}' } });
@@ -8567,10 +8646,24 @@ describe("external Action execution authorization", () => {
         const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const coachRoots = USAGE_COACH_ACTION_IDS.slice(2);
         const settingRoots = SETTINGS_DECLARATION_ACTION_IDS_V1.slice(2, 4);
+        const foreignAccount = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const key = USAGE_COACH_SUPPRESSIONS_KV_KEY;
+        const path = `/v1/kv/${encodeURIComponent(key)}`;
+        const suppressionValue = (evidenceKey: string) => Buffer.from(JSON.stringify({
+            t: 'plain', v: { v: 1, suppressions: [{ kind: 'dismissed', evidenceKey }] },
+        }));
+        const requesterValue = suppressionValue('requester');
+        const foreignValue = suppressionValue('foreign');
+        await db.userKVStore.createMany({ data: [
+            { accountId: fixture.account.id, key, value: requesterValue, version: 3 },
+            { accountId: foreignAccount.id, key, value: foreignValue, version: 5 },
+        ] });
         try {
-            for (const actionId of [...coachRoots, ...settingRoots]) {
+            for (const actionId of ['usage.query', ...coachRoots, ...settingRoots] as const) {
                 const expected = coachRoots.some(root => root === actionId);
-                const input = getActionSpec(actionId).inputSchema.parse(expected
+                const input = getActionSpec(actionId).inputSchema.parse(actionId === 'usage.query'
+                    ? { queries: [{ session: session.id, period: { startMs: 10, endMs: 20 },
+                        includeAccounting: true, includeSessionEvidence: true, includeCoach: true }] } : expected
                     ? { query: {}, evidenceKey: 'finding', ...(actionId === coachRoots[0] ? { dismissed: true } : { untilMs: 100 }) }
                     : { anchor: 'workDepthLimit', ...(actionId === settingRoots[0] ? { value: 3 } : {}) });
                 const envelope = { ...fixture.envelope, requestId: crypto.randomUUID(), input };
@@ -8588,6 +8681,22 @@ describe("external Action execution authorization", () => {
                         envelope, sessionActionOrigin: origin, sessionActionSource: source, installationProof } });
                 expect(issued.statusCode, `${actionId}: ${issued.body}`).toBe(200);
                 const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+                authorizationRequests.set(authorization.token, { target: authorization.binding.target,
+                    installationId: source.installationId, requestId: envelope.requestId });
+                const read = (url: string) => app.inject({ method: 'GET', url,
+                    headers: machineHeaders({ authorizationToken: authorization.token, effectActionId: actionId,
+                        method: 'GET', path: url, body: undefined, privateKey: fixture.keyPair.secretKey }) });
+                const foreign = await read(`${path}?accountId=${encodeURIComponent(foreignAccount.id)}`);
+                expect(foreign.statusCode, `${actionId}: ${foreign.body}`).toBe(401);
+                const unrelated = await read(`/v1/kv/${encodeURIComponent('workspace:another')}`);
+                expect(unrelated.statusCode, `${actionId}: ${unrelated.body}`).toBe(401);
+                const suppression = await read(path);
+                if (expected || actionId === 'usage.query') {
+                    expect.soft(suppression.statusCode, `${actionId}: ${suppression.body}`).toBe(200);
+                    if (suppression.statusCode === 200) expect(suppression.json()).toEqual({ key, value: requesterValue.toString('base64'), version: 3 });
+                } else {
+                    expect(suppression.statusCode, suppression.body).toBe(401);
+                }
                 const verify = (method: string, path: string, body?: unknown) => verifyExternalActionDomainExecutionRequest({
                     authorizationToken: authorization.token, effectActionId: actionId,
                     encodedTarget: encodeExternalActionResolvedTargetV1(authorization.binding.target), method, path, body,
@@ -8596,8 +8705,7 @@ describe("external Action execution authorization", () => {
                         effectActionId: actionId, target: authorization.binding.target, installationId: fixture.machine.installationId!,
                         requestId: envelope.requestId, method, path, body, privateKey: fixture.keyPair.secretKey }),
                 });
-                for (const path of [...(expected ? ['/v1/account/encryption/currentness', '/v2/account/settings'] : []),
-                    `/v1/kv/${encodeURIComponent(USAGE_COACH_SUPPRESSIONS_KV_KEY)}`]) {
+                for (const path of expected ? ['/v1/account/encryption/currentness', '/v2/account/settings'] : []) {
                     expect((await verify('GET', path)) !== null, `${actionId} ${path}`).toBe(expected);
                 }
                 const mutation = { mutations: [{ key: USAGE_COACH_SUPPRESSIONS_KV_KEY, value: null, version: -1 }] };
