@@ -70,6 +70,9 @@ import type { PersonalTaskOrder } from './usePersonalTaskOrder.js';
 export type TriageRowPinHandlersV1 = Readonly<{
   /** The row whose Pin/Unpin write has not settled yet, by list key. */
   busyKey: string | null;
+  /** Narrow per-row subscription so pinning 1 row re-renders only that row instead of all N rows. */
+  subscribeBusyKey?: (listener: () => void) => () => void;
+  getBusyKey?: () => string | null;
   /**
    * Why Pin/Unpin cannot be offered right now, in words. Non-null disables the
    * affordance and is said out loud rather than shown as an inert control.
@@ -77,6 +80,18 @@ export type TriageRowPinHandlersV1 = Readonly<{
   unavailableReason: string | null;
   onSetPinned: (row: TriageListDisplayRowV1) => void;
 }>;
+
+const NOOP_BUSY_UNSUBSCRIBE = () => undefined;
+const NOOP_BUSY_SUBSCRIBE = () => NOOP_BUSY_UNSUBSCRIBE;
+
+function useTriageRowBusy(handlers: TriageRowPinHandlersV1, rowKey: string): boolean {
+  const subscribe = handlers.subscribeBusyKey ?? NOOP_BUSY_SUBSCRIBE;
+  const readBusy = React.useCallback(
+    () => (handlers.getBusyKey ? handlers.getBusyKey() : handlers.busyKey) === rowKey,
+    [handlers, rowKey],
+  );
+  return React.useSyncExternalStore(subscribe, readBusy, readBusy);
+}
 
 const PIN_ACTION_ID = 'set-pinned';
 
@@ -290,7 +305,7 @@ export function useTriageListRowActions(item: TriageListItemV1): CollectionRowAc
   // `{title}` interpolation is why these cannot go through `secondaryActions[].labelKey`: those resolve without
   // a values argument, so a placeholder would reach the reader verbatim.
   const text = usePluginTranslation();
-  const busy = handlers.busyKey === row.key;
+  const busy = useTriageRowBusy(handlers, row.key);
   const disabled = handlers.unavailableReason !== null;
   const onSecondaryAction = React.useCallback((actionId: string) => {
     if (actionId === PIN_ACTION_ID) handlers.onSetPinned(row);
@@ -314,6 +329,7 @@ export function useTriageListRowActions(item: TriageListItemV1): CollectionRowAc
 function TriageListPeek(props: Readonly<{ item: TriageListItemV1; descriptor: TriageSourceDescriptorV1 | null }>): React.ReactElement {
   const { row, summary } = props.item;
   const { handlers, onOpen } = useTriageListRowEnvironment();
+  const busy = useTriageRowBusy(handlers, row.key);
   const text = usePluginTranslation();
   const hostApi = usePluginHostApi();
   const webUrl = props.item.locator?.webUrl ?? null;
@@ -338,7 +354,7 @@ function TriageListPeek(props: Readonly<{ item: TriageListItemV1; descriptor: Tr
           accessibilityLabel={readTriagePinActionLabelV1(row, text)}
           variant="secondary"
           size="small"
-          busy={handlers.busyKey === row.key}
+          busy={busy}
           disabled={handlers.unavailableReason !== null}
           onPress={() => { handlers.onSetPinned(row); }}
         />
@@ -566,6 +582,26 @@ export function useTriageListAnatomyV1(input: Readonly<{
   }, [tasks, taskItems, taskGroupOf, personalTaskOrder?.undoneOrder, personalTaskOrder?.scope.accountId]);
   const orderByGroupRef = React.useRef(orderByGroup);
   orderByGroupRef.current = orderByGroup;
+  const encodedKeyCacheRef = React.useRef<WeakMap<TriageListItemV1, string> | null>(null);
+  if (encodedKeyCacheRef.current === null) encodedKeyCacheRef.current = new WeakMap();
+  const localeCaches = React.useMemo(() => ({
+    ageCache: new WeakMap<TriageListItemV1, Readonly<{ minute: number; value: string | null }>>(),
+    hintCache: new WeakMap<TriageListItemV1, Readonly<{ minute: number; value: string | undefined }>>(),
+    wrapDataCache: new WeakMap<TriageListItemV1, Readonly<{
+      sessionDropInput: Readonly<{
+        entryRef: TriageListItemV1['row']['entryRef'];
+        display: Readonly<{ locator: NonNullable<TriageListItemV1['locator']>; scopeLabel: string }>;
+        preview: Readonly<{ verb: string; target: string; consequence: string }>;
+      }>;
+      dragReference: Readonly<{
+        entryRef: TriageListItemV1['row']['entryRef'];
+        sourceInstance: Readonly<{ source: TriageListItemV1['row']['entryRef']['source']; sourceInstanceId: string }>;
+        lastKnownLocator: NonNullable<TriageListItemV1['locator']>;
+        title: string;
+        subtitle: string;
+      }>;
+    }>>(),
+  }), [fallbackContributionFingerprint, locale, readSourceDescriptor, text, withSignal]);
   return React.useMemo<CollectionAnatomy<TriageListItemV1>>(() => {
     const readDescriptor = readSourceDescriptor ?? projectTriageSourceDescriptorsV1(targetedContributions);
     const descriptorOf = (item: TriageListItemV1) => readDescriptor(item.row.entryRef.source);
@@ -579,8 +615,8 @@ export function useTriageListAnatomyV1(input: Readonly<{
       before: text('plugins.triage.tasks.order.before', 'Move before'),
       after: text('plugins.triage.tasks.order.after', 'Move after'),
     } : null;
-    // Per-item WeakMap memoization for expensive Intl age/announcement formatting on warm list returns.
-    const encodedKeyCache = new WeakMap<TriageListItemV1, string>();
+    // Per-item WeakMap memoization survives unrelated anatomy changes (organizing, sortFields, sharedGroupReasons).
+    const encodedKeyCache = encodedKeyCacheRef.current!;
     const encodedKeyOf = (item: TriageListItemV1): string => {
       let encoded = encodedKeyCache.get(item);
       if (encoded === undefined) {
@@ -589,22 +625,7 @@ export function useTriageListAnatomyV1(input: Readonly<{
       }
       return encoded;
     };
-    const ageCache = new WeakMap<TriageListItemV1, Readonly<{ minute: number; value: string | null }>>();
-    const hintCache = new WeakMap<TriageListItemV1, Readonly<{ minute: number; value: string | undefined }>>();
-    const wrapDataCache = new WeakMap<TriageListItemV1, Readonly<{
-      sessionDropInput: Readonly<{
-        entryRef: TriageListItemV1['row']['entryRef'];
-        display: Readonly<{ locator: NonNullable<TriageListItemV1['locator']>; scopeLabel: string }>;
-        preview: Readonly<{ verb: string; target: string; consequence: string }>;
-      }>;
-      dragReference: Readonly<{
-        entryRef: TriageListItemV1['row']['entryRef'];
-        sourceInstance: Readonly<{ source: TriageListItemV1['row']['entryRef']['source']; sourceInstanceId: string }>;
-        lastKnownLocator: NonNullable<TriageListItemV1['locator']>;
-        title: string;
-        subtitle: string;
-      }>;
-    }>>();
+    const { ageCache, hintCache, wrapDataCache } = localeCaches;
     const readWrapData = (item: TriageListItemV1, sourceInstanceId: string, locator: NonNullable<TriageListItemV1['locator']>) => {
       let cached = wrapDataCache.get(item);
       if (cached === undefined) {
@@ -836,5 +857,5 @@ export function useTriageListAnatomyV1(input: Readonly<{
         age: text('plugins.triage.surface.column.age', 'Age'),
       },
     };
-  }, [sortFields, fallbackContributionFingerprint, locale, onTaskApplied, organizing, pinMarks, sharedGroupReasons, tasks, taskAudience, text, withSignal, taskGroupOf, readBlockerName, personalTaskOrder, onTaskOrderOutcome, readSourceDescriptor]);
+  }, [sortFields, fallbackContributionFingerprint, locale, localeCaches, onTaskApplied, organizing, pinMarks, sharedGroupReasons, tasks, taskAudience, text, withSignal, taskGroupOf, readBlockerName, personalTaskOrder, onTaskOrderOutcome, readSourceDescriptor]);
 }

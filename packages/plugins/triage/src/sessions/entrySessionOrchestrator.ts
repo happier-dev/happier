@@ -12,6 +12,7 @@ import type { TriageSessionDeliveryFailureDetailV1 } from '../actions/configured
 import type { TriageNewSessionFailureV1 } from '../ui/header/newSessionSeedCommand.js';
 
 import { sameTriageEntryReference } from '../corpus/identity/components.js';
+import { triageEntryRowKey } from '../projection/listWindow.js';
 import type { TriageEntrySessionLinkDisplayV1 } from './entrySessionLinks.js';
 import {
     deliverEntrySessionInput,
@@ -311,6 +312,8 @@ async function completeEntrySessionDestination(
     };
 }
 
+const LINK_SESSION_CONCURRENCY = 8;
+
 async function linkDeliverThenOpen(
     deps: TriageEntrySessionDepsV1,
     input: LinkedSessionDeliveryInput & Readonly<{
@@ -318,29 +321,51 @@ async function linkDeliverThenOpen(
         display?: TriageEntrySessionLinkDisplayV1;
     }>,
 ): Promise<TriageEntrySessionStartResultV1> {
-    const requiredLinks: Readonly<{
+    const requiredByKey = new Map<string, Readonly<{
         entryRef: TriageEntryRefV1;
         display: TriageEntrySessionLinkDisplayV1;
-    }>[] = input.entryRef === undefined || input.display === undefined ? [] : [{
-        entryRef: input.entryRef,
-        display: input.display,
-    }];
+    }>>();
+    const sourceInstanceByKey = new Map<string, string>();
+    const primaryKey = input.entryRef === undefined ? undefined : triageEntryRowKey(input.entryRef);
+    if (input.entryRef !== undefined && input.display !== undefined && primaryKey !== undefined) {
+        requiredByKey.set(primaryKey, {
+            entryRef: input.entryRef,
+            display: input.display,
+        });
+    }
     for (const candidate of input.delivery?.attachments ?? []) {
-        if (requiredLinks.some((link) => sameTriageEntryReference(link.entryRef, candidate.entryRef))) {
-            continue;
+        const key = triageEntryRowKey(candidate.entryRef);
+        if (candidate.sourceInstanceId !== undefined && !sourceInstanceByKey.has(key)) {
+            sourceInstanceByKey.set(key, candidate.sourceInstanceId);
         }
-        requiredLinks.push(candidate);
+        if (!requiredByKey.has(key)) {
+            requiredByKey.set(key, candidate);
+        }
+    }
+    const requiredLinks = [...requiredByKey.entries()];
+    const results: Array<Awaited<ReturnType<NonNullable<TriageEntrySessionDepsV1['linkSession']>>> | undefined> =
+        new Array(requiredLinks.length);
+    if (requiredLinks.length > 0) {
+        let nextIndex = 0;
+        const workerCount = Math.min(LINK_SESSION_CONCURRENCY, requiredLinks.length);
+        await Promise.all(Array.from({ length: workerCount }, async () => {
+            while (nextIndex < requiredLinks.length) {
+                const currentIndex = nextIndex;
+                nextIndex += 1;
+                const [key, requiredLink] = requiredLinks[currentIndex]!;
+                const sourceInstanceId = sourceInstanceByKey.get(key);
+                results[currentIndex] = await deps.linkSession?.({
+                    ...requiredLink,
+                    sessionId: input.sessionId,
+                    ...(sourceInstanceId === undefined ? {} : { sourceInstanceId }),
+                });
+            }
+        }));
     }
     let linkTag: string | undefined;
-    for (const requiredLink of requiredLinks) {
-        const sourceInstanceId = input.delivery?.attachments.find((attachment) =>
-            sameTriageEntryReference(attachment.entryRef, requiredLink.entryRef))?.sourceInstanceId;
-        const linkInput = {
-            ...requiredLink,
-            sessionId: input.sessionId,
-            ...(sourceInstanceId === undefined ? {} : { sourceInstanceId }),
-        };
-        const link = await deps.linkSession?.(linkInput);
+    for (let index = 0; index < requiredLinks.length; index += 1) {
+        const [key] = requiredLinks[index]!;
+        const link = results[index];
         if (link?.status !== 'linked') {
             // No structured input is admitted until every relationship its
             // attachments require is durable. Retrying starts this idempotent
@@ -354,7 +379,7 @@ async function linkDeliverThenOpen(
                 ...(input.settledDelivery === undefined ? {} : { delivery: input.settledDelivery }),
             };
         }
-        if (input.entryRef !== undefined && sameTriageEntryReference(requiredLink.entryRef, input.entryRef)) {
+        if (primaryKey !== undefined && key === primaryKey) {
             linkTag = link.linkTag;
         }
     }

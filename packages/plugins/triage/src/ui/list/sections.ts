@@ -373,6 +373,8 @@ function sameTaskFacts(left: TriageListTaskFactsV1 | null | undefined, right: Tr
     && samePlainValue(left.transitions, right.transitions);
 }
 
+const EMPTY_SHARED_GROUP_REASONS_V1: ReadonlyMap<TriageListGroupIdV1, string> = new Map();
+
 /**
  * The suggestion a whole group shares: when every entry of a group (two or more) is there for the same suggested
  * reason ("Mentioned"), the group says it once and its rows leave the chip out. A group with any other reason, a
@@ -380,6 +382,7 @@ function sameTaskFacts(left: TriageListTaskFactsV1 | null | undefined, right: Tr
  */
 export function readTriageSharedGroupReasonsV1(
   items: readonly TriageListItemV1[],
+  previous?: ReadonlyMap<TriageListGroupIdV1, string>,
 ): ReadonlyMap<TriageListGroupIdV1, string> {
   const byGroup = new Map<TriageListGroupIdV1, { label: string | null; count: number }>();
   for (const item of items) {
@@ -388,7 +391,25 @@ export function readTriageSharedGroupReasonsV1(
     if (seen === undefined) byGroup.set(item.group, { label, count: 1 });
     else byGroup.set(item.group, { label: seen.label === label ? label : null, count: seen.count + 1 });
   }
-  const shared = new Map<TriageListGroupIdV1, string>();
-  for (const [group, { label, count }] of byGroup) if (label !== null && count > 1) shared.set(group, label);
+  let shared: Map<TriageListGroupIdV1, string> | null = null;
+  for (const [group, { label, count }] of byGroup) {
+    if (label !== null && count > 1) {
+      shared ??= new Map();
+      shared.set(group, label);
+    }
+  }
+  if (shared === null) {
+    return previous !== undefined && previous.size === 0 ? previous : EMPTY_SHARED_GROUP_REASONS_V1;
+  }
+  if (previous !== undefined && previous.size === shared.size) {
+    let equal = true;
+    for (const [group, label] of shared) {
+      if (previous.get(group) !== label) {
+        equal = false;
+        break;
+      }
+    }
+    if (equal) return previous;
+  }
   return shared;
 }

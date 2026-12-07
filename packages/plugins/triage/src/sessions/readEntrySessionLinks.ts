@@ -22,20 +22,39 @@ export async function triageSessionLinksSelectionV1(
     ...(prefix === undefined ? {} : { prefix }), order: 'asc' as const };
 }
 
+/** Resolve a current relationship record (with revision) from a pre-derived entryTag. */
+export async function findTriageEntrySessionLinkRecordByTagV1(
+  collection: Pick<CorpusCollectionHandleV1, 'query'>,
+  input: Readonly<{ entryTag: string; sessionId: string }>,
+  options?: PluginCancellationOptions,
+): Promise<CorpusRowV1<CorpusSessionLinkRowV1> | null> {
+  let cursor: string | undefined;
+  do {
+    const page = await collection.query({
+      index: CORPUS_SESSION_LINKS_INDEX_ID.byEntry,
+      prefix: [input.entryTag],
+      order: 'asc',
+      limit: MAX_TRIAGE_LINKED_SESSIONS_PAGE_SIZE_V1,
+      ...(cursor === undefined ? {} : { cursor }),
+    }, options);
+    for (const stored of page.rows) {
+      const record = fromCorpusStoredRow<CorpusSessionLinkRowV1>(stored);
+      if (record.value.sessionId === input.sessionId) return record;
+    }
+    cursor = page.nextCursor;
+  } while (cursor !== undefined);
+  return null;
+}
+
 /** Resolve a current relationship without assuming its immutable storage identity. */
 export async function findTriageEntrySessionLinkV1(
   collection: TriageSessionLinksReaderV1,
   input: Readonly<{ entryRef: TriageEntryRefV1; sessionId: string }>,
   options?: PluginCancellationOptions,
 ): Promise<CorpusSessionLinkRowV1 | null> {
-  let cursor: string | undefined;
-  do {
-    const page = await readTriageSessionLinksPageV1(collection, { relation: { entryRef: input.entryRef }, cursor }, options);
-    const link = page.links.find((row) => row.sessionId === input.sessionId);
-    if (link !== undefined) return link;
-    cursor = page.nextCursor;
-  } while (cursor !== undefined);
-  return null;
+  const entryTag = await deriveSessionLinkEntryTag(collection, input.entryRef, options);
+  const record = await findTriageEntrySessionLinkRecordByTagV1(collection, { entryTag, sessionId: input.sessionId }, options);
+  return record?.value ?? null;
 }
 
 /** The existing link indexes, one Collection page and one decoding boundary. */

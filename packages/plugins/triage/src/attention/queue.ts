@@ -17,7 +17,7 @@ export async function readTriageAttentionQueue(
   try {
     const { order, limit } = TRIAGE_LIST_DEFAULT_LENS_V1;
     const { window, admittedSources } = await assembleTriageListPass(
-      { v: 1, sources: { kind: 'allConfigured' }, order, limit },
+      { v: 1, sources: { kind: 'allConfigured' }, order, limit, includeConfiguredScope: false },
       { ...createTriageListEntriesDeps(context, { taskOnly: true }), ...(readSourceSnapshot && { readSourceSnapshot }) },
     );
     const tasks = planTriageTaskViewInventoryV1(source => admittedSources.get(renderSourceQualifiedId(source))?.descriptor.kinds);
