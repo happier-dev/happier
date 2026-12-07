@@ -87,13 +87,12 @@ describe('Pending reset start custody (real SQLite)', () => {
         expect(await deletePendingMessage({ ...f.params, withdraw: true })).toMatchObject({ ok: true, outcome: 'delivery_unknown' });
     });
 
-    it('preserves the original reset witness through configured history pruning until the hold releases', async () => {
-        const f = await fixture();
+    async function seedPrunableWitness(accountId: string) {
         const day = PROVIDER_ACCOUNT_USAGE_DAY_MS;
         const dayStartAtMs = Math.floor(Date.now() / day) * day - 7 * day;
         const records = [1000, 2000].map(offset => createUsageSnapshot({ fetchedAt: dayStartAtMs + offset }));
         const first = records[0]!;
-        const key = { accountId: f.params.actorUserId, recordId: first.recordId };
+        const key = { accountId, recordId: first.recordId };
         for (const snapshot of records) {
             await writeProviderAccountUsageRecordWithPolicy({ ...key, recordKey: first.recordKey,
                 payloadMode: 'plain_json_v1', status: 'ok', fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs, snapshot });
@@ -101,7 +100,6 @@ describe('Pending reset start custody (real SQLite)', () => {
         const captured = await db.providerAccountUsageHistory.findFirstOrThrow({ where: key, orderBy: { observedAt: 'asc' } });
         const witness = { id: captured.id, observedAtMs: captured.observedAt.getTime() };
         const binding = { ...held, reset: { ...reset, recordId: first.recordId, witness } };
-        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: binding })).toMatchObject({ ok: true });
         await inTx(async tx => {
             const summaries = await readProviderAccountUsageDaySummaries({ ...key,
                 range: { startAtMs: dayStartAtMs, endAtMs: dayStartAtMs + day }, includeMissingDays: true }, tx);
@@ -110,18 +108,28 @@ describe('Pending reset start custody (real SQLite)', () => {
                     content: { t: 'plain', v: buildProviderAccountUsageDaySummaryV1({ ...key, dayStartAtMs, snapshots: records }) } },
             } }, tx)).toBe('written');
         });
+        return { key, witness, binding };
+    }
+
+    function pruneHistory(rule = createProviderAccountUsageHistoryRetentionRule(), batchSize = 10) {
         const policy = readRetentionPolicyFromEnv({});
-        const prune = (rule = createProviderAccountUsageHistoryRetentionRule(), batchSize = 10) => rule.run({ policy: { ...policy, enabled: true,
+        return rule.run({ policy: { ...policy, enabled: true,
             domains: { ...policy.domains, providerAccountUsageHistory: { mode: 'delete_older_than', days: 1 } } },
             now: new Date(), batchSize, maxDeletesPerRulePerRun: 10, dryRun: false });
+    }
+
+    it('preserves the original reset witness through configured history pruning until the hold releases', async () => {
+        const f = await fixture();
+        const { key, witness, binding } = await seedPrunableWitness(f.params.actorUserId);
+        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: binding })).toMatchObject({ ok: true });
         const rule = createProviderAccountUsageHistoryRetentionRule();
-        expect(await prune(rule, 1)).toMatchObject({ deleted: 0, hasMore: true });
-        expect((await prune(rule, 1)).deleted).toBe(1);
+        expect(await pruneHistory(rule, 1)).toMatchObject({ deleted: 0, hasMore: true });
+        expect((await pruneHistory(rule, 1)).deleted).toBe(1);
         expect(await readProviderAccountUsageHistoryWitness({ ...key, witness })).toMatchObject({ id: witness.id });
         expect(await updatePendingRequestedAction({ ...f.params, requestedAction: { v: 1, kind: 'enqueue' },
             expectedRequestedAction: binding, automaticResetReleaseTarget: { machineId: f.machine.id, installationId: f.machine.installationId! } }))
             .toMatchObject({ ok: true });
-        expect((await prune()).deleted).toBe(1);
+        expect((await pruneHistory()).deleted).toBe(1);
         expect(await readProviderAccountUsageHistoryWitness({ ...key, witness })).toBeNull();
         expect(await updatePendingRequestedAction({ ...f.params, requestedAction: binding }))
             .toMatchObject({ ok: false, error: 'invalid-params' });
@@ -163,6 +171,47 @@ describe('Pending reset start custody (real SQLite)', () => {
         expect(await updatePendingRequestedAction({ ...f.params, requestedAction: f.held })).toMatchObject({ ok: true });
         expect(await listPendingResetStartsForSource({ actorUserId: editor.id, authentication, source: reset.source }))
             .toMatchObject({ entries: [{ localId: f.params.localId, authorityCurrent: false }] });
+    });
+
+    it('refuses guest-authored resets before pruning and keeps their ordinary input queued', async () => {
+        const f = await fixture();
+        const guest = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        await db.session.update({ where: { id: f.session.id }, data: { currentStorageState: 'hosted' } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: f.session.id, createdByAccountId: f.params.actorUserId,
+            accountId: guest.id, accessLevel: 'edit' } });
+        const { key, witness, binding } = await seedPrunableWitness(guest.id);
+        expect(await readProviderAccountUsageHistoryWitness({ ...key, witness })).toMatchObject({ id: witness.id });
+
+        const guestInput = { ...f.params, actorUserId: guest.id, localId: randomUUID(), targetMachineId: f.machine.id,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'guest input' } } } } as const;
+        const enqueue = { v: 1, kind: 'enqueue' } as const;
+        expect(await enqueuePendingMessage({ ...guestInput, requestedAction: enqueue })).toMatchObject({ ok: true });
+        const directReset = { ...guestInput, localId: randomUUID(), requestedAction: binding };
+        expect(await enqueuePendingMessage(directReset)).toMatchObject({ ok: false, error: 'invalid-params',
+            admissionRejectionCode: 'session_input_target_update_required' });
+        expect(await updatePendingRequestedAction({ ...guestInput, requestedAction: binding }))
+            .toMatchObject({ ok: false, error: 'reset-start-unsupported' });
+        expect(await updatePendingRequestedAction({ ...f.params, localId: guestInput.localId, requestedAction: binding }))
+            .toMatchObject({ ok: false, error: 'reset-start-unsupported' });
+
+        expect(await pruneHistory()).toMatchObject({ deleted: 2 });
+        expect(await readProviderAccountUsageHistoryWitness({ ...key, witness })).toBeNull();
+
+        const token = await auth.createToken(f.params.actorUserId, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const socket = Object.assign(createFakeSocket({ data: { clientType: 'machine-scoped', machineId: f.machine.id,
+            authAuthority: 'present_user', [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: f.machine.installationId } }),
+            { handshake: { auth: { token } } });
+        machineUpdateHandler(f.params.actorUserId, socket as unknown as Socket, { operationSocketBatchLimits: { ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 } } });
+        let outcome: unknown;
+        await getSocketHandler(socket, 'session-pending-reset-start-release-v1')({
+            v: 1, sessionId: f.session.id, localId: guestInput.localId, reset: binding.reset,
+        }, (value: unknown) => { outcome = value; });
+        expect(outcome).toEqual({ v: 1, ok: false, reason: 'action_conflict' });
+        expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: f.session.id, localId: guestInput.localId } },
+            select: { authorAccountId: true, requestedAction: true, status: true } }))
+            .toEqual({ authorAccountId: guest.id, requestedAction: enqueue, status: 'queued' });
+        expect(await db.sessionPendingMessage.findUnique({ where: { sessionId_localId: { sessionId: f.session.id, localId: directReset.localId } } }))
+            .toBeNull();
     });
 
     it('releases a retained requester input through its current foreign custodian without inventing Account authority', async () => {
