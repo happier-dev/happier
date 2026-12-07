@@ -423,10 +423,15 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
   if ((['list', 'sweep'].includes(operation) && lane !== undefined)
     || (['release', 'remove'].includes(operation) && (!lane || options.length))
     || !['create', 'list', 'release', 'remove', 'sweep'].includes(operation)) {
-    throw new Error('usage: laneWorktree.mjs list | create <lane> [--sparse=<repo-directory> | --with-install] | release <path> | remove <path> | sweep');
+    throw new Error('usage: laneWorktree.mjs list | create <lane> [--sparse=<repo-directory> | --allow-full-reason=<reason> [--with-install]] | release <path> | remove <path> | sweep');
   }
   const withInstall = options.includes('--with-install');
-  const sparse = options.filter(option => option !== '--with-install').map(option => {
+  const reasonOption = '--allow-full-reason=';
+  const reasons = options.filter(option => option.startsWith(reasonOption)).map(option => option.slice(reasonOption.length).trim());
+  if (reasons.length > 1 || reasons.some(reason => !reason || /[\r\n]/u.test(reason))) {
+    throw new Error('--allow-full-reason must specify one nonempty, single-line reason');
+  }
+  const sparse = options.filter(option => option !== '--with-install' && !option.startsWith(reasonOption)).map(option => {
     if (!option.startsWith('--sparse=')) throw new Error(`unsupported lane worktree option ${option}`);
     const value = option.slice('--sparse='.length);
     if (!value || isAbsolute(value) || value.split(/[\\/]/u).includes('..')) {
@@ -435,6 +440,10 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
     return value;
   });
   if (withInstall && sparse.length) throw new Error('--with-install requires a full checkout');
+  if (operation === 'create' && !sparse.length && env.HAPPIER_DEV_TARGET_EXECUTION !== '1') {
+    if (!reasons.length) throw new Error('controller worktrees require --sparse=<repo-directory> or --allow-full-reason=<reason>');
+    write(`Lane ${lane} requested a full controller worktree: ${reasons[0]}`);
+  }
   const gitEnv = { ...env };
   for (const name of ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete gitEnv[name];
   const gitBytes = async (argv, cwd = repo) => (await exec('git', argv, {

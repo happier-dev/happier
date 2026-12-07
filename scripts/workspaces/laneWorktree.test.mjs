@@ -19,6 +19,7 @@ async function fixture(t) {
     TMPDIR: parent,
     GIT_CONFIG_GLOBAL: devNull,
     GIT_CONFIG_NOSYSTEM: '1',
+    HAPPIER_DEV_TARGET_EXECUTION: '1',
   };
   const git = (...args) => execFileSync('git', args, { cwd: repo, env, stdio: 'pipe' }).toString().trim();
   git('init', '-q');
@@ -52,6 +53,23 @@ test('lane creator records its detached worktree and reports pressure before sta
   assert.ok(log.some(message => /1 registered lane worktree.*4096 bytes/u.test(message)), log.join('\n'));
   assert.ok(log.some(message => /64424509440 bytes/u.test(message)), log.join('\n'));
   assert.equal(repo.git('rev-parse', 'HEAD'), before);
+});
+
+test('controller lane creator requires a reason for a full checkout', async (t) => {
+  const repo = await fixture(t);
+  const env = { ...repo.env };
+  delete env.HAPPIER_DEV_TARGET_EXECUTION;
+  const messages = [];
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, env, args, write: message => messages.push(message) });
+  await assert.rejects(run('create', 'LANE-BARE'), /--allow-full-reason/u);
+  await assert.rejects(run('create', 'LANE-INSTALLED', '--with-install'), /--allow-full-reason/u);
+  await assert.rejects(run('create', 'LANE-EMPTY', '--allow-full-reason=   '), /--allow-full-reason/u);
+  assert.deepEqual(await run('list'), []);
+  const sparse = await run('create', 'LANE-SPARSE', '--sparse=selected');
+  await assert.rejects(readFile(join(sparse.path, 'omitted', 'source.txt')), { code: 'ENOENT' });
+  const full = await run('create', 'LANE-EXCEPTION', '--allow-full-reason=need every workspace for fixture');
+  assert.equal(await readFile(join(full.path, 'omitted', 'source.txt'), 'utf8'), 'omitted\n');
+  assert.ok(messages.some(message => message.includes('need every workspace for fixture')));
 });
 
 test('lane creator refuses destination traversal', async (t) => {
