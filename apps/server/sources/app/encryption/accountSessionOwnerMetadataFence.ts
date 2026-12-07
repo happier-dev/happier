@@ -118,6 +118,94 @@ export async function acquireAccountSessionOwnerMetadataFenceInTx(
     assertExactlyOneAccountRow(ids.length, accountId);
 }
 
+function ensurePostgresTransactionAttributionInTx(tx: Tx): Promise<unknown> | null {
+    const context = getTransactionContext(tx, { optional: true });
+    const owner = context as (typeof context & AdmissionContext);
+    if (!owner || owner.readOnly || owner[attributionSymbol]) return null;
+    const applicationName = formatPostgresTransactionApplicationName(owner.transactionClass, owner.requestId);
+    // A utility SET leaves the first Serializable snapshot to the
+    // Account lock. SELECT set_config (including inside DO) does not.
+    // The formatter restricts every component to ASCII identity characters.
+    owner[attributionSymbol] = true;
+    return tx.$executeRawUnsafe(`SET LOCAL application_name = '${applicationName}'`);
+}
+
+function postgresAccountLockMode(intent: AccountAdmissionIntent): "KEY SHARE" | "NO KEY UPDATE" | "UPDATE" {
+    return intent === "content" ? "KEY SHARE" : intent === "serializing" ? "NO KEY UPDATE" : "UPDATE";
+}
+
+/**
+ * Atomically lock sorted Accounts (with the caller's admission intent) and then
+ * sorted Sessions (`FOR NO KEY UPDATE`) in one PostgreSQL round-trip.
+ *
+ * Deadlock-freedom invariant: `locked_accounts` is `MATERIALIZED`, appears as the
+ * first `UNION ALL` branch, and also gates `locked_sessions` via an `InitPlan`
+ * `COUNT(*)` barrier, guaranteeing PostgreSQL acquires EVERY `Account` row lock
+ * in sorted `"id"` order BEFORE touching any `"Session"` row.
+ */
+export async function acquireAccountAndSessionFencesInTx(
+    tx: Tx,
+    input: Readonly<{
+        accountIds: readonly string[];
+        sessionIds: readonly string[];
+        intent: AccountAdmissionIntent;
+    }>,
+    provider: DbProvider = getDbProviderFromEnv(process.env, "postgres"),
+): Promise<readonly string[]> {
+    const accountIds = [...new Set(input.accountIds)].sort();
+    const sessionIds = [...new Set(input.sessionIds)].sort();
+    const dialect = resolveDbSqlDialect(provider);
+    if (dialect !== "postgres" || accountIds.length === 0 || sessionIds.length === 0) {
+        const present = accountIds.length > 0
+            ? await acquireAccountSessionOwnerMetadataFencesInTx(tx, accountIds, input.intent, provider)
+            : [];
+        if (sessionIds.length > 0) {
+            if (dialect === "postgres") {
+                await tx.$queryRawUnsafe(
+                    'SELECT "id" FROM "Session" WHERE "id" = ANY($1::text[]) ORDER BY "id" FOR NO KEY UPDATE',
+                    sessionIds,
+                );
+            } else if (dialect === "mysql") {
+                await tx.$queryRawUnsafe(
+                    `SELECT \`id\` FROM \`Session\` WHERE \`id\` IN (${sessionIds.map(() => "?").join(", ")}) ORDER BY \`id\` FOR UPDATE`,
+                    ...sessionIds,
+                );
+            }
+        }
+        return present;
+    }
+
+    const admitted = assertManagedAdmissionAudience(tx, accountIds, admissionStrength[input.intent]);
+    if (admitted && accountIds.every(id => admitted.get(id)?.held)) {
+        await tx.$queryRawUnsafe(
+            'SELECT "id" FROM "Session" WHERE "id" = ANY($1::text[]) ORDER BY "id" FOR NO KEY UPDATE',
+            sessionIds,
+        );
+        return accountIds;
+    }
+
+    const attribution = ensurePostgresTransactionAttributionInTx(tx);
+    if (attribution) await attribution;
+
+    const mode = postgresAccountLockMode(input.intent);
+    const rows = await tx.$queryRawUnsafe<Array<{ id: string; kind: "account" | "session" }>>(
+        `WITH locked_accounts AS MATERIALIZED (SELECT "id" FROM "Account" WHERE "id" = ANY($1::text[]) ORDER BY "id" FOR ${mode}), `
+        + `locked_sessions AS MATERIALIZED (SELECT "id" FROM "Session" WHERE "id" = ANY($2::text[]) AND (SELECT COUNT(*) FROM locked_accounts) >= 0 ORDER BY "id" FOR NO KEY UPDATE) `
+        + `SELECT "id", 'account'::text AS kind FROM locked_accounts UNION ALL SELECT "id", 'session'::text AS kind FROM locked_sessions`,
+        accountIds,
+        sessionIds,
+    );
+    const present = rows.filter(row => row.kind === "account").map(row => row.id);
+    if (new Set(present).size !== present.length) {
+        throw new Error(`Account Session owner-metadata fence requires exactly one Account row for ${accountIds.join(", ")}`);
+    }
+    for (const id of present) {
+        const admission = admitted?.get(id);
+        if (admission) admission.held = true;
+    }
+    return present;
+}
+
 /** Admit a complete sorted audience; absent recipients are not publication targets. */
 export async function acquireAccountSessionOwnerMetadataFencesInTx(
     tx: Tx,
@@ -151,7 +239,7 @@ export async function acquireAccountSessionOwnerMetadataFencesInTx(
         return present;
     }
 
-    const mode = intent === "content" ? "KEY SHARE" : intent === "serializing" ? "NO KEY UPDATE" : "UPDATE";
+    const mode = postgresAccountLockMode(intent);
     // MySQL has no compatible key-share/non-key-update pair. Its approved
     // admission contract retains the early exclusive fence for every intent.
     const query = dialect === "mysql"
@@ -162,16 +250,8 @@ export async function acquireAccountSessionOwnerMetadataFencesInTx(
             ? `SELECT "id" FROM "Account" WHERE "id" = $1 FOR ${mode}`
             : `SELECT "id" FROM "Account" WHERE "id" = ANY($1::text[]) ORDER BY "id" FOR ${mode}`;
     if (dialect === "postgres") {
-        const context = getTransactionContext(tx, { optional: true });
-        const owner = context as (typeof context & AdmissionContext);
-        if (owner && !owner.readOnly && !owner[attributionSymbol]) {
-            const applicationName = formatPostgresTransactionApplicationName(owner.transactionClass, owner.requestId);
-            // A utility SET leaves the first Serializable snapshot to the
-            // Account lock. SELECT set_config (including inside DO) does not.
-            // The formatter restricts every component to ASCII identity characters.
-            await tx.$executeRawUnsafe(`SET LOCAL application_name = '${applicationName}'`);
-            owner[attributionSymbol] = true;
-        }
+        const attribution = ensurePostgresTransactionAttributionInTx(tx);
+        if (attribution) await attribution;
     }
     const rows = await tx.$queryRawUnsafe<Array<{ id: string }>>(
         query,

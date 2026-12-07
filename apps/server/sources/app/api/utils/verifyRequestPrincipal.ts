@@ -1,4 +1,12 @@
-import { AuthTokenProvenanceSchema, AuthTokenProvenanceV2Schema, AuthTokenAuthoritySchema, type AuthTokenKind, type AuthTokenProvenanceAny, type AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
+import {
+    AUTH_TOKEN_AUTHENTICATION_EVIDENCE_MAX_ITEMS,
+    AUTH_TOKEN_KIND_AUTHORITIES,
+    authTokenAuthenticationEvidenceIdentityV1,
+    type AuthTokenAuthority,
+    type AuthTokenKind,
+    type AuthTokenProvenanceAny,
+    type AuthTokenAuthenticationEvidenceV1,
+} from '@happier-dev/protocol/auth/authToken';
 
 import {
     auth,
@@ -115,37 +123,88 @@ type VerifiedTokenProvenance = Readonly<{
     authenticationEvidence?: readonly AuthTokenAuthenticationEvidenceV1[];
 }>;
 
+function parseClosedAuthTokenAuthority(value: unknown): AuthTokenAuthority | null {
+    return value === "present_user" || value === "account_automation" || value === "session_runtime"
+        ? value
+        : null;
+}
+
+function parseClosedAuthTokenKind(value: unknown): AuthTokenKind | null {
+    return typeof value === "string" && Object.prototype.hasOwnProperty.call(AUTH_TOKEN_KIND_AUTHORITIES, value)
+        ? (value as AuthTokenKind)
+        : null;
+}
+
+function parseTrimmedEvidenceString(value: unknown): string | null {
+    if (typeof value !== "string") return null;
+    const trimmed = value.trim();
+    return trimmed.length >= 1 && trimmed.length <= 512 ? trimmed : null;
+}
+
+function parseStrictAuthenticationEvidenceSet(
+    raw: unknown,
+): AuthTokenAuthenticationEvidenceV1[] | null {
+    if (!Array.isArray(raw) || raw.length < 1 || raw.length > AUTH_TOKEN_AUTHENTICATION_EVIDENCE_MAX_ITEMS) {
+        return null;
+    }
+    const parsed: AuthTokenAuthenticationEvidenceV1[] = [];
+    const seen = new Set<string>();
+    for (let i = 0; i < raw.length; i += 1) {
+        const entry = raw[i];
+        if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return null;
+        const record = entry as Record<string, unknown>;
+        const keys = Object.keys(record);
+        let item: AuthTokenAuthenticationEvidenceV1;
+        if (record.kind === "home_method") {
+            if (keys.length !== 2) return null;
+            const methodId = parseTrimmedEvidenceString(record.methodId);
+            if (methodId === null) return null;
+            item = { kind: "home_method", methodId };
+        } else if (record.kind === "provider") {
+            const hasTeamConnectionId = Object.prototype.hasOwnProperty.call(record, "teamConnectionId");
+            if (keys.length !== (hasTeamConnectionId ? 5 : 4)) return null;
+            const providerId = parseTrimmedEvidenceString(record.providerId);
+            const identityId = parseTrimmedEvidenceString(record.identityId);
+            const runtimeFingerprint = parseTrimmedEvidenceString(record.runtimeFingerprint);
+            if (providerId === null || identityId === null || runtimeFingerprint === null) return null;
+            if (hasTeamConnectionId && record.teamConnectionId !== undefined) {
+                const teamConnectionId = parseTrimmedEvidenceString(record.teamConnectionId);
+                if (teamConnectionId === null) return null;
+                item = { kind: "provider", providerId, identityId, runtimeFingerprint, teamConnectionId };
+            } else {
+                item = { kind: "provider", providerId, identityId, runtimeFingerprint };
+            }
+        } else {
+            return null;
+        }
+        const identity = authTokenAuthenticationEvidenceIdentityV1(item);
+        if (seen.has(identity)) return null;
+        seen.add(identity);
+        parsed.push(item);
+    }
+    return parsed;
+}
+
 function resolveVerifiedAuthProvenance(
     verified: VerifiedTokenProvenance,
 ): AuthTokenProvenanceAny | null {
+    const kind = parseClosedAuthTokenKind(verified.authTokenKind);
+    const authority = parseClosedAuthTokenAuthority(verified.authTokenMintedAuthority ?? verified.authority);
+    if (!kind || !authority || AUTH_TOKEN_KIND_AUTHORITIES[kind] !== authority) return null;
+
     // Database-backed API tokens are resolved by their row owner and are not
     // signed-session V2 tokens. Reuse the closed kind/authority mapping only
     // to validate that explicit principal; never route it through the signed
     // provenance reader or invent authentication evidence for it.
     if (verified.apiTokenPrincipal) {
-        if (verified.legacy) return null;
-        const parsedApiToken = AuthTokenProvenanceSchema.safeParse({
-            v: 1,
-            kind: verified.authTokenKind,
-            authority: verified.authTokenMintedAuthority ?? verified.authority,
-        });
-        return parsedApiToken.success && parsedApiToken.data.kind === "api_token"
-            ? parsedApiToken.data
-            : null;
+        if (verified.legacy || kind !== "api_token") return null;
+        return { v: 1, kind, authority };
     }
-    const parsed = verified.legacy || verified.authenticationEvidence === undefined
-        ? AuthTokenProvenanceSchema.safeParse({
-            v: 1,
-            kind: verified.authTokenKind,
-            authority: verified.authTokenMintedAuthority ?? verified.authority,
-        })
-        : AuthTokenProvenanceV2Schema.safeParse({
-            v: 2,
-            kind: verified.authTokenKind,
-            authority: verified.authTokenMintedAuthority ?? verified.authority,
-            evidence: verified.authenticationEvidence,
-        });
-    return parsed.success ? parsed.data : null;
+    if (verified.legacy || verified.authenticationEvidence === undefined) {
+        return { v: 1, kind, authority };
+    }
+    const evidence = parseStrictAuthenticationEvidenceSet(verified.authenticationEvidence);
+    return evidence ? { v: 2, kind, authority, evidence } : null;
 }
 
 /**
@@ -217,8 +276,8 @@ export async function verifyRequestPrincipal(input: Readonly<{
     // Account credential.
     const provenance = resolveVerifiedAuthProvenance(verified);
     if (!provenance) return { status: "invalid" };
-    const effectiveAuthority = AuthTokenAuthoritySchema.safeParse(verified.authority);
-    if (!effectiveAuthority.success) return { status: "invalid" };
+    const effectiveAuthority = parseClosedAuthTokenAuthority(verified.authority);
+    if (!effectiveAuthority) return { status: "invalid" };
 
     const sessionRuntimePrincipal = provenance.kind === "ephemeral_session_runner"
         ? verified.ephemeralSessionRunnerPrincipal ?? null
@@ -255,7 +314,7 @@ export async function verifyRequestPrincipal(input: Readonly<{
             kind: provenance.kind,
             ...(terminalPairingClaimConsumed ? { terminalPairingClaimConsumed: true } : {}),
             ...(verified.terminalCredential ? { terminalCredential: verified.terminalCredential } : {}),
-            authority: effectiveAuthority.data,
+            authority: effectiveAuthority,
             legacy: verified.legacy,
             apiTokenPrincipal: resolveVerifiedApiTokenPrincipal(verified, provenance.kind),
             sessionRuntimePrincipal,

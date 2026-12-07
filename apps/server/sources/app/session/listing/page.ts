@@ -436,7 +436,9 @@ type SimpleOwnerActivityFilter = Readonly<{
     requireActiveAccount: boolean;
     archivedFilter: "any" | "null" | "not_null";
     metadataLayoutVersion?: number;
+    metadataLayoutVersionNot?: readonly number[];
     encryptionMode?: string;
+    pendingActivationStatus?: string;
 }>;
 
 type PostgresSessionListActivityRawRow = Readonly<{
@@ -456,13 +458,20 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+type SimpleWhereFilterAccumulator = {
+    hasOwnerAccountId: boolean;
+    requireActiveAccount: boolean;
+    archivedFilter: "any" | "null" | "not_null";
+    metadataLayoutVersion?: number;
+    metadataLayoutVersionNot: Set<number>;
+    encryptionMode?: string;
+    pendingActivationStatus?: string;
+};
+
 function collectSimpleWhereFilter(
     where: Prisma.SessionWhereInput | undefined,
-    acc: {
-        archivedFilter: "any" | "null" | "not_null";
-        metadataLayoutVersion?: number;
-        encryptionMode?: string;
-    },
+    acc: SimpleWhereFilterAccumulator,
+    userId: string,
 ): boolean {
     if (!where) return true;
     if (!isPlainRecord(where)) return false;
@@ -471,8 +480,21 @@ function collectSimpleWhereFilter(
         if (key === "AND") {
             const list = Array.isArray(value) ? value : [value];
             for (const entry of list) {
-                if (!collectSimpleWhereFilter(entry as Prisma.SessionWhereInput | undefined, acc)) return false;
+                if (!collectSimpleWhereFilter(entry as Prisma.SessionWhereInput | undefined, acc, userId)) return false;
             }
+            continue;
+        }
+        if (key === "accountId") {
+            if (value !== userId) return false;
+            acc.hasOwnerAccountId = true;
+            continue;
+        }
+        if (key === "account") {
+            if (!isPlainRecord(value)) return false;
+            const accRec: Record<string, unknown> = value;
+            const accKeys = Object.keys(accRec).filter(k => accRec[k] !== undefined);
+            if (accKeys.length !== 1 || accRec.status !== "active") return false;
+            acc.requireActiveAccount = true;
             continue;
         }
         if (key === "archivedAt") {
@@ -483,7 +505,8 @@ function collectSimpleWhereFilter(
             }
             if (isPlainRecord(value)) {
                 const valueRec: Record<string, unknown> = value;
-                if (Object.keys(valueRec).length === 1 && valueRec.not === null) {
+                const definedKeys = Object.keys(valueRec).filter(k => valueRec[k] !== undefined);
+                if (definedKeys.length === 1 && valueRec.not === null) {
                     if (acc.archivedFilter === "null") return false;
                     acc.archivedFilter = "not_null";
                     continue;
@@ -491,14 +514,38 @@ function collectSimpleWhereFilter(
             }
             return false;
         }
-        if (key === "metadataLayoutVersion" && typeof value === "number" && Number.isSafeInteger(value)) {
-            if (acc.metadataLayoutVersion !== undefined && acc.metadataLayoutVersion !== value) return false;
-            acc.metadataLayoutVersion = value;
-            continue;
+        if (key === "metadataLayoutVersion") {
+            if (typeof value === "number" && Number.isSafeInteger(value)) {
+                if (acc.metadataLayoutVersion !== undefined && acc.metadataLayoutVersion !== value) return false;
+                if (acc.metadataLayoutVersionNot.has(value)) return false;
+                acc.metadataLayoutVersion = value;
+                continue;
+            }
+            if (isPlainRecord(value)) {
+                const valueRec: Record<string, unknown> = value;
+                const definedKeys = Object.keys(valueRec).filter(k => valueRec[k] !== undefined);
+                if (definedKeys.length === 1 && typeof valueRec.equals === "number" && Number.isSafeInteger(valueRec.equals)) {
+                    if (acc.metadataLayoutVersion !== undefined && acc.metadataLayoutVersion !== valueRec.equals) return false;
+                    if (acc.metadataLayoutVersionNot.has(valueRec.equals)) return false;
+                    acc.metadataLayoutVersion = valueRec.equals;
+                    continue;
+                }
+                if (definedKeys.length === 1 && typeof valueRec.not === "number" && Number.isSafeInteger(valueRec.not)) {
+                    if (acc.metadataLayoutVersion === valueRec.not) return false;
+                    acc.metadataLayoutVersionNot.add(valueRec.not);
+                    continue;
+                }
+            }
+            return false;
         }
         if (key === "encryptionMode" && typeof value === "string") {
             if (acc.encryptionMode !== undefined && acc.encryptionMode !== value) return false;
             acc.encryptionMode = value;
+            continue;
+        }
+        if (key === "pendingActivationStatus" && typeof value === "string") {
+            if (acc.pendingActivationStatus !== undefined && acc.pendingActivationStatus !== value) return false;
+            acc.pendingActivationStatus = value;
             continue;
         }
         return false;
@@ -511,37 +558,25 @@ function tryParseSimpleOwnerActivityFilter(
     where: Prisma.SessionWhereInput | undefined,
     userId: string,
 ): SimpleOwnerActivityFilter | null {
-    if (!isPlainRecord(branchVisibility)) return null;
-    const branchRec: Record<string, unknown> = branchVisibility;
-    const keys = Object.keys(branchRec).filter(k => branchRec[k] !== undefined);
-    if (keys.length === 0 || keys.length > 2) return null;
-    if (branchRec.accountId !== userId) return null;
-    let requireActiveAccount = false;
-    for (const key of keys) {
-        if (key === "accountId") continue;
-        if (key === "account") {
-            const acc = branchRec.account;
-            if (!isPlainRecord(acc)) return null;
-            const accRec: Record<string, unknown> = acc;
-            const accKeys = Object.keys(accRec).filter(k => accRec[k] !== undefined);
-            if (accKeys.length !== 1 || accRec.status !== "active") return null;
-            requireActiveAccount = true;
-            continue;
-        }
-        return null;
-    }
-    const acc: {
-        archivedFilter: "any" | "null" | "not_null";
-        metadataLayoutVersion?: number;
-        encryptionMode?: string;
-    } = { archivedFilter: "any" };
-    if (!collectSimpleWhereFilter(where, acc)) return null;
+    const acc: SimpleWhereFilterAccumulator = {
+        hasOwnerAccountId: false,
+        requireActiveAccount: false,
+        archivedFilter: "any",
+        metadataLayoutVersionNot: new Set(),
+    };
+    if (!collectSimpleWhereFilter(branchVisibility, acc, userId)) return null;
+    if (!acc.hasOwnerAccountId) return null;
+    if (!collectSimpleWhereFilter(where, acc, userId)) return null;
     return {
         accountId: userId,
-        requireActiveAccount,
+        requireActiveAccount: acc.requireActiveAccount,
         archivedFilter: acc.archivedFilter,
         ...(acc.metadataLayoutVersion !== undefined ? { metadataLayoutVersion: acc.metadataLayoutVersion } : {}),
+        ...(acc.metadataLayoutVersionNot.size > 0
+            ? { metadataLayoutVersionNot: [...acc.metadataLayoutVersionNot].sort((a, b) => a - b) }
+            : {}),
         ...(acc.encryptionMode !== undefined ? { encryptionMode: acc.encryptionMode } : {}),
+        ...(acc.pendingActivationStatus !== undefined ? { pendingActivationStatus: acc.pendingActivationStatus } : {}),
     };
 }
 
@@ -592,8 +627,16 @@ async function tryReadSimpleOwnerActivityBranchRowsPostgres(params: Readonly<{
     if (filter.metadataLayoutVersion !== undefined) {
         basePredicates.push(`s."metadataLayoutVersion" = ${bind(filter.metadataLayoutVersion)}`);
     }
+    if (filter.metadataLayoutVersionNot) {
+        for (const excluded of filter.metadataLayoutVersionNot) {
+            basePredicates.push(`s."metadataLayoutVersion" IS DISTINCT FROM ${bind(excluded)}`);
+        }
+    }
     if (filter.encryptionMode !== undefined) {
         basePredicates.push(`s."encryptionMode" = ${bind(filter.encryptionMode)}`);
+    }
+    if (filter.pendingActivationStatus !== undefined) {
+        basePredicates.push(`s."pendingActivationStatus" = ${bind(filter.pendingActivationStatus)}`);
     }
     const baseWhereSql = basePredicates.join(" AND ");
     const limitSql = branchTake !== undefined ? `LIMIT ${bind(branchTake)}` : "";

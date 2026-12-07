@@ -10,7 +10,10 @@ import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { getSessionLifecycleAutomationPublicationAudienceInTx } from '@/app/workflows/workflowPublicationAudience';
 import { hasSessionFollowSessionSource } from '@/app/session/follow/sessionFollowSourceIdentity';
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
-import type { AccountAdmissionIntent } from '@/app/encryption/accountSessionOwnerMetadataFence';
+import {
+  acquireAccountAndSessionFencesInTx,
+  type AccountAdmissionIntent,
+} from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readSessionProviderBrokerCustodianAccountIdsInTx } from '@/app/providers/brokerConsumerChanges';
 import { readNativeCredentialPolicyPublicationAccountIdsInTx } from '@/app/teams/credentials/nativePolicyChanges';
@@ -381,27 +384,47 @@ export async function fenceSessionAccountCursorAudienceInTx(
   options?: SessionAccountCursorLockOptions,
 ): Promise<readonly string[]> {
   if (projectionSessionIds.length === 0 && accountIds.length === 0) return [];
-  await acquireAccountChangePublicationLocksInTx(tx, accountIds, {
-    includeSingleAccount: true,
-    intent: options?.intent ?? 'content',
-  });
   const dialect = resolveDbSqlDialect(
     getDbProviderFromEnv(process.env, 'postgres'),
   );
-  // Direct captured-audience callers still reserve SQLite's single writer,
-  // without querying independently lockable resource scopes it does not have.
-  if (dialect === 'sqlite') return accountIds;
-  if (projectionSessionIds.length > 0) {
-    if (dialect === 'postgres') {
-      await tx.$queryRawUnsafe(
-        'SELECT "id" FROM "Session" WHERE "id" = ANY($1::text[]) ORDER BY "id" FOR NO KEY UPDATE',
-        projectionSessionIds,
-      );
-    } else if (dialect === 'mysql') {
-      await tx.$queryRawUnsafe(
-        `SELECT \`id\` FROM \`Session\` WHERE \`id\` IN (${projectionSessionIds.map(() => '?').join(', ')}) ORDER BY \`id\` FOR UPDATE`,
-        ...projectionSessionIds,
-      );
+  const intent = options?.intent ?? 'content';
+  if (
+    dialect === 'postgres' &&
+    !options?.includeLifecyclePublications &&
+    projectionSessionIds.length > 0 &&
+    accountIds.length > 0
+  ) {
+    await acquireAccountAndSessionFencesInTx(tx, {
+      accountIds,
+      sessionIds: projectionSessionIds,
+      intent,
+    });
+    // Register the admitted Account audience with markAccountChanged's
+    // publication phase; present Accounts are already held so this issues 0 SQLs.
+    await acquireAccountChangePublicationLocksInTx(tx, accountIds, {
+      includeSingleAccount: true,
+      intent,
+    });
+  } else {
+    await acquireAccountChangePublicationLocksInTx(tx, accountIds, {
+      includeSingleAccount: true,
+      intent,
+    });
+    // Direct captured-audience callers still reserve SQLite's single writer,
+    // without querying independently lockable resource scopes it does not have.
+    if (dialect === 'sqlite') return accountIds;
+    if (projectionSessionIds.length > 0) {
+      if (dialect === 'postgres') {
+        await tx.$queryRawUnsafe(
+          'SELECT "id" FROM "Session" WHERE "id" = ANY($1::text[]) ORDER BY "id" FOR NO KEY UPDATE',
+          projectionSessionIds,
+        );
+      } else if (dialect === 'mysql') {
+        await tx.$queryRawUnsafe(
+          `SELECT \`id\` FROM \`Session\` WHERE \`id\` IN (${projectionSessionIds.map(() => '?').join(', ')}) ORDER BY \`id\` FOR UPDATE`,
+          ...projectionSessionIds,
+        );
+      }
     }
   }
   const context = getTransactionContext(tx) as SessionAudienceContext;

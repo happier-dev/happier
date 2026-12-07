@@ -1,4 +1,8 @@
-import { resolveServerFeatureDecisions, resolveServerFeaturePayload } from './catalog/resolveServerFeaturePayload';
+import {
+    registerMemoizableServerFeatureRegistry,
+    resolveServerFeatureDecisions,
+    resolveServerFeaturePayload,
+} from './catalog/resolveServerFeaturePayload';
 import {
     serverFeatureRegistry,
     type ServerFeatureResolver,
@@ -13,6 +17,9 @@ export function resolveFeaturesFromEnv(
     env: NodeJS.ProcessEnv,
     resolvers: readonly FeatureResolver[] = serverFeatureRegistry,
 ) {
+    if (resolvers === serverFeatureRegistry) {
+        registerMemoizableServerFeatureRegistry(resolvers);
+    }
     return resolveServerFeaturePayload(env, resolvers);
 }
 

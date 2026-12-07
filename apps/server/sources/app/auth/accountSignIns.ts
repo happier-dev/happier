@@ -100,27 +100,49 @@ export async function listAccountSignIns(accountId: string, currentSignInId: str
     return { signIns, legacySignIns };
 }
 
+type SignedAccountSignInRawRow = Readonly<{
+    id: string;
+    label: string | null;
+    lastSeenAt: SignInTimestamp | null;
+    tokenEpoch: number | bigint;
+    status: string;
+}>;
+
+const PG_READ_SIGNED_ACCOUNT_SIGN_IN_SQL =
+    'SELECT s.id, s.label, s."lastSeenAt", a."tokenEpoch", CAST(a.status AS TEXT) AS status '
+    + 'FROM "AccountSignIn" s '
+    + 'INNER JOIN "Account" a ON a.id = s."accountId" '
+    + 'WHERE s.id = $1 AND s."accountId" = $2';
+
 export async function readSignedAccountSignIn(
     reader: Pick<Tx, "$queryRaw">,
     accountId: string,
     signInId: string,
 ) {
-    const { sql, raw, mysql, identifier } = accountSignInSql();
-    const [row] = await reader.$queryRaw<Array<{
-        id: string; label: string | null; lastSeenAt: SignInTimestamp | null; tokenEpoch: number | bigint; status: string;
-    }>>(sql`
-        SELECT s.id, s.label, s.${identifier("lastSeenAt")}, a.${identifier("tokenEpoch")},
-            CAST(a.status AS ${raw(mysql ? "CHAR" : "TEXT")}) AS status
-        FROM ${identifier("AccountSignIn")} s
-        INNER JOIN ${identifier("Account")} a ON a.id = s.${identifier("accountId")}
-        WHERE s.id = ${signInId} AND s.${identifier("accountId")} = ${accountId}
-    `);
+    let row: SignedAccountSignInRawRow | undefined;
+    const rawUnsafe = (reader as { $queryRawUnsafe?: Tx["$queryRawUnsafe"] }).$queryRawUnsafe;
+    if (typeof rawUnsafe === "function" && getDbProviderFromEnv(process.env, "postgres") === "postgres") {
+        [row] = await rawUnsafe.call(reader, PG_READ_SIGNED_ACCOUNT_SIGN_IN_SQL, signInId, accountId) as SignedAccountSignInRawRow[];
+    } else {
+        const { sql, raw, mysql, identifier } = accountSignInSql();
+        [row] = await reader.$queryRaw<SignedAccountSignInRawRow[]>(sql`
+            SELECT s.id, s.label, s.${identifier("lastSeenAt")}, a.${identifier("tokenEpoch")},
+                CAST(a.status AS ${raw(mysql ? "CHAR" : "TEXT")}) AS status
+            FROM ${identifier("AccountSignIn")} s
+            INNER JOIN ${identifier("Account")} a ON a.id = s.${identifier("accountId")}
+            WHERE s.id = ${signInId} AND s.${identifier("accountId")} = ${accountId}
+        `);
+    }
     if (!row) return null;
     return {
         signIn: {
             id: row.id,
             label: row.label,
-            lastSeenAt: row.lastSeenAt === null ? null : new Date(accountSignInTimestampMs(row.lastSeenAt)),
+            lastSeenAt: row.lastSeenAt === null
+                ? null
+                : row.lastSeenAt instanceof Date
+                    ? row.lastSeenAt
+                    : new Date(accountSignInTimestampMs(row.lastSeenAt)),
         },
         account: { tokenEpoch: Number(row.tokenEpoch), status: row.status },
     };
