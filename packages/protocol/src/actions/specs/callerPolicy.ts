@@ -1,5 +1,6 @@
 import type { ActionPluginCallerPolicy, ActionSpecWithoutApproval } from './definition.js';
 import { isRuntimeActionIdV1, type ActionId } from '../actionIds.js';
+import { HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1, HOSTED_DATA_VIEW_PUBLISH_ACTION_ID_V1 } from '../../dataViews/hostedDataViewActionIdsV1.js';
 
 
 export const HOST_DOMAIN_PLUGIN_CALLER_POLICY: ActionPluginCallerPolicy = {
@@ -20,6 +21,8 @@ export const HOST_DOMAIN_PLUGIN_CALLER_POLICY: ActionPluginCallerPolicy = {
 export const ACTION_PLUGIN_CALLER_POLICY_BY_ID: Readonly<
   Partial<Record<ActionId, ActionPluginCallerPolicy>>
 > = Object.freeze({
+  [HOSTED_DATA_VIEW_PUBLISH_ACTION_ID_V1]: HOST_DOMAIN_PLUGIN_CALLER_POLICY,
+  [HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1]: HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'action.invoke': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'action.operations.get': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'machines.managed.list': HOST_DOMAIN_PLUGIN_CALLER_POLICY,

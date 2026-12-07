@@ -126,6 +126,7 @@ import { getOrCreateServerIdentityId, readCurrentServerIdentityId } from "@/app/
 import { resolveCurrentClaimablePluginMachineMaterializationTx } from "@/app/plugins/availability/claimableMaterializations";
 import {
     assertAutomationTemplateEnvelopeForAccountMode,
+    assertHostedDataViewSchedule,
     AutomationEventFilterValidationError,
     AutomationEventWatcherCurrentnessError,
     AutomationValidationError,
@@ -1130,6 +1131,8 @@ function automationMatchesCurrentCreateInput(
         || existing.scopeSessionId !== (requested.scopeSessionId ?? null)
         || existing.targetType !== null
         || existing.templateCiphertext !== serialized.serialized
+        || existing.cloudDataViewId !== (requested.cloudDataView?.dataViewId ?? null)
+        || existing.cloudDataViewRevision !== (requested.cloudDataView?.revision ?? null)
         || !automationAssignmentsMatch(existing.assignments, requested.assignments)
         || existing.triggers.length !== requested.triggers.length
     ) return false;
@@ -4963,7 +4966,7 @@ async function assertWorkflowTriggerContextTx(tx: Tx, params: Readonly<{
 }>): Promise<void> {
     if (params.cloudTarget) {
         if (params.targetType !== null || params.scopeSessionId !== null || params.assignments.length !== 0 || params.consentOnly) {
-            throw new AutomationValidationError('Cloud Growth requires an unassigned Account workflow');
+            throw new AutomationValidationError('Cloud execution requires an unassigned Account workflow');
         }
         return;
     }
@@ -5004,6 +5007,16 @@ async function assertWorkflowTriggerContextTx(tx: Tx, params: Readonly<{
     })) {
         throw new AutomationValidationError("Workflow trigger scope session is unavailable");
     }
+}
+
+async function assertCurrentCloudDataViewTargetTx(tx: Tx, accountId: string, target: Readonly<{
+    dataViewId: string; revision: number;
+}>): Promise<void> {
+    const view = await tx.dataView.findFirst({
+        where: { id: target.dataViewId, accountId, revision: target.revision, invalidatedAt: null },
+        select: { id: true },
+    });
+    if (!view) throw new AutomationValidationError('Hosted Data View target is unavailable');
 }
 
 function resolveAutomationCreateTriggerInputs(input: AutomationUpsertInput): readonly AutomationTriggerCreateRequest[] {
@@ -5109,6 +5122,15 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
     }
     const consentOnly = isAutomationConsentDefinition(triggerInputs.map(item => item.trigger));
     const cloudGrowth = isAutomationCurrentUpsertInput(params.input) ? params.input.cloudGrowth : undefined;
+    const cloudDataView = isAutomationCurrentUpsertInput(params.input) ? params.input.cloudDataView : undefined;
+    if (cloudGrowth && cloudDataView) throw new AutomationValidationError('Choose one Cloud target');
+    if (cloudDataView) {
+        if (triggerInputs.length !== 1 || triggerInputs[0]?.trigger.kind !== 'schedule') {
+            throw new AutomationValidationError('Hosted Data View schedule is unavailable');
+        }
+        assertHostedDataViewSchedule(triggerInputs[0].trigger.schedule);
+        await assertCurrentCloudDataViewTargetTx(tx, params.accountId, cloudDataView);
+    }
     const storedCloudMediaHandoffs: StoredCloudMediaHandoff[] = [];
     if (cloudGrowth) {
         const placement = await readGrowthPlacementForAdmissionInTx(tx, params.accountId, cloudGrowth.siteId);
@@ -5153,7 +5175,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
         enabled: params.input.enabled,
         assignments: params.input.assignments ?? [],
         consentOnly,
-        cloudTarget: cloudGrowth !== undefined,
+        cloudTarget: cloudGrowth !== undefined || cloudDataView !== undefined,
         templateCiphertext: definition.templateCiphertext,
     });
 
@@ -5183,7 +5205,9 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
             description: params.input.description ?? null,
             enabled: params.input.enabled,
             cloudSiteId: cloudGrowth?.siteId ?? null,
-            cloudJobKind: cloudGrowth?.jobKind ?? null,
+            cloudJobKind: cloudGrowth?.jobKind ?? (cloudDataView ? 'data_view_run' : null),
+            cloudDataViewId: cloudDataView?.dataViewId ?? null,
+            cloudDataViewRevision: cloudDataView?.revision ?? null,
             cloudScheduledPostId: cloudGrowth?.jobKind === 'social_publish' ? cloudGrowth.scheduledPostId : null,
             cloudTeamId: cloudGrowth?.jobKind === 'social_publish' ? cloudGrowth.teamId : null,
             cloudMediaHandoffs: cloudGrowth ? storedCloudMediaHandoffs : undefined,
@@ -5412,8 +5436,8 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
         if (!existing) {
             return null;
         }
-        if (existing.cloudSiteId !== null) {
-            throw new AutomationValidationError('Cloud Growth schedules require an atomic trigger reconciliation');
+        if (existing.cloudSiteId !== null || existing.cloudDataViewId !== null) {
+            throw new AutomationValidationError('Cloud schedules require an atomic trigger reconciliation');
         }
         if (
             params.expectedTemplateVersion !== undefined
@@ -5624,7 +5648,7 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
             existingAssignments: existing.assignments,
             assignments: params.input.assignments ?? existing.assignments,
             consentOnly,
-            cloudTarget: existing.cloudSiteId !== null,
+            cloudTarget: existing.cloudSiteId !== null || existing.cloudDataViewId !== null,
             templateCiphertext: effectiveTemplateCiphertext,
         });
         const targetTypeChanged =
@@ -5893,6 +5917,25 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
         const consentOnly = isAutomationConsentDefinition(params.input.triggers.map(item =>
             item.trigger ?? existingTriggersById.get(item.triggerId)!));
         const cloudGrowth = params.input.cloudGrowth;
+        const cloudDataView = params.input.cloudDataView;
+        if (cloudGrowth && cloudDataView) throw new AutomationValidationError('Choose one Cloud target');
+        if (cloudDataView) {
+            const triggerItem = params.input.triggers[0];
+            const trigger = triggerItem?.kind === 'existing' ? existingTriggersById.get(triggerItem.triggerId) : null;
+            const effectiveTrigger = triggerItem?.trigger ?? trigger;
+            if (params.input.triggers.length !== 1 || params.input.removedTriggers.length !== 0
+                || params.input.assignments.length !== 0
+                || effectiveTrigger?.kind !== 'schedule') {
+                throw new AutomationValidationError('Hosted Data View schedule is unavailable');
+            }
+            if ('scheduleKind' in effectiveTrigger) {
+                assertHostedDataViewSchedule({ kind: effectiveTrigger.scheduleKind ?? '', everyMs: effectiveTrigger.everyMs,
+                    scheduleExpr: effectiveTrigger.scheduleExpr, timezone: effectiveTrigger.timezone });
+            } else {
+                assertHostedDataViewSchedule(effectiveTrigger.schedule);
+            }
+            await assertCurrentCloudDataViewTargetTx(tx, params.accountId, cloudDataView);
+        }
         const storedCloudMediaHandoffs: StoredCloudMediaHandoff[] = [];
         if (cloudGrowth) {
             const placement = await readGrowthPlacementForAdmissionInTx(tx, params.accountId, cloudGrowth.siteId);
@@ -5934,6 +5977,18 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                     storedSizeBytes: admitted.storedSizeBytes });
             }
         }
+        const cloudTargetUpdate = cloudGrowth
+            ? { cloudSiteId: cloudGrowth.siteId, cloudJobKind: cloudGrowth.jobKind,
+                cloudScheduledPostId: cloudGrowth.jobKind === 'social_publish' ? cloudGrowth.scheduledPostId : null,
+                cloudTeamId: cloudGrowth.jobKind === 'social_publish' ? cloudGrowth.teamId : null,
+                cloudMediaHandoffs: storedCloudMediaHandoffs,
+                cloudGscTarget: cloudGrowth.jobKind === 'gsc_sync' ? cloudGrowth : null,
+                cloudDataViewId: null, cloudDataViewRevision: null }
+            : cloudDataView
+                ? { cloudSiteId: null, cloudJobKind: 'data_view_run',
+                    cloudScheduledPostId: null, cloudTeamId: null, cloudMediaHandoffs: [], cloudGscTarget: null,
+                    cloudDataViewId: cloudDataView.dataViewId, cloudDataViewRevision: cloudDataView.revision }
+                : {};
         const dispatchUpdate = automationDispatchChanges(params.input, existing);
         const dispatchChanged = Object.keys(dispatchUpdate).length > 0;
         // Cleanup may outlive its Environment; a mixed editor save remains authoring.
@@ -5948,8 +6003,9 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                     || automationTriggerPatchOnlyDisables(item)));
         // Disabling an existing Cloud schedule retains its sealed target. Other
         // edits still provide a replacement so a stale post cannot be re-armed.
-        if (existing.cloudSiteId !== null && !cloudGrowth && !cleanupOnly) {
-            throw new AutomationValidationError('Cloud Growth target replacement is required');
+        if ((existing.cloudSiteId !== null || existing.cloudDataViewId !== null)
+            && !cloudGrowth && !cloudDataView && !cleanupOnly) {
+            throw new AutomationValidationError('Cloud target replacement is required');
         }
 
         const currentDefinition = params.input.executionRecipe || params.input.observationOnly
@@ -5982,11 +6038,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 ? existing.workflowDefinitionId : params.input.workflowDefinitionId,
             scopeSessionId: params.input.scopeSessionId === undefined
                 ? existing.scopeSessionId : params.input.scopeSessionId,
-            ...(cloudGrowth ? { cloudSiteId: cloudGrowth.siteId, cloudJobKind: cloudGrowth.jobKind,
-                cloudScheduledPostId: cloudGrowth.jobKind === 'social_publish' ? cloudGrowth.scheduledPostId : null,
-                cloudTeamId: cloudGrowth.jobKind === 'social_publish' ? cloudGrowth.teamId : null,
-                cloudMediaHandoffs: storedCloudMediaHandoffs,
-                cloudGscTarget: cloudGrowth.jobKind === 'gsc_sync' ? cloudGrowth : null } : {}),
+            ...cloudTargetUpdate,
         };
         assertAutomationTriggerKindsForDefinition(effectiveAutomation.templateCiphertext,
             params.input.triggers.map(item => item.trigger?.kind
@@ -6009,7 +6061,8 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             existingAssignments: existing.assignments,
             assignments: params.input.assignments,
             consentOnly,
-            cloudTarget: cloudGrowth !== undefined || (existing.cloudSiteId !== null && cleanupOnly),
+            cloudTarget: cloudGrowth !== undefined || cloudDataView !== undefined
+                || ((existing.cloudSiteId !== null || existing.cloudDataViewId !== null) && cleanupOnly),
             templateCiphertext: effectiveAutomation.templateCiphertext,
         });
         await validateExistingSessionAutomationTargetTx({
@@ -6041,7 +6094,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             }
         }
         const definitionChanged = dispatchChanged || currentDefinition?.changed === true
-            || cloudGrowth !== undefined
+            || cloudGrowth !== undefined || cloudDataView !== undefined
             || params.input.name !== existing.name || params.input.description !== existing.description
             || params.input.enabled !== existing.enabled
             || effectiveAutomation.workflowDefinitionId !== existing.workflowDefinitionId
@@ -6067,11 +6120,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 updatedAt: now,
                 ...dispatchUpdate,
                 ...revisionUpdate,
-                ...(cloudGrowth ? { cloudSiteId: cloudGrowth.siteId, cloudJobKind: cloudGrowth.jobKind,
-                    cloudScheduledPostId: cloudGrowth.jobKind === 'social_publish' ? cloudGrowth.scheduledPostId : null,
-                    cloudTeamId: cloudGrowth.jobKind === 'social_publish' ? cloudGrowth.teamId : null,
-                    cloudMediaHandoffs: storedCloudMediaHandoffs,
-                    cloudGscTarget: cloudGrowth.jobKind === 'gsc_sync' ? cloudGrowth : prismaRuntime.DbNull } : {}),
+                ...cloudTargetUpdate,
                 ...(params.input.workflowDefinitionId !== undefined ? { workflowDefinitionId: params.input.workflowDefinitionId } : {}),
                 ...(params.input.scopeSessionId !== undefined ? { scopeSessionId: params.input.scopeSessionId } : {}),
                 ...(currentDefinition ? {
@@ -6267,7 +6316,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             await ensureAutomationScheduleCursorsTx({ tx, automationId: existing.id, now,
                 ...(presetPoolSelections ? { presetPoolSelections } : {}) });
         }
-        if (existing.cloudSiteId !== null) {
+        if (existing.cloudSiteId !== null || existing.cloudDataViewId !== null) {
             await invalidateCloudAutomationRunsInTx(tx, {
                 accountId: params.accountId, automationId: existing.id, now,
             });
@@ -6331,8 +6380,8 @@ export async function createAutomationTrigger(params: AutomationCrudPoolPrefligh
         });
         if (!automation) return null;
 
-        if (automation.cloudSiteId !== null) {
-            throw new AutomationValidationError('Cloud Growth schedules require an atomic trigger reconciliation');
+        if (automation.cloudSiteId !== null || automation.cloudDataViewId !== null) {
+            throw new AutomationValidationError('Cloud schedules require an atomic trigger reconciliation');
         }
 
         const now = new Date();
@@ -6462,8 +6511,8 @@ export async function updateAutomationTrigger(params: AutomationCrudPoolPrefligh
             lockForMutation: true,
         });
         if (!automation) return null;
-        if (automation.cloudSiteId !== null) {
-            throw new AutomationValidationError('Cloud Growth schedules require an atomic trigger reconciliation');
+        if (automation.cloudSiteId !== null || automation.cloudDataViewId !== null) {
+            throw new AutomationValidationError('Cloud schedules require an atomic trigger reconciliation');
         }
         const existing = automation.triggers.find(
             (trigger) => trigger.id === params.triggerId,
@@ -6683,8 +6732,8 @@ export async function deleteAutomationTrigger(params: Readonly<{
             lockForMutation: true,
         });
         if (!automation) return null;
-        if (automation.cloudSiteId !== null) {
-            throw new AutomationValidationError('Cloud Growth schedules require an atomic trigger reconciliation');
+        if (automation.cloudSiteId !== null || automation.cloudDataViewId !== null) {
+            throw new AutomationValidationError('Cloud schedules require an atomic trigger reconciliation');
         }
         const existing = automation.triggers.find(
             (trigger) => trigger.id === params.triggerId,
@@ -6797,7 +6846,7 @@ export async function deleteAutomationTx(tx: Tx, params: {
         if (softDeleted.count !== 1) {
             return false;
         }
-        if (existing.cloudSiteId !== null) {
+        if (existing.cloudSiteId !== null || existing.cloudDataViewId !== null) {
             await invalidateCloudAutomationRunsInTx(tx, {
                 accountId: params.accountId, automationId: existing.id, now: deletedAt,
             });

@@ -608,6 +608,8 @@
 | `./actions` | `HomeIdentityActionResultById` | type | any |
 | `./actions` | `HomeRuntimeActionInputById` | type | any |
 | `./actions` | `HomeRuntimeActionResultById` | type | any |
+| `./actions` | `HostedDataViewsActionInputById` | type | any |
+| `./actions` | `HostedDataViewsActionResultById` | type | any |
 | `./actions` | `IdentityGithubAppsActionInputById` | type | any |
 | `./actions` | `IdentityGithubAppsActionResultById` | type | any |
 | `./actions` | `IdentityProvidersActionInputById` | type | any |
@@ -2109,6 +2111,7 @@
 | `./database` | `DatabaseStatementRunInputV1` | type | any |
 | `./database` | `DatabaseStatementRunInputV1Schema` | value | any |
 | `./database` | `DatabaseStatementV1` | type | any |
+| `./database` | `DatabaseStatementV1Schema` | value | any |
 | `./database` | `DatabaseStatsCounterComparisonV1` | type | any |
 | `./database` | `DatabaseStatsCounterSampleV1` | type | any |
 | `./database` | `DatabaseStatsCounterSampleV1Schema` | value | any |

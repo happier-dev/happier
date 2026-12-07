@@ -234,6 +234,11 @@ export const AutomationCloudGrowthTargetSchema = lazyZodSchema(() => z.discrimin
   AutomationCloudSocialTargetSchema, AutomationCloudGscTargetSchema,
 ]));
 export type AutomationCloudGrowthTarget = z.infer<typeof AutomationCloudGrowthTargetSchema>;
+export const AutomationCloudDataViewTargetSchema = lazyZodSchema(() => z.strictObject({
+  dataViewId: z.string().check(z.minLength(1)),
+  revision: z.number().check(z.int(), z.positive()),
+}));
+export type AutomationCloudDataViewTarget = z.infer<typeof AutomationCloudDataViewTargetSchema>;
 
 const AutomationDefinitionCreateRequestBaseSchema = lazyZodSchema(() => z.strictObject({
   ...automationDefinitionDispatchFields(),
@@ -244,6 +249,7 @@ const AutomationDefinitionCreateRequestBaseSchema = lazyZodSchema(() => z.strict
   workflowDefinitionId: zMini.optional(zMini.nullable(WorkflowAutomationDefinitionRefV1StringSchema)),
   scopeSessionId: z.optional(z.nullable(IDENTIFIER_SCHEMA)),
   cloudGrowth: z.optional(AutomationCloudGrowthTargetSchema),
+  cloudDataView: z.optional(AutomationCloudDataViewTargetSchema),
   assignments: z.optional(z.array(AutomationAssignmentInputSchema)),
   triggers: z.array(AutomationTriggerCreateRequestSchema),
 }));
@@ -302,6 +308,7 @@ export const AutomationDefinitionPatchRequestSchema = lazyZodSchema(() => z.stri
   workflowDefinitionId: zMini.optional(zMini.nullable(WorkflowAutomationDefinitionRefV1StringSchema)),
   scopeSessionId: z.optional(z.nullable(IDENTIFIER_SCHEMA)),
   cloudGrowth: z.optional(AutomationCloudGrowthTargetSchema),
+  cloudDataView: z.optional(AutomationCloudDataViewTargetSchema),
   executionRecipe: zMini.optional(AutomationDefinitionExecutionRecipeSchema),
   observationOnly: z.optional(AutomationObservationOnlyDefinitionV1Schema),
   /** One-time current 0.3 format repair at the same registration and revision. */
@@ -382,6 +389,7 @@ export const AutomationDefinitionReconcileRequestSchema = lazyZodSchema(() => z.
   workflowDefinitionId: zMini.optional(zMini.nullable(WorkflowAutomationDefinitionRefV1StringSchema)),
   scopeSessionId: z.optional(z.nullable(IDENTIFIER_SCHEMA)),
   cloudGrowth: z.optional(AutomationCloudGrowthTargetSchema),
+  cloudDataView: z.optional(AutomationCloudDataViewTargetSchema),
   executionRecipe: zMini.optional(AutomationDefinitionExecutionRecipeSchema),
   observationOnly: z.optional(AutomationObservationOnlyDefinitionV1Schema),
   assignments: z.array(AutomationAssignmentInputSchema),

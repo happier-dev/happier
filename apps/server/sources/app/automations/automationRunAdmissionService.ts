@@ -33,7 +33,7 @@ import { readGrowthPlacementForAdmissionInTx } from '@/app/growth/growthStore';
 import { publishHomeWorkerWake } from '@/app/workers/homeWorkerWake';
 import { isVerifiedCloudGrowthJobKind } from '@/app/growth/verifiedCloudGrowthJobs';
 import { StoredCloudMediaHandoffsSchema } from './automationCloudMediaHandoffs';
-import { admitAutomationConcurrentRunInTx } from "@/app/plans/accountPlanEntitlement";
+import { admitAutomationConcurrentRunInTx, admitHostedIngressEventInTx } from "@/app/plans/accountPlanEntitlement";
 import { validateAutomationStoredContentEnvelopeOuterForMode } from "./automationStoredContentRead";
 import {
     resolveAutomationRecipeFeaturePolicy,
@@ -85,6 +85,7 @@ export type AutomationRunAdmissionIneligibleReason =
     | "definitionInvalid"
     | "observationOnly"
     | "concurrentRunLimitReached"
+    | "hostedEventLimitReached"
     | "planConfigUnavailable";
 
 export type AutomationRunAdmissionResult =
@@ -239,6 +240,8 @@ const automationAdmissionDefinitionSelect = {
     id: true,
     accountId: true,
     cloudSiteId: true, cloudJobKind: true, cloudScheduledPostId: true, cloudTeamId: true, cloudMediaHandoffs: true, cloudGscTarget: true,
+    cloudSiteId: true, cloudJobKind: true, cloudScheduledPostId: true, cloudTeamId: true, cloudMediaHandoffs: true,
+    cloudDataViewId: true, cloudDataViewRevision: true,
     enabled: true,
     scopeSessionId: true,
     workflowDefinitionId: true,
@@ -463,30 +466,43 @@ function prepareAutomationRunAdmission(params: Readonly<{
     const automation = params.automationsById.get(params.request.automationId);
     if (!automation) return { kind: "ineligible", reason: "automationNotFound" };
     if (!automation.enabled) return { kind: "ineligible", reason: "automationDisabled" };
-    const cloud = automation.cloudSiteId !== null;
+    const cloud = automation.cloudJobKind !== null;
     if (cloud) {
         if (!params.cloudPlacementReady) return { kind: 'ineligible', reason: 'target_unavailable' };
-        if (!isVerifiedCloudGrowthJobKind(automation.cloudJobKind)
-            || (automation.cloudJobKind !== 'social_publish' && automation.cloudJobKind !== 'gsc_sync')
-            || cause.kind !== 'trigger' || cause.triggerKind !== 'schedule') {
+        if (cause.kind !== 'trigger' || cause.triggerKind !== 'schedule') {
             return { kind: 'ineligible', reason: 'definitionInvalid' };
         }
         if (automation.cloudJobKind === 'gsc_sync') {
             const target = AutomationCloudGscTargetSchema.safeParse(automation.cloudGscTarget);
-            if (!target.success || target.data.siteId !== automation.cloudSiteId
-                || automation.cloudScheduledPostId !== null || automation.cloudTeamId !== null) {
+            if (!isVerifiedCloudGrowthJobKind(automation.cloudJobKind) || !target.success
+                || target.data.siteId !== automation.cloudSiteId
+                || automation.cloudScheduledPostId !== null || automation.cloudTeamId !== null
+                || automation.cloudDataViewId !== null || automation.cloudDataViewRevision !== null) {
                 return { kind: 'ineligible', reason: 'definitionInvalid' };
             }
-        } else if (!automation.cloudScheduledPostId || automation.cloudGscTarget !== null) {
-            return { kind: 'ineligible', reason: 'definitionInvalid' };
-        }
-        const handoffs = StoredCloudMediaHandoffsSchema.safeParse(automation.cloudMediaHandoffs ?? []);
-        if (!handoffs.success || handoffs.data.some(({ handoff }) => (
-            handoff.binding.requesterAccountId !== automation.accountId
-            || handoff.binding.teamId !== automation.cloudTeamId
-            || handoff.binding.scheduledPostId !== automation.cloudScheduledPostId
-            || handoff.binding.scheduledAt !== cause.evidence.scheduledFor
-        ))) return { kind: 'ineligible', reason: 'definitionInvalid' };
+            const handoffs = StoredCloudMediaHandoffsSchema.safeParse(automation.cloudMediaHandoffs ?? []);
+            if (!handoffs.success || handoffs.data.length !== 0) return { kind: 'ineligible', reason: 'definitionInvalid' };
+        } else if (automation.cloudJobKind === 'social_publish') {
+            if (!isVerifiedCloudGrowthJobKind(automation.cloudJobKind)
+                || !automation.cloudSiteId || !automation.cloudScheduledPostId
+                || automation.cloudDataViewId !== null || automation.cloudDataViewRevision !== null) {
+                return { kind: 'ineligible', reason: 'definitionInvalid' };
+            }
+            const handoffs = StoredCloudMediaHandoffsSchema.safeParse(automation.cloudMediaHandoffs ?? []);
+            if (!handoffs.success || handoffs.data.some(({ handoff }) => (
+                handoff.binding.requesterAccountId !== automation.accountId
+                || handoff.binding.teamId !== automation.cloudTeamId
+                || handoff.binding.scheduledPostId !== automation.cloudScheduledPostId
+                || handoff.binding.scheduledAt !== cause.evidence.scheduledFor
+            ))) return { kind: 'ineligible', reason: 'definitionInvalid' };
+        } else if (automation.cloudJobKind === 'data_view_run') {
+            if (!automation.cloudDataViewId || automation.cloudDataViewRevision === null
+                || automation.cloudSiteId !== null || automation.cloudScheduledPostId !== null) {
+                return { kind: 'ineligible', reason: 'definitionInvalid' };
+            }
+        } else return { kind: 'ineligible', reason: 'definitionInvalid' };
+    } else if (automation.cloudSiteId !== null || automation.cloudDataViewId !== null) {
+        return { kind: 'ineligible', reason: 'definitionInvalid' };
     }
     if (!cloud && params.parsedTemplate !== undefined) {
         if (params.parsedTemplate.kind === "observationOnly") {
@@ -661,26 +677,29 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             throw new WorkflowRunServiceError(definitionOuter.kind === "modeMismatch" ? "content_unavailable" : "invalid_input");
         }
     }
-    if (!terminal && !params.batchCache?.concurrentRunUnlimited) {
+    if (!terminal) {
         const homeEffectiveEnv = params.batchCache?.homeEffectiveEnv
             ?? await readHomeEffectiveEnv({ tx: params.tx });
         if (params.batchCache) params.batchCache.homeEffectiveEnv = homeEffectiveEnv;
-        const concurrentAdmission = await admitAutomationConcurrentRunInTx(
-            params.tx,
-            params.accountId,
-            homeEffectiveEnv,
-            request.now,
-        );
-        if (!concurrentAdmission.ok) {
-            return {
-                kind: "ineligible",
-                reason: concurrentAdmission.error === "plan_config_unavailable"
-                    ? "planConfigUnavailable"
-                    : "concurrentRunLimitReached",
-            };
+        if (!params.batchCache?.concurrentRunUnlimited) {
+            const concurrentAdmission = await admitAutomationConcurrentRunInTx(
+                params.tx, params.accountId, homeEffectiveEnv, request.now,
+            );
+            if (!concurrentAdmission.ok) {
+                return { kind: 'ineligible', reason: concurrentAdmission.error === 'plan_config_unavailable'
+                    ? 'planConfigUnavailable' : 'concurrentRunLimitReached' };
+            }
+            if (params.batchCache && concurrentAdmission.allowance.kind === 'unlimited') {
+                params.batchCache.concurrentRunUnlimited = true;
+            }
         }
-        if (params.batchCache && concurrentAdmission.allowance.kind === "unlimited") {
-            params.batchCache.concurrentRunUnlimited = true;
+        if (automation.cloudJobKind === 'data_view_run') {
+            const eventAdmission = await admitHostedIngressEventInTx(params.tx, {
+                accountId: params.accountId, env: homeEffectiveEnv, now: request.now,
+            });
+            if (!eventAdmission.ok) return { kind: 'ineligible',
+                reason: eventAdmission.error === 'plan_config_unavailable'
+                    ? 'planConfigUnavailable' : 'hostedEventLimitReached' };
         }
     }
     const sourceArtifactId = workflowDefinitionEnvelope !== null && workflowSource?.kind === "artifact"
@@ -696,6 +715,8 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             cloudTeamId: automation.cloudTeamId,
             cloudMediaHandoffs: automation.cloudMediaHandoffs ?? prismaRuntime.DbNull,
             cloudGscTarget: automation.cloudGscTarget ?? prismaRuntime.DbNull,
+            cloudDataViewId: automation.cloudDataViewId,
+            cloudDataViewRevision: automation.cloudDataViewRevision,
             automationScopeCaptured: true,
             automationScopeSessionId: automation.scopeSessionId,
             accountId: params.accountId,
@@ -774,7 +795,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
         runId: run.id, ts: request.now, type: terminal.state === "skipped" ? "run_skipped" : "run_missed",
         payload: { errorCode: terminal.errorCode },
     } });
-    if (!terminal && automation.cloudSiteId === null) {
+    if (!terminal && automation.cloudJobKind === null) {
         if (presetTarget) await publishManagedPresetAcquisitionWakeInTx(params.tx, presetTarget);
         else if (automation.assignments.some((assignment) => (
             !("managedResource" in assignment.machine) || assignment.machine.managedResource !== null
@@ -795,7 +816,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             machineId: assignment.machineId, custodianAccountId: assignment.machine.accountId,
         })) });
     afterTx(params.tx, () => {
-        if (!terminal && automation.cloudSiteId !== null) publishHomeWorkerWake('growth');
+        if (!terminal && automation.cloudJobKind !== null) publishHomeWorkerWake('growth');
         emitAutomationRunTransition({
             accountId: params.accountId,
             run,
@@ -1072,6 +1093,13 @@ export async function admitAutomationRunsTx(params: Readonly<{
         const placement = await readGrowthPlacementForAdmissionInTx(params.tx, params.accountId, automation.cloudSiteId);
         cloudPlacementReadyBySite.set(automation.cloudSiteId, placement?.placement.kind === 'cloud');
     }
+    const dataViewIds = [...new Set(automations.flatMap(row => row.cloudDataViewId ? [row.cloudDataViewId] : []))];
+    const dataViews = dataViewIds.length === 0 ? [] : await collectTxChunks(
+        automationPortableQueryChunks({ values: dataViewIds, bindingsPerValue: 1, fixedBindings: 1 }),
+        chunk => params.tx.dataView.findMany({ where: { id: { in: [...chunk] }, accountId: params.accountId,
+            invalidatedAt: null }, select: { id: true, revision: true } }),
+    );
+    const dataViewRevisionById = new Map(dataViews.map(view => [view.id, view.revision] as const));
     const triggeredAutomationIds = new Set(eligibleAdmissions.flatMap(({ request, cause }) =>
         cause.kind === "manual" ? [] : [request.automationId]));
     const scopedSessionIds = [...new Set(automations.flatMap(row =>
@@ -1187,7 +1215,9 @@ export async function admitAutomationRunsTx(params: Readonly<{
         }
     }
     const prepared = placedAdmissions.map(({ request, cause, invocationPlacement }, index) => {
-        const cloudSiteId = automationsById.get(request.automationId)?.cloudSiteId;
+        const cloudAutomation = automationsById.get(request.automationId);
+        const cloudSiteId = cloudAutomation?.cloudSiteId;
+        const cloudDataViewId = cloudAutomation?.cloudDataViewId;
         const presetTarget = workflowRecipes.get(request.automationId)?.presetTarget;
         const presetPlacement = !presetTarget ? undefined
             : presetPlacements.get(request.automationId) ?? { kind: 'unavailable' as const, reason: 'target_unavailable' as const };
@@ -1205,7 +1235,10 @@ export async function admitAutomationRunsTx(params: Readonly<{
             parsedTemplate: parsedTemplatesById.get(request.automationId),
             presetPlacement,
             cloudPlacementReady: cloudSiteId !== undefined && cloudSiteId !== null
-                && cloudPlacementReadyBySite.get(cloudSiteId) === true,
+                ? cloudPlacementReadyBySite.get(cloudSiteId) === true
+                : cloudDataViewId !== undefined && cloudDataViewId !== null
+                    && cloudAutomation?.cloudDataViewRevision !== null
+                    && dataViewRevisionById.get(cloudDataViewId) === cloudAutomation?.cloudDataViewRevision,
         });
     });
 

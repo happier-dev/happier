@@ -7,6 +7,12 @@ import { defineServerConfigRegistry } from '../serverConfigEntry.js';
  * credentials of external services, their limits, and server-resource tuning.
  */
 export const INTEGRATIONS_SERVER_CONFIG = defineServerConfigRegistry({
+    HAPPIER_HOSTED_DATABASE_PRIVATE_ALLOWLIST: {
+        type: 'json', sensitivity: 'plain', apply: 'live', editable: 'home',
+        section: 'server', group: 'connectedServices',
+        description: 'Private database hostnames and CIDRs allowed for hosted PostgreSQL and MySQL Data Views on a self-hosted Home.',
+        docs: 'self-hosting/env#hosted-database-private-allowlist',
+    },
     HAPPIER_CONNECTED_SERVICES_PUBLIC_OAUTH_CLIENTS: {
         type: 'json', default: [], sensitivity: 'plain', apply: 'live', editable: 'home',
         section: 'server', group: 'connectedServices',

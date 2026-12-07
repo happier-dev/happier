@@ -215,7 +215,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
     }
 
     async function queryHostedAnalytics(actorAccountId: string, authentication: DeploymentAuthentication,
-        operation: string, value: unknown) {
+        operation: string, value: unknown, signal?: AbortSignal) {
         if (!store) return unavailable;
         const clickhouse = store;
 
@@ -264,9 +264,9 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
 
         try {
             switch (operation) {
-                case 'trend': return await run(schemas.trend.input, input => clickhouse.queryTrend(input));
-                case 'breakdown': return await run(schemas.breakdown.input, input => clickhouse.queryBreakdown(input));
-                case 'retention': return await run(schemas.retention.input, input => clickhouse.queryRetention(input));
+                case 'trend': return await run(schemas.trend.input, input => clickhouse.queryTrend({ ...input, signal }));
+                case 'breakdown': return await run(schemas.breakdown.input, input => clickhouse.queryBreakdown({ ...input, signal }));
+                case 'retention': return await run(schemas.retention.input, input => clickhouse.queryRetention({ ...input, signal }));
                 case 'live': return await run(schemas.live.input, ({ partition }) => clickhouse.queryLive({ partition, until: Date.now() + 1 }));
                 case 'names': return await run(schemas.names.input, input => clickhouse.listCatalog({ ...input, kind: 'names' }));
                 case 'properties': return await run(schemas.properties.input, input => clickhouse.listCatalog({ ...input, kind: 'properties' }));
@@ -283,7 +283,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
                         return content;
                     },
                     async (input, _loaded, storedContent) => {
-                        if (input.steps) return { definition: null, ...await clickhouse.queryFunnel({ ...input, steps: input.steps }) };
+                        if (input.steps) return { definition: null, ...await clickhouse.queryFunnel({ ...input, steps: input.steps, signal }) };
                         if (!storedContent || !storedContent.ok) {
                             throw new HostedAnalyticsQueryRefusal(storedContent ? storedContent.error : 'deployment_content_unavailable');
                         }
@@ -293,7 +293,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
                         const active = selectFunnel(funnels, input.funnelId);
                         if (!active && input.funnelId !== undefined) throw new HostedAnalyticsQueryRefusal('funnel_not_found');
                         return active
-                            ? { definition, activeFunnelId: active.id, funnels, ...await clickhouse.queryFunnel({ ...input, steps: active.steps }) }
+                            ? { definition, activeFunnelId: active.id, funnels, ...await clickhouse.queryFunnel({ ...input, steps: active.steps, signal }) }
                             : { definition, funnels, steps: [] };
                     },
                 );

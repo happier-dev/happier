@@ -387,6 +387,16 @@ export const SERVER_RUNTIME_SERVER_CONFIG = defineServerConfigRegistry({
         readOnlyReason: 'invariant',
         reason: HOME_MONITOR_PROCESS_SETTING,
     },
+    HAPPIER_HOSTED_SQL_CONCURRENCY: {
+        type: 'int',
+        bounds: { min: 1 },
+        sensitivity: 'plain',
+        apply: 'restart',
+        editable: 'home',
+        section: 'server',
+        group: 'database',
+        description: 'Maximum active hosted database queries across this Home. Set this before enabling hosted SQL Data Views.',
+    },
     METRICS_ENABLED: {
         type: 'boolean',
         default: true,

@@ -14,6 +14,7 @@ export type AnalyticsWindow = Readonly<{
     until: number;
     filters?: readonly AnalyticsFilterV1[];
     serviceName?: string;
+    signal?: AbortSignal;
 }>;
 export type Page = Readonly<{ limit: number; offset?: number }>;
 

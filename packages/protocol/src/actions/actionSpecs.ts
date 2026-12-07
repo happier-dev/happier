@@ -293,6 +293,7 @@ import { MACHINE_REACHABILITY_ACTION_SPECS_V1 } from './specs/machineReachabilit
 import { MACHINE_GUARD_ACTION_SPECS } from './specs/machineGuard.js';
 import { TEAM_ACTION_SPECS } from './specs/teams.js';
 import { SHARED_SAVED_SECRET_ACTION_SPECS } from './specs/sharedSavedSecrets.js';
+import { HOSTED_DATA_VIEW_ACTION_SPECS } from './specs/hostedDataViews.js';
 import { CONNECTED_SERVICE_CONFIGURATION_ACTION_SPECS } from './specs/connectedServices.js';
 import { USAGE_SOURCE_ACTION_SPECS } from './specs/usageSources.js';
 import { USAGE_SOURCE_ACTION_INPUT_SCHEMAS, USAGE_SOURCE_ACTION_OUTPUT_SCHEMAS, type UsageSourceActionId } from '../usage/usageSources.js';
@@ -526,6 +527,7 @@ const ACTION_SPECS_WITHOUT_APPROVAL_FAMILIES: readonly (
   | (typeof MACHINE_GUARD_ACTION_SPECS)[number]
   | (typeof TEAM_ACTION_SPECS)[number]
   | (typeof SHARED_SAVED_SECRET_ACTION_SPECS)[number]
+  | (typeof HOSTED_DATA_VIEW_ACTION_SPECS)[number]
   | (typeof CONNECTED_SERVICE_CONFIGURATION_ACTION_SPECS)[number]
   | (typeof USAGE_SOURCE_ACTION_SPECS)[number]
   | (typeof PROFILE_ACTION_SPECS_V1)[number]
@@ -583,6 +585,7 @@ const ACTION_SPECS_WITHOUT_APPROVAL_FAMILIES: readonly (
   ...MACHINE_GUARD_ACTION_SPECS,
   ...TEAM_ACTION_SPECS,
   ...SHARED_SAVED_SECRET_ACTION_SPECS,
+  ...HOSTED_DATA_VIEW_ACTION_SPECS,
   ...CONNECTED_SERVICE_CONFIGURATION_ACTION_SPECS,
   ...USAGE_SOURCE_ACTION_SPECS,
   ...PROFILE_ACTION_SPECS_V1,

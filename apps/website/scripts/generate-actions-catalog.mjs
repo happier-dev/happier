@@ -82,6 +82,7 @@ const AREAS = [
       'boards',
       'template',
       'collection',
+      'dataViews',
     ],
   ],
   [

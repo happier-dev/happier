@@ -1,4 +1,5 @@
 import { ARTIFACT_ACCESS_ACTION_IDS_V1 } from '../artifacts/artifactAccessActionIdsV1.js';
+import { HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1, HOSTED_DATA_VIEW_PUBLISH_ACTION_ID_V1 } from '../dataViews/hostedDataViewActionIdsV1.js';
 import {
   PLUGIN_WEBHOOK_ACTION_IDS_V1,
   PLUGIN_WEBHOOK_PLUGIN_SURFACE_ACTION_IDS_V1,
@@ -66,6 +67,8 @@ export const AGENT_ACTION_EXCLUSION_REASONS = Object.freeze({
  * declared by each Action's surfaces; this API list does not exclude it.
  */
 export const PLUGIN_PROVENANCE_ONLY_API_EXCLUSION_REASONS = Object.freeze({
+  [HOSTED_DATA_VIEW_PUBLISH_ACTION_ID_V1]: 'Hosted publication is initiated only by an admitted keyholding VIEW plugin Action.',
+  [HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1]: 'Hosted invalidation is initiated only by an admitted keyholding VIEW plugin Action.',
   'capture.view': 'Viewing requires an exact mounted plugin caller and a live viewer occurrence.',
   'automation.event.sources.list': 'Automation source identity is selected from the host-stamped plugin caller.',
   'automation.event.admit': 'Automation event admission persists the host-stamped plugin source identity.',

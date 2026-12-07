@@ -65,6 +65,8 @@ function listedRow(params: Readonly<{
 const scheduleAutomation: AutomationListItem = {
     id: "automation-1",
     accountId: "account-1",
+    cloudDataViewId: null,
+    cloudDataViewRevision: null,
     workflowDefinitionId: null,
     scopeSessionId: null,
     name: "Daily digest",

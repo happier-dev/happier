@@ -96,6 +96,7 @@ import {
     type AutomationWorkerPublisherDependencies,
 } from "./automationWorkerPublisher";
 import { resolveWorkflowAutomationWorkerPublisher, resolveAutomationRunWorkerPublisher } from './automationWorkerPublisher';
+import { registerHostedDataViewInvalidationRoute } from '@/app/dataViews/hostedDataViewInvalidationRoute';
 
 async function getCurrentAutomationAccountCurrentness(accountId: string) {
     const account = await db.account.findUnique({
@@ -205,6 +206,7 @@ export function registerAutomationV3Routes(
     app: Fastify,
     workerPublisherDependencies: AutomationWorkerPublisherDependencies = DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
 ): void {
+    registerHostedDataViewInvalidationRoute(app);
     const readDefinitions = async (accountId: string, query: z.infer<typeof AutomationDefinitionQueryRequestSchema>, reply: FastifyReply,
         authentication: ReturnType<typeof readTeamOperationAuthenticationFromRequest>) => {
         try {
@@ -364,6 +366,7 @@ export function registerAutomationV3Routes(
                     ...(body.workflowDefinitionId !== undefined ? { workflowDefinitionId: body.workflowDefinitionId } : {}),
                     ...(body.scopeSessionId !== undefined ? { scopeSessionId: body.scopeSessionId } : {}),
                     ...(body.cloudGrowth !== undefined ? { cloudGrowth: body.cloudGrowth } : {}),
+                    ...(body.cloudDataView !== undefined ? { cloudDataView: body.cloudDataView } : {}),
                     triggers: body.triggers,
                     ...(body.assignments !== undefined ? { assignments: body.assignments } : {}),
                 },

@@ -225,6 +225,7 @@ model Account {
     AccountIdentity        AccountIdentity[]
     automations            Automation[]
     automationRuns         AutomationRun[]
+    dataViews              DataView[]
     automationWorkerClaimReceipts AutomationWorkerClaimReceipt[]
     automationEventCatalogState AutomationEventCatalogState?
     automationEventSourceCatalogStatuses AutomationEventSourceCatalogStatus[]
@@ -3429,6 +3430,30 @@ enum AutomationEventSourceCatalogStatusState {
     reconciliationLate
 }
 
+model DataView {
+    id                       String   @id @default(cuid())
+    accountId                String
+    viewArtifactId           String
+    account                  Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    visibleTeamId            String?
+    sourceKind               String
+    sourceRef                Json
+    sourceContentDigest      String?
+    revision                 Int
+    hostedSourceCiphertext   Bytes
+    rowLimit                 Int
+    outputBytesLimit         Int
+    engine                   String?
+    credentialResourceId     String?
+    credentialRevision       Int?
+    consentedAt              DateTime @default(now())
+    invalidatedAt            DateTime?
+    invalidatedForViewRevision Int?
+    createdAt                DateTime @default(now())
+
+    @@index([accountId, invalidatedAt])
+}
+
 model Automation {
     id               String                 @id @default(cuid())
     accountId        String
@@ -3440,6 +3465,8 @@ model Automation {
     cloudMediaHandoffs Json?
     /// Frozen, non-secret Search Console target for a hosted due occurrence.
     cloudGscTarget Json?
+    cloudDataViewId String?
+    cloudDataViewRevision Int?
     workflowDefinitionId String?
     scopeSessionId   String?
     deploymentEnvironmentId String?
@@ -3569,6 +3596,8 @@ model AutomationRun {
     cloudMediaHandoffs Json?
     /// Frozen, non-secret Search Console target for a hosted due occurrence.
     cloudGscTarget Json?
+    cloudDataViewId String?
+    cloudDataViewRevision Int?
     managedCreationId String?
     managedCreation ManagedMachine? @relation(fields: [managedCreationId], references: [id], onDelete: SetNull)
     originKind                 String   @default("automation")
@@ -3638,6 +3667,8 @@ model AutomationRun {
     executionNativeSidechainId String?
     resultEnvelope     String?
     resultEnvelopeBytes Bytes?
+    dataViewResultCiphertext Bytes?
+    dataViewResultRowCount Int?
     replyContextEnvelope String?
     replyHandoffActionPluginId String?
     replyHandoffActionLocalId String?

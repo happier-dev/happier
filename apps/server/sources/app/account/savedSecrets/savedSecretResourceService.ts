@@ -1393,6 +1393,9 @@ function readHostedWorkerConsentedContent(
         return { ok: false as const, error: 'secret_requires_home_managed_storage' as const };
     }
     if (stored.v.v !== 1 && stored.v.v !== 3) return { ok: false as const, error: 'external_secret_unsupported' as const };
+    if (use.purpose === 'data_view_query' && stored.v.v !== 1) {
+        return { ok: false as const, error: 'external_secret_unsupported' as const };
+    }
     if (!stored.v.hostedWorkerConsents?.some(grant => grant.service === use.service && grant.purpose === use.purpose)) {
         return { ok: false as const, error: 'hosted_worker_use_not_allowed' as const };
     }
@@ -1710,11 +1713,12 @@ async function writeSavedSecretResourceInTx(
             : { ok: false, error: "resource_changed" };
     }
     if (input.encryptionMode === "plain" && owner.encryptionMode === "e2ee") {
-        // Explicit owner-only disclosure for the existing API deploy reader.
+        // Explicit owner-only disclosure for consented hosted credential readers.
         const consents = input.storedContent.t === 'plain' && (input.storedContent.v.v === 1 || input.storedContent.v.v === 3)
             ? input.storedContent.v.hostedWorkerConsents : undefined;
         if (!consents?.length || consents.some(grant => grant.service !== 'always_on'
-            || (grant.purpose !== 'api_deploy' && !grant.purpose.startsWith('growth_')))
+            || (grant.purpose !== 'api_deploy' && grant.purpose !== 'data_view_query'
+                && !grant.purpose.startsWith('growth_')))
             || recipients.length || teams.length || groups.length) return { ok: false, error: "account_mode_mismatch" };
     }
     const envelopeRecipients = [...new Set(

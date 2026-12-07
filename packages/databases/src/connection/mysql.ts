@@ -68,6 +68,8 @@ export function mysqlNativeResult(result: unknown, fields: ReadonlyArray<{ name:
 /** One connection belongs to one workbench demand, or to the caller's standalone request. */
 export async function openMysqlConnection(connectionString: string, signal?: AbortSignal, options: Readonly<{
     tls?: DatabaseTls;
+    /** Caller-owned session policy applied once before any operation is exposed. */
+    sessionGuardSql?: string;
     runOperation?: DatabaseConnectionOperationRunner;
     openStream?: () => Promise<Readonly<{ stream: Duplex; close(): Promise<void> }>>;
 }> = {}): Promise<MysqlConnection & DatabaseReadRoleConnection> {
@@ -168,6 +170,7 @@ export async function openMysqlConnection(connectionString: string, signal?: Abo
             && (typeof serverPort === 'string' || typeof serverPort === 'number')) {
             stats = { database, currentUser, databaseIdentity: JSON.stringify({ database, serverHostname, serverPort: String(serverPort) }) };
         }
+        if (options.sessionGuardSql) await race(client.query(options.sessionGuardSql), openingSignal);
         signal?.throwIfAborted();
     } catch (error) { await close(); throw error; }
     finally { signal?.removeEventListener('abort', onConnectAbort); }

@@ -8,6 +8,7 @@ import { registerAutomationConversationRoutes } from "./registerAutomationConver
 import { registerWorkflowRunStorageRoutes } from "./registerWorkflowRunStorageRoutes";
 import { registerAutomationActionRoutes } from './registerAutomationActionRoutes';
 import { registerHomeMonitorRoutes } from './registerHomeMonitorRoutes';
+import { registerHostedDataViewRoutes } from './registerHostedDataViewRoutes';
 
 export function automationRoutes(app: Fastify): void {
     const gated = createServerFeatureGatedRouteApp(app, "workflows", process.env);
@@ -16,6 +17,7 @@ export function automationRoutes(app: Fastify): void {
     registerAutomationEventRoutes(gated);
     registerAutomationActionRoutes(gated);
     registerHomeMonitorRoutes(gated);
+    registerHostedDataViewRoutes(gated);
     registerAutomationConversationRoutes(gated);
     registerAutomationV3Routes(gated);
     registerWorkflowRunStorageRoutes(gated);

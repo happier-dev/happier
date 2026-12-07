@@ -1,5 +1,5 @@
 import { lookup } from "node:dns/promises";
-import { createConnection } from "node:net";
+import { createConnection, type Socket } from "node:net";
 import { connect as connectTls } from "node:tls";
 
 // The declared package's physical entry: Bun (and Bun.build for the light server) maps a
@@ -11,6 +11,7 @@ import { parseIpAddress } from "@/app/net/addressPolicy";
 import {
     evaluateOutboundAddresses,
     evaluateOutboundUrl,
+    evaluateOutboundTcpTarget,
     normalizeOutboundHostname,
     OutboundIdentityEndpointError,
     redactEndpoint,
@@ -222,6 +223,44 @@ export async function probeOutboundTcp(input: Readonly<{
         });
         socket.once("error", (error) => { socket.destroy(); reject(error); });
     });
+}
+
+/** Return a peer-pinned socket for a caller-owned TCP protocol, including its cancel socket. */
+export async function openOutboundTcp(input: Readonly<{
+    host: string;
+    port: number;
+    signal: AbortSignal;
+    policy: OutboundNetworkPolicy & Readonly<{ allowedPorts: readonly number[] }>;
+    resolveAddresses?: ResolveAddresses;
+}>): Promise<Socket> {
+    const endpoint = '<tcp connection>';
+    const target = evaluateOutboundTcpTarget(input.policy, input.host, input.port);
+    if (!target.allowed) throw new OutboundIdentityEndpointError(target.code, endpoint, target.reason);
+    const addresses = await resolveOutboundTargetAddresses({
+        policy: input.policy, hostname: target.hostname, endpoint, signal: input.signal,
+        resolveAddresses: input.resolveAddresses, requiresLoopbackAddresses: false,
+    });
+    input.signal.throwIfAborted();
+    const pinned = addresses[0];
+    if (!pinned) throw new OutboundIdentityEndpointError('outbound_dns_unresolved', endpoint);
+    try {
+        return await new Promise<Socket>((resolve, reject) => {
+            const socket = createConnection({ host: pinned, port: input.port, signal: input.signal });
+            socket.once('connect', () => {
+                if (!matchesPinnedPeer(socket.remoteAddress, pinned)) {
+                    socket.destroy();
+                    reject(new OutboundIdentityEndpointError('outbound_peer_mismatch', endpoint));
+                    return;
+                }
+                resolve(socket);
+            });
+            socket.once('error', error => { socket.destroy(); reject(error); });
+        });
+    } catch (error) {
+        if (input.signal.aborted) throw cancellationError(input.signal);
+        if (error instanceof OutboundIdentityEndpointError) throw error;
+        throw new OutboundIdentityEndpointError('outbound_transport_failed', endpoint);
+    }
 }
 
 export function assertPublicMonitorAddresses(addresses: readonly string[], endpoint: string): void {

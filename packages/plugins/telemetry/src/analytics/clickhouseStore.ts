@@ -130,7 +130,7 @@ export function createClickHouseAnalyticsStore(options: {
         return { endpoint, headers };
     }
     let connected: ReturnType<typeof connection> | undefined;
-    async function send(sql: string, params: Bindings = {}, incoming?: FormData) {
+    async function send(sql: string, params: Bindings = {}, incoming?: FormData, signal?: AbortSignal) {
         try { connected ??= connection(); }
         catch { throw httpError(); }
         const { endpoint, headers } = connected;
@@ -147,7 +147,7 @@ export function createClickHouseAnalyticsStore(options: {
         let response: Response;
         let body: string;
         try {
-            response = await transport(url, { method: 'POST', headers, body: incoming ?? sql, redirect: 'error' });
+            response = await transport(url, { method: 'POST', headers, body: incoming ?? sql, redirect: 'error', signal });
             body = await response.text();
         } catch {
             throw httpError();
@@ -157,28 +157,28 @@ export function createClickHouseAnalyticsStore(options: {
         return { body, headers: response.headers };
     }
 
-    async function query<Row>(sql: string, params: Bindings) {
-        const { body } = await request(`${sql} FORMAT JSONEachRow`, params);
+    async function query<Row>(sql: string, params: Bindings, signal?: AbortSignal) {
+        const { body } = await request(`${sql} FORMAT JSONEachRow`, params, undefined, signal);
         return body.trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as Row);
     }
 
     let ready: Promise<unknown> | undefined;
-    async function initialize() {
+    async function initialize(signal?: AbortSignal) {
         const days = options.retentionDays;
         if (days !== undefined && (!Number.isSafeInteger(days) || days < 1)) {
             throw new RangeError('Analytics retention requires positive whole days');
         }
-        await send(createTable);
+        await send(createTable, {}, undefined, signal);
         if (days !== undefined) {
             // Let background merges expire existing parts without an immediate full-table mutation.
             await send(`ALTER TABLE analytics_events MODIFY TTL toDateTime(at) + INTERVAL ${days} DAY
-                SETTINGS materialize_ttl_after_modify = 0`);
+                SETTINGS materialize_ttl_after_modify = 0`, {}, undefined, signal);
         }
     }
 
-    async function request(sql: string, params: Bindings = {}, incoming?: FormData) {
-        await (ready ??= initialize().catch(error => { ready = undefined; throw error; }));
-        return send(sql, params, incoming);
+    async function request(sql: string, params: Bindings = {}, incoming?: FormData, signal?: AbortSignal) {
+        await (ready ??= initialize(signal).catch(error => { ready = undefined; throw error; }));
+        return send(sql, params, incoming, signal);
     }
 
     let pendingClear = Promise.resolve();
@@ -194,7 +194,7 @@ export function createClickHouseAnalyticsStore(options: {
             SELECT intDiv(${millisecond}, {bucketMs:Int64}) * {bucketMs:Int64} AS bucket,
                 grouping(bucket) AS isTotal, ${counts}
             FROM analytics_events FINAL WHERE ${where}
-            GROUP BY GROUPING SETS ((bucket), ()) ORDER BY bucket`, { ...params, bucketMs: input.bucketMs });
+            GROUP BY GROUPING SETS ((bucket), ()) ORDER BY bucket`, { ...params, bucketMs: input.bucketMs }, input.signal);
         const total = rows.find(row => row.isTotal);
         return { totalEvents: total?.events ?? 0, uniqueActors: total?.actors || null,
             buckets: rows.filter(row => !row.isTotal)
@@ -225,7 +225,7 @@ export function createClickHouseAnalyticsStore(options: {
             SELECT key, ${counts} FROM (${source}) WHERE key IS NOT NULL
             GROUP BY key ORDER BY events DESC, key
             LIMIT {limit:UInt64} OFFSET {offset:UInt64}`,
-        { ...params, limit: input.limit + 1, offset: input.offset ?? 0 });
+        { ...params, limit: input.limit + 1, offset: input.offset ?? 0 }, input.signal);
         return { rows: rows.slice(0, input.limit).map(({ key, events, actors }) => ({ key, events, uniqueActors: actors || null })),
             hasMore: rows.length > input.limit };
     };
@@ -331,7 +331,7 @@ export function createClickHouseAnalyticsStore(options: {
                 lastDay: '{lastDay:Int64}',
             });
             const { dayOffsets, lastDay } = retention;
-            const rows = await query<RetentionRow>(retention.query, { ...params, lastDay, dayOffsets: JSON.stringify(dayOffsets) });
+            const rows = await query<RetentionRow>(retention.query, { ...params, lastDay, dayOffsets: JSON.stringify(dayOffsets) }, input.signal);
             return projectRetention(rows, dayOffsets, lastDay);
         },
         async queryFunnel(input) {
@@ -378,7 +378,7 @@ export function createClickHouseAnalyticsStore(options: {
                 )
                 ARRAY JOIN arrayEnumerate(times) AS step, arrayDifference(times) AS elapsed
                 GROUP BY step
-                SETTINGS max_threads = 1, max_block_size = 8192`, { ...params, duration: input.until - input.since });
+                SETTINGS max_threads = 1, max_block_size = 8192`, { ...params, duration: input.until - input.since }, input.signal);
             const byStep = new Map(rows.map(row => [row.step - 1, row]));
             const start = byStep.get(0)?.actors ?? 0;
             return { steps: input.steps.map(({ event }, index) => {

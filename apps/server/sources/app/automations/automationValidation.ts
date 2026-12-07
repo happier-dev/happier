@@ -6,6 +6,7 @@ import { AUTOMATION_TEMPLATE_ENCRYPTED_V1_KIND, AUTOMATION_TEMPLATE_PLAIN_V1_KIN
 import { type AutomationEventFilterPayloadSchemaValidationIssueV1 } from '@happier-dev/protocol/automations/event';
 
 import { computeNextDueAtForAutomation } from "./automationSchedulingService";
+import { CronExpressionParser } from 'cron-parser';
 
 import type {
     AutomationAssignmentInput,
@@ -228,4 +229,39 @@ export function parseAutomationScheduleInput(raw: unknown): AutomationScheduleIn
     }
     assertScheduleIsComputable(parsed.data);
     return parsed.data;
+}
+
+const HOSTED_DATA_VIEW_MIN_INTERVAL_MS = 15 * 60_000;
+
+/** Proves the hosted minimum from the scheduler's parsed UTC cron fields. Calendar filters can only remove instants. */
+export function assertHostedDataViewSchedule(schedule: Readonly<{
+    kind: string; everyMs?: number | null; scheduleExpr?: string | null; timezone?: string | null;
+}>): void {
+    if (schedule.kind === 'once') return;
+    if (schedule.kind === 'interval') {
+        if ((schedule.everyMs ?? 0) < HOSTED_DATA_VIEW_MIN_INTERVAL_MS) {
+            throw new AutomationValidationError('Hosted Data View interval must be at least fifteen minutes');
+        }
+        return;
+    }
+    if (schedule.kind !== 'cron' || !schedule.scheduleExpr
+        || (schedule.timezone && schedule.timezone !== 'UTC' && schedule.timezone !== 'Etc/UTC')) {
+        throw new AutomationValidationError('Hosted Data View cron cadence is unavailable for this timezone');
+    }
+    let fields;
+    try {
+        fields = CronExpressionParser.parse(schedule.scheduleExpr, { tz: 'UTC' }).fields;
+    } catch {
+        throw new AutomationValidationError('Hosted Data View cron schedule is invalid');
+    }
+    const instants = fields.hour.values.map(Number).flatMap(hour => fields.minute.values.map(Number).flatMap(minute =>
+        fields.second.values.map(Number).map(second => ((hour * 60 + minute) * 60 + second) * 1_000)))
+        .sort((a, b) => a - b);
+    const dayMs = 24 * 60 * 60_000;
+    if (instants.some((instant, index) => {
+        const next = instants[index + 1] ?? instants[0]! + dayMs;
+        return next - instant < HOSTED_DATA_VIEW_MIN_INTERVAL_MS;
+    })) {
+        throw new AutomationValidationError('Hosted Data View cron interval must be at least fifteen minutes');
+    }
 }

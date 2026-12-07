@@ -94,6 +94,13 @@ import { isDeepStrictEqual } from 'node:util';
 import { admitSessionApprovalConsentWriteInTx } from './sessionApprovalConsentWriteAdmission';
 import { notifyHumanPresenceAccessChanged } from '@/app/session/humanPresence/sessionHumanPresenceAccessChanges';
 
+async function invalidateHostedDataViewsForArtifactInTx(tx: Tx, artifactId: string, nextViewRevision: number): Promise<void> {
+    await tx.dataView.updateMany({
+        where: { viewArtifactId: artifactId, invalidatedAt: null },
+        data: { invalidatedAt: new Date(), invalidatedForViewRevision: nextViewRevision },
+    });
+}
+
 type Cursor = AccountChangePublication;
 
 /** Approval reads are Session-bound; Artifact-only Account wakes cannot refresh them. */
@@ -728,6 +735,7 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
         if (updated.count !== 1) {
             throw new ArtifactAccountEncryptionMigrationConflictError();
         }
+        await invalidateHostedDataViewsForArtifactInTx(params.tx, item.artifactId, item.expectedBodyVersion + 1);
         if (item.reviewGraph) await writeArtifactReviewGraphInTx(params.tx, item.artifactId, item.reviewGraph.expected, item.reviewGraph.target);
         if (item.actionTriggerDefinitions && !await writeArtifactActionTriggerDefinitionsInTx(params.tx, item.artifactId,
             actionRowsByArtifactId.get(item.artifactId) ?? [], item.actionTriggerDefinitions.target,
@@ -1907,6 +1915,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         };
     }
 
+    if (params.body) await invalidateHostedDataViewsForArtifactInTx(tx, current.id, params.body.expectedVersion + 1);
     if (batch && admittedHint) {
         batch.admitted.push(admittedHint);
         return { ok: true, didWrite: true, legacySocketPublication, recipientUpdates: [] };
@@ -2070,6 +2079,7 @@ export async function deleteArtifact(params: {
                     ...(params.artifactWhereGuard ? { AND: [params.artifactWhereGuard] } : {}),
                 }, data: { deletedAt } });
                 if (retired.count !== 1) throw new ArtifactDeleteVersionConflictError();
+                await invalidateHostedDataViewsForArtifactInTx(tx, artifactId, artifact.bodyVersion + 1);
                 afterTx(tx, () => notifyHumanPresenceAccessChanged({ artifactId }));
                 await publishWorkflowActionIndexChangedInTx(tx, { workflowId: artifactId,
                     recipients: recipientCursors, admittedAccountIds: [], workflowRevision: artifact.bodyVersion, removed: true });

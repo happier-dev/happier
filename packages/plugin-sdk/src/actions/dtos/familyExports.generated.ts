@@ -59,6 +59,7 @@ export type { HomeGovernanceActionInputById, HomeGovernanceActionResultById } fr
 export type { HomeHubLayoutActionInputById, HomeHubLayoutActionResultById } from './homeHubLayoutActionDtos.generated.js';
 export type { HomeIdentityActionInputById, HomeIdentityActionResultById } from './homeIdentityActionDtos.generated.js';
 export type { HomeRuntimeActionInputById, HomeRuntimeActionResultById } from './homeRuntimeActionDtos.generated.js';
+export type { HostedDataViewsActionInputById, HostedDataViewsActionResultById } from './hostedDataViewsActionDtos.generated.js';
 export type { IdentityGithubAppsActionInputById, IdentityGithubAppsActionResultById } from './identityGithubAppsActionDtos.generated.js';
 export type { IdentityProvidersActionInputById, IdentityProvidersActionResultById } from './identityProvidersActionDtos.generated.js';
 export type { IntentStartActionInputById, IntentStartActionResultById } from './intentStartActionDtos.generated.js';

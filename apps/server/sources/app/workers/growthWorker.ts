@@ -8,9 +8,9 @@ import { CLOUD_AUTOMATION_LEASE_MS, claimNextCloudAutomationRun, heartbeatCloudA
     type CloudAutomationClaim } from '@/app/automations/automationCloudClaimService';
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
 import { exchangeGscOAuthGrant, readGscOAuthWebClient } from '@/app/growth/gscOAuth';
-import { mintGrowthWorkerSecretUseInTx } from '@/app/account/savedSecrets/admittedSecretUse';
+import { mintDataViewSecretUseInTx, mintGrowthWorkerSecretUseInTx } from '@/app/account/savedSecrets/admittedSecretUse';
 import type { GrowthWorkerSecretPurpose } from '@/app/account/savedSecrets/admittedSecretUse';
-import { readHostedWorkerMaterialInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { readHostedWorkerMaterialInTx, readHostedWorkerSavedSecretInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { acquireHostedQualifiedCredential } from '@/app/growth/hostedQualifiedConnectedAccount';
 import { gscServiceRef } from '@happier-dev/plugins-seo/identity';
 import { acquireHostedSocialCredential } from '@/app/growth/hostedSocialCredential';
@@ -23,6 +23,11 @@ import { warn } from '@/utils/logging/log';
 import { subscribeHomeWorkerWake } from './homeWorkerWake';
 import { executeClaimedScheduledSocial } from './hostedScheduledSocialExecution';
 import { resolveEqualJitterRetryDelayMs } from './retryBackoff';
+import { db } from '@/storage/db';
+import { runHostedAnalyticsViewSource } from '@/app/dataViews/hostedAnalyticsViewSource';
+import { runHostedDatabaseViewSource } from '@/app/dataViews/hostedDatabaseViewSource';
+import { readHomeConfigEnv } from '@/app/home/settings/homeSettings';
+import { readHostedDatabaseNetworkPolicy } from '@/app/home/settings/hostedDatabaseNetworkPolicy';
 
 type SeoCrawlJob = Readonly<{
     requesterAccountId: string;
@@ -154,13 +159,63 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                 });
                 return;
             }
+            if (claim.jobKind === 'data_view_run') {
+                const view = await db.dataView.findFirst({ where: {
+                    id: claim.dataViewId, accountId: claim.requesterAccountId,
+                } });
+                if (!view || view.invalidatedAt || view.revision !== claim.dataViewRevision) {
+                    await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
+                        outcome: { kind: 'failed', errorCode: 'data_view_revision_invalidated' } });
+                    return;
+                }
+                let result;
+                if (view.sourceKind === 'analytics_view') {
+                    result = await runHostedAnalyticsViewSource({ view, expectedRevision: claim.dataViewRevision,
+                        requesterAccountId: claim.requesterAccountId, env, signal, leaseExpiresAt: claim.leaseExpiresAt });
+                } else if (view.sourceKind === 'database_query') {
+                    const credential = await inReadSnapshot(async tx => {
+                        const minted = await mintDataViewSecretUseInTx(tx, {
+                            runId: claim.runId, requesterAccountId: claim.requesterAccountId,
+                            workerIdentity: workerId, expiresAt: claim.leaseExpiresAt,
+                        });
+                        return minted.ok ? readHostedWorkerSavedSecretInTx(tx, minted.value) : minted;
+                    });
+                    const networkPolicy = credential.ok && (view.engine === 'postgresql' || view.engine === 'mysql')
+                        ? readHostedDatabaseNetworkPolicy(await readHomeConfigEnv(env), view.engine)
+                        : undefined;
+                    result = credential.ok
+                        ? await runHostedDatabaseViewSource({ view, expectedRevision: claim.dataViewRevision,
+                            secretValue: credential.value.secretValue, signal, leaseExpiresAt: claim.leaseExpiresAt,
+                            networkPolicy })
+                        : { status: 409 as const, body: { ok: false as const, code: credential.error } };
+                } else {
+                    result = { status: 400 as const, body: { ok: false as const, code: 'invalid_data_view_source' } };
+                }
+                if (signal.aborted) return;
+                const cleanupCode = 'cleanupCode' in result.body && typeof result.body.cleanupCode === 'string'
+                    ? result.body.cleanupCode : null;
+                if (cleanupCode) {
+                    warn({ module: 'growth-worker', runId: claim.runId, code: cleanupCode },
+                        'Data View cleanup failed');
+                }
+                await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
+                    outcome: result.body.ok ? { kind: 'succeeded',
+                        ...(cleanupCode ? { errorCode: cleanupCode } : {}) }
+                        : { kind: 'failed', errorCode: result.body.code },
+                    ...(result.body.ok ? { projection: { ciphertext: result.body.projectionCiphertext,
+                        rowCount: result.body.rowCount } } : {}),
+                });
+                return;
+            }
             const result = await worker.publish({ claim, signal, occurrenceSignal: occurrence.signal });
             if (signal.aborted) return;
-            if (result.usageSettlementError) warn({ module: 'growth-worker', runId: claim.runId },
+            const usageSettlementError = 'usageSettlementError' in result
+                && typeof result.usageSettlementError === 'string' ? result.usageSettlementError : null;
+            if (usageSettlementError) warn({ module: 'growth-worker', runId: claim.runId },
                 'Cloud Social usage settlement failed');
             const outcome = result.ok
                 ? result.value.status === 'published'
-                    ? { kind: 'succeeded' as const, ...(result.usageSettlementError ? { errorCode: result.usageSettlementError } : {}) }
+                    ? { kind: 'succeeded' as const, ...(usageSettlementError ? { errorCode: usageSettlementError } : {}) }
                     : { kind: 'outcome_uncertain' as const, errorCode: result.value.status === 'partial'
                         ? 'social_partial' : 'social_outcome_unknown' }
                 : { kind: result.error === 'growth_execution_failed' || result.error === 'growth_job_cancelled'

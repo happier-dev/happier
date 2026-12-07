@@ -148,6 +148,7 @@ export { DatabaseRowsResultV1Schema } from './projections.js';
 export { DatabaseSchemasListInputV1Schema } from './projections.js';
 export { DatabaseStatementExplainInputV1Schema } from './projections.js';
 export { DatabaseStatementResultV1Schema } from './projections.js';
+export { DatabaseStatementV1Schema } from './projections.js';
 export { DatabaseStatementRunInputV1Schema } from './projections.js';
 export { DatabaseStatsCounterSampleV1Schema } from './projections.js';
 export { DatabaseStatsObservationV1Schema } from './projections.js';

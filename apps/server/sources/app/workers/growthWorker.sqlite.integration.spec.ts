@@ -3,6 +3,7 @@ import type { LookupAddress } from 'node:dns';
 import dns from 'node:dns/promises';
 import { EventEmitter } from 'node:events';
 import http from 'node:http';
+import { createServer } from 'node:net';
 import { Readable } from 'node:stream';
 import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
@@ -32,12 +33,17 @@ import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { isVerifiedCloudGrowthJobKind, selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
+import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import { decryptString, encryptString } from '@/modules/encrypt';
+import { createSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { setHomeSettings } from '@/app/home/settings/homeSettings';
 
 import * as execution from './growthWorker';
 
 const env = {
     HAPPIER_PUBLIC_SERVER_URL: 'https://worker.example',
     HAPPIER_GSC_OAUTH_WEB_CLIENT: JSON.stringify({ clientId: 'gsc-client', clientSecret: 'gsc-secret' }),
+    HAPPIER_HOSTED_SQL_CONCURRENCY: '1',
     HAPPIER_GROWTH_MEDIA_MAX_STORED_BYTES: '4096',
     HAPPIER_GROWTH_MEDIA_MAX_PLAINTEXT_BYTES: '4096',
     HAPPIER_GROWTH_MEDIA_CONCURRENT_BODIES: '1',
@@ -48,6 +54,8 @@ const env = {
         sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null,
         pinnedSessions: null, artifactStorageBytes: null, growthCrawlPagesPerMonth: 3, growthGscSyncsPerMonth: 2,
         growthSocialJobsPerMonth: 2,
+        pinnedSessions: null, artifactStorageBytes: null, growthCrawlPagesPerMonth: 3, growthSocialJobsPerMonth: 2,
+        hostedAnalyticsEventsPerMonth: 3, hostedIngressEventsPerMonth: 3,
     }, prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }] }],
     teams: { freeSeats: 0, limitsFromPlanId: 'pro', seatPrices: [{ interval: 'month', amountMinor: 2400, currency: 'usd' }] },
 }) };
@@ -617,5 +625,137 @@ describe('Growth worker SQLite execution', () => {
                 .toEqual({ state: 'failed', errorCode: 'scheduled_post_not_found' });
         }, { timeout: 3_000 });
         expect(await usage(owner.id, 'growth_social_jobs')).toMatchObject({ reserved: 0, settled: 0 });
+    });
+
+    it('runs a native analytics Data View offline and stores one encrypted projection on the Cloud Run', async () => {
+        const serverId = `srv_${'a'.repeat(32)}`;
+        const analyticsEnv = { ...env, HAPPIER_SERVER_IDENTITY_ID: serverId,
+            HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL: 'http://clickhouse.test:8123' };
+        await worker.stop();
+        harness.resetEnv(analyticsEnv);
+        worker = execution.startGrowthWorker({ env: analyticsEnv });
+        const owner = await account('pro');
+        const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+            serverId, requestKey: randomUUID(), name: 'Analytics source', audience: [],
+        }));
+        if (!source.ok) throw new Error(source.error);
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: 'test' } });
+        const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id, kind: 'fixture',
+            header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array(), bodyVersion: 1 } });
+        const environment = await db.deploymentEnvironment.create({ data: {
+            contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
+            projectSourceId: source.source.id, createdByAccountId: owner.id, controllerMachineId: machine.id,
+            purpose: 'standard', protection: 'nonProduction', deployerMode: 'managers', telemetryEventsEnabled: true,
+        } });
+        const viewId = randomUUID();
+        const view = await db.dataView.create({ data: { id: viewId, accountId: owner.id, viewArtifactId: artifact.id,
+            sourceKind: 'analytics_view', sourceRef: { kind: 'analytics_view' }, revision: 1,
+            hostedSourceCiphertext: encryptString(['storage', 'dataViews', owner.id, viewId], JSON.stringify({
+                operation: 'trend', input: { serverId, environmentId: environment.id,
+                    since: Date.now() - 10 * 60_000, until: Date.now() + 10_000, bucketMs: 60_000 },
+            })), rowLimit: 1000, outputBytesLimit: 65536,
+        } });
+        vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+            const sql = String(url.searchParams.get('query') ?? init.body).trim();
+            if (sql.startsWith('CREATE TABLE') || sql.startsWith('ALTER TABLE')) return new Response();
+            if (sql.includes('grouping(bucket)')) return new Response(JSON.stringify({ isTotal: 1, bucket: 0, events: 7, actors: 0 }));
+            throw new Error('Unexpected ClickHouse query');
+        });
+        const due = new Date(Date.now() - 1_000);
+        const automation = await db.automation.create({ data: {
+            accountId: owner.id, name: 'Checkout conversion', templateCiphertext: 'opaque-view-definition',
+            templateVersion: 1, cloudJobKind: 'data_view_run', cloudDataViewId: view.id,
+            cloudDataViewRevision: view.revision,
+            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+                scheduledAt: due, nextRunAt: due } },
+        } });
+
+        expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id }, select: { id: true } });
+        await vi.waitFor(async () => {
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, select: { state: true } }))
+                .toEqual({ state: 'succeeded' });
+        }, { timeout: 3_000 });
+        const settled = await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, select: {
+            dataViewResultCiphertext: true, dataViewResultRowCount: true,
+        } });
+        expect(settled.dataViewResultRowCount).toBe(0);
+        expect(JSON.parse(decryptString(['storage', 'dataViews', owner.id, view.id, 'result'],
+            new Uint8Array(settled.dataViewResultCiphertext!))))
+            .toEqual({ totalEvents: 7, uniqueActors: null, buckets: [] });
+        expect(await usage(owner.id, 'hosted_ingress_events')).toMatchObject({ settled: 1 });
+        harness.resetEnv(env);
+    });
+
+    it('keeps the public default and admits a Home operator allowlisted private database socket', async () => {
+        const owner = await account('pro');
+        const credentialResourceId = `data-view-${randomUUID()}`;
+        const secret = 'postgresql://reader:password@127.0.0.2:5432/example';
+        expect(await inTx(tx => createSavedSecretResourceInTx(tx, {
+            accountId: owner.id, resourceId: credentialResourceId, displayName: 'Database login',
+            kind: 'password', encryptionMode: 'plain', storedContent: { t: 'plain', v: {
+                v: 1, name: 'Database login', kind: 'password', value: secret,
+                hostedWorkerConsents: [{ service: 'always_on', purpose: 'data_view_query' }],
+            } },
+        }))).toMatchObject({ ok: true });
+        const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id, kind: 'fixture',
+            header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array(), bodyVersion: 1 } });
+        const viewId = randomUUID();
+        const view = await db.dataView.create({ data: { id: viewId, accountId: owner.id, viewArtifactId: artifact.id,
+            sourceKind: 'database_query', sourceRef: { kind: 'saved_database_query', ownerAccountId: owner.id,
+                rowId: randomUUID(), revision: 1 }, revision: 1,
+            hostedSourceCiphertext: encryptString(['storage', 'dataViews', owner.id, viewId], JSON.stringify({
+                statement: { sql: 'SELECT 1', parameters: [] },
+            })), rowLimit: 1000, outputBytesLimit: 65536, engine: 'postgresql',
+            credentialResourceId, credentialRevision: 1,
+        } });
+        const due = new Date(Date.now() - 1_000);
+        const automation = await db.automation.create({ data: { accountId: owner.id, name: 'Database view',
+            templateCiphertext: 'opaque-view-definition', templateVersion: 1, cloudJobKind: 'data_view_run',
+            cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
+            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+                scheduledAt: due, nextRunAt: due } },
+        } });
+        expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id }, select: { id: true } });
+        await vi.waitFor(async () => {
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, select: {
+                state: true, errorCode: true, dataViewResultCiphertext: true,
+            } })).toEqual({ state: 'failed', errorCode: 'outbound_address_forbidden', dataViewResultCiphertext: null });
+        }, { timeout: 3_000 });
+        expect(await usage(owner.id, 'hosted_ingress_events')).toMatchObject({ settled: 1 });
+        expect(JSON.stringify(await db.automationRunEvent.findMany({ where: { runId: run.id } }))).not.toContain(secret);
+
+        await db.account.update({ where: { id: owner.id }, data: { homeRole: 'owner' } });
+        expect(await setHomeSettings({ actorAccountId: owner.id, write: { expectedRevision: 0,
+            values: { HAPPIER_HOSTED_DATABASE_PRIVATE_ALLOWLIST: {
+                hostnames: ['127.0.0.2'], cidrs: ['127.0.0.0/8'],
+            } },
+        } })).toMatchObject({ status: 'applied' });
+        let accepted = 0;
+        const listener = createServer(socket => { accepted += 1; socket.destroy(); });
+        await new Promise<void>((resolve, reject) => {
+            listener.once('error', reject);
+            listener.listen(5432, '127.0.0.2', () => { listener.off('error', reject); resolve(); });
+        });
+        try {
+            const allowlisted = await db.automation.create({ data: { accountId: owner.id, name: 'Private database view',
+                templateCiphertext: 'opaque-view-definition', templateVersion: 1, cloudJobKind: 'data_view_run',
+                cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
+                triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+                    scheduledAt: due, nextRunAt: due } },
+            } });
+            expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+            const privateRun = await db.automationRun.findFirstOrThrow({ where: { automationId: allowlisted.id },
+                select: { id: true } });
+            await vi.waitFor(async () => {
+                expect(await db.automationRun.findUniqueOrThrow({ where: { id: privateRun.id }, select: {
+                    state: true, errorCode: true,
+                } })).toEqual({ state: 'failed', errorCode: 'database_connection_unavailable' });
+            }, { timeout: 3_000 });
+            expect(accepted).toBeGreaterThan(0);
+        } finally {
+            await new Promise<void>(resolve => listener.close(() => resolve()));
+        }
     });
 });

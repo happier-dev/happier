@@ -1,5 +1,5 @@
 import { projectZodProtocolSchema } from '@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter';
-import type { DatabaseCellV1, DatabaseFilterV1, DatabaseForeignKeyV1, SchemaOutput } from './schemaTypes.js';
+import type { DatabaseCellV1, DatabaseFilterV1, DatabaseForeignKeyV1, DatabaseStatementV1, SchemaOutput } from './schemaTypes.js';
 import type { ProtocolComposableSchema, ProtocolJsonValue } from '../protocol/protocolFacade.js';
 
 // Action schemas retain the executable parser’s strict JSON output type.
@@ -94,6 +94,8 @@ export const DatabaseReadStatementInputV1Schema: ProtocolComposableSchema<Schema
     projectZodProtocolSchema(databaseOperands.DatabaseReadStatementInputV1Schema);
 export const DatabaseRelationV1Schema: ProtocolComposableSchema<SchemaOutput<'databaseRelationV1'>> =
     projectZodProtocolSchema(databaseOperands.DatabaseRelationV1Schema);
+export const DatabaseStatementV1Schema: ProtocolComposableSchema<SchemaOutput<'databaseStatementV1'>, DatabaseStatementV1> =
+    projectZodProtocolSchema(databaseOperands.DatabaseStatementV1Schema);
 export const DatabaseStatementRunInputV1Schema: ProtocolComposableSchema<SchemaOutput<'databaseStatementRunInputV1'>, JsonObjectOutput<SchemaOutput<'databaseStatementRunInputV1'>>> =
     projectZodProtocolSchema(databaseOperands.DatabaseStatementRunInputV1Schema);
 export const DatabaseStatsOperationInputV1Schema: ProtocolComposableSchema<SchemaOutput<'databaseStatsOperationInputV1'>, JsonObjectOutput<SchemaOutput<'databaseStatsOperationInputV1'>>> =

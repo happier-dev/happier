@@ -156,6 +156,7 @@ type AutomationCurrentDefinitionContent = Readonly<{
 export type AutomationCurrentDefinitionInput = AutomationDefinitionInputCommon & AutomationCurrentDefinitionContent & Readonly<{
     automationId: string;
     cloudGrowth?: import('@happier-dev/protocol/automations/automationApiV3').AutomationCloudGrowthTarget;
+    cloudDataView?: import('@happier-dev/protocol/automations/automationApiV3').AutomationCloudDataViewTarget;
     triggers: ReadonlyArray<AutomationTriggerCreateRequest>;
     targetType?: never;
     templateCiphertext?: never;
@@ -220,6 +221,8 @@ export type AutomationListItem = Readonly<{
     accountId: string;
     cloudSiteId: string | null;
     cloudJobKind: string | null;
+    cloudDataViewId: string | null;
+    cloudDataViewRevision: number | null;
     cloudScheduledPostId: string | null;
     cloudMediaHandoffs: import('@prisma/client').Prisma.JsonValue;
     cloudGscTarget: import('@prisma/client').Prisma.JsonValue;

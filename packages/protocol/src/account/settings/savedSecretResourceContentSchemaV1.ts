@@ -94,6 +94,7 @@ export const HostedWorkerSecretPurposeV1Schema = z.enum([
   'channel_status_notice',
   'cloud_machine_wake',
   'api_deploy',
+  'data_view_query',
   'hosted_home_provision',
   'growth_gsc_sync',
   'growth_x_publish',

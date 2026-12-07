@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import * as privacyKit from 'privacy-kit';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol';
 
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { deleteArtifact, updateArtifactTx } from '@/app/artifacts/artifactWriteService';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
 import { runAutomationScheduleWorkerPass } from './automationScheduleWorker';
@@ -13,6 +16,7 @@ import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
 import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationDefinitionDetailSchema, AutomationDefinitionDetailsResponseSchema,
     createWorkflowTriggerActions, WorkflowDefinitionV1Schema } from '@happier-dev/protocol';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
@@ -33,6 +37,8 @@ describe('Cloud Automation occurrence', () => {
             () => db.automationRunEvent.deleteMany(),
             () => db.automationRun.deleteMany(),
             () => db.automation.deleteMany(),
+            () => db.dataView.deleteMany(),
+            () => db.artifact.deleteMany(),
             () => db.account.deleteMany(),
         ]);
     });
@@ -91,6 +97,10 @@ describe('Cloud Automation occurrence', () => {
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id },
             select: { state: true, errorCode: true } })).toEqual({ state: 'failed', errorCode: 'cloud_occurrence_superseded' });
     });
+    async function createViewArtifact(accountId: string, bodyVersion: number) {
+        return db.artifact.create({ data: { id: randomUUID(), accountId, kind: 'fixture',
+            header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array(), bodyVersion } });
+    }
 
     it('disables a queued Cloud Social occurrence through the partial Workflow update without losing its target', async () => {
         const now = new Date();
@@ -191,6 +201,45 @@ describe('Cloud Automation occurrence', () => {
             cloudScheduledPostId: scheduledPostId, assignments: [] }]);
     });
 
+    it('admits a due hosted Data View with zero Machines and freezes its consented revision', async () => {
+        const now = new Date();
+        harness.resetEnv({ HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1),
+            HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX: '1' });
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const artifact = await createViewArtifact(account.id, 3);
+        const view = await db.dataView.create({ data: {
+            accountId: account.id, viewArtifactId: artifact.id, sourceKind: 'analytics_view', sourceRef: { kind: 'analytics_view', id: 'checkout' },
+            revision: 3, hostedSourceCiphertext: Buffer.from('server-sealed-view'), rowLimit: 1000, outputBytesLimit: 65536,
+        } });
+        const automation = await db.automation.create({ data: {
+            accountId: account.id, name: 'Hosted analytics view', templateCiphertext: 'opaque-view-definition',
+            templateVersion: 1, cloudJobKind: 'data_view_run',
+            cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
+            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+                scheduledAt: new Date(now.getTime() - 1_000), nextRunAt: new Date(now.getTime() - 1_000) } },
+        } });
+
+        expect(await runAutomationScheduleWorkerPass({ now })).toMatchObject({ failed: false, progressed: true });
+        expect(await db.automationRun.findMany({ where: { automationId: automation.id }, select: {
+            state: true, cloudJobKind: true, cloudDataViewId: true, cloudDataViewRevision: true,
+            assignments: { select: { machineId: true } },
+        } })).toEqual([{ state: 'queued', cloudJobKind: 'data_view_run', cloudDataViewId: view.id,
+            cloudDataViewRevision: view.revision, assignments: [] }]);
+        expect(await db.hostedUsageBucket.findMany({ where: { ownerId: account.id, metric: 'hosted_ingress_events' },
+            select: { settled: true } })).toEqual([expect.objectContaining({ settled: 1 })]);
+        const second = await db.automation.create({ data: {
+            accountId: account.id, name: 'Another hosted view', templateCiphertext: 'opaque-view-definition',
+            templateVersion: 1, cloudJobKind: 'data_view_run',
+            cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
+            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+                scheduledAt: new Date(now.getTime() - 500), nextRunAt: new Date(now.getTime() - 500) } },
+        } });
+        await runAutomationScheduleWorkerPass({ now });
+        expect(await db.automationRun.count({ where: { automationId: second.id } })).toBe(0);
+        expect(await db.hostedUsageBucket.findMany({ where: { ownerId: account.id, metric: 'hosted_ingress_events' },
+            select: { settled: true } })).toEqual([expect.objectContaining({ settled: 1 })]);
+    });
+
     it('claims and settles the same Cloud Run with a worker lease', async () => {
         const now = new Date();
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
@@ -222,6 +271,186 @@ describe('Cloud Automation occurrence', () => {
             .toEqual({ state: 'succeeded' });
     });
 
+    it('claims a due hosted Data View through the existing Cloud occurrence', async () => {
+        const now = new Date();
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const artifact = await createViewArtifact(account.id, 3);
+        const view = await db.dataView.create({ data: {
+            accountId: account.id, viewArtifactId: artifact.id, sourceKind: 'analytics_view', sourceRef: { kind: 'analytics_view', id: 'checkout' },
+            revision: 3, hostedSourceCiphertext: Buffer.from('server-sealed-view'), rowLimit: 1000, outputBytesLimit: 65536,
+        } });
+        const automation = await db.automation.create({ data: {
+            accountId: account.id, name: 'Hosted analytics view', templateCiphertext: 'opaque-view-definition',
+            templateVersion: 1, cloudJobKind: 'data_view_run', cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
+            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+                scheduledAt: new Date(now.getTime() - 1_000), nextRunAt: new Date(now.getTime() - 1_000) } },
+        }, include: { triggers: true } });
+        const trigger = automation.triggers[0]!;
+        const run = await db.automationRun.create({ data: {
+            accountId: account.id, automationId: automation.id, cloudJobKind: 'data_view_run',
+            cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
+            triggerId: trigger.id, causeKind: 'trigger', causeTriggerKind: 'schedule', causeTriggerRevision: trigger.revision,
+            causeOccurredAt: now, causeScheduledFor: new Date(now.getTime() - 1_000),
+            occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: trigger.id,
+                evidence: { v: 1, kind: 'schedule', scheduledFor: now.getTime() - 1_000 } }),
+            scheduledAt: new Date(now.getTime() - 1_000), dueAt: new Date(now.getTime() - 1_000),
+        } });
+
+        const workerId = randomUUID();
+        const claim = await claimNextCloudAutomationRun({ workerId });
+        expect(claim).toMatchObject({ runId: run.id, requesterAccountId: account.id,
+            jobKind: 'data_view_run', dataViewId: view.id, dataViewRevision: view.revision });
+        expect(await startCloudAutomationRun({ runId: run.id, workerId, attempt: claim!.attempt })).toBe(true);
+        const projectionCiphertext = Buffer.from('sealed-bounded-projection');
+        expect(await settleCloudAutomationRun({ runId: run.id, workerId, attempt: claim!.attempt,
+            outcome: { kind: 'succeeded' }, projection: { ciphertext: projectionCiphertext, rowCount: 1 } })).toBe(true);
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, select: {
+            state: true, dataViewResultCiphertext: true, dataViewResultRowCount: true,
+        } })).toEqual({ state: 'succeeded', dataViewResultCiphertext: new Uint8Array(projectionCiphertext), dataViewResultRowCount: 1 });
+        expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
+    });
+
+    it('admits database queries under the configured Home and tenant limits while analytics remains available', async () => {
+        harness.resetEnv({ HAPPIER_HOSTED_SQL_CONCURRENCY: '2' });
+        const now = new Date();
+        const createRun = async (accountId: string, sourceKind: 'database_query' | 'analytics_view') => {
+            const artifact = await createViewArtifact(accountId, 1);
+            const view = await db.dataView.create({ data: {
+                accountId, viewArtifactId: artifact.id, sourceKind,
+                sourceRef: { kind: sourceKind, id: randomUUID() }, revision: 1,
+                hostedSourceCiphertext: Buffer.from('sealed'), rowLimit: 1000, outputBytesLimit: 65536,
+            } });
+            const automation = await db.automation.create({ data: {
+                accountId, name: 'Hosted view', templateCiphertext: 'opaque', templateVersion: 1,
+                cloudJobKind: 'data_view_run', cloudDataViewId: view.id, cloudDataViewRevision: 1,
+                triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+                    scheduledAt: new Date(now.getTime() - 1_000), nextRunAt: new Date(now.getTime() - 1_000) } },
+            }, include: { triggers: true } });
+            const trigger = automation.triggers[0]!;
+            return db.automationRun.create({ data: {
+                accountId, automationId: automation.id, cloudJobKind: 'data_view_run',
+                cloudDataViewId: view.id, cloudDataViewRevision: 1,
+                triggerId: trigger.id, causeKind: 'trigger', causeTriggerKind: 'schedule',
+                causeTriggerRevision: trigger.revision, causeOccurredAt: now,
+                causeScheduledFor: new Date(now.getTime() - 1_000),
+                occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: trigger.id,
+                    evidence: { v: 1, kind: 'schedule', scheduledFor: now.getTime() - 1_000 } }),
+                scheduledAt: new Date(now.getTime() - 1_000), dueAt: new Date(now.getTime() - 1_000),
+            } });
+        };
+        const first = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const second = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const firstSql = await createRun(first.id, 'database_query');
+        const sameTenantSql = await createRun(first.id, 'database_query');
+        const otherTenantSql = await createRun(second.id, 'database_query');
+        const overflowSql = await createRun(second.id, 'database_query');
+        const analytics = await createRun(first.id, 'analytics_view');
+        const claimed = await Promise.all([claimNextCloudAutomationRun({ workerId: randomUUID() }),
+            claimNextCloudAutomationRun({ workerId: randomUUID() })]);
+        expect(new Set(claimed.map(run => run?.runId))).toEqual(new Set([firstSql.id, otherTenantSql.id]));
+        expect((await claimNextCloudAutomationRun({ workerId: randomUUID() }))?.runId).toBe(analytics.id);
+        expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
+        const held = await db.automationRun.findMany({ where: { id: { in: [sameTenantSql.id, overflowSql.id] } },
+            select: { state: true } });
+        expect(held).toHaveLength(2);
+        expect(held.every(run => run.state === 'queued')).toBe(true);
+        harness.resetEnv();
+        expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
+        const unavailable = await db.automationRun.findMany({ where: { id: { in: [sameTenantSql.id, overflowSql.id] } },
+            select: { state: true, errorCode: true } });
+        expect(unavailable).toHaveLength(2);
+        expect(unavailable.every(run => run.state === 'failed' && run.errorCode === 'hosted_sql_concurrency_unavailable')).toBe(true);
+    });
+
+    it('does not claim a hosted Data View after its consented revision is invalidated', async () => {
+        const now = new Date();
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const artifact = await createViewArtifact(account.id, 3);
+        const view = await db.dataView.create({ data: {
+            accountId: account.id, viewArtifactId: artifact.id, sourceKind: 'analytics_view', sourceRef: { kind: 'analytics_view', id: 'checkout' },
+            revision: 3, hostedSourceCiphertext: Buffer.from('server-sealed-view'), rowLimit: 1000, outputBytesLimit: 65536,
+        } });
+        const automation = await db.automation.create({ data: {
+            accountId: account.id, name: 'Hosted analytics view', templateCiphertext: 'opaque-view-definition',
+            templateVersion: 1, cloudJobKind: 'data_view_run', cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
+            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+                scheduledAt: new Date(now.getTime() - 1_000), nextRunAt: new Date(now.getTime() - 1_000) } },
+        }, include: { triggers: true } });
+        const trigger = automation.triggers[0]!;
+        const run = await db.automationRun.create({ data: {
+            accountId: account.id, automationId: automation.id, cloudJobKind: 'data_view_run',
+            cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
+            triggerId: trigger.id, causeKind: 'trigger', causeTriggerKind: 'schedule', causeTriggerRevision: trigger.revision,
+            causeOccurredAt: now, causeScheduledFor: new Date(now.getTime() - 1_000),
+            occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: trigger.id,
+                evidence: { v: 1, kind: 'schedule', scheduledFor: now.getTime() - 1_000 } }),
+            scheduledAt: new Date(now.getTime() - 1_000), dueAt: new Date(now.getTime() - 1_000),
+        } });
+        await db.dataView.update({ where: { id: view.id }, data: { invalidatedAt: now } });
+
+        expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, select: { state: true, errorCode: true } }))
+            .toEqual({ state: 'failed', errorCode: 'data_view_revision_invalidated' });
+    });
+
+    it('refuses a hosted copy after a generic Artifact body edit or delete while allowing a header rename', async () => {
+        const now = new Date();
+        const createRun = async () => {
+            const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+            const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: account.id,
+                kind: 'fixture', headerVersion: 1, bodyVersion: 1,
+                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'data-view.v1' })),
+                body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ value: 'original' })),
+                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
+            const view = await db.dataView.create({ data: {
+                accountId: account.id, viewArtifactId: artifact.id, sourceKind: 'analytics_view',
+                sourceRef: { kind: 'analytics_view', id: 'checkout' }, revision: artifact.bodyVersion,
+                hostedSourceCiphertext: Buffer.from('server-sealed-view'), rowLimit: 1000, outputBytesLimit: 65536,
+            } });
+            const automation = await db.automation.create({ data: {
+                accountId: account.id, name: 'Hosted view', templateCiphertext: 'opaque-view-definition',
+                templateVersion: 1, cloudJobKind: 'data_view_run', cloudDataViewId: view.id,
+                cloudDataViewRevision: view.revision,
+                triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+                    scheduledAt: new Date(now.getTime() - 1_000), nextRunAt: new Date(now.getTime() - 1_000) } },
+            }, include: { triggers: true } });
+            const trigger = automation.triggers[0]!;
+            const run = await db.automationRun.create({ data: {
+                accountId: account.id, automationId: automation.id, cloudJobKind: 'data_view_run',
+                cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
+                triggerId: trigger.id, causeKind: 'trigger', causeTriggerKind: 'schedule', causeTriggerRevision: trigger.revision,
+                causeOccurredAt: now, causeScheduledFor: new Date(now.getTime() - 1_000),
+                occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: trigger.id,
+                    evidence: { v: 1, kind: 'schedule', scheduledFor: now.getTime() - 1_000 } }),
+                scheduledAt: new Date(now.getTime() - 1_000), dueAt: new Date(now.getTime() - 1_000),
+            } });
+            return { artifact, run };
+        };
+
+        const renamed = await createRun();
+        expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: renamed.artifact.accountId,
+            artifactId: renamed.artifact.id, header: {
+                bytes: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'data-view.v1', title: 'Renamed' })),
+                expectedVersion: 1 } }))).toMatchObject({ ok: true });
+        expect((await claimNextCloudAutomationRun({ workerId: randomUUID() }))?.runId).toBe(renamed.run.id);
+
+        const edited = await createRun();
+        expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: edited.artifact.accountId,
+            artifactId: edited.artifact.id, body: {
+                bytes: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ value: 'Edited query' })),
+                expectedVersion: 1 } }))).toMatchObject({ ok: true });
+        expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: edited.run.id },
+            select: { state: true, errorCode: true } })).toEqual({ state: 'failed', errorCode: 'data_view_revision_invalidated' });
+
+        const deleted = await createRun();
+        expect(await deleteArtifact({ actorUserId: deleted.artifact.accountId,
+            artifactId: deleted.artifact.id })).toMatchObject({ ok: true });
+        expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: deleted.run.id },
+            select: { state: true, errorCode: true } })).toEqual({ state: 'failed', errorCode: 'data_view_revision_invalidated' });
+    });
+
     it('never retries a Social provider effect after the running lease expires', async () => {
         const now = new Date();
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
@@ -238,7 +467,8 @@ describe('Cloud Automation occurrence', () => {
         await runAutomationScheduleWorkerPass({ now });
         const workerId = randomUUID();
         const claim = await claimNextCloudAutomationRun({ workerId });
-        expect(claim?.scheduledPostId).toBe(scheduledPostId);
+        if (claim?.jobKind !== 'social_publish') throw new Error('Expected Social claim');
+        expect(claim.scheduledPostId).toBe(scheduledPostId);
         expect(await startCloudAutomationRun({ runId: claim!.runId, workerId, attempt: claim!.attempt })).toBe(true);
         await db.automationRun.update({ where: { id: claim!.runId },
             data: { leaseExpiresAt: new Date(Date.now() - 1) } });
@@ -270,7 +500,8 @@ describe('Cloud Automation occurrence', () => {
         await runAutomationScheduleWorkerPass({ now });
         const workerId = randomUUID();
         const claim = await claimNextCloudAutomationRun({ workerId });
-        expect(claim?.scheduledPostId).toBe(scheduledPostId);
+        if (claim?.jobKind !== 'social_publish') throw new Error('Expected Social claim');
+        expect(claim.scheduledPostId).toBe(scheduledPostId);
         expect(await startCloudAutomationRun({ runId: claim!.runId, workerId, attempt: claim!.attempt })).toBe(true);
         expect(await store.putScheduledSocialPost({ ...saved,
             outcome: { status: 'published', posts: [], publishedAt: Date.now() } }, 1)).toMatchObject({ ok: true });
@@ -344,7 +575,8 @@ describe('Cloud Automation occurrence', () => {
         await runAutomationScheduleWorkerPass({ now });
         const workerId = randomUUID();
         const claim = await claimNextCloudAutomationRun({ workerId });
-        expect(claim?.scheduledPostId).toBe(firstPostId);
+        if (claim?.jobKind !== 'social_publish') throw new Error('Expected Social claim');
+        expect(claim.scheduledPostId).toBe(firstPostId);
         const nextScheduledAt = Date.now() + 60_000;
         const trigger = automation.triggers[0]!;
         await reconcileAutomationDefinition({ accountId: account.id, automationId: automation.id, input: {
@@ -352,7 +584,7 @@ describe('Cloud Automation occurrence', () => {
             assignments: [], cloudGrowth: { siteId, jobKind: 'social_publish', teamId: null,
                 scheduledPostId: nextPostId, mediaHandoffs: [] },
             triggers: [{ kind: 'existing', triggerId: AutomationTriggerIdSchema.parse(trigger.id),
-                expectedRevision: trigger.revision, trigger: { kind: 'schedule', enabled: true,
+                expectedRevision: trigger.revision, trigger: { kind: 'schedule',
                     schedule: { kind: 'once', scheduledAt: nextScheduledAt } } }],
             removedTriggers: [],
         } });

@@ -51,6 +51,13 @@ export type OutboundIdentityNetworkPolicy = OutboundNetworkPolicy & Readonly<{
     timeoutMs: number;
 }>;
 
+/** Cloud database egress admits only the protocol's public default port. */
+export function hostedDatabaseOutboundNetworkPolicy(engine: 'postgresql' | 'mysql'):
+    OutboundNetworkPolicy & Readonly<{ allowedPorts: readonly number[] }> {
+    return { address: { kind: 'publicOnly' }, allowedPorts: [engine === 'postgresql' ? 5432 : 3306],
+        allowLoopbackHttp: false };
+}
+
 /**
  * Shared identity-endpoint bounds (OIDC discovery/JWKS/token/UserInfo, GitHub token/user/app).
  * These documents are small; the response bound only has to stop an unbounded body.
@@ -167,6 +174,26 @@ export function evaluateOutboundUrl(policy: OutboundNetworkPolicy, url: URL): Ou
     }
 
     return { allowed: true, hostname, requiresLoopbackAddresses };
+}
+
+/** Host and port admission for non-HTTP transports; address admission remains shared. */
+export function evaluateOutboundTcpTarget(
+    policy: OutboundNetworkPolicy & Readonly<{ allowedPorts: readonly number[] }>,
+    host: string,
+    port: number,
+): OutboundUrlDecision {
+    const hostname = normalizeOutboundHostname(host);
+    if (!hostname || !/^[a-z0-9.:-]+$/u.test(hostname)) {
+        return { allowed: false, code: 'outbound_host_forbidden', reason: 'invalid hostname' };
+    }
+    if (!Number.isInteger(port) || port < 1 || port > 65535 || !policy.allowedPorts.includes(port)) {
+        return { allowed: false, code: 'outbound_port_forbidden', reason: 'port is not allowed by policy' };
+    }
+    if (policy.address.kind === 'privateAllowlist'
+        && !policy.address.hostnames.some(candidate => normalizeOutboundHostname(candidate) === hostname)) {
+        return { allowed: false, code: 'outbound_host_forbidden', reason: 'hostname is not in the Home allowlist' };
+    }
+    return { allowed: true, hostname, requiresLoopbackAddresses: false };
 }
 
 export type OutboundAddressDecision =

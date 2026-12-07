@@ -48,6 +48,8 @@ import {
   SavedSecretResourceActionErrorV1Schema,
 } from '../account/settings/savedSecretResourceActionsV1.js';
 import { SHARED_SAVED_SECRET_ACTION_IDS_V1, isSharedSavedSecretHomeActionIdV1, type SharedSavedSecretHomeActionIdV1 } from '../account/settings/savedSecretResourceActionIdsV1.js';
+import { HOSTED_DATA_VIEW_ACTION_IDS_V1 } from '../dataViews/hostedDataViewActionIdsV1.js';
+import { HostedDataViewActionFailureV1Schema } from '../dataViews/hostedDataViewActionsV1.js';
 import { USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '../usage/usageActionIdsV1.js';
 import { PLANS_RESET_REDEEM_ACTION_ID } from './actionIds.js';
 
@@ -77,6 +79,7 @@ export const HOME_DOMAIN_ACTION_IDS_V1 = [
   ...MANAGED_IDENTITY_PROVIDER_ACTION_IDS_V1,
   ...MANAGED_GITHUB_APP_ACTION_IDS_V1,
   ...SHARED_SAVED_SECRET_ACTION_IDS_V1.filter(isSharedSavedSecretHomeActionIdV1),
+  ...HOSTED_DATA_VIEW_ACTION_IDS_V1,
   ...ACTION_ID_FAMILIES_V1.session_organization_resources,
   ...ACTION_ID_FAMILIES_V1.collection_space_membership,
   ...ACTION_ID_FAMILIES_V1.review_reads,
@@ -102,6 +105,7 @@ export type HomeDomainActionIdV1 =
   | ManagedIdentityProviderActionIdV1
   | ManagedGitHubAppActionIdV1
   | SharedSavedSecretHomeActionIdV1
+  | typeof HOSTED_DATA_VIEW_ACTION_IDS_V1[number]
   | typeof ACTION_ID_FAMILIES_V1.session_organization_resources[number]
   | typeof ACTION_ID_FAMILIES_V1.collection_space_membership[number]
   | typeof ACTION_ID_FAMILIES_V1.review_reads[number]
@@ -149,7 +153,8 @@ type HomeDomainActionObjectErrorV1 = z.infer<
 export type HomeDomainActionErrorCodeV1 =
   | HomeDomainActionObjectErrorV1['error']
   | z.infer<typeof ProviderErrorV1Schema>['code']
-  | 'session_absent' | 'session_active' | 'session_delete_conflict';
+  | 'session_absent' | 'session_active' | 'session_delete_conflict'
+  | z.infer<typeof HostedDataViewActionFailureV1Schema>['code'];
 
 // The session DELETE route predates typed error codes. Keep its exact released
 // refusals at the same Home error boundary as the other domain envelopes.
@@ -167,6 +172,8 @@ export function readHomeDomainActionErrorV1(value: unknown): Readonly<{
   details: unknown;
   actionDetails?: ReturnType<typeof projectAccountErasureDeploymentActionDetailsV1>;
 }> | null {
+  const hostedDataView = HostedDataViewActionFailureV1Schema.safeParse(value);
+  if (hostedDataView.success) return { code: hostedDataView.data.code, details: hostedDataView.data };
   for (const schema of HOME_DOMAIN_ERROR_SCHEMAS_V1) {
     const parsed = schema.safeParse(value);
     if (parsed.success) return {

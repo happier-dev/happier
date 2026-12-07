@@ -51,6 +51,30 @@ function nativeConnection(database: string | null = 'native_fixture', version = 
     return { core, executions, execute, query, stream };
 }
 
+it('applies the caller-owned statement timeout before admitting a MySQL operation', async () => {
+    const native = nativeConnection();
+    const connection = await openMysqlConnection('mysql://happier_ro:private@unreachable.invalid/native_fixture', undefined,
+        { sessionGuardSql: 'SET SESSION max_execution_time=20000' });
+    try {
+        expect(native.query.mock.calls.map(([sql]) => sql)).toContain('SET SESSION max_execution_time=20000');
+        expect(await connection.execute({ operation: 'statement.run', target, mode: 'read',
+            statement: { sql: 'SELECT id FROM items WHERE id>?', parameters: [{ type: 'text', value: '0' }] },
+            demand: { rows: 1 } })).toMatchObject({ ok: true });
+    } finally { await connection.close(); }
+});
+
+it('refuses opening when the MySQL session guard cannot be applied', async () => {
+    const native = nativeConnection();
+    const original = native.query.getMockImplementation()!;
+    native.query.mockImplementation(async (sql: string) => {
+        if (sql === 'SET SESSION max_execution_time=20000') throw new Error('session guard refused');
+        return original(sql);
+    });
+    await expect(openMysqlConnection('mysql://happier_ro:private@unreachable.invalid/native_fixture', undefined,
+        { sessionGuardSql: 'SET SESSION max_execution_time=20000' })).rejects.toThrow('session guard refused');
+    expect(native.core.destroy).toHaveBeenCalledOnce();
+});
+
 it('opens native MySQL stats with held setup facts and no per-read metadata probes', async () => {
     const native = nativeConnection();
     const connection = await openMysqlConnection('mysql://happier_ro:private@unreachable.invalid/native_fixture');
