@@ -7,8 +7,8 @@ import { readJsonlFileForwardLines } from '@happier-dev/plugin-sdk/sessions/file
 import { projectExternalSessionCandidateTitle } from '@happier-dev/plugin-sdk/sessions/external';
 
 import {
-  createCodexExternalSessionJsonlScannerFileSystem,
   throwIfCodexExternalSessionInvocationStopped,
+  withCodexExternalSessionJsonlScannerFileSystem,
   type CodexExternalSessionInvocationBounds,
 } from '../../surfaces/sessions/external/invocationBounds.js';
 import { mapCodexRolloutEventToActions } from '../projection/actions.js';
@@ -76,8 +76,8 @@ export async function readCodexRolloutHead(
   filePath: string,
   bounds: CodexExternalSessionInvocationBounds & CodexRolloutHeadReadScope,
 ): Promise<CodexRolloutHead> {
-  let fileSystem = createCodexExternalSessionJsonlScannerFileSystem(bounds);
   if (isCodexCompressedRolloutPath(filePath)) {
+    let compressedFileSystem: Parameters<typeof readJsonlFileForwardLines>[0]['fileSystem'];
     try {
       const handle = await open(filePath, 'r');
       try {
@@ -86,7 +86,7 @@ export async function readCodexRolloutHead(
         );
         const head = prefix.length < CODEX_TITLE_SCAN_MAX_TRAVERSED_BYTES
           ? prefix : prefix.subarray(0, prefix.lastIndexOf(0x0a) + 1);
-        fileSystem = {
+        compressedFileSystem = {
           stat: async () => ({ size: head.length, mtimeMs: 0 }),
           read: async (_path, position, length) => head.subarray(position, position + length),
         };
@@ -97,7 +97,19 @@ export async function readCodexRolloutHead(
       throwIfCodexExternalSessionInvocationStopped(bounds);
       return { title: null, thread: null };
     }
+    return await scanCodexRolloutHead(filePath, bounds, compressedFileSystem);
   }
+  return await withCodexExternalSessionJsonlScannerFileSystem(
+    bounds,
+    async (fileSystem) => await scanCodexRolloutHead(filePath, bounds, fileSystem),
+  );
+}
+
+async function scanCodexRolloutHead(
+  filePath: string,
+  bounds: CodexExternalSessionInvocationBounds & CodexRolloutHeadReadScope,
+  fileSystem: Parameters<typeof readJsonlFileForwardLines>[0]['fileSystem'],
+): Promise<CodexRolloutHead> {
   let thread: CodexSessionThread | null = null;
   let cwd: string | undefined;
   let createdAtMs: number | null = null;

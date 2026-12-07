@@ -115,24 +115,41 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 function isLinkDataValue(
     value: unknown,
-    ancestors: ReadonlySet<object>,
+    ancestors: Set<object>,
 ): value is AgentExternalSessionLinkDataValue {
     if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
     if (typeof value === 'number') return Number.isFinite(value);
     if (typeof value !== 'object') return false;
     if (ancestors.has(value)) return false;
-    const nextAncestors = new Set(ancestors).add(value);
-    if (Array.isArray(value)) {
-        return value.every((entry) => isLinkDataValue(entry, nextAncestors));
+    if (!Array.isArray(value) && (!isPlainObject(value) || Reflect.ownKeys(value).some((key) => typeof key !== 'string'))) {
+        return false;
     }
-    if (!isPlainObject(value) || Reflect.ownKeys(value).some((key) => typeof key !== 'string')) return false;
-    return Object.values(value).every((entry) => isLinkDataValue(entry, nextAncestors));
+    ancestors.add(value);
+    try {
+        if (Array.isArray(value)) {
+            for (let index = 0; index < value.length; index += 1) {
+                if (!isLinkDataValue(value[index], ancestors)) return false;
+            }
+            return true;
+        }
+        for (const entry of Object.values(value)) {
+            if (!isLinkDataValue(entry, ancestors)) return false;
+        }
+        return true;
+    } finally {
+        ancestors.delete(value);
+    }
 }
 
 function isLinkData(value: unknown): value is AgentExternalSessionLinkData {
-    return isPlainObject(value)
-        && Reflect.ownKeys(value).every((key) => typeof key === 'string')
-        && Object.values(value).every((entry) => isLinkDataValue(entry, new Set([value])));
+    if (!isPlainObject(value) || Reflect.ownKeys(value).some((key) => typeof key !== 'string')) {
+        return false;
+    }
+    const ancestors = new Set<object>([value]);
+    for (const entry of Object.values(value)) {
+        if (!isLinkDataValue(entry, ancestors)) return false;
+    }
+    return true;
 }
 
 function isTerminalObservation(
@@ -159,67 +176,24 @@ function mapTranscriptItem(
     };
 }
 
-function mapTranscriptPage(
-    page: Readonly<{
-        items: readonly Awaited<ReturnType<typeof pageClaudeJsonlExternalSessionTranscript>>['items'][number][];
-        nextCursor: string | null;
-        tailCursor?: string | null;
-        hasMore?: boolean;
-        truncated?: boolean;
-        diagnostics?: AgentExternalSessionsTranscriptPage['diagnostics'];
-    }>,
-): AgentExternalSessionsResult<AgentExternalSessionsTranscriptPage> {
-    const items = page.items.map(mapTranscriptItem);
-    if (items.some((item) => item === null)) {
-        return failed('agent_error', 'external_sessions_transcript_item_json');
-    }
-    return ok({
-        items: items.filter((item): item is AgentExternalSessionTranscriptItem | AgentExternalSessionTerminalObservation => item !== null),
-        nextCursor: page.nextCursor,
-        ...(page.tailCursor !== undefined ? { tailCursor: page.tailCursor } : {}),
-        ...(page.hasMore !== undefined ? { hasMore: page.hasMore } : {}),
-        ...(page.truncated !== undefined ? { truncated: page.truncated } : {}),
-        ...(page.diagnostics !== undefined ? { diagnostics: page.diagnostics } : {}),
-    });
-}
+type ClaudeRawTranscriptPage = Readonly<{
+    items: readonly ClaudeRawTranscriptItem[];
+    nextCursor: string | null;
+    tailCursor?: string | null;
+    hasMore?: boolean;
+    truncated?: boolean;
+    diagnostics?: AgentExternalSessionsTranscriptPage['diagnostics'];
+}>;
 
-function mapReadAfterPage(
-    page: Parameters<typeof mapTranscriptPage>[0] & Readonly<{
-        readAfterOutcome?: 'already_current' | 'gap_or_cursor_expired' | 'source_replaced' | 'source_unavailable';
-        diagnostics?: readonly Readonly<{
-            code: string;
-            severity: 'benign' | 'required';
-            count: number;
-            positions: readonly number[];
-        }>[];
-    }>,
-): AgentExternalSessionsResult<AgentExternalSessionsReadAfterTranscriptResult> {
-    if (page.readAfterOutcome) return ok({ outcome: page.readAfterOutcome });
-    const mapped = mapTranscriptPage(page);
-    if (!mapped.ok) return ok({ outcome: 'read_failed' });
-    if (mapped.value.items.length === 0) {
-        if (!page.diagnostics?.length || !mapped.value.nextCursor) {
-            return ok({ outcome: 'already_current' });
-        }
-        return ok({
-            outcome: 'advanced',
-            items: [],
-            nextCursor: mapped.value.nextCursor,
-            boundary: mapped.value.nextCursor,
-            hasMore: page.hasMore === true || page.truncated === true,
-            diagnostics: page.diagnostics,
-        });
-    }
-    if (!mapped.value.nextCursor) return ok({ outcome: 'read_failed' });
-    return ok({
-        outcome: 'advanced',
-        items: mapped.value.items,
-        nextCursor: mapped.value.nextCursor,
-        boundary: mapped.value.items.at(-1)!.id,
-        hasMore: page.hasMore === true || page.truncated === true,
-        ...(page.diagnostics?.length ? { diagnostics: page.diagnostics } : {}),
-    });
-}
+type ClaudeRawReadAfterPage = ClaudeRawTranscriptPage & Readonly<{
+    readAfterOutcome?: 'already_current' | 'gap_or_cursor_expired' | 'source_replaced' | 'source_unavailable';
+    diagnostics?: readonly Readonly<{
+        code: string;
+        severity: 'benign' | 'required';
+        count: number;
+        positions: readonly number[];
+    }>[];
+}>;
 
 function mapCandidate(candidate: Readonly<{
     remoteSessionId: string;
@@ -251,6 +225,77 @@ function mapCandidate(candidate: Readonly<{
             ? {}
             : { candidateIndexState: candidate.candidateIndexState }),
     };
+}
+
+type ClaudeRawTranscriptItem = Awaited<ReturnType<typeof pageClaudeJsonlExternalSessionTranscript>>['items'][number];
+type MappedClaudeTranscriptItem = AgentExternalSessionTranscriptItem | AgentExternalSessionTerminalObservation;
+type MeasuredClaudeTranscriptItem = Readonly<{
+    mapped: MappedClaudeTranscriptItem;
+    bytes: number;
+}>;
+
+function createTranscriptItemMeasurer() {
+    const cache = new WeakMap<ClaudeRawTranscriptItem, MeasuredClaudeTranscriptItem | null>();
+    let trackedItems: readonly ClaudeRawTranscriptItem[] | undefined;
+    let trackedCount = 0;
+    let trackedBytes = 0;
+    let trackedInvalid = false;
+
+    const measure = (item: ClaudeRawTranscriptItem): MeasuredClaudeTranscriptItem | null => {
+        const cached = cache.get(item);
+        if (cached !== undefined) return cached;
+        const mapped = mapTranscriptItem(item);
+        const entry = mapped === null ? null : { mapped, bytes: serializedByteLength(mapped) };
+        cache.set(item, entry);
+        return entry;
+    };
+
+    const measureArray = (
+        items: readonly ClaudeRawTranscriptItem[],
+        proposedItems: readonly ClaudeRawTranscriptItem[] = [],
+    ): Readonly<{ valid: true; totalItemBytes: number; count: number }> | Readonly<{ valid: false }> => {
+        if (trackedItems !== items || items.length < trackedCount) {
+            trackedItems = items;
+            trackedCount = 0;
+            trackedBytes = 0;
+            trackedInvalid = false;
+        }
+        while (trackedCount < items.length) {
+            if (!trackedInvalid) {
+                const measured = measure(items[trackedCount]!);
+                if (measured === null) {
+                    trackedInvalid = true;
+                } else {
+                    trackedBytes += measured.bytes;
+                }
+            }
+            trackedCount += 1;
+        }
+        if (trackedInvalid) return { valid: false };
+        let proposedBytes = 0;
+        for (let index = 0; index < proposedItems.length; index += 1) {
+            const measured = measure(proposedItems[index]!);
+            if (measured === null) return { valid: false };
+            proposedBytes += measured.bytes;
+        }
+        const count = trackedCount + proposedItems.length;
+        const separatorBytes = count > 1 ? count - 1 : 0;
+        return { valid: true, totalItemBytes: trackedBytes + proposedBytes + separatorBytes, count };
+    };
+
+    const mapCachedItems = (
+        items: readonly ClaudeRawTranscriptItem[],
+    ): readonly MappedClaudeTranscriptItem[] | null => {
+        const mapped: MappedClaudeTranscriptItem[] = [];
+        for (let index = 0; index < items.length; index += 1) {
+            const measured = measure(items[index]!);
+            if (measured === null) return null;
+            mapped.push(measured.mapped);
+        }
+        return mapped;
+    };
+
+    return { measureArray, mapCachedItems };
 }
 
 function serializedByteLength(value: unknown): number {
@@ -717,12 +762,32 @@ export function createClaudeExternalSessionsContribution(params: Readonly<{
                 const beforeRead = invocationFailure(request);
                 if (beforeRead) return beforeRead;
                 const { readClaudeTranscriptTailProject } = transcript;
-                const mapPage = (page: Parameters<typeof mapTranscriptPage>[0]) => {
-                    const mapped = mapTranscriptPage(page);
-                    if (!mapped.ok || !page.tailCursor || validation.value.publicSource.projectId) return mapped;
+                const itemMeasurer = createTranscriptItemMeasurer();
+                const buildPageEnvelope = (
+                    page: ClaudeRawTranscriptPage,
+                    items: readonly MappedClaudeTranscriptItem[],
+                ): AgentExternalSessionsResult<AgentExternalSessionsTranscriptPage> => {
+                    const value: AgentExternalSessionsTranscriptPage = {
+                        items,
+                        nextCursor: page.nextCursor,
+                        ...(page.tailCursor !== undefined ? { tailCursor: page.tailCursor } : {}),
+                        ...(page.hasMore !== undefined ? { hasMore: page.hasMore } : {}),
+                        ...(page.truncated !== undefined ? { truncated: page.truncated } : {}),
+                        ...(page.diagnostics !== undefined ? { diagnostics: page.diagnostics } : {}),
+                    };
+                    if (!page.tailCursor || validation.value.publicSource.projectId) return ok(value);
                     const projectId = readClaudeTranscriptTailProject(page.tailCursor);
-                    if (!projectId) return mapped;
-                    return ok({ ...mapped.value, tailCursorSource: { ...validation.value.publicSource, projectId } });
+                    if (!projectId) return ok(value);
+                    return ok({ ...value, tailCursorSource: { ...validation.value.publicSource, projectId } });
+                };
+                const fitsPage = (
+                    candidate: ClaudeRawTranscriptPage,
+                    proposedItems: readonly ClaudeRawTranscriptItem[] = [],
+                ): boolean => {
+                    const measured = itemMeasurer.measureArray(candidate.items, proposedItems);
+                    if (!measured.valid) return false;
+                    return serializedByteLength(buildPageEnvelope(candidate, [])) + measured.totalItemBytes
+                        <= request.maxSerializedBytes;
                 };
                 const page = await transcript.pageClaudeExternalSessionTranscript({
                     source: validation.value.legacySource,
@@ -736,17 +801,26 @@ export function createClaudeExternalSessionsContribution(params: Readonly<{
                     maxItems: request.maxItems,
                     signal: request.signal,
                     resultBudget: {
-                        fits(page) {
-                            const mapped = mapPage(page);
-                            return mapped.ok
-                                && serializedByteLength(mapped) <= request.maxSerializedBytes;
+                        fits(candidate) {
+                            return fitsPage(candidate);
+                        },
+                        fitsIncremental(candidate, proposedItems) {
+                            return fitsPage(candidate, proposedItems);
                         },
                     },
                 });
                 const after = invocationFailure(request);
                 if (after) return after;
-                const mapped = mapPage(page);
-                return serializedByteLength(mapped) <= request.maxSerializedBytes
+                const mappedItems = itemMeasurer.mapCachedItems(page.items);
+                if (mappedItems === null) {
+                    return failed('agent_error', 'external_sessions_transcript_item_json');
+                }
+                const mapped = buildPageEnvelope(page, mappedItems);
+                const measured = itemMeasurer.measureArray(page.items);
+                const totalBytes = measured.valid
+                    ? serializedByteLength(buildPageEnvelope(page, [])) + measured.totalItemBytes
+                    : serializedByteLength(mapped);
+                return totalBytes <= request.maxSerializedBytes
                     ? mapped
                     : createAgentExternalSessionsProducerOverflowFailure(
                         'external_sessions_transcript_page_byte_budget',
@@ -783,6 +857,59 @@ export function createClaudeExternalSessionsContribution(params: Readonly<{
                 transcript = await import('./transcript.js');
                 const beforeRead = invocationFailure(request);
                 if (beforeRead) return beforeRead;
+                const itemMeasurer = createTranscriptItemMeasurer();
+                const buildReadAfterEnvelope = (
+                    candidate: ClaudeRawReadAfterPage,
+                    items: readonly MappedClaudeTranscriptItem[],
+                    totalCount: number,
+                    lastItemId: string | undefined,
+                ): AgentExternalSessionsResult<AgentExternalSessionsReadAfterTranscriptResult> => {
+                    if (candidate.readAfterOutcome) return ok({ outcome: candidate.readAfterOutcome });
+                    if (totalCount === 0) {
+                        if (!candidate.diagnostics?.length || !candidate.nextCursor) {
+                            return ok({ outcome: 'already_current' });
+                        }
+                        return ok({
+                            outcome: 'advanced',
+                            items: [],
+                            nextCursor: candidate.nextCursor,
+                            boundary: candidate.nextCursor,
+                            hasMore: candidate.hasMore === true || candidate.truncated === true,
+                            diagnostics: candidate.diagnostics,
+                        });
+                    }
+                    if (!candidate.nextCursor || lastItemId === undefined) return ok({ outcome: 'read_failed' });
+                    return ok({
+                        outcome: 'advanced',
+                        items,
+                        nextCursor: candidate.nextCursor,
+                        boundary: lastItemId,
+                        hasMore: candidate.hasMore === true || candidate.truncated === true,
+                        ...(candidate.diagnostics?.length ? { diagnostics: candidate.diagnostics } : {}),
+                    });
+                };
+                const fitsReadAfter = (
+                    candidate: ClaudeRawReadAfterPage,
+                    proposedItems: readonly ClaudeRawTranscriptItem[] = [],
+                ): boolean => {
+                    if (candidate.readAfterOutcome) {
+                        return serializedByteLength(ok({ outcome: candidate.readAfterOutcome })) <= request.maxSerializedBytes;
+                    }
+                    const measured = itemMeasurer.measureArray(candidate.items, proposedItems);
+                    if (!measured.valid) {
+                        return serializedByteLength(ok({ outcome: 'read_failed' })) <= request.maxSerializedBytes;
+                    }
+                    const lastItemId = proposedItems.length > 0
+                        ? proposedItems[proposedItems.length - 1]!.id
+                        : candidate.items.length > 0
+                            ? candidate.items[candidate.items.length - 1]!.id
+                            : undefined;
+                    const envelope = buildReadAfterEnvelope(candidate, [], measured.count, lastItemId);
+                    const payloadItemBytes = envelope.ok && envelope.value.outcome === 'advanced'
+                        ? measured.totalItemBytes
+                        : 0;
+                    return serializedByteLength(envelope) + payloadItemBytes <= request.maxSerializedBytes;
+                };
                 const page = await transcript.readAfterClaudeExternalSessionTranscript({
                     source: validation.value.legacySource,
                     env,
@@ -794,17 +921,41 @@ export function createClaudeExternalSessionsContribution(params: Readonly<{
                     maxItems: request.maxItems,
                     signal: request.signal,
                     resultBudget: {
-                        fits(page) {
-                            const mapped = mapReadAfterPage(page);
-                            return mapped.ok
-                                && serializedByteLength(mapped) <= request.maxSerializedBytes;
+                        fits(candidate) {
+                            return fitsReadAfter(candidate);
+                        },
+                        fitsIncremental(candidate, proposedItems) {
+                            return fitsReadAfter(candidate, proposedItems);
                         },
                     },
                 });
                 const after = invocationFailure(request);
                 if (after) return after;
-                const mapped = mapReadAfterPage(page);
-                return serializedByteLength(mapped) <= request.maxSerializedBytes
+                if (page.readAfterOutcome) {
+                    const mapped = ok({ outcome: page.readAfterOutcome } as AgentExternalSessionsReadAfterTranscriptResult);
+                    return serializedByteLength(mapped) <= request.maxSerializedBytes
+                        ? mapped
+                        : createAgentExternalSessionsProducerOverflowFailure(
+                            'Claude transcript result byte budget cannot fit the page envelope.',
+                        );
+                }
+                const mappedItems = itemMeasurer.mapCachedItems(page.items);
+                if (mappedItems === null) {
+                    const mapped = ok({ outcome: 'read_failed' } as AgentExternalSessionsReadAfterTranscriptResult);
+                    return serializedByteLength(mapped) <= request.maxSerializedBytes
+                        ? mapped
+                        : createAgentExternalSessionsProducerOverflowFailure(
+                            'Claude transcript result byte budget cannot fit the page envelope.',
+                        );
+                }
+                const lastItemId = mappedItems.at(-1)?.id;
+                const mapped = buildReadAfterEnvelope(page, mappedItems, mappedItems.length, lastItemId);
+                const measured = itemMeasurer.measureArray(page.items);
+                const envelope = buildReadAfterEnvelope(page, [], mappedItems.length, lastItemId);
+                const payloadItemBytes = measured.valid && envelope.ok && envelope.value.outcome === 'advanced'
+                    ? measured.totalItemBytes
+                    : 0;
+                return serializedByteLength(envelope) + payloadItemBytes <= request.maxSerializedBytes
                     ? mapped
                     : createAgentExternalSessionsProducerOverflowFailure(
                         'Claude transcript result byte budget cannot fit the page envelope.',

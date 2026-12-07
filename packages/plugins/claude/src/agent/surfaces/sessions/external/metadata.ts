@@ -20,6 +20,11 @@ import type { ClaudeExternalSessionSource } from './source.js';
 
 const TITLE_SCAN_CHUNK_MAX_BYTES = 1024 * 1024;
 const TITLE_SCAN_CHUNK_MAX_ITEMS = 2_048;
+const HEAD_SCAN_INITIAL_MAX_BYTES = 16 * 1024;
+const HEAD_SCAN_INITIAL_MAX_ITEMS = 32;
+// Forward-scanner parity: a record that cannot complete within this allowance
+// fails the title read instead of being skipped.
+const TITLE_RECORD_MAX_BYTES = 8 * 1024 * 1024;
 
 export type ClaudeTitleIndexState = Readonly<{
     v: 2;
@@ -63,17 +68,21 @@ async function readClaudeTitlePage(
     offsetBytes: number,
     identity: ClaudeTranscriptIdentity,
     fileSystem: JsonlScannerFileSystem | undefined,
+    maxBytes = TITLE_SCAN_CHUNK_MAX_BYTES,
+    maxItems = TITLE_SCAN_CHUNK_MAX_ITEMS,
 ): ReturnType<typeof readJsonlFileForwardLines> {
     const readPage = () => readJsonlFileForwardLines({
         filePath,
         offsetBytes,
-        maxBytes: TITLE_SCAN_CHUNK_MAX_BYTES,
-        maxItems: TITLE_SCAN_CHUNK_MAX_ITEMS,
+        maxBytes,
+        maxItems,
+        chunkBytes: Math.min(64 * 1024, maxBytes),
+        maxOversizeLineBytes: TITLE_RECORD_MAX_BYTES,
         fileSystem,
     });
     // An explicit filesystem can describe a different source at the same path.
     if (fileSystem) return await readPage();
-    const key = JSON.stringify([filePath, identity, offsetBytes]);
+    const key = JSON.stringify([filePath, identity, offsetBytes, maxBytes, maxItems]);
     const pending = titlePagesInFlight.get(key);
     if (pending) return await pending;
     const started = readPage();
@@ -230,9 +239,6 @@ export function resolveClaudeTitle(accumulator: ClaudeTitleAccumulator): string 
         ?? accumulator.fallbackTitle;
 }
 
-// Forward-scanner parity: a record that cannot complete within this allowance
-// fails the title read instead of being skipped.
-const TITLE_RECORD_MAX_BYTES = 8 * 1024 * 1024;
 const TITLE_RECORD_NEEDLES = [Buffer.from('"custom-title"'), Buffer.from('"ai-title"')];
 const titleChunksInFlight = new Map<string, Promise<Buffer>>();
 
@@ -444,8 +450,17 @@ export async function readClaudeJsonlSessionTitleWithIndex(params: Readonly<{
             // The first user text and working directory come from the head.
             let head: ClaudeTitleAccumulator = Object.freeze({ customTitle: null, aiTitle: null, fallbackTitle: null });
             let headOffsetBytes = 0;
+            let headMaxBytes = HEAD_SCAN_INITIAL_MAX_BYTES;
+            let headMaxItems = HEAD_SCAN_INITIAL_MAX_ITEMS;
             headScan: while (headOffsetBytes < tail.verifiedThroughBytes && (head.fallbackTitle === null || cwd === null)) {
-                const page = await readClaudeTitlePage(params.filePath, headOffsetBytes, before, params.fileSystem);
+                const page = await readClaudeTitlePage(
+                    params.filePath,
+                    headOffsetBytes,
+                    before,
+                    params.fileSystem,
+                    headMaxBytes,
+                    headMaxItems,
+                );
                 for (const line of page.items) {
                     if (line.startOffsetBytes >= tail.verifiedThroughBytes) break headScan;
                     cwd ??= readWorkingDirectory(line.value);
@@ -458,6 +473,8 @@ export async function readClaudeJsonlSessionTitleWithIndex(params: Readonly<{
                 }
                 headOffsetBytes = page.nextOffsetBytes;
                 if (page.reachedEnd) break;
+                headMaxBytes = Math.min(TITLE_SCAN_CHUNK_MAX_BYTES, headMaxBytes * 4);
+                headMaxItems = Math.min(TITLE_SCAN_CHUNK_MAX_ITEMS, headMaxItems * 4);
             }
             accumulator = Object.freeze({
                 customTitle: tail.accumulator.customTitle,

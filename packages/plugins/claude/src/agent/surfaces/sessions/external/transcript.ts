@@ -189,15 +189,21 @@ function projectHistoricalLine(
         raw: { role: 'source_observation', content: parsed.data } }] };
 }
 
+export type ClaudeTranscriptResultBudgetPage = Readonly<{
+    items: readonly ClaudeSourceItem[];
+    nextCursor: string | null;
+    tailCursor?: string | null;
+    hasMore?: boolean;
+    truncated?: boolean;
+    diagnostics?: readonly AgentExternalSessionsReadAfterDiagnostic[];
+}>;
+
 export type ClaudeTranscriptResultBudget = Readonly<{
-    fits(page: Readonly<{
-        items: readonly ClaudeSourceItem[];
-        nextCursor: string | null;
-        tailCursor?: string | null;
-        hasMore?: boolean;
-        truncated?: boolean;
-        diagnostics?: readonly AgentExternalSessionsReadAfterDiagnostic[];
-    }>): boolean;
+    fits(page: ClaudeTranscriptResultBudgetPage): boolean;
+    fitsIncremental?(
+        page: ClaudeTranscriptResultBudgetPage,
+        proposedItems: readonly ClaudeSourceItem[],
+    ): boolean;
 }>;
 
 export class ClaudeTranscriptResultBudgetTooSmallError extends Error {
@@ -228,6 +234,22 @@ function selectClaudeExternalBranchLine(value: unknown, parentUuid: string | nul
     if (typeof row.uuid !== 'string' || !('parentUuid' in row)) return { selected: !conversation || parentUuid === undefined, parentUuid };
     if (parentUuid !== undefined && parentUuid !== row.uuid) return { selected: false, parentUuid };
     return { selected: true, parentUuid: typeof row.parentUuid === 'string' ? row.parentUuid : null };
+}
+
+function selectClaudeExternalBranchInMemory(
+    items: readonly Readonly<{ startOffsetBytes: number; value: unknown }>[],
+): Readonly<{ offsets: ReadonlySet<number> | null; partial: boolean }> {
+    const offsets = new Set<number>();
+    let parentUuid: string | null | undefined;
+    for (let index = items.length - 1; index >= 0; index -= 1) {
+        const line = items[index]!;
+        const selected = selectClaudeExternalBranchLine(line.value, parentUuid);
+        parentUuid = selected.parentUuid;
+        if (selected.selected) {
+            offsets.add(line.startOffsetBytes);
+        }
+    }
+    return { offsets: parentUuid === undefined ? null : offsets, partial: false };
 }
 
 /** Select native ancestry without persisting transcript bodies or a search index. */
@@ -1094,6 +1116,21 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
                                 ...forwardPageDiagnostics(candidate.diagnostics),
                             });
                         },
+                        ...(params.resultBudget.fitsIncremental
+                            ? {
+                                fitsIncremental(candidate, proposedItems) {
+                                    const hasMore = candidate.hasMore === true;
+                                    return params.resultBudget!.fitsIncremental!({
+                                        items: candidate.items,
+                                        nextCursor: hasMore ? candidate.nextCursor : null,
+                                        tailCursor,
+                                        hasMore,
+                                        ...(candidate.truncated ? { truncated: true } : {}),
+                                        ...forwardPageDiagnostics(candidate.diagnostics),
+                                    }, proposedItems);
+                                },
+                            }
+                            : {}),
                     },
                 }
                 : {}),
@@ -1187,7 +1224,7 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
     }
     const maxItems = Math.max(1, Math.trunc(params.maxItems));
     if (params.resultBudget || params.projection === 'terminal') {
-        const items: ClaudeSourceItem[] = [];
+        const reversedItems: ClaudeSourceItem[] = [];
         let nextEndOffsetBytes = page.items.length === 0
             ? page.nextEndOffsetBytes
             : endOffsetBytes;
@@ -1206,15 +1243,14 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
                 fileRelPath: resolved.fileRelPath,
                 lineStartOffsetBytes: line.startOffsetBytes,
                 lineValue: line.value,
-                maxItems: maxItems - items.length,
+                maxItems: maxItems - reversedItems.length,
             }, params.projection, selection.selected, params.includeMediaReferences);
             const mapped = projected.items;
-            if (items.length + mapped.length > maxItems) {
-                if (items.length === 0) throw new ClaudeTranscriptResultBudgetTooSmallError('transcript_item_count_budget');
+            if (reversedItems.length + mapped.length > maxItems) {
+                if (reversedItems.length === 0) throw new ClaudeTranscriptResultBudgetTooSmallError('transcript_item_count_budget');
                 stoppedBeforeOlderLine = true;
                 break;
             }
-            const proposedItems = [...mapped, ...items];
             const proposedNextEndOffsetBytes = line.startOffsetBytes;
             const proposedHasMore = index > 0 || !page.reachedStart;
             const proposedNextCursor = proposedHasMore
@@ -1227,29 +1263,36 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
                 : null;
             const proposedMalformed = includeMalformedJsonRecord(malformedJson, line);
             const proposedUnsupported = unsupportedRecordCount + (!line.malformed && projected.disposition === 'unsupported' ? 1 : 0);
-            const proposed = {
-                items: proposedItems,
-                nextCursor: proposedNextCursor,
-                tailCursor,
-                hasMore: proposedHasMore,
-                ...(cursorMismatch ? { truncated: true } : transcriptPageDiagnostics(
-                    withMalformedJsonDiagnostic(page.diagnostics, proposedMalformed), proposedUnsupported)),
-            };
-            if (params.resultBudget && !params.resultBudget.fits(proposed)) {
-                if (items.length === 0) {
-                    throw new ClaudeTranscriptResultBudgetTooSmallError(
-                        'transcript_item_byte_budget',
-                    );
+            if (params.resultBudget) {
+                const envelopeMeta = {
+                    nextCursor: proposedNextCursor,
+                    tailCursor,
+                    hasMore: proposedHasMore,
+                    ...(cursorMismatch ? { truncated: true } : transcriptPageDiagnostics(
+                        withMalformedJsonDiagnostic(page.diagnostics, proposedMalformed), proposedUnsupported)),
+                };
+                const fits = params.resultBudget.fitsIncremental
+                    ? params.resultBudget.fitsIncremental({ items: reversedItems, ...envelopeMeta }, mapped)
+                    : params.resultBudget.fits({ items: [...mapped, ...[...reversedItems].reverse()], ...envelopeMeta });
+                if (!fits) {
+                    if (reversedItems.length === 0) {
+                        throw new ClaudeTranscriptResultBudgetTooSmallError(
+                            'transcript_item_byte_budget',
+                        );
+                    }
+                    stoppedBeforeOlderLine = true;
+                    break;
                 }
-                stoppedBeforeOlderLine = true;
-                break;
             }
-            items.splice(0, items.length, ...proposedItems);
+            for (let mappedIndex = mapped.length - 1; mappedIndex >= 0; mappedIndex -= 1) {
+                reversedItems.push(mapped[mappedIndex]!);
+            }
             nextEndOffsetBytes = proposedNextEndOffsetBytes;
             branchParentUuid = selection.parentUuid;
             malformedJson = proposedMalformed;
             unsupportedRecordCount = proposedUnsupported;
         }
+        const items = reversedItems.reverse();
 
         const hasMore = stoppedBeforeOlderLine || !page.reachedStart;
         const nextCursor = hasMore
@@ -1434,9 +1477,16 @@ export async function readAfterClaudeExternalSessionTranscript(params: Readonly<
     // incomplete tail. It needs no historical branch walk. For new records,
     // walk from the current leaf only as far as this page and retain no prefix
     // decisions: already acknowledged ancestors cannot change its selection.
-    const branch = params.projection === 'terminal' || read.items.length === 0 ? { offsets: null, partial: false }
-        : await readClaudeExternalTranscriptBranch({ filePath: resolved.filePath, maxBytes: params.maxBytes, signal: params.signal,
-            range: { startOffsetBytes: read.items[0]!.startOffsetBytes, endOffsetBytes: read.nextOffsetBytes } });
+    const branch = params.projection === 'terminal' || read.items.length === 0
+        ? { offsets: null, partial: false }
+        : read.reachedEnd && read.nextOffsetBytes >= fileSize
+            ? selectClaudeExternalBranchInMemory(read.items)
+            : await readClaudeExternalTranscriptBranch({
+                filePath: resolved.filePath,
+                maxBytes: params.maxBytes,
+                signal: params.signal,
+                range: { startOffsetBytes: read.items[0]!.startOffsetBytes, endOffsetBytes: read.nextOffsetBytes },
+            });
     let activeReplId = decoded.v === 3 ? decoded.activeReplId : undefined;
     const correlateLine = (line: typeof read.items[number]) => branch.offsets?.has(line.startOffsetBytes) === false
         ? { row: line.value, activeReplId, scriptResultId: undefined }
@@ -1480,30 +1530,33 @@ export async function readAfterClaudeExternalSessionTranscript(params: Readonly<
                 }
                 break;
             }
-            const proposedItems = [...items, ...mapped];
             const proposedNextOffsetBytes = read.items[index + 1]?.startOffsetBytes
                 ?? read.nextOffsetBytes;
             const proposedMalformed = includeMalformedJsonRecord(malformedJson, line);
             const proposedDiagnostics = withMalformedJsonDiagnostic(read.diagnostics, proposedMalformed);
-            const proposed = {
-                items: proposedItems,
-                nextCursor: encodeForwardCursorEnvelopeProbe({
-                    fileRelPath: resolved.fileRelPath,
-                    offsetBytes: proposedNextOffsetBytes,
-                    sourceGeneration: forwardSourceGeneration,
-                    activeReplId: correlated.activeReplId,
-                }),
-                truncated: false,
-                hasMore: read.hitPageLimit || proposedNextOffsetBytes < read.nextOffsetBytes,
-                ...(proposedDiagnostics ? { diagnostics: proposedDiagnostics } : {}),
-            };
-            if (params.resultBudget && !params.resultBudget.fits(proposed)) {
-                if (items.length === 0) {
-                    throw new ClaudeTranscriptResultBudgetTooSmallError(
-                        'transcript_item_byte_budget',
-                    );
+            if (params.resultBudget) {
+                const envelopeMeta = {
+                    nextCursor: encodeForwardCursorEnvelopeProbe({
+                        fileRelPath: resolved.fileRelPath,
+                        offsetBytes: proposedNextOffsetBytes,
+                        sourceGeneration: forwardSourceGeneration,
+                        activeReplId: correlated.activeReplId,
+                    }),
+                    truncated: false,
+                    hasMore: read.hitPageLimit || proposedNextOffsetBytes < read.nextOffsetBytes,
+                    ...(proposedDiagnostics ? { diagnostics: proposedDiagnostics } : {}),
+                };
+                const fits = params.resultBudget.fitsIncremental
+                    ? params.resultBudget.fitsIncremental({ items, ...envelopeMeta }, mapped)
+                    : params.resultBudget.fits({ items: [...items, ...mapped], ...envelopeMeta });
+                if (!fits) {
+                    if (items.length === 0) {
+                        throw new ClaudeTranscriptResultBudgetTooSmallError(
+                            'transcript_item_byte_budget',
+                        );
+                    }
+                    break;
                 }
-                break;
             }
             if (projected.disposition === 'known_non_transcript') {
                 knownNonTranscriptPositions.push(line.startOffsetBytes);
@@ -1511,7 +1564,7 @@ export async function readAfterClaudeExternalSessionTranscript(params: Readonly<
                 unsupportedPositions.push(line.startOffsetBytes);
             }
             malformedJson = proposedMalformed;
-            items.splice(0, items.length, ...proposedItems);
+            if (mapped.length > 0) items.push(...mapped);
             nextOffsetBytes = proposedNextOffsetBytes;
             activeReplId = correlated.activeReplId;
         }

@@ -328,6 +328,43 @@ function buildMetadataCandidate(
   };
 }
 
+const METADATA_HYDRATION_CONCURRENCY = 16;
+
+async function prehydrateCandidates(params: Readonly<{
+  sessions: readonly DiscoveredClaudeJsonlSession[];
+  env: NodeJS.ProcessEnv;
+  readCandidateIndexState?: (
+    candidate: Readonly<{
+      remoteSessionId: string;
+      projectId: string;
+    }>,
+  ) => unknown;
+  signal?: AbortSignal;
+}>): Promise<ReadonlyMap<DiscoveredClaudeJsonlSession, ClaudeExternalSessionCandidate>> {
+  const hydrated = new Map<DiscoveredClaudeJsonlSession, ClaudeExternalSessionCandidate>();
+  if (params.sessions.length === 0) return hydrated;
+  let nextIndex = 0;
+  const workerCount = Math.min(METADATA_HYDRATION_CONCURRENCY, params.sessions.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (nextIndex < params.sessions.length) {
+      throwIfAborted(params.signal);
+      const session = params.sessions[nextIndex]!;
+      nextIndex += 1;
+      const candidate = await buildCandidate({
+        session,
+        env: params.env,
+        includeTitle: true,
+        ...(params.readCandidateIndexState
+          ? { readCandidateIndexState: params.readCandidateIndexState }
+          : {}),
+        ...(params.signal ? { signal: params.signal } : {}),
+      });
+      hydrated.set(session, candidate);
+    }
+  }));
+  return hydrated;
+}
+
 /**
  * A title is optional enrichment of a row the current source chunk already
  * selected. Admit the identifier-only row against the real response budget
@@ -342,6 +379,7 @@ async function buildCandidateForSelectedRow(
     nextCursor: string | null;
     searchIncomplete?: boolean;
     resultBudget?: ClaudeCandidateResultBudget;
+    prehydrated?: ClaudeExternalSessionCandidate;
     readCandidateIndexState?: (
       candidate: Readonly<{
         remoteSessionId: string;
@@ -371,7 +409,7 @@ async function buildCandidateForSelectedRow(
   ) {
     return { candidate: identifierOnly, fits: false };
   }
-  const enriched = await buildCandidate({
+  const enriched = params.prehydrated ?? await buildCandidate({
     session: params.session,
     env: params.env,
     includeTitle: true,
@@ -500,6 +538,16 @@ export async function listClaudeExternalSessionCandidates(
         );
       }
       const pageSessions = exactFilenameMatches.slice(offset, offset + limit);
+      const exactPrehydrated = pageSessions.length > 1
+        ? await prehydrateCandidates({
+            sessions: pageSessions,
+            env: params.env,
+            ...(params.readCandidateIndexState
+              ? { readCandidateIndexState: params.readCandidateIndexState }
+              : {}),
+            ...(params.signal ? { signal: params.signal } : {}),
+          })
+        : null;
       const page: ClaudeExternalSessionCandidate[] = [];
       for (let index = 0; index < pageSessions.length; index += 1) {
         const session = pageSessions[index];
@@ -516,12 +564,14 @@ export async function listClaudeExternalSessionCandidates(
                 search,
               })
             : null;
+        const prehydrated = exactPrehydrated?.get(session);
         const selected = await buildCandidateForSelectedRow({
           session,
           env: params.env,
           page,
           nextCursor: candidateCursor,
           ...(params.resultBudget ? { resultBudget: params.resultBudget } : {}),
+          ...(prehydrated ? { prehydrated } : {}),
           ...(params.readCandidateIndexState
             ? { readCandidateIndexState: params.readCandidateIndexState }
             : {}),
@@ -668,6 +718,25 @@ export async function listClaudeExternalSessionCandidates(
   let previousSourceGeneration = traversed.sourceGeneration;
   let fileStartedAtMs: number | undefined;
   let longestFileDurationMs = 0;
+  const sessionsToHydrate = search.searchTarget === 'content'
+    ? []
+    : !searchTerm
+      ? (!params.logFacts && params.includeTitles !== false ? traversed.entries : [])
+      : search.searchMode === 'fast'
+        ? traversed.entries.filter((session) =>
+            `${session.remoteSessionId} ${session.projectId}`.toLowerCase().includes(searchTerm),
+          )
+        : traversed.entries;
+  const prehydratedCandidates = sessionsToHydrate.length > 1
+    ? await prehydrateCandidates({
+        sessions: sessionsToHydrate,
+        env: params.env,
+        ...(params.readCandidateIndexState
+          ? { readCandidateIndexState: params.readCandidateIndexState }
+          : {}),
+        ...(params.signal ? { signal: params.signal } : {}),
+      })
+    : null;
 
   for (let traversalIndex = 0; traversalIndex < traversed.entries.length; traversalIndex += 1) {
     const session = traversed.entries[traversalIndex];
@@ -852,7 +921,7 @@ export async function listClaudeExternalSessionCandidates(
       candidate = buildMetadataCandidate({ session, env: params.env });
       needsSelectedRowTitle = true;
     } else {
-      candidate = await buildCandidate({
+      candidate = prehydratedCandidates?.get(session) ?? await buildCandidate({
         session,
         env: params.env,
         includeTitle: true,
@@ -939,6 +1008,7 @@ export async function listClaudeExternalSessionCandidates(
     }
 
     if (needsSelectedRowTitle) {
+      const prehydrated = prehydratedCandidates?.get(session);
       const selected = await buildCandidateForSelectedRow({
         session,
         env: params.env,
@@ -946,6 +1016,7 @@ export async function listClaudeExternalSessionCandidates(
         nextCursor: cursorAfter,
         ...(searchIncomplete !== undefined ? { searchIncomplete } : {}),
         ...(params.resultBudget ? { resultBudget: params.resultBudget } : {}),
+        ...(prehydrated ? { prehydrated } : {}),
         ...(params.readCandidateIndexState
           ? { readCandidateIndexState: params.readCandidateIndexState }
           : {}),

@@ -6,11 +6,13 @@ import {
   isMatchingCodexRolloutIdentity,
   readCodexPhysicalRolloutId,
   readCodexSessionMetaFromRollout,
+  readCodexSessionMetaWithStatsFromRollout,
   selectCodexRolloutDirectoryFiles,
   type CodexSessionMetaCache,
   type CodexSessionMetaPayload,
 } from './indexData.js';
 import {
+  mapCodexExternalSessionWorkWithConcurrency,
   throwIfCodexExternalSessionInvocationStopped,
   type CodexExternalSessionInvocationBounds,
 } from '../../surfaces/sessions/external/invocationBounds.js';
@@ -602,13 +604,22 @@ export async function inventoryCodexRootSessionRolloutFiles(params: Readonly<{
     const fileRelPath = entry.fileRelPath;
     let metadata = knownMetadata;
     await preparation?.authorize(full);
-    const sessionMeta = entry.facts?.sessionMeta ?? await readCodexSessionMetaFromRollout(full, nativeBounds);
+    let sessionMeta: CodexSessionMetaPayload | null;
+    let readStats: Stats | null = null;
+    if (entry.facts?.sessionMeta) {
+      sessionMeta = entry.facts.sessionMeta;
+      readStats = entry.facts.metadata;
+    } else {
+      const metaResult = await readCodexSessionMetaWithStatsFromRollout(full, nativeBounds);
+      sessionMeta = metaResult.sessionMeta;
+      readStats = metaResult.metadata;
+    }
     throwIfCodexExternalSessionInvocationStopped(nativeBounds);
     const sessionId = readNonEmptySessionId(sessionMeta?.id);
     const metadataRootSessionId = readNonEmptySessionId(sessionMeta?.session_id);
     const matchingIds = matchingRolloutSessionIds(full, sessionMeta, inventoryIds, 'root_session_family', entry.filename);
     try {
-      const current = entry.facts?.metadata ?? await stat(full);
+      const current = entry.facts?.metadata ?? readStats ?? await stat(full);
       // Null/incomplete heads are retried; complete facts belong only to the
       // live observation demand and invalidate on named writes or topology.
       if (sessionMeta) entry.facts = { sessionMeta, metadata: current };
@@ -750,21 +761,150 @@ export async function inventoryCodexRootSessionRolloutFiles(params: Readonly<{
   };
 
   if (requestedIds.size > 0 && !progress?.complete) {
-    const scan = async () => {
+    if (preparation) {
+      const scan = async () => {
+        // Preserve active-before-archived discovery and its cancellation boundary.
+        await walk(join(params.codexHome, 'sessions'), 0);
+        await walk(join(params.codexHome, 'archived_sessions'), 0);
+        deferredHeads.sort((left, right) => left.fromName! - right.fromName!);
+        for (const entry of deferredHeads) {
+          throwIfCodexExternalSessionInvocationStopped(nativeBounds);
+          if (entry.fromName! > familyLastWriteMs + ROOT_SESSION_FAMILY_FILENAME_TIMEZONE_WINDOW_MS + ROOT_SESSION_FAMILY_CLOCK_SKEW_MS) break;
+          await classifyHead(entry, null);
+        }
+        if (progress) progress.complete = true;
+        return true;
+      };
+      await preparation.control.prepare(scan);
+    } else {
+      const discoveryConcurrency = 16;
+      const collectTree = async (rootDir: string) => {
+        const immediateHeads: Array<Readonly<{
+          entry: RolloutInventoryEntry;
+          metadata: Readonly<{ birthtimeMs: number; mtimeMs: number }> | null;
+        }>> = [];
+        const sequentialHeads: Array<Readonly<{
+          entry: RolloutInventoryEntry;
+          metadata: Readonly<{ birthtimeMs: number; mtimeMs: number }> | null;
+        }>> = [];
+        const namelessFiles: RolloutInventoryEntry[] = [];
+        let currentDirs: string[] = [rootDir];
+        for (let depth = 0; depth <= 10 && currentDirs.length > 0; depth += 1) {
+          const nextDirs: string[] = [];
+          const dirEntriesList = await mapCodexExternalSessionWorkWithConcurrency(
+            currentDirs,
+            discoveryConcurrency,
+            async (dir) => {
+              try {
+                const entries = params.observationInventory
+                  ? await params.observationInventory.readDirectory(params.codexHome, dir)
+                  : await readRolloutInventoryDirectory(params.codexHome, dir);
+                visitedDirectories.add(dir);
+                return entries;
+              } catch (error) {
+                throwIfCodexExternalSessionInvocationStopped(params);
+                const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+                if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
+                return null;
+              }
+            },
+            nativeBounds,
+          );
+          for (const entries of dirEntriesList) {
+            if (!entries) continue;
+            for (const entry of entries) {
+              const full = entry.filePath;
+              const fileRelPath = entry.fileRelPath;
+              if (entry.kind === 'directory') {
+                if (!endsBeforeRequestedStart(fileRelPath)) nextDirs.push(full);
+                continue;
+              }
+              if (entry.kind !== 'file') continue;
+              if (entry.facts && entry.matches?.requested === requestedIdentity) {
+                const { file, ids } = entry.matches;
+                if (file) {
+                  familyLastWriteMs = Math.max(familyLastWriteMs, file.mtimeMs);
+                  for (const id of ids) filesByRootSessionId.get(id)?.push(file);
+                }
+                continue;
+              }
+              if (entry.fromName === undefined) entry.fromName = parseRolloutTimestampFromFilename(full);
+              if (entry.filename === undefined) entry.filename = parseCodexRolloutFilename(full);
+              if (earliestRequestedStartMs !== null) {
+                const fromName = entry.fromName;
+                if (
+                  fromName !== null
+                  && fromName < earliestRequestedStartMs - ROOT_SESSION_FAMILY_FILENAME_TIMEZONE_WINDOW_MS
+                ) {
+                  continue;
+                }
+                if (fromName === null) {
+                  namelessFiles.push(entry);
+                  continue;
+                }
+              }
+              if (deferUnreadHeads && !entry.facts && entry.fromName !== null && !entry.filename?.turnId
+                && matchingRolloutSessionIds(full, null, inventoryIds, 'root_session_family', entry.filename).length === 0) {
+                deferredHeads.push(entry);
+                continue;
+              }
+              immediateHeads.push({ entry, metadata: null });
+            }
+          }
+          currentDirs = nextDirs;
+        }
+        if (namelessFiles.length > 0 && earliestRequestedStartMs !== null) {
+          for (const entry of namelessFiles) {
+            throwIfCodexExternalSessionInvocationStopped(nativeBounds);
+            try {
+              const metadata = await stat(entry.filePath);
+              const createdAtMs = (Number.isFinite(metadata.birthtimeMs) && metadata.birthtimeMs > 0)
+                ? metadata.birthtimeMs
+                : metadata.mtimeMs;
+              if (createdAtMs < earliestRequestedStartMs - ROOT_SESSION_FAMILY_CLOCK_SKEW_MS) continue;
+              sequentialHeads.push({ entry, metadata });
+            } catch {
+              throwIfCodexExternalSessionInvocationStopped(params);
+            }
+          }
+        }
+        return { immediateHeads, sequentialHeads };
+      };
       // Preserve active-before-archived discovery and its cancellation boundary.
-      await walk(join(params.codexHome, 'sessions'), 0);
-      await walk(join(params.codexHome, 'archived_sessions'), 0);
-      deferredHeads.sort((left, right) => left.fromName! - right.fromName!);
-      for (const entry of deferredHeads) {
+      const sessionTree = await collectTree(join(params.codexHome, 'sessions'));
+      const archivedTree = await collectTree(join(params.codexHome, 'archived_sessions'));
+      for (const { entry, metadata } of [...sessionTree.sequentialHeads, ...archivedTree.sequentialHeads]) {
         throwIfCodexExternalSessionInvocationStopped(nativeBounds);
-        if (entry.fromName! > familyLastWriteMs + ROOT_SESSION_FAMILY_FILENAME_TIMEZONE_WINDOW_MS + ROOT_SESSION_FAMILY_CLOCK_SKEW_MS) break;
-        await classifyHead(entry, null);
+        await classifyHead(entry, metadata);
       }
-      if (progress) progress.complete = true;
-      return true;
-    };
-    if (preparation) await preparation.control.prepare(scan);
-    else await scan();
+      const allImmediateHeads = [...sessionTree.immediateHeads, ...archivedTree.immediateHeads];
+      if (allImmediateHeads.length > 0) {
+        await mapCodexExternalSessionWorkWithConcurrency(
+          allImmediateHeads,
+          discoveryConcurrency,
+          async ({ entry, metadata }) => { await classifyHead(entry, metadata); },
+          nativeBounds,
+        );
+      }
+      deferredHeads.sort((left, right) => left.fromName! - right.fromName!);
+      let deferredIndex = 0;
+      while (deferredIndex < deferredHeads.length) {
+        throwIfCodexExternalSessionInvocationStopped(nativeBounds);
+        const cutoffMs = familyLastWriteMs + ROOT_SESSION_FAMILY_FILENAME_TIMEZONE_WINDOW_MS + ROOT_SESSION_FAMILY_CLOCK_SKEW_MS;
+        const wave: RolloutInventoryEntry[] = [];
+        while (deferredIndex < deferredHeads.length && deferredHeads[deferredIndex]!.fromName! <= cutoffMs) {
+          wave.push(deferredHeads[deferredIndex]!);
+          deferredIndex += 1;
+        }
+        if (wave.length === 0) break;
+        await mapCodexExternalSessionWorkWithConcurrency(
+          wave,
+          discoveryConcurrency,
+          async (entry) => { await classifyHead(entry, null); },
+          nativeBounds,
+        );
+      }
+    }
   }
   params.observationInventory?.retainDirectories(visitedDirectories);
   throwIfCodexExternalSessionInvocationStopped(params);

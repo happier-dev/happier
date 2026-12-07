@@ -3,6 +3,7 @@ import {
     openSync,
     readSync,
     type Dirent,
+    type Stats,
 } from 'node:fs';
 import { open, readdir, realpath, stat } from 'node:fs/promises';
 import { basename, join, posix, win32 } from 'node:path';
@@ -422,18 +423,23 @@ function sessionMetaFileVersion(metadata: Readonly<{ dev: number; ino: number; b
     return `${metadata.dev}:${metadata.ino}:${metadata.birthtimeMs}:${metadata.size}:${metadata.mtimeMs}:${metadata.ctimeMs}`;
 }
 
-export async function readCodexSessionMetaFromRollout(
+export async function readCodexSessionMetaWithStatsFromRollout(
     filePath: string,
     bounds: CodexExternalSessionInvocationBounds = {},
-): Promise<CodexSessionMetaPayload | null> {
+): Promise<Readonly<{ sessionMeta: CodexSessionMetaPayload | null; metadata: Stats | null }>> {
     throwIfCodexExternalSessionInvocationStopped(bounds);
-    if (bounds.preparation) return await bounds.preparation.readSessionIdentity(filePath,
-        () => readCodexSessionMetaFromRollout(filePath, { ...bounds, preparation: undefined }));
+    if (bounds.preparation) {
+        const sessionMeta = await bounds.preparation.readSessionIdentity(filePath,
+            () => readCodexSessionMetaFromRollout(filePath, { ...bounds, preparation: undefined }));
+        return { sessionMeta, metadata: null };
+    }
     try {
         const current = await stat(filePath);
         throwIfCodexExternalSessionInvocationStopped(bounds);
         const remembered = bounds.sessionMetaCache?.get(filePath);
-        if (remembered?.fileVersion === sessionMetaFileVersion(current)) return remembered.sessionMeta;
+        if (remembered?.fileVersion === sessionMetaFileVersion(current)) {
+            return { sessionMeta: remembered.sessionMeta, metadata: current };
+        }
         const fh = await open(filePath, 'r');
         try {
             throwIfCodexExternalSessionInvocationStopped(bounds);
@@ -447,15 +453,22 @@ export async function readCodexSessionMetaFromRollout(
             } else {
                 bounds.sessionMetaCache?.delete(filePath);
             }
-            return sessionMeta;
+            return { sessionMeta, metadata };
         } finally {
             await fh.close();
         }
     } catch {
         throwIfCodexExternalSessionInvocationStopped(bounds);
         bounds.sessionMetaCache?.delete(filePath);
-        return null;
+        return { sessionMeta: null, metadata: null };
     }
+}
+
+export async function readCodexSessionMetaFromRollout(
+    filePath: string,
+    bounds: CodexExternalSessionInvocationBounds = {},
+): Promise<CodexSessionMetaPayload | null> {
+    return (await readCodexSessionMetaWithStatsFromRollout(filePath, bounds)).sessionMeta;
 }
 
 export function readCodexSessionMetaFromRolloutSync(
