@@ -1826,20 +1826,8 @@ async function bindingsForThreadObservation(input: Readonly<{
     assertCurrentConnection({ connection: connection.value, source: input.source, observation: shell });
     const spawned = await context.services.actions.execute('session.spawn_new', projectSessionSpawnNewActionInputV2(spawnInput), { signal: context.signal });
     assertNotAborted(context.signal);
-    if (isPluginActionApprovalRequestCreated(spawned) || spawned.type === 'pending') {
-      throw pluginError('channels_thread_spawn_unsettled', 'The thread Session has not settled; retry the same creation key.', true);
-    }
-    if (spawned.type === 'error') {
-      const reason = spawned.code === 'update_required' ? spawned.details.reason
-        : spawned.code === 'session_team_credential_binding_rejected' ? spawned.reason
-        : spawned.launchError?.code ?? spawned.incompatibleTarget?.reason;
-      const failure = new PluginError({ code: 'channels_thread_spawn_failed',
-        message: 'The Session owner refused thread creation.', retryable: spawned.retryable,
-        // Keep only typed codes: launch messages may contain private content.
-        details: { sessionSpawnCode: spawned.code, ...(reason ? { sessionSpawnReason: reason } : {}) } });
-      // Direct recovery Actions do not pass through a background supervisor.
-      context.services.logger.warn('[Channels] thread Session creation refused', { ...classifySupervisorFailure(failure) });
-      throw failure;
+    if (isPluginActionApprovalRequestCreated(spawned) || spawned.type !== 'success') {
+      throw reportChannelSessionSpawnRefusal(context, spawned);
     }
     // Both creation and rejoin require the Session owner's persisted birth fact.
     const birth = isJsonRecord(spawned) ? own(spawned, 'attestedContext') : undefined;
@@ -3055,6 +3043,32 @@ async function admitNewSessionInitialPrompt(input: Readonly<{
   return { ready: result.status === 'rejected' };
 }
 
+/**
+ * Reports one Channels-originated `session.spawn_new` non-success, for thread
+ * birth and `/new` rotation alike. A rotation can retry silently for hours, so
+ * the Session owner's typed codes are logged on every attempt; launch messages
+ * may contain private content and are never kept.
+ */
+function reportChannelSessionSpawnRefusal(
+  context: PluginInvocationContext,
+  spawned: Exclude<PluginActionResultById['session.spawn_new'], { type: 'success' }> | ActionApprovalRequestCreatedResult,
+): PluginError {
+  let failure: PluginError;
+  if (isPluginActionApprovalRequestCreated(spawned) || spawned.type === 'pending') {
+    failure = pluginError('channels_thread_spawn_unsettled', 'The Channels Session has not settled; retry the same creation key.', true);
+  } else {
+    const reason = spawned.code === 'update_required' ? spawned.details.reason
+      : spawned.code === 'session_team_credential_binding_rejected' ? spawned.reason
+      : spawned.launchError?.code ?? spawned.incompatibleTarget?.reason;
+    failure = new PluginError({ code: 'channels_thread_spawn_failed',
+      message: 'The Session owner refused Channels Session creation.', retryable: spawned.retryable,
+      details: { sessionSpawnCode: spawned.code, ...(reason ? { sessionSpawnReason: reason } : {}) } });
+  }
+  // Direct recovery Actions and rotations do not pass through a background supervisor log.
+  context.services.logger.warn('[Channels] thread Session creation refused', { ...classifySupervisorFailure(failure) });
+  return failure;
+}
+
 async function dispatchNewSessionRotation(input: Readonly<{
   context: PluginInvocationContext;
   source: IngressExecutionSource;
@@ -3115,12 +3129,11 @@ async function dispatchNewSessionRotation(input: Readonly<{
     { signal: input.context.signal },
   );
   assertNotAborted(input.context.signal);
-  // A policy deferral means no Session was spawned for this occurrence, so the
-  // rotation stays unsettled and its checkpoint does not advance.
-  if (isPluginActionApprovalRequestCreated(spawned)) return 'unsettled';
-  if (spawned.type === 'pending') return 'unsettled';
-  if (spawned.type === 'error') {
-    if (spawned.retryable) return 'unsettled';
+  // A policy deferral or retryable refusal means no Session was spawned for
+  // this occurrence, so the rotation stays unsettled and its checkpoint does
+  // not advance.
+  if (isPluginActionApprovalRequestCreated(spawned) || spawned.type !== 'success') {
+    if (reportChannelSessionSpawnRefusal(input.context, spawned).retryable) return 'unsettled';
     return await settleNewSessionTerminal({
       context: input.context,
       obligation: input.obligation,

@@ -8594,6 +8594,29 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
     expect(responseCustody).toBeUndefined();
   });
 
+  it.each([
+    { spawned: { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' },
+      cause: { code: 'channels_thread_spawn_unsettled', retryable: true } },
+    { spawned: { type: 'error', code: 'spawn_failed', retryable: true,
+      launchError: { kind: 'launch_error', code: 'SPAWN_VALIDATION_FAILED', message: 'private-message secret-token' } },
+    cause: { code: 'channels_thread_spawn_failed', retryable: true,
+      sessionSpawnCode: 'spawn_failed', sessionSpawnReason: 'SPAWN_VALIDATION_FAILED' } },
+  ])('logs the Session owner\'s typed cause when a /new rotation stays unsettled ($cause.code)', async ({ spawned, cause }) => {
+    const harness = createIngressHarness({
+      execute: async (actionId) => {
+        if (actionId !== 'session.spawn_new') throw new Error(`Unexpected Action ${actionId}.`);
+        return spawned;
+      },
+    });
+    setBindingNewSessionEnabled(harness.rows);
+    const warn = vi.spyOn(harness.context.services.logger, 'warn');
+    await expect(ingestConversationProviderObservationForInvocation(observation({
+      messageRevision: 'edit:1', occurrenceId: 'telegram:update:9101', messageText: '/new first',
+    }), harness.context)).rejects.toMatchObject({ code: 'channels_ingress_admission_unsettled', retryable: true });
+    expect(warn).toHaveBeenCalledWith('[Channels] thread Session creation refused', cause);
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/private-message|secret-token/);
+  });
+
   it('does not overwrite a concurrently superseded target after /new creation and baseline', async () => {
     let superseded = false;
     let harness!: ReturnType<typeof createIngressHarness>;
