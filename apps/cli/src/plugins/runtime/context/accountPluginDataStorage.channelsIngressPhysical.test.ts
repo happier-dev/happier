@@ -77,6 +77,7 @@ type CurrentChannelsSources = Readonly<{
         context: PluginInvocationContext,
     ) => Promise<void>;
     poll: (input: Readonly<{ connectionId: string; waitMs: number }>, context: PluginInvocationContext) => Promise<unknown>;
+    nextDue: (context: PluginInvocationContext) => Promise<number | undefined>;
 }>;
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -105,8 +106,9 @@ async function loadCurrentChannelsSources(): Promise<CurrentChannelsSources> {
     const createCurrentConnectionFixture = fixtureNamespace.createCurrentConversationConnectionFixture;
     const ingest = ingressNamespace.ingestConversationProviderObservationForInvocation;
     const poll = ingressNamespace.runConversationCheckpointedPollForInvocation;
+    const nextDue = ingressNamespace.readNextConversationIngressDueAtForInvocation;
     if (typeof createCurrentConnectionFixture !== 'function' || typeof ingest !== 'function'
-        || typeof poll !== 'function') {
+        || typeof poll !== 'function' || typeof nextDue !== 'function') {
         throw new Error('Expected the current Channels ingress fixtures and handler.');
     }
     // Source daemon admission reads the published catalog declaration, while
@@ -138,6 +140,7 @@ async function loadCurrentChannelsSources(): Promise<CurrentChannelsSources> {
         createCurrentConnectionFixture: createCurrentConnectionFixture as (input: unknown) => unknown,
         ingest: ingest as CurrentChannelsSources['ingest'],
         poll: poll as CurrentChannelsSources['poll'],
+        nextDue: nextDue as CurrentChannelsSources['nextDue'],
     });
 }
 
@@ -489,6 +492,47 @@ describe('Channels C3 physical E2EE ingress batches', () => {
         }])).rejects.toMatchObject({ code: 'plugin_collection_invalid_value' });
         expect(boundary.capturedMutationRequests).toHaveLength(beforeInvalidWrite);
 
-
+        if (kind === 'fullText') {
+            // Exercise the real Account codec and HTTP adapter with one full
+            // foreign page before the first locally placed obligation.
+            const fixture = createCurrentConnection(channels.createCurrentConnectionFixture);
+            const fixturePayload = jsonRecord(fixture.payload);
+            const origin = jsonRecord(fixturePayload.transportOrigin);
+            const obligation = jsonRecord(member.value);
+            const payload = jsonRecord(obligation.payload);
+            for (let offset = 0; offset < obligations.length; offset += INGRESS_PREPARATION_OPERATION_LIMIT) {
+                await collection.batch(obligations.slice(offset, offset + INGRESS_PREPARATION_OPERATION_LIMIT).map(row => ({
+                    kind: 'delete' as const, rowId: row.rowId, expectedRevision: row.revision,
+                })));
+            }
+            const seedRows = Array.from({ length: 201 }, (_, index) => {
+                const foreign = index < 200;
+                const connectionId = `physical-due-connection-${String(index).padStart(3, '0')}`;
+                return [{ ...fixture, id: connectionId, 'connection-id': connectionId,
+                    payload: { ...fixturePayload, transportOrigin: { ...origin,
+                        machineId: foreign ? 'foreign-machine' : 'machine-1' } } },
+                { ...obligation, id: String(index).padStart(43, '0'),
+                    'connection-id': connectionId, terminal: false, attention: false, 'due-at': foreign ? 1_100 : 1_750,
+                    payload: { ...payload, lifecycle: { phase: 'ready', attemptCount: 0, dueAt: foreign ? 1_100 : 1_750 },
+                        disposition: null, nonAdmission: null } }];
+            }).flat();
+            for (let offset = 0; offset < seedRows.length; offset += INGRESS_PREPARATION_OPERATION_LIMIT) {
+                await collection.batch(seedRows.slice(offset, offset + INGRESS_PREPARATION_OPERATION_LIMIT).map(value => ({
+                    kind: 'put' as const, value, expectedRevision: 'absent' as const,
+                })));
+            }
+            const readsBefore = boundary.capturedReadPaths.length;
+            const queriesBefore = boundary.capturedQueryRequests.length;
+            const dueContext: PluginInvocationContext = { ...context, services: { ...context.services,
+                actions: { getCurrentExecutionRouting: async () => ({ serverIdentityId: 'srv_account_one',
+                    machineId: 'machine-1', pluginId: CHANNELS_PLUGIN_ID }) },
+            } as PluginServices };
+            const nextDue = await channels.nextDue(dueContext);
+            const queries = boundary.capturedQueryRequests.slice(queriesBefore);
+            const connectionQueries = queries.filter(request => request.indexId === 'by-kind');
+            expect(connectionQueries.map(request => request.prefixes?.length)).toEqual([200, 1]);
+            expect(boundary.capturedReadPaths.length - readsBefore).toBe(queries.length);
+            expect(nextDue).toBe(1_750);
+        }
     });
 });

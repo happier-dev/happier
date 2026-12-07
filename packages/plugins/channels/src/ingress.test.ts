@@ -3039,8 +3039,10 @@ describe('Conversation provider observation ingress', () => {
       harness.rows.set(foreignConnection.id, stateRow(foreignConnection));
       const foreignRows: StoredStateRow[] = [];
       for (let index = 0; index < PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1; index += 1) {
+        const connectionId = index === 0 ? foreignConnection.id : `${foreignConnection.id}-${index}`;
+        harness.rows.set(connectionId, stateRow({ ...foreignConnection, id: connectionId, 'connection-id': connectionId }));
         const payload = record(owned.value.payload);
-        const value = { ...owned.value, id: `foreign-obligation-${index}`, 'connection-id': foreignConnection.id, 'due-at': 1_100,
+        const value = { ...owned.value, id: `foreign-obligation-${index}`, 'connection-id': connectionId, 'due-at': 1_100,
           payload: { ...payload, lifecycle: { ...record(payload.lifecycle), dueAt: 1_100 } } };
         const row = stateRow(value);
         foreignRows.push(row);
@@ -3048,16 +3050,18 @@ describe('Conversation provider observation ingress', () => {
       }
       vi.setSystemTime(1_500);
       const connectionReads = vi.spyOn(harness.context.services.storage.account!.collection(CHANNEL_STATE_COLLECTION), 'get');
+      const connectionQueries = vi.spyOn(harness.context.services.storage.account!.collection(CHANNEL_STATE_COLLECTION), 'query');
       vi.spyOn(harness.context.services.actions!, 'getCurrentExecutionRouting');
       const placementReads = vi.mocked(harness.context.services.actions!.getCurrentExecutionRouting!);
       await expect(readNextConversationIngressDueAtForInvocation(harness.context)).resolves.toBe(1_750);
-      expect(connectionReads.mock.calls.filter(([id]) => id === 'connection-1' || id === foreignConnection.id)).toHaveLength(2);
-      expect(placementReads).toHaveBeenCalledTimes(2);
+      expect(connectionReads).not.toHaveBeenCalled();
+      expect(connectionQueries.mock.calls.filter(([request]) => request.index === CHANNEL_STATE_INDEX_ID.byKind)).toHaveLength(2);
+      expect(placementReads).toHaveBeenCalledTimes(PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 + 1);
       connectionReads.mockClear();
       placementReads.mockClear();
       await expect(runConversationIngressDueWorkForInvocation({ limit: 1 }, harness.context)).resolves.toBe(0);
-      expect(connectionReads.mock.calls.filter(([id]) => id === foreignConnection.id)).toHaveLength(1);
-      expect(placementReads).toHaveBeenCalledTimes(1);
+      expect(connectionReads.mock.calls.filter(([id]) => id === foreignConnection.id)).toHaveLength(0);
+      expect(placementReads).toHaveBeenCalledTimes(PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1);
       vi.setSystemTime(1_750);
       await expect(runConversationIngressDueWorkForInvocation({ limit: 1 }, harness.context)).resolves.toBe(1);
       expect(harness.send).toHaveBeenCalledOnce();
@@ -3074,7 +3078,7 @@ describe('Conversation provider observation ingress', () => {
       connectionReads.mockClear();
       placementReads.mockClear();
       await expect(readNextConversationIngressDueAtForInvocation(harness.context)).resolves.toBe(1_100);
-      expect(connectionReads.mock.calls.filter(([id]) => id === foreignConnection.id)).toHaveLength(1);
+      expect(connectionReads.mock.calls.filter(([id]) => id === foreignConnection.id)).toHaveLength(0);
       expect(placementReads).toHaveBeenCalledTimes(1);
     } finally { vi.useRealTimers(); }
   });

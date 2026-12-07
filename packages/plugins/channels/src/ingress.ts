@@ -5301,18 +5301,38 @@ async function* readPlacedConversationIngressDueWork(
       limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
       ...(cursor === undefined ? {} : { cursor }),
     }, { signal: context.signal });
-    for (const raw of page.rows) {
+    const obligations = page.rows.flatMap(raw => {
       const obligation = asIngressObligation(readStateRow(raw) ?? null);
-      if (obligation === undefined || obligation.value.terminal) continue;
+      if (obligation === undefined || obligation.value.terminal) return [];
       if (input.heldBotId !== undefined) {
-        if (obligation.value.payload.lifecycle.phase !== 'heldForBotPause') continue;
+        if (obligation.value.payload.lifecycle.phase !== 'heldForBotPause') return [];
       } else {
         const dueAt = obligation.value.payload.lifecycle.dueAt;
-        if (dueAt === null || input.upper !== undefined && dueAt > input.upper) continue;
+        if (dueAt === null || input.upper !== undefined && dueAt > input.upper) return [];
       }
+      return [obligation];
+    });
+    // Each due page supplies at most one page of distinct connection IDs.
+    // Select those exact rows together; placement is still evaluated lazily
+    // below, so finding the next wake does not inspect unused candidates.
+    const connectionIds = [...new Set(obligations.map(obligation => obligation.value['connection-id']))]
+      .filter(id => !placedConnections.has(id));
+    const pageConnections = new Map<string, ReturnType<typeof asConnection>>();
+    if (connectionIds.length > 0) {
+      const connections = await collection.query({
+        index: CHANNEL_STATE_INDEX_ID.byKind,
+        prefixes: connectionIds.map(id => [CHANNEL_STATE_RECORD_KIND.connection, id]),
+        order: 'asc', limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+      }, { signal: context.signal });
+      for (const raw of connections.rows) {
+        const connection = asConnection(readStateRow(raw) ?? null);
+        if (connection !== undefined) pageConnections.set(connection.value.id, connection);
+      }
+    }
+    for (const obligation of obligations) {
       const connectionId = obligation.value['connection-id'];
       if (!placedConnections.has(connectionId)) {
-        const connection = asConnection(readStateRow(await collection.get(connectionId, { signal: context.signal })) ?? null);
+        const connection = pageConnections.get(connectionId);
         placedConnections.set(connectionId, connection !== undefined
           && await hasCurrentConversationExecutionPlacement(context, connection.value.payload.transportOrigin)
           ? connection : undefined);

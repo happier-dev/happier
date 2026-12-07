@@ -25,7 +25,7 @@ function matchesExpectedRevision(
         : row?.revision === expectedRevision;
 }
 
-export function createHttpCollectionBoundary(indexes: PluginAccountCollectionDefinition['indexes'], mode: 'plain' | 'e2ee' = 'e2ee') {
+export function createHttpCollectionBoundary(indexes: PluginAccountCollectionDefinition['indexes'], mode: 'plain' | 'e2ee' = 'e2ee', rowIdField = 'id') {
     const rows = new Map<string, PluginCollectionRowV1>();
     const capturedMutationRequests: PluginCollectionMutationRequestV1[] = [];
     const capturedReadPaths: string[] = [];
@@ -61,7 +61,7 @@ export function createHttpCollectionBoundary(indexes: PluginAccountCollectionDef
                     const matched = [...rows.values()]
                         .filter((row) => (request.prefixes ?? [request.prefix]).some(prefix => prefix.every((value, position) => {
                             const field = index.fields[position];
-                            return field !== undefined && row.projection[field.field] === value;
+                            return field !== undefined && (field.field === rowIdField ? row.rowId : row.projection[field.field]) === value;
                         })))
                         .sort((left, right) => left.rowId.localeCompare(right.rowId));
                     const offset = request.cursor === undefined ? 0 : Number.parseInt(request.cursor, 10);
