@@ -39,18 +39,32 @@ function inspectTree(path, countedInodes = new Set(), ownerUid = process.getuid(
   return { info, newestMtimeMs, bytes, identities, ownedRootActive };
 }
 
-function isSystemProcessSupervisor(processRoot, status) {
+function processUids(status) {
+  return /^Uid:[ \t]+(\d+)[ \t]+(\d+)[ \t]+(\d+)[ \t]+(\d+)[ \t]*$/m.exec(status)?.slice(1).map(Number);
+}
+
+function isSystemdUserManager(processRoot, status, comm) {
+  return /^systemd\n?$/.test(comm)
+    && readFileSync(join(processRoot, 'cmdline'), 'utf8').split('\0')[1] === '--user'
+    && /^PPid:[ \t]+1[ \t]*$/m.test(status)
+    && processUids(readFileSync(join(dirname(processRoot), '1', 'status'), 'utf8'))?.[0] === 0;
+}
+
+function isSystemProcessSupervisor(processRoot, status, ownerUid) {
   const isSsh = comm => /^(?:sshd|sshd-session)\n?$/.test(comm);
   try {
     const comm = readFileSync(join(processRoot, 'comm'), 'utf8');
-    const isUserManager = /^systemd\n?$/.test(comm)
-      && readFileSync(join(processRoot, 'cmdline'), 'utf8').split('\0')[1] === '--user';
-    if (!isSsh(comm) && !isUserManager) return false;
+    if (isSystemdUserManager(processRoot, status, comm)) return true;
+    const isPam = /^\(sd-pam\)\n?$/.test(comm);
+    if (!isSsh(comm) && !isPam) return false;
     const parentPid = /^PPid:[ \t]+([1-9]\d*)[ \t]*$/m.exec(status)?.[1];
-    if (!parentPid || (isUserManager && parentPid !== '1')) return false;
+    if (!parentPid) return false;
     const parent = join(dirname(processRoot), parentPid);
-    return /^Uid:[ \t]+0[ \t]/m.test(readFileSync(join(parent, 'status'), 'utf8'))
-      && (isUserManager || isSsh(readFileSync(join(parent, 'comm'), 'utf8')));
+    const parentStatus = readFileSync(join(parent, 'status'), 'utf8');
+    const parentUids = processUids(parentStatus);
+    if (isPam) return parentUids?.includes(ownerUid) === true
+      && isSystemdUserManager(parent, parentStatus, readFileSync(join(parent, 'comm'), 'utf8'));
+    return parentUids?.[0] === 0 && isSsh(readFileSync(join(parent, 'comm'), 'utf8'));
   } catch { return false; }
 }
 
@@ -67,9 +81,9 @@ function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, pr
       status = readFileSync(join(processRoot, 'status'), 'utf8');
       // Procfs inode ownership changes with dumpability; status owns actual
       // process UIDs. Skip only known foreign users, not unknown visibility.
-      const uids = /^Uid:[ \t]+(\d+)[ \t]+(\d+)[ \t]+(\d+)[ \t]+(\d+)[ \t]*$/m.exec(status);
-      matchingOwnerUid = uids?.slice(1).some(uid => Number(uid) === ownerUid) === true;
-      if (uids && !uids.slice(1).some(uid => Number(uid) === ownerUid)) continue;
+      const uids = processUids(status);
+      matchingOwnerUid = uids?.includes(ownerUid) === true;
+      if (uids && !matchingOwnerUid) continue;
       if (/^State:\s+Z/m.test(status) || /^Kthread:\s+1/m.test(status)) continue;
       const addPath = path => {
         paths.push(path.replace(/ \(deleted\)$/, ''));
@@ -122,11 +136,11 @@ function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, pr
       // Exiting tasks can retain /proc entries after losing their address
       // space/descriptors. ESRCH is an exited observation, not unreadable use.
       if (error.code === 'ESRCH' || !existsSync(processRoot)) continue;
-      // Root ssh sessions and systemd user managers can be nondumpable. Their
+      // SSH sessions, systemd user managers and their PAM helpers can be nondumpable. Their
       // children own command/temp references and are censused independently
       // (Systemic rulings 2026-12-07); every other unreadable task stays closed.
       if (matchingOwnerUid && ['EACCES', 'EPERM'].includes(error.code)
-        && isSystemProcessSupervisor(processRoot, status)) continue;
+        && isSystemProcessSupervisor(processRoot, status, ownerUid)) continue;
       const unavailable = new Error(`live process ${pid} references unavailable (${error.code ?? error.message})`);
       unavailable.canRetryPrivilegedReferences = matchingOwnerUid && ['EACCES', 'EPERM'].includes(error.code);
       throw unavailable;

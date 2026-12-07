@@ -159,7 +159,7 @@ test('procfs ESRCH completes custody census while unreadable live processes reta
 });
 
 test('unreadable process supervisors require their approved identity and preserve other processes references', async t => {
-  for (const [comm, parentComm, parentUid, code, skip, parentPid = '41', argv = []] of [
+  for (const [comm, parentComm, parentUid, code, skip, parentPid = '41', argv = [], userManagerParent = false] of [
     ['sshd', 'sshd', 0, 'EACCES', true],
     ['sshd-session', 'sshd-session', 0, 'EPERM', true],
     ['node', 'sshd', 0, 'EACCES', false],
@@ -172,8 +172,13 @@ test('unreadable process supervisors require their approved identity and preserv
     ['systemd', 'systemd', process.getuid() || 1000, 'EACCES', false, '1', ['/usr/lib/systemd/systemd', '--user']],
     ['systemd', 'systemd', 0, 'EACCES', false, '41', ['/usr/lib/systemd/systemd', '--user']],
     ['systemd', 'systemd', 0, 'EACCES', false, '1', ['/usr/lib/systemd/systemd', '--system', '--user']],
+    ['(sd-pam)', 'systemd', process.getuid(), 'EACCES', true, '41', [], true],
+    ['(sd-pam)', 'systemd', process.getuid(), 'EPERM', true, '41', [], true],
+    ['(sd-pam)', 'systemd', process.getuid() + 1, 'EACCES', false, '41', [], true],
+    ['(sd-pam)', 'systemd', process.getuid(), 'EACCES', false],
+    ['(sd-pam)', 'sshd', 0, 'EACCES', false],
   ]) {
-    await t.test(`${comm}/${parentComm}/${parentUid}/${code}/${parentPid}/${argv.join(' ')}`, async t => {
+    await t.test(`${comm}/${parentComm}/${parentUid}/${code}/${parentPid}/${argv.join(' ')}/${userManagerParent}`, async t => {
       const { root } = await createTempFixture(t, { prefix: 'hstack-ssh-reference-' });
       const temp = join(root, 'tmp'), proc = join(root, 'proc');
       const uidLine = uid => `Uid:\t${Array(4).fill(uid).join('\t')}\n`;
@@ -189,6 +194,16 @@ test('unreadable process supervisors require their approved identity and preserv
         await writeFile(join(proc, pid, 'cmdline'), '');
         await writeFile(join(proc, pid, 'maps'), '');
         await symlink(root, join(proc, pid, 'cwd'));
+      }
+      if (userManagerParent) {
+        await mkdir(join(proc, '1', 'fd'), { recursive: true });
+        await writeFile(join(proc, '1', 'status'), uidLine(0));
+        await writeFile(join(proc, '1', 'environ'), '');
+        await writeFile(join(proc, '1', 'cmdline'), '');
+        await writeFile(join(proc, '1', 'maps'), '');
+        await symlink(root, join(proc, '1', 'cwd'));
+        await writeFile(join(proc, parentPid, 'status'), `PPid:\t1\n${uidLine(parentUid)}`);
+        await writeFile(join(proc, parentPid, 'cmdline'), '/usr/lib/systemd/systemd\0--user\0');
       }
       const old = new Date(Date.now() - 48 * 3600000);
       for (const name of ['hstack-unused', 'hstack-held']) {
