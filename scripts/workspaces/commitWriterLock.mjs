@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync,
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, watch,
   writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { gitIn } from './commitProducerClosure.mjs';
@@ -82,7 +82,8 @@ export async function withCommitLock(options, run) {
 }
 
 async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label = 'commit-gate', arrival, plan, initialPreparation,
-  onPublishedHold, restoresHead, refresh, maxSpeculativePreparations }, run) {
+  onPublishedHold, restoresHead, refresh, maxSpeculativePreparations, stopAfterOffQueueRetry,
+  lane, onQueueHead, headAlertMs = 5 * 60_000 }, run) {
   const currentHead = () => git(['rev-parse', '--verify', ref]).trim();
   const withoutLock = async () => await run(moveRef, initialPreparation ?? (plan && await plan()));
   if (process.platform === 'win32') return await withoutLock();
@@ -98,6 +99,9 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
   let mark;
   let lock;
   let lockedAt;
+  const queueTiming = { preparationWindowWaitMs: 0, fifoWaitMs: 0, fifoWaits: [] };
+  let watcher;
+  let headTimer;
 
   // Tickets are already scoped to the Git common directory. Keep the primary
   // checkout in the record so older controller writers can read linked tickets.
@@ -109,7 +113,7 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
     const suffix = basename(draft).slice('.writer-'.length);
     const priorityName = `${priorityPrefix}-${arrived}${suffix}`;
     const name = priority ? priorityName : `${arrived}-${suffix}`;
-    ticket = { dir: draft, fd: undefined, name, priorityName };
+    ticket = { dir: draft, fd: undefined, name, priorityName, attempt: suffix };
     ticket.fd = openSync(join(draft, 'writer'), 'wx+', 0o600);
     await flock(repo, ticket.fd, ['-x', '-n']);
     writeFileSync(ticket.fd, writerRecord(priority));
@@ -123,8 +127,13 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
     ticket.name = ticket.priorityName;
     ticket.dir = join(queue, ticket.name);
   };
+  const clearHeadTimer = () => {
+    clearTimeout(headTimer);
+    headTimer = undefined;
+  };
   const leaveQueue = () => {
     if (!ticket) return;
+    clearHeadTimer();
     const { dir, fd } = ticket;
     ticket = undefined;
     try { rmSync(dir, { recursive: true, force: true }); }
@@ -157,6 +166,39 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
       }
     }
     const pendingPredecessor = () => predecessors().next().value;
+    const reportHead = (event, attempt) => onQueueHead?.({
+      event, attemptedBy: label, lane, pid: process.pid, ref: scopeRef,
+      ticket: attempt.name, attempt: attempt.attempt, headAt: attempt.headAt,
+      timestamp: new Date().toISOString(),
+    });
+    const observeHead = () => {
+      if (!ticket) return;
+      if (pendingPredecessor()) {
+        clearHeadTimer();
+        ticket.headAt = undefined;
+        return;
+      }
+      if (ticket.headAt !== undefined) return;
+      const attempt = ticket;
+      attempt.headAt = new Date().toISOString();
+      reportHead('head', attempt);
+      if (attempt.alerted) return;
+      headTimer = setTimeout(() => {
+        headTimer = undefined;
+        try {
+          if (ticket !== attempt || pendingPredecessor()) return observeSafely();
+          attempt.alerted = true;
+          reportHead('alert', attempt);
+        } catch (error) {
+          console.error(`commit gate: queue head alert unavailable (${error.message})`);
+        }
+      }, headAlertMs);
+      headTimer.unref();
+    };
+    const observeSafely = () => {
+      try { observeHead(); }
+      catch (error) { console.error(`commit gate: queue head observation unavailable (${error.message})`); }
+    };
     const pruneTicket = async (entry, wait) => {
       const waiting = join(queue, entry);
       const fd = openTicket(waiting);
@@ -165,33 +207,55 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
         if (await flock(repo, fd, wait ? ['-s'] : ['-x', '-n'])) rmSync(waiting, { recursive: true, force: true });
       } finally { closeSync(fd); }
     };
+    const waitForPredecessors = async () => {
+      let predecessor = pendingPredecessor();
+      if (!predecessor) return;
+      const started = performance.now();
+      const startedAt = new Date().toISOString();
+      do {
+        await pruneTicket(predecessor, true);
+        predecessor = pendingPredecessor();
+      } while (predecessor);
+      queueTiming.fifoWaitMs += performance.now() - started;
+      queueTiming.fifoWaits.push({ attempt: ticket.attempt, startedAt, endedAt: new Date().toISOString() });
+    };
 
     // Dead ordinary writers never occupy a preparation window or delay publication.
     for (const entry of tickets()) {
       if (entry < ticket.name && !entry.startsWith(priorityPrefix)) await pruneTicket(entry, false);
     }
+    if (onQueueHead) {
+      try {
+        watcher = watch(queue, { persistent: false }, observeSafely);
+        watcher.on('error', error => console.error(`commit gate: queue watcher unavailable (${error.message})`));
+      } catch (error) {
+        console.error(`commit gate: queue watcher unavailable (${error.message})`);
+      }
+      observeSafely();
+    }
     if (plan && !initialPreparation && !restoresHead && Number.isSafeInteger(maxSpeculativePreparations) && maxSpeculativePreparations > 0) {
-      let reported = false;
+      let started;
       for (;;) {
         const ahead = [...predecessors({ ordinaryOnly: true })];
         const boundary = ahead.at(-maxSpeculativePreparations);
         if (!boundary) break;
-        if (!reported) {
+        if (started === undefined) {
           console.error(`commit gate: waiting for preparation window (${maxSpeculativePreparations} slots, ${ahead.length} older writers)`);
-          reported = true;
+          started = performance.now();
+          queueTiming.preparationWindowStartedAt = new Date().toISOString();
         }
         await pruneTicket(boundary, true);
+      }
+      if (started !== undefined) {
+        queueTiming.preparationWindowWaitMs = performance.now() - started;
+        queueTiming.preparationWindowEndedAt = new Date().toISOString();
       }
     }
     let prepared = initialPreparation;
     let yielded = false;
     for (;;) {
       if (plan && !prepared) prepared = await plan({ writerPriority: ticket.name === ticket.priorityName });
-      const predecessor = pendingPredecessor();
-      if (predecessor) {
-        await pruneTicket(predecessor, true);
-        continue;
-      }
+      await waitForPredecessors();
 
       lock = openSync(path, 'a');
       const waitingAt = performance.now();
@@ -209,12 +273,16 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
             }
             // An affected preparation can take as long as the initial check.
             // Give other writers one retry window, then reserve a turn to converge.
+            if (yielded && stopAfterOffQueueRetry) {
+              prepared = { head, unavailable: 'commit gate: generator inputs changed during the off-queue retry; resubmit the packet' };
+              break;
+            }
             if (yielded) reservePriorityTurn();
             closeSync(lock);
             lock = undefined;
             lockedAt = undefined;
             if (yielded) {
-              for (let ahead; (ahead = pendingPredecessor());) await pruneTicket(ahead, true);
+              await waitForPredecessors();
               console.error('commit gate: prepared ref moved again; priority recheck before publication');
               // Keep collecting reuse inputs during the priority preparation.
               prepared = await plan({ writerPriority: true, previous: prepared, offQueue: true });
@@ -226,6 +294,7 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
             prepared = await withOffQueuePreparationSlot(repo, async () =>
               (refresh && await refresh(prepared, head, { lockHeld: false })) ?? await plan({ offQueue: true }));
             await enterQueue(false);
+            if (onQueueHead) observeSafely();
             continue;
           }
           prepared = refresh && await refresh(prepared, head);
@@ -242,12 +311,20 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
           console.error('commit gate: prepared ref moved again; priority recheck before publication');
         } else {
           yielded = true;
+          if (!restoresHead) {
+            // The ordinary head can recheck outside flock while keeping its FIFO turn.
+            // A verified repair can still move ahead using its existing priority ticket.
+            console.error('commit gate: prepared ref moved; keeping the ordinary turn during recheck');
+            prepared = await plan({ writerPriority: true });
+            continue;
+          }
           console.error('commit gate: prepared ref moved; releasing writer ticket during recheck');
           leaveQueue();
           prepared = await plan();
           // Waiters may still be opening the previous ticket. Each admission uses a new
           // path and inode while keeping the original arrival's ordering stamp.
           await enterQueue(false);
+          if (onQueueHead) observeSafely();
         }
       }
     }
@@ -259,8 +336,9 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
     finally {
       if (lock !== undefined) closeSync(lock);
       const holdMs = lockedAt === undefined ? undefined : performance.now() - lockedAt;
+      watcher?.close();
       leaveQueue();
-      if (holdMs !== undefined && mark) onPublishedHold?.(holdMs);
+      if (holdMs !== undefined && mark) onPublishedHold?.(holdMs, queueTiming);
     }
   }
 }

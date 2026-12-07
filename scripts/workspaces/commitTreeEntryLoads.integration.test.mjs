@@ -71,6 +71,45 @@ test('pre-publish refuses a changed bundled manifest input with the old generate
   assert.equal(projected.verdict, 'pass', JSON.stringify(projected));
 });
 
+test('a Protocol-only declaration change checks its bundled manifest at the candidate tree', async t => {
+  const declaration = 'packages/protocol/src/plugins/webhooks/deliveryV1.ts';
+  const asset = 'apps/cli/assets/bundled-plugin-manifests/channel-telegram.json';
+  const { repo, write } = miniatureRevision(t, {
+    'apps/cli/package.json': '{"name":"@fixture/cli","dependencies":{"@happier-dev/protocol":"workspace:*"}}',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/plugins/channel-telegram/package.json': '{"name":"@happier-dev/plugins-channel-telegram","dependencies":{"@happier-dev/protocol":"workspace:*"}}',
+    'packages/plugins/channel-telegram/src/manifest.ts': 'export {};',
+    'packages/plugins/standalone/package.json': '{"name":"@happier-dev/plugins-standalone","happier":{"bundled":false}}',
+    [declaration]: 'legacy',
+    [asset]: 'legacy',
+    'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
+      import { readFileSync } from 'node:fs';
+      const selected = process.argv.flatMap((arg, index) => arg === '--workspace' ? [process.argv[index + 1]] : []);
+      if (selected.includes('plugins-standalone')) throw new Error('an independently published plugin was selected');
+      if (selected.includes('plugins-channel-telegram') &&
+        readFileSync(${JSON.stringify(declaration)}, 'utf8') !== readFileSync(${JSON.stringify(asset)}, 'utf8')) {
+        class BundledManifestDriftError extends Error {
+          name = 'BundledManifestDriftError';
+        }
+        throw new BundledManifestDriftError(${JSON.stringify(asset)});
+      }
+    `,
+  });
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  write(declaration, 'standard_webhooks_v1');
+  git('add', '--', declaration);
+  git('commit', '-qm', 'Protocol-only change');
+  const stale = git('rev-parse', 'HEAD');
+  const judge = (tree, paths) => checkCommitBundledPluginManifestFreshness({ repo, tree, paths, env: process.env });
+  assert.deepEqual(await judge(stale, [declaration]), [asset]);
+  write(asset, 'standard_webhooks_v1');
+  git('add', '--', asset);
+  git('commit', '-qm', 'refresh manifest');
+  assert.deepEqual(await judge(git('rev-parse', 'HEAD'), [declaration, asset]), []);
+});
+
 test('scoped bundled manifest freshness captures plugin dependencies without judging their assets', async t => {
   const c = await sharedCheckout(t);
   const input = 'packages/plugins/seo-dataforseo/src/manifest.ts';

@@ -876,10 +876,10 @@ A commit message with a `Restores-HEAD: <breaking-commit>` trailer gets priority
 when the gate verifies that the named ancestor introduced a missing local import
 that still breaks HEAD. The packet must close the outstanding imports using only
 their missing producers or edits to the affected import declarations. An exact
-compile repair also gets priority when the TypeScript checker finds the same
-diagnostic in the named commit and at HEAD, and verifies that the packet
-removes it without introducing a new diagnostic in the modified TypeScript
-files. Each modified file must contain a verified repair. The compiler runs
+compile repair uses a reachable cause SHA and compares current HEAD with the
+exact candidate. The TypeScript checker must find a diagnostic removed from
+every modified TypeScript file and zero new diagnostics in those files.
+The compiler runs
 before the writer takes a ticket. The proof expires if either exact source tree
 changes, and the repair then uses its ordinary arrival time. An exact
 replay that clears working dependency-input drift blocking fleet reload preflight

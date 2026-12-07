@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // The exact-tree safety checks and ref lock shared by every commit writer.
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { availableParallelism } from 'node:os';
+import { execFileSync, spawn } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { clearsWorkingDependencyInputDrift, RELOAD_DEPENDENCY_INPUTS } from '../../apps/stack/scripts/runtime/launch/reloadDependencyInputs.mjs';
-import { commitLane, commitMessageLane } from '../board/postBoardEntry.mjs';
+import { BOARD_PATH, commitLane, commitMessageLane } from '../board/postBoardEntry.mjs';
 import { commitSourceSyntax } from './commitSourceSyntax.mjs';
 import { commitPluginManifests } from './commitPluginManifests.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from './commitLockfile.mjs';
@@ -13,7 +14,7 @@ import { COMMIT_SOURCE_PATH, commitChangedPaths, commitImportsOverlap, commitLoc
 import { commitPrismaRuntimeImports } from './commitPrismaRuntimeImports.mjs';
 import { commitExtensionBoundaries } from './commitExtensionBoundaries.mjs';
 import { commitImportCycles, RESOLUTION_INPUT } from './commitImportCycles.mjs';
-import { checkCommitBundledPluginManifestFreshness, checkCommitGeneratedOutputFreshness, defaultCommitTreeLedger } from './commitTreeEntryLoads.mjs';
+import { checkCommitBundledPluginManifestFreshness, checkCommitGeneratedOutputFreshness, defaultCommitTreeLedger, isCommitRegenerableOutput, regenerateCommitOutputs } from './commitTreeEntryLoads.mjs';
 import { withCommitLock } from './commitWriterLock.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 import { getForegroundCommandResult, spawnForegroundCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
@@ -150,7 +151,7 @@ export function formatCommitGateRefusal(result) {
     ...result.findings.map(finding => `  ${finding}`)].join('\n');
 }
 
-function unnamedPostBaseRemovals(git, base, head, tree, message) {
+function unnamedPostBaseRemovals(git, base, head, tree, message, regenerated) {
   const pathsChanged = (from, to) => git(['diff', '--name-only', '--no-renames', '-z', from, to]).split('\0').filter(Boolean);
   const changedSinceBase = new Set(pathsChanged(base, head));
   const namedLines = new Set(message.split(/\r?\n/u).map(line => line.trim()).filter(Boolean));
@@ -158,7 +159,7 @@ function unnamedPostBaseRemovals(git, base, head, tree, message) {
   const diff = (from, to, path) => git(['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv',
     '--no-renames', '--no-color', '--unified=0', from, to, '--', path]);
   for (const path of pathsChanged(head, tree)) {
-    if (!changedSinceBase.has(path)) continue;
+    if (!changedSinceBase.has(path) || regenerated?.some(([output]) => output === path)) continue;
     const added = [];
     for (const line of diff(base, head, path).split('\n')) {
       const range = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/u.exec(line);
@@ -183,7 +184,7 @@ function unnamedPostBaseRemovals(git, base, head, tree, message) {
 }
 
 /** Compose the frozen delta against a proposed parent in a private index. */
-async function composeReplayedPacket({ git, packet, head, scratchRoot = commitGateScratchRoot() }) {
+async function composeReplayedPacket({ git, packet, head, scratchRoot = commitGateScratchRoot(), excluded = [], generated, render }) {
   const parentTree = git(['rev-parse', `${head}^{tree}`]).trim();
   const scratch = allocateRegisteredScratch('commit-scratch', scratchRoot, 'replay-index-');
   const env = { ...process.env, GIT_INDEX_FILE: join(scratch, 'index'), GIT_LITERAL_PATHSPECS: '1' };
@@ -191,10 +192,11 @@ async function composeReplayedPacket({ git, packet, head, scratchRoot = commitGa
   const writeTree = () => gitIndex(['write-tree']).trim();
   try {
     git(['merge-base', '--is-ancestor', packet.base, head]);
-    const patch = git(['diff', '--binary', '--full-index', '--no-renames', packet.base, packet.tree], { encoding: 'buffer' });
+    const patch = git(['diff', '--binary', '--full-index', '--no-renames', packet.base, packet.tree,
+      ...(excluded.length ? ['--', '.', ...excluded.map(path => `:(exclude,literal)${path}`)] : [])], { encoding: 'buffer' });
     gitIndex(['read-tree', head]);
     try {
-      gitIndex(['apply', '--cached'], { input: patch });
+      if (patch.length) gitIndex(['apply', '--cached'], { input: patch });
     } catch {
       gitIndex(['read-tree', head]);
       try {
@@ -206,13 +208,24 @@ async function composeReplayedPacket({ git, packet, head, scratchRoot = commitGa
         throw cause;
       }
     }
+    if (render) {
+      try { generated = await render(writeTree()); }
+      catch (error) { throw new CommitGateUnavailable('generated output replay', error); }
+    }
+    if (generated) {
+      const updates = generated.map(([path, value]) => value
+        ? `${value.mode} ${value.blob}\t${path}\0`
+        : `0 ${'0'.repeat(parentTree.length)}\t${path}\0`).join('');
+      if (updates) gitIndex(['update-index', '-z', '--index-info'], { input: updates });
+    }
     gitIndex(['diff', '--cached', '--check', head, '--', '.', ':(exclude)patches/*.patch'], {
       env: { ...env, GIT_LITERAL_PATHSPECS: '0' },
     });
     const tree = writeTree();
     if (tree === parentTree) throw new Error('Packet is already present at HEAD');
-    return { base: head, tree };
+    return { base: head, tree, generated };
   } catch (cause) {
+    if (cause instanceof CommitGateUnavailable) throw cause;
     throw new CommitGateUnavailable('frozen packet no longer applies to HEAD; refresh the patch', cause.stderr?.toString().trim() || cause);
   } finally {
     await removeHappierTempDirAsync(scratch);
@@ -232,7 +245,7 @@ async function checkPreparedPacket({ repo, git, head, packet, exact, message, pr
   }
   if (head !== packet.base && message !== undefined) {
     const started = performance.now();
-    const removals = unnamedPostBaseRemovals(git, packet.base, head, exact.tree, message);
+    const removals = unnamedPostBaseRemovals(git, packet.base, head, exact.tree, message, exact.generated);
     console.error(`commit gate: post-base line removal: ${Math.round(performance.now() - started)} ms`);
     if (removals.length) return { gate: {
       verdict: 'refused', check: 'post-base line removal', notes: [],
@@ -319,7 +332,7 @@ async function identifyHeadRestoration({ repo, git, ref, packet, message, replay
     const exact = await composePacketAgainstHead({ git, head, packet, replayScratchRoot });
     if (verifyHeadImportRepair({ repo, breaking, head, tree: exact.tree })) return { breaking, head };
     const { verifyCommitTypeRestoration } = await import('./checkCommitTypeCoherence.mjs');
-    const verified = await verifyCommitTypeRestoration({ repo, breaking, head, tree: exact.tree });
+    const verified = await verifyCommitTypeRestoration({ repo, head, tree: exact.tree });
     const current = git(['rev-parse', '--verify', ref]).trim();
     const priority = { breaking, head, compile: { headTree: git(['rev-parse', `${head}^{tree}`]).trim(), repairedTree: exact.tree } };
     if (verified && priorityStillApplies({ repo, git, head: current, priority, tree: exact.tree })) {
@@ -347,7 +360,7 @@ function reusableFreshnessInputs({ repo, head, tree, previous }) {
 }
 
 async function refreshPreparedPacket({ repo, git, head, packet, message, priority, replayScratchRoot, previous: prepared, timing,
-  fastOnly = false, allowFreshness = false }) {
+  fastOnly = false, allowFreshness = false, generatedOutputs = [] }) {
   // Only a passing preparation from this gate version can be reused.
   if (priority?.compile && !priorityStillApplies({ repo, git, head, priority, tree: prepared.tree })) return { head, priorityExpired: true };
   if (!prepared.inputs) return;
@@ -365,7 +378,7 @@ async function refreshPreparedPacket({ repo, git, head, packet, message, priorit
   const resolutionPacket = paths.some(({ path }) => RESOLUTION_INPUT.test(path));
   const dependencyPacket = paths.some(({ path }) => DEPENDENCY_INPUT.test(path));
   const refreshFreshness = intervening.some(({ path }) => touchesGeneratedInputs(path, prepared.inputs));
-  if (refreshFreshness && !allowFreshness) return;
+  if (refreshFreshness && (!allowFreshness || generatedOutputs.length)) return;
   if (intervening.some(({ path }) => selected.has(path)
     || (sourcePacket || dependencyPacket || prepared.inputs.length) && DEPENDENCY_INPUT.test(path)
     || sourcePacket && RESOLUTION_INPUT.test(path)
@@ -373,7 +386,10 @@ async function refreshPreparedPacket({ repo, git, head, packet, message, priorit
   if (fastOnly && (!prepared.importClosure || !reuseCommitImportClosure({ repo, head, intervening, previous: prepared.importClosure }))) return;
 
   const applyAt = performance.now();
-  const exact = await composePacketAgainstHead({ git, head, packet, replayScratchRoot });
+  const exact = prepared.generated
+    ? await composeReplayedPacket({ git, head, packet, scratchRoot: replayScratchRoot, excluded: generatedOutputs,
+      generated: prepared.generated })
+    : await composePacketAgainstHead({ git, head, packet, replayScratchRoot });
   timing.applyMs += performance.now() - applyAt;
   const checkAt = performance.now();
   try {
@@ -382,7 +398,7 @@ async function refreshPreparedPacket({ repo, git, head, packet, message, priorit
       if (result.gate || result.priorityExpired) return { head, ...result };
       console.error(refreshFreshness ? 'commit gate: reused import checks after refreshing generated outputs'
         : 'commit gate: reused preparation after disjoint ref advance');
-      return { head, tree: exact.tree, inputs: result.inputs, importClosure: prepared.importClosure, reused: true };
+      return { head, tree: exact.tree, inputs: result.inputs, importClosure: prepared.importClosure, generated: prepared.generated, message: prepared.message, reused: true };
     }
     const readView = createRevisionViewReader(repo, { trackedOnly: true });
     if (commitImportsOverlap({ paths, intervening, preparedTree: prepared.tree, replayedTree: exact.tree, readView })) return;
@@ -393,7 +409,7 @@ async function refreshPreparedPacket({ repo, git, head, packet, message, priorit
   } finally { timing.recheckMs += performance.now() - checkAt; }
 }
 
-async function preparePacket({ repo, ref, packet, message, priority, replayScratchRoot, submitted, previous, offQueue }) {
+async function preparePacket({ repo, ref, packet, message, priority, replayScratchRoot, submitted, previous, offQueue, generatedOutputs = [] }) {
   const started = Date.now();
   const git = gitIn(repo);
   const head = git(['rev-parse', '--verify', ref]).trim();
@@ -402,20 +418,27 @@ async function preparePacket({ repo, ref, packet, message, priority, replayScrat
     assertCommitGateDisk(process.env, repo, replayScratchRoot, process.env.P03_GATE_CACHE);
     if (previous) {
       const refreshed = await refreshPreparedPacket({ repo, git, head, packet, message, priority, replayScratchRoot, previous, timing,
-        fastOnly: offQueue, allowFreshness: offQueue });
+        fastOnly: offQueue, allowFreshness: offQueue, generatedOutputs });
       if (refreshed) return { ...refreshed, timing };
     }
     const applyAt = performance.now();
-    const exact = await composePacketAgainstHead({ git, head, packet, replayScratchRoot });
+    const generationInputs = new Set();
+    const exact = generatedOutputs.length
+      ? await composeReplayedPacket({ git, head, packet, scratchRoot: replayScratchRoot, excluded: generatedOutputs,
+        render: tree => regenerateCommitOutputs({ repo, tree, outputs: generatedOutputs, env: process.env,
+          recordInputs: captured => captured.forEach(path => generationInputs.add(path)) }) })
+      : await composePacketAgainstHead({ git, head, packet, replayScratchRoot });
     timing.applyMs += performance.now() - applyAt;
     const checkAt = performance.now();
     try {
       const observe = offQueue ? { files: new Set(), missingDirectories: new Set(), workingSources: new Map(), reverseTerms: new Set() } : undefined;
-      const freshInputs = offQueue ? reusableFreshnessInputs({ repo, head, tree: exact.tree, previous }) : undefined;
+      const freshInputs = offQueue && !exact.generated ? reusableFreshnessInputs({ repo, head, tree: exact.tree, previous }) : undefined;
       const result = await checkPreparedPacket({ repo, git, head, packet, exact, message, priority, observe, freshInputs });
       const importClosure = observe && Object.fromEntries(Object.entries(observe).map(([name, value]) =>
         [name, typeof value === 'boolean' ? value : [...value]]));
-      return { head, tree: exact.tree, timing, importClosure, ...result };
+      const regeneratedMessage = exact.generated && generatedReplayMessage(git, message, packet.tree, exact.tree, generatedOutputs);
+      if (result.inputs && exact.generated) result.inputs = [...new Set([...generationInputs, ...result.inputs])];
+      return { head, tree: exact.tree, timing, importClosure, generated: exact.generated, message: regeneratedMessage, ...result };
     } finally { timing.recheckMs += performance.now() - checkAt; }
   } catch (error) {
     return { head, timing, unavailable: error.message };
@@ -457,9 +480,9 @@ async function prepareAdmittedPacket(request) {
   });
 }
 
-function reportHold(repo, { refUpdateMs, publicationApplyMs, publicationChecksMs, ...preparation }, holdMs, published) {
+function reportHold(repo, { refUpdateMs, publicationApplyMs, publicationChecksMs, ...preparation }, holdMs, published, queue) {
   const rounded = Object.fromEntries(Object.entries(preparation).map(([key, value]) => [key, Math.round(value)]));
-  const record = { timestamp: new Date().toISOString(), pid: process.pid, grouped: 0, published, preparation: rounded,
+  const record = { timestamp: new Date().toISOString(), pid: process.pid, grouped: 0, published, preparation: rounded, queue,
     hold: { elapsedMs: Math.round(holdMs), applyMs: Math.round(publicationApplyMs), recheckMs: Math.round(publicationChecksMs),
       regenerationMs: 0, refUpdateMs: Math.round(refUpdateMs) } };
   console.error(`commit gate: lock held ${record.hold.elapsedMs} ms ${JSON.stringify(record)}`);
@@ -472,12 +495,54 @@ function reportHold(repo, { refUpdateMs, publicationApplyMs, publicationChecksMs
   }
 }
 
+function recordQueueHead(repo, record) {
+  try {
+    const dir = dirname(defaultCommitTreeLedger(repo));
+    mkdirSync(dir, { recursive: true });
+    appendFileSync(join(dir, 'queue-head.jsonl'), `${JSON.stringify(record)}\n`);
+  } catch (error) {
+    console.error(`commit gate: could not record queue head (${error.message})`);
+  }
+  if (record.event !== 'alert' || !existsSync(join(repo, BOARD_PATH))) return;
+  const writer = record.lane ?? `${record.attemptedBy} pid ${record.pid}`;
+  const utc = execFileSync('date', ['-u', '+%Y-%m-%d %H:%M'], { encoding: 'utf8' }).trim();
+  const scratch = mkdtempSync(join(tmpdir(), 'happier-queue-alert-'));
+  const entry = join(scratch, 'entry.md');
+  try {
+    writeFileSync(entry,
+      `### ${utc} UTC — COMMIT-GATE → P03 ORCH, Systemic — CLAIM — Writer at queue head for five minutes\n\n`
+      + `${writer} (ticket ${record.ticket}, pid ${record.pid}) has held queue head for ${record.ref} since ${record.headAt}.\n`);
+    const poster = spawn(process.execPath, ['scripts/board/postBoardEntry.mjs', entry],
+      { cwd: repo, stdio: ['ignore', 'ignore', 'inherit'] });
+    poster.once('error', error => console.error(`commit gate: board alert unavailable (${error.message})`));
+    poster.once('close', (status, signal) => {
+      rmSync(scratch, { recursive: true, force: true });
+      if (status !== 0) console.error(`commit gate: board alert exited (${signal ?? status})`);
+    });
+  } catch (error) {
+    rmSync(scratch, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+function generatedReplayMessage(git, message, frozenTree, replayedTree, outputs) {
+  const differs = git(['--literal-pathspecs', 'diff', '--name-only', '--no-renames', '-z', frozenTree, replayedTree, '--', ...outputs])
+    .split('\0').filter(Boolean);
+  if (!differs.length || !message) return message;
+  const text = message.trimEnd();
+  const trailerStart = text.lastIndexOf('\n\n');
+  const ending = text.slice(trailerStart + 2);
+  const hasTrailers = trailerStart >= 0 && /^(?:[A-Za-z][A-Za-z-]*: [^\n]+(?:\n[ \t][^\n]*)*)(?:\n[A-Za-z][A-Za-z-]*: [^\n]+(?:\n[ \t][^\n]*)*)*$/u.test(ending);
+  const body = hasTrailers ? text.slice(0, trailerStart) : text;
+  return `${body}\n\nGenerated outputs regenerated:\n${differs.map(path => `- ${path}`).join('\n')}${hasTrailers ? `\n\n${ending}` : ''}\n`;
+}
+
 /** Prepare concurrently, then serialize replay decisions and publication. */
 export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, createCommit, replayScratchRoot, message,
   candidate, dry = false }) {
   const git = gitIn(repo);
+  const lane = commitMessageLane(git, message ?? '');
   if (git(['rev-parse', '--symbolic-full-name', ref]).trim() === 'refs/heads/v0.3') {
-    const lane = commitMessageLane(git, message ?? '');
     if (!lane || (candidate && commitLane(git, candidate) !== lane)) {
       return { gate: { verdict: 'refused', check: 'commit lane', notes: [],
         findings: ['Add one Lane: <board name> trailer to the commit message and freeze the candidate with that message.'] } };
@@ -495,16 +560,17 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
     ? Math.max(1, Math.min(Math.floor(availableParallelism() / HEAVYWEIGHT_COMMAND_RESOURCES[gateClass].cpuCores),
       Math.floor(readLinuxAdmissionMemory().availableMemoryKiB / preparationKiB) - 1))
     : undefined;
-  const priority = candidate && !dry && await identifyHeadRestoration({ repo, git, ref, packet, message, replayScratchRoot });
+  const generatedOutputs = commitChangedPaths({ repo, ...packet }).map(({ path }) => path).filter(isCommitRegenerableOutput);
+  const priority = !generatedOutputs.length && candidate && !dry && await identifyHeadRestoration({ repo, git, ref, packet, message, replayScratchRoot });
   const land = async priority => {
     const timing = { admissionWaitMs: 0, applyMs: 0, recheckMs: 0, refUpdateMs: 0, attempts: 0, reused: 0,
       publicationApplyMs: 0, publicationChecksMs: 0 };
     let published = 0;
-    const request = { repo, ref, packet, message, priority, replayScratchRoot };
+    const request = { repo, ref, packet, message, priority, replayScratchRoot, generatedOutputs };
     const recordResult = prepared => {
       if (prepared?.reused) timing.reused++;
       if (prepared?.tree && !prepared.unavailable && !prepared.gate && !prepared.priorityExpired) {
-        prepared.commit = createCommit({ base: prepared.head, tree: prepared.tree });
+        prepared.commit = createCommit({ base: prepared.head, tree: prepared.tree, message: prepared.message });
       }
       return prepared;
     };
@@ -543,11 +609,13 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
       return { commit, head, tree };
     };
     return await withCommitLock({ repo, ref, label, arrival, plan, refresh, maxSpeculativePreparations,
-      prepareBeforeQueue: process.env.P03_CP_PREPARE_OFF_QUEUE === 'true',
+      prepareBeforeQueue: generatedOutputs.length > 0 || process.env.P03_CP_PREPARE_OFF_QUEUE === 'true',
+      stopAfterOffQueueRetry: generatedOutputs.length > 0,
+      lane, onQueueHead: event => recordQueueHead(repo, event),
       restoresHead: priority?.breaking ?? priority?.dependencyInputs,
-      onPublishedHold: elapsed => {
+      onPublishedHold: (elapsed, queue) => {
         timing.ticketElapsedMs = Date.now() - arrival;
-        reportHold(repo, timing, elapsed, published);
+        reportHold(repo, timing, elapsed, published, queue);
       } }, publish);
   };
   const result = await land(priority);
@@ -563,7 +631,7 @@ async function finalizeFrozenPacket({ repo, candidate, message, patch, ref, dry 
     repo, ref, label: 'commit-partial', packet, candidate, dry,
     replayScratchRoot: dirname(resolve(patch)), message: readFileSync(message, 'utf8'),
     createCommit: exact => exact.base === packet.base && exact.tree === packet.tree ? candidate
-      : git(['commit-tree', exact.tree, '-p', exact.base, '-F', message]).trim(),
+      : git(['commit-tree', exact.tree, '-p', exact.base, '-F', '-'], { input: exact.message ?? readFileSync(message) }).trim(),
   });
 }
 

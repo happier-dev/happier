@@ -116,11 +116,12 @@ test('only the next K writers prepare ahead in ticket order',
     const entered = [1, 2, 3, 4].map(() => Promise.withResolvers());
     const release = entered.map(() => Promise.withResolvers());
     const started = [];
+    let thirdQueueTiming;
     const launch = index => start(index + 1, () => {
       started.push(index + 1);
       entered[index].resolve();
       return release[index].promise;
-    });
+    }, index === 2 ? { onPublishedHold: (_holdMs, timing) => { thirdQueueTiming = timing; } } : undefined);
     const writers = [launch(0), launch(1)];
     try {
       await Promise.all(entered.slice(0, 2).map(entry => entry.promise));
@@ -129,6 +130,7 @@ test('only the next K writers prepare ahead in ticket order',
       assert.deepEqual([...started].sort(), [1, 2]);
       release[0].resolve();
       await entered[2].promise;
+      release[2].resolve();
       assert.equal(await Promise.race([entered[3].promise.then(() => 'preparing'), delay(200, 'queued', { ref: false })]), 'queued');
       release[1].resolve();
       await entered[3].promise;
@@ -137,6 +139,8 @@ test('only the next K writers prepare ahead in ticket order',
       await Promise.all(writers);
     }
     assert.equal(git('log', '-4', '--reverse', '--format=%s'), 'writer 1\nwriter 2\nwriter 3\nwriter 4');
+    assert.ok(thirdQueueTiming?.preparationWindowWaitMs >= 300, JSON.stringify(thirdQueueTiming));
+    assert.ok(thirdQueueTiming?.fifoWaitMs >= 100, JSON.stringify(thirdQueueTiming));
   });
 
 test('the controller runs at most two off-queue preparations per repository',
@@ -216,6 +220,55 @@ test('an affected off-queue writer reserves publication after one stale retry',
     }
     assert.equal(retries, 1);
     assert.equal(git('log', '-4', '--reverse', '--format=%s'), 'writer 1\nwriter 2\nwriter 3\nwriter 4');
+  });
+
+test('an ordinary head writer keeps its publication turn during one stale recheck',
+  { skip: !hasFlock, timeout: 10_000 }, async t => {
+    const { repo, git, start } = await writerFixture(t);
+    const firstStarted = Promise.withResolvers();
+    const releaseFirst = Promise.withResolvers();
+    const first = start(1, () => {
+      firstStarted.resolve();
+      return releaseFirst.promise;
+    });
+    await firstStarted.promise;
+    const secondStarted = Promise.withResolvers();
+    const releaseSecond = Promise.withResolvers();
+    const retryStarted = Promise.withResolvers();
+    const releaseRetry = Promise.withResolvers();
+    let attempts = 0;
+    const second = start(2, undefined, {
+      async plan() {
+        const head = git('rev-parse', 'HEAD');
+        if (++attempts === 1) {
+          secondStarted.resolve();
+          await releaseSecond.promise;
+        } else {
+          retryStarted.resolve();
+          await releaseRetry.promise;
+        }
+        return { head };
+      },
+      refresh: () => undefined,
+    });
+    let third;
+    try {
+      await secondStarted.promise;
+      releaseFirst.resolve();
+      assert.equal(await first, 1);
+      releaseSecond.resolve();
+      await retryStarted.promise;
+      execFileSync('flock', ['-xn', commitGateLockPath(repo), 'true']);
+      third = start(3);
+      assert.equal(await Promise.race([third, delay(300, 'waiting', { ref: false })]), 'waiting');
+    } finally {
+      releaseFirst.resolve();
+      releaseSecond.resolve();
+      releaseRetry.resolve();
+      await Promise.all([first, second, third]);
+    }
+    assert.equal(attempts, 2);
+    assert.equal(git('log', '-3', '--reverse', '--format=%s'), 'writer 1\nwriter 2\nwriter 3');
   });
 
 test('a stale priority writer lets disjoint writers publish during a full recheck',
@@ -548,3 +601,131 @@ fi
     assert.equal(await readFile(join(repo, 'admissions'), 'utf8'), overlap ? 'admitted\nadmitted\n' : 'admitted\n');
   });
 }
+
+for (const producer of ['website catalog', 'SDK DTO']) {
+  test('replays a conflicting generated ' + producer + ' on the exact parent and refuses unsafe results',
+    { skip: !hasFlock }, async t => {
+    const { repo, git } = await writerFixture(t);
+    const dto = producer === 'SDK DTO';
+    const output = dto ? 'packages/plugin-sdk/src/actions/dtos/example.generated.ts'
+      : 'apps/website/src/r11/generated/actions-catalog.js';
+    const inputs = dto ? 'packages/plugin-sdk/src' : 'apps/ui/sources/keyboard';
+    const script = dto ? 'packages/plugin-sdk/scripts/generateActionTypeMap.mjs'
+      : 'apps/website/scripts/generate-actions-catalog.mjs';
+    const write = async (path, contents, options) => {
+      await mkdir(dirname(join(repo, path)), { recursive: true });
+      await writeFile(join(repo, path), contents, options);
+    };
+    await write('apps/stack/bin/hstack-exec',
+      '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done; shift\nexec "$@"\n', { mode: 0o755 });
+    await write('package.json', '{}\n');
+    await write('pnpm-workspace.yaml', "packages:\n  - 'apps/*'\n  - 'packages/*'\n");
+    await write('apps/website/package.json', '{"name":"@fixture/website"}\n');
+    await write('packages/cli-common/package.json', '{"name":"@happier-dev/cli-common"}\n');
+    await write('packages/cli-common/registerSourceRuntime.mjs', 'export {};\n');
+    await write('packages/protocol/scripts/generate-embedded-feature-policies.mjs', 'export async function writeEmbeddedFeaturePolicies() {}\n');
+    await write(inputs + '/ours.json', '0\n');
+    await write(inputs + '/theirs.json', '0\n');
+    if (dto) {
+      await write('packages/plugin-sdk/package.json', '{"name":"@happier-dev/plugin-sdk"}\n');
+      await write('packages/plugin-sdk/scripts/apiSurfaceCli.mjs', 'export {};\n');
+    }
+    await write(output, 'export const entries = [0,0];\n');
+    await write(script, `
+      import { readFileSync, writeFileSync } from 'node:fs';
+      const workspace = process.env.HAPPIER_STACK_REPO_DIR;
+      const target = workspace + '/' + ${JSON.stringify(output)};
+      const input = name => Number(readFileSync(workspace + '/' + ${JSON.stringify(inputs)} + '/' + name + '.json', 'utf8'));
+      const bytes = 'export const entries = ' + JSON.stringify(['ours', 'theirs'].map(input)) + ';\\n';
+      if (${dto} ? !process.argv.includes('--write') : process.argv.includes('--check')) {
+        if (readFileSync(target, 'utf8') !== bytes) {
+          console.error('Error: Stale generated website data: src/r11/generated/actions-catalog.js. Run \`pnpm run generate:actions\`.');
+          process.exitCode = 1;
+        }
+      } else {
+        if (process.env.FIXTURE_GENERATOR_FAILURE === '1') throw new Error('injected generator failure');
+        if (process.env.FIXTURE_GENERATOR_UNEXPECTED === '1') writeFileSync(workspace + '/authored.mjs', 'export {};');
+        writeFileSync(target, bytes);
+      }
+    `);
+    git('add', '.');
+    git('commit', '-qm', 'test: generator inputs');
+    const base = git('rev-parse', 'HEAD');
+    await write(inputs + '/ours.json', '1\n');
+    await write(output, 'export const entries = [1,0];\n');
+    git('add', '.');
+    const candidate = git('commit-tree', git('write-tree'), '-p', base, '-m', 'test: first input');
+    await write(inputs + '/ours.json', '0\n');
+    await write(inputs + '/theirs.json', '1\n');
+    await write(output, 'export const entries = [0,1];\n');
+    git('add', '.');
+    git('commit', '-qm', 'test: intervening input');
+    const parent = git('rev-parse', 'HEAD');
+    const patch = join(repo, '.git', 'packet');
+    const msg = join(repo, '.git', 'message');
+    await writeFile(patch, git('diff', '--binary', base, candidate) + '\n');
+    await writeFile(msg, 'test: first input\n\nLane: fixture\n');
+    const publish = (env = {}) => spawnSync(process.execPath, [gate, '--candidate=' + candidate, '--ref=refs/heads/main',
+      '--packet=' + patch, '--message=' + msg], { cwd: repo, encoding: 'utf8', env: { ...process.env, ...env } });
+    for (const [mode, reason] of [['FAILURE', 'injected generator failure'], ['UNEXPECTED', 'generator wrote an unexpected path: authored.mjs']]) {
+      const rejected = publish({ ['FIXTURE_GENERATOR_' + mode]: '1' });
+      const combined = rejected.stderr + rejected.stdout;
+      assert.equal(rejected.status, COMMIT_GATE_EXIT.unavailable, combined);
+      assert.ok(combined.includes('generated output replay') && combined.includes(reason), combined);
+      assert.equal(git('rev-parse', 'HEAD'), parent);
+    }
+    const accepted = publish();
+    assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
+    assert.equal(git('rev-parse', 'HEAD^'), parent);
+    assert.equal(git('show', 'HEAD:' + output), 'export const entries = [1,1];');
+    const message = git('log', '-1', '--format=%B');
+    assert.ok(message.includes('Generated outputs regenerated:\n- ' + output), message);
+    assert.ok(message.endsWith('Lane: fixture'), message);
+
+    await write(inputs + '/ours.json', '2\n');
+    git('commit', '-qam', 'test: conflict in authored input');
+    const conflicting = git('rev-parse', 'HEAD');
+    const refused = publish();
+    assert.equal(refused.status, COMMIT_GATE_EXIT.unavailable, refused.stdout + refused.stderr);
+    assert.ok((refused.stderr + refused.stdout).includes('patch conflicts in: ' + inputs + '/ours.json'));
+    assert.equal(git('rev-parse', 'HEAD'), conflicting);
+  });
+}
+
+test('each writer is timed from the head of its attempt and alerts without changing publication order',
+  { skip: !hasFlock, timeout: 5000 }, async t => {
+  const { git, start } = await writerFixture(t);
+  const observed = [];
+  let releaseFirst;
+  let releaseSecond;
+  let firstAlert;
+  let secondAlert;
+  const firstWaits = new Promise(resolve => { releaseFirst = resolve; });
+  const secondWaits = new Promise(resolve => { releaseSecond = resolve; });
+  const firstReported = new Promise(resolve => { firstAlert = resolve; });
+  const secondReported = new Promise(resolve => { secondAlert = resolve; });
+  const control = (lane, alert) => ({
+    lane, headAlertMs: 40,
+    onQueueHead: event => {
+      observed.push(event);
+      if (event.event === 'alert') alert(event);
+    },
+  });
+  const first = start(1, () => firstWaits, control('first', firstAlert));
+  const second = start(2, () => secondWaits, control('second', secondAlert));
+  try {
+    assert.equal((await Promise.race([firstReported, delay(1500)]) )?.lane, 'first');
+    assert.deepEqual(observed.map(({ event, lane }) => [event, lane]), [['head', 'first'], ['alert', 'first']]);
+    releaseFirst();
+    assert.equal(await first, 1);
+    const alert = await Promise.race([secondReported, delay(1500)]);
+    assert.equal(alert?.lane, 'second');
+    assert.ok(Date.parse(alert.timestamp) - Date.parse(alert.headAt) >= 40);
+    assert.deepEqual(observed.filter(event => event.event === 'alert').map(event => event.lane), ['first', 'second']);
+  } finally {
+    releaseFirst();
+    releaseSecond();
+    await Promise.all([first, second]);
+  }
+  assert.equal(git('log', '-2', '--reverse', '--format=%s'), 'writer 1\nwriter 2');
+});

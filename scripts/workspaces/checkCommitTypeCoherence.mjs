@@ -35,7 +35,7 @@ import { join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { resolveTypeScriptApiExecutable } from './resolveTypeScriptApiExecutable.mjs';
-import { diagnosticHunks, diagnosticMessageText, diagnosticPositionAfter, newDiagnostics } from './commitTypeCoherenceDiagnostics.mjs';
+import { diagnosticHunks, diagnosticMessageText, newDiagnostics } from './commitTypeCoherenceDiagnostics.mjs';
 import { uiTypedRoutesDeclaration } from '../../apps/ui/scripts/uiTypedRoutesDeclaration.mjs';
 import { commitChangedPaths, commitProducerClosure, gitIn } from './commitProducerClosure.mjs';
 import { COMMIT_COHERENCE_RESULT, commitPackageTypecheckStateDir, kickRollingHeadTypecheck, workerCommitTypeCoherence } from './commitPackageTypecheck.mjs';
@@ -737,22 +737,14 @@ async function compileDiagnostics({ repo, base, tree, paths }) {
   });
 }
 
-/** Prove the named commit introduced the same compiler diagnostic the exact packet removes. */
-export async function verifyCommitTypeRestoration({ repo, breaking, head, tree }) {
+/** Prove the exact packet removes diagnostics from current HEAD without adding any. */
+export async function verifyCommitTypeRestoration({ repo, head, tree }) {
   const changed = commitChangedPaths({ repo, base: head, tree });
   if (!changed.length || changed.some(({ path, status }) => status !== 'M' || !TYPESCRIPT_SOURCE.test(path))) return;
   const paths = changed.map(({ path }) => path);
-  const introduced = await compileDiagnostics({ repo, base: `${breaking}^`, tree: breaking, paths });
-  if (introduced.unowned.length || !introduced.fresh.some(row => paths.includes(row.file))) return;
   const repaired = await compileDiagnostics({ repo, base: head, tree, paths });
   if (repaired.unowned.length || repaired.roots !== paths.length || repaired.fresh.length) return;
-  const git = gitIn(repo);
-  const verified = paths.flatMap(path => {
-    const hunks = typeDiagnosticHunks(git, breaking, head, path);
-    return repaired.resolved.filter(row => row.file === path && introduced.fresh.some(original => original.file === path
-      && original.code === row.code && original.column === row.column && original.text === row.text
-      && diagnosticPositionAfter(original.line, hunks).line === row.line));
-  });
+  const verified = repaired.resolved.filter(row => paths.includes(row.file));
   if (paths.every(path => verified.some(row => row.file === path))) return verified;
 }
 
@@ -764,9 +756,9 @@ export async function finalizeCommitTypeCoherence({ repo, checked, message, ref 
   const { finalizeGatedCommit } = await import('./commitGate.mjs');
   const result = await finalizeGatedCommit({
     repo, ref, label: 'checkCommitTypeCoherence', packet: original, message,
-    createCommit: ({ base, tree }) => {
+    createCommit: ({ base, tree, message: preparedMessage }) => {
       const sign = git.gitText(['config', '--bool', '--default=false', '--get', 'commit.gpgsign']).trim() === 'true';
-      return git.git(['commit-tree', ...(sign ? ['-S'] : []), tree, '-p', base], { input: message, encoding: 'utf8' }).trim();
+      return git.git(['commit-tree', ...(sign ? ['-S'] : []), tree, '-p', base], { input: preparedMessage ?? message, encoding: 'utf8' }).trim();
     },
   });
   return { commit: result.commit, checked: { ...checked, base: result.head ?? original.base, tree: result.tree ?? original.tree, gate: result.gate } };

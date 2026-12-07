@@ -27,19 +27,39 @@ import { FIXTURE_MACHINE_SCHEMA, generateServerClients, installServerGeneratorFi
 // The commit lock is flock(1); hosts without it (native Windows, stock macOS) run no commit wrapper and take a plain CAS.
 const hasFlock = process.platform !== 'win32' && spawnSync('flock', ['--version']).error?.code !== 'ENOENT';
 
-test('publication priority requires an exact compile repair introduced by the named commit',
+test('publication priority proves a compile repair on current HEAD when the historical install is unavailable',
   { skip: !hasFlock }, async t => {
     const { repo, write, commitOnly, git } = await checkout(t);
     const native = await installWorkspaceAdmissionProcessFixture(t, repo);
     const valid = 'export const value = 1;\n';
     const broken = 'export const value = attachments;\n';
     await write('consumer.ts', valid);
-    const healthy = commitOnly('consumer.ts');
+    commitOnly('consumer.ts');
     await write('consumer.ts', broken);
-    const breaking = commitOnly('consumer.ts');
+    await write('pnpm-lock.yaml', '# historical lockfile with outdated importers\n');
+    const breaking = commitOnly('consumer.ts', 'pnpm-lock.yaml');
     const shifted = '// a later independent edit\n' + broken;
     await write('consumer.ts', shifted);
-    const head = commitOnly('consumer.ts');
+    await write('pnpm-lock.yaml', '# current frozen inputs\n');
+    const head = commitOnly('consumer.ts', 'pnpm-lock.yaml');
+    const unrelated = git('commit-tree', git('rev-parse', 'HEAD^{tree}').trim(), '-m', 'unrelated root').trim();
+    const installBoundary = join(repo, 'historical-install-boundary.mjs');
+    await write('historical-install-boundary.mjs', `
+      import childProcess from 'node:child_process';
+      import { syncBuiltinESMExports } from 'node:module';
+      const fork = childProcess.fork;
+      childProcess.fork = function(module, args, options) {
+        if (args?.[0] === '--happier-foreground-custody') {
+          const invocation = JSON.parse(args[1]);
+          if (invocation.args.includes(${JSON.stringify('--tree=' + breaking)})) {
+            invocation.args = ['-e', 'console.error("ERR_PNPM_OUTDATED_LOCKFILE"); process.exit(2);'];
+            return fork(module, [args[0], JSON.stringify(invocation)], options);
+          }
+        }
+        return fork(module, args, options);
+      };
+      syncBuiltinESMExports();
+    `);
     const ref = 'refs/heads/repair';
     const gate = fileURLToPath(new URL('./commitGate.mjs', import.meta.url));
     const packet = join(repo, 'packet.patch');
@@ -53,15 +73,16 @@ test('publication priority requires an exact compile repair introduced by the na
       const candidate = git('commit-tree', tree, '-p', head, '-m', claim).trim();
       await write('message.txt', claim);
       await write('packet.patch', git('diff', '--binary', head, tree));
+      const env = { ...native.env, NODE_OPTIONS: `${native.env.NODE_OPTIONS || ''} --import=${pathToFileURL(installBoundary).href}` };
       const result = spawnSync(process.execPath, [gate, `--ref=${ref}`, `--candidate=${candidate}`,
-        `--packet=${packet}`, `--message=${message}`], { cwd: repo, env: native.env, encoding: 'utf8' });
+        `--packet=${packet}`, `--message=${message}`], { cwd: repo, env, encoding: 'utf8' });
       assert.equal(result.status, 0, result.stderr);
       return result.stderr;
     };
     assert.match(await run(breaking, '// a later independent edit\n' + valid),
       /verified compile repair.*TS2304/u);
-    assert.doesNotMatch(await run(head, '// a later independent edit\n' + valid), /verified compile repair/u);
-    assert.doesNotMatch(await run(healthy, '// a later independent edit\n' + valid), /verified compile repair/u);
+    assert.doesNotMatch(await run(unrelated, '// a later independent edit\n' + valid), /verified compile repair/u);
+    assert.doesNotMatch(await run('not-a-sha', '// a later independent edit\n' + valid), /verified compile repair/u);
     assert.doesNotMatch(await run(breaking, shifted + '// candidate leaves the error in place\n'), /verified compile repair/u);
     assert.doesNotMatch(await run(breaking, 'export const value: number = "invalid";\n'), /verified compile repair/u);
   });

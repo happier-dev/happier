@@ -27,6 +27,16 @@ function isReservationOnlyPluginPackage(pkgJson: { happier?: unknown } | null | 
   return pluginScaffold.shipping === 'reservation_only';
 }
 
+export function bundledPluginPackageName(pluginPackageId: string, value: unknown): string | undefined {
+  if (pluginPackageId.startsWith('_') || !isRecord(value)
+    || isReservationOnlyPluginPackage(value) || isPublishablePluginPackage(value)) return;
+  const expected = `${PLUGIN_PACKAGE_PREFIX}${pluginPackageId}`;
+  if (value.name !== expected) {
+    throw new Error(`Invalid plugin package name for ${pluginPackageId}: expected ${expected}, got ${String(value.name)}`);
+  }
+  return expected;
+}
+
 export function pluginPackageNameToPackageId(packageName: string): string {
   if (!packageName.startsWith(PLUGIN_PACKAGE_PREFIX)) {
     throw new Error(`Invalid bundled plugin package name: ${packageName}`);
@@ -50,10 +60,8 @@ export function readBundledPluginPackageNames(
     if (pluginPackageId.startsWith('_')) continue;
     const pkgJsonPath = resolve(pluginsRoot, pluginPackageId, 'package.json');
     if (!existsSync(pkgJsonPath)) continue;
-    const pkgJson = readJson(pkgJsonPath) as { name?: unknown; happier?: unknown };
-    if (isReservationOnlyPluginPackage(pkgJson)) continue;
-    // First-party opt-in packages ship independently through npm.
-    if (isPublishablePluginPackage(pkgJson)) continue;
+    const name = bundledPluginPackageName(pluginPackageId, readJson(pkgJsonPath));
+    if (!name) continue;
 
     const manifestPath = resolve(pluginsRoot, pluginPackageId, 'src/manifest.ts');
     if (requireManifestSource && !existsSync(manifestPath)) {
@@ -62,12 +70,7 @@ export function readBundledPluginPackageNames(
       );
     }
 
-    const expectedPackageName = `${PLUGIN_PACKAGE_PREFIX}${pluginPackageId}`;
-    if (pkgJson.name !== expectedPackageName) {
-      throw new Error(`Invalid plugin package name for ${pluginPackageId}: expected ${expectedPackageName}, got ${String(pkgJson.name)}`);
-    }
-
-    out.push(expectedPackageName);
+    out.push(name);
   }
 
   out.sort((a, b) => a.localeCompare(b));

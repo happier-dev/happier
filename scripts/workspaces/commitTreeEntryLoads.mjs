@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, renameSync, writeFileSync, openSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, writeFileSync, openSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readdir, rename, rm, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -516,11 +516,30 @@ export async function checkCommitBundledPluginManifestFreshness({ repo, tree, pa
       ?? /^apps\/cli\/assets\/bundled-plugin-manifests\/([a-z0-9-]+)\.json$/u.exec(path)?.[1];
     return id ? [`plugins-${id}`] : [];
   }));
-  if (!selected.size) return [];
+  const protocolChanged = paths.some(path => !TEST_OR_DOC.test(path)
+    && (/^packages\/protocol\/(?:src\/|scripts\/|package\.json$)/u.test(path)
+      || path.startsWith('.github/feature-policy/')));
+  if (!selected.size && !protocolChanged) return [];
   const git = gitAt(repo);
   const graph = BUNDLED_MANIFEST_GRAPH;
   const { workspaceSourcePackageClosure } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
   const workspaces = treeWorkspacePackages(git, tree);
+  if (protocolChanged) {
+    const { bundledPluginPackageName } = await import(new URL('apps/cli/scripts/build-owned/bundledPluginMembership.ts', tooling).href);
+    const protocol = [...workspaces].find(([, { root }]) => root === 'packages/protocol')?.[0];
+    const cli = [...workspaces].find(([, { root }]) => root === graph.preparationComponent)?.[0];
+    // The CLI writer normalizes declarations through Protocol. Plugins can
+    // also reach the changed source through the SDK.
+    const normalizedByProtocol = protocol && cli && workspaceSourcePackageClosure(workspaces, [cli]).has(protocol);
+    if (protocol) for (const [name, { root, manifest }] of workspaces) {
+      const id = /^packages\/plugins\/([^/]+)$/u.exec(root)?.[1];
+      if (id && bundledPluginPackageName(id, manifest)
+        && (normalizedByProtocol || workspaceSourcePackageClosure(workspaces, [name]).has(protocol))) {
+        selected.add(name.replace(/^@happier-dev\//u, ''));
+      }
+    }
+  }
+  if (!selected.size) return [];
   const selectedRoots = [...workspaces.keys()].filter(name => selected.has(name.replace(/^@happier-dev\//u, '')));
   const selectedClosure = workspaceSourcePackageClosure(workspaces, selectedRoots);
   // Capture the generator's CLI dependencies and the selected plugins' dependencies.
@@ -537,7 +556,7 @@ export async function checkCommitBundledPluginManifestFreshness({ repo, tree, pa
     if (tracked.some(file => file === path || file.startsWith(`${path}/`))) capturePaths.push(path);
   }
 
-  recordInputs?.([...capturePaths, ...harnessPaths]);
+  recordInputs?.([...capturePaths, ...harnessPaths, ...(protocolChanged ? ['packages/plugins'] : [])]);
   return await withMountedCommitTree({ repo, tree, installDir: repo, root: defaultRoot(),
     paths: capturePaths, env, timings: {}, waitForDependencies: false }, async ({ dir }) => {
     const { deriveRevisionGeneratedInputs } = await import(new URL('apps/stack/scripts/build/source_revision.mjs', tooling).href);
@@ -569,6 +588,149 @@ const SDK_TOOLCHAIN_OUTPUT = `${SDK_ROOT}/src/ui/build/publicToolchainCompatibil
 const SDK_TOOLCHAIN_MANIFESTS = ['apps/cli/package.json', 'apps/ui/package.json',
   'packages/plugin-ui/package.json', `${SDK_ROOT}/package.json`, 'package.json', 'pnpm-lock.yaml'];
 const PROTOCOL_POLICY_INPUTS = ['packages/protocol/scripts/generate-embedded-feature-policies.mjs', '.github/feature-policy'];
+
+const WEBSITE_REPLAY_OUTPUTS = new Set(WEBSITE_ACTION_CATALOG_PATHS.slice(2, 5));
+const CLI_REPLAY_OUTPUT = /^(?:apps\/cli\/src\/plugins\/projection\/registry\/sources\/generatedBundled(?:PluginManifests|ActionCliHelp|CliHelpFacts|ActionCliCommandPaths)\.ts|apps\/cli\/assets\/bundled-plugin-manifests\/[a-z0-9-]+\.json)$/u;
+const DTO_REPLAY_OUTPUT = /^packages\/plugin-sdk\/src\/actions\/(?:actionTypeMap\.generated\.ts|dtos\/[^/]+\.generated\.ts)$/u;
+
+function generatedOutputProducer(path) {
+  if (WEBSITE_REPLAY_OUTPUTS.has(path)) return 'website';
+  if (CLI_REPLAY_OUTPUT.test(path)) return 'cli';
+  if (DTO_REPLAY_OUTPUT.test(path)) return 'dto';
+}
+
+export function isCommitRegenerableOutput(path) {
+  return generatedOutputProducer(path) !== undefined;
+}
+
+function sourceSnapshot(root) {
+  const snapshot = new Map();
+  function visit(parent) {
+    for (const entry of readdirSync(parent, { withFileTypes: true })) {
+      if (entry.name === 'node_modules') continue;
+      const file = join(parent, entry.name);
+      if (entry.isDirectory()) {
+        visit(file);
+        continue;
+      }
+      const info = lstatSync(file, { bigint: true });
+      snapshot.set(relative(root, file).split('\\').join('/'), {
+        stamp: [info.ino, info.size, info.mode, info.mtimeNs, info.ctimeNs].join(':'),
+        mode: info.isFile() ? (info.mode & 0o111n ? '100755' : '100644') : null,
+      });
+    }
+  }
+  visit(root);
+  return snapshot;
+}
+
+function verifyRendererWrites(before, after, owns) {
+  for (const path of new Set([...before.keys(), ...after.keys()])) {
+    if (before.get(path)?.stamp !== after.get(path)?.stamp && (!owns(path) || after.get(path)?.mode === null)) {
+      throw new Error(`generator wrote an unexpected path: ${path}`);
+    }
+  }
+}
+
+/** Render only the families the frozen packet carries. The caller publishes
+ * only the named, producer-owned files from this disposable source capture. */
+export async function regenerateCommitOutputs({ repo, tree, outputs, env, recordInputs }) {
+  const git = gitAt(repo);
+  const families = new Set(outputs.map(generatedOutputProducer));
+  const website = families.has('website');
+  const cli = families.has('cli');
+  const dto = families.has('dto');
+  const workspaces = treeWorkspacePackages(git, tree);
+  const { workspaceSourcePackageClosure } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
+  const roots = ['@happier-dev/cli-common', '@happier-dev/protocol',
+    ...(website ? ['@happier-dev/deployment-protocol', '@happier-dev/brand'] : []),
+    ...(dto ? ['@happier-dev/plugin-sdk'] : []),
+    ...(cli ? [...workspaces].filter(([, { root }]) => root === 'apps/cli'
+      || BUNDLED_MANIFEST_GRAPH.commitInputs.workspaceRoots.test(root)).map(([name]) => name) : [])];
+  const closure = [...workspaceSourcePackageClosure(workspaces, roots)].map(name => workspaces.get(name).root);
+  const inputs = [...new Set([...closure, ...PROTOCOL_POLICY_INPUTS, ...outputs,
+    'packages/cli-common/registerSourceRuntime.mjs', 'package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml',
+    'tsconfig.json', 'patches',
+    ...(website ? [...WEBSITE_ACTION_CATALOG_PATHS, 'apps/website/package.json', 'apps/cli/package.json'] : []),
+    ...(dto ? ['scripts/workspaces', 'apps/stack/scripts/utils/proc/runtimeImportProbe.mjs'] : []),
+    ...(cli ? ['apps/stack/scripts', 'scripts', 'packages/plugins'] : [])])];
+  recordInputs(inputs);
+  const tracked = git(['ls-tree', '-r', '--name-only', '-z', tree, '--', ...inputs]).toString().split('\0').filter(Boolean);
+  return await withMountedCommitTree({ repo, tree, installDir: repo, root: defaultRoot(), env, timings: {},
+    waitForDependencies: false, paths: inputs.filter(path => tracked.some(file => file === path || file.startsWith(`${path}/`))),
+  }, async ({ dir }) => {
+    const run = async (entry, args, { cwd = dir, runnerEnv = treeEnvironment(dir, env) } = {}) => {
+      const result = await probeRuntimeImport({ entrypoint: join(dir, entry),
+        nodeArgs: ['--conditions=happier-source', '--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs')],
+        args, cwd, env: runnerEnv });
+      if (result.status !== 'passed') {
+        throw new Error(`generator ${entry} failed (${result.signal ?? result.exitCode}): ${result.loadError?.message ?? result.status}`);
+      }
+    };
+    let before = sourceSnapshot(dir);
+    const { writeEmbeddedFeaturePolicies, EMBEDDED_FEATURE_POLICIES_OUTPUT } =
+      await import(pathToFileURL(join(dir, PROTOCOL_POLICY_INPUTS[0])).href);
+    await writeEmbeddedFeaturePolicies({ repoRoot: dir, env });
+    verifyRendererWrites(before, sourceSnapshot(dir), path => path === EMBEDDED_FEATURE_POLICIES_OUTPUT);
+    const results = new Map();
+    const retain = (family, root, files) => {
+      for (const path of outputs.filter(path => generatedOutputProducer(path) === family)) {
+        const mode = files.get(path)?.mode;
+        results.set(path, mode ? { mode, blob: git(['hash-object', '-w', '--stdin'], readFileSync(join(root, path))).toString().trim() } : null);
+      }
+    };
+    if (dto) {
+      before = sourceSnapshot(dir);
+      const graph = ENTRY_GRAPHS.find(graph => graph.id === ACTION_DTO_GRAPH);
+      await run(graph.entry, ['--write'], { cwd: join(dir, graph.cwd),
+        runnerEnv: pluginSdkPreparedScriptEnv(treeEnvironment(dir, env)) });
+      const after = sourceSnapshot(dir);
+      verifyRendererWrites(before, after, path => DTO_REPLAY_OUTPUT.test(path));
+      retain('dto', dir, after);
+    }
+    if (cli) {
+      const staging = await mkdtemp(join(dirname(dir), 'generated-cli-'));
+      try {
+        before = sourceSnapshot(dir);
+        const graph = BUNDLED_MANIFEST_GRAPH;
+        await run(graph.entry, ['--root', dir, '--mode', 'write', '--daemon-projections', '--daemon-output-root', staging]);
+        verifyRendererWrites(before, sourceSnapshot(dir), () => false);
+        const {
+          BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH: failurePath, parseBundledPluginPublicationFailures,
+        } = await import(new URL('packages/cli-common/bundledPluginPublicationPolicy.mjs', tooling).href);
+        const staged = sourceSnapshot(staging);
+        verifyRendererWrites(new Map(), staged, path => CLI_REPLAY_OUTPUT.test(path) || path === failurePath
+          || /^packages\/plugins\/[a-z0-9-]+\/\.happier-plugin\/plugin\.json$/u.test(path));
+        const failures = parseBundledPluginPublicationFailures(readFileSync(join(staging, failurePath), 'utf8'));
+        if (failures.length) throw new Error(`bundled plugin generator failed for ${failures.map(failure => failure.packageName).join(', ')}`);
+        retain('cli', staging, staged);
+        if (website) {
+          for (const [path, entry] of results) {
+            if (!CLI_REPLAY_OUTPUT.test(path)) continue;
+            const target = join(dir, path);
+            if (entry) {
+              await mkdir(dirname(target), { recursive: true });
+              writeFileSync(target, readFileSync(join(staging, path)));
+            } else {
+              await rm(target, { force: true });
+            }
+          }
+        }
+      } finally {
+        await rm(staging, { recursive: true, force: true });
+      }
+    }
+    if (website) {
+      before = sourceSnapshot(dir);
+      await run(WEBSITE_ACTION_CATALOG_ENTRY, []);
+      const after = sourceSnapshot(dir);
+      verifyRendererWrites(before, after, path => WEBSITE_REPLAY_OUTPUTS.has(path));
+      retain('website', dir, after);
+    }
+    return [...results];
+  });
+}
+
 
 function sdkGeneratedOutputFindings(result, dir) {
   const { name, message = 'No producer diagnostic' } = result.loadError ?? {};
