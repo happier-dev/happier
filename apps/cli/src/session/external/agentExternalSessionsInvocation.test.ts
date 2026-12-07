@@ -30,6 +30,7 @@ import {
     type BoundedAgentExternalSessionsContribution,
 } from './agentExternalSessionsInvocation';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import * as packagedRipgrep from '@/integrations/ripgrep';
 
 const identity = Object.freeze({
@@ -2311,6 +2312,32 @@ describe('bounded Agent External Sessions invocation', () => {
             message: 'external_sessions_operation_rejected',
         });
         await expect(asyncFailure.resolveSource(requestFor('resolveSource'))).resolves.toEqual({
+            ok: false,
+            code: 'agent_error',
+            retryable: false,
+            message: 'external_sessions_operation_rejected',
+        });
+    });
+
+    it('passes a retryable isolation "still starting" refusal through as retryable unavailability', async () => {
+        const startup = createWrapper({
+            createInvocationExec: async () => {
+                throw new PluginError({ code: 'agent_isolation_unavailable', message: 'This Machine is still starting', retryable: true });
+            },
+        });
+        const refused = createWrapper({
+            createInvocationExec: async () => {
+                throw new PluginError({ code: 'agent_isolation_unavailable', message: 'Requester execution protection is unavailable', retryable: false });
+            },
+        });
+
+        await expect(startup.resolveSource(requestFor('resolveSource'))).resolves.toEqual({
+            ok: false,
+            code: 'unavailable',
+            retryable: true,
+            message: 'external_sessions_agent_isolation_unavailable',
+        });
+        await expect(refused.resolveSource(requestFor('resolveSource'))).resolves.toEqual({
             ok: false,
             code: 'agent_error',
             retryable: false,

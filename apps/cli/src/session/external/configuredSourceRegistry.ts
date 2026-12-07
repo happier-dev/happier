@@ -58,6 +58,8 @@ export type ConfiguredExternalSessionSourceRefusal = Readonly<{
   code: ConfiguredExternalSessionSourceRefusalCode;
   message: string;
   providerCode?: AgentExternalSessionsFailureCode;
+  /** The provider's owner may admit this source later; the next demand asks again. */
+  retryable?: true;
 }>;
 
 export type ConfiguredExternalSessionSourceSnapshot = Readonly<{
@@ -74,6 +76,7 @@ export type ConfiguredExternalSessionSourceSnapshot = Readonly<{
 
 export class ConfiguredExternalSessionSourceRegistryError extends Error {
   readonly providerCode?: AgentExternalSessionsFailureCode;
+  readonly retryable?: true;
   readonly code:
     | 'invalid_basis'
     | 'malformed_source'
@@ -91,11 +94,13 @@ export class ConfiguredExternalSessionSourceRegistryError extends Error {
     code: ConfiguredExternalSessionSourceRegistryError['code'],
     message: string,
     providerCode?: AgentExternalSessionsFailureCode,
+    retryable?: boolean,
   ) {
     super(message);
     this.name = 'ConfiguredExternalSessionSourceRegistryError';
     this.code = code;
     if (providerCode) this.providerCode = providerCode;
+    if (retryable === true) this.retryable = true;
   }
 }
 
@@ -197,6 +202,7 @@ function readParticipantRefusal(
     code: error.code as ConfiguredExternalSessionSourceRefusalCode,
     message: error.message,
     ...(error.providerCode ? { providerCode: error.providerCode } : {}),
+    ...(error.retryable ? { retryable: true as const } : {}),
   });
 }
 
@@ -236,6 +242,7 @@ export async function buildConfiguredExternalSessionSourceSnapshot(params: Reado
       existing.agentId === refusal.agentId
       && existing.code === refusal.code
       && existing.providerCode === refusal.providerCode
+      && existing.retryable === refusal.retryable
       && existing.message === refusal.message
     ))) refusals.push(Object.freeze(refusal));
   };
@@ -304,6 +311,7 @@ export async function buildConfiguredExternalSessionSourceSnapshot(params: Reado
         'provider_source_invalid',
         `Configured external-session source for agent '${agentId}' was rejected by its provider`,
         error instanceof ExternalSessionProviderFailureError && isAgentExternalSessionsFailureCode(error.code) ? error.code : undefined,
+        error instanceof ExternalSessionProviderFailureError && error.retryable,
       );
     }
     assertBuildCurrent();

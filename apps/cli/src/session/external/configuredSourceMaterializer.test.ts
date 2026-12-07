@@ -4121,11 +4121,63 @@ describe('configured external-session source materializer', () => {
       await expect(lifecycle.authorService.list({ agentId: 'flaky' })).rejects.toMatchObject({
         code: 'plugin_external_source_unavailable',
       });
+      // A non-retryable refusal stays the source's state for this Account revision.
+      expect(flakyValidate).toHaveBeenCalledOnce();
       expect(lifecycle.sourceRefusals).toEqual([{
         agentId: 'flaky',
         code: 'provider_source_invalid',
         message: expect.stringMatching(/agent 'flaky'/i),
       }]);
+    } finally {
+      lifecycle.dispose();
+    }
+  });
+
+  it('asks the provider again on the next demand after a retryable startup refusal, without an Account revision', async () => {
+    let isolationReady = false;
+    const validateSource = vi.fn<ExternalSessionProviderOps['validateSource']>(async ({ source }) => {
+      if (!isolationReady) {
+        throw new ExternalSessionProviderFailureError({
+          code: 'unavailable',
+          message: 'external_sessions_agent_isolation_unavailable',
+          operation: 'resolveSource',
+          retryable: true,
+        });
+      }
+      return { ok: true, source };
+    });
+    const ops: ExternalSessionProviderOps = {
+      validateSource,
+      listCandidates: async () => ({ candidates: [{ remoteSessionId: 'remote-1', updatedAtMs: 1 }], nextCursor: null }),
+      resolveLinkIdentity: async ({ source, remoteSessionId }) => ({ source, remoteSessionId }),
+      pageTranscript: async () => ({ items: [], nextCursor: null, tailCursor: null, hasMore: false, truncated: false }),
+      readAfterTranscript: async () => ({ outcome: 'already_current' }),
+    };
+    const lifecycle = await createLiveConfiguredPluginExternalSessionsAdapter({
+      agents: [agent()],
+      readAccount: async () => ({ connectedServicesV2: [] }),
+      readAccountRevision: () => 'settings:1',
+      subscribeAccountRevision: () => () => {},
+      isCurrent: () => true,
+      resolveProviderOps: async () => ops,
+    });
+    try {
+      expect(lifecycle.sourceRefusals).toEqual([expect.objectContaining({
+        agentId: 'codex', code: 'provider_source_invalid', providerCode: 'unavailable',
+      })]);
+      isolationReady = true;
+
+      await expect(lifecycle.admitPersistedTakeoverSource({
+        agentId: 'codex',
+        remoteSessionId: 'remote-1',
+        source: { kind: 'codexHome', home: 'user' },
+      })).resolves.toEqual({
+        source: { kind: 'codexHome', home: 'user' },
+        externalLinkedTakeoverWriterSafety: 'unsupported',
+      });
+      expect(lifecycle.sourceRefusals).toEqual([]);
+      const listed = await lifecycle.authorService.list({ agentId: 'codex' });
+      expect(listed.items[0]?.ref).toMatchObject({ agentId: 'codex', remoteSessionId: 'remote-1' });
     } finally {
       lifecycle.dispose();
     }

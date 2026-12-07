@@ -49,6 +49,7 @@ import type {
 import { measureSerializedValidatedStrictPluginJsonUtf8Bytes } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { run as runPackagedRipgrep } from '@/integrations/ripgrep';
 import { logger } from '@/ui/logger';
 import { preservesExternalSessionSourceIdentity } from './sourceIdentity';
@@ -991,11 +992,16 @@ function readMaxItems(value: unknown): number | null {
         : null;
 }
 
+function isRetryableIsolationNotReady(error: unknown): error is Readonly<{ code: 'agent_isolation_unavailable' }> {
+    return isPluginError(error) && error.code === 'agent_isolation_unavailable' && error.retryable === true;
+}
+
 export type RetainExternalSessionsOperationCleanup = (cleanup: Readonly<{ dispose(): Promise<void> }>) => void;
 
 export type BoundedExternalSessionsOperationResult<T> =
     | Readonly<{ status: 'fulfilled'; value: T }>
-    | Readonly<{ status: 'rejected'; reason: string }>
+    /** `retryable` carries the owner's typed retryable refusal unchanged. */
+    | Readonly<{ status: 'rejected'; reason: string; retryable?: true }>
     | Readonly<{ status: 'retired' }>
     | Readonly<{ status: 'cancelled' }>
     | Readonly<{ status: 'timeout' }>;
@@ -1067,10 +1073,14 @@ export async function invokeBoundedExternalSessionsOperation<T>(params: Readonly
         })
         .then(
             (value) => ({ status: 'fulfilled' as const, value }),
-            (error: unknown) => ({ status: 'rejected' as const,
-                reason: error instanceof TypeError ? 'operation_type_error'
-                    : error instanceof RangeError ? 'operation_range_error'
-                        : error instanceof SyntaxError ? 'operation_syntax_error' : 'operation_rejected' }),
+            (error: unknown) => isRetryableIsolationNotReady(error)
+                // Machine isolation that has not read its policy yet is the
+                // isolation owner's typed retryable refusal, not a leaf fault.
+                ? { status: 'rejected' as const, reason: error.code, retryable: true as const }
+                : ({ status: 'rejected' as const,
+                    reason: error instanceof TypeError ? 'operation_type_error'
+                        : error instanceof RangeError ? 'operation_range_error'
+                            : error instanceof SyntaxError ? 'operation_syntax_error' : 'operation_rejected' }),
         );
     try {
         const outcome = await Promise.race([
@@ -1084,7 +1094,8 @@ export async function invokeBoundedExternalSessionsOperation<T>(params: Readonly
             return Object.freeze({ status: 'timeout' });
         }
         if (outcome.status === 'rejected') {
-            return Object.freeze({ status: 'rejected', reason: outcome.reason });
+            return Object.freeze({ status: 'rejected', reason: outcome.reason,
+                ...(outcome.retryable ? { retryable: true as const } : {}) });
         }
         return Object.freeze({ status: 'fulfilled', value: outcome.value });
     } finally {
@@ -1121,7 +1132,9 @@ async function invokeBounded<T>(params: Readonly<{
                 return agentError('result_value');
             }
         case 'rejected':
-            return agentError(outcome.reason);
+            return outcome.retryable
+                ? Object.freeze({ ok: false, code: 'unavailable', retryable: true, message: `external_sessions_${outcome.reason}` })
+                : agentError(outcome.reason);
         case 'retired':
             return unavailable();
         case 'cancelled':

@@ -1778,11 +1778,40 @@ export async function createLiveConfiguredPluginExternalSessionsAdapter(params: 
       : 'plugin_external_sources_reconfiguring';
     throw new PluginError({ code, message: code }, rebuildFailureCause());
   };
+  // A retryable refusal (for example Machine isolation that has not read its
+  // policy yet at daemon startup) is not the source's state: the next demand
+  // rebuilds this same Account revision once and asks each provider again.
+  // Concurrent demands join one rebuild; a non-retryable refusal stays cached.
+  let retryableRefusalRebuild: Promise<void> | null = null;
+  const hasRetryableRefusal = (): boolean => (
+    retryableRefusalRebuild !== null
+    || active?.sourceRefusals.some((refusal) => refusal.retryable === true) === true
+  );
+  const rebuildRetryableRefusals = async (): Promise<void> => {
+    if (!retryableRefusalRebuild) {
+      const owner = active;
+      const accountRevision = observedAccountRevision;
+      if (!owner || !accountRevision || !owner.sourceRefusals.some((refusal) => refusal.retryable === true)) return;
+      retryableRefusalRebuild = rebuild(accountRevision, lifecycleRevision)
+        .catch(() => {
+          // The previous composition stays published; a later demand retries.
+          logger.debug('[ExternalSessions] retryable source refusal rebuild failed');
+        })
+        .finally(() => { retryableRefusalRebuild = null; });
+    }
+    await retryableRefusalRebuild;
+  };
+  /** Same availability as `current()`, after a retryable refusal is re-asked. */
+  const currentForDemand = async (): Promise<ConfiguredPluginExternalSessionsComposition> => {
+    synchronizeRevision();
+    if (hasRetryableRefusal()) await rebuildRetryableRefusals();
+    return current();
+  };
   const currentForFollow = async (
     signal?: AbortSignal,
   ): Promise<ConfiguredPluginExternalSessionsComposition> => {
     synchronizeRevision();
-    if (active) return active;
+    if (active) return await currentForDemand();
     if (disposed || params.isCurrent() !== true) return current();
     const worker = rebuildWorker ?? (pendingRebuild ? ensureRebuildWorker() : null);
     if (!worker) return current();
@@ -1860,9 +1889,11 @@ export async function createLiveConfiguredPluginExternalSessionsAdapter(params: 
         : 'plugin_external_sources_reconfiguring';
       return createExternalSessionsUnavailableCapabilities(code);
     },
-    list: async (query: AuthorListQuery, options: AuthorListOptions) => (
-      await currentBound().list(query, options)
-    ),
+    list: async (query: AuthorListQuery, options: AuthorListOptions) => {
+      synchronizeRevision();
+      if (hasRetryableRefusal()) await rebuildRetryableRefusals();
+      return await currentBound().list(query, options);
+    },
     closeList: async (cursor: string, options?: PluginCancellationOptions) => {
       synchronizeRevision();
       if (active) await currentBound().closeList(cursor, options);
@@ -1893,12 +1924,12 @@ export async function createLiveConfiguredPluginExternalSessionsAdapter(params: 
     ref: AuthorTakeoverRef,
     options?: Readonly<{ signal?: AbortSignal; accountScopeKey?: string }>,
   ): Promise<ContextualExternalSessionTakeoverResolution> => (
-    await current().resolveAuthorSource(ref, options)
+    await (await currentForDemand()).resolveAuthorSource(ref, options)
   );
-  const admitPersistedTakeoverSource = (
+  const admitPersistedTakeoverSource = async (
     input: Parameters<ConfiguredPluginExternalSessionsComposition['admitPersistedTakeoverSource']>[0],
   ): Promise<ContextualExternalSessionTakeoverResolution | null> => (
-    current().admitPersistedTakeoverSource(input)
+    await (await currentForDemand()).admitPersistedTakeoverSource(input)
   );
   const compositionPort: ExternalSessionsCompositionPort = Object.freeze({
     resolveSourceIdentity: async (input: CompositionResolveIdentityInput) => (
