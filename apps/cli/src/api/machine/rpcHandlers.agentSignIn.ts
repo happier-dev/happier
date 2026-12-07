@@ -19,20 +19,21 @@ type AgentSignInRpcDeps = Pick<MachineTerminalRpcHandlerDeps, 'agentIsolation' |
   readSignInMachineAccess?: (signal: AbortSignal) => Promise<unknown>;
 }>;
 
-async function resolveUseSignInPlacement(
+async function resolveRequesterSignInPlacement(
   context: RpcHandlerContext,
   deps: AgentSignInRpcDeps | undefined,
   snapshot = deps?.agentIsolation?.read(),
 ) {
   if (deps?.agentIsolation && !snapshot) return undefined;
-  const home = await deps?.resolveHostHomeServerIdentityId?.(context.signal).catch(() => null) ?? null;
+  const home = deps?.resolveHostHomeServerIdentityId
+    ? await deps.resolveHostHomeServerIdentityId(context.signal).catch(() => null)
+    : context.callerInputAuthorization?.binding.serverIdentityId ?? null;
   const identity = selectHostRequesterExecutionIdentity({ rpcContext: context, hostHomeServerIdentityId: home });
   if (identity.kind === 'unknown') return undefined;
   try {
     const placement = resolveHostRequesterTerminalPlacementForHost({ identity, readPolicy: () => snapshot });
     // The sign-in terminal runs as the identity its placement selects.
-    if (placement) return { identity: resolveHostRequesterTerminalIdentityForHost(identity, placement), placement,
-      memberManager: identity.kind === 'owner_person' && identity.machineManager === true && placement === 'member' };
+    if (placement) return { identity: resolveHostRequesterTerminalIdentityForHost(identity, placement), placement };
   } catch {
     // The sign-in projection leaves scope absent while the Machine policy is unread.
   }
@@ -85,7 +86,7 @@ async function resolveNativeSignInScope(
     return others.every(person => useOnly.has(person.accountId)) ? 'member' : 'machineOwner';
   }
   if (!context || role !== 'use') return undefined;
-  const placed = await resolveUseSignInPlacement(context, deps, snapshot);
+  const placed = await resolveRequesterSignInPlacement(context, deps, snapshot);
   return placed && projectSignInScope(placed.placement);
 }
 
@@ -101,13 +102,18 @@ export function registerMachineAgentSignInRpcHandlers(params: Readonly<{
       return { ...status, credentialSource: selection === 'native' ? status.credentialSource : selection };
     };
     const admission = context?.machineAdmission;
-    // A Manage grantee placed as their member user reads that member's sign-in (owner ruling 2026-11-27).
-    const placed = context && (admission?.role === 'use' || admission?.role === 'manage' && admission.actorAccountId !== admission.custodianAccountId)
-      ? await resolveUseSignInPlacement(context, params.deps).catch(() => undefined) : undefined;
-    if (!context || admission?.role !== 'use' && !placed?.memberManager) {
+    const requesterPlacementRequired = admission?.role === 'use'
+      || admission?.role === 'manage' && admission.actorAccountId !== admission.custodianAccountId;
+    if (!context || !requesterPlacementRequired) {
       const status = await readCredentialSource(await probeAgentSignInStatus(request.agentId));
       const signInScope = await resolveNativeSignInScope(context, params.deps, 'status');
       return signInScope ? { ...status, signInScope } : status;
+    }
+    // The Manage grantee's sign-in follows their own terminal placement, including when policy is unread.
+    const placed = await resolveRequesterSignInPlacement(context, params.deps).catch(() => undefined);
+    if (admission.role === 'manage' && placed?.placement === 'person') {
+      const status = await readCredentialSource(await probeAgentSignInStatus(request.agentId));
+      return { ...status, signInScope: projectSignInScope(placed.placement) };
     }
     const readNativeStatus = async () => {
       if (!placed) return await probeAgentSignInStatus(request.agentId, null);

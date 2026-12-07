@@ -197,8 +197,11 @@ async function fixture() {
     expect(await invoke('manage')).toMatchObject({ status: 'unknown', signInScope: 'member' });
     expect(observed).toHaveLength(2);
     f.makePolicyUnread();
-    const unread = await invoke();
-    expect(unread).toMatchObject({ status: 'unknown' });
-    expect(unread).not.toHaveProperty('signInScope');
+    for (const role of ['use', 'manage'] as const) {
+      const unread = await invoke(role);
+      expect(unread).toMatchObject({ status: 'unknown', installed: null, credentialSource: null });
+      expect(unread).not.toHaveProperty('signInScope');
+      expect(unread).not.toHaveProperty('accountLabel');
+    }
     expect(observed).toHaveLength(2);
   });
