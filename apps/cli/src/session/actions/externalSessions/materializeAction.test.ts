@@ -5434,6 +5434,124 @@ describe('external session materialize action', () => {
     }
   });
 
+  it('keeps the initial partial discardable when the server committed a batch before the daemon received its receipt', async () => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-materialize-lost-ack-'));
+    roots.push(activeServerDir);
+    const operationExclusion = createExternalSessionOperationExclusion({
+      activeServerDir,
+      ownerId: 'materialize-lost-ack-owner',
+    });
+    const staging = createExternalSessionOperationPrivateStagingStore({
+      activeServerDir,
+      limits: {
+        perOperation: { maxItems: 20, maxBytes: 50_000 },
+        aggregate: { maxItems: 40, maxBytes: 100_000 },
+      },
+    });
+    let acceptedThroughServerSeq: number | undefined;
+    const historicalImportJobId = 'job-lost-ack';
+    const sourceIdentity = 'source-identity-lost-ack';
+    const dependencies: MaterializeExecutorDependencies = {
+      activeServerDir,
+      operationExclusion,
+      staging,
+      describeSource: async () => ({
+        capturedSource: {
+          sourceIdentity,
+          sourceGeneration: 'source-1',
+          revision: 'revision-1',
+          boundary: 'boundary-1',
+        },
+        priorStableStorage: machineOnlyPriorStableStorage,
+        linkedSessionRevision: 1,
+      }),
+      revalidateSource: async () => undefined,
+      readNewestFirstPages: async function* () {
+        yield {
+          groupId: 'first-page',
+          items: [item('accepted-before-disconnect')],
+          sourceRead: {
+            availability: 'reachable',
+            sourceIdentity,
+            sourceGeneration: 'source-1',
+            revision: 'revision-1',
+            relationshipToCapture: 'same',
+            eof: true,
+          },
+        } as const;
+      },
+      readFinalCatchUpPages: noFinalCatchUpPages,
+      sendHistoricalCommand: async (command) => {
+        const authority = inspectAuthorityResponse(command, machineOnlyPriorStableStorage);
+        if (authority) return authority;
+        if (command.kind === 'begin' || command.kind === 'resume') {
+          return {
+            v: 1,
+            kind: 'ready',
+            claim: command.claim,
+            revision: command.expectedRevision,
+            historicalImportJobId,
+            limits: { maxItems: 200, maxSerializedBytes: 524_288 },
+            priorStableStorage: machineOnlyPriorStableStorage,
+            ...(acceptedThroughServerSeq === undefined ? {} : { acceptedThroughServerSeq }),
+          };
+        }
+        if (command.kind === 'batch') {
+          expect(acceptedThroughServerSeq).toBeUndefined();
+          acceptedThroughServerSeq = command.items.length;
+          return {
+            v: 1,
+            kind: 'error',
+            errorCode: 'internal_error',
+            message: 'Provider daemon did not receive the committed batch response.',
+          };
+        }
+        if (command.kind === 'discard') {
+          acceptedThroughServerSeq = undefined;
+          return { v: 1, kind: 'discarded', claim: command.claim, revision: command.expectedRevision };
+        }
+        throw new Error(`Unexpected historical import command: ${command.kind}`);
+      },
+    };
+    const executor = createExternalSessionMaterializeActionExecutor(dependencies);
+    const interrupted = await executor.start({ request: request() });
+    expect(acceptedThroughServerSeq).toBe(1);
+    expect(interrupted).toMatchObject({
+      ok: true,
+      progress: { status: 'awaiting_user_resume', phase: 'importing', currentStorageState: 'machine_only' },
+    });
+    if (!interrupted.ok) throw new Error('Expected interrupted initial import.');
+
+    const restarted = createExternalSessionMaterializeActionExecutor({
+      ...dependencies,
+      revalidateSource: async () => {
+        throw new ExternalSessionMaterializeSourceInterruptionError(
+          'source_changed',
+          'Source was rewritten after the server committed the batch.',
+        );
+      },
+    });
+    const sourceChanged = await restarted.resume(operationReference(interrupted));
+    expect(sourceChanged).toMatchObject({
+      ok: true,
+      progress: {
+        operationId: interrupted.progress.operationId,
+        status: 'awaiting_user_resume',
+        phase: 'importing',
+        currentStorageState: 'server_partial',
+        checkpoint: { importedItemCount: 0, acceptedThroughServerSeq: 1 },
+        fence: { kind: 'initial_server_partial', acceptedThroughServerSeq: 1 },
+        error: { code: 'source_changed' },
+      },
+    });
+    if (!sourceChanged.ok) throw new Error('Expected a recoverable source refusal.');
+    await expect(restarted.discard(operationReference(sourceChanged))).resolves.toMatchObject({
+      ok: true,
+      progress: { status: 'discarded', currentStorageState: 'machine_only' },
+    });
+    expect(acceptedThroughServerSeq).toBeUndefined();
+  });
+
   it('recovers an acknowledged initial partial from staging before source fencing and permits Discard', async () => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-materialize-discard-partial-'));
     roots.push(activeServerDir);

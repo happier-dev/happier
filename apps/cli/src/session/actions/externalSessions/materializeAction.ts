@@ -308,7 +308,7 @@ function appendRequiredItemFailures(
     target.total > EXTERNAL_SESSION_REQUIRED_ITEM_DIAGNOSTIC_CAP_V1;
 }
 
-const CANCEL_RECONCILED_BATCH_ID = 'historical-import-cancel-checkpoint';
+const SERVER_RECONCILED_BATCH_ID = 'historical-import-cancel-checkpoint';
 
 class MaterializeCancellationRequestedError extends Error {
   constructor() {
@@ -800,6 +800,50 @@ export function createExternalSessionMaterializeActionExecutor(
     });
   };
 
+  const reconcileBoundHistoricalImportCheckpoint = async (
+    record: ExternalSessionOperationRecordV1,
+  ): Promise<ExternalSessionOperationRecordV1 | null> => {
+    const historicalImportJobId = record.bindings.historicalImportJobId;
+    if (historicalImportJobId === undefined) return null;
+    const claim = {
+      sessionId: record.request.sessionId,
+      operationId: record.operationId,
+      operationClaimId: record.bindings.operationClaimId,
+    };
+    const response = await dependencies.sendHistoricalCommand({
+      v: 1,
+      kind: 'resume',
+      claim,
+      expectedRevision: record.revision,
+    });
+    if (
+      response.kind !== 'ready'
+      || response.historicalImportJobId !== historicalImportJobId
+      || response.claim.sessionId !== claim.sessionId
+      || response.claim.operationId !== claim.operationId
+      || response.claim.operationClaimId !== claim.operationClaimId
+      || response.revision !== record.revision
+      || JSON.stringify(response.priorStableStorage) !== JSON.stringify(record.priorStableStorage)
+    ) return null;
+
+    const acceptedThroughServerSeq = response.acceptedThroughServerSeq;
+    if (acceptedThroughServerSeq === undefined) return record;
+    return {
+      ...record,
+      currentStorageState: record.priorStableStorage.state === 'machine_only'
+        ? 'server_partial'
+        : 'snapshot_complete',
+      checkpoint: {
+        ...record.checkpoint,
+        acceptedThroughServerSeq,
+        acknowledgedBatchId: SERVER_RECONCILED_BATCH_ID,
+      },
+      fence: record.priorStableStorage.state === 'machine_only'
+        ? { kind: 'initial_server_partial', acceptedThroughServerSeq }
+        : { kind: 'incomplete_update', publication: record.priorStableStorage.publication },
+    };
+  };
+
   const writeInterruptedRecord = async (
     record: ExternalSessionOperationRecordV1,
     error: unknown,
@@ -807,6 +851,7 @@ export function createExternalSessionMaterializeActionExecutor(
     accountScope: ExternalSessionOperationAccountScope | undefined =
       dependencies.accountScope,
     admissionContext?: ExternalSessionMaterializeAccountAdmission,
+    explicitImportRecovery = false,
   ): Promise<ExternalSessionOperationRecordV1> => {
     const recoverableInterruption =
       error instanceof ExternalSessionMaterializeRecoverableInterruptionError
@@ -861,6 +906,18 @@ export function createExternalSessionMaterializeActionExecutor(
             },
         };
       }
+    }
+    if (
+      explicitImportRecovery
+      && interruptedRecord.phase === 'importing'
+      && interruptedRecord.priorStableStorage.state === 'machine_only'
+      && interruptedRecord.checkpoint.acceptedThroughServerSeq === undefined
+      && error instanceof ExternalSessionMaterializeSourceInterruptionError
+    ) {
+      // The Home may have committed the batch before the daemon lost its receipt.
+      // Settle the source refusal against the exact job without replaying any rows.
+      interruptedRecord = (await reconcileBoundHistoricalImportCheckpoint(interruptedRecord)
+        .catch(() => null)) ?? interruptedRecord;
     }
     const interruptedAtMs = nowMs();
     return await commitRecord({
@@ -946,12 +1003,12 @@ export function createExternalSessionMaterializeActionExecutor(
 
     if (
       options.deferMissingUntilServerResume === true
-      && record.checkpoint.acknowledgedBatchId === CANCEL_RECONCILED_BATCH_ID
+      && record.checkpoint.acknowledgedBatchId === SERVER_RECONCILED_BATCH_ID
       && replay.status === 'ready'
       && observedAcknowledgedItemCount === record.checkpoint.importedItemCount
     ) {
-      // Cancel can observe a server commit before its local replay group is
-      // acknowledged. The original job and prepared batch remain replayable.
+      // Cancel or explicit recovery can observe a Home commit before its local
+      // replay group is acknowledged. The original prepared batch remains replayable.
       return null;
     }
 
@@ -1011,60 +1068,14 @@ export function createExternalSessionMaterializeActionExecutor(
       (current.phase === 'importing' || current.phase === 'final_catch_up')
       && current.bindings.historicalImportJobId !== undefined
     ) {
-      const reconciled = await dependencies.sendHistoricalCommand({
-        v: 1,
-        kind: 'resume',
-        claim: {
-          sessionId: current.request.sessionId,
-          operationId: current.operationId,
-          operationClaimId: current.bindings.operationClaimId,
-        },
-        expectedRevision: current.revision,
-      });
-      if (reconciled.kind !== 'ready') {
+      const reconciled = await reconcileBoundHistoricalImportCheckpoint(current);
+      if (!reconciled) {
         return failure(
           'invalid_state',
           'Materialization cancellation could not reconcile the historical import checkpoint.',
         );
       }
-      if (
-        JSON.stringify(reconciled.priorStableStorage)
-          !== JSON.stringify(current.priorStableStorage)
-      ) {
-        return failure(
-          'invalid_state',
-          'Materialization cancellation prior storage authority changed.',
-        );
-      }
-      current = {
-        ...current,
-        bindings: {
-          ...current.bindings,
-          historicalImportJobId: reconciled.historicalImportJobId,
-        },
-      };
-      if (
-        reconciled.acceptedThroughServerSeq !== undefined
-      ) {
-        const acceptedThroughServerSeq = reconciled.acceptedThroughServerSeq;
-        current = {
-          ...current,
-          currentStorageState: current.priorStableStorage.state === 'machine_only'
-            ? 'server_partial'
-            : 'snapshot_complete',
-          checkpoint: {
-            ...current.checkpoint,
-            acceptedThroughServerSeq,
-            acknowledgedBatchId: CANCEL_RECONCILED_BATCH_ID,
-          },
-          fence: current.priorStableStorage.state === 'machine_only'
-            ? { kind: 'initial_server_partial', acceptedThroughServerSeq }
-            : {
-              kind: 'incomplete_update',
-              publication: current.priorStableStorage.publication,
-            },
-        };
-      }
+      current = reconciled;
     }
     const canResume = current.fence.kind === 'initial_server_partial'
       || current.priorStableStorage.state === 'snapshot_complete';
@@ -1116,12 +1127,13 @@ export function createExternalSessionMaterializeActionExecutor(
     retryTargetPhase: ExternalSessionOperationRecordV1['phase'],
     accountScope: ExternalSessionOperationAccountScope | undefined,
     admissionContext?: ExternalSessionMaterializeAccountAdmission,
+    explicitImportRecovery = false,
   ): Promise<ExternalSessionOperationActionResponseV1> => {
     try {
       throwIfCancellationRequested(record.operationId);
       if (error instanceof MaterializeCancellationRequestedError) throw error;
       return success(await writeInterruptedRecord(
-        record, error, retryTargetPhase, accountScope, admissionContext,
+        record, error, retryTargetPhase, accountScope, admissionContext, explicitImportRecovery,
       ));
     } catch (settlementError) {
       // Cancel can also commit while the interrupted progress write is in flight.
@@ -1355,7 +1367,7 @@ export function createExternalSessionMaterializeActionExecutor(
       );
     }
     if (
-      record.checkpoint.acknowledgedBatchId === CANCEL_RECONCILED_BATCH_ID
+      record.checkpoint.acknowledgedBatchId === SERVER_RECONCILED_BATCH_ID
       && (ready.acceptedThroughServerSeq ?? -1)
         < (record.checkpoint.acceptedThroughServerSeq ?? 0)
     ) {
@@ -2456,6 +2468,7 @@ export function createExternalSessionMaterializeActionExecutor(
           isStagingResume ? 'staging' : record.phase,
           accountScope,
           accountAdmission,
+          isImportRecovery,
         );
       } catch (writeError) {
         if (
