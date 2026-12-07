@@ -424,7 +424,6 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         setActionInput,
         inheritedSelection: options.inheritedDraftTeamCredentialModel,
         onSelectionChange: () => setError(null),
-        modelSelectionEnabled: intent === 'review' && credentialSelectionOnly && !childChoice.choice,
         credentialSelectionOnly,
         busy: phase !== 'idle',
     });

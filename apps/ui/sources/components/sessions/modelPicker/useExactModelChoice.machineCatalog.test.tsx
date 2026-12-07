@@ -33,13 +33,12 @@ await loadSyncSingletonForTests();
 let serverId = '';
 let enabled = false;
 let open: ReturnType<typeof useExactModelChoice>['open'];
-let choice: ReturnType<typeof useExactModelChoice>;
 let teamProbe: NonNullable<Parameters<typeof useExactModelChoice>[0]['teamModelChoice']>['probe'];
 const agentTargetKey = 'agent:happier.agent.codex/codex';
 const nativeRef = { agentTargetKey, providerConnectionId: null, modelId: 'machine-native-model' } as const;
 const nativeOptionId = `model-picker-overlay-option:${JSON.stringify([agentTargetKey, null, nativeRef.modelId])}`;
 function Host() {
-  choice = useExactModelChoice({ agentTargetKey, agentId: 'codex', machineId: 'machine-a', serverId,
+  const choice = useExactModelChoice({ agentTargetKey, agentId: 'codex', machineId: 'machine-a', serverId,
     selected: null, title: 'Model', fallbackLabel: 'Choose', enabled,
     teamModelChoice: teamProbe ? { probe: teamProbe } : undefined });
   open = choice.open;
@@ -178,6 +177,8 @@ describe('exact model choice uses machine catalogs and preserves failures', () =
 
     await act(async () => { open(selected); });
     answer = createDeferred<unknown>();
+    // A cached declaration can satisfy this demand without consuming the deferred transport response.
+    void answer.promise.catch(() => {});
     pending = read();
     await act(async () => { answer.reject(new Error('Transport unavailable')); await pending; });
     selected.mockClear();
@@ -189,18 +190,27 @@ describe('exact model choice uses machine catalogs and preserves failures', () =
   it('loads the machine native catalog only on demand and commits its exact native choice', async () => {
     const screen = await renderScreen(<ModalProvider><Host /></ModalProvider>);
     const retainedOpen = open;
-    expect(transport.call.mock.calls.some(([request]) => request.method === RPC_METHODS.CAPABILITIES_INVOKE)).toBe(false);
+    const modelReads = (method: string) => transport.call.mock.calls.filter(([request]) => request.method === method).length;
     enabled = true;
     await act(async () => { screen.update(<ModalProvider><Host /></ModalProvider>); });
+    await flushHookEffects();
+    expect(modelReads(RPC_METHODS.CAPABILITIES_INVOKE)).toBe(0);
+    expect(modelReads(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION)).toBe(0);
     const selected = vi.fn();
     await act(async () => { open(selected); });
-    await flushHookEffects();
-    expect(screen.findByTestId(nativeOptionId)).not.toBeNull();
+    await waitForHomeGovernance(() => {
+      expect(screen.findByTestId(nativeOptionId)).not.toBeNull();
+      expect(modelReads(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION)).toBe(1);
+    });
+    expect(modelReads(RPC_METHODS.CAPABILITIES_INVOKE)).toBe(1);
     await screen.pressByTestIdAsync(nativeOptionId);
     expect(selected).toHaveBeenCalledWith(nativeRef);
-    // Route popovers can retain their opener while discovery settles elsewhere.
-    await act(async () => { retainedOpen(vi.fn()); });
+    // A caller can retain its opener, and reopening keeps the admitted native row visible.
+    const reopenedSelect = vi.fn();
+    await act(async () => { retainedOpen(reopenedSelect); });
     expect(screen.findByTestId(nativeOptionId)).not.toBeNull();
+    await screen.pressByTestIdAsync(nativeOptionId);
+    expect(reopenedSelect).toHaveBeenCalledWith(nativeRef);
   });
 
   it('keeps a typed projection failure and retry visible in the opened picker', async () => {
@@ -209,9 +219,8 @@ describe('exact model choice uses machine catalogs and preserves failures', () =
       ? { status: 'error', error: createProviderErrorV1('provider_endpoint_unavailable') }
       : { errorCode: 'method_not_found', error: 'Method not found' });
     const screen = await renderScreen(<ModalProvider><Host /></ModalProvider>);
-    await waitForHomeGovernance(() => expect(choice.error?.code).toBe('provider_endpoint_unavailable'));
     await act(async () => { open(vi.fn()); });
-    expect(screen.findByTestId('provider-error:provider_endpoint_unavailable')).not.toBeNull();
+    await waitForHomeGovernance(() => expect(screen.findByTestId('provider-error:provider_endpoint_unavailable')).not.toBeNull());
     expect(screen.findByTestId('model-picker-overlay-refresh')).not.toBeNull();
     transport.call.mockImplementation(async ({ method }) => method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION
       ? createProviderModelProjectionFixture({ agentTargetKey, groups: [] })

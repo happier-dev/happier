@@ -147,9 +147,11 @@ describe('New Session selected credential launch gate', () => {
         features.capabilities.connectedServices.qualifiedAccounts = { protocolVersion: 4 };
         const purposeValue = { v: 1 as const, bindings: [] };
         const acpRecord = { v: 1 as const, definitions: [] };
+        let secretMaterialReads = 0;
         mountedConnection = await restoreServerAccountForTest({ serverUrl: `https://${accountId}.test`, accountId,
             request: (input, init) => {
                 const path = new URL(String(input)).pathname;
+                if (path === '/v1/account/saved-secrets/resources/materials') secretMaterialReads++;
                 if (path === '/v1/features') return Promise.resolve(Response.json(features));
                 if (path === '/v2/account/settings') return Promise.resolve(Response.json({ version: 1,
                     content: { t: 'plain', v: { useEnhancedSessionWizard: true, lastUsedAgent: 'codex' } } }));
@@ -246,12 +248,14 @@ describe('New Session selected credential launch gate', () => {
             } finally { vi.unstubAllGlobals(); }
             return;
         }
+        const materialReadsBeforeComposer = secretMaterialReads;
         const hook = await renderHook(() => useNewSessionScreenModel({ draftId }));
         try {
             const modelProbes = () => rpc.mock.calls.filter(([request]) =>
                 request.method === 'capabilities.invoke' && request.payload?.method === 'probeModels');
             await flushHookEffects();
             expect(modelProbes()).toHaveLength(0);
+            expect(secretMaterialReads - materialReadsBeforeComposer).toBe(0);
             const closed = hook.getCurrent();
             if (closed.variant !== 'wizard') throw new Error('Expected the enhanced launcher');
             await act(async () => { closed.wizardProps.agent.onModelPickerOpenChange?.(true); });
@@ -262,6 +266,7 @@ describe('New Session selected credential launch gate', () => {
                 expect(model.wizardProps.agent.modelOptions.some(option => option.value === 'gpt-6-luna')).toBe(true);
             });
             expect(modelProbes()).toHaveLength(1);
+            expect(secretMaterialReads - materialReadsBeforeComposer).toBe(0);
             const model = hook.getCurrent();
             if (model.variant !== 'wizard') throw new Error('Expected the enhanced launcher');
             const selection = { v: 1 as const, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: null, modelId } };
@@ -276,6 +281,10 @@ describe('New Session selected credential launch gate', () => {
             if (source === 'connected') {
                 expect(selected.wizardProps.agent.modelSelection?.ref).toEqual(selection.ref);
                 expect(selected.wizardProps.agent.acpConfigOptionOverrides?.overrides.reasoning_effort?.value).toBe('minimal');
+            }
+            if (source === 'native') {
+                await act(async () => { storage.setState({ settings: { ...storage.getState().settings, useProfiles: true } }); });
+                await vi.waitFor(() => expect(secretMaterialReads - materialReadsBeforeComposer).toBe(1));
             }
         } finally { await hook.unmount(); authoringRoute.agentType = 'claude'; }
     });

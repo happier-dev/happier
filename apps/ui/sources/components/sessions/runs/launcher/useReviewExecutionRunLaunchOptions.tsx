@@ -5,8 +5,8 @@ import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStar
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import type { PluginUiSelectActionInputHostActionV1, PluginUiSelectActionInputResultV1 } from '@happier-dev/protocol/plugins/ui';
 
-import { SessionModelPicker, type SessionModelPickerProps } from '@/components/sessions/modelPicker/SessionModelPicker';
-import { useExactModelChoice } from '@/components/sessions/modelPicker/useExactModelChoice';
+import type { SessionModelPickerProps } from '@/components/sessions/modelPicker/SessionModelPicker';
+import { ExactModelChoicePicker } from '@/components/sessions/modelPicker/useExactModelChoice';
 import { backendTargetKeysMatch } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useHomeAiLaunchProfiles } from '@/sync/store/useAiLaunchProfiles';
@@ -61,8 +61,6 @@ export function useReviewExecutionRunLaunchOptions(params: Readonly<{
     setActionInput: React.Dispatch<React.SetStateAction<Record<string, unknown>>>;
     inheritedSelection?: Parameters<typeof useExecutionRunTeamCredentialModel>[0]['inheritedSelection'];
     onSelectionChange?: () => void;
-    /** Route and child-refusal pickers already have a separate, demanded model owner. */
-    modelSelectionEnabled?: boolean;
     busy: boolean;
     /** The plugin host's credential-only settlement cannot carry a personal model choice. */
     credentialSelectionOnly?: boolean;
@@ -106,16 +104,6 @@ export function useReviewExecutionRunLaunchOptions(params: Readonly<{
     }, [launchInput.connectedServices]);
     const displayedModel = selectedModel ?? (chosenBackend && inheritedModel
         && backendTargetKeysMatch(inheritedModel.agentTargetKey, chosenBackend.backendTarget) ? inheritedModel : null);
-    const model = useExactModelChoice({
-        agentTargetKey: chosenBackend?.targetKey ?? null, agentId: chosenBackend?.agentId ?? null,
-        machineId, serverId: params.serverId, selected: displayedModel,
-        includeProviderConnectedAccounts: true,
-        connectedServices,
-        title: t('agentInput.model.title'), fallbackLabel: t('settingsAgents.defaultModelTitle'),
-        clearOptionLabel: t('settingsAgents.defaultModelTitle'),
-        enabled: chosenBackend !== null && params.modelSelectionEnabled !== false && !params.credentialSelectionOnly,
-        teamModelChoice: teamCredential.pickerProps,
-    });
     const onSelectModel = React.useCallback<SessionModelPickerProps['onSelect']>((selection, binding) => {
         params.onSelectionChange?.();
         params.setActionInput(previous => selection
@@ -123,7 +111,13 @@ export function useReviewExecutionRunLaunchOptions(params: Readonly<{
     }, [params.onSelectionChange, params.setActionInput]);
     // Native, Provider and Team offers share the exact Agent's existing catalog owner.
     const modelChoice = params.credentialSelectionOnly ? teamCredential.picker
-        : model.pickerProps ? <SessionModelPicker {...model.pickerProps} showTitle={false} onSelect={onSelectModel} /> : null;
+        : chosenBackend ? <ExactModelChoicePicker agentTargetKey={chosenBackend.targetKey} agentId={chosenBackend.agentId}
+            machineId={machineId} serverId={params.serverId} selected={displayedModel}
+            includeProviderConnectedAccounts connectedServices={connectedServices}
+            title={t('agentInput.model.title')} fallbackLabel={t('settingsAgents.defaultModelTitle')}
+            clearOptionLabel={t('settingsAgents.defaultModelTitle')}
+            teamModelChoice={teamCredential.pickerProps} showTitle={false} multiColumn={false} fillAvailableSpace={false}
+            onSelect={onSelectModel} /> : null;
     const controls = <>
         <ExecutionRunSecretReferenceOverlayField profile={profile} machineId={machineId} serverId={params.serverId}
             accountScope={accountBinding?.scope ?? null} defaultBindings={defaultSecretBindings}

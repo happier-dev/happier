@@ -823,7 +823,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const profilesPresentationEnabled = useSetting('useProfiles');
     // Explicit authoring remains meaningful when Profile presentation is off.
     const [authoredProfileId, setAuthoredProfileId] = React.useState<string | null | undefined>(undefined);
-    const secrets = useSavedSecretCatalogPersonalSecrets();
     const sessionDefaultPermissionModeByTargetKey = useSetting('sessionDefaultPermissionModeByTargetKey');
     const memberSessionDefaults = React.useMemo(() => projectAccountManagedSessionDefaults({
         sessionDefaultPermissionModeByTargetKey,
@@ -963,6 +962,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
         || typeof authoredProfileId === 'string'
         || typeof hydratedTempAuthoringDraft?.profileId === 'string'
         || typeof hydratedPersistedAuthoringDraft?.profileId === 'string';
+    const secrets = useSavedSecretCatalogPersonalSecrets({
+        demanded: useProfiles && newSessionRouteIsFocused && newSessionLayoutPresented,
+    });
     const { profiles: launchProfiles, hasCompleteData, stale } = useHomeAiLaunchProfileCatalog(
         useProfiles ? accountSettingsScope : null, undefined, newSessionRouteIsFocused && newSessionLayoutPresented,
     );

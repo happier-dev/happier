@@ -62,8 +62,10 @@ function ExactModelChoiceModal(
     experimentalConfirmation: SessionModelPickerExperimentalConfirmationController;
     onSelect: SessionModelPickerProps['onSelect'];
     onClose: () => void;
+    onPresented: () => () => void;
   }> & Omit<TeamModelChoiceProps, 'experimentalConfirmation'>,
 ) {
+  React.useEffect(props.onPresented, [props.onPresented]);
   return (
     <SessionModelPicker
       agentTargetKey={props.agentTargetKey}
@@ -129,7 +131,7 @@ type ExactModelChoiceParams = Readonly<{
     teamModelChoice?: TeamModelChoiceProps;
   }>;
 
-type ExactModelChoice = ReturnType<typeof useExactModelChoiceOwner>;
+type ExactModelChoice = ReturnType<typeof useExactModelChoiceDialog>;
 type ProviderModelChoice = Omit<ExactModelChoice, 'open'> & Readonly<{
   open: (onSelect: (selection: ProviderBoundModelRef | null) => void) => void;
 }>;
@@ -140,10 +142,10 @@ export function useExactModelChoice(params: Omit<ExactModelChoiceParams, 'select
   includeProviderConnectedAccounts?: false;
 }): ProviderModelChoice;
 export function useExactModelChoice(params: ExactModelChoiceParams): ExactModelChoice {
-  return useExactModelChoiceOwner(params);
+  return useExactModelChoiceDialog(params);
 }
 
-function useExactModelChoiceOwner(params: ExactModelChoiceParams) {
+function useExactModelChoiceOwner(params: ExactModelChoiceParams, demanded: boolean) {
   const providersEnabled = useFeatureEnabled('providers', {
     scopeKind: 'spawn',
     serverId: params.serverId,
@@ -168,11 +170,12 @@ function useExactModelChoiceOwner(params: ExactModelChoiceParams) {
     runtimeCarrierAgentId: params.agentId,
     selectedMachineId: params.machineId,
     capabilityServerId: params.serverId ?? '',
-    enabled: enabled && params.agentId !== null && backendTarget !== null && params.machineId !== null,
+    enabled: demanded && enabled && params.agentId !== null && backendTarget !== null && params.machineId !== null,
   });
   const providerSettings = useProviderSettingsForServer(params.serverId);
   const projection = useProviderModelProjection({
     enabled: providersEnabled && enabled,
+    open: demanded,
     machineId: params.machineId,
     serverId: params.serverId,
     agentTargetKey: params.agentTargetKey,
@@ -302,62 +305,64 @@ function useExactModelChoiceOwner(params: ExactModelChoiceParams) {
       providersEnabled,
     ],
   );
-  const openDialog = React.useRef<Readonly<{
+  return { live, presentation, loading: projection.loading };
+}
+
+function useExactModelChoiceDialog(params: ExactModelChoiceParams) {
+  const [dialog, setDialog] = React.useState<Readonly<{
     id: string;
     agentTargetKey: string;
     onSelect: SessionModelPickerProps['onSelect'];
+    onPresented: () => () => void;
   }> | null>(null);
+  const { live, presentation, loading } = useExactModelChoiceOwner(params, dialog !== null);
   // Popovers may retain an opener while its catalogs settle before any modal
   // exists. Read current owner data on invocation as well as while open.
   const openState = React.useRef({ agentTargetKey: params.agentTargetKey, title: params.title, live });
   openState.current = { agentTargetKey: params.agentTargetKey, title: params.title, live };
   React.useEffect(() => {
-    const dialog = openDialog.current;
     if (dialog) {
-      Modal.update(dialog.id, { agentTargetKey: dialog.agentTargetKey, onSelect: dialog.onSelect, ...live });
+      const { id, ...dialogProps } = dialog;
+      Modal.update(id, { ...dialogProps, ...live });
     }
-  }, [live]);
+  }, [dialog, live]);
   const open = React.useCallback(
     (onSelect: SessionModelPickerProps['onSelect']) => {
       const { agentTargetKey, title, live: currentLive } = openState.current;
       if (!agentTargetKey) return;
+      const onDismiss = (): void => setDialog(current => current?.id === id ? null : current);
       const selectAndRelease: SessionModelPickerProps['onSelect'] = (selection, binding) => {
-        openDialog.current = null;
+        onDismiss();
         if (binding) onSelect(selection, binding);
         else onSelect(selection);
       };
-      const id = Modal.show({
+      const onPresented = () => {
+        setDialog({ id, agentTargetKey, onSelect: selectAndRelease, onPresented });
+        return onDismiss;
+      };
+      const id: string = Modal.show({
         component: ExactModelChoiceModal,
-        props: { agentTargetKey, onSelect: selectAndRelease, ...currentLive },
+        props: { agentTargetKey, onSelect: selectAndRelease, onPresented, ...currentLive },
         chrome: {
           kind: 'card',
           title,
           dimensions: { size: 'lg' },
         },
         closeOnBackdrop: true,
-        onRequestClose: () => {
-          openDialog.current = null;
-        },
+        onRequestClose: onDismiss,
       });
-      openDialog.current = id ? { id, agentTargetKey, onSelect: selectAndRelease } : null;
     },
     [],
   );
 
-  return {
-    presentation,
-    open,
-    pickerProps: params.agentTargetKey ? { agentTargetKey: params.agentTargetKey, ...live } : null,
-    loading: projection.loading,
-    error: providersEnabled ? projection.error : null,
-    refresh: projection.refresh,
-  };
+  return { presentation, open, loading };
 }
 
 /** The same exact-model owner in an Agent popover's existing detail pane. */
-export function ExactModelChoicePicker(props: ExactModelChoiceParams & Readonly<{
-  onSelect: SessionModelPickerProps['onSelect'];
-}>) {
-  const { pickerProps } = useExactModelChoiceOwner(props);
-  return pickerProps ? <SessionModelPicker {...pickerProps} multiColumn fillAvailableSpace onSelect={props.onSelect} /> : null;
+export function ExactModelChoicePicker(props: ExactModelChoiceParams & Pick<SessionModelPickerProps,
+  'onSelect' | 'showTitle' | 'multiColumn' | 'fillAvailableSpace'>) {
+  const { live } = useExactModelChoiceOwner(props, true);
+  return props.agentTargetKey ? <SessionModelPicker {...live} agentTargetKey={props.agentTargetKey}
+    multiColumn={props.multiColumn ?? true} fillAvailableSpace={props.fillAvailableSpace ?? true}
+    showTitle={props.showTitle} onSelect={props.onSelect} /> : null;
 }

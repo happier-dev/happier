@@ -11,7 +11,7 @@ import { createProviderModelProjectionFixture, createProviderModelProjectionGrou
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
 import { sessionModelSelectionKey } from './sessionModelSelectionKey';
 
@@ -120,9 +120,11 @@ it('updates the open exact-model dialog from a delayed projection and confirms i
         return null;
     }
     const screen = await renderScreen(<ModalProvider><Host /></ModalProvider>);
+    await flushHookEffects();
+    expect(rpc.state.requests.filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION)).toHaveLength(0);
+    await act(async () => { open(); });
     await waitForHomeGovernance(() => expect(rpc.state.requests.some(request =>
         request.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION)).toBe(true));
-    await act(async () => { open(); });
     expect(screen.findByTestId(optionTestId)).toBeNull();
     await act(async () => { releaseProjection(); });
     // Control: the same mounted entry consumes a valid real producer response.

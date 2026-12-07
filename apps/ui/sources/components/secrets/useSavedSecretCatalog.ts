@@ -164,7 +164,7 @@ function useSavedSecretCatalogSource(
     );
   }, [serverId, accountId, catalogEnabled, includeMaterial, demanded]);
 
-  return { scope, scopeIsActive, catalogEnabled, serverId, accountId };
+  return { scope, scopeIsActive, catalogEnabled, serverId, accountId, demanded };
 }
 
 /** Metadata labels subscribe to entries only; writers keep the complete catalog below. */
@@ -300,19 +300,19 @@ function projectPersonalSavedSecrets(
 
 /** The private usable list alone; catalog lifecycle and unrelated rows never re-render its reader. */
 export function useSavedSecretCatalogPersonalSecrets(
-  options?: Readonly<{ scope?: AccountSettingsScope | null }>,
+  options?: Readonly<{ scope?: AccountSettingsScope | null; demanded?: boolean }>,
 ): readonly SavedSecret[] {
-  const { scope, scopeIsActive, catalogEnabled, serverId, accountId } = useSavedSecretCatalogSource({ ...options, includeMaterial: true });
+  const { scope, scopeIsActive, catalogEnabled, serverId, accountId, demanded } = useSavedSecretCatalogSource({ ...options, includeMaterial: true });
   const readShallow = useShallow(React.useCallback(
-    () => catalogEnabled && scopeIsActive
+    () => catalogEnabled && scopeIsActive && demanded
       ? projectPersonalSavedSecrets(getSavedSecretCatalogSnapshot(scope)?.data ?? EMPTY_SHARED_ENTRIES,
         getUsableSavedSecrets(scope, EMPTY_MATERIALIZED_SECRETS))
       : EMPTY_MATERIALIZED_SECRETS,
-    [serverId, accountId, catalogEnabled, scopeIsActive, scope],
+    [serverId, accountId, catalogEnabled, scopeIsActive, scope, demanded],
   ));
   const read = React.useCallback(() => readShallow(undefined), [readShallow]);
   return React.useSyncExternalStore(
-    catalogEnabled ? subscribeSavedSecretCatalogSnapshots : subscribeNoop,
+    catalogEnabled && demanded ? subscribeSavedSecretCatalogSnapshots : subscribeNoop,
     read,
     read,
   );

@@ -8,7 +8,6 @@ import { CountedDisclosureItem } from '@/components/ui/lists/CountedDisclosureIt
 import { SafeIonicons } from '@/components/ui/icons/SafeIonicons';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { ProviderErrorItems } from '@/components/settings/providers/ProviderErrorItems';
 import { useExactModelChoice } from '@/components/sessions/modelPicker/useExactModelChoice';
 import { getPermissionModeLabelForAgentType, getPermissionModeOptionsForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
 import type { PermissionMode } from '@/sync/domains/permissions/permissionTypes';
@@ -42,7 +41,6 @@ export function SlimProfileRoutingFields(props: Readonly<{
 }>) {
     const [openPermissionTarget, setOpenPermissionTarget] = React.useState<string | null>(null);
     const [openPersistenceTarget, setOpenPersistenceTarget] = React.useState<string | null>(null);
-    const [preferredModelDemanded, setPreferredModelDemanded] = React.useState(false);
     const selectedEntry = props.entries.find((entry) => resolveProfileBackendTargetKeyForEntry(entry) === props.preferredAgentTargetKey) ?? null;
     const preferredModelFieldLabel = t('profiles.preferredModel.title');
     const preferredModel = useExactModelChoice({
@@ -56,12 +54,10 @@ export function SlimProfileRoutingFields(props: Readonly<{
         fallbackLabel: props.preferredModelSelection?.v === 2
             ? props.preferredModelSelection.ref.modelId
             : t('profiles.preferredModel.none'),
-        enabled: preferredModelDemanded,
     });
     const preferredModelPresentation = preferredModel.presentation;
     const onPreferredModelChange = props.onPreferredModelChange;
     const openModelPicker = React.useCallback(() => {
-        setPreferredModelDemanded(true);
         preferredModel.open((ref) => onPreferredModelChange(ref ? {
             v: 1,
             updatedAt: Date.now(),
@@ -95,9 +91,6 @@ export function SlimProfileRoutingFields(props: Readonly<{
                 loading={preferredModel.loading}
                 onPress={openModelPicker}
             />
-            {preferredModel.error ? (
-                <ProviderErrorItems error={preferredModel.error} retry={preferredModel.refresh} />
-            ) : null}
             {props.children}
         {permissionEntries.length > 0 ? (
             <CountedDisclosureItem

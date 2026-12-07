@@ -155,7 +155,7 @@ vi.mock('@/text', async () => {
 });
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-    return createModalModuleMock({ spies: { alert: modal.alert, show: modal.show, update: modal.update } }).module;
+    return createModalModuleMock({ renderCustomModals: true }).module;
 });
 vi.mock('expo-image', () => ({ Image: (props: Record<string, unknown>) => React.createElement('Image', props) }));
 vi.mock('@/sync/domains/state/browserRecordStorage', async () => {
@@ -194,7 +194,8 @@ vi.mock('socket.io-client', async () => {
         return socket;
     } };
 });
-const modal = vi.hoisted(() => ({ alert: vi.fn(), show: vi.fn(), update: vi.fn() }));
+const { Modal, ModalProvider } = await import('@/modal');
+const modal = vi.mocked(Modal);
 const platform = vi.hoisted(() => ({ focus: vi.fn() }));
 const random = vi.hoisted(() => ({ next: 0 }));
 vi.mock('@/platform/randomUUID', () => ({ randomUUID: () => `00000000-0000-4000-8000-${(++random.next).toString(16).padStart(12, '0')}` }));
@@ -475,9 +476,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         detachedInputs = [];
         outbound = [];
         modal.alert.mockClear();
+        modal.hideAll();
         modal.show.mockClear();
-        modal.show.mockReturnValue('launcher-modal');
-        modal.update.mockClear();
         platform.focus.mockClear();
         resetSessionDraftRepositoryForTests();
         retireActiveServerAccountScopeLifetime();
@@ -1883,6 +1883,9 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(screen.findByTestId('execution-run-child-choice')).toBeNull();
     });
     describe('choosing a model for this Run from the route chip', () => {
+        function mountWithModelDialog() {
+            return mount({}, content => <ModalProvider>{content}</ModalProvider>);
+        }
         async function mountTeamParent(browserShape = false) {
             teamModelsEnabled = true;
             getStorage().setState(state => ({ sessions: { ...state.sessions, session_1: { ...state.sessions.session_1!, metadata: {
@@ -1899,7 +1902,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                     source: 'team_resource', resourceId: teamModel.resourceId, deliveryMode: 'brokered',
                 } } }) }),
             } } } }));
-            await mount();
+            await mountWithModelDialog();
         }
         it('names the inherited Team resource and Team on the Run draft', async () => {
             await mountTeamParent();
@@ -1937,22 +1940,17 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         });
         it.each(['Agent chip', 'route chip'] as const)('offers the Team model through the %s shared picker', async entry => {
             await mountTeamParent();
-            let picker: Screen;
             if (entry === 'Agent chip') {
                 await screen.pressByTestIdAsync(`contextual-start-change:${selectedAgentIds()[0]}`);
-                picker = screen;
             } else {
                 await chooseModelRow();
-                const shown = modal.show.mock.calls.at(-1)?.[0] as { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> };
-                await waitFor(() => expect((modal.update.mock.calls.at(-1)?.[1] ?? shown.props).teamCredentialResources).toEqual(expect.arrayContaining([expect.objectContaining({ id: teamModel.resourceId })])));
-                picker = await renderScreen(React.createElement(shown.component, { ...(modal.update.mock.calls.at(-1)?.[1] ?? shown.props), onClose: vi.fn() }));
             }
             const id = `model-picker-overlay-option:${sessionModelSelectionKey(teamModel)}`;
-            await waitFor(() => expect(picker.findByTestId(id)).not.toBeNull());
-            await waitFor(() => expect(picker.findByTestId(id)?.props.disabled).not.toBe(true));
-            expect(picker.getTextContent()).toContain('Broker source GPT-5.5');
-            expect(picker.getTextContent()).toContain('Shared coding pool');
-            expect(picker.getTextContent()).toContain('Engineering');
+            await waitFor(() => expect(screen.findByTestId(id)).not.toBeNull());
+            await waitFor(() => expect(screen.findByTestId(id)?.props.disabled).not.toBe(true));
+            expect(screen.getTextContent()).toContain('Broker source GPT-5.5');
+            expect(screen.getTextContent()).toContain('Shared coding pool');
+            expect(screen.getTextContent()).toContain('Engineering');
         });
         it('renders the selected Agent model detail in the shared Who and submits its exact choice', async () => {
             await mount();
@@ -1977,43 +1975,31 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         }
         const claude = () => canonicalTargetKey('claude');
         it('opens the real native model rows from Choose for this run and submits the tapped exact choice', async () => {
-            await mount();
+            await mountWithModelDialog();
             await showAgentChoices();
             const codex = agentRows().find((option) => option.id.includes('codex'))!;
             await selectEngine(codex.id);
             await chooseModelRow();
-            const shown = modal.show.mock.calls.at(-1)?.[0] as {
-                component: React.ComponentType<Record<string, unknown>>;
-                props: { agentTargetKey: string; nativeModels: readonly { value: string }[] };
-            };
-            const latestProps = () => (modal.update.mock.calls.at(-1)?.[1] ?? shown.props) as typeof shown.props;
-            await waitFor(() => expect(latestProps().nativeModels).toEqual(expect.arrayContaining([
-                expect.objectContaining({ value: 'gpt-6.1-luna' }),
-            ])));
-            const live = latestProps();
-            const model = live.nativeModels.find((candidate) => candidate.value !== 'default')!;
-            const picker = await renderScreen(React.createElement(shown.component, { ...live, onClose: vi.fn() }));
-            const selected = { agentTargetKey: shown.props.agentTargetKey, providerConnectionId: null, modelId: model!.value };
-            await picker.pressByTestIdAsync(`model-picker-overlay-option:${JSON.stringify([selected.agentTargetKey, null, selected.modelId])}`);
+            const selected = { agentTargetKey: canonicalTargetKey(codex.id), providerConnectionId: null, modelId: 'gpt-6.1-luna' };
+            const modelOptionId = `model-picker-overlay-option:${sessionModelSelectionKey(selected)}`;
+            await waitFor(() => expect(screen.findByTestId(modelOptionId)).not.toBeNull());
+            await screen.pressByTestIdAsync(modelOptionId);
             await send();
             expect(emittedStarts[0]).toMatchObject({ modelSelection: selected });
             expect(startedTargetKey(emittedStarts[0]!)).toBe(canonicalTargetKey(codex.id));
         });
         it('restores unsent text and an explicit Agent/model after repository reload without changing the parent draft', async () => {
             writeExistingSessionDraft({ scope: { serverId, accountId: 'account_1' }, sessionId: 'session_1', patch: { text: 'Parent draft' } });
-            await mount();
+            await mountWithModelDialog();
             await showAgentChoices();
             const codex = agentRows().find((option) => option.id.includes('codex'))!;
             const defaultTarget = selectedAgentIds()[0];
             await selectEngine(codex.id);
-            const picker = await chooseModelRow();
+            await chooseModelRow();
             const selected = { agentTargetKey: canonicalTargetKey(codex.id), providerConnectionId: null, modelId: 'gpt-6.1-luna' };
-            const modelLabel = () => ((modal.update.mock.calls.at(-1)?.[1] ?? picker.props) as {
-                nativeModels: readonly { value: string; label: string }[];
-            }).nativeModels.find((model) => model.value === selected.modelId)?.label;
-            await waitFor(() => expect(modelLabel()).toBeTruthy());
-            const chosenLabel = modelLabel()!;
-            await act(async () => picker.props.onSelect(selected));
+            const modelOptionId = `model-picker-overlay-option:${sessionModelSelectionKey(selected)}`;
+            await waitFor(() => expect(screen.findByTestId(modelOptionId)).not.toBeNull());
+            await screen.pressByTestIdAsync(modelOptionId);
             await type('Keep this unsent Run');
             const localId = composer().initialLocalId;
             await screen.unmount();
@@ -2023,7 +2009,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             expect(input().props.value).toBe('Keep this unsent Run');
             expect(selectedAgentIds()[0]).toBe(codex.id);
             expect(agentRows().find(option => option.id === selectedAgentIds()[0])?.label).toBe(codex.label);
-            expect(screen.getTextContent()).toContain(chosenLabel);
+            expect(screen.getTextContent()).toContain('6.1 Luna');
             expect(screen.getTextContent()).not.toContain(t('agentInput.model.useCliSettings'));
             expect(composer().initialLocalId).toBe(localId);
             await send('Keep this unsent Run');
