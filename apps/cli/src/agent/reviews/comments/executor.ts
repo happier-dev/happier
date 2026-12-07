@@ -1,3 +1,4 @@
+import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { createHash, randomBytes as nodeRandomBytes, randomUUID } from 'node:crypto';
@@ -12,7 +13,7 @@ import { createReviewCommentPrincipalSigningInputV1, REVIEW_COMMENT_PRINCIPAL_HE
 import { buildReviewCommentPlainMutationTransportInputV1, ReviewCommentMutationActionIdV1Schema, REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1 } from '@happier-dev/protocol/reviews/comments/content';
 import { executeReviewCommentTransportV1, executeReviewCommentCreateBatchTransportV1, type ReviewCommentCreateBatchTransportResultV1, type ReviewCommentCreateBatchItemV1, type ReviewCommentCreateBatchExecutorV1, type ReviewCommentTransportContextV1, type ReviewCommentTransportRequestV1 } from '@happier-dev/protocol/reviews/comments/transport';
 import { buildReviewCommentPublicationTransportRequestV1, openReviewCommentPublicationTransportResponseV1 } from '@happier-dev/protocol/reviews/comments/publicationTransport';
-import type { ReviewCommentPublicationCryptoContextV1, ReviewCommentClaimPublicationDispatchRequestV1, ReviewCommentPrincipalHeaderV1, ReviewCommentActionIdV1, ReviewCommentMutationActionIdV1, ReviewCommentPublicationPlanV1, ReviewCommentPrincipalProofV1, AccountScopedCryptoMaterial } from '@happier-dev/protocol';
+import type { ReviewCommentPublicationCryptoContextV1, ReviewCommentClaimPublicationDispatchRequestV1, ReviewCommentPrincipalHeaderV1, ReviewCommentActionIdV1, ReviewCommentMutationActionIdV1, ReviewCommentPublicationPlanV1, ReviewCommentPrincipalProofV1 } from '@happier-dev/protocol';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
 import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
@@ -69,14 +70,6 @@ function resolveAccountIdFromToken(token: string): string {
     const accountId = readAccountIdFromToken(token);
     if (!accountId) throw new Error('review_comment_account_identity_unavailable');
     return accountId;
-}
-
-function resolveAccountScopedMaterial(credentials: StoredCredentials): AccountScopedCryptoMaterial | null {
-    if (!credentials.encryption) return null;
-    if (credentials.encryption.type === 'legacy') {
-        return { type: 'legacy', secret: credentials.encryption.secret };
-    }
-    return { type: 'dataKey', machineKey: credentials.encryption.machineKey };
 }
 
 function isReviewCommentMutationAction(
@@ -390,7 +383,7 @@ export function createCliReviewCommentActionExecutorFromCredentials(
                                 errorCode: 'review_comment_encryption_mode_unavailable', error: 'review_comment_encryption_mode_unavailable' });
                             const accountId = (params.resolveAccountId ?? resolveAccountIdFromToken)(params.credentials.token);
                             const context = resource ? { accountId, mode, material: null, resource }
-                                : { accountId, mode, material: mode === 'plain' ? null : resolveAccountScopedMaterial(params.credentials) };
+                                : { accountId, mode, material: mode === 'plain' ? null : resolveCliAccountScopedPredecessorMaterial(params.credentials) };
                             assertLogicalIntent(context);
                             return context;
                         })();
@@ -412,7 +405,7 @@ export function createCliReviewCommentActionExecutorFromCredentials(
                 return executeReviewCommentTransportV1({
                     actionId: parsedActionId, input: parsedInput,
                     context: resource ? { accountId, mode, material: null, resource }
-                        : { accountId, mode, material: mode === 'plain' ? null : resolveAccountScopedMaterial(params.credentials) },
+                        : { accountId, mode, material: mode === 'plain' ? null : resolveCliAccountScopedPredecessorMaterial(params.credentials) },
                     actor: originalPrincipal?.actor ?? { kind: 'user', userId: accountId },
                     randomBytes: params.randomBytes ?? ((length) => nodeRandomBytes(length)),
                     request: request => requestTransport(request,
@@ -428,7 +421,7 @@ export function createCliReviewCommentActionExecutorFromCredentials(
                 errorCode: 'review_comment_encryption_mode_unavailable', error: 'review_comment_encryption_mode_unavailable' });
             publicationContext = {
                 accountId: (params.resolveAccountId ?? resolveAccountIdFromToken)(params.credentials.token),
-                mode, material: mode === 'plain' ? null : resolveAccountScopedMaterial(params.credentials),
+                mode, material: mode === 'plain' ? null : resolveCliAccountScopedPredecessorMaterial(params.credentials),
             };
             requestInput = asRecord(buildReviewCommentPublicationTransportRequestV1({
                 input: parsedInput as ReviewCommentClaimPublicationDispatchRequestV1,
@@ -495,7 +488,7 @@ export function createCliReviewCommentActionExecutorFromCredentials(
                         const mode = resource?.mode ?? await readMode({ usage: 'identity', ...(options?.signal ? { signal: options.signal } : {}) });
                         if (mode === 'unknown') throw Object.assign(new Error('review_comment_encryption_mode_unavailable'),
                             { code: 'review_comment_encryption_mode_unavailable' });
-                        return { accountId, mode, material: resource || mode === 'plain' ? null : resolveAccountScopedMaterial(params.credentials),
+                        return { accountId, mode, material: resource || mode === 'plain' ? null : resolveCliAccountScopedPredecessorMaterial(params.credentials),
                             ...(resource ? { resource } : {}) };
                     })();
                     contexts.set(reviewId, context);

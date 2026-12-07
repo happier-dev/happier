@@ -2423,7 +2423,7 @@ describe('admitted requester Action projection', () => {
       serverId: 'home-profile', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://requester-home.test',
       isCurrent: async () => live })).toBeNull();
   });
-  it('refuses stale requester E2EE material against the published Home content fingerprint before first private writes', async () => {
+  it.each(['before', 'after'] as const)('checks the exact published Home content fingerprint %s recovery rotation', async rotation => {
     const secret = new Uint8Array(32).fill(12);
     const fingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(nacl.box.keyPair.fromSecretKey(
       deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey);
@@ -2438,7 +2438,10 @@ describe('admitted requester Action projection', () => {
     const admit = requesterAccountOwner.admitRequesterAccountActionContext;
     const input = { authorization: { ...authorization, binding: { ...authorization.binding, accountEncryptionMode: 'e2ee' as const } },
       serverId: 'home-profile', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://requester-home.test', isCurrent: async () => true };
-    const admitted = await admit({ ...input, credentials: { token: 'bob-private', encryption: { type: 'legacy', secret } } });
+    const admitted = await admit({ ...input, credentials: { token: 'bob-private', encryption: rotation === 'before'
+      ? { type: 'legacy', secret }
+      : { type: 'legacy', secret: new Uint8Array(32).fill(13), recoveryLocator: new Uint8Array(32).fill(14),
+        legacyContentKey: deriveAccountMachineKeyFromRecoverySecret(secret) } } });
     expect(admitted).not.toBeNull();
     await admitted?.dispose();
     expect(await admit({ ...input, credentials: { token: 'bob-private', encryption: {

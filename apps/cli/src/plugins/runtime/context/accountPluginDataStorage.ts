@@ -1,3 +1,4 @@
+import { createCliAccountScopedCryptoMaterialSnapshot } from '@/auth/accountScopedCryptoMaterial';
 import type { AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
 import { readCurrentMachineInstallation } from '@/daemon/identity/currentMachineInstallation';
 import axios from '@/api/client/credentialAxios';
@@ -13,7 +14,6 @@ import {
     type PluginAvailabilityCollectionWritersClaimActionInputV1,
 } from '@happier-dev/protocol/plugins/availability/actions';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PluginAccountKvRowError, assertPluginAccountKvExpectedVersionV1, clonePluginAccountKvRowV1, commitPluginAccountKvMutationV1, createEmptyPluginAccountKvRowV1, deletePluginAccountKvEntryV1, listPluginAccountKvEntriesV1, normalizePluginAccountKvLogicalKeyV1, projectPluginAccountKvEntryV1, readPluginAccountKvEntryV1, setPluginAccountKvEntryV1, PluginAccountStorageMutationRequestV1Schema, PluginAccountStorageMutationResponseV1Schema, PluginAccountStorageReadResponseV1Schema, PluginAccountStorageRowV1Schema, PluginAccountStorageUnavailableV1Schema, assertPluginAccountStorageEnvelopeForModeV1, openPluginAccountStoragePrivatePayloadV1, sealPluginAccountStoragePrivatePayloadV1 } from '@happier-dev/protocol/plugins/data/accountKvV1';
 import type { PluginAccountStorageEntryV1, AccountEncryptionCurrentnessResponse, AccountScopedCryptoMaterial, NormalizedPluginAccountCollectionContractV1, PluginCollectionLogicalDecodeFailureReasonV1, PluginAccountCollectionContributionV1, PluginCollectionCandidatePreparationBindingV1, PluginCollectionContractRefV1, PluginDataCollectionsCapabilities, PluginCollectionMutationOperationV1, PluginCollectionMutationRequestMeasurementV1, PluginCollectionMutationRequestV1, PluginCollectionMutationResultV1, PluginCollectionRowV1, PluginCollectionLogicalValueV1, PluginAccountStorageRowV1 } from '@happier-dev/protocol';
 import { PLUGIN_COLLECTION_CANDIDATE_PREPARATION_RETIRE_HTTP_PATH_V1, PLUGIN_COLLECTION_CANDIDATE_PREPARATION_SOURCE_PAGE_HTTP_PATH_V1, PLUGIN_COLLECTION_CANDIDATE_PREPARATION_STAGE_HTTP_PATH_V1, PLUGIN_COLLECTION_GET_HTTP_PATH_V1, PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1, PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1, PluginCollectionCandidatePreparationBindingV1Schema, PluginCollectionCandidatePreparationErrorV1Schema, PluginCollectionCandidatePreparationRetireRequestV1Schema, PluginCollectionCandidatePreparationRetireResultV1Schema, PluginCollectionCandidatePreparationSourcePageRequestV1Schema, PluginCollectionCandidatePreparationSourcePageResultV1Schema, PluginCollectionCandidatePreparationStageRequestV1Schema, PluginCollectionCandidatePreparationStageResultV1Schema, PluginCollectionGetRequestV1Schema, PluginCollectionGetResultV1Schema, PLUGIN_COLLECTION_FORGET_HTTP_PATH_V1, PluginCollectionForgetRequestV1Schema, PluginCollectionForgetResultV1Schema, PluginCollectionMutationErrorV1Schema, PluginCollectionMutationResultV1Schema, PluginCollectionQueryRequestV1Schema, PluginCollectionQueryResultV1Schema, PluginCollectionReadErrorV1Schema, normalizePluginAccountCollectionContractV1, resolveEffectivePluginCollectionLimitsV1, resolvePluginCollectionIdentityTagV1, splitPluginCollectionCandidatePreparationStageRequestsForKnownLimitsV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
@@ -65,7 +65,7 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { readAccountEncryptionCurrentnessForRead, waitForObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
-import { readStoredCredentials, type Credentials, type StoredCredentials } from '@/persistence';
+import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
 import { openResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -74,7 +74,6 @@ import {
     getActiveAccountSettingsSnapshotLifetimeToken,
     subscribeActiveAccountLifetimeChanges,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { requireAccountSettingsEncryptionCredentials } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
 import { resolveAccountSettingsHttpBaseUrl } from '@/settings/accountSettings/resolveAccountSettingsHttpBaseUrl';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { CanonicalPluginManifest } from '@/plugins/manifest/types';
@@ -389,12 +388,6 @@ function parseCandidatePreparationError(value: unknown): PluginError | null {
         false,
         details,
     );
-}
-
-function resolveMaterial(credentials: Credentials): AccountScopedCryptoMaterial {
-    return credentials.encryption.type === 'legacy'
-        ? { type: 'legacy', secret: credentials.encryption.secret }
-        : { type: 'dataKey', machineKey: credentials.encryption.machineKey };
 }
 
 function requestConfig(credentials: StoredCredentials, signal: AbortSignal, automation = false) {
@@ -904,16 +897,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 let material: AccountScopedCryptoMaterial;
                 let contentPublicKeyFingerprint: string;
                 try {
-                    const encryptionCredentials = requireAccountSettingsEncryptionCredentials(current);
-                    const encryption = encryptionCredentials.encryption;
-                    const localMaterial = resolveMaterial(encryptionCredentials);
-                    const snapshot = createAccountScopedCryptoMaterialSnapshotV1({
-                        accountEncryptionMode: 'e2ee',
-                        material: localMaterial,
-                        ...(encryption.type === 'dataKey'
-                            ? { dataKeyPublicKey: encryption.publicKey }
-                            : {}),
-                    });
+                    const snapshot = createCliAccountScopedCryptoMaterialSnapshot(current);
+                    if (!snapshot) throw new Error('Account encryption material is unavailable');
                     material = snapshot.material;
                     contentPublicKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
                         snapshot.contentPublicKeyFingerprint,

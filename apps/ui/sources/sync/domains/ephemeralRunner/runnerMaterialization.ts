@@ -67,6 +67,7 @@ import {
 import { retainRunnerCreatorMachineContentKeyTrust } from './runnerCreatorMachineContentKeyTrust';
 import type { Encryption } from '@/sync/encryption/encryption';
 import { createSessionDisplayCrypto } from '@/sync/encryption/sessionDisplayCrypto';
+import type { AccountScopedContentCryptoMaterial, AccountScopedWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { MachineMetadata } from '@/sync/domains/state/storageTypes';
 import { MetadataSchema, type Metadata, type AgentState } from '@happier-dev/session-core/state';
 import type { RunnerActivationClient } from '@/sync/api/ephemeralRunner/runnerActivationClient';
@@ -381,6 +382,7 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
     custody: RunnerReviewCustodyV1;
     credentials: AuthCredentials;
     encryption: Encryption | null;
+    accountOwnerContent?: Readonly<{ material: AccountScopedContentCryptoMaterial; writePolicy: AccountScopedWritePolicy }>;
     tag: string;
     agentState: AgentState | null;
     initialAccess?: RunnerMaterializationRequestV1['session']['initialAccess'];
@@ -492,9 +494,8 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
         metadata = await sessionEncryption.encryptRaw(shared);
         agentState = input.agentState === null ? null : await sessionEncryption.encryptRaw(input.agentState);
         ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({
-            material: isDataKeyAuthCredentials(input.credentials)
-                ? { type: 'dataKey', machineKey: decodeBase64(input.credentials.encryption.machineKey, 'base64') }
-                : { type: 'legacy', secret: decodeBase64(input.credentials.secret, 'base64url') },
+            material: input.accountOwnerContent?.material ?? resolveAccountScopedCryptoMaterialFromCredentials(input.credentials),
+            ...input.accountOwnerContent?.writePolicy,
             ownerMetadata: owner.ownerMetadata,
             randomBytes: getRandomBytes,
         });
@@ -518,6 +519,7 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
         accountMode: mode,
         credentials: input.credentials,
         sessionEncryption: input.encryption?.getSessionEncryption(binding.sessionId),
+        accountOwnerContent: input.accountOwnerContent,
     });
     const displayProjectionV1 = {
         v: 1,

@@ -2,7 +2,7 @@ import axios from 'axios';
 import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext, resolveAccountContentSecretKey, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
@@ -150,20 +150,31 @@ describe('approving-Account Project setup trust', () => {
             material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(material.secret) } })?.value).toEqual(grant);
     });
 
-    it('matches the rotated Home fingerprint before sealing with the replacement root', async () => {
+    it.each(['tagged recovery', 'relinked'] as const)('uses the admitted replacement root for Project Trust after rotation (%s)', async custody => {
         const predecessor = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
-        const contentRoot = deriveAccountContentRootV2(new Uint8Array(32).fill(9));
+        const recoverySecret = new Uint8Array(32).fill(9);
+        const contentRoot = deriveAccountContentRootV2(recoverySecret);
         const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
         const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
         const currentness = { ...e2eeCurrentness(predecessor, 5000),
             rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey) };
-        const credentials = { token: 'requester', encryption: { type: 'rotatedContent' as const, contentRoot, recoveryLocator: new Uint8Array(32).fill(1) } };
+        const recoveryLocator = new Uint8Array(32).fill(1);
+        const credentials = { token: 'requester', encryption: custody === 'tagged recovery'
+            ? { type: 'legacy' as const, secret: recoverySecret, recoveryLocator, legacyContentKey: resolveAccountContentSecretKey(predecessor) }
+            : { type: 'rotatedContent' as const, contentRoot, recoveryLocator } };
         vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: currentness });
         const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { status: 'updated', revision: 1, cursor: 9 } });
         const prior = createProjectSetupTrustClient({ credentials: { token: 'requester', encryption: predecessor }, serverHttpBaseUrl: baseUrl });
         await expect(prior.approveReviewedEffect(decision)).rejects.toMatchObject({ code: 'project_trust_encryption_material_unavailable' });
         expect(post).not.toHaveBeenCalled();
         const current = createProjectSetupTrustClient({ credentials, serverHttpBaseUrl: baseUrl });
+        if (custody === 'tagged recovery') {
+            const ciphertext = sealAccountScopedBlobCiphertext({ kind: 'project_setup_trust', material: predecessor,
+                payload: grant, randomBytes: size => new Uint8Array(size).fill(8) });
+            post.mockResolvedValueOnce({ status: 200, data: { status: 'present', revision: 1, content: { t: 'encrypted', c: ciphertext } } });
+            await expect(current.read(project)).resolves.toEqual({ status: 'present', revision: 1, value: grant });
+            post.mockClear();
+        }
         await expect(current.approveReviewedEffect(decision)).resolves.toMatchObject({ status: 'updated' });
         const { content } = ProjectTrustMutationRequestV1Schema.parse(post.mock.calls[0]?.[1]);
         if (content?.t !== 'encrypted') throw new Error('Expected Account ciphertext');

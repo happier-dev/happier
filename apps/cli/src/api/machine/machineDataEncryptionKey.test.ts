@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { computeRunnerMachineContentKeyFingerprintV1, sealRunnerMachineContentKeyVerifierFactV1, signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol';
 import { resolvePublishedMachineEncryptionContext } from './machineDataEncryptionKey';
 import { createMachineContentCodec } from './machineStoredContent';
-import { decodeBase64 } from '../encryption';
+import { decodeBase64, encodeBase64 } from '../encryption';
+import tweetnacl from 'tweetnacl';
 import predecessor from './machineLegacyContent.predecessor.fixture.json';
 
 describe('published Machine mode authority', async () => {
@@ -22,6 +24,41 @@ describe('published Machine mode authority', async () => {
     expect(codec.decodeStored(fixture.machine.metadata)).toEqual(predecessor.openedMetadata);
     expect(codec.decodeStored(fixture.machine.daemonState)).toEqual(predecessor.openedDaemonState);
   });
+  it.each(['before', 'after'] as const)('verifies a Runner binding sealed by the original Account key %s rotation', async rotation => {
+    const currentSecret = new Uint8Array(32).fill(19);
+    const contentRoot = deriveAccountContentRootV2(currentSecret);
+    const machineKey = new Uint8Array(32).fill(7);
+    const dataKey = new Uint8Array(32).fill(23);
+    const randomBytes = (size: number) => new Uint8Array(size).fill(27);
+    const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+    const signer = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+    const expectedRunnerMachineContentKeyBinding = { machineId: 'runner', creatorAccountId: 'creator', homeServerIdentityId: 'home' };
+    const payload = {
+      v: 1 as const, purpose: 'happier.ephemeral-runner.machine-content-key' as const,
+      ...expectedRunnerMachineContentKeyBinding, installationId: 'installation',
+      activationId: '11111111-1111-4111-8111-111111111111',
+      machineContentKeyFingerprint: computeRunnerMachineContentKeyFingerprintV1(dataKey),
+    };
+    const runnerContentKeyBinding = {
+      ...signRunnerMachineContentKeyBindingV1({ payload, activationSigningSecretKey: signer.secretKey }),
+      creatorVerifierFactCiphertext: sealRunnerMachineContentKeyVerifierFactV1({
+        payload: { v: 1, activationId: payload.activationId, machineId: payload.machineId,
+          activationSigningPublicKey: encodeBase64(signer.publicKey, 'base64url') },
+        material: { type: 'dataKey', machineKey }, randomBytes,
+      }),
+    };
+    const publishedDataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      suite: 'self', purpose: 'machine', contentRoot, dataKey, randomBytes,
+    }));
+    await expect(resolvePublishedMachineEncryptionContext({
+      machineId: payload.machineId, machineKind: 'ephemeral_session_runner',
+      installationId: payload.installationId, expectedAccountMode: 'e2ee', publishedDataEncryptionKey, runnerContentKeyBinding,
+      expectedRunnerMachineContentKeyBinding,
+      credentials: { token: 'synthetic', encryption: rotation === 'before' ? { type: 'dataKey', machineKey, publicKey, contentRoot }
+        : { type: 'legacy', secret: currentSecret, recoveryLocator: new Uint8Array(32).fill(37), legacyContentKey: machineKey } },
+    })).resolves.toEqual({ encryptionMode: 'e2ee', encryptionVariant: 'dataKey', encryptionKey: dataKey });
+  });
+
   it('opens the independently pinned SELF envelope using the Machine purpose and stored content root', async () => {
     const contentRoot = Buffer.from('d73e3d7f874f0386583e2f9f8b2c7e447ebe5a07c54d233fac32e68381ffb7da', 'hex');
     const envelope = Buffer.from(

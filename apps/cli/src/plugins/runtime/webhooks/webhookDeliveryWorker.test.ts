@@ -96,6 +96,7 @@ describe('plugin webhook claimed delivery worker', () => {
 
   it.each([
     ['plain', 'github_hmac_sha256_v1'], ['legacy', 'github_hmac_sha256_v1'], ['dataKey', 'github_hmac_sha256_v1'],
+    ['rotated', 'github_hmac_sha256_v1'], ['rotated', 'capabilityUrl_v1'],
     ['plain', 'capabilityUrl_v1'], ['legacy', 'capabilityUrl_v1'], ['dataKey', 'capabilityUrl_v1'],
   ] as const)('drops retired %s %s stored content while dispatching the same-plugin Action and settling only the renewed lease', async (mode, verifier) => {
     vi.useFakeTimers();
@@ -153,7 +154,9 @@ describe('plugin webhook claimed delivery worker', () => {
       },
       credentials: { token: 'token', encryption: mode === 'plain' ? null
         : mode === 'legacy' ? { type: 'legacy', secret }
-          : { type: 'dataKey', publicKey: accountContentPublicKey, machineKey: secret } },
+          : mode === 'rotated' ? { type: 'legacy', secret: new Uint8Array(32).fill(11),
+            recoveryLocator: new Uint8Array(32).fill(12), legacyContentKey: accountContentSecretKey }
+            : { type: 'dataKey', publicKey: accountContentPublicKey, machineKey: secret } },
       transport: { renew, complete, fail },
       execute,
     })).resolves.toEqual({ kind: 'settled', state: 'succeeded' });

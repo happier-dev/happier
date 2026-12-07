@@ -1,5 +1,8 @@
+import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { hasUsableAccountSettingsEncryptionMaterial } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
 import { randomBytes } from 'node:crypto';
 
+import { assertAccountScopedLegacyWriteMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AccountPetCreateResponseV1Schema } from '@happier-dev/protocol/pets/accountLibrary';
 import { validateAccountPetCreateRequestV1 } from '@happier-dev/protocol/pets/accountPetCreateValidation';
 import { openAccountPetStoredEntryForModeV1, sealAccountPetPackageV1, type AccountPetEntryOpenModeV1 } from '@happier-dev/protocol/pets/accountPetEncryptionV1';
@@ -9,7 +12,6 @@ import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
-import { hasUsableAccountSettingsEncryptionMaterial } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
 import { inspectPetAtlasForAccountUpload } from '../validation/validatePetAtlas';
 
 type AccountPetFetch = (url: string, init: RequestInit) => Promise<Response>;
@@ -43,10 +45,10 @@ async function resolveAccountPetWriteMode(input: Readonly<{
   if (mode.kind !== 'resolved') return null;
   if (mode.mode === 'plain') return { mode: 'plain' };
   if (!hasUsableAccountSettingsEncryptionMaterial(input.credentials)) return null;
-  const encryption = input.credentials.encryption;
-  return { mode: 'e2ee', material: encryption.type === 'legacy'
-    ? { type: 'legacy', secret: encryption.secret }
-    : { type: 'dataKey', machineKey: encryption.machineKey } };
+  const material = resolveCliAccountScopedPredecessorMaterial(input.credentials);
+  if (!material) return null;
+  assertAccountScopedLegacyWriteMaterial(material);
+  return { mode: 'e2ee', material };
 }
 
 export async function createAccountPetViaActiveServer(

@@ -1,3 +1,4 @@
+import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
 import * as z from 'zod/mini';
 import { ConnectedServiceUsageSourceV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -66,15 +67,6 @@ export type ProviderAccountUsageCurrentSourceResolution = Readonly<{
   fetchedAt: number | null;
   staleAfterMs: number | null;
 }>;
-
-function accountScopedMaterial(
-  credentials: StoredCredentials,
-): Parameters<typeof openProviderAccountUsageEncryptedContentV4>[0]['material'] | null {
-  if (!credentials.encryption) return null;
-  return credentials.encryption.type === 'legacy'
-    ? { type: 'legacy', secret: credentials.encryption.secret }
-    : { type: 'dataKey', machineKey: credentials.encryption.machineKey };
-}
 
 function parseProviderAccountUsageSnapshot(value: unknown): ProviderAccountUsageSnapshotV1 | null {
   try {
@@ -184,7 +176,7 @@ async function openProviderAccountUsageSnapshotForHydration(input: Readonly<{
       { recordId: input.recordId },
     );
   }
-  const material = accountScopedMaterial(input.credentials);
+  const material = resolveCliAccountScopedPredecessorMaterial(input.credentials);
   if (!material) {
     throw new ConnectedServiceStoredContentUnavailableError(
       'provider_account_usage_snapshot',

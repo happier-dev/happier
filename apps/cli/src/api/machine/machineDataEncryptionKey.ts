@@ -1,7 +1,8 @@
+import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
 import type { StoredCredentials } from '@/persistence';
 
 import { isPlainMachineDataKeyMarker, resolvePublishedMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
-import type { AccountScopedCryptoMaterial, ExpectedRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol';
+import type { ExpectedRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { admitCliMachineRowPlainMode } from '@/api/client/accountModeAdmission';
 import { openResourceDataKeyEnvelope } from '../encryption/resourceDataKey';
@@ -81,11 +82,7 @@ export async function resolvePublishedMachineEncryptionContext(
     throw new MachineContentKeyUnavailableError(params.machineId);
   }
   const encryption = params.credentials.encryption;
-  const accountScopedMaterial: AccountScopedCryptoMaterial | null = encryption?.type === 'dataKey'
-    ? { type: 'dataKey', machineKey: encryption.machineKey }
-    : encryption?.type === 'legacy'
-      ? { type: 'legacy', secret: encryption.secret }
-      : null;
+  const accountScopedMaterial = resolveCliAccountScopedPredecessorMaterial(params.credentials);
   const openedDataEncryptionKey =
     typeof published === 'string'
     && !isPlainMachineDataKeyMarker(published)

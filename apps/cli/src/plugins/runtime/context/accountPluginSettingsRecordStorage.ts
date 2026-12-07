@@ -1,14 +1,14 @@
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import axios from '@/api/client/credentialAxios';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 
 import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PLUGIN_ACCOUNT_SETTINGS_ACCOUNT_SCOPED_BLOB_KIND_V1, PluginAccountSettingsMutationResponseV1Schema, PluginAccountSettingsReadResponseV1Schema, PluginAccountSettingsStorageUnavailableV1Schema, PluginAccountSettingsValuesV1Schema, PluginAccountSettingsValuesV1StoredSchema } from '@happier-dev/protocol/plugins/settings/accountSettingsV1';
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol';
 import { isPluginError, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
-import { readStoredCredentials, type Credentials, type StoredCredentials } from '@/persistence';
+import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import {
     getActiveAccountSettingsSnapshot,
     getActiveAccountSettingsSnapshotLifetimeToken,
@@ -43,12 +43,6 @@ type AccountPluginSettingsHttpClient = Readonly<{
 }>;
 
 export type PluginAccountSettingsChangeHint = PluginAccountSettingsWatchInvalidation;
-
-function resolveMaterial(credentials: Credentials): AccountScopedCryptoMaterial {
-    return credentials.encryption.type === 'legacy'
-        ? { type: 'legacy', secret: credentials.encryption.secret }
-        : { type: 'dataKey', machineKey: credentials.encryption.machineKey };
-}
 
 function requestConfig(credentials: StoredCredentials, signal?: AbortSignal): Readonly<Record<string, unknown>> {
     return {
@@ -123,7 +117,7 @@ function parseAccountRecordResponse(
     if (content.t !== 'encrypted') return unavailableRead(persistenceFailure('plugin_settings_mode_envelope_mismatch', 'record read', httpStatus));
     const opened = openAccountScopedBlobCiphertext({
         kind: PLUGIN_ACCOUNT_SETTINGS_ACCOUNT_SCOPED_BLOB_KIND_V1,
-        material: resolveMaterial(requireAccountSettingsEncryptionCredentials(credentials)),
+        material: resolveCliAccountScopedCryptoMaterial(requireAccountSettingsEncryptionCredentials(credentials)),
         ciphertext: content.c,
     });
     if (!opened) return unavailableRead(persistenceFailure('plugin_settings_record_decryption_failed', 'record read', httpStatus));
@@ -326,7 +320,7 @@ export function createAccountPluginSettingsRecordStorage(params: Readonly<{
                         t: 'encrypted' as const,
                         c: sealAccountScopedBlobCiphertext({
                             kind: PLUGIN_ACCOUNT_SETTINGS_ACCOUNT_SCOPED_BLOB_KIND_V1,
-                            material: resolveMaterial(requireAccountSettingsEncryptionCredentials(credentials)),
+                            material: resolveCliAccountScopedCryptoMaterial(requireAccountSettingsEncryptionCredentials(credentials)),
                             payload: values,
                             randomBytes,
                         }),

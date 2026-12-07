@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { encryptWithDataKey, encodeBase64 } from '@/api/encryption';
 import { sealReviewCommentSensitiveEnvelopeV1 } from '@happier-dev/protocol/reviews/comments/content';
+import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { REVIEW_ARTIFACT_KIND_V1, ReviewArtifactHeaderV1Schema, ReviewArtifactBodyV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 
@@ -220,6 +221,32 @@ describe('createCliReviewCommentActionExecutorFromCredentials', () => {
                 ? [`/v1/artifacts/${source.reviewId}`, `/v1/reviews/comments/${source.id}`]
                 : [`/v1/reviews/comments/${source.id}`, `/v1/artifacts/${source.reviewId}`]);
         } finally { vi.mocked(axios.get).mockReset(); }
+    });
+
+    it.each(['before', 'after'] as const)('opens a private Review Comment %s recovery rotation', async rotation => {
+        const original = { type: 'legacy' as const, secret: new Uint8Array(32).fill(19) };
+        const comment: ReviewCommentV1 = { v: 1, id: 'private-comment', accountId: 'owner',
+            projectId: 'project', anchor: { kind: 'file', filePath: 'private.ts' },
+            snapshot: { kind: 'none', capturedAt: 1 }, body: 'private finding',
+            bodyVersion: 1, edits: [], author: { kind: 'user', userId: 'owner' }, state: 'open', flags: {}, dispositions: {},
+            threadId: 'private-comment', transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1 };
+        const { structural, sensitive } = splitReviewCommentV1(comment);
+        const sensitiveEnvelope = sealReviewCommentSensitiveEnvelopeV1({
+            structural, sensitive, mode: 'e2ee', material: original, randomBytes: size => new Uint8Array(size).fill(23),
+        });
+        vi.mocked(axios.get).mockReset().mockResolvedValue({ status: 200, data: { comment: { v: 1, structural, sensitiveEnvelope } } });
+        const execute = createCliReviewCommentActionExecutorFromCredentials({
+            credentials: { token: 'token', encryption: rotation === 'before' ? original : {
+                type: 'legacy', secret: new Uint8Array(32).fill(29), recoveryLocator: new Uint8Array(32).fill(31),
+                legacyContentKey: resolveAccountContentSecretKey(original),
+            } },
+            resolveAccountId: () => 'owner', resolveAccountEncryptionMode: async () => 'e2ee',
+        });
+        try {
+            await expect(execute('reviews.comments.get', { commentId: comment.id })).resolves.toMatchObject({ comment: { body: comment.body } });
+        } finally {
+            vi.mocked(axios.get).mockReset();
+        }
     });
 
     it('creates an E2EE comment through authorized structure and sealed content without leaking sensitive HTTP bytes', async () => {

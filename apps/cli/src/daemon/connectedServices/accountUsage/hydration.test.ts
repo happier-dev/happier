@@ -249,7 +249,7 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
     expect(store.listSnapshots()).toEqual([]);
   });
 
-  it('opens the V4 encrypted record envelope through the account-scoped cipher', async () => {
+  it.each(['before', 'after'] as const)('opens the V4 encrypted record %s recovery rotation', async rotation => {
     const snapshot = {
       ...createSnapshot(),
       recoveryCreditDetails: { grant: { remainingCount: 2, appliesToProviderLimitIds: ['weekly'], unavailableReason: 'cooldown' as const } },
@@ -292,7 +292,10 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
           sources: [qualifiedGroupSource],
         }),
       },
-      credentials: { token: 'token', encryption },
+      credentials: { token: 'token', encryption: rotation === 'before' ? encryption : {
+        type: 'legacy', secret: new Uint8Array(32).fill(9), recoveryLocator: new Uint8Array(32).fill(10),
+        legacyContentKey: encryption.machineKey,
+      } },
       store,
       nowMs: snapshot.fetchedAtMs + 1,
     });

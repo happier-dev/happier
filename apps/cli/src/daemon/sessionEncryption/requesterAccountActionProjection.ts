@@ -45,6 +45,7 @@ import { isReviewedMachineSetupCodecV1, openExternalActionRequesterAccountContex
   type ExternalActionRequesterAccountContextPurposeV1,
   type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createCliAccountScopedCryptoMaterialSnapshot, resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import type { PrepareExternalActionRequesterAccountContext } from '../externalActions/executeExternalAction';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
@@ -307,15 +308,13 @@ async function projectAdmittedAccountCustody(
     if (input.signal?.aborted) return refused('requester_projection_cancelled');
     const currentness = admittedCurrentness ?? await readRequesterAccountEncryptionCurrentness({ accountId: stamp.accountId, token: bootstrap.credentials.token,
       serverBaseUrl: bootstrap.serverHttpBaseUrl, ...(input.signal ? { signal: input.signal } : {}) });
-    const encryption = bootstrap.credentials.encryption;
     if (parsed.data.binding.accountEncryptionMode !== undefined
       && parsed.data.binding.accountEncryptionMode !== currentness.mode) return refused('requester_projection_mode');
-    if (currentness.mode === 'e2ee' && !encryption) return refused('requester_projection_material');
+    const materialSnapshot = currentness.mode === 'plain' ? null : createCliAccountScopedCryptoMaterialSnapshot(bootstrap.credentials);
+    if (currentness.mode === 'e2ee' && !materialSnapshot) return refused('requester_projection_material');
     if (!await isPreparationCurrent()) return refused('requester_projection_custody');
     if (input.signal?.aborted) return refused('requester_projection_cancelled');
-    const material: AccountScopedCryptoMaterial | null = currentness.mode === 'plain' ? null : encryption?.type === 'legacy'
-        ? { type: 'legacy', secret: new Uint8Array(encryption.secret) }
-        : encryption ? { type: 'dataKey', machineKey: new Uint8Array(encryption.machineKey) } : null;
+    const material = materialSnapshot?.material ?? null;
     phase = 'requester_projection_cipher';
     const cipher = createProjectAccountRowCipherV1({ mode: currentness.mode,
       material,
@@ -462,9 +461,7 @@ async function projectAdmittedAccountCustody(
     // Session custody already owns this material. Keep it host-private, just
     // like its existing ciphers; signed HTTP still owns each resource read.
     Object.defineProperty(projection, requesterAccountMaterial, { enumerable: false,
-      value: currentness.mode === 'e2ee' && material
-        ? createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material,
-          ...(encryption?.type === 'dataKey' ? { dataKeyPublicKey: encryption.publicKey } : {}) }) : undefined });
+      value: materialSnapshot ?? undefined });
     Object.defineProperty(projection, requesterDeploymentArtifacts, { value: artifacts, enumerable: false });
     const carrier: ExternalActionExecutionAuthorizationV1 = { ...parsed.data };
     const requesterHttpProjection = input.authorization.requesterHttpProjection;
@@ -787,8 +784,9 @@ async function admitRequesterAccountActionContextForAccount(
     if (!await isCurrent()) return refused('custody', currentness.mode);
     phase = 'requester_content_key';
     if (currentness.mode === 'e2ee' && currentness.contentKeyFingerprint && input.credentials.encryption) {
-      const encryption = input.credentials.encryption;
-      const key = resolveAccountContentSecretKey(encryption);
+      const material = resolveCliAccountScopedPredecessorMaterial(input.credentials);
+      if (!material) return refused();
+      const key = resolveAccountContentSecretKey(material);
       if (computeAccountEncryptionMigrateKeyFingerprintV1(tweetnacl.box.keyPair.fromSecretKey(key).publicKey) !== currentness.contentKeyFingerprint) return refused();
     }
     phase = 'requester_settings';

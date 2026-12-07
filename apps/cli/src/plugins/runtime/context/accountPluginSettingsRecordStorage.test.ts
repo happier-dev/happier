@@ -117,8 +117,13 @@ describe('Account plugin Settings record storage', () => {
         },
     );
 
-    it.each(['plain', 'e2ee'] as const)('drops retired Settings carrier fields on %s stored reads', async mode => {
-        const credentials = mode === 'plain' ? plainCredentials : e2eeCredentials;
+    it.each(['plain', 'e2ee', 'rotated'] as const)('drops retired Settings carrier fields on %s stored reads', async storage => {
+        const mode = storage === 'plain' ? 'plain' : 'e2ee';
+        const credentials: StoredCredentials = storage === 'plain' ? plainCredentials : storage === 'e2ee' ? e2eeCredentials : {
+            token: 'rotated-token',
+            encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9), recoveryLocator: new Uint8Array(32).fill(10),
+                legacyContentKey: e2eeMaterial.machineKey },
+        };
         const payload = { v: 1, values: { theme: 'dark', authorData: { retained: true } }, retired: true };
         const content = mode === 'plain' ? { t: 'plain', v: payload } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
             kind: PLUGIN_ACCOUNT_SETTINGS_ACCOUNT_SCOPED_BLOB_KIND_V1, material: e2eeMaterial, payload,

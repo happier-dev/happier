@@ -1,3 +1,4 @@
+import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { PluginWebhookActionInputV1Schema, PluginWebhookActionResultV1Schema, PluginWebhookDeliveryContentV1Schema } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -77,15 +78,17 @@ function openContentV1(claim: DeliveryClaimV1, credentials: StoredCredentials) {
     const parsed = StoredDeliveryContentV1Schema.safeParse(claim.envelope.v);
     return parsed.success ? parsed.data : null;
   }
-  const encryption = credentials.encryption;
-  if (!encryption) return null;
-  // The server seals delivery content to the Account content public key.
-  const plaintext = openBoxBundle({
-    bundle: decodeBase64(claim.envelope.c, 'base64'),
-    recipientSecretKeyOrSeed: resolveAccountContentSecretKey(encryption.type === 'dataKey'
-      ? { type: 'dataKey', machineKey: encryption.machineKey }
-      : { type: 'legacy', secret: encryption.secret }),
-  });
+  const material = resolveCliAccountScopedPredecessorMaterial(credentials);
+  if (!material) return null;
+  // Released delivery content was sealed to the Account content public key.
+  const key = resolveAccountContentSecretKey(material);
+  let plaintext: Uint8Array | null;
+  try {
+    plaintext = openBoxBundle({
+      bundle: decodeBase64(claim.envelope.c, 'base64'),
+      recipientSecretKeyOrSeed: key,
+    });
+  } finally { key.fill(0); }
   if (!plaintext) return null;
   try {
     return StoredDeliveryContentV1Schema.parse(JSON.parse(

@@ -1,9 +1,14 @@
 import axios, { AxiosHeaders } from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { WORKSPACE_EXECUTION_CONFIG_ROUTE_V1, WorkspaceExecutionConfigMutationRequestV1Schema,
+import { buildWorkspaceExecutionConfigRowIdV1, WORKSPACE_EXECUTION_CONFIG_ROUTE_V1, WorkspaceExecutionConfigMutationRequestV1Schema,
   WorkspaceExecutionConfigReadRequestV1Schema } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1';
 import { createAccountServerWorkspaceWorkerPreferenceClient } from './workspaceWorkerPreferences';
 import { AccountSettingsSchema } from '@happier-dev/protocol';
+import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealWorkspaceExecutionConfigContentV1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigClientV1';
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { createAutomationAccountEncryptionMaterialSnapshotV1 } from '@/plugins/runtime/automations/automationAccountCurrentness';
+import type { StoredCredentials } from '@/persistence';
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { clearActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -114,6 +119,34 @@ describe('captured Account workspace preference carrier', () => {
     expect(await client!.set({ workspace, expectedRevision: 'absent', expected: { kind: 'absent' }, next: preference }))
       .toEqual({ status: 'cancelled' });
     expect(writes).toBe(0);
+  });
+
+  it.each(['before rotation', 'after rotation'] as const)('opens preferences and derives Automation identity from Account custody %s', async state => {
+    const incumbent: StoredCredentials = {
+      token: input.token, encryption: { type: 'legacy', secret: new Uint8Array(32).fill(17) },
+    };
+    const incumbentMaterial = resolveCliAccountScopedCryptoMaterial(incumbent);
+    if (!incumbentMaterial || incumbentMaterial.type === 'contentRoot') throw new Error('Expected predecessor key');
+    const credentials: StoredCredentials = state === 'before rotation' ? incumbent : {
+      token: input.token, encryption: {
+        type: 'legacy', secret: new Uint8Array(32).fill(23), recoveryLocator: new Uint8Array(32).fill(31),
+        legacyContentKey: resolveAccountContentSecretKey(incumbentMaterial),
+      },
+    };
+    const content = sealWorkspaceExecutionConfigContentV1({
+      rowId: buildWorkspaceExecutionConfigRowIdV1(workspace), mode: 'e2ee', material: incumbentMaterial,
+      value: { ...preference, services: {} }, randomBytes: size => new Uint8Array(size).fill(11),
+    });
+    vi.spyOn(axios, 'request').mockImplementation(async config => {
+      if (config.url?.endsWith('/v1/account/encryption')) return response({ mode: 'e2ee', updatedAt: 1 });
+      if (config.url?.endsWith('/read')) return response({ status: 'present', revision: 1, content });
+      throw new Error(`Unexpected HTTP ${config.url}`);
+    });
+    const client = await createAccountServerWorkspaceWorkerPreferenceClient({ ...input, credentials });
+    expect(client).not.toBeNull();
+    expect(await client!.get({ workspace })).toMatchObject({ status: 'ready', preference });
+    expect(createAutomationAccountEncryptionMaterialSnapshotV1(credentials)?.material)
+      .toEqual(resolveCliAccountScopedCryptoMaterial(credentials));
   });
 
   it('refuses unknown Account mode and missing E2EE material before reading or defaulting config', async () => {

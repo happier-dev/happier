@@ -1,3 +1,5 @@
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { resolveSessionOwnerContentForWrite } from '@/sync/encryption/sessionDisplayCrypto';
 import { getV1FavoriteModelRefs } from '@/sync/domains/models/favoriteModelSelections';
 import { presentMachineAddSheet } from '@/components/machines/add/presentMachineAddSheet';
 import { resolveSessionSpawnIsolationWorkKind } from '@happier-dev/protocol/actions/executor/sessionSpawn';
@@ -4082,20 +4084,30 @@ export function useNewSessionScreenModel(input?: Readonly<{
                         if (context.accountId !== temporaryComputerTargetScope.accountId) {
                             throw new TemporaryComputerLaunchDependencyUnavailableError('materialization');
                         }
-                        context.assertCurrent();
-                        return await buildRunnerMaterializationRequestV1({
-                            projection,
-                            custody,
-                            credentials: context.credentials,
-                            encryption: context.encryption,
-                            requestRecipientEnvelopeProjection: async (accountId) => {
-                                context.assertCurrent();
-                                const response = await context.request(`/v1/user/${encodeURIComponent(accountId)}`);
-                                context.assertCurrent();
-                                return response;
-                            },
-                            ...materializationInput,
-                        });
+                        const accountOwnerContent = pqcWriterActivationEnabled
+                            ? await resolveSessionOwnerContentForWrite({ credentials: context.credentials,
+                                identity: await context.readBorrowedAccountEncryptionCurrentness(),
+                                encryption: context.encryption, serverId: context.serverId })
+                            : undefined;
+                        try {
+                            context.assertCurrent();
+                            return await buildRunnerMaterializationRequestV1({
+                                projection,
+                                custody,
+                                credentials: context.credentials,
+                                encryption: context.encryption,
+                                accountOwnerContent,
+                                requestRecipientEnvelopeProjection: async (accountId) => {
+                                    context.assertCurrent();
+                                    const response = await context.request(`/v1/user/${encodeURIComponent(accountId)}`);
+                                    context.assertCurrent();
+                                    return response;
+                                },
+                                ...materializationInput,
+                            });
+                        } finally {
+                            accountOwnerContent?.release();
+                        }
                     } finally {
                         context.dispose();
                     }

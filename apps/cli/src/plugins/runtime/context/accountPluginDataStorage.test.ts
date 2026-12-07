@@ -266,7 +266,11 @@ describe('Account plugin Data storage host', () => {
         });
     });
 
-    it.each([plainCredentials, encryptedCredentials])('reads stored union rows with branch-local schemas on $token', async credentials => {
+    it.each([plainCredentials, encryptedCredentials, {
+        token: 'rotated-token',
+        encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9), recoveryLocator: new Uint8Array(32).fill(10),
+            legacyContentKey: encryptedMachineKey },
+    }] satisfies StoredCredentials[])('reads stored union rows with branch-local schemas on $token', async credentials => {
         const definition = {
             ...collectionDefinition,
             schema: {
@@ -292,6 +296,7 @@ describe('Account plugin Data storage host', () => {
         // Only authenticated HTTP is replaced. The producer, wire admission,
         // encryption codec and stored-read schema all remain real.
         const account = bindHost({ contracts: [contract], credentials,
+            currentness: () => currentnessFor(credentials.encryption ? encryptedCredentials : plainCredentials),
             get: async () => ({ status: 200, data: { row, absenceEpoch: 0 } }),
             post: async () => ({ status: 200, data: { rows: [row], changeCursor: 1 } }),
         });

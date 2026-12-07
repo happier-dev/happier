@@ -1,9 +1,16 @@
-import type { AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import tweetnacl from 'tweetnacl';
+import { createAccountScopedCryptoMaterialSnapshotV1, type AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 
-import type { StoredCredentials } from '@/persistence';
+import type { Credentials, StoredCredentials } from '@/persistence';
 
 /** Project stored custody into Account-scoped crypto without deriving a predecessor key from a rotated secret. */
+export function resolveCliAccountScopedCryptoMaterial(
+    credentials: Credentials, predecessor?: 'read' | 'exclude',
+): AccountScopedContentCryptoMaterial;
+export function resolveCliAccountScopedCryptoMaterial(
+    credentials: StoredCredentials, predecessor?: 'read' | 'exclude',
+): AccountScopedContentCryptoMaterial | null;
 export function resolveCliAccountScopedCryptoMaterial(
     credentials: StoredCredentials,
     predecessor: 'read' | 'exclude' = 'read',
@@ -20,4 +27,24 @@ export function resolveCliAccountScopedCryptoMaterial(
         return { type: 'dataKey', machineKey: encryption.legacyContentKey, predecessorReadOnly: true, contentRoot };
     }
     return { type: 'contentRoot', contentRoot };
+}
+
+/** The classical protocols require predecessor custody; a content root cannot substitute for it. */
+export function resolveCliAccountScopedPredecessorMaterial(credentials: StoredCredentials) {
+    const material = resolveCliAccountScopedCryptoMaterial(credentials);
+    return material?.type === 'contentRoot' ? null : material;
+}
+
+export function createCliAccountScopedCryptoMaterialSnapshot(credentials: StoredCredentials) {
+    const material = resolveCliAccountScopedPredecessorMaterial(credentials);
+    if (!material) return null;
+    const encryption = credentials.encryption;
+    const dataKeyPublicKey = encryption?.type === 'dataKey'
+        ? encryption.publicKey
+        : material.type === 'dataKey'
+            ? tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey
+            : undefined;
+    return createAccountScopedCryptoMaterialSnapshotV1({
+        accountEncryptionMode: 'e2ee', material, dataKeyPublicKey,
+    });
 }

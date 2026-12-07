@@ -10,6 +10,7 @@ import { signRunnerConsentV1 } from '@happier-dev/protocol/ephemeralRunner/conse
 import { signRunnerReadinessV1 } from '@happier-dev/protocol/ephemeralRunner/readiness';
 import { signRunnerBrokerReadinessRequestV1 } from '@happier-dev/protocol/teams';
 import { openBoxBundleWithSecretKey } from '@happier-dev/protocol/crypto/boxBundle';
+import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { computeRunnerMachineContentKeyFingerprintV1, openRunnerMachineContentKeyVerifierFactV1, verifyRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, decodePlainMachineStoredContent} from '@happier-dev/protocol/machines/machineStoredContent';
 import { sealBoxBundle} from '@happier-dev/protocol/crypto/boxBundle';
@@ -297,16 +298,18 @@ describe('creator Runner review and materialization', () => {
         expect(caught).toBeInstanceOf(RunnerMaterializationPreparationError);
         expect(caught).toMatchObject({ code: 'runner_endpoint_facts_unavailable' });
     });
-    it('exports fresh scoped Session and Machine keys for Legacy credentials while retaining Account-only owner metadata', async () => {
-        const credentialType = 'legacy' as const;
+    it.each(['before', 'after'] as const)('uses the admitted Account material in runner storage %s rotation', async (rotation) => {
         const accountSecret = new Uint8Array(32).fill(73);
-        const accountEncryption = await Encryption.create(accountSecret);
-        const credentials = credentialType === 'legacy'
-            ? { token: 'token', secret: encodeBase64(accountSecret, 'base64url') }
-            : { token: 'token', encryption: { publicKey: encodeBase64(accountEncryption.contentDataKey, 'base64'), machineKey: encodeBase64(accountEncryption.getContentPrivateKey(), 'base64') } };
-        const encryption = credentialType === 'legacy'
-            ? accountEncryption
-            : await Encryption.createFromContentKeyPair({ publicKey: accountEncryption.contentDataKey, machineKey: accountEncryption.getContentPrivateKey() });
+        const encryption = await Encryption.create(accountSecret);
+        const credentials = { token: 'token', secret: encodeBase64(accountSecret, 'base64url') };
+        const materializationCredentials = rotation === 'before' ? credentials : {
+            token: credentials.token,
+            secret: encodeBase64(new Uint8Array(32).fill(74), 'base64url'),
+            recoveryLocator: encodeBase64(new Uint8Array(32).fill(75), 'base64url'),
+            legacyContentKey: encodeBase64(encryption.getContentPrivateKey(), 'base64url'),
+        };
+        const material = resolveAccountScopedCryptoMaterialFromCredentials(materializationCredentials, true);
+        const accountOwnerContent = rotation === 'after' ? { material, writePolicy: { accountScopedWriteV2At: 12 } } : undefined;
         const signing = tweetnacl.sign.keyPair.fromSeed(accountSecret);
         const fixture = await claimedFixtureWithCreatorCustody({
             mode: 'e2ee', creatorAccountId: 'creator',
@@ -372,7 +375,7 @@ describe('creator Runner review and materialization', () => {
         });
         const request = await buildRunnerMaterializationRequestV1({
             projection: { ...fixture.projection, state: 'consented', review: prepared.review, consent, readiness },
-            custody: prepared.custody, credentials, encryption, tag: 'runner-session',
+            custody: prepared.custody, credentials: materializationCredentials, encryption, accountOwnerContent, tag: 'runner-session',
             agentState: null,
             initialAccess: {
                 grants: [
@@ -444,10 +447,8 @@ describe('creator Runner review and materialization', () => {
             },
         ]);
         expect(await new AES256Encryption(sessionKey).decrypt([decodeBase64(request.session.metadata, 'base64')])).toEqual([{ v: 1 }]);
-        expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: request.session.ownerMetadata, material: credentialType === 'legacy'
-            ? { type: 'legacy', secret: accountSecret }
-            : { type: 'dataKey', machineKey: accountEncryption.getContentPrivateKey() } })).toMatchObject({ ok: true, ownerMetadata: { workspace: { path: '/work/project' } } });
-        expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: request.session.ownerMetadata, material: { type: 'legacy', secret: sessionKey } })).toMatchObject({ ok: false });
+        expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: request.session.ownerMetadata, material })).toMatchObject({ ok: true, ownerMetadata: { workspace: { path: '/work/project' } } });
+        expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: request.session.ownerMetadata, material: { type: 'legacy', secret: sessionKey, contentRoot: sessionKey } })).toMatchObject({ ok: false });
         const display = SessionDisplayProjectionV1Schema.parse(request.session.displayProjectionV1);
         expect(display).toMatchObject({ sourceMetadataVersion: 0, metadataLayoutVersion: 1,
             shared: { t: 'encrypted' }, owner: { t: 'encrypted' } });
@@ -458,13 +459,12 @@ describe('creator Runner review and materialization', () => {
         })).toEqual({ ok: true, display: { v: 1 } });
         expect(openSessionOwnerDisplayEnvelopeV1({
             accountMode: 'e2ee', envelope: display.owner,
-            material: credentialType === 'legacy' ? { type: 'legacy', secret: accountSecret }
-                : { type: 'dataKey', machineKey: accountEncryption.getContentPrivateKey() },
+            material,
         })).toMatchObject({ ok: true, display: { path: '/work/project', host: 'runner.example.test',
             homeDir: '/runner/home', machineId: fixture.binding.machineId } });
         expect(openSessionOwnerDisplayEnvelopeV1({
             accountMode: 'e2ee', envelope: display.owner,
-            material: { type: 'legacy', secret: sessionKey },
+            material: { type: 'legacy', secret: sessionKey, contentRoot: sessionKey },
         })).toMatchObject({ ok: false });
         const machineEncryption = encryption.getMachineEncryption(fixture.binding.machineId);
         expect(machineEncryption).not.toBeNull();

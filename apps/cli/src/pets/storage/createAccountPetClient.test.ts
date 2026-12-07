@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import sharp from 'sharp';
 import tweetnacl from 'tweetnacl';
 
@@ -92,6 +92,19 @@ describe('createAccountPetViaActiveServer', () => {
     expect(JSON.stringify(posted)).not.toContain('Tide');
     expect(result).toMatchObject({ ok: true, pet: { accountPetId: 'pet-1', manifest: { displayName: 'Tide' },
       opaqueBounds: { x: 96, y: 104, width: 1, height: 1 } } });
+  });
+
+  it.each(['predecessor-only', 'current-only'] as const)('refuses an upload with rotated %s custody', async custody => {
+    const fetcher = vi.fn(homeFetcher('e2ee', () => new Response('{}', { status: 500 })));
+    const recoveryLocator = new Uint8Array(32).fill(11);
+    await expect(createAccountPetViaActiveServer(plainRequest, {
+      serverUrl: 'https://happier.example.test',
+      readCredentials: async () => ({ token: 'token-1', encryption: custody === 'predecessor-only'
+        ? { type: 'legacy', secret: new Uint8Array(32).fill(9), legacyContentKey: new Uint8Array(32).fill(4), recoveryLocator }
+        : { type: 'rotatedContent', contentRoot: new Uint8Array(32).fill(8), recoveryLocator } }),
+      fetcher,
+    })).resolves.toMatchObject({ ok: false, errorCode: 'internal_error' });
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['https://happier.example.test/v1/account/encryption']);
   });
 
   it('refuses an invalid package for an E2EE Account before uploading anything', async () => {
