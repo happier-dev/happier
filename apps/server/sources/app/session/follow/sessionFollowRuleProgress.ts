@@ -6,7 +6,16 @@ import type { SessionFollowSourceOccurrenceWitnessV1 } from '@happier-dev/protoc
 import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
-import { mutateReservedAccountScopedKvRowInTx } from '@/app/kv/reservedAccountScopedKvRow';
+import { deriveAccountEncryptionCurrentnessFromRow } from '@/app/encryption/accountContentKeyAdmission';
+import type { ReadyAccountEncryptionTransitionFence } from '@/app/encryption/accountEncryptionTransition';
+import {
+    mutateReservedAccountScopedKvRowInTx,
+    mutateReservedAccountScopedKvRowsInTx,
+    readReservedAccountScopedKvRowsWithModeInTx,
+    readReservedAccountScopedKvRowWithModeInTx,
+    type ReservedAccountScopedKvRowReadResult,
+} from '@/app/kv/reservedAccountScopedKvRow';
+import type { AccountChangePublication } from '@/app/changes/markAccountChanged';
 import { UserKvMutationConflictError } from '@/app/kv/kvMutate';
 import { backgroundDeliveryAuthentication, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { assertSessionFollowSourceReadInTx, evaluateCurrentSessionContextPairInTx, mayInjectSessionContextInTx, type SessionFollowRuntimePrincipalV1 } from '@/app/session/access/sessionContextInjection';
@@ -44,6 +53,35 @@ export interface SessionFollowRuleProgressAdmission {
 }
 export type AccountFollowRuleProgressAdmission = Omit<SessionFollowRuleProgressAdmission, 'destinationSessionId'> & Readonly<{ destinationSessionId?: never }>;
 
+function projectRuleProgressAdmission(
+    row: ReservedAccountScopedKvRowReadResult<SessionFollowRuleStoredRowV1>,
+    input: Readonly<{
+        accountId: string;
+        rule: SessionFollowRuleWitnessV1;
+        destinationSessionId?: string;
+        sourceSessionId: string;
+    }>,
+): SessionFollowRuleProgressAdmission | AccountFollowRuleProgressAdmission | null {
+    if (row.status !== 'present' || row.envelope.version !== input.rule.ruleVersion
+        || (input.destinationSessionId === undefined ? row.envelope.receiver.kind !== 'account'
+            : row.envelope.receiver.kind !== 'session' || row.envelope.receiver.sessionId !== input.destinationSessionId)) return null;
+    const progress = row.envelope.sources?.find(source => source.sourceSessionId === input.sourceSessionId);
+    const admitted = { accountId: input.accountId, rule: input.rule, sourceSessionId: input.sourceSessionId,
+        revision: row.revision, envelope: row.envelope,
+        delivered: progress?.delivered ?? SESSION_FOLLOW_ZERO_FRONTIER_V1, encountered: progress !== undefined };
+    return input.destinationSessionId === undefined ? admitted : { ...admitted, destinationSessionId: input.destinationSessionId };
+}
+
+async function resolveAccountEncryptionModeForRuleBatchInTx(tx: Tx, accountId: string): Promise<'plain' | 'e2ee' | null> {
+    const account = await tx.account.findUnique({
+        where: { id: accountId },
+        select: { encryptionMode: true, publicKey: true, contentPublicKey: true, contentPublicKeySig: true },
+    });
+    if (!account) return null;
+    const currentness = deriveAccountEncryptionCurrentnessFromRow(account);
+    return currentness.status === 'ready' ? currentness.currentness.encryptionMode : null;
+}
+
 /** Reads a named rule's consumption cursor; it grants neither membership nor source access. */
 export function readSessionFollowRuleProgressInTx(tx: Tx, input: Readonly<{
     accountId: string; rule: SessionFollowRuleWitnessV1; destinationSessionId: string; sourceSessionId: string;
@@ -55,14 +93,168 @@ export async function readSessionFollowRuleProgressInTx(tx: Tx, input: Readonly<
     accountId: string; rule: SessionFollowRuleWitnessV1; destinationSessionId?: string; sourceSessionId: string;
 }>): Promise<SessionFollowRuleProgressAdmission | AccountFollowRuleProgressAdmission | null> {
     const row = await readAccountFollowRuleInTx(tx, { accountId: input.accountId, ruleId: input.rule.ruleId });
-    if (row.status !== 'present' || row.envelope.version !== input.rule.ruleVersion
-        || (input.destinationSessionId === undefined ? row.envelope.receiver.kind !== 'account'
-            : row.envelope.receiver.kind !== 'session' || row.envelope.receiver.sessionId !== input.destinationSessionId)) return null;
-    const progress = row.envelope.sources?.find(source => source.sourceSessionId === input.sourceSessionId);
-    const admitted = { accountId: input.accountId, rule: input.rule, sourceSessionId: input.sourceSessionId,
-        revision: row.revision, envelope: row.envelope,
-        delivered: progress?.delivered ?? SESSION_FOLLOW_ZERO_FRONTIER_V1, encountered: progress !== undefined };
-    return input.destinationSessionId === undefined ? admitted : { ...admitted, destinationSessionId: input.destinationSessionId };
+    return projectRuleProgressAdmission(row, input);
+}
+
+/** Batch-reads consumption cursors for a set of named rules using one KV query and one Account mode read. */
+export function readSessionFollowRuleProgressesInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    rules: readonly SessionFollowRuleWitnessV1[];
+    destinationSessionId: string;
+    sourceSessionId: string;
+    mode?: 'plain' | 'e2ee';
+}>): Promise<Map<string, SessionFollowRuleProgressAdmission>>;
+export function readSessionFollowRuleProgressesInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    rules: readonly SessionFollowRuleWitnessV1[];
+    destinationSessionId?: never;
+    sourceSessionId: string;
+    mode?: 'plain' | 'e2ee';
+}>): Promise<Map<string, AccountFollowRuleProgressAdmission>>;
+export async function readSessionFollowRuleProgressesInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    rules: readonly SessionFollowRuleWitnessV1[];
+    destinationSessionId?: string;
+    sourceSessionId: string;
+    mode?: 'plain' | 'e2ee';
+}>): Promise<Map<string, SessionFollowRuleProgressAdmission | AccountFollowRuleProgressAdmission>> {
+    const results = new Map<string, SessionFollowRuleProgressAdmission | AccountFollowRuleProgressAdmission>();
+    if (input.rules.length === 0) return results;
+    if (input.rules.length === 1) {
+        const rule = input.rules[0]!;
+        const row = input.mode !== undefined
+            ? await readReservedAccountScopedKvRowWithModeInTx(tx, {
+                accountId: input.accountId,
+                physicalKey: buildSessionFollowRulePhysicalKeyV1(rule.ruleId),
+                domain: accountFollowRuleRowDomain,
+                mode: input.mode,
+            })
+            : await readAccountFollowRuleInTx(tx, { accountId: input.accountId, ruleId: rule.ruleId });
+        const admitted = projectRuleProgressAdmission(row, {
+            accountId: input.accountId,
+            rule,
+            destinationSessionId: input.destinationSessionId,
+            sourceSessionId: input.sourceSessionId,
+        });
+        if (admitted) results.set(rule.ruleId, admitted);
+        return results;
+    }
+    const mode = input.mode ?? await resolveAccountEncryptionModeForRuleBatchInTx(tx, input.accountId);
+    if (mode === null) return results;
+    const rowsByKey = await readReservedAccountScopedKvRowsWithModeInTx(tx, {
+        accountId: input.accountId,
+        mode,
+        items: input.rules.map((rule) => ({
+            physicalKey: buildSessionFollowRulePhysicalKeyV1(rule.ruleId),
+            domain: accountFollowRuleRowDomain,
+        })),
+    });
+    for (const rule of input.rules) {
+        const physicalKey = buildSessionFollowRulePhysicalKeyV1(rule.ruleId);
+        const row = rowsByKey.get(physicalKey);
+        if (!row) continue;
+        const admitted = projectRuleProgressAdmission(row, {
+            accountId: input.accountId,
+            rule,
+            destinationSessionId: input.destinationSessionId,
+            sourceSessionId: input.sourceSessionId,
+        });
+        if (admitted) results.set(rule.ruleId, admitted);
+    }
+    return results;
+}
+
+/** Batch-writes rule progress under one Account fence with coalesced change publication. */
+export async function writeSessionFollowRuleProgressesInTx(
+    tx: Tx,
+    input: Readonly<{
+        updates: readonly Readonly<{
+            admission: SessionFollowRuleProgressAdmission | AccountFollowRuleProgressAdmission;
+            delivered: SessionFollowFrontierV1;
+        }>[];
+        fence?: ReadyAccountEncryptionTransitionFence;
+    }>,
+): Promise<boolean> {
+    const pending = input.updates.filter(({ admission, delivered }) =>
+        !(admission.encountered && isSessionFollowFrontierEqualV1(admission.delivered, delivered)));
+    if (pending.length === 0) return true;
+    if (pending.length === 1 && !input.fence) {
+        const single = pending[0]!;
+        return writeSessionFollowRuleProgressInTx(tx, single.admission, single.delivered);
+    }
+    const byAccount = new Map<string, typeof pending>();
+    for (const item of pending) {
+        const list = byAccount.get(item.admission.accountId);
+        if (list) list.push(item);
+        else byAccount.set(item.admission.accountId, [item]);
+    }
+    for (const [accountId, items] of byAccount) {
+        const mutationsByKey = new Map<string, {
+            physicalKey: string;
+            expectedRevision: number;
+            envelope: SessionFollowRuleStoredRowV1;
+            domain: typeof accountFollowRuleRowDomain;
+            publicationKey: string;
+            destinationSessionId: string | undefined;
+            sourceSessionId: string;
+        }>();
+        for (const { admission, delivered } of items) {
+            const physicalKey = buildSessionFollowRulePhysicalKeyV1(admission.rule.ruleId);
+            const existingMutation = mutationsByKey.get(physicalKey);
+            const baseEnvelope = existingMutation ? existingMutation.envelope : admission.envelope;
+            const sources = (baseEnvelope.sources ?? []).filter(source => source.sourceSessionId !== admission.sourceSessionId);
+            const previous = baseEnvelope.sources?.find(source => source.sourceSessionId === admission.sourceSessionId);
+            sources.push({ ...previous, sourceSessionId: admission.sourceSessionId, delivered });
+            const publicationKey = admission.destinationSessionId === undefined
+                ? `account:${admission.sourceSessionId}`
+                : `session:${admission.destinationSessionId}`;
+            mutationsByKey.set(physicalKey, {
+                physicalKey,
+                expectedRevision: existingMutation ? existingMutation.expectedRevision : admission.revision,
+                envelope: { ...baseEnvelope, sources },
+                domain: accountFollowRuleRowDomain,
+                publicationKey,
+                destinationSessionId: admission.destinationSessionId,
+                sourceSessionId: admission.sourceSessionId,
+            });
+        }
+        const mutations = [...mutationsByKey.values()];
+        const keySet = new Set(mutations.map(m => m.physicalKey));
+        const publicationsByTarget = new Map<string, Promise<AccountChangePublication>>();
+        const result = await mutateReservedAccountScopedKvRowsInTx(tx, {
+            accountId,
+            ...(input.fence ? { fence: input.fence } : {}),
+            mutations,
+            markChanged: async ({ tx: changedTx, physicalKey }) => {
+                const mutation = mutationsByKey.get(physicalKey)!;
+                let pub = publicationsByTarget.get(mutation.publicationKey);
+                if (!pub) {
+                    pub = (async () => {
+                        if (mutation.destinationSessionId === undefined) {
+                            const [change] = await markAccountChangesForSessionAccounts({
+                                tx: changedTx,
+                                sessionId: mutation.sourceSessionId,
+                                accountIds: [accountId],
+                            });
+                            return change!;
+                        }
+                        const publications = await invalidateSessionRelationProjectionsInTx(changedTx, [mutation.destinationSessionId]);
+                        const change = publications.find(publication => publication.accountId === accountId);
+                        if (!change) throw new Error('Follow progress publication requires its receiver Account');
+                        return change;
+                    })();
+                    publicationsByTarget.set(mutation.publicationKey, pub);
+                }
+                return pub;
+            },
+        }).catch((error: unknown) => {
+            if (error instanceof UserKvMutationConflictError
+                && error.accountId === accountId && keySet.has(error.key)) return null;
+            throw error;
+        });
+        if (result?.status !== 'updated') return false;
+    }
+    return true;
 }
 
 /** Uses the existing Account-mode fence/physical CAS without changing the rule's authoring version. */
@@ -283,9 +475,10 @@ export async function readAdmittedSessionFollowInputInTx(tx: Tx, input: Readonly
     const pair = { sourceSessionId: delivery.original.sourceSessionId, destinationSessionId: input.destinationSessionId };
     const source = await tx.session.findUnique({ where: { id: pair.sourceSessionId },
         select: { id: true, seq: true, agentStateVersion: true, encryptionMode: true, archivedAt: true, latestTurnId: true } });
-    if (!source || source.archivedAt !== null || !await readSessionFollowOriginalOccurrenceFrontiersInTx(tx, {
+    const originalFrontiers = source && source.archivedAt === null ? await readSessionFollowOriginalOccurrenceFrontiersInTx(tx, {
         source, publication: null, occurrence: delivery.original, delivered: SESSION_FOLLOW_ZERO_FRONTIER_V1, allowHistoricalRequests: true,
-    })) return null;
+    }) : null;
+    if (!source || source.archivedAt !== null || !originalFrontiers) return null;
     if (!nativeAccepted) {
         const allowed = input.principal
             ? (await assertSessionFollowSourceReadInTx(tx, { principal: input.principal, sourceSessionId: pair.sourceSessionId, edge: pair })).ok
@@ -296,33 +489,82 @@ export async function readAdmittedSessionFollowInputInTx(tx: Tx, input: Readonly
     }
     const admissions: { progress: SessionFollowRuleProgressAdmission }[] = [];
     const privateVotes: SessionFollowSelectedDeliveryV1[] = [];
-    for (const witness of receipt.followSources ?? []) {
-        if (witness.sourceSessionId !== delivery.original.sourceSessionId || witness.destinationSessionId !== input.destinationSessionId
-            || !isDeepStrictEqual(witness.sourceMessage ?? witness.sourceRequests ?? witness.sourceTurn,
-                'sourceMessage' in delivery.original ? delivery.original.sourceMessage
-                    : 'sourceRequests' in delivery.original ? delivery.original.sourceRequests : delivery.original.sourceTurn)) return null;
-        const admitted = nativeAccepted
-            ? await readSessionFollowRuleProgressInTx(tx, { accountId: destination.accountId, rule: witness.rule,
-                sourceSessionId: pair.sourceSessionId, destinationSessionId: pair.destinationSessionId }).then(progress => progress ? { progress } : null)
-            : await admitSessionFollowRuleOccurrenceInTx(tx, { accountId: destination.accountId, witness, readMuted,
-                authority: input.principal ? { kind: 'admitted_input', principal: input.principal } : { ...input.authority, admitted: true } });
-        // Keep only current reasons from the original union. One removed route
-        // cannot veto a surviving route; accepted native custody can also rejoin
-        // with no current reason. Fresh source reads retain their own admission.
-        if (!admitted) continue;
-        admissions.push(admitted);
-        privateVotes.push(witness.selectedDelivery);
+    const followSources = receipt.followSources ?? [];
+    if (followSources.length > 0) {
+        for (const witness of followSources) {
+            if (witness.sourceSessionId !== delivery.original.sourceSessionId || witness.destinationSessionId !== input.destinationSessionId
+                || !isDeepStrictEqual(witness.sourceMessage ?? witness.sourceRequests ?? witness.sourceTurn,
+                    'sourceMessage' in delivery.original ? delivery.original.sourceMessage
+                        : 'sourceRequests' in delivery.original ? delivery.original.sourceRequests : delivery.original.sourceTurn)) return null;
+        }
+        let mode: 'plain' | 'e2ee' | undefined;
+        let accountActive = true;
+        if (!nativeAccepted) {
+            const account = await tx.account.findUnique({
+                where: { id: destination.accountId },
+                select: { status: true, encryptionMode: true, publicKey: true, contentPublicKey: true, contentPublicKeySig: true },
+            });
+            accountActive = account?.status === 'active';
+            if (accountActive && account) {
+                const currentness = deriveAccountEncryptionCurrentnessFromRow(account);
+                if (currentness.status === 'ready') mode = currentness.currentness.encryptionMode;
+                else accountActive = false;
+            }
+        }
+        if (accountActive) {
+            // Pair access, source/destination liveness, source mute, and original
+            // frontiers were already proved once above for this exact input; batch-read
+            // all rule KV rows once instead of re-proving per witness.
+            const progressByRuleId = await readSessionFollowRuleProgressesInTx(tx, {
+                accountId: destination.accountId,
+                rules: followSources.map(witness => witness.rule),
+                sourceSessionId: pair.sourceSessionId,
+                destinationSessionId: pair.destinationSessionId,
+                ...(mode !== undefined ? { mode } : {}),
+            });
+            for (const witness of followSources) {
+                const progress = progressByRuleId.get(witness.rule.ruleId);
+                if (!progress) continue;
+                if (!nativeAccepted) {
+                    if (await readMuted({ senderSessionId: pair.sourceSessionId, source: { kind: 'rule', ruleId: witness.rule.ruleId } }) !== false) {
+                        continue;
+                    }
+                    if (progress.envelope.inception && originalFrontiers.originalCreatedAt < progress.envelope.inception.createdAt) {
+                        continue;
+                    }
+                }
+                // Keep only current reasons from the original union. One removed route
+                // cannot veto a surviving route; accepted native custody can also rejoin
+                // with no current reason. Fresh source reads retain their own admission.
+                admissions.push({ progress });
+                privateVotes.push(witness.selectedDelivery);
+            }
+        }
     }
     const relations = [];
-    for (const reason of receipt.followRelations ?? []) {
-        const edge = await tx.sessionFollowEdge.findUnique({ where: { destinationSessionId_sourceSessionId_relation: {
-            ...pair, relation: reason.relation,
-        } } });
-        if (!edge || reason.relation === 'manager' && edge.attachedAt.getTime() !== reason.attachedAt) {
-            continue;
+    const followRelations = receipt.followRelations ?? [];
+    if (followRelations.length > 0) {
+        const edgeByRelation = new Map<string, Awaited<ReturnType<Tx['sessionFollowEdge']['findUnique']>>>();
+        if (followRelations.length === 1) {
+            const rel = followRelations[0]!.relation;
+            edgeByRelation.set(rel, await tx.sessionFollowEdge.findUnique({ where: { destinationSessionId_sourceSessionId_relation: {
+                ...pair, relation: rel,
+            } } }));
+        } else {
+            const uniqueRelations = [...new Set(followRelations.map(reason => reason.relation))];
+            const loaded = await tx.sessionFollowEdge.findMany({
+                where: { destinationSessionId: pair.destinationSessionId, sourceSessionId: pair.sourceSessionId, relation: { in: uniqueRelations } },
+            });
+            for (const edge of loaded) edgeByRelation.set(edge.relation, edge);
         }
-        if (!nativeAccepted && !resolveSessionFollowInputSelectedDelivery(delivery, [edge], [])) continue;
-        relations.push(edge);
+        for (const reason of followRelations) {
+            const edge = edgeByRelation.get(reason.relation);
+            if (!edge || reason.relation === 'manager' && edge.attachedAt.getTime() !== reason.attachedAt) {
+                continue;
+            }
+            if (!nativeAccepted && !resolveSessionFollowInputSelectedDelivery(delivery, [edge], [])) continue;
+            relations.push(edge);
+        }
     }
     // An exact owner-assigned question uses its existing admitted input custody,
     // not a permanent worker → ancestor edge or a fabricated private rule.
@@ -440,8 +682,10 @@ export async function settleSessionFollowInputReasonsInTx(tx: Tx, input: Readonl
         transcriptSeq: Math.max(current.transcriptSeq, input.observed.transcriptSeq),
         agentStateVersion: Math.max(current.agentStateVersion, input.observed.agentStateVersion),
         ...('sourceTurn' in original || manager && waitingTurn ? { turn: advanceTurn(current.turn) } : {}) });
-    for (const progress of input.progresses) {
-        if (!await writeSessionFollowRuleProgressInTx(tx, progress, advance(progress.delivered))) throw new TransactionReplayRequiredError('follow-rule-progress-conflict');
+    if (!await writeSessionFollowRuleProgressesInTx(tx, {
+        updates: input.progresses.map(progress => ({ admission: progress, delivered: advance(progress.delivered) })),
+    })) {
+        throw new TransactionReplayRequiredError('follow-rule-progress-conflict');
     }
     let relationProgressAdvanced = false;
     for (const edge of input.relations) {
@@ -491,10 +735,74 @@ export async function settleAcceptedSessionFollowInputInTx(tx: Tx, input: Readon
         });
         if (!relations) return;
         const progresses: SessionFollowRuleProgressAdmission[] = [];
-        for (const witness of input.receipt.followSources ?? []) {
-            const admitted = await admitSessionFollowRuleOccurrenceInTx(tx, { accountId, witness, readMuted,
+        const followSources = input.receipt.followSources ?? [];
+        if (followSources.length === 1) {
+            const admitted = await admitSessionFollowRuleOccurrenceInTx(tx, { accountId, witness: followSources[0]!, readMuted,
                 authority: { kind: 'account', authentication: backgroundDeliveryAuthentication(), admitted: true } });
             if (admitted) progresses.push(admitted.progress);
+        } else if (followSources.length > 1) {
+            const byPair = new Map<string, typeof followSources[number][]>();
+            for (const witness of followSources) {
+                const pairKey = `${witness.sourceSessionId}\u0000${witness.destinationSessionId}`;
+                const list = byPair.get(pairKey);
+                if (list) list.push(witness);
+                else byPair.set(pairKey, [witness]);
+            }
+            const account = await tx.account.findUnique({
+                where: { id: accountId },
+                select: { status: true, encryptionMode: true, publicKey: true, contentPublicKey: true, contentPublicKeySig: true },
+            });
+            const currentness = account?.status === 'active' ? deriveAccountEncryptionCurrentnessFromRow(account) : null;
+            if (currentness?.status === 'ready') {
+                const mode = currentness.currentness.encryptionMode;
+                for (const witnesses of byPair.values()) {
+                    const first = witnesses[0]!;
+                    const [source, destination] = await Promise.all([
+                        tx.session.findUnique({
+                            where: { id: first.sourceSessionId },
+                            select: { id: true, accountId: true, archivedAt: true, publisherGeneration: true, encryptionMode: true, seq: true, agentStateVersion: true },
+                        }),
+                        tx.session.findUnique({
+                            where: { id: first.destinationSessionId },
+                            select: { id: true, accountId: true, archivedAt: true, publisherGeneration: true },
+                        }),
+                    ]);
+                    if (!source || !destination || destination.accountId !== accountId
+                        || source.archivedAt !== null || destination.archivedAt !== null) continue;
+                    const pair = { sourceSessionId: source.id, destinationSessionId: destination.id };
+                    if (!(await mayInjectSessionContextInTx(tx, {
+                        configuringAccountId: accountId, ...pair, authentication: backgroundDeliveryAuthentication(),
+                    })).ok) continue;
+                    const pairMuted = first.destinationSessionId === input.destinationSessionId
+                        ? readMuted
+                        : createDeliveryMuteReaderInTx(tx, { accountId, receiver: { kind: 'session', sessionId: destination.id } });
+                    if (await pairMuted({ senderSessionId: source.id, source: { kind: 'session', sessionId: source.id } }) !== false) continue;
+                    const progressByRuleId = await readSessionFollowRuleProgressesInTx(tx, {
+                        accountId,
+                        rules: witnesses.map(w => w.rule),
+                        destinationSessionId: destination.id,
+                        sourceSessionId: source.id,
+                        mode,
+                    });
+                    const frontierCache = new Map<string, Awaited<ReturnType<typeof readSessionFollowOriginalOccurrenceFrontiersInTx>>>();
+                    for (const witness of witnesses) {
+                        const progress = progressByRuleId.get(witness.rule.ruleId);
+                        if (!progress) continue;
+                        if (await pairMuted({ senderSessionId: source.id, source: { kind: 'rule', ruleId: witness.rule.ruleId } }) !== false) continue;
+                        const occKey = JSON.stringify([witness.sourceMessage ?? null, witness.sourceRequests ?? null, witness.sourceTurn ?? null]);
+                        let frontiers = frontierCache.get(occKey);
+                        if (frontiers === undefined) {
+                            frontiers = await readSessionFollowOriginalOccurrenceFrontiersInTx(tx, {
+                                source, publication: null, occurrence: witness, delivered: SESSION_FOLLOW_ZERO_FRONTIER_V1,
+                                allowHistoricalRequests: true,
+                            });
+                            frontierCache.set(occKey, frontiers);
+                        }
+                        if (!frontiers || progress.envelope.inception && frontiers.originalCreatedAt < progress.envelope.inception.createdAt) continue;
+                        progresses.push(progress);
+                    }
+                }
+            }
         }
         await settleSessionFollowInputReasonsInTx(tx, { progresses, relations, delivery,
             observed: sessionFollowInputFrontiers(delivery).observed });

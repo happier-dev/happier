@@ -29,7 +29,8 @@ import { FollowPolicyV1Schema, isFollowPolicyEqualV1, serializeFollowPolicyV1, r
 import { deriveSessionFollowOriginalOccurrenceKeyV1, resolveExecutionRunFollowOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import type { FollowSourceRefV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { sourceForSessionFollowEdgeV1, sourceKeyForSessionFollowSourceV1 } from './sessionFollowSourceIdentity';
-import { canReadFollowSourceInTx } from './followSourceAdmission';
+import { isSessionPersonallyTrackedV1 } from '@happier-dev/protocol/sessions/personal/tracking';
+import { canReadFollowSourceInTx, canReadFollowSourcesInTx } from './followSourceAdmission';
 import { resolveDiscussionAudienceInTx } from '@/app/discussions/access';
 import { resolveWorkflowRunRecipientAccountIdsInTx } from '@/app/workflows/workflowRunAccess';
 import { isExecutionRunFollowFrontierWitnessCurrentInTx, type ExecutionRunFollowFrontierWitness } from './executionRunFollowSource';
@@ -328,19 +329,33 @@ export async function listAccountSessionFollows(input: Readonly<{ accountId: str
         const page = pageFollowListV1({ scope, rows: [...keyed, ...unkeyed],
             key: row => row.sourceKey ?? sourceKeyForSessionFollowSourceV1({ kind: 'session', sessionId: row.sessionId! }),
             cursor: selection.cursor, limit: selection.limit });
-        const follows: AccountFollowRelationV1[] = [];
+        const candidates: Array<{
+            source: Exclude<FollowSourceRefV1, { kind: 'rule' }>;
+            follow: AccountFollowRelationV1;
+        }> = [];
         for (const row of page.rows) {
             if (row.sessionId) {
                 const follow = projectAccountSessionFollow(row);
-                if ((follow.following || follow.once || follow.onceDelivery)
-                    && await readableSession(tx, { ...input, sessionId: row.sessionId })) follows.push(follow);
+                if (follow.following || follow.once || follow.onceDelivery) {
+                    candidates.push({ source: { kind: 'session', sessionId: row.sessionId }, follow });
+                }
             } else {
                 const source = sourceFromAccountFollow(row);
-                if (!source || !await canReadFollowSourceInTx(tx, { ...input, source })) continue;
+                if (!source) continue;
                 const projected = projectOtherAccountFollow(row);
-                if (projected && (projected.following || projected.once?.length || projected.onceDeliveries?.length)) follows.push(projected);
+                if (projected && (projected.following || projected.once?.length || projected.onceDeliveries?.length)) {
+                    candidates.push({ source, follow: projected });
+                }
             }
         }
+        const readableSources = await canReadFollowSourcesInTx(tx, {
+            accountId: input.accountId,
+            sources: candidates.map(candidate => candidate.source),
+            authentication: input.authentication,
+        });
+        const follows = candidates
+            .filter(candidate => readableSources.has(sourceKeyForSessionFollowSourceV1(candidate.source)))
+            .map(candidate => candidate.follow);
         return { ok: true as const, value: { follows, ...(page.continuation
             ? { continuation: sealSessionFollowListCursor(scope, page.continuation) } : {}) } };
     });
@@ -714,11 +729,40 @@ export async function replaceAccountSessionVoiceInclusions(input: Readonly<{
         await acquireAccountChangePublicationLocksInTx(tx, [input.accountId], { includeSingleAccount: true });
         if (!await activeAccount(tx, input.accountId)) return { ok: false, error: "account_inactive" };
         const sessions = new Map<string, Readonly<{ accountId: string; archivedAt: Date | null }>>();
-        for (const sessionId of sessionIds) {
-            const session = await readableSession(tx, { ...input, sessionId });
-            if (!session) return { ok: false, error: "session_not_found" };
-            if (session.archivedAt !== null) return { ok: false, error: "session_archived" };
-            sessions.set(sessionId, session);
+        if (sessionIds.length > 0) {
+            const projectionContext = await readSessionAccessProjectionContextInTx(tx, [input.accountId]);
+            const select = withSessionContentSelect({
+                ...buildSessionAccessProjectionSelect(input.accountId, projectionContext),
+                id: true,
+                accountId: true,
+                archivedAt: true,
+            });
+            const rowsById = new Map<string, Readonly<{ accountId: string; archivedAt: Date | null }>>();
+            const readableById = new Set<string>();
+            for (let offset = 0; offset < sessionIds.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
+                const batch = sessionIds.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE);
+                const rows = await tx.session.findMany({
+                    where: { id: { in: batch } },
+                    select,
+                }).then(decodeSessionStoredContent);
+                const access = await resolveSessionAccessForRowsInTx(tx, {
+                    accountId: input.accountId,
+                    authentication: input.authentication,
+                }, rows);
+                for (const row of rows) {
+                    rowsById.set(row.id, { accountId: row.accountId, archivedAt: row.archivedAt });
+                    const decision = access.get(row.id);
+                    if (decision?.status === 'allowed' && decision.access.capabilities.readTranscript === true) {
+                        readableById.add(row.id);
+                    }
+                }
+            }
+            for (const sessionId of sessionIds) {
+                const session = readableById.has(sessionId) ? rowsById.get(sessionId) : undefined;
+                if (!session) return { ok: false, error: "session_not_found" };
+                if (session.archivedAt !== null) return { ok: false, error: "session_archived" };
+                sessions.set(sessionId, session);
+            }
         }
         const desired = new Set(sessionIds);
         const existing = (await tx.accountSessionFollow.findMany({
@@ -747,7 +791,11 @@ export async function replaceAccountSessionVoiceInclusions(input: Readonly<{
                 : normalizeAccountFollowNotificationChoiceV1({ notificationLevel: 'none', includeInVoice: true });
             if (row?.following && !row.includeInVoice && policy && voicePolicy && isFollowPolicyEqualV1(policy, voicePolicy)) continue;
             const session = sessions.get(sessionId)!;
-            const wasTracked = await isSessionPersonallyTrackedInTx(tx, { ...key, ownerAccountId: session.accountId });
+            const wasTracked = isSessionPersonallyTrackedV1({
+                ownerAccountId: session.accountId,
+                viewerAccountId: input.accountId,
+                followFacts: projectSessionFollowFactsV1(row ?? null),
+            });
             await tx.accountSessionFollow.upsert({
                 where: { accountId_sessionId: key },
                 create: { ...key, following: true, includeInVoice: false, followPolicy: serializeFollowPolicyV1(voicePolicy), voiceDeliveredFrontier: null },

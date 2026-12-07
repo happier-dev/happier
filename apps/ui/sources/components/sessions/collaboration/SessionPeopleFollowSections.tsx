@@ -30,6 +30,7 @@ import { PaneSectionHeader } from '@/components/ui/lists/PaneSectionHeader';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { useSessionListRowsByServerId } from '@/sync/domains/state/storage';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -477,6 +478,8 @@ export function describeSessionFollower(follower: Pick<SessionFollower, 'manager
  * panel as the follower's own Following row (lab P2-S), never the follower Session: the sheet steps to it in
  * place on a wide window and pushes it on a phone.
  */
+const EMPTY_FOLLOWER_SESSION_IDS: readonly string[] = Object.freeze([]);
+
 function SessionFollowerRows(props: Readonly<{
     target: SessionAddress;
     followers: readonly SessionFollower[];
@@ -485,13 +488,34 @@ function SessionFollowerRows(props: Readonly<{
     const addresses = React.useMemo(() => props.followers.map((follower) => ({ sessionId: follower.sessionId, serverId: props.target.serverId })),
         [props.target.serverId, props.followers]);
     const titles = useSessionDisplayTitles(addresses);
-    const rows = readSessionListRowsForServerId(useSessionListRowsByServerId(), props.target.serverId);
+    const followerSessionIdsKey = React.useMemo(
+        () => [...new Set(props.followers.map((follower) => follower.sessionId))].sort().join('\u0001'),
+        [props.followers],
+    );
+    const followerSessionIds = React.useMemo(
+        () => (followerSessionIdsKey ? followerSessionIdsKey.split('\u0001') : EMPTY_FOLLOWER_SESSION_IDS),
+        [followerSessionIdsKey],
+    );
+    const selectedServerIds = React.useMemo(
+        () => (props.target.serverId && followerSessionIds.length > 0 ? [props.target.serverId] : EMPTY_FOLLOWER_SESSION_IDS),
+        [props.target.serverId, followerSessionIds.length],
+    );
+    const selectFollowerRows = React.useCallback(
+        (rowsByServerId: Parameters<typeof readSessionListRowsForServerId>[0]) => {
+            const bucket = readSessionListRowsForServerId(rowsByServerId, props.target.serverId);
+            const selected: Record<string, SessionListRenderableSession | undefined> = {};
+            for (const sessionId of followerSessionIds) selected[sessionId] = bucket?.[sessionId];
+            return selected;
+        },
+        [props.target.serverId, followerSessionIds],
+    );
+    const rows = useSessionListRowsByServerId(selectedServerIds, selectFollowerRows);
     return <>
         {props.followers.map((follower, index) => {
             const title = titles[index] ?? t('session.untitled');
             return <Item key={follower.sessionId} testID={`session-people-follower-session-${follower.sessionId}`}
                 title={title}
-                icon={<FollowSessionMark session={rows?.[follower.sessionId] ?? null} serverId={props.target.serverId} rowGlyph />}
+                icon={<FollowSessionMark session={rows[follower.sessionId] ?? null} serverId={props.target.serverId} rowGlyph />}
                 subtitle={describeSessionFollower(follower)} subtitleLines={2} onPress={() => props.onOpen(follower, title)} />;
         })}
     </>;

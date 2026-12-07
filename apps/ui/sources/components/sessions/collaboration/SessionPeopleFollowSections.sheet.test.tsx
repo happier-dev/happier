@@ -36,7 +36,12 @@ vi.mock('@/text', async (importOriginal) => ({
 }));
 vi.mock('@/sync/domains/state/storage', async () => {
     const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-    return createStorageModuleStub({ useSessionListRowsByServerId: () => followState.rows, useServerScopedMachine: () => null });
+    return createStorageModuleStub({
+        useSessionListRowsByServerId: (_serverIds?: readonly string[], selector?: (rows: typeof followState.rows) => unknown) => (
+            selector ? selector(followState.rows) : followState.rows
+        ),
+        useServerScopedMachine: () => null,
+    });
 });
 
 import type { FollowSourceRelationV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';

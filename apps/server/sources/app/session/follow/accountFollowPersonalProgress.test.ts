@@ -13,7 +13,7 @@ import { buildSessionFollowRulePhysicalKeyV1 } from '@happier-dev/protocol/sessi
 
 const boundary = createDbMocks({ account: ['findUnique', 'findMany', 'update'], session: ['findUnique', 'findMany'], machine: ['findUnique', 'findMany'],
     sessionGrant: ['findMany'], teamMembership: ['findFirst'],
-    accessKey: ['findUnique'], userKVStore: ['findUnique'], sessionMessage: ['findUnique'],
+    accessKey: ['findUnique'], userKVStore: ['findUnique', 'findMany'], sessionMessage: ['findUnique'],
     accountSessionFollow: ['findUnique', 'updateMany', 'upsert'], accountChange: ['upsert'], accountPushToken: ['findMany'] });
 const transactions = createDbTransactionMock(() => ({ ...boundary.db,
     $executeRawUnsafe: async (query: string, accountId: string) => {
@@ -137,15 +137,19 @@ it('reads personal receiver mute policy once across matching rules and reads the
     boundary.db.sessionMessage.findUnique.mockResolvedValue({ seq: 2, sidechainId: null, createdAt: new Date(10), messageRole: 'agent',
         content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Update' } } }, inputAdmissionReceipt: null });
     const rules = ['first', 'second'].map(ruleId => ({ ruleId, ruleVersion: 0 }));
-    boundary.db.userKVStore.findUnique.mockImplementation(async ({ where }: { where: { accountId_key: { key: string } } }) => {
-        const rule = rules.find(rule => buildSessionFollowRulePhysicalKeyV1(rule.ruleId) === where.accountId_key.key);
+    const loadRuleRow = (key: string) => {
+        const rule = rules.find(rule => buildSessionFollowRulePhysicalKeyV1(rule.ruleId) === key);
         if (!rule) return null;
         const value = encodeAccountScopedKvJson({ version: 0, receiver: { kind: 'account' }, inception: { createdAt: 1 },
             content: { t: 'plain', v: { v: 1, enabled: true, filter: normalizeSessionListFilterV1(), policy: { preset: 'important' } } },
             sources: [{ sourceSessionId: source.id, delivered: { transcriptSeq: 2, readyEventSeq: 0, agentStateVersion: 0, turn: null } }] });
         if (!value) throw new Error('Expected encoded rule');
-        return { version: 0, value: decodeBase64(value), createdAt: new Date(1) };
-    });
+        return { key, version: 0, value: decodeBase64(value), createdAt: new Date(1) };
+    };
+    boundary.db.userKVStore.findUnique.mockImplementation(async ({ where }: { where: { accountId_key: { key: string } } }) =>
+        loadRuleRow(where.accountId_key.key));
+    boundary.db.userKVStore.findMany.mockImplementation(async ({ where }: { where: { key?: { in?: readonly string[] } } }) =>
+        (where.key?.in ?? []).flatMap(key => { const row = loadRuleRow(key); return row ? [row] : []; }));
     const accept = () => acceptAccountFollowPersonalProgress({ accountId: f.account.id,
         authentication: createPresentUserSessionAccessAuthentication(), occurrence: {
             evaluation: 'receiver', production: 'source', sourceSessionId: source.id, rules, sourceMessage: { localId: 'message', seq: 2 },

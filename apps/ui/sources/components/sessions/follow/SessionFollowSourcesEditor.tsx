@@ -39,6 +39,7 @@ import {
 import { SessionListStoredFilterEditor } from '@/components/sessions/shell/search/SessionListStoredFilterEditor';
 import { describeSessionListFilterFacts } from '@/components/sessions/shell/search/sessionListFilterSummary';
 import { useProjectPickerOptions } from '@/components/projects/useProjectPickerOptions';
+import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { useActiveServerAccountScope, useServerScopedMachine, useSessionListRowsByServerId } from '@/sync/domains/state/storage';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
@@ -89,6 +90,7 @@ type SessionFollowSourceMutationRequest = Readonly<{
 const EMPTY_SOURCES: readonly FollowSourceRelationV1[] = Object.freeze([]);
 type FollowingRule = SessionFollowingProjection['rules'][number];
 const EMPTY_RULES: readonly FollowingRule[] = Object.freeze([]);
+const EMPTY_STRING_ARRAY: readonly string[] = Object.freeze([]);
 
 function ruleKey(rule: FollowingRule): string {
     return followSourceKey({ kind: 'rule', ruleId: rule.ruleId });
@@ -213,7 +215,6 @@ export function SessionFollowSourcesEditor(props: Readonly<{
         isServerReachabilityNetworkAllowed,
     );
     const enabled = useFeatureEnabled('sessions.following', { scopeKind: 'spawn', serverId: props.serverId });
-    const rowsByServerId = useSessionListRowsByServerId();
     const activeScope = useActiveServerAccountScope();
     const currentScope = selectActiveServerAccountScopeForServer(activeScope, props.serverId);
     const { binding } = useServerCredentialAccountScopeBinding(currentScope ? null : props.serverId);
@@ -223,6 +224,34 @@ export function SessionFollowSourcesEditor(props: Readonly<{
     const ownFollowing = useSessionFollowing(props.serverId && !props.following ? { serverId: props.serverId, sessionId: props.destination.id } : null, enabled && !props.following);
     const following = props.following ?? ownFollowing;
     const sources = following.projection?.sources ?? EMPTY_SOURCES;
+    // Subscribe only to the exact Session rows referenced by this editor's followed sources
+    // so unrelated Session updates elsewhere in the Home cause 0 re-renders.
+    const followedSessionIdsKey = React.useMemo(() => {
+        const ids = new Set<string>();
+        for (const source of sources) {
+            if (isSessionSource(source)) ids.add(source.sourceSessionId);
+            else if (source.source.kind === 'execution_run' && 'sessionId' in source.source) ids.add(source.source.sessionId);
+        }
+        return [...ids].sort().join('\u0001');
+    }, [sources]);
+    const followedSessionIds = React.useMemo(
+        () => (followedSessionIdsKey ? followedSessionIdsKey.split('\u0001') : EMPTY_STRING_ARRAY),
+        [followedSessionIdsKey],
+    );
+    const selectedSessionServerIds = React.useMemo(
+        () => (props.serverId && followedSessionIds.length > 0 ? [props.serverId] : EMPTY_STRING_ARRAY),
+        [props.serverId, followedSessionIds.length],
+    );
+    const selectFollowedSessions = React.useCallback(
+        (rowsByServerId: Parameters<typeof readSessionListRowsForServerId>[0]) => {
+            const bucket = readSessionListRowsForServerId(rowsByServerId, props.serverId ?? '');
+            const selected: Record<string, SessionListRenderableSession | undefined> = {};
+            for (const sessionId of followedSessionIds) selected[sessionId] = bucket?.[sessionId];
+            return selected;
+        },
+        [props.serverId, followedSessionIds],
+    );
+    const followedSessionsById = useSessionListRowsByServerId(selectedSessionServerIds, selectFollowedSessions);
     // A rule follows whatever matches it when each event happens; it is a row like a source, never enrolled sessions.
     const rules = following.projection?.rules ?? EMPTY_RULES;
     const projects = useProjectPickerOptions();
@@ -441,7 +470,6 @@ export function SessionFollowSourcesEditor(props: Readonly<{
     }, [online, preparationTargetKey, props.serverId, refresh, rules, savingId]);
 
     const serverId = props.serverId;
-    const homeSessions = Object.values(readSessionListRowsForServerId(rowsByServerId, serverId ?? '') ?? {});
     // Exact qualified Machine currentness belongs to the canonical scoped
     // selector. The picker-oriented Machine list intentionally filters records
     // and is not an authority for an already-bound destination Runner.
@@ -456,7 +484,7 @@ export function SessionFollowSourcesEditor(props: Readonly<{
     const destinationReachable = destinationMachine !== null && isMachineReachable(accountScope, destinationMachine, nowMs);
     const preparationNeedsActivity = enabled && online && canPrepareSource && sources.some((source) => {
         if (!isSessionSource(source)) return false;
-        const session = homeSessions.find(candidate => candidate.id === source.sourceSessionId);
+        const session = followedSessionsById[source.sourceSessionId];
         return resolveSessionFollowSourceRuntimeState({ accountScope, nowMs, machine: destinationMachine,
             deliveryState: source.deliveryState, sourceEncryptionMode: session?.encryptionMode ?? null,
             preparedInUiLifetime: preparedSourceKeys.has(sourcePreparationKey(preparationTargetKey, source.sourceSessionId)),
@@ -524,7 +552,7 @@ export function SessionFollowSourcesEditor(props: Readonly<{
         String(destinationActivity?.activeAt ?? ''),
         String(destinationMachine?.operationProtocolCapabilitiesRevision ?? ''),
         ...sources.filter(isSessionSource).map((source) => {
-            const session = homeSessions.find((candidate) => candidate.id === source.sourceSessionId);
+            const session = followedSessionsById[source.sourceSessionId];
             return `${source.sourceSessionId}:${source.deliveryState}:${session?.encryptionMode ?? 'unknown'}`;
         }),
     ].join('\u0000');
@@ -534,7 +562,7 @@ export function SessionFollowSourcesEditor(props: Readonly<{
         lastPreparationReadinessSignatureRef.current = preparationReadinessSignature;
         if (!online || !destinationReachable) return;
         for (const source of sources.filter(isSessionSource)) {
-            const sourceSession = homeSessions.find((candidate) => candidate.id === source.sourceSessionId);
+            const sourceSession = followedSessionsById[source.sourceSessionId];
             const runtimeState = resolveSessionFollowSourceRuntimeState({
                 accountScope,
                 nowMs,
@@ -549,7 +577,7 @@ export function SessionFollowSourcesEditor(props: Readonly<{
                 void prepareSource(source.sourceSessionId);
             }
         }
-    }, [destinationMachine, destinationReachable, homeSessions, online, preparationReadinessSignature, preparationTargetKey, prepareSource, preparedSourceKeys, preparingFlightKeys, sources, accountScope, nowMs, reachabilityRevision]);
+    }, [destinationMachine, destinationReachable, followedSessionsById, online, preparationReadinessSignature, preparationTargetKey, prepareSource, preparedSourceKeys, preparingFlightKeys, sources, accountScope, nowMs, reachabilityRevision]);
 
     // Non-Session sources are named by their own owners' projections: a Discussion's title, a Workflow Run's
     // Account-private name, and an Execution Run by the Session it runs in.
@@ -561,6 +589,18 @@ export function SessionFollowSourcesEditor(props: Readonly<{
         !isSessionSource(source) && source.source.kind === 'workflow_run' ? [source.source.runId] : []
     )), [sources]);
     const workflowRuns = useWorkflowRunRows(workflowRunIds, accountScope);
+
+    const discussionTitleById = React.useMemo(() => {
+        const map = new Map<string, string | null | undefined>();
+        for (let i = 0; i < discussionAddresses.length; i++) {
+            map.set(discussionAddresses[i]!.discussionId, discussionTitles[i]);
+        }
+        return map;
+    }, [discussionAddresses, discussionTitles]);
+    const workflowRunById = React.useMemo(
+        () => new Map(workflowRuns.map((row) => [row.id, row] as const)),
+        [workflowRuns],
+    );
 
     if (!enabled || !serverId) return null;
 
@@ -597,7 +637,7 @@ export function SessionFollowSourcesEditor(props: Readonly<{
     });
 
     const sessionTitle = (sessionId: string) => {
-        const session = homeSessions.find((candidate) => candidate.id === sessionId);
+        const session = followedSessionsById[sessionId];
         return { session, title: !isSessionVisible({ sessionId, serverId }) ? t('message.sessionReferenceUnavailable')
             : session ? getSessionName(session, serverId) : sessionId };
     };
@@ -615,15 +655,14 @@ export function SessionFollowSourcesEditor(props: Readonly<{
                     mark: <FollowSessionMark session={isSessionVisible({ sessionId: ref.sessionId, serverId }) ? session ?? null : null} serverId={serverId} /> };
             }
             case 'discussion': {
-                const index = discussionAddresses.findIndex((address) => address.discussionId === ref.discussionId);
                 return { key, ref, session: undefined, icon: 'chats-circle', mark: glyph('chats-circle'),
-                    sourceTitle: discussionTitles[index] ?? t('session.follow.sources.kindDiscussion') };
+                    sourceTitle: discussionTitleById.get(ref.discussionId) ?? t('session.follow.sources.kindDiscussion') };
             }
             case 'execution_run':
                 return { key, ref, session: undefined, icon: 'play', mark: glyph('play'),
                     sourceTitle: t('session.follow.sources.executionRun', { title: 'sessionId' in ref ? sessionTitle(ref.sessionId).title : ref.machineId }) };
             case 'workflow_run': {
-                const run = workflowRuns.find((row) => row.id === ref.runId);
+                const run = workflowRunById.get(ref.runId);
                 return { key, ref, session: undefined, icon: 'tree-structure', mark: glyph('tree-structure'),
                     sourceTitle: run ? formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(run.metadata)) : t('session.follow.sources.kindWorkflowRun') };
             }

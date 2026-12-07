@@ -1,5 +1,6 @@
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { inTx, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { SessionManagerSetResultV1, SessionManagerOptionsV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
@@ -255,17 +256,26 @@ export async function applySessionArchiveTransitionToManagerInTx(tx: Tx, input: 
     if (input.wasArchived === input.isArchived) return;
     const edges = await tx.sessionFollowEdge.findMany({ where: { relation: 'manager', OR: [{ sourceSessionId: input.sessionId }, { destinationSessionId: input.sessionId }] },
         select: { sourceSessionId: true, destinationSessionId: true, attachedAt: true } });
-    for (const edge of edges.filter(hasSessionFollowSessionSource)) {
-        if (input.isArchived) continue;
-        const [child, lead] = await Promise.all([
-            tx.session.findUnique({ where: { id: edge.sourceSessionId }, select: withSessionContentSelect(SOURCE_SELECT) }).then(decodeSessionStoredContent),
-            tx.session.findUnique({ where: { id: edge.destinationSessionId }, select: { archivedAt: true } }),
-        ]);
-        if (!child || !lead || child.archivedAt !== null || lead.archivedAt !== null) continue;
-        await tx.sessionFollowEdge.updateMany({ where: { relation: 'manager', sourceSessionId: edge.sourceSessionId,
-            destinationSessionId: edge.destinationSessionId, attachedAt: edge.attachedAt }, data: seedCurrentState(child) });
+    const sessionEdges = edges.filter(hasSessionFollowSessionSource);
+    if (!input.isArchived && sessionEdges.length > 0) {
+        const endpointIds = [...new Set(sessionEdges.flatMap(edge => [edge.sourceSessionId, edge.destinationSessionId]))];
+        const sessionsById = new Map<string, Parameters<typeof readCurrentSourceSessionFollowFrontier>[0] & { id: string; archivedAt: Date | null }>();
+        for (const ids of portableQueryChunks({ values: endpointIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            const rows = await tx.session.findMany({
+                where: { id: { in: [...ids] } },
+                select: withSessionContentSelect(SOURCE_SELECT),
+            }).then(decodeSessionStoredContent);
+            for (const row of rows) sessionsById.set(row.id, row);
+        }
+        for (const edge of sessionEdges) {
+            const child = sessionsById.get(edge.sourceSessionId);
+            const lead = sessionsById.get(edge.destinationSessionId);
+            if (!child || !lead || child.archivedAt !== null || lead.archivedAt !== null) continue;
+            await tx.sessionFollowEdge.updateMany({ where: { relation: 'manager', sourceSessionId: edge.sourceSessionId,
+                destinationSessionId: edge.destinationSessionId, attachedAt: edge.attachedAt }, data: seedCurrentState(child) });
+        }
     }
-    await invalidateSessionRelationProjectionsInTx(tx, edges.filter(hasSessionFollowSessionSource).flatMap((edge) => [edge.sourceSessionId, edge.destinationSessionId]));
+    await invalidateSessionRelationProjectionsInTx(tx, sessionEdges.flatMap((edge) => [edge.sourceSessionId, edge.destinationSessionId]));
 }
 
 export async function invalidateSessionManagerForSessionDeleteInTx(tx: Tx, input: Readonly<{ sessionId: string }>): Promise<void> {
