@@ -620,7 +620,7 @@ export default {
       items: [
         [
           'Are Happier plugins sandboxed?',
-          'No. Happier is explicit that plugin code runs as trusted package code, not inside a security sandbox. You review the manifest (the publisher and what the plugin can reach) before Install &amp; Trust; updates that widen access ask you again, and the host enforces Account and Team boundaries, origin-scoped credentials, redirect guards, and human-only approvals.',
+          'Plugins run as trusted package code. You review the publisher and what the plugin can reach before Install &amp; Trust. With update confirmation enabled, additions or changes to granted scopes require your approval again. The host enforces Account and Team boundaries, origin-scoped credentials, redirect guards, and human-only approvals.',
         ],
         [
           'What is the difference between <code>$</code> Skills, <code>/</code> Slash templates, and Context stacks?',
