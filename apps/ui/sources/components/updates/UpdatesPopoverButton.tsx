@@ -9,17 +9,21 @@ import { ActivitySpinner, iconMatchedSpinnerSize } from '@/components/ui/feedbac
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { useChromeGlyphInk } from '@/components/ui/icons/chromeGlyphInk';
 import { TabBadge } from '@/components/ui/navigation/tabBadge/TabBadge';
-import { ActionListSection } from '@/components/ui/lists/ActionListSection';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Popover } from '@/components/ui/popover';
 import { StatusPill } from '@/components/ui/status/StatusPill';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { t } from '@/text';
 import type { UpdatesSummary } from '@/updates/items/buildUpdatesSummary';
-import { useUpdatesContentModel } from '@/updates/useUpdatesContentModel';
 import { useSharedUpdatesSummary } from '@/updates/useUpdatesSummary';
 
-import { UpdatesContent } from './UpdatesContent';
 import { UPDATES_ROUTE } from './updatesRoute';
+
+const LazyUpdatesPopoverContent = retryableLazy(() =>
+    import('./UpdatesPopoverBody').then((module) => ({
+        default: module.UpdatesPopoverContent,
+    })),
+);
 
 
 /** The popover's width: one row per machine (name, one status line, one action), like the account popover. */
@@ -58,33 +62,6 @@ export function describeUpdatesEntry(summary: UpdatesSummary): PillCopy | null {
             };
     }
 }
-
-/** Mounted only while the popover is open: the detail model never runs behind a closed pill. */
-const UpdatesPopoverContent = React.memo(function UpdatesPopoverContent(props: Readonly<{ close: () => void }>) {
-    const { theme } = useUnistyles();
-    const router = useRouter();
-    const model = useUpdatesContentModel();
-    const openScreen = React.useCallback(() => {
-        props.close();
-        router.push(UPDATES_ROUTE);
-    }, [props, router]);
-    return (
-        <>
-            <UpdatesContent model={model} presentation="popover" />
-            {/* The footer link to the full list, a menu row like the rest of the popover. */}
-            <ActionListSection
-                separatorAbove
-                actions={[{
-                    id: 'open-updates',
-                    testID: 'updates.open_full',
-                    label: t('updates.action.openUpdates'),
-                    icon: <Icon name="arrow-square-out" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
-                    onPress: openScreen,
-                }]}
-            />
-        </>
-    );
-});
 
 /**
  * The entry's mark: warning-tinted when something failed; otherwise the info accent, the quiet neutral of the
@@ -219,7 +196,9 @@ export const UpdatesPopoverButton = React.memo(function UpdatesPopoverButton(pro
                             surfaceChrome="theme"
                             containerStyle={{ width: Math.min(maxWidth, UPDATES_POPOVER_WIDTH) }}
                         >
-                            <UpdatesPopoverContent close={close} />
+                            <React.Suspense fallback={null}>
+                                <LazyUpdatesPopoverContent close={close} />
+                            </React.Suspense>
                         </FloatingOverlay>
                     )}
                 </Popover>

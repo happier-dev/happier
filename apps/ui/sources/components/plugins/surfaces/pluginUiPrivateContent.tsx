@@ -20,7 +20,7 @@ export { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 export { MarkdownEditModeToggle } from '@/components/ui/markdown/editorChrome/MarkdownEditModeToggle';
 export { QRCode } from '@/components/qr/QRCode';
 export { PluginVoicePresence, PluginVoiceMark, PluginVoiceStatusLine, PluginVoiceTransport, PluginVoiceCompactTranscript } from './PluginVoicePresence';
-export { PluginDictationButton } from './PluginDictationButton';
+export const PluginDictationButton = lazyPresenter(async () => ({ default: (await import('./PluginDictationButton')).PluginDictationButton }));
 export { VoiceMarkArt } from '@/components/voice/presence/VoiceMark';
 export { VoiceStatusCell } from '@/components/voice/presence/VoiceStatusCell';
 export { SceneArt } from '@/components/ui/surfaces/SceneArt';

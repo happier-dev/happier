@@ -16,10 +16,15 @@ import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { isMachineSelectableForFleet } from '@/sync/domains/machines/administration/fleetUnion';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 
-import { AgentSetupForm } from './AgentSetupForm';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
+
 import { FirstAgentSetupBlock } from './FirstAgentSetupBlock';
 import { MachineAgentMark } from './MachineAgentMark';
 import { shouldOfferFirstAgentSetup } from './machineAgentPresentation';
+
+const LazyAgentSetupForm = retryableLazy(() =>
+    import('./AgentSetupForm').then((module) => ({ default: module.AgentSetupForm })),
+);
 
 /** Home's composer draft (`HubComposerSection`): the machine it will start on is this block's machine. */
 export const HOME_COMPOSER_DRAFT_ID = 'home-composer';
@@ -79,15 +84,17 @@ export function useFirstAgentSetupItem(input: Readonly<{ phone: boolean }>): Set
                     phone={input.phone}
                     renderMark={(agent) => <MachineAgentMark agentId={agent.agentId} machineId={machineId} serverId={serverId} size={22} />}
                     renderForm={(agent) => (
-                        <AgentSetupForm
-                            testID={`hub-setup.firstAgent.form.${buildMachineAgentInventoryKey(agent)}`}
-                            serverId={serverId}
-                            machineId={machineId}
-                            machineName={machineName}
-                            agentId={agent.agentId}
-                            definitionId={agent.definitionId}
-                            layout="compact"
-                        />
+                        <React.Suspense fallback={null}>
+                            <LazyAgentSetupForm
+                                testID={`hub-setup.firstAgent.form.${buildMachineAgentInventoryKey(agent)}`}
+                                serverId={serverId}
+                                machineId={machineId}
+                                machineName={machineName}
+                                agentId={agent.agentId}
+                                definitionId={agent.definitionId}
+                                layout="compact"
+                            />
+                        </React.Suspense>
                     )}
                     onAllAgents={() => router.push(machineCollectionHref({ machineId, serverId }) as never)}
                     onDismiss={() => dismiss(FIRST_AGENT_SETUP_STEP_ID)}

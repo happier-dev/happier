@@ -1,8 +1,11 @@
 import { useSyncExternalStore } from 'react';
-import { localVoiceTtsController } from '@/voice/backends/tts/localVoiceTtsController';
+import {
+    readSharedVoiceSayState,
+    subscribeSharedVoiceSay,
+    type LocalVoiceSayState,
+} from '@/voice/backends/tts/localVoiceSayStore';
 
 /** Read-only presentation; Stop is dispatched through ui.voice_global.say.stop. */
-export function useVoiceSayState(): ReturnType<typeof localVoiceTtsController.readSay> {
-    return useSyncExternalStore(localVoiceTtsController.subscribeSay,
-        localVoiceTtsController.readSay, localVoiceTtsController.readSay);
+export function useVoiceSayState(): LocalVoiceSayState {
+    return useSyncExternalStore(subscribeSharedVoiceSay, readSharedVoiceSayState, readSharedVoiceSayState);
 }

@@ -17,7 +17,7 @@ import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projecti
 import {
     selectRenderablePluginSurfacePlacementsForBinding,
 } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
-import { PluginSurfacePlacementHost } from './PluginSurfaceHost';
+import { PluginSurfacePlacementHost } from './LazyPluginSurfaceHost';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { resolvePluginUiRuntimeFormFactor } from '@/components/appShell/panes/layout/resolveMultiPaneDeviceType';
 import { useDeviceType } from '@/utils/platform/responsive';

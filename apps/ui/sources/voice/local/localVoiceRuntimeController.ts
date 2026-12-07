@@ -1,23 +1,28 @@
 import type { VoiceAgentSelectionObserver } from '@/voice/binding/voiceConversationBindingTypes';
-import {
-  abortLocalVoiceTurn,
-  commitLocalVoiceInput,
-  isLocalVoiceInputEndpointDriven,
-  readLocalVoiceInputDeviceLabel,
-  prepareLocalVoiceForReadAloud,
-  announceLocalVoiceAgentAssistantText,
-  appendLocalVoiceAgentAttemptContextUpdate,
-  appendLocalVoiceAgentAutomaticUiContextUpdate,
-  isLocalVoiceAgentActive,
-  prepareLocalVoiceAgentTextTurn,
-  sendLocalVoiceAgentTextUpdate,
-  setLocalVoiceMuted,
-  stopLocalVoiceSession,
-  toggleLocalVoiceTurn,
-} from './localVoiceEngine';
+import type { prepareLocalVoiceAgentTextTurn } from './localVoiceEngine';
 import type { VoiceCurrentUiToolPort } from '@/voice/tools/currentUiContextToolPort';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { VoiceConversationSelection } from '@/voice/binding/voiceConversationBindingTypes';
+
+type LocalVoiceEngineModule = typeof import('./localVoiceEngine');
+
+let loadedLocalVoiceEngine: LocalVoiceEngineModule | null = null;
+let loadingLocalVoiceEngine: Promise<LocalVoiceEngineModule> | null = null;
+
+function loadLocalVoiceEngine(): Promise<LocalVoiceEngineModule> {
+  if (loadedLocalVoiceEngine) return Promise.resolve(loadedLocalVoiceEngine);
+  loadingLocalVoiceEngine ??= import('./localVoiceEngine').then(
+    (module) => {
+      loadedLocalVoiceEngine = module;
+      return module;
+    },
+    (error) => {
+      loadingLocalVoiceEngine = null;
+      throw error;
+    },
+  );
+  return loadingLocalVoiceEngine;
+}
 
 export type LocalVoiceRuntimeController = Readonly<{
   abortTurn: (sessionId: string) => Promise<void>;
@@ -49,21 +54,42 @@ export type LocalVoiceRuntimeController = Readonly<{
 
 export function createLocalVoiceRuntimeController(): LocalVoiceRuntimeController {
   return {
-    abortTurn: async (sessionId) => await abortLocalVoiceTurn(sessionId),
-    commitInput: async (sessionId) => await commitLocalVoiceInput(sessionId),
-    prepareForReadAloud: async () => await prepareLocalVoiceForReadAloud(),
-    isInputEndpointDriven: () => isLocalVoiceInputEndpointDriven(),
-    getInputDeviceLabel: readLocalVoiceInputDeviceLabel,
-    announceAgentAssistantText: (sessionId, text) => announceLocalVoiceAgentAssistantText(sessionId, text),
-    appendAgentContextUpdate: (sessionId, update) => appendLocalVoiceAgentAttemptContextUpdate(sessionId, update),
-    appendAgentAutomaticUiContextUpdate: (sessionId, update) => appendLocalVoiceAgentAutomaticUiContextUpdate(sessionId, update),
-    isAgentActive: (sessionId) => isLocalVoiceAgentActive(sessionId),
-    setMuted: async (sessionId, muted) => await setLocalVoiceMuted(sessionId, muted),
-    prepareAgentTextTurn: ({ controlSessionId, text }) => prepareLocalVoiceAgentTextTurn(controlSessionId, text),
-    sendAgentTextUpdate: async (sessionId, update, context) => await sendLocalVoiceAgentTextUpdate(sessionId, update, context),
-    stopSession: async (reason, signal) => await stopLocalVoiceSession(reason, signal),
+    abortTurn: async (sessionId) => {
+      if (!loadedLocalVoiceEngine && !loadingLocalVoiceEngine) return;
+      await (await loadLocalVoiceEngine()).abortLocalVoiceTurn(sessionId);
+    },
+    commitInput: async (sessionId) => await (await loadLocalVoiceEngine()).commitLocalVoiceInput(sessionId),
+    prepareForReadAloud: async () => await (await loadLocalVoiceEngine()).prepareLocalVoiceForReadAloud(),
+    isInputEndpointDriven: () => loadedLocalVoiceEngine?.isLocalVoiceInputEndpointDriven() ?? false,
+    getInputDeviceLabel: (sessionId) => loadedLocalVoiceEngine?.readLocalVoiceInputDeviceLabel(sessionId),
+    announceAgentAssistantText: (sessionId, text) => {
+      loadedLocalVoiceEngine?.announceLocalVoiceAgentAssistantText(sessionId, text);
+    },
+    appendAgentContextUpdate: (sessionId, update) => {
+      loadedLocalVoiceEngine?.appendLocalVoiceAgentAttemptContextUpdate(sessionId, update);
+    },
+    appendAgentAutomaticUiContextUpdate: (sessionId, update) => {
+      loadedLocalVoiceEngine?.appendLocalVoiceAgentAutomaticUiContextUpdate(sessionId, update);
+    },
+    isAgentActive: (sessionId) => loadedLocalVoiceEngine?.isLocalVoiceAgentActive(sessionId) ?? false,
+    setMuted: async (sessionId, muted) => await (await loadLocalVoiceEngine()).setLocalVoiceMuted(sessionId, muted),
+    prepareAgentTextTurn: ({ controlSessionId, text }) => {
+      if (loadedLocalVoiceEngine) {
+        return loadedLocalVoiceEngine.prepareLocalVoiceAgentTextTurn(controlSessionId, text);
+      }
+      return async (durableDispatch, onAccepted) => {
+        const engine = await loadLocalVoiceEngine();
+        return await engine.prepareLocalVoiceAgentTextTurn(controlSessionId, text)(durableDispatch, onAccepted);
+      };
+    },
+    sendAgentTextUpdate: async (sessionId, update, context) =>
+      await (await loadLocalVoiceEngine()).sendLocalVoiceAgentTextUpdate(sessionId, update, context),
+    stopSession: async (reason, signal) => {
+      if (!loadedLocalVoiceEngine && !loadingLocalVoiceEngine) return;
+      await (await loadLocalVoiceEngine()).stopLocalVoiceSession(reason, signal);
+    },
     toggleTurn: async (sessionId, currentUiContext, requestedTargetSessionAddress, conversationSelection, onConversationSelection, onAgentSelection) =>
-      await toggleLocalVoiceTurn(sessionId, currentUiContext, requestedTargetSessionAddress, conversationSelection, onConversationSelection, onAgentSelection),
+      await (await loadLocalVoiceEngine()).toggleLocalVoiceTurn(sessionId, currentUiContext, requestedTargetSessionAddress, conversationSelection, onConversationSelection, onAgentSelection),
   };
 }
 

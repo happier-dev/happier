@@ -5,8 +5,15 @@ import { useUnistyles } from 'react-native-unistyles';
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 
 import { ServerScopedMachineSelector } from '@/components/sessions/new/components/ServerScopedMachineSelector';
-import { NewSessionMachineSelectionContent } from '@/components/sessions/new/components/NewSessionMachineSelectionContent';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
+import type { NewSessionMachineSelectionContent as NewSessionMachineSelectionContentImpl } from '@/components/sessions/new/components/NewSessionMachineSelectionContent';
 import type { MachineSelectionAvailability } from '@/components/sessions/new/components/machineSelection/useMachineSelectionListModel';
+
+const LazyNewSessionMachineSelectionContent = retryableLazy(() =>
+    import('@/components/sessions/new/components/NewSessionMachineSelectionContent').then((module) => ({
+        default: module.NewSessionMachineSelectionContent,
+    })),
+) as unknown as typeof NewSessionMachineSelectionContentImpl;
 import type {
     ServerScopedMachineGroup,
     ServerScopedMachinePresentation,
@@ -683,7 +690,8 @@ function MachineTargetChipList(props: Readonly<{
     // order instead of applying launch-only presence reprioritization while the list is open.
     return (
         <View style={resolveMachineChipListStyle()}>
-        <NewSessionMachineSelectionContent<MachineAdministrationPickerMachine>
+        <React.Suspense fallback={null}>
+        <LazyNewSessionMachineSelectionContent<MachineAdministrationPickerMachine>
             currentUiContextDraftCommandScope={props.currentUiContextDraftCommandScope}
             currentUiContextForegroundOverlay
             onRequestClose={props.onRequestClose}
@@ -706,6 +714,7 @@ function MachineTargetChipList(props: Readonly<{
             testID={`${props.testIDPrefix}.picker-list`}
             maxHeight={props.maxHeight}
         />
+        </React.Suspense>
         </View>
     );
 }

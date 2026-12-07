@@ -136,6 +136,7 @@ describe('first-run custom Home address connection', () => {
         const screen = await renderScreen(<AuthProvider initialCredentials={null}><OnboardingWizardSurface
             layout="portrait" initialStepId="auth_restore" authEntryOptions={authEntryOptions} /></AuthProvider>);
         try {
+            await vi.waitFor(() => expect(screen.findByTestId('restore-open-manual')).not.toBeNull());
             await screen.pressByTestIdAsync('restore-open-manual');
             expect(screen.findByTestId('already-use-happier.home-address')).not.toBeNull();
             expect(screen.findByTestId('restore-manual-secret-input')).toBeNull();

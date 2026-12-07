@@ -17,9 +17,18 @@ import { storage } from '@/sync/domains/state/storage';
 import { parseLocalVoiceTtsSettings, resolveLocalVoiceAdapterSettingsFromVoice } from '@/voice/local/localVoiceSettings';
 import { createVoicePlaybackController } from '@/voice/runtime/playback/VoicePlaybackController';
 import { playAudioBytesWithStopper } from '@/voice/output/playAudioBytesWithStopper';
+import {
+  publishSharedVoiceSayState,
+  readSharedVoiceSaySource,
+  readSharedVoiceSayState,
+  registerSharedVoiceSayStopper,
+  setSharedVoiceSaySource,
+  subscribeSharedVoiceSay,
+} from './localVoiceSayStore';
 
 export function createLocalVoiceTtsController(options?: Readonly<{
   controllers?: Partial<Record<LocalVoiceTtsProviderId, LocalVoiceTtsProviderController>>;
+  useSharedSayStore?: boolean;
 }>): LocalVoiceTtsController {
   const controllers = new Map(createDefaultLocalVoiceTtsProviderControllers());
   for (const [providerId, controller] of Object.entries(options?.controllers ?? {})) {
@@ -34,14 +43,30 @@ export function createLocalVoiceTtsController(options?: Readonly<{
         snapshot: getCachedServerFeaturesSnapshot({ serverId: getAppliedActiveServerSnapshot().serverId }) ?? { status: 'loading' },
       })),
     });
-  let sayState: ReturnType<LocalVoiceTtsController['readSay']> = 'idle';
-  let saySource: ReturnType<LocalVoiceTtsController['readSaySource']> = null;
-  const listeners = new Set<() => void>();
+  const useSharedSayStore = options?.useSharedSayStore === true;
+  let localSayState: ReturnType<LocalVoiceTtsController['readSay']> = 'idle';
+  let localSaySource: ReturnType<LocalVoiceTtsController['readSaySource']> = null;
+  const localListeners = new Set<() => void>();
+  const readSayState = () => (useSharedSayStore ? readSharedVoiceSayState() : localSayState);
+  const readSaySourceState = () => (useSharedSayStore ? readSharedVoiceSaySource() : localSaySource);
+  const setSaySourceState = (next: ReturnType<LocalVoiceTtsController['readSaySource']>) => {
+    if (useSharedSayStore) setSharedVoiceSaySource(next);
+    else localSaySource = next;
+  };
+  const subscribeSayState = (listener: () => void) => {
+    if (useSharedSayStore) return subscribeSharedVoiceSay(listener);
+    localListeners.add(listener);
+    return () => { localListeners.delete(listener); };
+  };
   const publish = (next: ReturnType<LocalVoiceTtsController['readSay']>) => {
-    if (sayState === next) return;
-    sayState = next;
-    if (next === 'idle') saySource = null;
-    for (const listener of listeners) listener();
+    if (useSharedSayStore) {
+      publishSharedVoiceSayState(next);
+      return;
+    }
+    if (localSayState === next) return;
+    localSayState = next;
+    if (next === 'idle') localSaySource = null;
+    for (const listener of localListeners) listener();
   };
   const dispatchSpeech: LocalVoiceTtsController['speak'] = async (ctx) => {
     const preparation = await prepareLocalVoiceTtsRequest(ctx);
@@ -96,14 +121,11 @@ export function createLocalVoiceTtsController(options?: Readonly<{
       controller.stopSay();
       return dispatchSpeech(ctx);
     },
-    readSay: () => sayState,
-    readSaySource: () => saySource,
-    subscribeSay: (listener) => {
-      listeners.add(listener);
-      return () => { listeners.delete(listener); };
-    },
+    readSay: readSayState,
+    readSaySource: readSaySourceState,
+    subscribeSay: subscribeSayState,
     stopSay: () => {
-      if (sayState === 'idle') return false;
+      if (readSayState() === 'idle') return false;
       playback.interrupt();
       publish('idle');
       return true;
@@ -117,7 +139,7 @@ export function createLocalVoiceTtsController(options?: Readonly<{
       const epoch = playback.captureEpoch();
       const current = () => playback.isEpochCurrent(epoch);
       const abort = () => { if (current()) controller.stopSay(); };
-      saySource = ctx.source ?? null;
+      setSaySourceState(ctx.source ?? null);
       publish('preparing');
       ctx.signal?.addEventListener('abort', abort, { once: true });
       try {
@@ -148,25 +170,21 @@ export function createLocalVoiceTtsController(options?: Readonly<{
 
 let sharedController: LocalVoiceTtsController | null = null;
 
+function ensureSharedController(): LocalVoiceTtsController {
+  if (!sharedController) {
+    sharedController = createLocalVoiceTtsController({ useSharedSayStore: true });
+    registerSharedVoiceSayStopper(() => sharedController?.stopSay() ?? false);
+  }
+  return sharedController;
+}
+
 // Provider declarations are read on first use, after the storage/runtime import graph has loaded.
 export const localVoiceTtsController: LocalVoiceTtsController = {
-  prepare: (ctx) => {
-    sharedController ??= createLocalVoiceTtsController();
-    return sharedController.prepare(ctx);
-  },
-  speak: (ctx) => {
-    sharedController ??= createLocalVoiceTtsController();
-    return sharedController.speak(ctx);
-  },
-  say: (ctx) => {
-    sharedController ??= createLocalVoiceTtsController();
-    return sharedController.say(ctx);
-  },
+  prepare: (ctx) => ensureSharedController().prepare(ctx),
+  speak: (ctx) => ensureSharedController().speak(ctx),
+  say: (ctx) => ensureSharedController().say(ctx),
   stopSay: () => sharedController?.stopSay() ?? false,
-  readSay: () => sharedController?.readSay() ?? 'idle',
-  readSaySource: () => sharedController?.readSaySource() ?? null,
-  subscribeSay: (listener) => {
-    sharedController ??= createLocalVoiceTtsController();
-    return sharedController.subscribeSay(listener);
-  },
+  readSay: readSharedVoiceSayState,
+  readSaySource: readSharedVoiceSaySource,
+  subscribeSay: subscribeSharedVoiceSay,
 };

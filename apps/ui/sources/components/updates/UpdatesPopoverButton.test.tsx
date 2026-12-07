@@ -140,7 +140,9 @@ describe('UpdatesPopoverButton', () => {
                 accessibilityState={{ expanded: open }} />} />);
         expect(screen.findByTestId('updates-menu-row')).not.toBeNull();
         await screen.pressByTestIdAsync('updates-menu-row');
-        expect(screen.findAllByTestId('updates.content.popover').length).toBeGreaterThan(0);
+        await vi.waitFor(() => {
+            expect(screen.findAllByTestId('updates.content.popover').length).toBeGreaterThan(0);
+        }, { timeout: 5000 });
     });
     it('is absent at zero, and a closed pill renders no detail content', async () => {
         const screen = await renderScreen(<UpdatesPopoverButton summary={NONE} variant="pill" testID="pill" />);
@@ -160,7 +162,9 @@ describe('UpdatesPopoverButton', () => {
             await screen.findByTestId('pill')?.props.onPress({});
         });
         expect(screen.findByTestId('pill')?.props.accessibilityState).toMatchObject({ expanded: true });
-        expect(screen.findAllByTestId('updates.content.popover').length).toBeGreaterThan(0);
+        await vi.waitFor(() => {
+            expect(screen.findAllByTestId('updates.content.popover').length).toBeGreaterThan(0);
+        });
 
         await screen.pressByTestIdAsync('updates.open_full');
         expect(routerMock.spies.push).toHaveBeenCalledWith('/settings/updates');
@@ -185,8 +189,10 @@ describe('UpdatesPopoverButton', () => {
         await act(async () => {
             await screen.findByTestId('pill')?.props.onPress({});
         });
-        const title = screen.findByTestId('updates.summary.title')?.props.children ?? screen.findByTestId('updates.empty')?.props.title;
-        expect(title).toBe('updates.summary.unchecked');
+        await vi.waitFor(() => {
+            const title = screen.findByTestId('updates.summary.title')?.props.children ?? screen.findByTestId('updates.empty')?.props.title;
+            expect(title).toBe('updates.summary.unchecked');
+        });
     });
 
     it('the sidebar entry is a compact mark with a count; its sentence is the accessible name and the tooltip', async () => {
@@ -213,7 +219,9 @@ describe('UpdatesPopoverButton', () => {
             await screen.findByTestId('pill')?.props.onPress({});
         });
         // One row per machine, whose one action runs that machine's update.
-        expect(screen.findAllByTestId('updates.machine.machine:studio').length).toBeGreaterThan(0);
+        await vi.waitFor(() => {
+            expect(screen.findAllByTestId('updates.machine.machine:studio').length).toBeGreaterThan(0);
+        });
         expect(screen.findAllByTestId('updates.row.studio:happier-cli').length).toBe(0);
         await screen.pressByTestIdAsync('updates.machine.machine:studio.action');
         // The Action's default (no explicit Ask-first preference) is one present-user confirmation (a559acc1ca),

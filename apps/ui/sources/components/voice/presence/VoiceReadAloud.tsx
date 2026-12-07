@@ -9,13 +9,15 @@ import { Typography } from '@/constants/Typography';
 import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { localVoiceTtsController } from '@/voice/backends/tts/localVoiceTtsController';
+import {
+  readSharedVoiceSayState,
+  subscribeSharedVoiceSay,
+  type LocalVoiceSayState,
+} from '@/voice/backends/tts/localVoiceSayStore';
 
 import { VOICE_STATUS_LINE_METRICS, type VoiceStatusLineSize } from './voiceStatusLineMetrics';
 
-export type VoiceReadAloudPhase = ReturnType<
-  typeof localVoiceTtsController.readSay
->;
+export type VoiceReadAloudPhase = LocalVoiceSayState;
 export type VoiceReadAloud = Readonly<{
   phase: VoiceReadAloudPhase;
   stop: () => void;
@@ -34,9 +36,9 @@ const stopReadAloud = (): void => {
  */
 export function useVoiceReadAloud(): VoiceReadAloud {
   const phase = React.useSyncExternalStore(
-    localVoiceTtsController.subscribeSay,
-    localVoiceTtsController.readSay,
-    localVoiceTtsController.readSay,
+    subscribeSharedVoiceSay,
+    readSharedVoiceSayState,
+    readSharedVoiceSayState,
   );
   return React.useMemo(() => ({ phase, stop: stopReadAloud }), [phase]);
 }

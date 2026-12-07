@@ -7,8 +7,12 @@ import { PluginDeclarativeNodeV2Schema } from '@happier-dev/protocol/plugins/con
 import { readPluginDeclarativeDataFieldV1, readPluginDeclarativeDataRowsV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeDataV1';
 import type { PluginDeclarativeActionVariantV2, PluginDeclarativeToneV2 } from '@happier-dev/protocol/plugins/contributions/ui/v2';
 import type { Theme } from '@/theme';
-import { MarkdownView } from '@/components/markdown/MarkdownView';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import type { MarkdownRenderingProfile } from '@/components/markdown/rendering/MarkdownRenderingProfile';
+
+const LazyMarkdownView = retryableLazy(() =>
+    import('@/components/markdown/MarkdownView').then((module) => ({ default: module.MarkdownView })),
+);
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { resolvePluginUiIconName } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
@@ -147,7 +151,11 @@ export function renderDeclarativeNode(node: unknown, context: DeclarativeNodeRen
     const host: DeclarativeRenderingHost = {
         Text,
         renderIcon: (token, size, color, direction) => <Icon name={resolvePluginUiIconName(token, direction)} size={size === 'small' ? ICON_SIZE.sm : ICON_SIZE.lg} color={color} />,
-        renderMarkdown: (input) => <MarkdownView markdown={input.value} selectable={input.selectable} testID={input.testID} profile={context.markdownProfile} />,
+        renderMarkdown: (input) => (
+            <React.Suspense fallback={null}>
+                <LazyMarkdownView markdown={input.value} selectable={input.selectable} testID={input.testID} profile={context.markdownProfile} />
+            </React.Suspense>
+        ),
         renderSpinner: () => <Spinner />,
         toneAccessibilityLabel: (tone) => {
             const resolver = typeof tone === 'string' ? DECLARATIVE_TONE_ACCESSIBILITY_LABELS[tone as PluginDeclarativeToneV2] : undefined;

@@ -6,10 +6,14 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { Modal } from '@/modal';
 import type { CustomModalChromeCardConfig, CustomModalInjectedProps } from '@/modal/types';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { t } from '@/text';
 
-import { AgentSignInTerminal } from './AgentSignInTerminal';
 import type { AgentSignInTerminalTarget } from './signInTerminalHost';
+
+const LazyAgentSignInTerminal = retryableLazy(() =>
+    import('./AgentSignInTerminal').then((module) => ({ default: module.AgentSignInTerminal })),
+);
 
 /**
  * The agent's own sign-in for surfaces with no bottom pane (Home's composer popover, phones): the same
@@ -44,7 +48,9 @@ function AgentSignInTerminalModal(props: Readonly<{ target: AgentSignInTerminalT
     useModalCardChrome(props.setChrome, React.useMemo(() => buildChrome(props.target, phone), [props.target, phone]));
     return (
         <View style={phone ? null : styles.pane}>
-            <AgentSignInTerminal {...props.target} layout={phone ? 'sheet' : 'pane'} onClose={props.onClose} />
+            <React.Suspense fallback={null}>
+                <LazyAgentSignInTerminal {...props.target} layout={phone ? 'sheet' : 'pane'} onClose={props.onClose} />
+            </React.Suspense>
         </View>
     );
 }

@@ -12,9 +12,7 @@ import { t } from '@/text';
 
 import { normalizeServerUrl } from '@/sync/domains/server/activeServerSwitch';
 
-import { WebDesktopCommandHandoff, WebDesktopRelayHostHandoffContent } from '@/components/onboarding/steps/webDesktop/WebDesktopRelayHostHandoffContent';
-import { useMachineJoinCommands } from '@/components/onboarding/detection/MachineArrivalCard';
-import { LocalRelayAccessControlSection } from '@/components/settings/server/localControl/LocalRelayAccessControlSection';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { ServerReachabilityRemediationCard } from '@/components/settings/server/sections/ServerReachabilityRemediationCard';
 import type {
     EndpointReachabilityRemediation,
@@ -26,8 +24,6 @@ import type { RelayAccessControlOptions } from '@/components/settings/server/rel
 import { RelayAccessPrerequisitesStep } from '@/components/onboarding/steps/relayAccess/RelayAccessPrerequisitesStep';
 import type { SystemTaskRunState } from '@/components/systemTasks/types';
 
-import { RestoreIndexEmbedded } from '@/components/onboarding/restore/RestoreIndexEmbedded';
-import { LostAccessEmbedded } from '@/components/onboarding/restore/LostAccessEmbedded';
 import { SecretKeyLoginEmbedded } from '@/components/onboarding/restore/SecretKeyLoginEmbedded';
 import { WelcomeDecisionPanel } from '../preAuth/WelcomeDecisionPanel';
 import { HomeAddForm } from '@/components/homes/add/HomeAddForm';
@@ -47,13 +43,47 @@ import { AUTHENTICATED_ACCOUNT_ENTRY_ROUTE } from '@/components/navigation/accou
 import type { AccountContinuationIntent } from '@happier-dev/cli-common/accountService';
 import type { WelcomeAuthenticationMethod } from '../preAuth/composeWelcomeEntryModel';
 
-import { RelayHostLocalChecklistStep } from '../checklists/relayHostLocal/RelayHostLocalChecklistStep';
-import { RemoteSshChecklistStep } from '../checklists/remoteSsh/RemoteSshChecklistStep';
 import type { RemoteSshChecklistMode } from '../checklists/remoteSsh/types';
 import type { WizardStepId } from '../state/wizardTypes';
 import { ConfirmSwitchRelayStep, type RelaySwitchDecision } from '../steps/ConfirmSwitchRelayStep';
 
 import type { OnboardingWizardSurfaceStyles } from './OnboardingWizardSurface.styles';
+
+const LazyLocalRelayAccessControlSection = retryableLazy(() =>
+    import('@/components/settings/server/localControl/LocalRelayAccessControlSection').then((module) => ({
+        default: module.LocalRelayAccessControlSection,
+    })),
+);
+const LazyRelayHostLocalChecklistStep = retryableLazy(() =>
+    import('../checklists/relayHostLocal/RelayHostLocalChecklistStep').then((module) => ({
+        default: module.RelayHostLocalChecklistStep,
+    })),
+);
+const LazyRemoteSshChecklistStep = retryableLazy(() =>
+    import('../checklists/remoteSsh/RemoteSshChecklistStep').then((module) => ({
+        default: module.RemoteSshChecklistStep,
+    })),
+);
+const LazyWebDesktopRelayHostHandoffContent = retryableLazy(() =>
+    import('@/components/onboarding/steps/webDesktop/WebDesktopRelayHostHandoffContent').then((module) => ({
+        default: module.WebDesktopRelayHostHandoffContent,
+    })),
+);
+const LazyRestoreIndexEmbedded = retryableLazy(() =>
+    import('@/components/onboarding/restore/RestoreIndexEmbedded').then((module) => ({
+        default: module.RestoreIndexEmbedded,
+    })),
+);
+const LazyLostAccessEmbedded = retryableLazy(() =>
+    import('@/components/onboarding/restore/LostAccessEmbedded').then((module) => ({
+        default: module.LostAccessEmbedded,
+    })),
+);
+const LazyBackgroundServiceHandoff = retryableLazy(() =>
+    import('./OnboardingWizardBackgroundServiceHandoff').then((module) => ({
+        default: module.OnboardingWizardBackgroundServiceHandoff,
+    })),
+);
 
 type WizardPrimaryOverride = Readonly<{
     label: string;
@@ -304,37 +334,43 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
 
     if (params.stepId === 'background_service_handoff') {
         return (
-            <BackgroundServiceHandoff testIDPrefix={params.testIDPrefix} serverUrl={params.relaySelectionServerUrl ?? ''} />
+            <React.Suspense fallback={null}>
+                <LazyBackgroundServiceHandoff testIDPrefix={params.testIDPrefix} serverUrl={params.relaySelectionServerUrl ?? ''} />
+            </React.Suspense>
         );
     }
 
     if (params.stepId === 'host_relay_local') {
         return (
-            <RelayHostLocalChecklistStep
-                testID={`${params.testIDPrefix}-relay-host-local`}
-                onStart={params.onCreatePersonalHome}
-                onWizardPrimaryChange={params.onWizardPrimaryChange}
-            />
+            <React.Suspense fallback={null}>
+                <LazyRelayHostLocalChecklistStep
+                    testID={`${params.testIDPrefix}-relay-host-local`}
+                    onStart={params.onCreatePersonalHome}
+                    onWizardPrimaryChange={params.onWizardPrimaryChange}
+                />
+            </React.Suspense>
         );
     }
 
     if (params.stepId === 'relay_access') {
         const upstreamUrl = params.relaySelectionServerUrl ? normalizeServerUrl(params.relaySelectionServerUrl.trim()) : null;
         return (
-            <LocalRelayAccessControlSection
-                upstreamUrl={upstreamUrl}
-                serverProfileId={params.serverProfileId}
-                target={params.relayAccessTarget}
-                runWithTarget={params.runWithRelayAccessTarget}
-                remoteHost={params.relayAccessRemoteHost}
-                presentation="wizard"
-                onShareUrlChange={params.onRelayAccessShareUrlChange}
-                onWizardPrimaryChange={params.onWizardPrimaryChange}
-                onRequestAdvance={params.onRelayAccessAdvance}
-                onWizardSelectedProviderIdChange={params.onRelayAccessProviderIdChange}
-                onWizardRequestProviderDetails={params.onRelayAccessProviderDetailsRequested}
-                wizardSelectedProviderId={params.relayAccessProviderId}
-            />
+            <React.Suspense fallback={null}>
+                <LazyLocalRelayAccessControlSection
+                    upstreamUrl={upstreamUrl}
+                    serverProfileId={params.serverProfileId}
+                    target={params.relayAccessTarget}
+                    runWithTarget={params.runWithRelayAccessTarget}
+                    remoteHost={params.relayAccessRemoteHost}
+                    presentation="wizard"
+                    onShareUrlChange={params.onRelayAccessShareUrlChange}
+                    onWizardPrimaryChange={params.onWizardPrimaryChange}
+                    onRequestAdvance={params.onRelayAccessAdvance}
+                    onWizardSelectedProviderIdChange={params.onRelayAccessProviderIdChange}
+                    onWizardRequestProviderDetails={params.onRelayAccessProviderDetailsRequested}
+                    wizardSelectedProviderId={params.relayAccessProviderId}
+                />
+            </React.Suspense>
         );
     }
 
@@ -359,19 +395,21 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
         const relayUrl = params.relaySelectionServerUrl ?? '';
         const fallbackRelayUrl = params.lastKnownSnapshotRelayUrl || '';
         return (
-            <RemoteSshChecklistStep
-                testID={`${params.testIDPrefix}-remote-ssh`}
-                mode="remoteRelayHost"
-                relayUrl={relayUrl || fallbackRelayUrl}
-                webappUrl={relayUrl || fallbackRelayUrl || undefined}
-                initialInstallRelayRuntime={true}
-                onWizardPrimaryChange={params.onWizardPrimaryChange}
-                onWizardBackChange={params.onWizardBackChange}
-                onWizardSkipChange={params.onWizardSkipChange}
-                onCompleted={params.onRemoteRelayRuntimeCompleted}
-                onRequestAdvance={params.onHostRelayRemoteAdvance}
-                onCancel={params.onHostRelayRemoteCancel}
-            />
+            <React.Suspense fallback={null}>
+                <LazyRemoteSshChecklistStep
+                    testID={`${params.testIDPrefix}-remote-ssh`}
+                    mode="remoteRelayHost"
+                    relayUrl={relayUrl || fallbackRelayUrl}
+                    webappUrl={relayUrl || fallbackRelayUrl || undefined}
+                    initialInstallRelayRuntime={true}
+                    onWizardPrimaryChange={params.onWizardPrimaryChange}
+                    onWizardBackChange={params.onWizardBackChange}
+                    onWizardSkipChange={params.onWizardSkipChange}
+                    onCompleted={params.onRemoteRelayRuntimeCompleted}
+                    onRequestAdvance={params.onHostRelayRemoteAdvance}
+                    onCancel={params.onHostRelayRemoteCancel}
+                />
+            </React.Suspense>
         );
     }
 
@@ -435,37 +473,43 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
     }
 
     if (params.stepId === 'desktop_handoff') {
-        return <WebDesktopRelayHostHandoffContent testID={`${params.testIDPrefix}-desktop-handoff`} />;
+        return (
+            <React.Suspense fallback={null}>
+                <LazyWebDesktopRelayHostHandoffContent testID={`${params.testIDPrefix}-desktop-handoff`} />
+            </React.Suspense>
+        );
     }
 
     if (params.stepId === 'auth_restore') {
         return (
             <View testID="restore-route-content">
-                <RestoreIndexEmbedded
-                    entryIntent="enter_home"
-                    onBack={params.onRestoreBackToAuth}
-                    onOpenSecretKeyLogin={params.onOpenSecretKeyLogin}
-                    initialView={params.restoreInitialView}
-                    reverseTargetProfileId={params.restoreTargetProfileId}
-                    onNavigationLockChange={params.onRestoreNavigationLockChange}
-                    onOpenLostAccess={params.onOpenLostAccess}
-                    renderAdditionalSignInWays={(onLeave, leading, onOpenTerminalLink, approvalVisible) => <WelcomeDecisionPanel
-                        showGreeting={false}
-                        restoreWays
-                        restoreApprovalVisible={approvalVisible}
-                        waysLeading={leading}
-                        onLeaveRestore={onLeave}
-                        onOpenTerminalLink={onOpenTerminalLink}
-                        authEntryOptions={params.authEntryOptions}
-                        accountServiceEntry={params.accountServiceEntry}
-                        onContinueWithAccountServiceProvider={params.onContinueWithAccountServiceProvider}
-                        onContinueWithAccountServiceKey={params.onContinueWithAccountServiceKey}
-                        onChooseAccountService={params.onChooseAccountService}
-                        onContinueWithHomeAuthentication={params.onContinueWithHomeAuthentication}
-                        onOpenRestore={params.onOpenRestore}
-                        onChangeRelay={params.onOpenRelaySelectionFromAuth}
-                    />}
-                />
+                <React.Suspense fallback={null}>
+                    <LazyRestoreIndexEmbedded
+                        entryIntent="enter_home"
+                        onBack={params.onRestoreBackToAuth}
+                        onOpenSecretKeyLogin={params.onOpenSecretKeyLogin}
+                        initialView={params.restoreInitialView}
+                        reverseTargetProfileId={params.restoreTargetProfileId}
+                        onNavigationLockChange={params.onRestoreNavigationLockChange}
+                        onOpenLostAccess={params.onOpenLostAccess}
+                        renderAdditionalSignInWays={(onLeave, leading, onOpenTerminalLink, approvalVisible) => <WelcomeDecisionPanel
+                            showGreeting={false}
+                            restoreWays
+                            restoreApprovalVisible={approvalVisible}
+                            waysLeading={leading}
+                            onLeaveRestore={onLeave}
+                            onOpenTerminalLink={onOpenTerminalLink}
+                            authEntryOptions={params.authEntryOptions}
+                            accountServiceEntry={params.accountServiceEntry}
+                            onContinueWithAccountServiceProvider={params.onContinueWithAccountServiceProvider}
+                            onContinueWithAccountServiceKey={params.onContinueWithAccountServiceKey}
+                            onChooseAccountService={params.onChooseAccountService}
+                            onContinueWithHomeAuthentication={params.onContinueWithHomeAuthentication}
+                            onOpenRestore={params.onOpenRestore}
+                            onChangeRelay={params.onOpenRelaySelectionFromAuth}
+                        />}
+                    />
+                </React.Suspense>
             </View>
         );
     }
@@ -545,22 +589,12 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
     }
 
     if (params.stepId === 'auth_lost_access') {
-        return <LostAccessEmbedded />;
+        return (
+            <React.Suspense fallback={null}>
+                <LazyLostAccessEmbedded />
+            </React.Suspense>
+        );
     }
 
     return null;
-}
-
-/** "Connect this computer" from a browser: the join command for this Home, or the desktop app (lab direction A). */
-function BackgroundServiceHandoff(props: Readonly<{ testIDPrefix: string; serverUrl: string }>) {
-    const commands = useMachineJoinCommands(props.serverUrl);
-    return (
-        <WebDesktopCommandHandoff
-            testID={`${props.testIDPrefix}-background-service-handoff`}
-            commandTestID={`${props.testIDPrefix}-background-service-arrival`}
-            commands={commands}
-            desktopLabel={t('setupOnboarding.connectComputerStep.desktop')}
-            help={t('setupOnboarding.connectComputerStep.detectedAfterSignIn')}
-        />
-    );
 }

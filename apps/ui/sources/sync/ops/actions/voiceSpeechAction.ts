@@ -1,6 +1,6 @@
 import type { VoiceSayActionResult } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import { toSpeechText } from '@happier-dev/protocol/voice/speechText';
-import { localVoiceTtsController } from '@/voice/backends/tts/localVoiceTtsController';
+import { stopSharedVoiceSay } from '@/voice/backends/tts/localVoiceSayStore';
 import { readSafeVoiceRuntimeFailureCode } from '@/voice/runtime/voiceRuntimeFailureCode';
 import type { VoiceReadAloudSource } from '@/voice/backends/tts/localVoiceTtsProviderControllers';
 
@@ -12,12 +12,13 @@ export async function executeVoiceSpeechAction(
     source?: VoiceReadAloudSource,
 ): Promise<VoiceSayActionResult> {
     if (actionId === 'ui.voice_global.say.stop') {
-        localVoiceTtsController.stopSay();
+        stopSharedVoiceSay();
         return { status: 'completed' };
     }
     const text = toSpeechText(input.text ?? '').trim();
     if (!text) return { status: 'completed' };
     try {
+        const { localVoiceTtsController } = await import('@/voice/backends/tts/localVoiceTtsController');
         return await localVoiceTtsController.say({ text, signal, source, onSpeaking: () => {} });
     } catch (error) {
         return { status: 'unavailable', code: readSafeVoiceRuntimeFailureCode(error) ?? 'tts_failed' };
