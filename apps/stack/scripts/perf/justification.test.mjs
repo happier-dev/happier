@@ -48,9 +48,16 @@ test('cold Home budgets the exact layout read and rejects Artifact query-hint wr
   const flow = { status: 'ok', requests: 1, requestDetails: [layout] };
   const run = { flows: { cold: flow } };
   assert.equal(checkJustifications(run, journeys).failed, false);
+  const endpoint = 'POST /v1/artifacts/query-hints/batch';
   flow.requests++;
-  flow.requestDetails.push({ ...layout, order: 2, endpoint: 'POST /v1/artifacts/query-hints/batch' });
-  assert.match(checkJustifications(run, journeys).output, /UNJUSTIFIED cold http POST \/v1\/artifacts\/query-hints\/batch/);
+  flow.requestDetails.push({ ...layout, order: 2, endpoint, sqlStatements: 1,
+    sqlFingerprints: [{ verb: 'UPDATE', table: 'Artifact', count: 1, fingerprint: 'a'.repeat(24), callSite: null }],
+  });
+  assert.equal(checkJustifications(run, journeys).failed, true);
+  assert.deepEqual(flow.justification.failures.map(({ kind, endpoint, excess }) => ({ kind, endpoint, excess })), [
+    { kind: 'http', endpoint, excess: 1 },
+    { kind: 'sql', endpoint, excess: 1 },
+  ]);
 });
 
 test('registered minimums reject overlapping entries and distinguish SQL overages from missing fingerprints', async () => {
