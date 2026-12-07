@@ -4,7 +4,7 @@ import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod
 import tweetnacl from 'tweetnacl';
 import { encodeHex } from 'privacy-kit';
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
-    signAccountContentKeyBindingV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol';
+    signAccountContentKeyBindingV1, sealAccountScopedBlobCiphertext, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -16,6 +16,7 @@ import { captureAccountStoredContentCompatibilityForHttpRequest } from '@/app/cl
 import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
 import type { Fastify as AccountApi } from '@/app/api/types';
 import { registerAccountEncryptionMigrateRoutes } from './registerAccountEncryptionMigrateRoutes';
+import { registerAccountEncryptionRoutes } from './registerAccountEncryptionRoutes';
 import { artifactsRoutes } from '../artifacts/artifactsRoutes';
 import type { AccountEncryptionMigrateRequest } from '@happier-dev/protocol/account/encryptionMigrate';
 import { AccountEncryptionMigrateTodosInventoryResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
@@ -206,60 +207,76 @@ describe('UI to v7 Server conversion preserves absent Settings', () => {
         } finally { await app.close(); }
     });
 
-    it('requires a current sign-in notice inventory and preserves the notice across both conversions', async () => {
-        const { account, app, build, send } = await fixture('plain', null);
-        artifactsRoutes(app as unknown as AccountApi);
+    it.each(['e2ee', 'plain'] as const)('converts a fresh %s Account with its sign-in Notice and rejects stale inventory', async fromMode => {
+        const { account, app, build, send } = await fixture(fromMode, null);
+        const api = app as unknown as AccountApi;
+        registerAccountEncryptionRoutes(api);
+        artifactsRoutes(api);
+        const toMode = fromMode === 'e2ee' ? 'plain' : 'e2ee';
+        const inventory = async (encryptionMode: 'plain' | 'e2ee') => {
+            const response = await app.inject({ method: 'GET', url: '/v1/account/encryption/artifacts' });
+            expect(response.statusCode, response.body).toBe(200);
+            const page = ArtifactAccountEncryptionMigrationInventoryV1Schema.parse(response.json());
+            expect(page).toMatchObject({ ownerAccountId: account.id, encryptionMode, nextCursor: null });
+            return page.items;
+        };
         try {
+            expect(await inventory(fromMode)).toEqual([]);
+            const preparedBeforeNotice = await build(null);
             const signInId = await inTx(tx => createAccountSignInInTx(tx, { accountId: account.id, kind: 'account' }));
             await publishAccountSignInNotice(account.id, signInId);
-            const inventory = async (encryptionMode: 'plain' | 'e2ee') => {
-                const response = await app.inject({ method: 'GET', url: '/v1/account/encryption/artifacts' });
-                expect(response.statusCode, response.body).toBe(200);
-                const page = ArtifactAccountEncryptionMigrationInventoryV1Schema.parse(response.json());
-                expect(page).toMatchObject({ ownerAccountId: account.id, encryptionMode, nextCursor: null });
-                expect(page.items).toHaveLength(1);
-                return page.items[0]!;
-            };
-            const notice = await inventory('plain');
+
+            if (fromMode === 'e2ee') {
+                const patch = await app.inject({ method: 'PATCH', url: '/v1/account/encryption', payload: { mode: 'plain' },
+                    headers: buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) });
+                expect(patch.statusCode, patch.body).toBe(400);
+                expect(patch.json()).toEqual({ error: 'migration-required' });
+            }
+            const sourceInventory = await inventory(fromMode);
+            expect(sourceInventory).toHaveLength(1);
+            const [notice] = sourceInventory;
+
+            const stale = await send(preparedBeforeNotice);
+            expect(stale.statusCode, stale.body).toBe(400);
+            expect(stale.json()).toEqual({ error: 'invalid-params', reason: 'migration_inventory_changed' });
+            const incomplete = await send(await build(null));
+            expect(incomplete.statusCode, incomplete.body).toBe(400);
+            expect(incomplete.json()).toEqual({ error: 'invalid-params', reason: 'migration_inventory_changed' });
+            expect(await inventory(fromMode)).toEqual(sourceInventory);
+
             const encryption = await Encryption.createFromContentKeyPair({ publicKey: contentPublicKey, machineKey: seed });
             const scope = { scope: { accountId: account.id, serverId: 'fixture-home' }, isCurrent: () => true };
-            async function convert(fromMode: 'plain' | 'e2ee', item: typeof notice) {
-                const toMode = fromMode === 'plain' ? 'e2ee' : 'plain';
-                const incomplete = await send(await build(null));
-                expect(incomplete.statusCode, incomplete.body).toBe(400);
-                expect(incomplete.json()).toEqual({ error: 'invalid-params', reason: 'migration_inventory_changed' });
-                expect(await inventory(fromMode)).toEqual(item);
+            const directives = await buildAccountEncryptionMigrationStorageDirectives({
+                fromMode, toMode,
+                sourceEncryption: fromMode === 'e2ee' ? encryption : null,
+                targetEncryption: toMode === 'e2ee' ? encryption : null,
+                scope, artifacts: sourceInventory, machines: [], todos: [], sessions: [], reviewCommentsInventory: { v: 1, items: [] },
+                sessionOrganizationInventory: { version: 0, folders: [], tags: [], labels: [] },
+                sessionSourceCredentials: fromMode === 'e2ee' ? credentials : { token: credentials.token },
+                sessionTargetCredentials: toMode === 'e2ee' ? credentials : { token: credentials.token },
+                readArtifactRecipients: async artifactId => {
+                    const response = await app.inject({ method: 'GET', url: `/v1/artifacts/${artifactId}/access/recipients` });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return ArtifactAccessRecipientCensusResponseV1Schema.parse(response.json());
+                },
+            });
+            const converted = await send(await build(null, directives));
+            expect(converted.statusCode, converted.body).toBe(200);
+            const targetInventory = await inventory(toMode);
+            expect(targetInventory).toHaveLength(1);
+            const [targetNotice] = targetInventory;
+            expect(targetNotice.id).toBe(notice.id);
 
-                const directives = await buildAccountEncryptionMigrationStorageDirectives({
-                    fromMode, toMode,
-                    sourceEncryption: fromMode === 'e2ee' ? encryption : null,
-                    targetEncryption: toMode === 'e2ee' ? encryption : null,
-                    scope, artifacts: [item], machines: [], todos: [], sessions: [], reviewCommentsInventory: { v: 1, items: [] },
-                    sessionOrganizationInventory: { version: 0, folders: [], tags: [], labels: [] },
-                    sessionSourceCredentials: fromMode === 'e2ee' ? credentials : { token: credentials.token },
-                    sessionTargetCredentials: toMode === 'e2ee' ? credentials : { token: credentials.token },
-                    readArtifactRecipients: async artifactId => {
-                        const response = await app.inject({ method: 'GET', url: `/v1/artifacts/${artifactId}/access/recipients` });
-                        expect(response.statusCode, response.body).toBe(200);
-                        return ArtifactAccessRecipientCensusResponseV1Schema.parse(response.json());
-                    },
-                });
-                const converted = await send(await build(null, directives));
-                expect(converted.statusCode, converted.body).toBe(200);
-                return inventory(toMode);
-            }
-
-            const encrypted = await convert('plain', notice);
-            expect(encrypted.id).toBe(notice.id);
+            const encrypted = fromMode === 'e2ee' ? notice : targetNotice;
             const key = await encryption.decryptEncryptionKey(encrypted.dataEncryptionKey, scope.scope);
             if (!key) throw new Error('Expected the notice key to open with the Account content key');
             const artifactEncryption = new ArtifactEncryption(key);
             const header = await artifactEncryption.decryptHeaderRaw(encrypted.header);
             const body = await artifactEncryption.decryptBody(encrypted.body);
             expect(readAccountNoticeArtifactV1({ header, body: body?.body })).toMatchObject({ signInId, source: { kind: 'host', topic: 'account_sign_in' } });
-
-            const plainAgain = await convert('e2ee', encrypted);
-            expect(plainAgain).toMatchObject({ id: notice.id, header: notice.header, body: notice.body });
+            const plain = fromMode === 'plain' ? notice : targetNotice;
+            expect(plain.header).toBe(encodePlainArtifactStoredContent(header));
+            expect(plain.body).toBe(encodePlainArtifactStoredContent(body));
         } finally { await app.close(); }
     });
 });
