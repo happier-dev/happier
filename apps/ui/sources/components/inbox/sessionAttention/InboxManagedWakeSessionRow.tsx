@@ -26,10 +26,8 @@ import { useServerScopedMachine } from '@/sync/domains/state/storage';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import { createLazyDefaultActionExecutor as createDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import { useActiveServerAccountScopeLifetime, useSessionPendingMessages } from '@/sync/store/hooks';
-import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 
 /** Failed pending input, wake and continuation use the shared Session recovery presenters. */
@@ -43,8 +41,7 @@ type RowRender = (wake: Readonly<{ sentence: string | null; retry: React.ReactNo
 
 /**
  * A failed input's row, lab `b-inbox` I/Ip: the shared owner's reason replaces the context line. Retained input and failed wakes
- * offer Retry; an unavailable continuation offers Open for the composer's new-Session recovery. Mounted only on its
- * own Home, so the reads below (pending input, managed observation) run only while the row is drawn.
+ * offer Retry when the pending input is already available. Opening the Session loads its pending details.
  */
 export function InboxManagedWakeSessionRow(props: Readonly<{
     session: SessionPresentationRecord;
@@ -53,17 +50,23 @@ export function InboxManagedWakeSessionRow(props: Readonly<{
 }>) {
     const lifetime = useActiveServerAccountScopeLifetime();
     const sameHome = Boolean(lifetime && areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, props.serverId));
+    const pending = useSessionPendingMessages(props.session.id);
     if (!sameHome) return props.render({ sentence: null, retry: null });
-    return <ActiveHomeManagedWakeRow {...props} />;
+    if (!pending.isLoaded) return props.render({
+        sentence: props.session.active === false ? presentSessionContinuationFailure(props.session.lastRuntimeIssue)?.message ?? null : null,
+        retry: null,
+    });
+    return <ActiveHomeManagedWakeRow {...props} lifetime={lifetime} pending={pending} />;
 }
 
-function ActiveHomeManagedWakeRow(props: Readonly<{ session: SessionPresentationRecord; serverId: string; render: RowRender }>) {
-    const { session, serverId } = props;
-    const lifetime = useActiveServerAccountScopeLifetime();
-    const pending = useSessionPendingMessages(session.id);
-    React.useEffect(() => {
-        if (!pending.isLoaded) fireAndForget(sync.fetchPendingMessages(session.id), { tag: 'InboxManagedWakeSessionRow.fetchPendingMessages' });
-    }, [pending.isLoaded, session.id]);
+function ActiveHomeManagedWakeRow(props: Readonly<{
+    session: SessionPresentationRecord;
+    serverId: string;
+    render: RowRender;
+    lifetime: ReturnType<typeof useActiveServerAccountScopeLifetime>;
+    pending: ReturnType<typeof useSessionPendingMessages>;
+}>) {
+    const { session, serverId, lifetime, pending } = props;
     const reachability = useSessionMachineReachability(session.id, serverId);
     const wake = useSessionManagedWakePresentation({ session, accountLifetime: lifetime,
         machineReachable: reachability.machineReachability === 'unknown' ? null : reachability.machineReachable,

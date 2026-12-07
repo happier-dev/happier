@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -73,6 +74,21 @@ async function renderRow(resumingAt: number | null, continuationRefused = false,
 }
 
 describe('Inbox row for a failed managed wake', () => {
+    it('does not open a pending queue to present a blocked Inbox row', async () => {
+        disposeScope = (await activateStorageAccountScope(scope)).dispose;
+        const blocked = createSessionFixture({ id: 'cold-blocked', serverId: 'home-a', pendingBlockedCount: 1 });
+        const { sync } = await import('@/sync/sync');
+        vi.mocked(sync.fetchPendingMessages).mockClear();
+        const screen = await renderScreen(<InboxManagedWakeSessionRow session={blocked} serverId="home-a"
+            render={() => <View testID="blocked-inbox-row" />} />);
+        try {
+            expect(screen.findHostByTestId('blocked-inbox-row')).toBeTruthy();
+            expect(sync.fetchPendingMessages).not.toHaveBeenCalled();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('keeps recovery available when the protected Get returns an opaque enrolled record', async () => {
         const { launch: _launch, resource: _resource, ...structural } = runningGuest;
         const read = ManagedOpaquePresetReadV1Schema.parse({ machine: { ...structural,
