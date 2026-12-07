@@ -1,3 +1,4 @@
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { createCipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { getActivePrismaRuntime } from '@/storage/prisma';
@@ -188,8 +189,8 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
             || existingGuest.accountId !== job.requesterAccountId
             || classifyMachineAvailabilityState(existingGuest) !== 'available'
             || !existingGuest.installationId
-            || !existingGuest.installationPublicKey
-            || !Buffer.from(existingGuest.installationPublicKey).equals(input.installationPublicKey)
+            || (pqcWriterActivationEnabled && (!existingGuest.installationPublicKey
+                || !Buffer.from(existingGuest.installationPublicKey).equals(input.installationPublicKey)))
         ) {
             throw new ManagedMachineError('enrollment_retired');
         }

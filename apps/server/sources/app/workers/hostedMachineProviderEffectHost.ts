@@ -1,3 +1,4 @@
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import type { PluginInvocationContext, PluginAccountApi } from '@happier-dev/plugin-sdk';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { isJsonObject, sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
@@ -6,6 +7,8 @@ import { createConnectedAccountHttpPurposeHost, createFetchPluginHttpRuntime, ty
 import { ManagedMachineControllerError } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { createManagedNativeObservationWait } from '@happier-dev/cli-common/machines/managed/nativeObservationWait';
 import { AcquireResultV1Schema, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+
+const RELEASED_GUEST_INSTALLATION_KEY_COMMAND = 'umask 077; mkdir -p "$HOME/.happier"; test -s "$HOME/.happier/installation-ed25519.pem" || openssl genpkey -algorithm Ed25519 -out "$HOME/.happier/installation-ed25519.pem"; openssl pkey -in "$HOME/.happier/installation-ed25519.pem" -pubout -outform DER | tail -c 32 | base64 | tr "+/" "-_" | tr -d "=\\n"';
 
 type Policy = Readonly<{ allowedOrigins: readonly string[]; allowedHttpsHostSuffixes?: readonly string[];
     allowedMethods: readonly string[] }>;
@@ -109,8 +112,10 @@ export async function runManagedMachineProviderSandboxProvision(input: Policy & 
         throw new PluginError({ code: 'provider_unavailable' });
     }
     const nativeResource = parsedResource.data;
-    const executed = await invoke(provisioner.bootstrapTransport.exec, { resource: nativeResource,
-        argv: ['happier', 'machine', 'installation-public-key'], allowWake: false });
+    const argv = pqcWriterActivationEnabled
+        ? ['happier', 'machine', 'installation-public-key']
+        : ['sh', '-c', RELEASED_GUEST_INSTALLATION_KEY_COMMAND];
+    const executed = await invoke(provisioner.bootstrapTransport.exec, { resource: nativeResource, argv, allowWake: false });
     if (typeof executed.stdoutBase64 !== 'string' || (executed.termination as { observed?: { exitCode?: number } })?.observed?.exitCode !== 0)
         throw new PluginError({ code: 'provider_unavailable' });
     let publicKey: Uint8Array;

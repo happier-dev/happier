@@ -31,6 +31,11 @@ import { submitManagedAcquire } from '@/app/machines/managed/managedMutations';
 
 const homeId = `srv_${'b'.repeat(32)}`;
 const initialEnv = snapshotEnv();
+const writerSelection = vi.hoisted(() => ({ enabled: false }));
+vi.mock(import('@happier-dev/protocol/crypto/pqcWriterActivation'), async importOriginal => ({
+    ...await importOriginal(),
+    get pqcWriterActivationEnabled() { return writerSelection.enabled; },
+}));
 const execFileAsync = promisify(execFile);
 const workspaceRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
 let harness: LightSqliteHarness | undefined;
@@ -496,6 +501,7 @@ it.each(['consented', 'unreported', 'edited-after-admission', 'interrupted', 'co
         });
         const onError = vi.fn();
         const provision = createHostedPresetSandboxProvisioner({ env: {}, fetch: fakeE2bFetch });
+        writerSelection.enabled = scenario === 'interrupted';
         const worker = startHostedPresetWorker({ redisEnabled: false, onError, provisionSandbox: async input => {
             if (input.job.presetId === presetId && scenario === 'edited-after-admission') {
                 const row = await db.managedMachinePreset.findFirstOrThrow({ where: { id: presetId } });
@@ -589,6 +595,7 @@ it.each(['consented', 'unreported', 'edited-after-admission', 'interrupted', 'co
             releaseInterruptedBootstrap.resolve();
             await Promise.all([worker.stop(), competingWorker?.stop()]);
             if (guestHome) await rm(guestHome, { recursive: true, force: true });
+            writerSelection.enabled = false;
         }
     },
 );

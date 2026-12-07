@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, computeContentPublicKeyFingerprint, isPlainMachineDataKeyMarker, machineStoredContentMatchesAccountMode, openEncryptedDataKeyEnvelopeV1, signAccountContentKeyBindingV1, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { decryptWithDataKey } from '../../../../../cli/src/api/encryption';
@@ -23,6 +23,11 @@ import {
     issueHostedPresetControllerJobCapabilityInTx,
     readHostedPresetAutomationRunJobsInTx,
 } from './hostedPresetController';
+
+const pqc = vi.hoisted(() => ({ enabled: false }));
+vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({
+    get pqcWriterActivationEnabled() { return pqc.enabled; },
+}));
 
 function createHostedPresetWorkflowTemplate(params: Readonly<{
     homeId: string;
@@ -274,12 +279,22 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
             installationId: enrolled.installationId,
             alreadyEnrolled: true,
         });
-        await expect(inTx(tx => enrollHostedPresetSandboxInTx(tx, {
+        const differentKey = tweetnacl.sign.keyPair().publicKey;
+        const replayWithDifferentKey = () => inTx(tx => enrollHostedPresetSandboxInTx(tx, {
             job,
             managedId: acquireFirst.machine.id,
             nativeResource: { contributionRef: { pluginId: 'happier.machine.hosted', localId: 'sandbox' }, schemaVersion: 1, value: { vmId: 'vm-1' } },
-            installationPublicKey: tweetnacl.sign.keyPair().publicKey,
-        }))).rejects.toMatchObject({ code: 'enrollment_retired' });
+            installationPublicKey: differentKey,
+        }));
+        await expect(replayWithDifferentKey()).resolves.toEqual(enrolledReplay);
+        const retainedGuest = await db.machine.findUniqueOrThrow({ where: { id: enrolled.enrolledMachineId } });
+        expect(Buffer.from(retainedGuest.installationPublicKey!)).toEqual(Buffer.from(sandboxKeys.publicKey));
+        pqc.enabled = true;
+        try {
+            await expect(replayWithDifferentKey()).rejects.toMatchObject({ code: 'enrollment_retired' });
+        } finally {
+            pqc.enabled = false;
+        }
 
         // 6. Bind the enrolled sandbox directly to the waiting Automation Run.
         const bound = await inTx(tx => bindHostedPresetSandboxToAutomationRunInTx(tx, {
