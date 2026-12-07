@@ -94,12 +94,18 @@ async function fixture(endpoint: string, { storageMode = 'e2ee', bearerToken = t
     target: { kind: 'account', ref: account }, authenticationModeId: 'endpoint',
     revisionSemantics: 'revisioned', credentialRevision, configurationRevision, configurationContent,
   });
+  let configurationMalformed = false;
+  const malformedConfigurationRevision = 'configuration-malformed';
+  const malformedConfigurationContent = seal('configuration', { values: { endpoint }, secretValues: { bearerToken } });
   const owner = createQualifiedConnectedAccountEstablishedRuntimeOwner({
     reloadController: { acquireRuntimeRegistry: async () => ({ registry, release: async () => {} }), isRuntimeRegistryCurrent: () => true },
     credentials: { token: 'home-bearer', encryption: storageMode === 'e2ee' ? encryption : null },
     getAccountEncryptionMode: async () => storageMode,
-    readCredential: async ({ ref }) => ref.accountId === account.accountId ? credential : null,
-    readConfiguration: async ({ target }) => target.ref.accountId === account.accountId ? configuration : null,
+    readCredential: async ({ ref }) => ref.accountId !== account.accountId ? null : configurationMalformed
+      ? { ...credential, configurationRevision: malformedConfigurationRevision } : credential,
+    readConfiguration: async ({ target }) => target.ref.accountId !== account.accountId ? null : configurationMalformed
+      ? { ...configuration, configurationRevision: malformedConfigurationRevision, configurationContent: malformedConfigurationContent }
+      : configuration,
     configuration: { read: async () => null, secrets: {
       admit: async references => {
         if (!useSavedSecret || !references.includes(savedSecretRef)) return;
@@ -116,6 +122,10 @@ async function fixture(endpoint: string, { storageMode = 'e2ee', bearerToken = t
   return {
     profile, recover, configurationContent, owner, encryption,
     setSavedSecretAvailable: (available: boolean) => { savedSecretAvailable = available; },
+    setConfigurationMalformed: (malformed: boolean) => {
+      configurationMalformed = malformed;
+      return malformed ? { ...profile, configurationRevision: malformedConfigurationRevision } : profile;
+    },
     invoke: (requested = profile) => invokeQuota({ runtime: owner, profile: requested, fetchTimeoutMs: null,
       now: () => observedAtMs, beforeInvoke: () => 'basis-unchanged', assertProviderCallAllowed() {},
       recoverUnauthorized: recover, onTimeout() {},
@@ -175,6 +185,7 @@ describe('configured HTTP quota through the qualified operation', () => {
   it.each([
     ['withdrawn consent', 'quota_refresh_consent_required'],
     ['revoked Saved Secret', 'connected_account_configuration_secret_unavailable'],
+    ['configuration without secretRefs', 'connected_account_configuration_invalid'],
   ] as const)('settles an addressed E2EE refresh with %s and recovers on the next request', async (refusal, code) => {
     let now = observedAtMs;
     let consented = true;
@@ -183,11 +194,12 @@ describe('configured HTTP quota through the qualified operation', () => {
       calls.push(request.headers.authorization);
       response.end(JSON.stringify({ ...sample, observedAtMs: now }));
     });
-    const { profile, invoke, owner, encryption, setSavedSecretAvailable } = await fixture(`${origin}${endpointPath}`, { useSavedSecret: true });
+    const { profile, invoke, owner, encryption, setSavedSecretAvailable, setConfigurationMalformed } = await fixture(`${origin}${endpointPath}`, { useSavedSecret: true });
     const { result } = await invoke();
     if (!result) throw new Error('Expected retained provider usage');
     const initial = buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota({ profile, quota: result, staleAfterMs: 120_000 });
     let snapshot = initial;
+    let listedProfile = profile;
     let status: 'ok' | 'unavailable' | 'estimated' | 'error' = 'ok';
     let refreshRequestedAt: number | undefined;
     const writes: unknown[] = [];
@@ -219,7 +231,7 @@ describe('configured HTTP quota through the qualified operation', () => {
         getConnectedServiceQuotaSnapshotSealed: async () => null, getConnectedServiceCredentialSealed: async () => null },
       qualifiedConnectedAccountRuntime: {
         resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: owner,
-        listScheduledAccounts: async () => [profile],
+        listScheduledAccounts: async () => [listedProfile],
         resolveAccountStatusConsent: async () => ({ service: account.service, accountScoped: true, agents: [],
           consent: { notice: 'Reads usage from the configured endpoint.', learnMoreUrl: 'https://quota.example/usage' } }),
         readQuota: async ({ ref }) => ({
@@ -249,14 +261,15 @@ describe('configured HTTP quota through the qualified operation', () => {
     };
     await tick();
     if (refusal === 'withdrawn consent') consented = false;
-    else setSavedSecretAvailable(false);
+    if (refusal === 'revoked Saved Secret') setSavedSecretAvailable(false);
+    if (refusal === 'configuration without secretRefs') listedProfile = setConfigurationMalformed(true);
     requestRefresh();
     await tick();
 
     expect(calls).toEqual([`Bearer ${token}`]);
     expect(refreshRequestedAt).toBeUndefined();
     expect(writes).toMatchObject([{ recordId: initial.recordId, expectedCredentialRevision: credentialRevision,
-      expectedConfigurationRevision: configurationRevision, status: 'error' }]);
+      expectedConfigurationRevision: listedProfile.configurationRevision, status: 'error' }]);
     expect(snapshot).toMatchObject({ state: 'error_last_known_good', meters: initial.meters,
       fetchedAtMs: initial.fetchedAtMs, observedAtMs: initial.observedAtMs,
       diagnostics: [{ kind: 'provider_http', code, observedAtMs: now }] });
@@ -266,6 +279,7 @@ describe('configured HTTP quota through the qualified operation', () => {
 
     consented = true;
     setSavedSecretAvailable(true);
+    listedProfile = setConfigurationMalformed(false);
     requestRefresh();
     await tick();
     expect(calls).toEqual([`Bearer ${token}`, `Bearer ${token}`]);

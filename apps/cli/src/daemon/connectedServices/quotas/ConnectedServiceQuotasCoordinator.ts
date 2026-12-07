@@ -10,7 +10,7 @@ import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionError
 import { canRetainUsageReadFailure } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { isUsageQuotaNotificationEnabled, UsageQuotaNotificationKindV1Schema, type UsageQuotaNotificationsV1 } from '@happier-dev/protocol/account/settings/usagePacingPreferencesV1';
 import type { ProviderAccountUsageUsageIdentityResolver } from '../accountUsage/hydration';
-import type { AcquiredConnectedAccountCompletionObservation } from '@happier-dev/cli-common/connectedAccounts';
+import { ConnectedAccountConfigurationError, type AcquiredConnectedAccountCompletionObservation } from '@happier-dev/cli-common/connectedAccounts';
 import type { ConnectedServiceRefreshCoordinator } from '../refresh/ConnectedServiceRefreshCoordinator';
 import type { ScheduledQualifiedAccountHealth } from '../refresh/ConnectedServiceRefreshCoordinator';
 import { logger } from '@/ui/logger';
@@ -4999,8 +4999,7 @@ export class ConnectedServiceQuotasCoordinator {
           return;
         }
         trace.reason = 'poll';
-        const invocation =
-          await this.invokeQualifiedAccountQuota({
+        const invocation = await this.invokeQualifiedAccountQuota({
             trace,
             accountStatus,
             signal: input.signal,
@@ -5011,11 +5010,17 @@ export class ConnectedServiceQuotasCoordinator {
             refreshAtResetForNotifications,
             profile, accountMode: input.accountMode, stageDaySummaries: stageProfileDaySummaries,
             ...(pendingRefresh ? { refreshRequestedAt } : {}),
-            ...(health?.due ? { scheduledHealth: { work: health, dispatched: () => { healthDispatched = true; } } } : {}),
+            // An addressed refresh can refuse before the quota leaf admits provider work.
+            ...(!pendingRefresh && health?.due ? { scheduledHealth: { work: health, dispatched: () => { healthDispatched = true; } } } : {}),
             previousSnapshot: existingSnapshot ? buildProviderAccountUsageSnapshotFromQualifiedQuotaRow({
               ref: profile.ref, quota: existingSnapshot,
             }) : initializedSource,
+          }).catch(async error => {
+            if (trace.providerOutcome !== null || !(error instanceof ConnectedAccountConfigurationError)
+              || !await settleRefreshRefusal(error.code)) throw error;
+            return null;
           });
+        if (refreshAdmissionRefused) return;
         if (invocation && invocation.basis.isCurrent() && invocation.result === null) {
           // The trusted invoker returns null only when the optional quota leaf is absent.
           nextProbeAt = null;
