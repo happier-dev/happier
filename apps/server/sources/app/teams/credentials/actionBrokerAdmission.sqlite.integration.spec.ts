@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { db } from '@/storage/db';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { logger } from '@/utils/logging/log';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { getMachineDaemonPresenceInventory } from '@/app/machines/machineDaemonPresence';
@@ -37,6 +38,7 @@ describe('finite Team Action single-use Home admission', () => {
                 brokerPresence: await presence(shared.custodian.id, broker.id) };
         };
         const openInput = { actorAccountId: shared.recipient.id, rootActionId: shared.consumer.actionId,
+            initiatorInstallation: { accountId: shared.recipient.id, installationId: shared.input.actionAdmission.installationId },
             authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: 'present_user', authTokenAuthenticationEvidence: [] }),
             request: { v: 3 as const, resourceId: shared.resource.id, initiatorMachineId: shared.machine.id,
                 consumer: shared.consumer, inputDigest: computeActionInputApprovalDigestV1(shared.consumer.actionId, {}) },
@@ -50,7 +52,13 @@ describe('finite Team Action single-use Home admission', () => {
             expect(warn).toHaveBeenCalledWith({ module: 'provider-broker-admission', operation: 'action_open',
                 reasonCode: 'broker_unavailable', refusalReason: 'initiator_presence_unavailable' });
         } finally { warn.mockRestore(); }
-        const opened = await openTeamCredentialActionBroker(openInput);
+        let resourceReads = 0;
+        const stop = observeSqliteRequests({ before: request => {
+            if (request.model === 'TeamCredentialResource' && request.action === 'findUnique') resourceReads++;
+        } });
+        const opened = await openTeamCredentialActionBroker(openInput).finally(stop);
+        // Preflight selects the Account cohort. Admission reads the resource once after fencing it.
+        expect(resourceReads).toBe(2);
         expect(opened).toMatchObject({ ok: true });
         if (!opened.ok) throw new Error('Positive admission failed');
         const admitInput = { authenticatedBrokerAccountId: shared.custodian.id,

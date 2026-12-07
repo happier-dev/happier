@@ -1,6 +1,10 @@
 import { SEATED_TEAM_ROLE_WHERE, resolveTeamMembershipContextsInTx, type TeamMembershipLifetimeContext } from "../memberships/effectiveMembership";
 import { requiresPaidTeamSeat } from '../memberships/teamGrowth';
-import { resolveTeamGroupMembershipsForAccountsInTx, type TeamGroupMembershipLifetimeContext } from "../groups/effectiveGroupMembership";
+import {
+    resolveTeamGroupMembershipContextsInTx,
+    resolveTeamGroupMembershipsForAccountsInTx,
+    type TeamGroupMembershipLifetimeContext,
+} from "../groups/effectiveGroupMembership";
 import type { Tx } from "@/storage/inTx";
 import type { TeamRole } from '@/storage/enums.generated';
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
@@ -186,6 +190,56 @@ export async function resolveTeamCredentialEntitlementsForResourceInTx(
         custodianMembership: membershipsByAccount.get(resource.custodianAccountId) ?? null,
         groupMemberships: groupsByAccount.get(accountId) ?? [],
     })]));
+}
+
+/** Read the exact current audience of several requested resource uses in one transaction. */
+export async function resolveTeamCredentialEntitlementsForResourcesInTx(
+    tx: Tx,
+    uses: readonly Readonly<{ resource: TeamCredentialEntitlementInput['resource']; accountId: string }>[],
+): Promise<readonly TeamCredentialEntitlementDecision[]> {
+    const teamAccountKey = (teamId: string, accountId: string) => JSON.stringify([teamId, accountId]);
+    const wantedMemberships = new Map<string, { teamId: string; accountId: string }>();
+    for (const { resource, accountId } of uses) {
+        for (const id of [accountId, resource.custodianAccountId]) {
+            wantedMemberships.set(teamAccountKey(resource.teamId, id), { teamId: resource.teamId, accountId: id });
+        }
+    }
+    const memberships = new Map<string, TeamMembershipLifetimeContext>();
+    for (const chunk of portableQueryChunks({ values: [...wantedMemberships.values()], bindingsPerValue: 2, fixedBindings: 1 })) {
+        const rows = await resolveTeamMembershipContextsInTx(tx, { where: { OR: [...chunk] } });
+        for (const row of rows) memberships.set(teamAccountKey(row.teamId, row.accountId), row);
+    }
+
+    const wantedGroups = new Map<string, { teamMembershipId: string; teamGroupId: string }>();
+    for (const { resource, accountId } of uses) {
+        const membership = memberships.get(teamAccountKey(resource.teamId, accountId));
+        if (!membership?.effective) continue;
+        for (const { teamGroupId } of resource.groupGrants) {
+            wantedGroups.set(JSON.stringify([membership.teamMembershipId, teamGroupId]), {
+                teamMembershipId: membership.teamMembershipId, teamGroupId,
+            });
+        }
+    }
+    const groups = new Map<string, TeamGroupMembershipLifetimeContext[]>();
+    for (const chunk of portableQueryChunks({ values: [...wantedGroups.values()], bindingsPerValue: 2, fixedBindings: 1 })) {
+        const rows = await resolveTeamGroupMembershipContextsInTx(tx, { where: { OR: [...chunk] } });
+        for (const row of rows) {
+            const key = teamAccountKey(row.teamId, row.accountId);
+            const matching = groups.get(key) ?? [];
+            matching.push(row);
+            groups.set(key, matching);
+        }
+    }
+
+    return uses.map(({ resource, accountId }) => {
+        const key = teamAccountKey(resource.teamId, accountId);
+        return projectTeamCredentialEntitlement({
+            resource,
+            membership: memberships.get(key) ?? null,
+            custodianMembership: memberships.get(teamAccountKey(resource.teamId, resource.custodianAccountId)) ?? null,
+            groupMemberships: groups.get(key) ?? [],
+        });
+    });
 }
 
 /** Resolve current database authority in the transaction that admits resource use. */

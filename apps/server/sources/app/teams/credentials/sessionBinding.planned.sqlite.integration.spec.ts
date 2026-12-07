@@ -1,5 +1,4 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import * as teamCredentialAccessOwner from "./resourceAccess";
 import { createPlannedSessionTeamCredentialFixture as fixture, createNativeSessionTeamCredentialFixture, TEST_AUTHENTICATION, TEST_TEAM_AUTHENTICATION } from "./sessionBinding.testkit";
 import { encodeSessionTeamCredentialSlotKeyV1 } from "@happier-dev/protocol/teams";
 import { SessionTeamCredentialBindingMetadataPatchV1Schema } from "@happier-dev/protocol/teams/credentials/sessionBindingV1";
@@ -10,7 +9,7 @@ import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { observePrismaReads } from '@/testkit/observePrismaReads';
-import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
+import { captureSqliteTransactionModes, observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 
 import {
@@ -884,6 +883,48 @@ describe("planned Session Team credential selection (SQLite)", () => {
         expect(after.ok && after.binding.submission).toBeUndefined();
     });
 
+    it('reads current Session ownership and resource standing as sets for a native census', async () => {
+        const f = await createNativeSessionTeamCredentialFixture();
+        const sibling = await db.session.create({ data: { accountId: f.creator.id,
+            tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+        const measureCensus = async () => {
+            const reads = { Session: 0, TeamCredentialResource: 0, TeamMembership: 0 };
+            const stop = observeSqliteRequests({ before: request => {
+                if (!request.action.startsWith('find')) return;
+                if (request.model === 'Session' || request.model === 'TeamCredentialResource'
+                    || request.model === 'TeamMembership') reads[request.model]++;
+            } });
+            const result = await inTx(tx => readQualifiedSessionTeamCredentialNativeDeliveriesForManagedMachineInTx(tx, {
+                accountId: f.custodian.id, request: { managedId: f.row.id }, authentication: TEST_AUTHENTICATION,
+            })).finally(stop);
+            if (!result.ok) throw new Error('Expected the current controller census');
+            return { reads, result };
+        };
+        let single: Awaited<ReturnType<typeof measureCensus>> | undefined;
+        for (const sessionId of [f.session.id, sibling.id]) {
+            await expect(inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, { sessionId, accountId: f.creator.id,
+                intents: [f.intent], authentication: TEST_AUTHENTICATION }))).resolves.toEqual({ ok: true });
+            const prepared = await inTx(tx => stampSessionTeamCredentialNativeDeliveryInTx(tx, { sessionId,
+                accountId: f.creator.id, response: f.sourceResponse, authentication: TEST_AUTHENTICATION }));
+            if (!prepared.ok) throw new Error('Expected prepared native source');
+            await expect(submitAndCompleteNativeDelivery({ sessionId, accountId: f.creator.id,
+                bindingKey: prepared.binding.safeFacet.bindingKey, expectedResourceRevision: f.credential.revision,
+                expectedSourceRevision: f.nativeSource.sourceRevision, expectedProviderTicket: f.nativeSource.providerTicket,
+                operation: 'install', requestId: crypto.randomUUID(), authentication: TEST_AUTHENTICATION,
+                outcome: 'confirmed' })).resolves.toEqual({ ok: true });
+            single ??= await measureCensus();
+        }
+        const pair = await measureCensus();
+        expect(single?.result.desiredBindings.map(row => row.sessionId)).toEqual([f.session.id]);
+        expect(new Set(pair.result.desiredBindings.map(row => row.sessionId))).toEqual(new Set([f.session.id, sibling.id]));
+        expect(pair.reads).toEqual(single?.reads);
+
+        await db.teamCredentialResource.update({ where: { id: f.credential.id }, data: { enabled: false } });
+        const withdrawn = await measureCensus();
+        expect(withdrawn.result.desiredBindings).toEqual([]);
+        expect(withdrawn.result.ownedBindings).toHaveLength(2);
+    });
+
     it('settles every unknown peer in a confirmed whole-policy release and permits its next install', async () => {
         const f = await createNativeSessionTeamCredentialFixture();
         const sibling = await db.session.create({ data: { accountId: f.creator.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
@@ -1258,13 +1299,17 @@ describe("planned Session Team credential selection (SQLite)", () => {
             data: { enabled: true },
         });
 
-        const admissions = vi.spyOn(teamCredentialAccessOwner, "resolveTeamCredentialEntitlementInTx");
+        let entitlementEvaluations = 0;
+        const stop = observeSqliteRequests({ before: request => {
+            if (request.model === 'TeamCredentialResource' && request.action === 'findUnique'
+                && request.args && typeof request.args === 'object' && 'select' in request.args
+                && request.args.select && typeof request.args.select === 'object'
+                && 'disclosureCeiling' in request.args.select) entitlementEvaluations++;
+        } });
         const result = await updateSessionMetadataEnvelopeTuple({
             ...mutation,
             teamVisibilityGrantConsent: { teamId: current.team.id },
-        });
-        const entitlementEvaluations = admissions.mock.calls.length;
-        admissions.mockRestore();
+        }).finally(stop);
         expect(result).toMatchObject({ ok: true });
         expect(entitlementEvaluations).toBe(mutation.teamCredentialBindings.length);
         await expect(db.sessionGrant.findUnique({
@@ -1545,11 +1590,15 @@ describe("planned Session Team credential selection (SQLite)", () => {
                 deliveryMode: "brokered" as const,
             }],
         };
-        const admissions = vi.spyOn(teamCredentialAccessOwner, "resolveTeamCredentialEntitlementInTx");
-        try {
-            await expect(updateSessionMetadataEnvelopeTuple(bind)).resolves.toMatchObject({ ok: true });
-            expect(admissions.mock.calls.length).toBe(bind.teamCredentialBindings.length);
-        } finally { admissions.mockRestore(); }
+        let entitlementEvaluations = 0;
+        const stop = observeSqliteRequests({ before: request => {
+            if (request.model === 'TeamCredentialResource' && request.action === 'findUnique'
+                && request.args && typeof request.args === 'object' && 'select' in request.args
+                && request.args.select && typeof request.args.select === 'object'
+                && 'disclosureCeiling' in request.args.select) entitlementEvaluations++;
+        } });
+        await expect(updateSessionMetadataEnvelopeTuple(bind).finally(stop)).resolves.toMatchObject({ ok: true });
+        expect(entitlementEvaluations).toBe(bind.teamCredentialBindings.length);
         await expect(db.sessionTeamCredentialBinding.findFirst({
             where: { sessionId: session.id },
         })).resolves.toMatchObject({

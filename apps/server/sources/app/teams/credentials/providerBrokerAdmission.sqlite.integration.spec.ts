@@ -111,11 +111,11 @@ import { writeQualifiedProviderAccountUsageRecord } from '@/app/api/routes/conne
 // Account and Session authority once, in its deciding transaction.
 async function observeAdmission<T>(
     operation: () => Promise<T>,
-    expectedReads: { account: number; session: number; transactions?: number } = { account: 1, session: 1 },
+    expectedReads: { account: number; session: number; transactions?: number; credentialResource?: number; sessionContext?: number } = { account: 1, session: 1 },
     mode: 'write' | 'read' = 'write',
 ): Promise<T> {
     const writer = Reflect.get(Reflect.get(db, '_requestHandler'), 'client');
-    const reads = { account: 0, session: 0 };
+    const reads = { account: 0, session: 0, credentialResource: 0, sessionContext: 0 };
     const transactions = new Set<string>();
     const stop = observeSqliteRequests({ before: request => {
         if (request.transactionId === undefined || (request.client === writer ? 'write' : 'read') !== mode) return;
@@ -124,10 +124,14 @@ async function observeAdmission<T>(
             || !('select' in request.args) || !request.args.select || typeof request.args.select !== 'object') return;
         if (request.model === 'Account' && 'tokenEpoch' in request.args.select) reads.account += 1;
         if (request.model === 'Session' && 'latestTurnStatus' in request.args.select) reads.session += 1;
+        if (request.model === 'Session' && 'primaryTeamId' in request.args.select) reads.sessionContext += 1;
+        if (request.model === 'TeamCredentialResource') reads.credentialResource += 1;
     } });
     try {
         const result = await operation();
-        expect(reads).toEqual({ account: expectedReads.account, session: expectedReads.session });
+        expect(reads).toMatchObject({ account: expectedReads.account, session: expectedReads.session });
+        if (expectedReads.credentialResource !== undefined) expect(reads.credentialResource).toBe(expectedReads.credentialResource);
+        if (expectedReads.sessionContext !== undefined) expect(reads.sessionContext).toBe(expectedReads.sessionContext);
         if (expectedReads.transactions !== undefined) expect(transactions.size).toBe(expectedReads.transactions);
         return result;
     } finally { stop(); }
@@ -5143,7 +5147,7 @@ describe('Team credential Provider broker admission', () => {
         await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
         const opened = await observeAdmission(() =>
             fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION }),
-        { account: 1, session: 1, transactions: 2 });
+        { account: 1, session: 1, transactions: 2, credentialResource: 2, sessionContext: 1 });
         if (!opened.ok) throw new Error(`expected the broker open to succeed: ${opened.reasonCode}`);
         expect(opened.authority.payload).not.toHaveProperty('modelId');
 

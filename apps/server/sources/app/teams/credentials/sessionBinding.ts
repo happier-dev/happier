@@ -20,6 +20,7 @@ import { type TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 import type { RequiredSessionTeamCredentialV1, SessionTeamCredentialBindingConsequenceV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import type { Tx } from "@/storage/inTx";
+import type { Prisma } from "@prisma/client";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
@@ -38,7 +39,12 @@ import {
     admitTeamCredentialBrokerPoolForBrokeredUseInTx,
     type TeamCredentialBrokerPlacementSelection,
 } from "./brokerPlacementResolver";
-import { resolveTeamCredentialEntitlementInTx, type TeamCredentialEntitlementDecision } from "./resourceAccess";
+import {
+    resolveTeamCredentialEntitlementForResourceInTx,
+    resolveTeamCredentialEntitlementsForResourcesInTx,
+    TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT,
+    type TeamCredentialEntitlementDecision,
+} from "./resourceAccess";
 import { resolveTeamCredentialResourceSourceInTx, type TeamCredentialResourceSourceResolution } from "./resourceSourceResolver";
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { publishNativeCredentialPolicyChangesInTx } from './nativePolicyChanges';
@@ -59,13 +65,25 @@ function persistedSlotKind(slot: SessionTeamCredentialSlotV1, deliveryMode: Team
     return `${slot.kind}:${deliveryMode}`;
 }
 
-async function admitSessionBindingOwnerInTx(tx: Tx, input: Readonly<{ sessionId: string; accountId: string }>) {
-    const session = await tx.session.findUnique({
-        where: { id: input.sessionId }, select: { accountId: true, primaryTeamId: true },
-    });
+const SESSION_CREDENTIAL_OWNER_SELECT = { id: true, accountId: true, primaryTeamId: true } as const;
+
+type SessionCredentialOwnerRow = Readonly<{ id: string; accountId: string; primaryTeamId: string | null }>;
+
+function admitSessionBindingOwner(accountId: string, session: SessionCredentialOwnerRow | null) {
     if (!session) return { ok: false, reason: 'session_missing' } as const;
-    if (session.accountId !== input.accountId) return { ok: false, reason: 'session_owner_mismatch' } as const;
+    if (session.accountId !== accountId) return { ok: false, reason: 'session_owner_mismatch' } as const;
     return { ok: true, primaryTeamId: session.primaryTeamId } as const;
+}
+
+async function admitSessionBindingOwnerInTx(
+    tx: Tx,
+    input: Readonly<{ sessionId: string; accountId: string }>,
+    observedSession?: SessionCredentialOwnerRow,
+) {
+    const session = observedSession?.id === input.sessionId ? observedSession : await tx.session.findUnique({
+        where: { id: input.sessionId }, select: SESSION_CREDENTIAL_OWNER_SELECT,
+    });
+    return admitSessionBindingOwner(input.accountId, session);
 }
 
 function existingSessionCredentialPolicy(tx: Tx, sessionId: string, primaryTeamId: string | null): SessionTeamCredentialPolicyContext {
@@ -536,16 +554,43 @@ export async function validateSessionTeamCredentialNativeCensusInTx(tx: Tx, inpu
             || currentTarget.guest.installationId !== anchor.safeFacet.guestInstallationId)) {
         return rowFree ? { ok: true, desiredBindings: [], ownedBindings } : { ok: false, code: 'resource_changed' };
     }
+    const candidates = ownedBindings.filter(row => row.providerModelSelection.executionMachineId === currentTarget.guest.machineId
+        && row.safeFacet.controllerInstallationId === currentTarget.machine.controllerInstallationId
+        && row.safeFacet.guestInstallationId === currentTarget.guest.installationId
+        && row.custodianAccountId === currentTarget.machine.custodianAccountId
+        && !(input.request.operation === 'release' && row === target));
+    if (candidates.length === 0) return { ok: true, desiredBindings: [], ownedBindings };
+    if (!await isServerFeatureEnabledForHome("teams.credentialResources", { tx })) {
+        return target && candidates.includes(target) ? { ok: false, code: 'resource_changed' } : { ok: true, desiredBindings: [], ownedBindings };
+    }
+
+    const sessions = new Map<string, SessionCredentialOwnerRow>();
+    for (const chunk of portableQueryChunks({
+        values: [...new Set(candidates.map(row => row.sessionId))], bindingsPerValue: 1, fixedBindings: 1,
+    })) {
+        const rows = await tx.session.findMany({ where: { id: { in: [...chunk] } }, select: SESSION_CREDENTIAL_OWNER_SELECT });
+        for (const row of rows) sessions.set(row.id, row);
+    }
+    const resources = new Map<string, SessionCredentialResourceRow>();
+    for (const chunk of portableQueryChunks({
+        values: [...new Set(candidates.map(row => row.resourceId))], bindingsPerValue: 1, fixedBindings: 1,
+    })) {
+        const rows = await tx.teamCredentialResource.findMany({ where: { id: { in: [...chunk] } }, select: sessionCredentialResourceSelect() });
+        for (const row of rows) resources.set(row.id, row);
+    }
+    const uses = candidates.flatMap(row => {
+        const session = admitSessionBindingOwner(row.accountId, sessions.get(row.sessionId) ?? null);
+        const resource = resources.get(row.resourceId);
+        return session.ok && resource ? [{ row, resource, accountId: row.accountId, primaryTeamId: session.primaryTeamId }] : [];
+    });
+    if (target && candidates.includes(target) && !uses.some(use => use.row === target)) return { ok: false, code: 'resource_changed' };
+    const entitlements = await resolveTeamCredentialEntitlementsForResourcesInTx(tx, uses);
     const desiredBindings: SessionTeamCredentialNativeSelectionBinding[] = [];
-    for (const row of ownedBindings) {
-        if (row.providerModelSelection.executionMachineId !== currentTarget.guest.machineId
-            || row.safeFacet.controllerInstallationId !== currentTarget.machine.controllerInstallationId
-            || row.safeFacet.guestInstallationId !== currentTarget.guest.installationId
-            || row.custodianAccountId !== currentTarget.machine.custodianAccountId) continue;
-        if (input.request.operation === 'release' && row === target) continue;
-        const current = await validateExistingSessionTeamCredentialResourceInTx(tx, { sessionId: row.sessionId,
-            accountId: row.accountId, resourceId: row.resourceId, expectedResourceRevision: row.resourceRevision,
-            deliveryMode: 'vendor-native', authentication: input.authentication });
+    for (const [index, { row, resource, accountId, primaryTeamId }] of uses.entries()) {
+        const current = await validateLoadedSessionTeamCredentialResourceInTx(tx, { accountId, resourceId: row.resourceId,
+            expectedResourceRevision: row.resourceRevision, deliveryMode: 'vendor-native',
+            policy: existingSessionCredentialPolicy(tx, row.sessionId, primaryTeamId), authentication: input.authentication,
+        }, resource, entitlements[index]!);
         if (current.ok) desiredBindings.push(row);
         else if (row === target) return { ok: false, code: 'resource_changed' };
         // Withdrawn use does not authorize materialization, but its descriptor
@@ -844,6 +889,16 @@ async function validateSessionTeamCredentialResourceForContextInTx(
     return validateAdmittedSessionTeamCredentialResourceInTx(tx, input);
 }
 
+function sessionCredentialResourceSelect() {
+    return {
+        ...TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT,
+        sessionUsePolicy: true, sourceBindingJson: true, requestPolicyJson: true, brokerMachineId: true, brokerPoolId: true,
+        team: { select: { ...TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT.team.select, authenticationPolicy: true } },
+    } as const satisfies Prisma.TeamCredentialResourceSelect;
+}
+
+type SessionCredentialResourceRow = Prisma.TeamCredentialResourceGetPayload<{ select: ReturnType<typeof sessionCredentialResourceSelect> }>;
+
 async function validateAdmittedSessionTeamCredentialResourceInTx(
     tx: Tx,
     input: Readonly<{
@@ -862,16 +917,21 @@ async function validateAdmittedSessionTeamCredentialResourceInTx(
 ): Promise<SessionTeamCredentialResourceValidationResult> {
     const resource = await tx.teamCredentialResource.findUnique({
         where: { id: input.resourceId },
-        select: {
-            id: true, teamId: true, custodianAccountId: true, revision: true,
-            sessionUsePolicy: true, sourceBindingJson: true, requestPolicyJson: true, brokerMachineId: true, brokerPoolId: true,
-            team: { select: { authenticationPolicy: true } },
-        },
+        select: sessionCredentialResourceSelect(),
     });
     // An unknown id and a resource this caller is not entitled to answer
     // alike, as the entitlement owner does, so no refusal reveals existence.
     if (!resource) return { ok: false, reason: "access_removed" };
-    const entitlement = await resolveTeamCredentialEntitlementInTx(tx, { resourceId: resource.id, accountId: input.accountId });
+    const entitlement = await resolveTeamCredentialEntitlementForResourceInTx(tx, { resource, accountId: input.accountId });
+    return validateLoadedSessionTeamCredentialResourceInTx(tx, input, resource, entitlement);
+}
+
+async function validateLoadedSessionTeamCredentialResourceInTx(
+    tx: Tx,
+    input: Parameters<typeof validateAdmittedSessionTeamCredentialResourceInTx>[1],
+    resource: SessionCredentialResourceRow,
+    entitlement: TeamCredentialEntitlementDecision,
+): Promise<SessionTeamCredentialResourceValidationResult> {
     if (!entitlement.ok) return entitlement;
     if (input.deliveryMode === "brokered" && !entitlement.mayBroker) return { ok: false, reason: "access_removed" };
     if (input.deliveryMode === "direct" && !entitlement.mayReceiveDirect) return { ok: false, reason: "access_removed" };
@@ -1123,8 +1183,9 @@ export async function validateExistingSessionTeamCredentialResourceInTx(
         deliveryMode: TeamCredentialRouteV1;
         authentication: SessionAccessAuthentication;
     }>,
+    observedSession?: SessionCredentialOwnerRow,
 ): Promise<SessionTeamCredentialResourceValidationResult> {
-    const session = await admitSessionBindingOwnerInTx(tx, input);
+    const session = await admitSessionBindingOwnerInTx(tx, input, observedSession);
     if (!session.ok) return session;
     return validateSessionTeamCredentialResourceForContextInTx(tx, {
         ...input,
@@ -1219,6 +1280,7 @@ export async function admitSessionTeamCredentialBindingInTx(
          * admitted; Team sign-in policy changes apply to new admissions only. */
         qualifiedAtAdmission?: true;
     }>,
+    observedSession?: SessionCredentialOwnerRow,
 ): Promise<SessionTeamCredentialAdmissionResult> {
     const binding = await readSessionTeamCredentialBindingInTx(tx, input);
     if (!binding) return { ok: false, reason: "binding_missing" };
@@ -1236,7 +1298,7 @@ export async function admitSessionTeamCredentialBindingInTx(
         ...(input.qualifiedAtAdmission ? { qualifiedAtAdmission: true as const } : {}),
         deliveryMode: binding.deliveryMode,
         authentication: input.authentication,
-    });
+    }, observedSession);
 }
 
 export type ExecutionRunCredentialContext = Readonly<{
@@ -1290,6 +1352,7 @@ export async function admitTeamCredentialOperationBindingInTx(
          * admitted; Team sign-in policy changes apply to new admissions only. */
         qualifiedAtAdmission?: true;
     }>,
+    observedSession?: SessionCredentialOwnerRow,
 ): Promise<SessionTeamCredentialAdmissionResult> {
     const placement = {
         ...(input.expectedResourceRevision !== undefined
@@ -1310,7 +1373,7 @@ export async function admitTeamCredentialOperationBindingInTx(
                 deliveryMode: input.deliveryMode,
                 authentication: input.authentication,
                 ...placement,
-            });
+            }, observedSession);
         }
         return await admitSessionTeamCredentialBindingInTx(tx, {
             sessionId: input.consumer.sessionId,
@@ -1319,7 +1382,7 @@ export async function admitTeamCredentialOperationBindingInTx(
             deliveryMode: input.deliveryMode,
             authentication: input.authentication,
             ...placement,
-        });
+        }, observedSession);
     }
     const run = input.consumer.kind === "execution_run" ? input.consumer : null;
     let primaryTeamId = run?.workflowTeamId ?? null;
@@ -1341,7 +1404,7 @@ export async function admitTeamCredentialOperationBindingInTx(
             ...placement,
             deliveryMode: input.deliveryMode,
             authentication: input.authentication,
-        });
+        }, observedSession);
     }
     return await validatePlannedSessionTeamCredentialResourceInTx(tx, {
         accountId: input.accountId,

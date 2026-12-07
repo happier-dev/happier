@@ -515,7 +515,8 @@ async function authorizeTeamCredentialProviderBrokerOpenDurableInTx(
         ...establishedPlacement,
         deliveryMode: 'brokered',
         authentication: input.authentication,
-    });
+    }, admissionSessionId && consumerAdmission.session
+        ? { id: admissionSessionId, ...consumerAdmission.session } : undefined);
     if (!admitted.ok) {
         if (admitted.reason === 'resource_changed') {
             return resourceChanged('binding_resource_revision_mismatch',

@@ -1,4 +1,5 @@
 import type { Tx } from "@/storage/inTx";
+import type { Prisma } from "@prisma/client";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import {
     AccountStatus,
@@ -117,7 +118,7 @@ export async function resolveTeamGroupMembershipsForAccountsInTx(
         // Two Team predicates, optional resource equality, and Prisma's OFFSET bind.
         fixedBindings: params.credentialResourceId ? 4 : 3,
     })) {
-        const memberships = await tx.teamGroupMembership.findMany({
+        contexts.push(...await resolveTeamGroupMembershipContextsInTx(tx, {
             where: {
                 teamMembership: { teamId: params.teamId, accountId: { in: [...accountIds] } },
                 group: {
@@ -125,21 +126,29 @@ export async function resolveTeamGroupMembershipsForAccountsInTx(
                     ...(params.credentialResourceId ? { credentialGrants: { some: { resourceId: params.credentialResourceId } } } : {}),
                 },
             },
-            select: {
-                nativeContribution: true, sessionAccessStartsAt: true,
-                group: { select: { id: true, teamId: true, archivedAt: true } },
-                teamMembership: {
-                    select: { id: true, accountId: true, status: true, account: { select: { status: true } }, team: { select: { archivedAt: true } } },
-                },
-            },
-        });
-        for (const row of memberships) {
-            contexts.push(projectTeamGroupMembershipLifetime({
-                ...row, membership: row.teamMembership, accountId: row.teamMembership.accountId,
-            }));
-        }
+        }));
     }
     return contexts;
+}
+
+/** Load current Group membership lifetimes for an exact, transaction-scoped audience. */
+export async function resolveTeamGroupMembershipContextsInTx(
+    tx: Tx,
+    input: Readonly<{ where: Prisma.TeamGroupMembershipWhereInput }>,
+): Promise<readonly TeamGroupMembershipLifetimeContext[]> {
+    const rows = await tx.teamGroupMembership.findMany({
+        where: input.where,
+        select: {
+            nativeContribution: true, sessionAccessStartsAt: true,
+            group: { select: { id: true, teamId: true, archivedAt: true } },
+            teamMembership: {
+                select: { id: true, accountId: true, status: true, account: { select: { status: true } }, team: { select: { archivedAt: true } } },
+            },
+        },
+    });
+    return rows.map(row => projectTeamGroupMembershipLifetime({
+        ...row, membership: row.teamMembership, accountId: row.teamMembership.accountId,
+    }));
 }
 
 function projectTeamGroupMembershipLifetime(input: Readonly<{
