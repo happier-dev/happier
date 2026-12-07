@@ -515,7 +515,6 @@ const RESULT_REQUIRED_BLOCKING_ACTION_IDS = [
   'account.password.remove',
   'account.email.change.request',
   'account.apiTokens.create',
-  'account.apiTokens.list',
   'account.apiTokens.update',
   'account.apiTokens.revoke',
   'account.apiTokens.revokeAll',
@@ -639,6 +638,8 @@ const RESULT_REQUIRED_DEFERRED_ACTION_IDS = [
 ];
 
 const RESULT_NONE_DEFERRED_ACTION_IDS = [
+  // Read-only token inventory with a strict summary output (3102423a692).
+  'account.apiTokens.list',
   // Session-access reads, now that their declared family is projected into the
   // canonical id list. Their classification is the Session-access owner's.
   'session.access.grants.list',
@@ -1506,7 +1507,8 @@ describe('Action Spec Registry', () => {
           && !isHumanSecretApiExcludedActionId(spec.id)
           && (!isRuntimeActionIdV1(spec.id) || isRuntimeActionExecutorReal(spec.id))
           && !['computer.secret.fill', 'plugins.settings.secret.bind', 'plugins.settings.secret.unbind', 'plugins.settings.secret.delete',
-            'plugin.webhook.delivery.movePending', 'account.apiTokens.list', 'plugins.install'].includes(spec.id)
+            'plugin.webhook.delivery.movePending', 'account.apiTokens.list', 'account.signIns.list', 'account.signIns.revoke',
+            'account.signIns.revokeLegacy', 'plugins.install'].includes(spec.id)
           && (spec.requiredAuthority === 'account_automation'
             || ['approval.request.decide', 'session.permission.respond', 'session.user_action.answer'].includes(spec.id)),
       );
