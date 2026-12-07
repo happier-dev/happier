@@ -23,6 +23,8 @@ const protectedData = /\.(?:log|jsonl|sqlite[0-9]?|db|pem|key|p12|pfx)(?:$|[-/])
 const protectedSessionFile = /(?:^|[/. _-])(?:agent|session|codex|claude)[-_. ]+(?:transcripts?|logs?|rollouts?)\.[^/]+$/iu;
 const protectedScratchName = /(?:^|[/. _-])(?:sessions?|transcripts?|rollouts?|logs?|credentials?|passwords?|secrets?)(?=$|[/. _-])/iu;
 const ignoredBuildOutput = /(?:^|\/)(?:node_modules|dist|build|web-build)\/|^(?:packages\/iroh-native\/rust\/target|\.happier-tooling-pin)\//u;
+const installedDependency = /(?:^|\/)node_modules\//u;
+const pnpmTaskJournal = /(?:^|\/)node_modules\/\.pnpm-task-run-state-v1\/[a-f0-9]{64}\.[a-f0-9]+-[0-9]+-[0-9]+\.jsonl$/u;
 const scratchEvidence = /\.(?:md|txt|patch|diff)$/iu;
 const protectedName = path => protectedConfig.test(path) || protectedData.test(path) || protectedSessionFile.test(path);
 
@@ -31,6 +33,16 @@ async function observeDirectory(path) {
     if (error.code !== 'ENOENT') throw error;
     return null;
   });
+}
+
+async function isReproducibleIgnoredDependency(path, main, file) {
+  if (!installedDependency.test(file)) return false;
+  const entry = await observeDirectory(join(path, file));
+  if (!entry?.isFile()) return false;
+  if (pnpmTaskJournal.test(file)) return true;
+  if (entry.nlink < 2) return false;
+  const retained = await observeDirectory(join(main, file));
+  return retained?.isFile() && entry.dev === retained.dev && entry.ino === retained.ino;
 }
 
 async function ensureLocalDirectory(path) {
@@ -209,7 +221,9 @@ async function closeReleasedWorktree({ record, git, gitBytes, gitEnv, main, comm
     for (const ignored of [false, true]) {
       for await (const file of untrackedPaths(path, gitEnv, ignored)) {
         const protectedScratch = protectedScratchName.test(file);
-        if (!protectedName(file)) {
+        if (protectedName(file)) {
+          if (ignored && await isReproducibleIgnoredDependency(path, main, file)) continue;
+        } else {
           if (ignored && ignoredBuildOutput.test(file) && !file.endsWith('/') && !protectedScratch) continue;
           if (file.startsWith(scratchPrefix) && scratchEvidence.test(file) && !protectedScratch) {
             const info = await lstat(join(path, file));

@@ -177,10 +177,13 @@ Closeout keeps the HEAD, tracked changes and staged changes in the Git common
 directory's `p03-lane-archives/`. It can copy ordinary Markdown and text
 evidence or patches from the released checkout's `.project/tmp/`.
 Clean tracked fixtures are reproducible from HEAD. Closeout discards ignored
-dependency and build outputs in recognized locations. Untracked or changed
-protected files, unclassified content, mounts and unavailable handle observations
-hold the checkout for the lane owner. `list` omits trees already removed from
-Git's worktree list, and `sweep` clears their registry entries.
+dependency and build outputs in recognized locations. For protected-looking
+names under ignored `node_modules`, only generated pnpm task journals and
+files that share an inode with the corresponding controller dependency are
+eligible. Untracked or changed protected files, unclassified content, mounts
+and unavailable handle observations hold the checkout for the lane owner.
+`list` omits trees already removed from Git's worktree list, and `sweep` clears
+their registry entries.
 
 ### Primary workload standby preparation (0.3 development)
 

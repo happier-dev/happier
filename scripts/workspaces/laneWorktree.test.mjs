@@ -1,7 +1,7 @@
 // @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
+import { link, mkdtemp, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -135,6 +135,29 @@ test('full checkout closeout accepts clean tracked fixtures and ignored build ou
   await writeFile(protectedFile, 'tracked fixture only\n');
   assert.equal((await run('remove', item.path)).lane, item.lane);
   assert.deepEqual(await run('list'), []);
+});
+
+test('closeout accepts shared dependency fixtures and generated task state but holds private data', async (t) => {
+  const repo = await fixture(t);
+  await writeFile(join(repo.repo, '.gitignore'), 'node_modules/\n');
+  repo.git('add', '--', '.gitignore');
+  repo.git('-c', 'user.name=Lane Fixture', '-c', 'user.email=lane-fixture@example.invalid', 'commit', '-qm', 'dependency fixture');
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {}, isInUse: async () => false });
+  const item = await run('create', 'LANE-DEPENDENCIES');
+  const sharedFixture = 'node_modules/.pnpm/example@1.0.0/node_modules/example/sample.key';
+  await mkdir(dirname(join(repo.repo, sharedFixture)), { recursive: true });
+  await mkdir(dirname(join(item.path, sharedFixture)), { recursive: true });
+  await writeFile(join(repo.repo, sharedFixture), 'dependency fixture\n');
+  await link(join(repo.repo, sharedFixture), join(item.path, sharedFixture));
+  const taskState = join(item.path, 'node_modules', '.pnpm-task-run-state-v1');
+  await mkdir(taskState);
+  await writeFile(join(taskState, `${'a'.repeat(64)}.a1-123-0.jsonl`), '{}\n');
+  const privateData = join(taskState, 'session.jsonl');
+  await writeFile(privateData, '{}\n');
+  await assert.rejects(run('remove', item.path), /protected or unclassified content/u);
+  await rm(privateData);
+  assert.equal((await run('remove', item.path)).lane, item.lane);
+  assert.equal(await readFile(join(repo.repo, sharedFixture), 'utf8'), 'dependency fixture\n');
 });
 
 test('list and sweep reconcile lanes already closed outside the registry', async (t) => {
