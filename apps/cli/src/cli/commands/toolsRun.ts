@@ -7,46 +7,17 @@ import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionE
 
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { isShellBridgeAgentMarkerV1 } from '@/cli/actions/shellBridgeActionSurface';
+import {
+  createCodeModeBroker,
+  runCodeModeInProcess,
+  ScriptToolRefusal,
+  type ScriptToolCallRecord,
+  type ScriptToolConnection,
+  type ScriptToolOperation,
+  type ScriptToolResult,
+} from '@/codeMode/runCodeModeBroker';
 
-export type ScriptToolOperation = 'search' | 'describe' | 'call';
-export type ScriptToolResult =
-  | Readonly<{ ok: true; result: unknown }>
-  | Readonly<{ ok: false; errorCode: string; error: string; failureCause?: ActionFailureCauseV1 }>;
-
-export type ScriptToolConnection = Readonly<{
-  execute: (operation: ScriptToolOperation, input: Record<string, unknown>, signal: AbortSignal) => Promise<ScriptToolResult>;
-  close: () => void | Promise<void>;
-}>;
-
-class ScriptToolRefusal extends Error {
-  readonly code: string;
-  readonly failureCause?: ActionFailureCauseV1;
-  constructor(result: Extract<ScriptToolResult, { ok: false }>) {
-    super(result.error);
-    this.code = result.errorCode;
-    this.failureCause = result.failureCause;
-  }
-}
-
-function actionProxy(invoke: (id: string, args: unknown) => Promise<unknown>, path: readonly string[] = []): unknown {
-  return new Proxy((args: unknown = {}) => invoke(path.join('.'), args), {
-    get: (_target, key) => typeof key === 'string' && key !== 'then' ? actionProxy(invoke, [...path, key]) : undefined,
-  });
-}
-
-function mcpProxy(invoke: (source: string, tool: string, args: unknown) => Promise<unknown>): unknown {
-  return new Proxy(Object.create(null) as Record<string, unknown>, {
-    get: (_target, source) => typeof source === 'string' && source !== 'then'
-      ? new Proxy(Object.create(null) as Record<string, unknown>, {
-        get: (_server, tool) => typeof tool === 'string' && tool !== 'then'
-          ? (args: unknown = {}) => invoke(source, tool, args) : undefined,
-      }) : undefined,
-  });
-}
-
-const AsyncFunction = Object.getPrototypeOf(async () => undefined).constructor as new (
-  ...args: string[]
-) => (...parameters: unknown[]) => Promise<unknown>;
+export type { ScriptToolConnection, ScriptToolOperation, ScriptToolResult };
 
 /** Runs only inside the explicit CLI invocation. The Session host handles tool admission over MCP. */
 export async function runToolsScript(params: Readonly<{
@@ -60,7 +31,7 @@ export async function runToolsScript(params: Readonly<{
   process.once('SIGINT', cancel);
   process.once('SIGTERM', cancel);
   const scriptConsole = new Console({ stdout: process.stderr, stderr: process.stderr });
-  const calls: Array<{ operation: ScriptToolOperation; source?: string; tool?: string; ok?: boolean; errorCode?: string }> = [];
+  let calls: ScriptToolCallRecord[] = [];
   let connection: ScriptToolConnection | undefined;
   try {
     const { values, positionals } = parseArgs({
@@ -78,37 +49,9 @@ export async function runToolsScript(params: Readonly<{
       : await readFile(positionals[0]!, { encoding: 'utf8', signal }));
     signal.throwIfAborted();
     connection = await params.connect(signal);
-    const connected = connection;
-    const execute = async (operation: ScriptToolOperation, input: Record<string, unknown>) => {
-      signal.throwIfAborted();
-      const call: (typeof calls)[number] = { operation,
-        ...(typeof input.source === 'string' ? { source: input.source } : {}),
-        ...(typeof input.tool === 'string' ? { tool: input.tool } : {}),
-      };
-      calls.push(call);
-      const result = await connected.execute(operation, input, signal);
-      call.ok = result.ok;
-      if (result.ok) return result.result;
-      call.errorCode = result.errorCode;
-      throw new ScriptToolRefusal(result);
-    };
-    const tools = {
-      search: (input: Record<string, unknown> = {}) => execute('search', input),
-      describe: (input: Record<string, unknown>) => execute('describe', input),
-      call: (input: Record<string, unknown>) => execute('call', input),
-    };
-    const happier = actionProxy((tool, args) => tools.call({ source: 'happier', tool, args }));
-    const mcp = mcpProxy((source, tool, args) => tools.call({ source, tool, args }));
-    const run = new AsyncFunction('tools', 'happier', 'mcp', 'console', 'signal', `"use strict";\n${code}`);
-    const result = await new Promise<unknown>((resolve, reject) => {
-      if (signal.aborted) { reject(signal.reason ?? new Error('Cancelled.')); return; }
-      const onAbort = () => reject(signal.reason ?? new Error('Cancelled.'));
-      signal.addEventListener('abort', onAbort, { once: true });
-      Promise.resolve(run(tools, happier, mcp, scriptConsole, signal)).then(
-        value => { signal.removeEventListener('abort', onAbort); resolve(value); },
-        error => { signal.removeEventListener('abort', onAbort); reject(error); },
-      );
-    });
+    const broker = createCodeModeBroker({ connection, signal });
+    calls = broker.calls;
+    const result = await runCodeModeInProcess({ code, broker, console: scriptConsole, signal });
     signal.throwIfAborted();
     await writeJsonStdout(values.raw ? result ?? null : { ok: true, result: result ?? null, calls });
   } catch (error) {
