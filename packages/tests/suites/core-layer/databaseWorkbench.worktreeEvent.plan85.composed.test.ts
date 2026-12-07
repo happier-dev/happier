@@ -4,6 +4,7 @@ import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/protocol/
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { LocalServiceActionResultV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
+import { MachineResourcesPolicyGetResultV1Schema, MachineResourcesPolicyMutationResultV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { addFriend, setUsername } from '../../src/testkit/socialFriends';
 import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -64,6 +65,17 @@ it('publishes one owner Worktree finding and keeps guest findings in Capture', a
     const serviceName = 'capture';
     const target = fixture.targets.selected;
     const pluginId = DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId;
+    // Use the F7 fixture reserve for this disposable Machine, keeping Capture quota enforcement active.
+    const policy = await fixture.owner.execute('machines.resources.policy.get', fixture.machine.target);
+    if (!policy.ok) throw new Error(`Worktree Event Machine resource policy read refused (${policy.errorCode})`);
+    const resources = MachineResourcesPolicyGetResultV1Schema.parse(policy.result);
+    if (resources.status !== 'ready') throw new Error(`Worktree Event Machine resource policy unavailable (${resources.status})`);
+    const reserve = await fixture.owner.executeReviewed('machines.resources.policy.set', {
+      ...fixture.machine.target, expectedRevision: resources.revision,
+      patch: { alerts: { disk: { threshold: { freeFraction: 0.01 } } } },
+    }, { presentUserConfirmation: { actionId: 'machines.resources.policy.set' } });
+    if (!reserve.ok) throw new Error(`Worktree Event Machine disk reserve refused (${reserve.errorCode})`);
+    expect(MachineResourcesPolicyMutationResultV1Schema.parse(reserve.result)).toMatchObject({ status: 'applied' });
     await installDatabaseCapturePluginFixture({ testDir, daemonPort: fixture.machine.daemon.state.httpPort,
       controlToken: fixture.machine.daemon.state.controlToken });
     const project = { serverId: fixture.serverId, machineId: fixture.machine.target.machineId, projectId: target.projectKey };
