@@ -664,6 +664,7 @@ async function transitionIntentTx(input: Readonly<{
     pluginId: string;
     current: StoredIntentRow | null;
     sqliteBatch?: SqliteClaimBatch;
+    declarationWrites?: PluginDeclarationWrite[];
     materialized?: readonly MaterializedPluginCollectionContract[];
     next: Readonly<{
         desiredVersion: string | null;
@@ -709,7 +710,8 @@ async function transitionIntentTx(input: Readonly<{
     const persistDeclaration = async () => {
         if (!next.declarationChange && !clearsSplitDeclaration) return;
         const write = { pluginId, change: next.declarationChange, clear: clearsSplitDeclaration };
-        if (sqliteBatch) sqliteBatch.declarationWrites.push(write);
+        const declarationWrites = input.declarationWrites ?? sqliteBatch?.declarationWrites;
+        if (declarationWrites) declarationWrites.push(write);
         else await applyPluginDeclarationWritesTx(tx, accountId, [write]);
     };
     const data = {
@@ -2302,12 +2304,19 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                 await yieldToEventLoop();
                 claims.push(admitCollectionWriterClaim(input, digests.get(input)));
             }
-            const sqlite = getDbProviderFromEnv(process.env, "postgres") === "sqlite";
+            const provider = getDbProviderFromEnv(process.env, "postgres");
+            const sqlite = provider === "sqlite";
+            const postgresPublicationBatch = provider === "postgres" && claims.every(({ input }) => !input.prepare);
             let failedClaim: { claim: AdmittedCollectionWriterClaim; error: unknown } | undefined;
-            if (sqlite && claims.length > 1) {
+            if ((sqlite || postgresPublicationBatch) && claims.length > 1) {
                 try {
                     const results = await inTx(async tx => {
                         failedClaim = undefined;
+                        if (postgresPublicationBatch) {
+                            return publishPostgresCollectionWriterClaimsTx(tx, params, claims, (claim, error) => {
+                                failedClaim = { claim, error };
+                            });
+                        }
                         const currentRows = new Map<string, StoredIntentRow>();
                         for (const chunk of portableQueryChunks({ values: claims, bindingsPerValue: 1, fixedBindings: 1 })) {
                             const rows = await readIntentRows(tx, {
@@ -2341,7 +2350,10 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                         // declaration insert and the transaction's durable commit.
                         if (batch.declarationWrites.length > 0) await yieldToEventLoop();
                         return results;
-                    }, { transactionClass: "plugin-availability.collection-writers-claim-batch" });
+                    }, {
+                        transactionClass: "plugin-availability.collection-writers-claim-batch",
+                        ...(postgresPublicationBatch ? { isolationLevel: "ReadCommitted" as const } : {}),
+                    });
                     return complete(results);
                 } catch (error) {
                     // Only a failure inside a claim is attributable. Let the
@@ -2385,6 +2397,51 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         pluginId: string;
         ingested: ReleaseLessDeclarationV1 | null;
     }>;
+
+    type PreparedCollectionWriterClaim = Readonly<{
+        audience: readonly string[];
+        apply(declarationWrites?: PluginDeclarationWrite[]): Promise<PluginAvailabilityCollectionWritersClaimActionOutputV1>;
+    }>;
+
+    async function publishPostgresCollectionWriterClaimsTx(
+        tx: Tx,
+        params: CollectionWriterClaimAccount,
+        claims: readonly AdmittedCollectionWriterClaim[],
+        onFailure: (claim: AdmittedCollectionWriterClaim, error: unknown) => void,
+    ): Promise<ClaimBatchResult[]> {
+        const settled = new Map<string, ClaimBatchResult>();
+        const changed: { claim: AdmittedCollectionWriterClaim; preparation: PreparedCollectionWriterClaim }[] = [];
+        let currentClaim: AdmittedCollectionWriterClaim | undefined;
+        try {
+            // Materialize immutable contracts in one order before taking any Account lock.
+            for (const claim of [...claims].sort((a, b) => comparePluginIds(a.pluginId, b.pluginId))) {
+                currentClaim = claim;
+                await yieldToEventLoop();
+                const preparation = await prepareCollectionWriterClaimTx(tx, params, claim, { fromBatch: true });
+                if ("apply" in preparation) changed.push({ claim, preparation });
+                else settled.set(claim.pluginId, preparation instanceof PluginAvailabilityOperationError
+                    ? collectionWriterClaimFailure(claim.pluginId, preparation) : { pluginId: claim.pluginId });
+            }
+            currentClaim = undefined;
+            if (changed.length > 0) {
+                await acquireAccountChangePublicationLocksInTx(tx, changed.flatMap(({ preparation }) => preparation.audience), {
+                    includeSingleAccount: true, intent: "serializing",
+                });
+                const declarationWrites: PluginDeclarationWrite[] = [];
+                for (const { claim, preparation } of changed) {
+                    currentClaim = claim;
+                    await preparation.apply(declarationWrites);
+                    settled.set(claim.pluginId, { pluginId: claim.pluginId });
+                }
+                currentClaim = undefined;
+                await applyPluginDeclarationWritesTx(tx, params.accountId, declarationWrites);
+            }
+            return claims.map(({ pluginId }) => settled.get(pluginId)!);
+        } catch (error) {
+            if (currentClaim) onFailure(currentClaim, error);
+            throw error;
+        }
+    }
 
     function admitCollectionWriterClaim(
         input: PluginAvailabilityCollectionWritersClaimActionInputV1,
@@ -2445,9 +2502,29 @@ export function createPluginAvailabilityOperations(options: Readonly<{
     async function claimCollectionWritersTx(
         tx: Tx,
         params: CollectionWriterClaimAccount,
-        { input, pluginId, ingested }: AdmittedCollectionWriterClaim,
+        claim: AdmittedCollectionWriterClaim,
         batchContext?: Readonly<{ current: StoredIntentRow | null; batch: SqliteClaimBatch } | { fromBatch: true }>,
     ): Promise<PluginAvailabilityCollectionWritersClaimActionOutputV1> {
+        const preparation = await prepareCollectionWriterClaimTx(tx, params, claim, batchContext);
+        if (preparation instanceof PluginAvailabilityOperationError) throw preparation;
+        if (!("apply" in preparation)) return preparation;
+        const batch = batchContext && "batch" in batchContext ? batchContext.batch : undefined;
+        const unfenced = batch ? preparation.audience.filter(id => !batch.fencedAccountIds.has(id)) : preparation.audience;
+        if (unfenced.length > 0) {
+            await acquireAccountChangePublicationLocksInTx(tx, unfenced, {
+                includeSingleAccount: true, intent: claim.input.prepare ? "content" : "serializing",
+            });
+            for (const id of unfenced) batch?.fencedAccountIds.add(id);
+        }
+        return preparation.apply();
+    }
+
+    async function prepareCollectionWriterClaimTx(
+        tx: Tx,
+        params: CollectionWriterClaimAccount,
+        { input, pluginId, ingested }: AdmittedCollectionWriterClaim,
+        batchContext?: Readonly<{ current: StoredIntentRow | null; batch: SqliteClaimBatch } | { fromBatch: true }>,
+    ): Promise<PreparedCollectionWriterClaim | PluginAvailabilityCollectionWritersClaimActionOutputV1 | PluginAvailabilityOperationError> {
         const sqliteBatch = batchContext && "batch" in batchContext ? batchContext : undefined;
         const { prepare } = input;
         const carriesBody = "manifest" in input;
@@ -2467,7 +2544,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         const held = carriesBody ? null
             : findReleaseLessDeclarationByDigest(current?.releaseLessDeclaration, pluginId, input.manifestDigestSha256);
         const initialDeclaration = ingested ?? held?.declaration;
-        if (!initialDeclaration) throw new PluginAvailabilityOperationError('plugin_declaration_not_found');
+        if (!initialDeclaration) return new PluginAvailabilityOperationError('plugin_declaration_not_found');
         let claimedDeclaration = initialDeclaration;
         const claimedDigest = claimedDeclaration.manifestDigestSha256;
         const readClaimedBody = async (stored: StoredIntentRow | null) => {
@@ -2608,97 +2685,94 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             : sqliteBatch ? await sqliteBatch.batch.readAudience(pluginId)
                 : await readCollectionSharingAudienceInTx(tx, { accountId: params.accountId, pluginId });
         const audience = [params.accountId, ...collectionAudience];
-        const unfenced = sqliteBatch ? audience.filter(id => !sqliteBatch.batch.fencedAccountIds.has(id)) : audience;
-        if (unfenced.length > 0) {
-            await acquireAccountChangePublicationLocksInTx(tx, unfenced, {
-                includeSingleAccount: true, intent: prepare ? "content" : "serializing",
-            });
-            for (const id of unfenced) sqliteBatch?.batch.fencedAccountIds.add(id);
-        }
-        if (!sqliteBatch) {
-            // Preserve the admission/CAS contract without fetching or
-            // decoding manifests while holding the Account lock. A changed
-            // incumbent replays through the existing transaction owner.
-            const admitted = await tx.accountPluginIntent.findUnique({
-                where: { accountId_pluginId: { accountId: params.accountId, pluginId } },
-                select: { revision: true },
-            });
-            if (admitted?.revision !== current?.revision) {
-                throw new TransactionReplayRequiredError("plugin-intent-changed");
-            }
-        }
-        const { currentIntent, writableCollections, releaseLessDeclaration } = resolved;
-        if (prepare && currentIntent) {
-            // Preparation reads the incumbent and materializes the target,
-            // but never publishes a declaration or writer before promotion.
-            const preparation: NonNullable<PluginAvailabilityCollectionWritersClaimActionOutputV1['preparation']> = [];
-            const currentWritableById = new Map(
-                currentIntent.writableCollections.map((ref) => [ref.collectionId, ref]),
-            );
-            const pendingPreparations: Array<{
-                source: (typeof currentIntent.writableCollections)[number];
-                target: (typeof claimed)[number];
-            }> = [];
-            for (const target of claimed) {
-                const source = currentWritableById.get(target.collectionId);
-                if (!source || source.schemaVersion >= target.schemaVersion) continue;
-                if (releaseLessDeclaration.manifestDigestSha256 !== claimedDeclaration.manifestDigestSha256) {
-                    throw new PluginAvailabilityOperationError("plugin_collection_contract_conflict", { collectionId: target.collectionId });
-                }
-                pendingPreparations.push({ source, target });
-            }
-            if (pendingPreparations.length > 0) {
-                const storedContracts = await tx.pluginCollectionContract.findMany({
-                    where: {
-                        pluginId,
-                        collectionId: { in: [...new Set(pendingPreparations.map((item) => item.source.collectionId))] },
-                        contractDigest: { in: [...new Set(pendingPreparations.map((item) => item.source.contractDigest))] },
-                    },
+        const apply: PreparedCollectionWriterClaim["apply"] = async declarationWrites => {
+            if (!sqliteBatch) {
+                // Preserve the admission/CAS contract without fetching or
+                // decoding manifests while holding the Account lock. A changed
+                // incumbent replays through the existing transaction owner.
+                const admitted = await tx.accountPluginIntent.findUnique({
+                    where: { accountId_pluginId: { accountId: params.accountId, pluginId } },
+                    select: { revision: true },
                 });
-                const storedByKey = new Map(
-                    storedContracts.map((contract) => [
-                        `${contract.collectionId}\0${contract.schemaVersion}\0${contract.contractDigest}`,
-                        contract,
-                    ]),
+                if (admitted?.revision !== current?.revision) {
+                    throw new TransactionReplayRequiredError("plugin-intent-changed");
+                }
+            }
+            const { currentIntent, writableCollections, releaseLessDeclaration } = resolved;
+            if (prepare && currentIntent) {
+                // Preparation reads the incumbent and materializes the target,
+                // but never publishes a declaration or writer before promotion.
+                const preparation: NonNullable<PluginAvailabilityCollectionWritersClaimActionOutputV1['preparation']> = [];
+                const currentWritableById = new Map(
+                    currentIntent.writableCollections.map((ref) => [ref.collectionId, ref]),
                 );
-                for (const { source, target } of pendingPreparations) {
-                    const stored = storedByKey.get(`${source.collectionId}\0${source.schemaVersion}\0${source.contractDigest}`);
-                    if (!stored) throw new PluginAvailabilityOperationError("plugin_intent_writable_collections_not_ready");
-                    preparation.push({
-                        source: readMaterializedPluginCollectionDeclaration(stored),
-                        binding: {
-                            source,
-                            target,
-                            candidate: {
-                                releaseVersion: manifest.version,
-                                artifactDigest: releaseLessDeclaration.manifestDigestSha256,
-                                releaseLessManifest: manifest,
-                            },
+                const pendingPreparations: Array<{
+                    source: (typeof currentIntent.writableCollections)[number];
+                    target: (typeof claimed)[number];
+                }> = [];
+                for (const target of claimed) {
+                    const source = currentWritableById.get(target.collectionId);
+                    if (!source || source.schemaVersion >= target.schemaVersion) continue;
+                    if (releaseLessDeclaration.manifestDigestSha256 !== claimedDeclaration.manifestDigestSha256) {
+                        throw new PluginAvailabilityOperationError("plugin_collection_contract_conflict", { collectionId: target.collectionId });
+                    }
+                    pendingPreparations.push({ source, target });
+                }
+                if (pendingPreparations.length > 0) {
+                    const storedContracts = await tx.pluginCollectionContract.findMany({
+                        where: {
+                            pluginId,
+                            collectionId: { in: [...new Set(pendingPreparations.map((item) => item.source.collectionId))] },
+                            contractDigest: { in: [...new Set(pendingPreparations.map((item) => item.source.contractDigest))] },
                         },
                     });
+                    const storedByKey = new Map(
+                        storedContracts.map((contract) => [
+                            `${contract.collectionId}\0${contract.schemaVersion}\0${contract.contractDigest}`,
+                            contract,
+                        ]),
+                    );
+                    for (const { source, target } of pendingPreparations) {
+                        const stored = storedByKey.get(`${source.collectionId}\0${source.schemaVersion}\0${source.contractDigest}`);
+                        if (!stored) throw new PluginAvailabilityOperationError("plugin_intent_writable_collections_not_ready");
+                        preparation.push({
+                            source: readMaterializedPluginCollectionDeclaration(stored),
+                            binding: {
+                                source,
+                                target,
+                                candidate: {
+                                    releaseVersion: manifest.version,
+                                    artifactDigest: releaseLessDeclaration.manifestDigestSha256,
+                                    releaseLessManifest: manifest,
+                                },
+                            },
+                        });
+                    }
                 }
+                return { intent: currentIntent, preparation };
             }
-            return { intent: currentIntent, preparation };
-        }
-        if (resolved.unchanged && currentIntent) {
-            return { intent: currentIntent };
-        }
-        return await transitionIntentTx({
-            tx,
-            accountId: params.accountId,
-            pluginId,
-            current,
-            ...(sqliteBatch ? { sqliteBatch: sqliteBatch.batch } : {}),
-            materialized,
-            next: {
-                desiredVersion: null,
-                enabled: currentIntent?.enabled ?? true,
-                offlineUiHosting: currentIntent?.offlineUiHosting ?? "disabled",
-                writableCollections,
-                releaseLessDeclaration,
-                declarationChange,
-            },
-        });
+            if (resolved.unchanged && currentIntent) {
+                return { intent: currentIntent };
+            }
+            return await transitionIntentTx({
+                tx,
+                accountId: params.accountId,
+                pluginId,
+                current,
+                ...(sqliteBatch ? { sqliteBatch: sqliteBatch.batch } : {}),
+                declarationWrites,
+                materialized,
+                next: {
+                    desiredVersion: null,
+                    enabled: currentIntent?.enabled ?? true,
+                    offlineUiHosting: currentIntent?.offlineUiHosting ?? "disabled",
+                    writableCollections,
+                    releaseLessDeclaration,
+                    declarationChange,
+                },
+            });
+        };
+        return { audience, apply };
     }
 
     async function publishUiArtifact(params: Readonly<{

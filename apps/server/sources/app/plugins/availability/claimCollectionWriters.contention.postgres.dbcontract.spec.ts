@@ -186,6 +186,59 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("C
         } finally { db.$transaction = transaction; await client.$disconnect(); }
     });
 
+    it("publishes only changed startup declarations under one Account lock", async () => {
+        const { account, manifest } = await fixture(false);
+        const declarations = ["first", "second", "unchanged"].map(suffix => {
+            const declaration = PluginManifestV2Schema.parse({
+                ...manifest, id: `${manifest.id}-${suffix}`, contributes: {},
+            });
+            pluginIds.push(declaration.id);
+            return declaration;
+        });
+        const operations = createPluginAvailabilityOperations();
+        const publish = (claims: unknown[]) => operations.claimCollectionWritersBatch({ accountId: account.id, input: { claims } });
+        const expected = { results: declarations.map(({ id }) => ({ pluginId: id })) };
+        expect(await publish(declarations.map(manifest => ({ manifest })))).toEqual(expected);
+        const digestClaims = declarations.map(declaration => ({
+            pluginId: declaration.id,
+            manifestDigestSha256: createReleaseLessDeclarationV1(declaration).manifestDigestSha256,
+        }));
+        const readRevisions = async () => (await db.accountPluginIntent.findMany({
+            where: { accountId: account.id }, orderBy: { pluginId: "asc" }, select: { revision: true },
+        })).map(({ revision }) => revision);
+        let accountLocks = 0;
+        let declarationInserts = 0;
+        await observeTransactions(tx => new Proxy(tx, {
+            get(target, key, receiver) {
+                if (key === "$queryRawUnsafe") return (query: string, ...values: unknown[]) => {
+                    if (/FROM "Account".*FOR NO KEY UPDATE/s.test(query)) accountLocks++;
+                    return target.$queryRawUnsafe(query, ...values);
+                };
+                if (key === "$executeRaw") return (query: Prisma.Sql, ...values: unknown[]) => {
+                    if (/INSERT INTO "AccountPluginDeclarationBody"/.test(query.text)) declarationInserts++;
+                    return target.$executeRaw(query, ...values);
+                };
+                return Reflect.get(target, key, receiver);
+            },
+        }), async () => {
+            expect(await publish(digestClaims)).toEqual(expected);
+            expect(await readRevisions()).toEqual([0n, 0n, 0n]);
+            expect(accountLocks).toBe(0);
+            expect(declarationInserts).toBe(0);
+
+            const missing = { ...digestClaims[0]!, pluginId: manifest.id };
+            expect(await publish([
+                missing,
+                { manifest: { ...declarations[0]!, displayName: "Changed first declaration" } },
+                { manifest: { ...declarations[1]!, displayName: "Changed second declaration" } },
+                digestClaims[2],
+            ])).toEqual({ results: [{ pluginId: missing.pluginId, error: "plugin_declaration_not_found" }, ...expected.results] });
+            expect(await readRevisions()).toEqual([1n, 1n, 0n]);
+            expect(accountLocks).toBe(1);
+            expect(declarationInserts).toBe(1);
+        });
+    });
+
     it.each([false, true])("rejoins an unchanged claim without Account serialization (prepare: %s)", async prepare => {
         const { account, manifest, headers } = await fixture();
         const pending: Promise<unknown>[] = [];
