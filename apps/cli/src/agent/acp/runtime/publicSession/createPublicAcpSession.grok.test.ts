@@ -49,7 +49,14 @@ it.each([
         if (r.method === 'session/set_config_option') {
           currentModelId = r.params.value; result = {configOptions:configOptions()};
         }
-        if (r.method === 'session/prompt') result = {stopReason:'end_turn'};
+        if (r.method === 'session/prompt') {
+          if (${mode === 'provider-binding'}) {
+            // Grok 1.0.77 logs denied auxiliary Chat requests before the selected model ends the prompt.
+            process.stderr.write('2026-12-06T22:09:33Z ERROR chat/completions API error status=403 Forbidden error_message=invalid_request_error: Owned local model refusal body_preview={"error":{"code":"model_not_allowed"}} model_id=grok-4.6\\n');
+            await new Promise(resolve => setTimeout(resolve, 100));
+          }
+          result = {stopReason:'end_turn'};
+        }
         process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:r.id,result})+'\\n');
       }
     ` });
@@ -96,7 +103,8 @@ it.each([
           expect(metadata.sessionModelsV1).toMatchObject({ currentModelId: 'native-default', availableModels: [] });
         }
         await session.send({inputIds:['first'],input:{text:'Use the native default'},delivery:{kind:'newTurn',turnId:'first'}});
-        await expect.poll(() => events.some(event => event.kind === 'turn-complete' && event.turnId === 'first')).toBe(true);
+        await expect.poll(() => events.find(event => (event.kind === 'turn-complete' || event.kind === 'turn-failed')
+          && event.turnId === 'first')).toMatchObject({ kind: 'turn-complete' });
         if (!catalogPresent) {
           const requests = JSON.parse(await readFile(capture,'utf8')) as Array<{method:string;params:{methodId?:string};currentModelId:string}>;
           expect(requests.filter(request => request.method === 'authenticate').map(request => request.params.methodId))

@@ -86,6 +86,11 @@ export function buildGrokAcpRuntimeDefinition(
     },
     usage: GROK_PROMPT_USAGE,
     history: GROK_ACP_HISTORY,
+    ...(providerBinding ? {
+      // Grok logs each Chat request failure here, including optional background
+      // requests. The correlated ACP prompt response owns the turn outcome.
+      stderrRules: { suppress: [{ includes: ['ERROR chat/completions API error status=', 'error_message=', 'model_id='] }] },
+    } : {}),
     mcp: { policy: 'pass_through' as const },
   });
 }
