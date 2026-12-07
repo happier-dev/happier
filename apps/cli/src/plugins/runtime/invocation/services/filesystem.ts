@@ -129,38 +129,39 @@ export function createPluginFileSystemService(params: Readonly<{
     resolvePluginPathWithinRoots(params.roots, path);
     return { root, relativePath };
   }
-  async function resolvePortableSpelling(root: string, relativePath: string, allowMissing: boolean): Promise<string> {
+  // Exact native spelling is the normal path. Only a miss needs the
+  // normalization fallback for paths carried between filesystems.
+  async function resolveUnicodeEquivalentPath(root: string, relativePath: string): Promise<string> {
     let current = root;
     const segments = relativePath ? relativePath.split('/') : [];
     for (const [index, segment] of segments.entries()) {
       const entries = await readdir(current).catch(() => fail('plugin_fs_not_found', 'Filesystem path does not exist'));
-      const folded = segment.normalize('NFC').toLocaleLowerCase('en-US');
-      const matches = entries.filter((entry) => entry.normalize('NFC').toLocaleLowerCase('en-US') === folded);
-      if (matches.length === 0) {
-        if (!allowMissing) fail('plugin_fs_not_found', 'Filesystem path does not exist');
-        return resolve(current, ...segments.slice(index));
+      if (entries.includes(segment)) {
+        current = resolve(current, segment);
+        continue;
       }
-      const matchedEntry = matches[0]!;
-      if (
-        matches.length !== 1
-        || matchedEntry.normalize('NFC') !== segment.normalize('NFC')
-      ) {
+      const normalized = segment.normalize('NFC');
+      const matches = entries.filter((entry) => entry.normalize('NFC') === normalized);
+      if (matches.length === 0) return resolve(current, ...segments.slice(index));
+      if (matches.length !== 1) {
         fail('plugin_fs_case_collision', 'Filesystem path has a case or Unicode collision');
       }
-      current = resolve(current, matchedEntry);
-      await realpath(current).catch(() => fail('plugin_fs_not_found', 'Filesystem path does not exist'));
+      current = resolve(current, matches[0]!);
     }
     return current;
   }
   async function resolveNativePath(root: string, relativePath: string, allowMissing: boolean): Promise<string> {
     await realpath(root).catch(() => fail('plugin_fs_root_unavailable', 'Filesystem root is unavailable'));
-    const candidate = await resolvePortableSpelling(root, relativePath, allowMissing);
-    let checked = candidate;
-    if (allowMissing) {
-      await mkdir(dirname(candidate), { recursive: true });
-      checked = dirname(candidate);
+    const exact = resolve(root, relativePath);
+    try {
+      await realpath(exact);
+      return exact;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
     }
-    await realpath(checked).catch(() => fail('plugin_fs_not_found', 'Filesystem path does not exist'));
+    const candidate = await resolveUnicodeEquivalentPath(root, relativePath);
+    if (allowMissing) await mkdir(dirname(candidate), { recursive: true });
+    else await realpath(candidate);
     return candidate;
   }
   const implementation: Omit<FileSystemService, 'prepareDownload'> = {

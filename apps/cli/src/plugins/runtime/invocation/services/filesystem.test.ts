@@ -112,7 +112,24 @@ describe('plugin invocation filesystem service', () => {
     await expect(readFile(join(outside, 'escaped', 'side-effect.bin'))).resolves.toEqual(Buffer.from([1]));
   });
 
-  it('rejects Windows device names, case-fold collisions, and invalid read limits', async () => {
+  it('reads the exact spelling when two files differ only by case', async ({ skip }) => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-svc07-case-'));
+    await writeFile(join(root, 'README.md'), 'upper');
+    await writeFile(join(root, 'Readme.md'), 'mixed');
+    if ((await readdir(root)).length !== 2) skip();
+    const service = createPluginFileSystemService({
+      roots: { pluginData: root, workspace: root, projects: new Map() },
+      signal: new AbortController().signal,
+      isOccurrenceCurrent: () => true,
+    });
+
+    await expect(service.readFile({ root: 'workspace', relativePath: 'README.md' }))
+      .resolves.toEqual(new TextEncoder().encode('upper'));
+    await expect(service.readFile({ root: 'workspace', relativePath: 'Readme.md' }))
+      .resolves.toEqual(new TextEncoder().encode('mixed'));
+  });
+
+  it('rejects Windows device names and invalid read limits', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-svc07-portable-'));
     await mkdir(join(root, 'allowed'), { recursive: true });
     await writeFile(join(root, 'allowed', 'Case.txt'), 'safe');
@@ -126,10 +143,6 @@ describe('plugin invocation filesystem service', () => {
       { root: 'workspace', relativePath: 'allowed/CON.txt' },
       new Uint8Array([1]),
     )).rejects.toMatchObject({ code: 'plugin_fs_path_denied' });
-    await expect(service.writeFile(
-      { root: 'workspace', relativePath: 'allowed/case.txt' },
-      new Uint8Array([1]),
-    )).rejects.toMatchObject({ code: 'plugin_fs_case_collision' });
     await expect(service.readFile(
       { root: 'workspace', relativePath: 'allowed/Case.txt' },
       { maxBytes: Number.NaN },
