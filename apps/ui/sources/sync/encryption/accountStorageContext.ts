@@ -2,6 +2,7 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { AccountEncryptionCurrentnessReadinessError, fetchAccountEncryptionIdentity, type AccountEncryptionReadUsage } from '@/sync/api/account/apiAccountEncryptionMode';
 import { resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import type { ServerFetch } from '@/sync/http/client';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
@@ -36,6 +37,7 @@ type AccountStorageReadOptions = Readonly<{
     encryption?: AccountStorageContext['encryption'];
     request?: ServerFetch;
     readTransport?: CapturedServerReadTransport;
+    serverId?: string | null;
     signal?: AbortSignal;
 }>;
 
@@ -94,7 +96,8 @@ export async function resolveAccountStorageContext(
                 new Error('The mounted Account cipher belongs to another credential scope'), 'scope-retired',
             );
         }
-        requireAccountStorageMaterial(credentials, currentness);
+        const cacheServerId = options.serverId ?? options.readTransport?.serverId ?? (sync ? getActiveServerSnapshot().serverId : undefined);
+        requireAccountStorageMaterial(credentials, currentness, cacheServerId ?? undefined);
         return { mode: 'e2ee', encryption };
     } catch (error) {
         throw toAccountStorageCurrentnessError(error);
