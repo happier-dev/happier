@@ -694,26 +694,12 @@ async function materializePendingTargetInTx(
                 );
             const requiresRuntimeActivityRevision = params.targetExecutionRunId === null && deliveryTiming === "after_runtime_idle"
                 && !isActivityBlindAction;
+            // The fenced Session row supplies the revision used by the idle decision.
+            // A runner that sends an explicit revision still gets its precondition checked.
             if (
                 requiresRuntimeActivityRevision
-                && (
-                    !Number.isSafeInteger(params.expectedRuntimeActivityRevision)
-                    || (params.expectedRuntimeActivityRevision ?? -1) < 0
-                )
-            ) {
-                return {
-                    ok: true,
-                    didMaterialize: false,
-                    pendingCount: sessionBefore.pendingCount,
-                    pendingBlockedCount: sessionBefore.pendingBlockedCount,
-                    pendingVersion: sessionBefore.pendingVersion,
-                    deferredReason: "runtime_activity_unknown",
-                    deliveryState: noopDeliveryState,
-                } as const;
-            }
-            if (
-                requiresRuntimeActivityRevision
-                && sessionBefore.runtimeActivityRevision !== BigInt(params.expectedRuntimeActivityRevision!)
+                && params.expectedRuntimeActivityRevision !== undefined
+                && Number(sessionBefore.runtimeActivityRevision) !== params.expectedRuntimeActivityRevision
             ) return { ok: false, error: "forbidden" } as const;
             const content = toSessionMessageContentFromPending(nextPending.content as PrismaJson.SessionPendingMessageContent);
             const messageRole = resolveSessionMessageRole({
@@ -810,7 +796,7 @@ async function materializePendingTargetInTx(
                         archivedAt: null,
                         lastActiveAt: params.publisherAuthority.committedFence,
                         ...(requiresRuntimeActivityRevision
-                            ? { runtimeActivityRevision: BigInt(params.expectedRuntimeActivityRevision!) }
+                            ? { runtimeActivityRevision: sessionBefore.runtimeActivityRevision }
                             : {}),
                     },
                     data: { pendingCount, pendingBlockedCount, pendingVersion: { increment: 1 } },

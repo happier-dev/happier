@@ -75,6 +75,7 @@ import { registerManagedMachineRoutes } from '@/app/machines/managed/managedRout
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { mapPendingActivationAuthorization, mapPendingActivationFailureDetails } from './pendingActivationAuthorization';
 import { createSessionTurnLifecycle } from '../../../../../cli/src/agent/runtime/session/turn/lifecycle';
+import { createHostRuntimeActivityProjection } from '../../../../../cli/src/agent/runtime/session/activity/createHostRuntimeActivityProjection';
 import { AgentSessionRuntimeEventV1Schema } from '@happier-dev/protocol';
 import { applySessionTurnMutation, createSessionMessage } from '@/app/session/sessionWriteService';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
@@ -6029,48 +6030,53 @@ describe("pendingMessageService (shared sessions)", () => {
         expect(await db.sessionMessage.count({ where: { sessionId: session.id, localId } })).toBe(1);
     });
 
-    it("defers queued materialization for after-runtime-idle timing while runtime activity projection is live", async () => {
+    it("holds after-runtime-idle input until the hosted Run activity settles", async () => {
         const owner = await createAccount("owner");
         const session = await createSession(owner.id);
-        const localId = `runtime-idle-defer-${randomUUID()}`;
-        const nowMs = Date.now();
-
-        await expect(enqueuePendingMessage({
-            actorUserId: owner.id,
+        const publisher = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id });
+        const activity = createHostRuntimeActivityProjection({
             sessionId: session.id,
-            localId,
-            ciphertext: "cipher-runtime-idle-defer",
-            messageRole: "user",
-        })).resolves.toMatchObject({ ok: true });
-        await db.session.updateMany({
-            where: { id: session.id },
-            data: {
-                runtimeActivityState: "active",
-                runtimeActivityActiveCount: 1,
-                runtimeActivityObservedAt: BigInt(nowMs),
-                runtimeActivityRevision: BigInt(1),
+            agentRuntimeApplicability: "not_applicable",
+            enqueueRegisteredSessionStateFieldMutation: async mutation => {
+                if (mutation.op.kind !== "set") throw new Error("expected an Activity snapshot");
+                const result = await publisher.presence.publishSnapshot({
+                    socket: publisher.socket,
+                    binding: publisher,
+                    completeSnapshot: mutation.op.value,
+                });
+                expect(["applied", "unchanged"]).toContain(result.status);
             },
         });
+        try {
+            const runActivity = activity.bindExecutionRuns();
+            await runActivity.observeSnapshot({ state: "active", activeCount: 1 });
+            const localId = `runtime-idle-defer-${randomUUID()}`;
+            await expect(enqueuePendingMessage({
+                actorUserId: owner.id,
+                sessionId: session.id,
+                localId,
+                ciphertext: "cipher-runtime-idle-defer",
+                messageRole: "user",
+            })).resolves.toMatchObject({ ok: true });
+            const claim = {
+                actorUserId: owner.id, sessionId: session.id, publisherAuthority: publisher,
+                deliveryTiming: "after_runtime_idle",
+            } as const;
+            await expect(materializeNextPendingMessage(claim)).resolves.toMatchObject({
+                ok: true, didMaterialize: false, pendingCount: 1, deferredReason: "waiting_for_runtime_activity",
+            });
+            await expect(db.sessionPendingMessage.findUniqueOrThrow({
+                where: { sessionId_localId: { sessionId: session.id, localId } },
+                select: { deliveryState: true },
+            })).resolves.toEqual({ deliveryState: null });
 
-        const materialize = await materializeNextPendingMessage({
-            actorUserId: owner.id,
-            sessionId: session.id,
-            deliveryTiming: "after_runtime_idle",
-        } as Parameters<typeof materializeNextPendingMessage>[0] & { deliveryTiming: "after_runtime_idle" });
-
-        if (!materialize.ok) throw new Error(`unexpected materialization failure: ${JSON.stringify(materialize)}`);
-        expect(materialize.ok).toBe(true);
-        expect(materialize).toMatchObject({
-            didMaterialize: false,
-            pendingCount: 1,
-            pendingBlockedCount: 0,
-            deferredReason: "waiting_for_runtime_activity",
-        });
-        await expect(db.sessionMessage.count({ where: { sessionId: session.id, localId } })).resolves.toBe(0);
-        await expect(db.sessionPendingMessage.findUniqueOrThrow({
-            where: { sessionId_localId: { sessionId: session.id, localId } },
-            select: { deliveryState: true, deliveryBlockedReason: true },
-        })).resolves.toEqual({ deliveryState: null, deliveryBlockedReason: null });
+            await runActivity.observeSnapshot({ state: "idle", activeCount: 0 });
+            await expect(materializeNextPendingMessage(claim)).resolves.toMatchObject({
+                ok: true, didMaterialize: true, message: { localId, providerAction: "send" },
+            });
+        } finally {
+            activity.dispose();
+        }
     });
 
     it.each([
@@ -7555,7 +7561,7 @@ describe("pendingMessageService (shared sessions)", () => {
         })).resolves.toEqual(sessionBeforeRejoin);
     });
 
-    it("claims ordinary after-runtime-idle work from the exact current-publisher idle revision", async () => {
+    it.each([undefined, 42])("delivers ordinary after-runtime-idle work once with runner revision %s", async expectedRuntimeActivityRevision => {
         const owner = await createAccount("provider-idle-current-revision");
         const session = await createSession(owner.id);
         const publisherAuthority = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id });
@@ -7576,15 +7582,18 @@ describe("pendingMessageService (shared sessions)", () => {
             },
         });
 
-        await expect(materializeNextPendingMessage({
+        const claim = {
             actorUserId: owner.id,
             sessionId: session.id,
             deliveryState: "provider",
             publisherAuthority,
             foregroundState: "ready",
             deliveryTiming: "after_runtime_idle",
-            expectedRuntimeActivityRevision: 42,
-        })).resolves.toMatchObject({
+            ...(expectedRuntimeActivityRevision === undefined ? {} : { expectedRuntimeActivityRevision }),
+        } as const;
+        await expect(materializeNextPendingMessage({ ...claim, expectedRuntimeActivityRevision: 41 }))
+            .resolves.toEqual({ ok: false, error: "forbidden" });
+        await expect(materializeNextPendingMessage(claim)).resolves.toMatchObject({
             ok: true,
             didMaterialize: true,
             didWriteMessage: false,
@@ -7603,6 +7612,43 @@ describe("pendingMessageService (shared sessions)", () => {
             deliveryBlockedReason: null,
             providerAction: "send",
         });
+        await expect(resolveAcceptedPendingDelivery({
+            actorUserId: owner.id,
+            sessionId: session.id,
+            localId,
+            publisherAuthority,
+        })).resolves.toMatchObject({ ok: true, didResolve: true, didWrite: true, pendingCount: 0 });
+        await expect(materializeNextPendingMessage(claim)).resolves.toMatchObject({ ok: true, didMaterialize: false });
+        await expect(db.sessionMessage.count({ where: { sessionId: session.id, localId } })).resolves.toBe(1);
+    });
+
+    it("leaves after-runtime-idle input queued after the runner disconnects", async () => {
+        const owner = await createAccount("pending-idle-disconnected");
+        const session = await createSession(owner.id);
+        const runner = createAuthenticatedFakeSocket({ id: randomUUID(), data: { userId: owner.id, authTokenKind: "account" } });
+        const publisher = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id, socket: runner });
+        sessionUpdateHandler(owner.id, runner as unknown as Parameters<typeof sessionUpdateHandler>[1], {
+            connectionType: "session-scoped", socket: runner, userId: owner.id, sessionId: session.id,
+        } as unknown as Parameters<typeof sessionUpdateHandler>[2], { presence: publisher.presence, binding: publisher });
+        await expect(publisher.presence.publishSnapshot({
+            socket: runner, binding: publisher, completeSnapshot: { state: "idle", activeCount: 0 },
+        })).resolves.toMatchObject({ status: "applied" });
+
+        await publisher.presence.forgetDisconnectedPublisher({ socket: runner });
+        const localId = "pending-idle-disconnected";
+        await expect(enqueuePendingMessage({
+            actorUserId: owner.id, sessionId: session.id, localId, ciphertext: "cipher-pending-idle-disconnected",
+        })).resolves.toMatchObject({ ok: true });
+        const reply = vi.fn();
+        await getSocketHandler(runner, "pending-materialize-next")({
+            sid: session.id, deliveryState: "provider", deliveryTiming: "after_runtime_idle", foregroundState: "ready",
+        }, reply);
+        expect(reply).toHaveBeenCalledWith({ ok: false, error: "forbidden" });
+        await expect(db.sessionPendingMessage.findUniqueOrThrow({
+            where: { sessionId_localId: { sessionId: session.id, localId } },
+            select: { status: true, deliveryState: true },
+        })).resolves.toEqual({ status: "queued", deliveryState: null });
+        await expect(db.sessionMessage.count({ where: { sessionId: session.id, localId } })).resolves.toBe(0);
     });
 
     it("lets urgent current-publisher delivery bypass after-runtime-idle Activity evaluation and revision fencing", async () => {
