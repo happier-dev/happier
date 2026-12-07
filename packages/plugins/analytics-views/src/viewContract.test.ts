@@ -1,3 +1,4 @@
+import { ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { describe, expect, it } from 'vitest';
 import { AnalyticsViewHostedConsentInputV1Schema, AnalyticsViewUpdateInputV1Schema, AnalyticsViewUpdateResultV1Schema } from './index.js';
 
@@ -15,6 +16,23 @@ describe('the public Analytics View update contract', () => {
         expect(AnalyticsViewUpdateInputV1Schema.safeParse({ ...input, hostedDataViewId: 'other' }).success).toBe(false);
         expect(AnalyticsViewUpdateInputV1Schema.safeParse({ ...input, source: { ...input.source, trustStatus: 'verified' } }).success).toBe(false);
         expect(AnalyticsViewUpdateInputV1Schema.safeParse({ ...input, expectedRevision: { ...revision, bodyVersion: 0 } }).success).toBe(false);
+    });
+
+    it('uses the Artifact revision owner’s admission bounds in both the edit and its receipt', () => {
+        const revisions = [
+            revision,
+            { headerVersion: 1, bodyVersion: Number.MAX_SAFE_INTEGER },
+            { headerVersion: 0, bodyVersion: 2 },
+            { headerVersion: 3, bodyVersion: 2.5 },
+            { headerVersion: 3, bodyVersion: Number.MAX_SAFE_INTEGER + 1 },
+            { headerVersion: 3, bodyVersion: 2, id: 'foreign-field' },
+            { headerVersion: 3 },
+        ];
+        for (const candidate of revisions) {
+            const admitted = ArtifactRevisionV1Schema.safeParse(candidate).success;
+            expect(AnalyticsViewUpdateInputV1Schema.safeParse({ ...input, expectedRevision: candidate }).success).toBe(admitted);
+            expect(AnalyticsViewUpdateResultV1Schema.safeParse({ artifactId: 'view', revision: candidate, executableChanged: false }).success).toBe(admitted);
+        }
     });
 
     it('requires the written revision and explicit executable-change fact', () => {

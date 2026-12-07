@@ -1,30 +1,18 @@
 import { SavedDatabaseQueryRefV1Schema } from '@happier-dev/database-protocol/v1';
 import { DatabaseValueV1Schema } from '@happier-dev/plugin-sdk/database';
 import {
-    defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion,
+    defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion,
     type ProtocolSchemaOutput,
 } from '@happier-dev/plugin-sdk/protocol';
-import { ArtifactRevisionV1Schema, type ArtifactDocumentV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
-import { createProtocolComposableSchema, ProtocolValidationError } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
-import { toJSONSchema } from 'zod/mini';
+import type { ArtifactDocumentV1Schema, ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 
 const closed = { policy: 'closed' } as const;
 const id = defineProtocolString({ minLength: 1 });
-const artifactRevision = createProtocolComposableSchema<ArtifactRevisionV1, ArtifactRevisionV1>(
-    () => ({ ...toJSONSchema(ArtifactRevisionV1Schema, { target: 'draft-7' }) }),
-    value => {
-        const parsed = ArtifactRevisionV1Schema.safeParse(value);
-        if (parsed.success) return parsed;
-        return {
-            success: false,
-            error: new ProtocolValidationError(parsed.error.issues.map(issue => ({
-                path: issue.path.map(segment => typeof segment === 'number' ? segment : String(segment)),
-                code: issue.code,
-                message: issue.message,
-            }))),
-        };
-    },
-);
+const artifactVersion = defineProtocolNumber({ integer: true, minimum: 1 });
+const artifactRevision = defineProtocolObject({
+    headerVersion: artifactVersion,
+    bodyVersion: artifactVersion,
+} satisfies Record<keyof ArtifactRevisionV1, typeof artifactVersion>, closed);
 
 export const DataViewRefV1Schema = defineProtocolObject({
     kind: defineProtocolLiteral('database-query'), savedQuery: SavedDatabaseQueryRefV1Schema,
