@@ -3,6 +3,7 @@ import { expect, it, vi } from 'vitest';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { DatabaseCaptureStatusResultV1Schema } from '@happier-dev/database-protocol';
+import { ANALYTICS_INGEST_LIMITS_V1 } from '@happier-dev/plugin-sdk/database';
 import { createCaptureSelectedSourceReaders } from '../actions.js';
 import { createCaptureBackgroundOwner } from '../background.js';
 import { createCaptureRuntime } from '../runtime.js';
@@ -344,6 +345,64 @@ it('allows product traffic across more than a GiB of decoded ingress without an 
     }
 });
 
+it('allows more than a million events on an unmanaged collector without an operator quota', () => {
+    const now = Date.UTC(2026, 11, 6);
+    const budget = createAnalyticsIngressBudget({});
+    const events = ANALYTICS_INGEST_LIMITS_V1.batchEvents;
+    for (let batch = 0; batch <= 1_000_000 / events; batch++) {
+        if (budget.consume('environment:shop', events, events, now + batch * 1_000)) {
+            expect.fail(`Unmanaged ingest refused batch ${batch}`);
+        }
+    }
+});
+
+it('keeps 60 new Origin-less IPs independently tracked in another Environment during sustained IP churn', () => {
+    const budget = createAnalyticsIngressBudget({});
+    const now = Date.UTC(2026, 11, 6);
+    const batch = ANALYTICS_INGEST_LIMITS_V1.batchEvents;
+    const flood = (events: number, at: number) => {
+        for (let ip = 0; ip < 10_000; ip++) {
+            budget.consume('environment:busy', events, 1, at, { publicNoOriginIp: `busy-${ip}` });
+        }
+    };
+
+    flood(batch, now);
+    let accepted = 0;
+    for (let second = 1; second <= 60; second++) {
+        const at = now + second * 1_000;
+        if (second % 9 === 0) flood(batch - 10, at);
+        const consume = () => budget.consume('environment:other', batch, 1, at, { publicNoOriginIp: `other-${second}` });
+        if (!consume()) {
+            accepted++;
+            expect(consume()).toMatchObject({ code: 'rate_limited', retryAfter: 10 });
+        }
+    }
+    expect(accepted).toBe(60);
+});
+
+it('admits overflow IPs without refunding spent IP balances, including across UTC rollover', () => {
+    const budget = createAnalyticsIngressBudget({
+        HAPPIER_TELEMETRY_ANALYTICS_RATE_BURST: '10010',
+        HAPPIER_TELEMETRY_ANALYTICS_NO_ORIGIN_IP_EVENTS_PER_SECOND: '1',
+        HAPPIER_TELEMETRY_ANALYTICS_NO_ORIGIN_IP_BURST: '1',
+    });
+    const now = Date.UTC(2026, 11, 31, 23, 59, 59, 500);
+    const consume = (key: string, at = now) => budget.consume('environment:shop', 1, 1, at, { publicNoOriginIp: key });
+    for (let key = 0; key < 10_000; key++) {
+        if (consume(String(key))) expect.fail(`A fresh bucket was refused before capacity at ${key}`);
+    }
+    expect.soft(consume('new')).toBeUndefined();
+    expect(consume('0')).toMatchObject({ code: 'rate_limited', retryAfter: 1 });
+    for (let request = 0; request < 9; request++) {
+        expect(consume('new')).toBeUndefined();
+    }
+    expect(consume('new')).toMatchObject({ code: 'rate_limited', retryAfter: 1 });
+    expect.soft(consume('new', now + 999)).toBeUndefined();
+    expect(consume('0', now + 999)).toMatchObject({ code: 'rate_limited', retryAfter: 1 });
+    expect(consume('new', now + 1_000)).toBeUndefined();
+    expect(consume('new', now + 1_000)).toMatchObject({ code: 'rate_limited', retryAfter: 1 });
+});
+
 it.each([
     ['batch count', { events: Array.from({ length: 101 }, () => ({ name: 'buy' })) }, 400, 'invalid_batch'],
     ['event bytes', { events: [{ name: 'buy', utm_source: 'é'.repeat(7680) }] }, 413, 'event_too_large'],
@@ -444,6 +503,26 @@ it('rate-limits Origin-less public-key ingest per IP without blocking browser Or
             expect(bearerOk.status).toBe(200);
         });
     } finally { vi.unstubAllEnvs(); }
+});
+
+it('allows a full protocol batch in the default Origin-less IP burst and refuses the next event', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+        await withCollector(async ({ endpoint }) => {
+            const post = (events: number) => fetch(`${endpoint}/v1/analytics/events`, {
+                method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+                body: JSON.stringify({ events: Array.from({ length: events }, () => ({ name: 'buy' })) }),
+            });
+            const full = await post(ANALYTICS_INGEST_LIMITS_V1.batchEvents);
+            expect(await full.json()).toMatchObject({ accepted: ANALYTICS_INGEST_LIMITS_V1.batchEvents });
+            const denied = await post(1);
+            expect(denied.status).toBe(429);
+            expect(denied.headers.get('retry-after')).toBe('1');
+            expect(await denied.json()).toMatchObject({ code: 'rate_limited' });
+            vi.setSystemTime(Date.now() + 1_000);
+            expect(await (await post(1)).json()).toMatchObject({ accepted: 1 });
+        });
+    } finally { vi.useRealTimers(); }
 });
 
 it('returns a clear typed error when an Environment has no verified origins', async () => {
