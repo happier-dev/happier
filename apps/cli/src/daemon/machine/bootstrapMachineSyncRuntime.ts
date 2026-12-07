@@ -1103,6 +1103,10 @@ export async function bootstrapMachineSyncRuntime(
           onSessionArchivedStateChange: listener => connectedApiMachine.onSessionArchivedStateChange(listener),
           listRetainedSessionIds: async () => [...new Set((await directories.listRecords())
             .map(record => record.sessionId).filter((id): id is string => !!id))],
+          listRequesterSessionIds: async () => {
+            const custody = await params.readRequesterSessionCredentialBindings?.();
+            return custody?.status === 'ready' ? custody.bindings.map(binding => binding.sessionId) : null;
+          },
           cleanup: params.cleanupArchivedManagedCheckout,
         });
         const previousCleanup = machineConnectionStateCleanup;

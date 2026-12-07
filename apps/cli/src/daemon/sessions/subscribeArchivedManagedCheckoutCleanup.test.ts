@@ -9,6 +9,7 @@ describe('archived managed checkout cleanup', () => {
     const stop = subscribeArchivedManagedCheckoutCleanup({
       onSessionArchivedStateChange: listener => { archived = listener; return () => { archived = undefined; }; },
       listRetainedSessionIds: async () => ['clean', 'dirty'],
+      listRequesterSessionIds: async () => [],
       cleanup,
     });
     await archived?.({ sessionId: 'clean', archived: true });
@@ -19,6 +20,18 @@ describe('archived managed checkout cleanup', () => {
     expect(archived).toBeUndefined();
   });
 
+  it('reconciles a native managed checkout without a managed directory record from retained requester custody', async () => {
+    const cleanup = vi.fn(async (_sessionId: string) => {});
+    const stop = subscribeArchivedManagedCheckoutCleanup({
+      onSessionArchivedStateChange: () => () => {},
+      listRetainedSessionIds: async () => [],
+      listRequesterSessionIds: async () => ['native-checkout'],
+      cleanup,
+    });
+    await stop.reconcile();
+    expect(cleanup.mock.calls.map(call => call[0])).toEqual(['native-checkout']);
+  });
+
   it('continues past an unavailable target so another archived checkout can retire', async () => {
     const cleanup = vi.fn(async (sessionId: string) => {
       if (sessionId === 'offline') throw new Error('target_offline');
@@ -26,10 +39,23 @@ describe('archived managed checkout cleanup', () => {
     const stop = subscribeArchivedManagedCheckoutCleanup({
       onSessionArchivedStateChange: () => () => {},
       listRetainedSessionIds: async () => ['offline', 'clean'],
+      listRequesterSessionIds: async () => [],
       cleanup,
     });
     expect(await stop.reconcile()).toEqual({ failedSessionIds: ['offline'] });
     expect(cleanup.mock.calls.map(call => call[0])).toEqual(['offline', 'clean']);
+  });
+
+  it('still reconciles retained directories when requester custody inventory is unavailable', async () => {
+    const cleanup = vi.fn(async (_sessionId: string) => {});
+    const stop = subscribeArchivedManagedCheckoutCleanup({
+      onSessionArchivedStateChange: () => () => {},
+      listRetainedSessionIds: async () => ['retained-directory'],
+      listRequesterSessionIds: async () => null,
+      cleanup,
+    });
+    await stop.reconcile();
+    expect(cleanup.mock.calls.map(call => call[0])).toEqual(['retained-directory']);
   });
 
   it('does not delay the Account change cursor while a target is offline', async () => {
@@ -38,7 +64,8 @@ describe('archived managed checkout cleanup', () => {
     const cleanupPending = new Promise<void>(resolve => { release = resolve; });
     const stop = subscribeArchivedManagedCheckoutCleanup({
       onSessionArchivedStateChange: listener => { archived = listener; return () => {}; },
-      listRetainedSessionIds: async () => [], cleanup: async () => { await cleanupPending; },
+      listRetainedSessionIds: async () => [], listRequesterSessionIds: async () => [],
+      cleanup: async () => { await cleanupPending; },
     });
     expect(archived?.({ sessionId: 'offline', archived: true })).toBeUndefined();
     release();

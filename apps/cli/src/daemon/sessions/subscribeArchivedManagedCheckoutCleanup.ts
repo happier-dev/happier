@@ -1,10 +1,12 @@
 import type { ApiMachineClient } from '@/api/apiMachine';
 import { logger } from '@/ui/logger';
 
-/** Archive updates wake cleanup; local retained Session ids repair missed hints on reconnect. */
+/** Archive updates wake cleanup; retained directory and requester custody IDs repair missed hints on reconnect. */
 export function subscribeArchivedManagedCheckoutCleanup(input: Readonly<{
   onSessionArchivedStateChange: ApiMachineClient['onSessionArchivedStateChange'];
   listRetainedSessionIds(): Promise<readonly string[]>;
+  /** Requester custody survives a native Session exit even when it has no managed directory record. */
+  listRequesterSessionIds(): Promise<readonly string[] | null>;
   /** Reads the exact Home Session; only archived, proven managed checkouts can retire. */
   cleanup(sessionId: string): Promise<void>;
 }>): Readonly<{ reconcile(signal?: AbortSignal): Promise<Readonly<{ failedSessionIds: readonly string[] }>>; dispose(): void }> {
@@ -16,8 +18,16 @@ export function subscribeArchivedManagedCheckoutCleanup(input: Readonly<{
   return {
     async reconcile(signal) {
       const retainedSessionIds = await input.listRetainedSessionIds();
+      let requesterSessionIds: readonly string[] = [];
+      try {
+        const discovered = await input.listRequesterSessionIds();
+        if (discovered) requesterSessionIds = discovered;
+        else logger.warn('[DAEMON RUN] Archived managed checkout requester custody discovery unavailable');
+      } catch (error) {
+        logger.warn('[DAEMON RUN] Archived managed checkout requester custody discovery unavailable', error);
+      }
       const failedSessionIds: string[] = [];
-      for (const sessionId of new Set(retainedSessionIds)) {
+      for (const sessionId of new Set([...retainedSessionIds, ...requesterSessionIds])) {
         signal?.throwIfAborted();
         try { await input.cleanup(sessionId); }
         catch { failedSessionIds.push(sessionId); }
