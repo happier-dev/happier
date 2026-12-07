@@ -288,7 +288,7 @@ const DeploymentEnvironmentFlatRow = React.memo(function DeploymentEnvironmentFl
             <DeploymentEnvironmentMark platform={row.platformMark} unlinked={row.unlinked} />
           </View>
           <View style={flatStyles.textColumn}>
-            <Text variant="label" numberOfLines={1} style={[flatStyles.title, { color: theme.colors.text.primary }]}>
+            <Text variant="label" numberOfLines={showColumns ? 1 : 2} style={[flatStyles.title, { color: theme.colors.text.primary }]}>
               {displayTitle}
             </Text>
             {hasByline ? (

@@ -25,7 +25,7 @@ import { HappierField, HappierFieldBoxChevron, HappierFieldBoxTrigger, HappierPr
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { useBundledPluginBrandPresentation } from '@/components/plugins/shared/installedPluginBrandPresentation';
 import { useManagedEnrolledMachine } from '@/components/settings/machines/managed/ManagedMachineSections';
-import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
+import { PluginMark } from '@/components/settings/plugins/PluginMark';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { Text } from '@/components/ui/text/Text';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
@@ -563,10 +563,11 @@ export function SessionMachineField(props: Readonly<{
               style={{ width: ICON_SIZE.sm, height: ICON_SIZE.sm, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}
             >
               {managedProviderBrand ? (
-                <HappierBrandMark
-                  brand={{ ...managedProviderBrand, opticalScale: undefined }}
-                  pixelSize={ICON_SIZE.sm}
-                  externallyLabelled
+                <PluginMark
+                  title={managedProviderPluginId}
+                  pluginId={managedProviderPluginId}
+                  brand={managedProviderBrand}
+                  size="glyph"
                 />
               ) : null}
             </View>

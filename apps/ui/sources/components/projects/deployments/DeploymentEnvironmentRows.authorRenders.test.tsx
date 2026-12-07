@@ -117,6 +117,36 @@ it.each([4, 40])('a Workflow name arriving for one latest deploy redraws that ro
   expect(marks.renders).toBe(1);
 });
 
+it('wraps the row title to two lines on narrow phone widths and keeps one line on desktop', async () => {
+  const { Text } = await import('@/components/ui/text/Text');
+  const items: EnvironmentItem[] = [
+    {
+      environment: createDeploymentEnvironmentHeaderV1({ id: 'acme-prod', serverId: 'services', projectSourceId: 'acme' }),
+      title: 'Production',
+      projectSourceName: 'Acme Web App',
+      currentDeployment: createDeploymentReceiptHeaderV1({ state: 'succeeded' }),
+    },
+  ];
+  const screen = await renderScreen(<AllDeploymentsGroups items={items} serverId="services" lifetime={null} />);
+  const table = screen.findByTestId('all-deployments.table');
+  expect(table).not.toBeNull();
+
+  // Desktop width (>= 520): single line title.
+  await act(async () => {
+    table!.props.onLayout?.({ nativeEvent: { layout: { width: 960, height: 100, x: 0, y: 0 } } });
+  });
+  const desktopTitle = screen.findAllByType(Text).find((node) => node.props.children === 'Acme Web App · Production');
+  expect(desktopTitle?.props.numberOfLines).toBe(1);
+
+  // Phone width (390 < 520): wrap title to two lines so the environment name is never truncated.
+  await act(async () => {
+    table!.props.onLayout?.({ nativeEvent: { layout: { width: 390, height: 100, x: 0, y: 0 } } });
+  });
+  const phoneTitle = screen.findAllByType(Text).find((node) => node.props.children === 'Acme Web App · Production');
+  expect(phoneTitle?.props.numberOfLines).toBe(2);
+  await screen.unmount();
+});
+
 it.each([4, 40])('one Environment health arrival redraws that row only (%i rows)', async (count) => {
   const items: EnvironmentItem[] = Array.from({ length: count }, (_, index) => ({
     environment: createDeploymentEnvironmentHeaderV1({ id: `environment-${index}`, serverId: 'services', projectSourceId: 'storefront' }),

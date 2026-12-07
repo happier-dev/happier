@@ -26,6 +26,7 @@ import {
 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { AccountPlanResponseV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -70,6 +71,7 @@ import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePre
 import {
   createMachineFixture,
   createMachineMetadataFixture,
+  createMachineReadBatchResponseFixture,
   createPlainMachineRowFixture,
 } from '@/dev/testkit/fixtures/machineFixtures';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -385,6 +387,7 @@ function createSpecimenMachine(online: boolean, id = MACHINE_ID, installationId 
     updatedAt: now,
     active: online,
     activeAt: online ? now : now - 600_000,
+    presenceProtocolVersion: 1 as const,
     installationId,
     metadata: {
       host: name,
@@ -416,6 +419,7 @@ function useSpecimenMachineSeed(online: boolean, id = MACHINE_ID, installationId
           installationId,
           active: online,
           activeAt: machine.activeAt,
+          presenceProtocolVersion: 1,
           metadata: {
             ...createMachineMetadataFixture(),
             host: name,
@@ -1039,7 +1043,8 @@ function retainSetupSceneBoundary(serverId: string, serverUrl: string | null | u
   const planBody = createSetupAlwaysOnPlanFixture();
 
   let currentManagedMachine = createSetupManagedMachineFixture(homeId, initialAccountId, SETUP_MACHINE_ID);
-  const buildMachineRows = (targetAccountId: string, targetHomeId: string, managedId: string) => {
+  type AccountEncryption = Awaited<ReturnType<Awaited<ReturnType<typeof captureLazyActionAccountContext>>['resolveAccountEncryption']>>['encryption'];
+  const buildMachineFixtures = (targetHomeId: string, managedId: string) => {
     const now = Date.now();
     const vpsFixture = createMachineFixture({
       id: SETUP_MACHINE_ID,
@@ -1047,6 +1052,7 @@ function retainSetupSceneBoundary(serverId: string, serverUrl: string | null | u
       managedMachineRef: { homeId: targetHomeId, managedId },
       active: true,
       activeAt: now,
+      presenceProtocolVersion: 1,
       metadata: {
         ...createMachineMetadataFixture(),
         host: 'vps-1',
@@ -1059,6 +1065,7 @@ function retainSetupSceneBoundary(serverId: string, serverUrl: string | null | u
       installationId: CARETAKER_INSTALLATION_ID,
       active: true,
       activeAt: now,
+      presenceProtocolVersion: 1,
       metadata: {
         ...createMachineMetadataFixture(),
         host: 'maya-mbp',
@@ -1066,17 +1073,53 @@ function retainSetupSceneBoundary(serverId: string, serverUrl: string | null | u
         platform: 'darwin',
       },
     });
+    return { vpsFixture, mayaFixture };
+  };
+  const buildMachineRows = async (
+    targetAccountId: string,
+    targetHomeId: string,
+    managedId: string,
+    encryption: AccountEncryption,
+  ) => {
+    const { vpsFixture, mayaFixture } = buildMachineFixtures(targetHomeId, managedId);
+    const codec = encryption ? await encryption.openEncryption(null) : null;
+    const encodeRow = async (id: string, machine: typeof vpsFixture) => {
+      const plainRow = createPlainMachineRowFixture({ id, accountId: targetAccountId, machine });
+      if (!codec) return plainRow;
+      return {
+        ...plainRow,
+        metadata: encodeBase64((await codec.encrypt([machine.metadata]))[0]!, 'base64'),
+        dataEncryptionKey: null,
+        access: {
+          custodian: { accountId: targetAccountId, displayName: 'Test Account' },
+          role: 'manage' as const,
+          resourceMode: 'e2ee' as const,
+          accessState: 'ready' as const,
+        },
+      };
+    };
     return {
       vpsFixture,
       mayaFixture,
       rows: [
-        createPlainMachineRowFixture({ id: SETUP_MACHINE_ID, accountId: targetAccountId, machine: vpsFixture }),
-        createPlainMachineRowFixture({ id: CARETAKER_MACHINE_ID, accountId: targetAccountId, machine: mayaFixture }),
+        await encodeRow(SETUP_MACHINE_ID, vpsFixture),
+        await encodeRow(CARETAKER_MACHINE_ID, mayaFixture),
       ],
     };
   };
-  let currentMachines = buildMachineRows(initialAccountId, homeId, currentManagedMachine.id);
+  const initialFixtures = buildMachineFixtures(homeId, currentManagedMachine.id);
+  let currentMachines: Awaited<ReturnType<typeof buildMachineRows>> = {
+    ...initialFixtures,
+    rows: [
+      createPlainMachineRowFixture({ id: SETUP_MACHINE_ID, accountId: initialAccountId, machine: initialFixtures.vpsFixture }),
+      createPlainMachineRowFixture({ id: CARETAKER_MACHINE_ID, accountId: initialAccountId, machine: initialFixtures.mayaFixture }),
+    ],
+  };
   let setupPlanBoundary: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | null = null;
+  let resolveRowsReady: (() => void) | null = null;
+  const rowsReady = new Promise<void>((resolve) => {
+    resolveRowsReady = resolve;
+  });
 
   const disposeFetchOverlay = pushRuntimeFetchOverlay((nextFetch) => async (input, init) => {
     const rawUrl = input instanceof Request ? input.url : String(input);
@@ -1096,7 +1139,24 @@ function retainSetupSceneBoundary(serverId: string, serverUrl: string | null | u
       });
     }
     if (url.pathname.endsWith('/v1/machines') && method === 'GET') {
+      await rowsReady;
       return new Response(JSON.stringify(currentMachines.rows), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.pathname.endsWith('/v1/machines/read-batch') && method === 'POST') {
+      await rowsReady;
+      const readById = (id: string) => {
+        if (id === SETUP_MACHINE_ID) return setupPlanBoundary?.machine ?? currentMachines.rows[0] ?? null;
+        if (id === CARETAKER_MACHINE_ID) return currentMachines.rows[1] ?? null;
+        return null;
+      };
+      return createMachineReadBatchResponseFixture(init?.body, readById);
+    }
+    if (url.pathname.endsWith(`/v1/machines/${encodeURIComponent(CARETAKER_MACHINE_ID)}`) && method === 'GET') {
+      await rowsReady;
+      return new Response(JSON.stringify({ machine: currentMachines.rows[1] }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });
@@ -1120,7 +1180,7 @@ function retainSetupSceneBoundary(serverId: string, serverUrl: string | null | u
   publishHomeAccountChange(serverId, undefined, { managedMachineInventoryAffect: true });
 
   const ready = (async (): Promise<string> => {
-    let encryption: Awaited<ReturnType<Awaited<ReturnType<typeof captureLazyActionAccountContext>>['resolveAccountEncryption']>>['encryption'] = null;
+    let encryption: AccountEncryption = null;
     let nextAccountId = initialAccountId;
     let resolvedHomeId = homeId;
     let resolvedEndpointUrl = endpointUrl;
@@ -1138,10 +1198,13 @@ function retainSetupSceneBoundary(serverId: string, serverUrl: string | null | u
     } catch {
       // Unauthenticated specimen mount: keep plaintext boundary.
     }
-    if (!active) return nextAccountId;
+    if (!active) {
+      resolveRowsReady?.();
+      return nextAccountId;
+    }
 
     currentManagedMachine = createSetupManagedMachineFixture(resolvedHomeId, nextAccountId, SETUP_MACHINE_ID);
-    currentMachines = buildMachineRows(nextAccountId, resolvedHomeId, currentManagedMachine.id);
+    currentMachines = await buildMachineRows(nextAccountId, resolvedHomeId, currentManagedMachine.id, encryption);
     setupPlanBoundary = await createExternalActionAccountHttpBoundary({
       serverUrl: resolvedEndpointUrl,
       serverIdentityId: resolvedHomeId,
@@ -1171,8 +1234,14 @@ function retainSetupSceneBoundary(serverId: string, serverUrl: string | null | u
         },
       }),
     });
-    // Ensure boundary's machine row carries vps-1 (linux) metadata, never default tester.local (darwin).
+    // Ensure boundary's machine row carries vps-1 (linux) metadata in the Account's encryption mode,
+    // plus presenceProtocolVersion: 1 so it stays online past the 60s grace window.
     setupPlanBoundary.machine.metadata = currentMachines.rows[0]!.metadata;
+    setupPlanBoundary.machine.dataEncryptionKey = currentMachines.rows[0]!.dataEncryptionKey;
+    setupPlanBoundary.machine.access = currentMachines.rows[0]!.access;
+    setupPlanBoundary.machine.managedMachineRef = currentMachines.rows[0]!.managedMachineRef;
+    setupPlanBoundary.machine.presenceProtocolVersion = 1;
+    resolveRowsReady?.();
     if (!active) return nextAccountId;
 
     await publishMachineInventoryForTest(
@@ -1191,6 +1260,7 @@ function retainSetupSceneBoundary(serverId: string, serverUrl: string | null | u
     ready,
     dispose: () => {
       active = false;
+      resolveRowsReady?.();
       disposeFetchOverlay();
       publishHomeAccountChange(serverId, undefined, { managedMachineInventoryAffect: true });
       invalidateAccountPlan(serverId);

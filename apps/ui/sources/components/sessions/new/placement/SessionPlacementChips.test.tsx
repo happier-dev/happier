@@ -142,4 +142,43 @@ describe('SessionPlacementChips', () => {
     expect(screen.findHostByTestId('runs-on')?.props.accessibilityState).toMatchObject({ disabled: true });
     await screen.unmount();
   });
+
+  it('delegates managed flow Machine provider marks to PluginMark without stripping opticalScale and avoids letter flash', async () => {
+    const brandModule = await import('@/components/plugins/shared/installedPluginBrandPresentation');
+    const managedModule = await import('@/components/settings/machines/managed/ManagedMachineSections');
+    const { HappierBrandMark } = await import('@/components/ui/media/HappierBrandMark');
+    const managedSpy = vi.spyOn(managedModule, 'useManagedEnrolledMachine').mockReturnValue({
+      machine: {
+        launch: { provider: { pluginId: 'happier.machine.hetzner', localId: 'hetzner-cloud' } },
+      },
+    } as ReturnType<typeof managedModule.useManagedEnrolledMachine>);
+    const brandSpy = vi.spyOn(brandModule, 'useBundledPluginBrandPresentation').mockReturnValue(null);
+    try {
+      const screen = await renderScreen(
+        <SessionMachineField presentation="flow" testID="flow-managed" serverId="server-a" title="Machine"
+          machineId="machine-vps-1" machines={[machine('machine-vps-1', 'vps-1')]} />,
+      );
+      // While unresolved: fixed 16x16 box, no letter flash.
+      const loadingBox = screen.findByTestId('flow-managed.providerMark');
+      expect(loadingBox?.props.style).toEqual(expect.objectContaining({ width: 16, height: 16 }));
+      expect(loadingBox?.findAllByType(HappierBrandMark)).toHaveLength(0);
+
+      // Once resolved: delegates to PluginMark size="glyph" and preserves opticalScale unchanged.
+      const resolvedBrand = { displayName: 'Hetzner', opticalScale: 0.75, monochrome: false };
+      brandSpy.mockReturnValue(resolvedBrand);
+      await screen.update(
+        <SessionMachineField presentation="flow" testID="flow-managed" serverId="server-a" title="Machine"
+          machineId="machine-vps-1" machines={[machine('machine-vps-1', 'vps-1')]} />,
+      );
+      const resolvedBox = screen.findByTestId('flow-managed.providerMark');
+      const brandMarks = resolvedBox?.findAllByType(HappierBrandMark) ?? [];
+      expect(brandMarks).toHaveLength(1);
+      expect(brandMarks[0]?.props.pixelSize).toBe(16);
+      expect(brandMarks[0]?.props.brand).toEqual(expect.objectContaining({ displayName: 'Hetzner', opticalScale: 0.75 }));
+      await screen.unmount();
+    } finally {
+      managedSpy.mockRestore();
+      brandSpy.mockRestore();
+    }
+  });
 });

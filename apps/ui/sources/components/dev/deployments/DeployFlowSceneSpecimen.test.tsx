@@ -104,16 +104,19 @@ describe('DeployFlowSceneSpecimen', () => {
     });
     expect(blockedWrite.status).toBe(403);
     expect(escapedHomeWrites).toHaveLength(0);
-    // Machine field reserves a 16x16 provider mark box without a grey "H" fallback letter (R8 fix 3).
+    // Machine field reserves a 16x16 provider mark box without a grey "H" fallback letter while the bundled brand resolves (R8 fix 3, R9 fix 2).
     const providerMarkBox = setup.findByTestId('project-deployments.draft.machine.providerMark');
     expect(providerMarkBox).not.toBeNull();
     expect(providerMarkBox?.props.style).toEqual(expect.objectContaining({ width: 16, height: 16 }));
-    // Restarts dropdown omits long subtitles so DropdownMenu stays at trigger width (250 px, not 440 px) (R8 fix 4).
+    expect(providerMarkBox?.findAllByType(await import('@/components/ui/text/Text').then((m) => m.Text))).toHaveLength(0);
+    // Restarts dropdown restores both option descriptions (R9 fix 3).
     const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
     const restartsMenu = setup.findAllByType(DropdownMenu).find((node) => node.props.testID === 'project-deployments.draft.retention.menu');
     expect(restartsMenu).toBeDefined();
     expect(restartsMenu?.props.matchTriggerWidth).toBe(true);
-    expect((restartsMenu?.props.items as Array<{ subtitle?: string }>).every((item) => item.subtitle === undefined)).toBe(true);
+    const restartItems = restartsMenu?.props.items as Array<{ id: string; subtitle?: string }>;
+    expect(restartItems.find((item) => item.id === 'alwaysOn')?.subtitle).toContain('never stops on its own');
+    expect(restartItems.find((item) => item.id === 'keep')?.subtitle).toContain('down while the machine is stopped');
     // Looked after by selects maya-mbp as a Machine (laptop glyph), not as the Home (R7 fix 2).
     const { LookedAfterByField } = await import('@happier-dev/plugin-ui/components');
     const lookedAfterField = setup.findByType(LookedAfterByField);
@@ -170,6 +173,101 @@ describe('DeployFlowSceneSpecimen', () => {
       'Restarts',
       'Production',
     ]));
+    await setup.unmount();
+  });
+
+  it('serves e2ee-encrypted machine rows for f-d1 on an e2ee Account and keeps them online past t+120s', async () => {
+    const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { isMachineOnlineV1 } = await import('@happier-dev/protocol/machines/machineReachabilityV1');
+    const { isMachineOnline } = await import('@/utils/sessions/machineUtils');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+    const { t } = await import('@/text');
+
+    // Step B title matches lab f-b1 (R9 fix 4).
+    expect(t('newApp.startTitle')).toBe('What do you want to deploy?');
+
+    const accountId = 'account-e2ee-owner';
+    const credentials = {
+      token: createAccountTokenForTests(accountId, { currentAccount: true }),
+      secret: Buffer.alloc(32, 7).toString('base64url'),
+    };
+    const serverId = await homes.addHome({
+      name: 'e2ee-home',
+      serverUrl: 'https://deploy-specimen-d1-e2ee.test',
+      accountId,
+      serverIdentityId: `srv_${'6'.repeat(32)}`,
+      accountEncryptionMode: 'e2ee',
+      credentials,
+      currentAccount: true,
+    });
+    const escapedHomeWrites: string[] = [];
+    homes.answer(serverId, 'POST /v1/machines/machine-vps-1/content-key/transition', {
+      select: async () => {
+        escapedHomeWrites.push('transition');
+        return { status: 200, body: { ok: true } };
+      },
+    });
+
+    const setup = await renderScreen(
+      <DeployFlowSceneModal scene="f-d1" onClose={vi.fn()} setChrome={vi.fn()} />,
+    );
+    await act(async () => {
+      await vi.waitFor(() => {
+        const text = setup.getTextContent();
+        expect(text).toContain('vps-1');
+        expect(text).toContain('maya-mbp');
+        expect(text).toContain('Restarts');
+      }, { timeout: 10_000 });
+    });
+
+    const { runtimeFetch } = await import('@/utils/system/runtimeFetch');
+    const machinesResponse = await runtimeFetch('https://deploy-specimen-d1-e2ee.test/v1/machines', { method: 'GET' });
+    expect(machinesResponse.status).toBe(200);
+    const rows = (await machinesResponse.json()) as Array<{
+      id: string;
+      metadata: string;
+      dataEncryptionKey: string | null;
+      active: boolean;
+      activeAt: number;
+      presenceProtocolVersion?: number;
+      access?: { resourceMode?: string };
+    }>;
+    expect(rows.map((row) => row.id)).toEqual(['machine-vps-1', 'machine-maya-mbp']);
+    // Must be encrypted for e2ee Accounts (not plain) so syncMachines never shows "Locked machine".
+    const futureMs = Date.now() + 120_000;
+    for (const row of rows) {
+      expect(row.dataEncryptionKey).toBeNull();
+      expect(row.access?.resourceMode).toBe('e2ee');
+      expect(row.presenceProtocolVersion).toBe(1);
+      // Must stay online well past the 60s grace window (t+120s), both on wire and in hydrated store.
+      expect(isMachineOnlineV1(row, futureMs)).toBe(true);
+      const hydrated = storage.getState().machines[row.id];
+      expect(hydrated).toBeDefined();
+      expect(isMachineOnline(hydrated!, futureMs)).toBe(true);
+    }
+
+    // Verify metadata decrypts cleanly with the Account's real encryption codec.
+    const account = await captureLazyActionAccountContext(serverId);
+    try {
+      const { encryption } = await account.resolveAccountEncryption();
+      expect(encryption).not.toBeNull();
+      const codec = await encryption!.openEncryption(null);
+      const [vpsMeta] = await codec.decrypt([decodeBase64(rows[0]!.metadata, 'base64')]);
+      const [mayaMeta] = await codec.decrypt([decodeBase64(rows[1]!.metadata, 'base64')]);
+      expect(vpsMeta).toEqual(expect.objectContaining({ host: 'vps-1', displayName: 'vps-1', platform: 'linux' }));
+      expect(mayaMeta).toEqual(expect.objectContaining({ host: 'maya-mbp', displayName: 'maya-mbp', platform: 'darwin' }));
+    } finally {
+      account.dispose();
+    }
+
+    const blockedWrite = await runtimeFetch('https://deploy-specimen-d1-e2ee.test/v1/machines/machine-vps-1/content-key/transition', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    expect(blockedWrite.status).toBe(403);
+    expect(escapedHomeWrites).toHaveLength(0);
     await setup.unmount();
   });
 

@@ -31,6 +31,9 @@ describe('DeploymentRetentionChoice flow field', () => {
       value="alwaysOn" onChange={onChange} testID="retention" presentation="flow" />);
     await waitForHomeGovernance(() => expect(screen.findAllByType(HappierFieldBoxTrigger)).toHaveLength(1));
     expect(screen.findAllByType(HappierFieldBoxChevron)[0]!.props.color).toBe(lightTheme.colors.text.secondary);
+    const items = screen.findAllByType(DropdownMenu)[0]!.props.items as Array<{ id: string; subtitle?: string }>;
+    expect(items.find((item) => item.id === 'alwaysOn')?.subtitle).toContain('never stops on its own');
+    expect(items.find((item) => item.id === 'keep')?.subtitle).toContain('down while the machine is stopped');
     await act(async () => screen.findAllByType(DropdownMenu)[0]!.props.onOpenChange(true));
     expect(screen.findAllByType(HappierFieldBoxTrigger)[0]!.props.colors.focusRing).toBe(lightTheme.colors.border.focus);
     await act(async () => screen.findAllByType(DropdownMenu)[0]!.props.onSelect('keep'));
