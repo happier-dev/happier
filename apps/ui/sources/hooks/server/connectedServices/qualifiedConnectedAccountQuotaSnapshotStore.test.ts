@@ -633,14 +633,16 @@ describe('qualifiedConnectedAccountQuotaSnapshotStore', () => {
         }
     });
 
-    it('keeps last-known meters without an error after a background failure and reports a requested refresh failure', async () => {
-        const retryAtMs = Date.now() + 60 * 60_000;
+    it('publishes the retained backoff until its deadline without fetching usage again', async () => {
+        vi.useFakeTimers();
+        const now = Date.now();
+        const retryAtMs = now + 45_000;
         const snapshot = {
-            v: 1, ref, activeAccountId: 'provider-work', fetchedAt: 1,
-            staleAfterMs: 60_000, planLabel: 'Existing plan', accountLabel: null,
+            v: 1, ref, activeAccountId: 'provider-work', fetchedAt: now - 20_000,
+            staleAfterMs: 60_000, planLabel: 'Existing plan', accountLabel: null, state: 'error_last_known_good',
             meters: [{ meterId: 'five_hour', label: '5-hour', used: 5, limit: 10, unit: 'requests',
                 utilizationPct: 50, resetsAt: null, status: 'ok', details: {} }],
-            diagnostics: [{ kind: 'provider_http', code: 'provider_backoff', status: 429, observedAtMs: 1, retryAtMs }],
+            diagnostics: [{ kind: 'provider_http', code: 'provider_backoff', status: 429, observedAtMs: now, retryAtMs }],
         };
         snapshotFixture.mockReturnValue(snapshot);
         getQuotaMock.mockResolvedValue({ metadata: { status: 'error' } });
@@ -649,20 +651,28 @@ describe('qualifiedConnectedAccountQuotaSnapshotStore', () => {
         const key = store.buildQualifiedQuotaSnapshotScopeKey(context);
         const release = store.retainQualifiedQuotaSnapshotPolling(key, context);
         try {
+            await vi.advanceTimersByTimeAsync(0);
             await flushAsyncTurns();
-            expect(store.getQualifiedQuotaSnapshotEntry(key)).toMatchObject({ snapshot, loading: false, error: null });
-
-            await store.refreshQualifiedQuotaSnapshot(key, context);
-            expect(store.getQualifiedQuotaSnapshotEntry(key)).toMatchObject({
+            await vi.advanceTimersByTimeAsync(44_999);
+            const backoff = store.getQualifiedQuotaSnapshotEntry(key);
+            expect(backoff).toMatchObject({
                 snapshot,
+                backoffRetryAtMs: retryAtMs,
                 refreshing: false,
                 error: t('connectedServices.errors.quotaRefreshRetryAt', {
                     error: t('connectedServices.errors.quotaRefreshRateLimited'),
                     time: new Date(retryAtMs).toLocaleString(),
                 }),
             });
+            await vi.advanceTimersByTimeAsync(1);
+            const expired = store.getQualifiedQuotaSnapshotEntry(key);
+            expect(expired).toMatchObject({ backoffRetryAtMs: null, error: null });
+            expect(expired.snapshot).toBe(backoff.snapshot);
+            expect(getQuotaMock).toHaveBeenCalledTimes(1);
+            expect(boundary.refresh).not.toHaveBeenCalled();
         } finally {
             release();
+            vi.useRealTimers();
         }
     });
 

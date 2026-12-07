@@ -44,6 +44,8 @@ export type QualifiedQuotaSnapshotStoreEntry = Readonly<{
     loading: boolean;
     refreshing: boolean;
     error: string | null;
+    /** Active provider retry deadline from the retained observation. */
+    backoffRetryAtMs: number | null;
     /** A read has completed (with or without a snapshot): "no snapshot" is then an answer, not a wait. */
     read: boolean;
 }>;
@@ -78,6 +80,7 @@ const EMPTY_VIEW: QualifiedQuotaSnapshotStoreEntry = Object.freeze({
     loading: false,
     refreshing: false,
     error: null,
+    backoffRetryAtMs: null,
     read: false,
 });
 
@@ -187,16 +190,27 @@ function getOrCreateEntry(key: string): InternalEntry {
     return created;
 }
 
+function readProviderBackoffRetryAtMs(snapshot: QualifiedConnectedAccountQuotaSnapshotV4 | null): number | undefined {
+    return snapshot?.diagnostics?.find(diagnostic => diagnostic.kind === 'provider_http'
+        && diagnostic.code === 'provider_backoff' && diagnostic.retryAtMs !== undefined)?.retryAtMs;
+}
+
 function publish(key: string, entry: InternalEntry): void {
     const nowMs = Date.now();
     if (sameStrictJsonValue(entry.snapshot, entry.view.snapshot)) entry.snapshot = entry.view.snapshot;
+    const retryAtMs = readProviderBackoffRetryAtMs(entry.snapshot);
+    const backoffRetryAtMs = retryAtMs !== undefined && retryAtMs > nowMs ? retryAtMs : null;
     const next = {
         snapshot: entry.snapshot,
         usageRecordId: entry.usageRecordId,
         supported: entry.supported,
         loading: entry.loading,
         refreshing: entry.refreshing || entry.producerRefreshPending,
-        error: entry.error,
+        error: backoffRetryAtMs === null ? entry.error : t('connectedServices.errors.quotaRefreshRetryAt', {
+            error: t('connectedServices.errors.quotaRefreshRateLimited'),
+            time: new Date(backoffRetryAtMs).toLocaleString(),
+        }),
+        backoffRetryAtMs,
         read: entry.loadAttempted && !entry.loading,
     };
     // The observer also publishes the time-derived stale transition without a GET.
@@ -236,7 +250,12 @@ function reconcilePolling(key: string, initialReadCompleted?: boolean): void {
         },
         busy: () => Boolean(entry.loadPromise || entry.refreshPromise),
         nextReadAtMs: () => entry.nextFetchAtMs,
-        presentationDeadlineMs: () => quotaPresentationDeadlineMs(entry.snapshot),
+        presentationDeadlineMs: () => {
+            const staleAtMs = quotaPresentationDeadlineMs(entry.snapshot);
+            const backoffRetryAtMs = entry.view.backoffRetryAtMs ?? undefined;
+            if (staleAtMs === undefined || staleAtMs <= Date.now()) return backoffRetryAtMs;
+            return Math.min(staleAtMs, backoffRetryAtMs ?? staleAtMs);
+        },
         publish: () => publish(key, entry),
     });
     entry.observation.reconcile();
@@ -331,9 +350,8 @@ async function runLoad(
             // Manual refresh still goes through the canonical runtime admission.
             if (snapshot) entry.supported = true;
             entry.error = null;
-            // A failure answers this client's own refresh request, or explains missing usage. A background
-            // failure keeps last-known meters on screen without an error: the producer only re-fetches once a
-            // snapshot is past its freshness bound, so staleness stays the consumer's signal.
+            // Timed provider backoff is presented from the retained observation. Other failures answer
+            // an explicit refresh or explain missing usage. Background failures otherwise keep the meters.
             // Pending reads still describe the preceding acquisition. Keep the
             // current intent until its producer settles and supplies its cause.
             if (read?.status === 'error' && !entry.producerRefreshPending && snapshot?.state !== 'not_loaded'
@@ -343,12 +361,17 @@ async function runLoad(
                     ? resolveConnectedServiceSettingsErrorMessage({ code: diagnostic.code }, USAGE_READ)
                     : t('connectedServices.errors.quotaRefreshFailed');
                 // A retry time already past is no guidance; the next read says what is true then.
-                entry.error = typeof diagnostic?.retryAtMs === 'number' && diagnostic.retryAtMs > Date.now()
-                    ? t('connectedServices.errors.quotaRefreshRetryAt', {
-                        error,
-                        time: new Date(diagnostic.retryAtMs).toLocaleString(),
-                    })
-                    : error;
+                if (readProviderBackoffRetryAtMs(snapshot) !== undefined) {
+                    // Without meters, the read remains unavailable even after the retry window ends.
+                    entry.error = snapshot?.meters.length ? null : error;
+                } else {
+                    entry.error = typeof diagnostic?.retryAtMs === 'number' && diagnostic.retryAtMs > Date.now()
+                        ? t('connectedServices.errors.quotaRefreshRetryAt', {
+                            error,
+                            time: new Date(diagnostic.retryAtMs).toLocaleString(),
+                        })
+                        : error;
+                }
             }
             entry.nextFetchAtMs = Number.POSITIVE_INFINITY;
             if (entry.refreshSinceFetchedAt !== null && read && !entry.producerRefreshPending) {
@@ -493,6 +516,8 @@ export function retainQualifiedQuotaSnapshotPolling(
     entry.pollContext = context;
     entry.credentialScope = context.credentialScope;
     evictEntriesOutsideCredentialScope(context.credentialScope);
+    // The presentation timer was disposed while nobody was looking.
+    if (entry.view.backoffRetryAtMs !== null) publish(key, entry);
     reconcilePolling(key);
 
     let released = false;

@@ -12,11 +12,12 @@ export type UsagePopoverRefresh = Readonly<{
     loadingByKey?: Readonly<Record<string, boolean>>;
     refreshingByKey: Readonly<Record<string, boolean>>;
     errorsByKey: Readonly<Record<string, string | null>>;
+    backoffRetryAtByKey?: Readonly<Partial<Record<string, number>>>;
     accountIdentities?: readonly ConnectedServiceQuotaAccountPresentation[];
     run(keys?: readonly string[]): Promise<void>;
 }>;
 
-function presentFailedReads(
+function summarizeFailedReads(
     refresh: UsagePopoverRefresh,
     names: ReadonlyMap<string, ConnectedAccountNamePresentation>,
     unavailableRowKeys: ReadonlySet<string>,
@@ -48,7 +49,27 @@ function presentFailedReads(
     });
 }
 
-/** The rail and widened Session report how much of the read failed. A scoped Session has one account. */
+function presentFailedReads(
+    refresh: UsagePopoverRefresh,
+    names: ReadonlyMap<string, ConnectedAccountNamePresentation>,
+    unavailableRowKeys: ReadonlySet<string>,
+    presentIdentity: ConnectedAccountIdentityPresenter,
+    identitiesHidden: boolean,
+): string | null {
+    const error = summarizeFailedReads(refresh, names, unavailableRowKeys, presentIdentity, identitiesHidden);
+    if (error === null || !refresh.backoffRetryAtByKey) return error;
+    // The widened Refresh acts on all accounts, so its guidance uses the last active deadline.
+    let retryAtMs = 0;
+    for (const deadline of Object.values(refresh.backoffRetryAtByKey)) {
+        if (deadline !== undefined && deadline > retryAtMs) retryAtMs = deadline;
+    }
+    return retryAtMs > 0 ? t('connectedServices.errors.quotaRefreshRetryAt', {
+        error,
+        time: new Date(retryAtMs).toLocaleString(),
+    }) : error;
+}
+
+/** The rail and widened Session share one presentation. A scoped Session has one account. */
 export function summarizeUsagePopoverRefresh(input: Readonly<{
     refresh?: UsagePopoverRefresh;
     /** Undefined widens to all accounts. Null is a Session without a connected account. */

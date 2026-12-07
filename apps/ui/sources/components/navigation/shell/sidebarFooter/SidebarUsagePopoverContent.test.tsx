@@ -543,6 +543,32 @@ describe('SidebarUsagePopoverContent', () => {
                 .toBe('sidebarFooter.usageRefreshFailedAccounts(count=1,accounts=Personal)');
         });
 
+        it.each([false, true])('uses the Session deadline and then the latest widened deadline (hidden=%s)', async hidden => {
+            const early = 1_000;
+            const late = 62_000;
+            const screen = await renderView({
+                hidden,
+                providerLabel: 'Personal',
+                session: { accountKey: 'claude:work', ownSignIn: null, scopeLine: null, nextMove: null },
+                refresh: {
+                    keys: ['claude:work', 'claude:personal', 'claude:acct_9f2c8e71'],
+                    refreshingByKey: {},
+                    errorsByKey: { 'claude:work': `Retry at ${new Date(early).toLocaleString()}`, 'claude:personal': 'Backoff' },
+                    backoffRetryAtByKey: { 'claude:work': early, 'claude:personal': late },
+                    run: async () => {},
+                },
+            });
+            const warning = () => screen.findByTestId('sidebar-usage-refresh-error-text')?.children.join('');
+            expect(warning()).toContain(new Date(early).toLocaleString());
+            await screen.pressByTestIdAsync('usage-popover-all-accounts');
+            expect(warning()).toContain(new Date(late).toLocaleString());
+            expect(warning()).not.toContain(new Date(early).toLocaleString());
+            expect(warning()).toContain('count=2');
+            expect(Boolean(warning()?.includes('Personal'))).toBe(!hidden);
+            expect(screen.getTextContent()).toContain('71%');
+            await screen.unmount();
+        });
+
         it.each([false, true])('names a failed account only when its unavailable row is folded (folded=%s)', async folded => {
             const screen = await renderView({
                 accountState: 'unavailable',

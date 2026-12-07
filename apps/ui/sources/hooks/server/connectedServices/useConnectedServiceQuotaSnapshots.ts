@@ -100,6 +100,7 @@ export type ConnectedServiceQuotaSnapshotsResult = Readonly<{
     readByKey: Readonly<Record<string, boolean>>;
     refreshingByKey: Readonly<Record<string, boolean>>;
     errorsByKey: Readonly<Record<string, string | null>>;
+    backoffRetryAtByKey: Readonly<Partial<Record<string, number>>>;
     refreshableKeys: readonly string[];
     /** Refresh only the selected accounts, or all admitted accounts when keys are omitted. */
     refresh(keys?: readonly string[]): Promise<void>;
@@ -371,6 +372,7 @@ export function useConnectedServiceQuotaSnapshots(
         const readByKey: Record<string, boolean> = {};
         const refreshingByKey: Record<string, boolean> = {};
         const errorsByKey: Record<string, string | null> = {};
+        const backoffRetryAtByKey: Partial<Record<string, number>> = {};
         const refreshableKeys: string[] = [];
         if (!quotasEnabled) {
             return {
@@ -381,6 +383,7 @@ export function useConnectedServiceQuotaSnapshots(
                 readByKey,
                 refreshingByKey,
                 errorsByKey,
+                backoffRetryAtByKey,
                 refreshableKeys,
                 refresh,
             } satisfies ConnectedServiceQuotaSnapshotsResult;
@@ -405,6 +408,7 @@ export function useConnectedServiceQuotaSnapshots(
                 readByKey[registration.profileKey] = entry.read;
                 refreshingByKey[registration.profileKey] = entry.refreshing;
                 errorsByKey[registration.profileKey] = entry.error;
+                if (entry.backoffRetryAtMs !== null) backoffRetryAtByKey[registration.profileKey] = entry.backoffRetryAtMs;
                 if (entry.supported !== false) refreshableKeys.push(registration.profileKey);
                 continue;
             }
@@ -426,6 +430,7 @@ export function useConnectedServiceQuotaSnapshots(
             readByKey,
             refreshingByKey,
             errorsByKey,
+            backoffRetryAtByKey,
             refreshableKeys,
             refresh,
         } satisfies ConnectedServiceQuotaSnapshotsResult;

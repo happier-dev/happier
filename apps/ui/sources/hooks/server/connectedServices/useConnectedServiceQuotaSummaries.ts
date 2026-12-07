@@ -348,6 +348,7 @@ export function useConnectedServiceQuotaSummaries(options?: Readonly<{
     refreshableKeys: readonly string[];
     refreshingByKey: Readonly<Record<string, boolean>>;
     errorsByKey: Readonly<Record<string, string | null>>;
+    backoffRetryAtByKey: Readonly<Partial<Record<string, number>>>;
     refresh(keys?: readonly string[]): Promise<void>;
 }> {
     const { profile, quotasEnabled, accountTransport, quotaProfileInputs, accountRows, accountIdentities,
@@ -366,6 +367,7 @@ export function useConnectedServiceQuotaSummaries(options?: Readonly<{
         refreshableKeys,
         refreshingByKey,
         errorsByKey,
+        backoffRetryAtByKey,
         refresh,
     } = useConnectedServiceQuotaSnapshots(quotaProfileInputs, { fetchPolicy: options?.fetchPolicy });
     const readsAccounts = (options?.fetchPolicy ?? 'poll') !== 'cache_only';
@@ -523,6 +525,7 @@ export function useConnectedServiceQuotaSummaries(options?: Readonly<{
         refreshableKeys,
         refreshingByKey,
         errorsByKey,
+        backoffRetryAtByKey,
         refresh,
     };
 }

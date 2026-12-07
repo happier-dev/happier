@@ -127,6 +127,32 @@ describe('useConnectedServiceQuotaSnapshots V4 transport', () => {
         expectNoLegacyQuotaRequest();
     });
 
+    it('shows the retained provider retry time when the Usage popover reopens during a backoff', async () => {
+        const { SidebarUsagePopoverContent } = await import('@/components/navigation/shell/sidebarFooter/SidebarUsagePopoverContent');
+        const now = Date.now();
+        const retryAtMs = now + 45_000;
+        const healthy = { ...snapshot, fetchedAt: now, state: 'loaded_data' as const };
+        const refused = {
+            ...healthy, state: 'error_last_known_good' as const,
+            diagnostics: [{ kind: 'provider_http' as const, code: 'provider_backoff', status: 429, observedAtMs: now, retryAtMs }],
+        };
+        boundary.read.mockImplementation(async () => Response.json(quotaTestResponse(healthy)));
+        const open = () => renderScreen(React.createElement(Wrapper, { children: React.createElement(SidebarUsagePopoverContent, {
+            close: () => {}, maxHeight: 600,
+        }) }));
+        const first = await open();
+        await vi.waitFor(() => expect(first.getTextContent()).toContain('60%'));
+        boundary.read.mockImplementation(async () => Response.json(quotaTestResponse(refused, 'error')));
+        await first.pressByTestIdAsync('sidebar-usage-refresh');
+        await vi.waitFor(() => expect(first.findByTestId('sidebar-usage-refresh-error')).toBeTruthy());
+        await first.unmount();
+
+        const reopened = await open();
+        await flushHookEffects({ cycles: 8, turns: 8 });
+        expect(reopened.getTextContent()).toContain('60%');
+        expect(reopened.getTextContent()).toContain(new Date(retryAtMs).toLocaleString());
+    });
+
     it('keeps quota acquisition stable across one turn of account activity and reads one real allowance change', async () => {
         const hook = await renderHook(() => useConnectedServiceQuotaSnapshots(profileInput), { wrapper: Wrapper });
         await flushHookEffects({ cycles: 8, turns: 8 });

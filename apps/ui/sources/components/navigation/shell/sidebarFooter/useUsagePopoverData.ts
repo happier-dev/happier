@@ -69,8 +69,9 @@ export function useUsagePopoverData(): Readonly<{
         loadingByKey: quota.loadingByKey,
         refreshingByKey: quota.refreshingByKey,
         errorsByKey: quota.errorsByKey,
+        backoffRetryAtByKey: quota.backoffRetryAtByKey,
         accountIdentities: quota.accountIdentities,
         run: quota.refresh,
-    }), [quota.loadingByKey, quota.refreshableKeys, quota.refreshingByKey, quota.errorsByKey, quota.accountIdentities, quota.refresh]);
+    }), [quota.loadingByKey, quota.refreshableKeys, quota.refreshingByKey, quota.errorsByKey, quota.backoffRetryAtByKey, quota.accountIdentities, quota.refresh]);
     return { usage, facts, privacy, refresh };
 }
