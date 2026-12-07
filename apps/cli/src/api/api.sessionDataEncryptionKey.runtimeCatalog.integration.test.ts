@@ -14,6 +14,7 @@ import { commitMachineContentRootToCredentials, readStoredCredentialsForServerId
   writeStoredCredentialsForServerId } from '@/persistence';
 import { commitDaemonLaunchSession } from '@/daemon/spawn/commitDaemonLaunchSession';
 import { ApiClient } from './api';
+import * as sessionKeyOpener from './client/openSessionDataEncryptionKey';
 import {
   encodeBase64,
   encrypt,
@@ -30,6 +31,7 @@ vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({ pqcWriterAc
 vi.mock('axios', () => ({
   default: {
     defaults: {},
+    interceptors: { request: { use: vi.fn() } },
     post: mockPost,
     get: mockGet,
     isAxiosError: () => false,
@@ -60,6 +62,7 @@ vi.mock('@/ui/logger', () => ({
 
 describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
   beforeEach(() => {
+    vi.spyOn(sessionKeyOpener, 'openSessionDataEncryptionKey');
     mockPost.mockReset();
     mockGet.mockReset();
     mockGet.mockResolvedValue({ status: 200, data: {
@@ -77,9 +80,16 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
       },
     }), { status: 200, headers: { 'content-type': 'application/json' } })));
   });
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.mocked(sessionKeyOpener.openSessionDataEncryptionKey).mockRestore();
+    vi.unstubAllGlobals();
+  });
 
-  it.each(['dataKey', 'legacy'] as const)('opens server-provided session.dataEncryptionKey with %s credentials and decrypts metadata', async (credentialKind) => {
+  it.each([
+    { credentialKind: 'dataKey', created: false },
+    { credentialKind: 'dataKey', created: true },
+    { credentialKind: 'legacy', created: false },
+  ] as const)('opens the returned key with $credentialKind credentials when the submitted envelope differs (created: $created)', async ({ credentialKind, created }) => {
     const machineSeed = new Uint8Array(32).fill(11);
     const publicKey = credentialKind === 'legacy'
       ? nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(machineSeed)).publicKey
@@ -114,6 +124,7 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
 
     mockPost.mockResolvedValue({
       data: {
+        created,
         session: {
           id: 'session-1',
           projectKey: 'accepted-project',
@@ -142,6 +153,7 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
     expect(session.encryptionVariant).toBe('dataKey');
     expect(Array.from(session.encryptionKey)).toEqual(Array.from(sessionDataKey));
     expect(session.metadata).toEqual(metadata);
+    expect(sessionKeyOpener.openSessionDataEncryptionKey).toHaveBeenCalledTimes(1);
     expect(session).toMatchObject({ projectKey: 'accepted-project' });
   });
 
@@ -195,6 +207,7 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
       });
       await expect(api.getOrCreateSession({ tag: 'self-without-id', metadata, state: null }))
         .resolves.toMatchObject({ id: 'allocated-by-home', metadata, encryptionVariant: 'dataKey' });
+      expect(sessionKeyOpener.openSessionDataEncryptionKey).toHaveBeenCalledTimes(0);
     } finally {
       await rm(testHome.directory, { recursive: true, force: true });
       testHome.directory = '';

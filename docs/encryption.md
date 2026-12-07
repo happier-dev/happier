@@ -7758,9 +7758,11 @@ X-Wing binding and the selected own Machine's durable content-root upgrade in th
 birth transaction, including the installation X-Wing key when registered. A
 stale or unready installation returns
 `session-content-root-upgrade-pending` before a new Session is written. Rejoining
-reads the existing owner envelope and preserves its key. On a new authenticated
-birth, the attaching daemon reuses the already opened launch response for its
-initial Session snapshot. Birth with initial
+reads the existing owner envelope and preserves its key. When an authenticated
+creation response echoes the submitted envelope, the creator reuses the key it
+just generated. If the returned envelope differs, the creator opens it. The
+attaching daemon reuses the verified launch response for its initial Session
+snapshot. Birth with initial
 grants or a primary Team follows the existing predecessor recipient delivery.
 Home refuses a protected envelope combined with those initial-audience inputs
 before it inserts a Session.

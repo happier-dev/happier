@@ -682,6 +682,8 @@ export class ApiClient {
     const encryptionContext = desiredSessionEncryptionMode === 'e2ee'
       ? await resolveSessionEncryptionContext(resourceCredentials, writesSessionSelf ? 'session' : undefined)
       : null;
+    const submittedDataEncryptionKey = encryptionContext?.dataEncryptionKey
+      ? encodeBase64(encryptionContext.dataEncryptionKey) : null;
     const materializedInitialAccessCreateFields = await materializeSessionInitialAccessCreateFields({
       fields: initialAccessCreateFields,
       sessionEncryptionMode: desiredSessionEncryptionMode,
@@ -783,12 +785,7 @@ export class ApiClient {
             ...(opts.initialTriggers !== undefined ? { initialTriggers: opts.initialTriggers } : {}),
             ...(opts.preparedFinalSessionId !== undefined ? { preparedFinalSessionId: opts.preparedFinalSessionId } : {}),
             ...metadataEnvelopeFields,
-            dataEncryptionKey:
-              desiredSessionEncryptionMode === 'plain'
-                ? null
-                : encryptionContext?.dataEncryptionKey
-                  ? encodeBase64(encryptionContext.dataEncryptionKey)
-                  : null,
+            dataEncryptionKey: submittedDataEncryptionKey,
             ...(serverSupportsFeatureSnapshot ? { encryptionMode: desiredSessionEncryptionMode } : {}),
             ...(opts.organizationPlacement ? { organizationPlacement: opts.organizationPlacement } : {}),
             ...(opts.teamCredentialBindings !== undefined ? { teamCredentialBindings: opts.teamCredentialBindings } : {}),
@@ -933,7 +930,10 @@ export class ApiClient {
         }
 
         const keyedCredential = requireAccountEncryptionCredentials(resourceCredentials);
-        const responseEncryptionContext = resolveSessionEncryptionContextFromCredentials(keyedCredential, raw);
+        const responseEncryptionContext = response.data.created === true && encryptionContext
+          && submittedDataEncryptionKey !== null && raw.dataEncryptionKey === submittedDataEncryptionKey
+          ? encryptionContext
+          : resolveSessionEncryptionContextFromCredentials(keyedCredential, raw);
         if (!responseEncryptionContext) throw new Error('Failed to open session dataEncryptionKey');
         const sessionEncryptionKey = responseEncryptionContext.encryptionKey;
         const decodedMetadata = decrypt(
