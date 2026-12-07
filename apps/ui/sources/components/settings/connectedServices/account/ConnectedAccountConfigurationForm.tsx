@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { HappierField } from '@happier-dev/plugin-ui/presentation';
 
 import type {
     PluginConfigurationSettingFieldV2,
@@ -13,6 +14,7 @@ import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Item } from '@/components/ui/lists/Item';
+import { usePageListInsets } from '@/components/ui/lists/listPresentation';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SchemaFieldControl } from '@/components/settings/schemaFields/SchemaFieldControl';
 import { ConnectedServiceSetupFlowActions } from '../setup/ConnectedServiceSetupFlowBody';
@@ -32,6 +34,7 @@ import {
     type ConnectedAccountConfigurationDraft,
 } from './connectedAccountConfigurationDraft';
 import { resolveProjectedLocalizedText } from '@/components/plugins/surfaces/resolvePluginDisplayString';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import {
     connectedAccountFieldErrorId,
     useConnectedAccountInvalidFieldFocus,
@@ -175,6 +178,9 @@ export function useConnectedAccountConfigurationFields(
     props: ConnectedAccountConfigurationFieldsProps,
 ) {
     const styles = stylesheet;
+    const inSheet = usePageListInsets() === 'contained';
+    const { theme } = useUnistyles();
+    const pluginTheme = usePluginUiTheme(theme);
     const basisKey = React.useMemo(() => stableJsonStringify([props.fields, props.values]), [props.fields, props.values]);
     const [basis, setBasis] = React.useState(() => ({ key: basisKey, fields: props.fields,
         initialDraft: createConnectedAccountConfigurationDraft({ fields: props.fields, values: props.values }) }));
@@ -400,7 +406,31 @@ export function useConnectedAccountConfigurationFields(
         }
         const multiline = control === 'textarea' || control === 'json';
         const fieldDraft = draft[field.id];
-        return (
+        const editor = (
+            <SchemaFieldControl
+                control="text"
+                inputProps={{
+                    testID: `connected-account-configuration:${field.id}`,
+                    ref: registerInvalidFieldTarget(field.id),
+                    accessibilityLabel: invalid
+                        ? `${title}: ${t('connectedServices.account.configurationInvalid')}`
+                        : title,
+                    error: invalid ? t('connectedServices.account.configurationInvalid') : null,
+                    value: typeof fieldDraft === 'string' ? fieldDraft : '',
+                    onChangeText: (value) => updateDraft(field.id, value),
+                    editable: !disabled,
+                    secureTextEntry: field.secret === true,
+                    multiline,
+                    monospace: control === 'json',
+                    placeholder: resolveProjectedLocalizedText(field.presentation?.placeholder, props.localize),
+                }}
+            />
+        );
+        return inSheet ? (
+            <HappierField key={field.id} theme={pluginTheme} label={title} description={description || undefined}>
+                {editor}
+            </HappierField>
+        ) : (
             <Item
                 key={field.id}
                 title={title}
@@ -409,26 +439,7 @@ export function useConnectedAccountConfigurationFields(
                 mode="info"
                 showChevron={false}
                 accessoryLayout={multiline || props.embedded ? 'stacked' : 'adaptive'}
-                rightElement={(
-                    <SchemaFieldControl
-                        control="text"
-                        inputProps={{
-                            testID: `connected-account-configuration:${field.id}`,
-                            ref: registerInvalidFieldTarget(field.id),
-                            accessibilityLabel: invalid
-                                ? `${title}: ${t('connectedServices.account.configurationInvalid')}`
-                                : title,
-                            error: invalid ? t('connectedServices.account.configurationInvalid') : null,
-                            value: typeof fieldDraft === 'string' ? fieldDraft : '',
-                            onChangeText: (value) => updateDraft(field.id, value),
-                            editable: !disabled,
-                            secureTextEntry: field.secret === true,
-                            multiline,
-                            monospace: control === 'json',
-                            placeholder: resolveProjectedLocalizedText(field.presentation?.placeholder, props.localize),
-                        }}
-                    />
-                )}
+                rightElement={editor}
             />
         );
     };

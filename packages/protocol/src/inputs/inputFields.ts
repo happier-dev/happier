@@ -96,8 +96,8 @@ const InputHintCoreFieldSchema = lazyZodSchema(() => z.strictObject({
   listSeparator: z.optional(z.enum(['comma', 'newline'])),
   maxSelections: z.optional(z.number().check(z.int(), z.positive())),
   defaultValue: z.optional(StrictJsonValueSchema),
-  /** Display hint for an integer: `bytes` is entered in GiB while the stored and submitted value stays bytes. */
-  unit: z.optional(z.literal('bytes')),
+  /** Stored integer unit. Editors display bytes in GiB and milliseconds in hours. */
+  unit: z.optional(z.enum(['bytes', 'milliseconds'])),
   /** Saved provisioner facts: CPU cores, memory/disk in GiB unless unit is bytes, or a displayable image. */
   role: z.optional(z.enum(inputFieldRoles)),
   visibleWhen: z.optional(InputPredicateSchema),
@@ -193,8 +193,8 @@ export type InputFieldHintDescriptor<TText, TValue = InputOptionValue> = Readonl
   maxSelections?: number;
   /** Initial form value only; explicit draft values and later edits take precedence. */
   defaultValue?: JsonValue;
-  /** An integer declared as `bytes` is entered in GiB; the stored and submitted value stays bytes. */
-  unit?: 'bytes';
+  /** Stored integer unit. Editors display bytes in GiB and milliseconds in hours. */
+  unit?: 'bytes' | 'milliseconds';
   /** Saved provisioner facts: CPU cores, memory/disk in GiB unless unit is bytes, or a displayable image. */
   role?: typeof inputFieldRoles[number];
   /** Choices restrict admitted values unless allowCustomValue is true; they never widen a type schema. */

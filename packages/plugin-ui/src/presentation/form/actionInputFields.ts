@@ -41,6 +41,7 @@ export type HappierActionFieldPresentation<OptionValue = unknown> =
       secure: boolean;
       multiline: boolean;
       keyboardType: 'default' | 'url' | 'numeric';
+      unitLabel?: string;
       parseText(text: string): unknown;
     }>;
 
@@ -97,22 +98,28 @@ function parseNumericDraft(widget: 'number' | 'integer', text: string): number |
   return Number.isFinite(parsed) ? parsed : text;
 }
 
-/** A byte-size integer (`unit: 'bytes'`) is entered in GiB; this is the one place the value converts. */
 export const HAPPIER_BYTES_PER_GIB = 1024 ** 3;
 
-function displayScalarDraft(field: HappierActionInputField, value: unknown): string {
+/** Display units for stored integers; the field converts exactly once in each direction. */
+const scaledIntegerUnits = {
+  bytes: { unitLabel: 'GiB', scale: HAPPIER_BYTES_PER_GIB, pattern: /^\d+(\.\d+)?$/ },
+  milliseconds: { unitLabel: 'h', scale: 60 * 60 * 1000, pattern: /^(?:\d+|\d+\.\d+|\.\d+)(?:[eE][+-]?\d+)?$/ },
+} satisfies Record<NonNullable<HappierActionInputField['unit']>, { unitLabel: string; scale: number; pattern: RegExp }>;
+
+function displayScalarDraft(field: HappierActionInputField, value: unknown, scale: number): string {
   // Numeric parsing keeps incomplete edits as text so the person can finish typing.
   if (typeof value === 'string') return value;
   if ((field.widget !== 'number' && field.widget !== 'integer') || typeof value !== 'number' || !Number.isFinite(value)) return '';
-  return String(field.widget === 'integer' && field.unit === 'bytes' ? value / HAPPIER_BYTES_PER_GIB : value);
+  return String(value / scale);
 }
 
-function parseGibDraft(text: string): number | string | undefined {
+function parseScaledIntegerDraft(text: string, unit: { scale: number; pattern: RegExp }): number | string | undefined {
   const trimmed = text.trim();
   if (trimmed === '') return undefined;
-  // Fractional GiB land on whole bytes, so any value this field displays can be typed back.
-  const bytes = /^\d+(\.\d+)?$/.test(trimmed) ? Math.round(Number(trimmed) * HAPPIER_BYTES_PER_GIB) : NaN;
-  return Number.isSafeInteger(bytes) ? bytes : text;
+  if (!unit.pattern.test(trimmed)) return text;
+  // Fractional display values land on the nearest integer in the stored unit.
+  const stored = Math.round(Number(trimmed) * unit.scale);
+  return Number.isSafeInteger(stored) ? stored : text;
 }
 
 /**
@@ -145,27 +152,28 @@ export function resolveHappierActionFieldPresentation<OptionValue = unknown>(
   const isJson = field.widget === 'json';
   const isList = field.widget === 'text_list';
   const newlineList = isList && field.listSeparator === 'newline';
-  const gib = field.widget === 'integer' && field.unit === 'bytes';
+  const unit = field.widget === 'integer' && field.unit ? scaledIntegerUnits[field.unit] : undefined;
   const display = isJson
     ? value === undefined || Array.isArray(value) && value.length === 0
       ? ''
       : (() => { try { return JSON.stringify(value, null, 2); } catch { return ''; } })()
     : isList
       ? readTextList(value).join(newlineList ? '\n' : ', ')
-      : displayScalarDraft(field, value);
+      : displayScalarDraft(field, value, unit?.scale ?? 1);
 
   return {
     kind: 'text',
     value: display,
     secure: field.widget === 'secret',
     multiline: field.widget === 'textarea' || isJson || newlineList,
+    ...(unit ? { unitLabel: unit.unitLabel } : {}),
     keyboardType: field.widget === 'url'
       ? 'url'
       : field.widget === 'number' || field.widget === 'integer'
         ? 'numeric'
         : 'default',
     parseText(text: string): unknown {
-      if (gib) return parseGibDraft(text);
+      if (unit) return parseScaledIntegerDraft(text, unit);
       if (field.widget === 'number' || field.widget === 'integer') {
         return parseNumericDraft(field.widget, text);
       }

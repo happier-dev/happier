@@ -1497,16 +1497,31 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         };
         // The Account is a field whose menu is the connected accounts, with Add at its end (lab o-2acc). Each row is the
         // connect sheet's saved-account row: the service mark, what it is used for or that it needs signing in again,
-        // its state at the end; the menu closes with where the account's key stays.
+        // its state at the end; Account-backed provisioners reuse the Connect sheet's service description.
         const accountState = (value: unknown) => {
             const ref = typeof value === 'object' && value !== null && 'accountId' in value ? value as QualifiedConnectedAccountRef : null;
             const entry = ref ? credentialAccounts.accounts.find(account => sameQualifiedConnectedAccountRef(account.ref, ref)) : undefined;
             const status = parseDisplayableCredentialHealthStatus(entry?.status);
             return status === null ? null : { signedOut: isConnectedAccountSignedOut(status) };
         };
-        const accountKeyNote = controllerName && !flowHosted && !accountAcquire && !pooledDraft
-            ? { testID: 'managed-config.flow.account-key', icon: 'lock' as const,
-                text: t('managedOneOff.accountKeyNote', { provider: title, machine: controllerName }) } : undefined;
+        const accountNote = (field: Readonly<{ path: string }>) => {
+            const purpose = purposeAt(field);
+            const selection = credentialSelections.find(candidate => candidate.purpose.purpose === purpose);
+            const service = selection && 'account' in selection ? selection.account.service : undefined;
+            const descriptor = service && declaredAcquireTarget === 'account'
+                ? presentation.projection.connectedAccountDescriptorsById?.[buildQualifiedPluginContributionKey(service)]?.definition
+                : undefined;
+            const description = service && descriptor?.description
+                ? presentation.localized(service.pluginId, descriptor.description)
+                : '';
+            if (description) return { testID: 'managed-config.flow.account-key', icon: 'lock' as const, text: description };
+            if (!flowHosted && !accountAcquire && !pooledDraft) return {
+                testID: 'managed-config.flow.account-key',
+                icon: 'credit-card' as const,
+                text: t('managedOneOff.accountBillingNote', { provider: title }),
+            };
+            return undefined;
+        };
         const accountCells = !credentialPurposes?.length || !credentialFields.length ? [] : credentialFields.map(field =>
             <ActionInputFields key={`credential:${field.path}`} frame="field" presentMarkedOptions fields={[{ ...field, title: t('managedMachines.config.account'),
                 options: field.options?.map(option => {
@@ -1520,7 +1535,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                     return !state ? undefined : state.signedOut
                         ? { label: t('connectedServicesSettings.signedOut'), tone: 'warning' } : { label: t('connectedServicesSetup.savedConnected') };
                 }}
-                resolveChoiceFooter={() => accountKeyNote}
+                resolveChoiceFooter={accountNote}
                 input={credentialInput} editable={credentialEditable} busy={busy} resolveFieldOptions={credentialFieldOptions}
                 resolveFieldTestID={candidate => `managed-config.credential:${purposeAt(candidate)}`}
                 resolveOptionMark={candidate => serviceMark(purposeAt(candidate))}

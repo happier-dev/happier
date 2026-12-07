@@ -302,18 +302,16 @@ describe('public Vercel provisioner composition', () => {
   });
 
   it.each([['hobby', 2_700_000], ['pro', 86_400_000], ['enterprise', 86_400_000]] as const)(
-    'requires an explicit vCPU while retaining the native plan duration maximum for %s', async (plan, maximum) => {
+    'starts with Vercel’s default vCPUs and retains the native plan duration maximum for %s', async (plan, maximum) => {
       const { kit } = await vendor(undefined, { plan });
       try {
         const manifest = parsePluginManifest(PLUGIN_MANIFEST);
         if (!manifest.ok) throw new Error('Expected admitted manifest');
         const action = manifest.manifest.contributes.actions.find(action => action.id === 'options');
         if (!action) throw new Error('Expected options action');
-        // vCPU has no provider-owned default; duration still follows the plan maximum.
         const fresh = seedInputByFieldHints(PluginActionContributionV2Schema.parse(action), {});
-        expect(fresh).not.toHaveProperty('vcpus');
-        const explicit = { ...fresh, vcpus: 2 };
-        for (const [input, duration] of [[explicit, maximum], [{ ...explicit, timeoutMs: 60_000 }, 60_000]] as const) {
+        expect(fresh).toMatchObject({ vcpus: 2 });
+        for (const [input, duration] of [[fresh, maximum], [{ ...fresh, timeoutMs: 60_000 }, 60_000]] as const) {
           const options = MachineProvisionerOptionsResultV1Schema.parse(await kit.invokeAction('options', input, { surface: 'plugin' }));
           const projected = projectMachineProvisionerSelectionV1({ options,
             selection: { ...selection, duration: String(duration) }, launchSchema: VercelLaunchSchema.jsonSchema });
@@ -374,14 +372,15 @@ describe('public Vercel provisioner composition', () => {
     const iad1 = options.find(option => option.value === 'iad1');
     expect(typeof iad1?.label === 'string' ? iad1.label : iad1?.label.fallback).toBe('Washington, D.C., USA');
   });
-  it('does not invent a Vercel vCPU default in the authoring hints', () => {
+  it('declares both duration fields in stored milliseconds for the shared hours editor', () => {
     const manifest = parsePluginManifest(PLUGIN_MANIFEST);
     if (!manifest.ok) throw new Error('Expected admitted manifest');
     const action = manifest.manifest.contributes.actions.find(action => action.id === 'options');
     if (!action) throw new Error('Expected options action');
-    const vcpus = action.inputHints?.fields.find(field => field.path === 'vcpus');
-    expect(vcpus).toBeDefined();
-    expect(vcpus).not.toHaveProperty('defaultValue');
+    expect(action.inputHints?.fields).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: 'timeoutMs', unit: 'milliseconds' }),
+      expect.objectContaining({ path: 'snapshotExpirationMs', unit: 'milliseconds', defaultValue: 0 }),
+    ]));
   });
   it('invokes the activated check and options through host HTTP without waking or guest IO', async () => {
     const { kit, calls } = await vendor();

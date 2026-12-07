@@ -1059,7 +1059,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         connectToStart: ({ provider }: { provider: string }) => `連接 ${provider} 後即可啟動`,
         connectProvider: ({ provider }: { provider: string }) => `連接 ${provider}`,
         billsNote: ({ provider, account }: { provider: string; account: string }) => `${provider} 直接向 ${account} 收費`,
-        accountKeyNote: ({ provider, machine }: { provider: string; machine: string }) => `${provider} 直接向你收費。金鑰保存在 ${machine}，Happier 不會將它傳送到你的 Home。`,
+        accountBillingNote: ({ provider }: { provider: string }) => `${provider} 直接向你收費。`,
         cloudPending: ({ home }: { home: string }) => `${home} 暫時還不能啟動一次性機器`,
     },
 };

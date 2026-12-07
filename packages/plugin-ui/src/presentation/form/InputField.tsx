@@ -93,10 +93,10 @@ export type HappierInputFieldProps<Value> = Readonly<{
  */
 export function HappierInputField<Value>(props: HappierInputFieldProps<Value>): ReactElement {
   const { field, theme } = props;
-  // The unit symbol is not a translation: a byte-size integer is entered in GiB, and its label says so.
-  const label = `${field.prompt ?? field.title}${field.widget === 'integer' && field.unit === 'bytes' ? ' (GiB)' : ''}`;
-  const spokenLabel = props.accessibilityReading === undefined ? label : `${label}: ${props.accessibilityReading}`;
   const presentation = resolveHappierActionFieldPresentation<Value>(field, props.value, props.selection);
+  const title = field.prompt ?? field.title;
+  const label = presentation.kind === 'text' && presentation.unitLabel ? `${title} (${presentation.unitLabel})` : title;
+  const spokenLabel = props.accessibilityReading === undefined ? label : `${label}: ${props.accessibilityReading}`;
   const optionsSettled = props.optionsStatus === undefined || props.optionsStatus === 'ready';
   const picker = useHappierInputPicker({
     field,

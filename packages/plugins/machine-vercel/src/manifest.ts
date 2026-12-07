@@ -73,7 +73,7 @@ export const PLUGIN = definePlugin({
       scope: { serviceRefs: [ACCOUNT_ID], operations: ['use'], materializationKinds: ['httpHeaders', 'environment'] } },
   ], optional: [] },
   connectedAccountDescriptors: { [ACCOUNT_ID]: {
-    declaration: { title: label('account'), description: 'Your deploys and sandboxes use it on every machine.', ui: { category: 'cloud-machines', shortName: 'Vercel' }, capabilities: ['usage'], authentication: {
+    declaration: { title: label('account'), description: 'Saved to your Happier account for deploys and sandboxes from any of your signed-in machines.', ui: { category: 'cloud-machines', shortName: 'Vercel' }, capabilities: ['usage'], authentication: {
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'oauth', modes: [{
       // No callbackUrl: the attempt uses the Home's Connected Account relay. The Home advertises the public client.
       id: 'oauth', kind: 'oauthAuthorizationCode', credentialKind: 'oauth', title: label('signIn'), scopes: ['openid', 'email', 'profile', 'offline_access'], pkce: 'required',
@@ -114,9 +114,11 @@ export const PLUGIN = definePlugin({
           // Each region reads as its place; its code is the fact beside it (Vercel's own region names).
           options: VERCEL_REGIONS
             .map(value => ({ value, label: label(`region.${value}`), description: value })) },
-        { path: 'vcpus', title: label('vcpus'), widget: 'integer', required: true },
-        { path: 'timeoutMs', title: label('timeout'), widget: 'integer', description: label('timeoutDescription') },
-        { path: 'snapshotExpirationMs', title: label('snapshotExpiration'), widget: 'integer', required: true, defaultValue: 0, description: label('retentionDescription') },
+        // Sandbox.create() defaults resources.vcpus to 2: https://vercel.com/docs/sandbox/sdk/javascript#sandboxcreate
+        { path: 'vcpus', title: label('vcpus'), widget: 'integer', required: true, defaultValue: 2 },
+        { path: 'timeoutMs', title: label('timeout'), widget: 'integer', unit: 'milliseconds', description: label('timeoutDescription') },
+        { path: 'snapshotExpirationMs', title: label('snapshotExpiration'), widget: 'integer', unit: 'milliseconds',
+          required: true, defaultValue: 0, description: label('retentionDescription') },
       ] },
       async run(input, context): Promise<MachineProvisionerOptionsResultV1> {
         const dimensions = { size: [], image: [], location: [], network: [], duration: [] };

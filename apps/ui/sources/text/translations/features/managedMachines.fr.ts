@@ -1059,7 +1059,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         connectToStart: ({ provider }: { provider: string }) => `Connecte ${provider} pour démarrer`,
         connectProvider: ({ provider }: { provider: string }) => `Connecter ${provider}`,
         billsNote: ({ provider, account }: { provider: string; account: string }) => `${provider} facture directement ${account}`,
-        accountKeyNote: ({ provider, machine }: { provider: string; machine: string }) => `${provider} vous facture directement. Sa clé reste sur ${machine} ; Happier ne l’envoie jamais à votre Home.`,
+        accountBillingNote: ({ provider }: { provider: string }) => `${provider} vous facture directement.`,
         cloudPending: ({ home }: { home: string }) => `${home} ne peut pas encore démarrer de machines ponctuelles`,
     },
 };

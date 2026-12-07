@@ -105,6 +105,21 @@ describe('shared Action form semantics', () => {
     expect(raw.kind === 'text' && raw.parseText('8')).toBe(8);
   });
 
+  it('edits stored millisecond durations in hours, including durations shorter than an hour', () => {
+    for (const [milliseconds, hours] of [[86_400_000, '24'], [2_700_000, '0.75'], [0, '0']] as const) {
+      const field = resolveHappierActionFieldPresentation({ widget: 'integer', unit: 'milliseconds' }, milliseconds);
+      if (field.kind !== 'text') throw new Error('Expected a duration editor');
+      expect(field.value).toBe(hours);
+      expect(field.parseText(field.value)).toBe(milliseconds);
+      expect(field.parseText('1.5')).toBe(5_400_000);
+      expect(field.parseText('1.')).toBe('1.');
+      expect(field.parseText('')).toBeUndefined();
+    }
+    const subHour = resolveHappierActionFieldPresentation({ widget: 'integer', unit: 'milliseconds' }, 60_000);
+    if (subHour.kind !== 'text') throw new Error('Expected a duration editor');
+    expect(subHour.parseText(subHour.value)).toBe(60_000);
+  });
+
   it('preserves incomplete numeric edits until they become admissible finite numbers', () => {
     const integer = resolveHappierActionFieldPresentation(
       { widget: 'integer' },
