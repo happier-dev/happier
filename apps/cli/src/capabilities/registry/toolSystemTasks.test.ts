@@ -2,6 +2,7 @@ import {
   SSH_TUNNEL_SYSTEM_TASK_KINDS,
   SYSTEM_TASK_PROTOCOL_VERSION,
 } from '@happier-dev/protocol';
+import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { describe, expect, it, vi } from 'vitest';
 import { SystemTaskResultSchema } from '@happier-dev/protocol/system/tasks/spec';
 
@@ -10,7 +11,11 @@ import {
   createSystemTasksCapability,
 } from './toolSystemTasks';
 import { createDaemonSshTunnelEnsureTaskKind } from '../systemTasks/ssh/daemonSshTunnelSystemTasks';
+import * as liveSystemTasksRunner from '../systemTasks/liveSystemTasksRunner';
 import { createSystemTasksRunner } from '../systemTasks/systemTasksRunner';
+import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
+import { registerCapabilitiesHandlers } from '@/rpc/handlers/capabilities';
+import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 
 async function waitForResult(
   capability: ReturnType<typeof createSystemTasksCapability>,
@@ -102,42 +107,141 @@ describe('systemTasksCapability', () => {
       error: { code: 'system_task_failed', message: 'Runtime could not start' } });
   });
 
-  it('classifies cli.update.v1 start, poll, and wait as machine_install while keeping other task kinds requester-scoped', async () => {
+  it('defaults tool.systemTasks start, poll, wait, and respond to machine_install unless the kind is explicitly requester-scoped', async () => {
+    let nextId = 0;
     const capability = createSystemTasksCapability({
-      start: async () => ({ taskId: 'cli-update-task-1' }),
+      start: async () => ({ taskId: `task-${++nextId}` }),
       poll: async () => ({ events: [], nextCursor: 0, pendingPrompt: null, result: null }),
-      wait: async () => ({ protocolVersion: 1, taskId: 'cli-update-task-1', ok: true, data: { started: true } }),
+      wait: async ({ taskId }) => ({ protocolVersion: 1, taskId, ok: true, data: { started: true } }),
       respond: async () => undefined,
     });
     const startEffects = capability.effects?.invoke?.start;
     const pollEffects = capability.effects?.invoke?.poll;
     const waitEffects = capability.effects?.invoke?.wait;
+    const respondEffects = capability.effects?.invoke?.respond;
     expect(typeof startEffects).toBe('function');
     expect(typeof pollEffects).toBe('function');
     expect(typeof waitEffects).toBe('function');
-    if (typeof startEffects !== 'function' || typeof pollEffects !== 'function' || typeof waitEffects !== 'function') {
+    expect(typeof respondEffects).toBe('function');
+    if (
+      typeof startEffects !== 'function'
+      || typeof pollEffects !== 'function'
+      || typeof waitEffects !== 'function'
+      || typeof respondEffects !== 'function'
+    ) {
       throw new Error('Expected dynamic effect classifiers for tool.systemTasks');
     }
 
-    expect(startEffects({
-      id: 'tool.systemTasks',
-      method: 'start',
-      params: { spec: { protocolVersion: 1, kind: 'cli.update.v1', params: {} } },
-    })).toContain('machine_install');
-    expect(startEffects({
-      id: 'tool.systemTasks',
-      method: 'start',
-      params: { spec: { protocolVersion: 1, kind: 'relay.runtime.status.v1', params: {} } },
-    })).not.toContain('machine_install');
+    for (const adminKind of [
+      'cli.update.v1',
+      'daemon.service.stop.v1',
+      'setup.thisComputer.v1',
+      'relay.runtime.installOrUpdate.v1',
+      'relay.runtime.status.v1',
+      'remote.ssh.bootstrapMachine.v1',
+      'relay.runtime.personal_home.erase.v1',
+      'future.unknown.admin.v1',
+    ]) {
+      expect(startEffects({
+        id: 'tool.systemTasks',
+        method: 'start',
+        params: { spec: { protocolVersion: 1, kind: adminKind, params: {} } },
+      }), `expected ${adminKind} to require machine_install`).toContain('machine_install');
+    }
 
-    await capability.invoke?.({
+    // Missing or malformed specs fail closed as machine_install.
+    expect(startEffects({
+      id: 'tool.systemTasks',
       method: 'start',
-      params: { spec: { protocolVersion: 1, kind: 'cli.update.v1', params: {} } },
+      params: {},
+    })).toContain('machine_install');
+
+    // Explicitly allowlisted requester-scoped diagnostic kinds retain requester scope.
+    for (const requesterKind of ['system.ping.v1', 'system.noop.v1']) {
+      expect(startEffects({
+        id: 'tool.systemTasks',
+        method: 'start',
+        params: { spec: { protocolVersion: 1, kind: requesterKind, params: {} } },
+      }), `expected ${requesterKind} to remain requester-scoped`).not.toContain('machine_install');
+    }
+
+    // Admin tasks record their taskId so poll, wait, and respond also require machine_install.
+    const adminStarted = await capability.invoke?.({
+      method: 'start',
+      params: { spec: { protocolVersion: 1, kind: 'daemon.service.stop.v1', params: {} } },
     });
-    expect(pollEffects({ id: 'tool.systemTasks', method: 'poll', params: { taskId: 'cli-update-task-1' } })).toContain('machine_install');
-    expect(waitEffects({ id: 'tool.systemTasks', method: 'wait', params: { taskId: 'cli-update-task-1' } })).toContain('machine_install');
-    expect(pollEffects({ id: 'tool.systemTasks', method: 'poll', params: { taskId: 'other-task' } })).not.toContain('machine_install');
-    expect(waitEffects({ id: 'tool.systemTasks', method: 'wait', params: { taskId: 'other-task' } })).not.toContain('machine_install');
+    expect(adminStarted).toEqual({ ok: true, result: { taskId: 'task-1' } });
+    expect(pollEffects({ id: 'tool.systemTasks', method: 'poll', params: { taskId: 'task-1' } })).toContain('machine_install');
+    expect(waitEffects({ id: 'tool.systemTasks', method: 'wait', params: { taskId: 'task-1' } })).toContain('machine_install');
+    expect(respondEffects({ id: 'tool.systemTasks', method: 'respond', params: { taskId: 'task-1', answer: {} } })).toContain('machine_install');
+
+    // Allowlisted requester-scoped tasks do not record their taskId as machine_install.
+    const pingStarted = await capability.invoke?.({
+      method: 'start',
+      params: { spec: { protocolVersion: 1, kind: 'system.ping.v1', params: {} } },
+    });
+    expect(pingStarted).toEqual({ ok: true, result: { taskId: 'task-2' } });
+    expect(pollEffects({ id: 'tool.systemTasks', method: 'poll', params: { taskId: 'task-2' } })).not.toContain('machine_install');
+    expect(waitEffects({ id: 'tool.systemTasks', method: 'wait', params: { taskId: 'task-2' } })).not.toContain('machine_install');
+    expect(respondEffects({ id: 'tool.systemTasks', method: 'respond', params: { taskId: 'task-2', answer: {} } })).not.toContain('machine_install');
+  });
+
+  it('refuses use-role callers for non-allowlisted system task kinds through capabilities.invoke while preserving requester scope for system.ping.v1', async () => {
+    const start = vi.fn(async ({ taskId }: { taskId: string }) => ({ taskId }));
+    const runnerAdapter = createProtocolSystemTasksRunnerAdapter({
+      start,
+      wait: async ({ taskId }) => ({ protocolVersion: 1, taskId, ok: true, data: { acknowledged: true } }),
+      poll: async () => ({ events: [], nextCursor: 0, pendingPrompt: null, result: null }),
+      respond: async () => undefined,
+    }, { createTaskId: () => 'live-task-1' });
+    const liveRunnerSpy = vi.spyOn(liveSystemTasksRunner, 'getLiveSystemTasksRunnerAdapter')
+      .mockReturnValue(runnerAdapter as ReturnType<typeof liveSystemTasksRunner.getLiveSystemTasksRunnerAdapter>);
+    const handlers = new Map<string, RpcHandler>();
+    registerCapabilitiesHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+      filesystemEffectAdmission: createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => 'home' }),
+    });
+    const invoke = handlers.get(RPC_METHODS.CAPABILITIES_INVOKE)!;
+    const context = (actorAccountId: string, role: 'use' | 'manage'): RpcHandlerContext => ({
+      signal: new AbortController().signal,
+      callerAuthority: 'present_user',
+      machineAdmission: {
+        actorAccountId,
+        custodianAccountId: 'custodian',
+        machineId: 'machine-1',
+        installationId: 'installation-1',
+        role,
+        encryptionMode: 'plain',
+      },
+      verifyMachineAdmissionCurrent: async () => true,
+    });
+
+    try {
+      for (const useContext of [context('guest', 'use'), context('custodian', 'use')]) {
+        for (const kind of [
+          'daemon.service.stop.v1',
+          'setup.thisComputer.v1',
+          'relay.runtime.installOrUpdate.v1',
+          'future.unknown.admin.v1',
+        ]) {
+          await expect(invoke({
+            id: 'tool.systemTasks',
+            method: 'start',
+            params: { spec: { protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION, kind, params: {} } },
+          }, useContext)).resolves.toMatchObject({ ok: false, error: { code: RPC_ERROR_CODES.FORBIDDEN } });
+        }
+      }
+      expect(start).not.toHaveBeenCalled();
+
+      // A daemon-placed Use caller (custodian with role: 'use') retains requester scope for allowlisted system.ping.v1.
+      await expect(invoke({
+        id: 'tool.systemTasks',
+        method: 'start',
+        params: { spec: { protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION, kind: 'system.ping.v1', params: {} } },
+      }, context('custodian', 'use'))).resolves.toEqual({ ok: true, result: { taskId: 'live-task-1' } });
+      expect(start).toHaveBeenCalledOnce();
+    } finally {
+      liveRunnerSpy.mockRestore();
+    }
   });
 
   it('advertises the remote cli.update.v1 only where this machine can update its CLI remotely (K5)', async () => {

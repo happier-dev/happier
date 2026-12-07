@@ -101,35 +101,58 @@ export function createProtocolSystemTasksRunnerAdapter(
   };
 }
 
-const MACHINE_ADMIN_SYSTEM_TASK_KINDS: ReadonlySet<string> = new Set([CLI_UPDATE_SYSTEM_TASK_KIND]);
+/**
+ * Explicit allowlist of `tool.systemTasks` kinds that perform no Machine administration
+ * (no host commands, installs, setup, daemon/relay/SSH control, or Personal Home operations)
+ * and may therefore run under requester scope for `use`-role callers.
+ *
+ * Every other kind — including unknown or future kinds — defaults to `machine_install`
+ * (Manage-only) so new administrative kinds fail closed automatically.
+ */
+const REQUESTER_SCOPED_SYSTEM_TASK_KINDS: ReadonlySet<string> = new Set([
+  'system.ping.v1',
+  'system.noop.v1',
+]);
 const MACHINE_ADMIN_START_EFFECTS: CapabilityEffects = ['machine_install', 'private_read', 'file_write', 'process'];
-const DEFAULT_START_EFFECTS: CapabilityEffects = ['private_read', 'file_write', 'process'];
+const REQUESTER_SCOPED_START_EFFECTS: CapabilityEffects = ['private_read', 'file_write', 'process'];
 const MACHINE_ADMIN_READ_EFFECTS: CapabilityEffects = ['machine_install', 'private_read'];
-const DEFAULT_READ_EFFECTS: CapabilityEffects = ['private_read'];
+const REQUESTER_SCOPED_READ_EFFECTS: CapabilityEffects = ['private_read'];
+
+function isRequesterScopedSystemTaskKind(kind: unknown): boolean {
+  return typeof kind === 'string' && REQUESTER_SCOPED_SYSTEM_TASK_KINDS.has(kind);
+}
 
 export function createSystemTasksCapability(
   runner: SystemTasksRunnerAdapter = createUnsupportedRunner(),
   canUpdateCliRemotely: () => boolean = () => readCliUpdateFactsForThisCli()?.canUpdateRemotely === true,
 ): Capability {
   const machineAdminTaskIds = new Set<string>();
+  const readTaskId = (request: CapabilitiesInvokeRequest): string =>
+    typeof request.params?.taskId === 'string' ? request.params.taskId.trim() : '';
   const readTaskEffects = (request: CapabilitiesInvokeRequest): CapabilityEffects => {
-    const taskId = typeof request.params?.taskId === 'string' ? request.params.taskId.trim() : '';
+    const taskId = readTaskId(request);
     return taskId && machineAdminTaskIds.has(taskId)
       ? MACHINE_ADMIN_READ_EFFECTS
-      : DEFAULT_READ_EFFECTS;
+      : REQUESTER_SCOPED_READ_EFFECTS;
+  };
+  const respondTaskEffects = (request: CapabilitiesInvokeRequest): CapabilityEffects => {
+    const taskId = readTaskId(request);
+    return taskId && machineAdminTaskIds.has(taskId)
+      ? MACHINE_ADMIN_START_EFFECTS
+      : REQUESTER_SCOPED_START_EFFECTS;
   };
   return {
     effects: { detect: ['private_read'], invoke: {
       start: (request) => {
         const spec = request.params?.spec;
         const kind = spec && typeof spec === 'object' ? (spec as { kind?: unknown }).kind : undefined;
-        return typeof kind === 'string' && MACHINE_ADMIN_SYSTEM_TASK_KINDS.has(kind)
-          ? MACHINE_ADMIN_START_EFFECTS
-          : DEFAULT_START_EFFECTS;
+        return isRequesterScopedSystemTaskKind(kind)
+          ? REQUESTER_SCOPED_START_EFFECTS
+          : MACHINE_ADMIN_START_EFFECTS;
       },
       poll: readTaskEffects,
       wait: readTaskEffects,
-      respond: ['private_read', 'file_write', 'process'],
+      respond: respondTaskEffects,
     } },
     descriptor: {
       id: 'tool.systemTasks',
@@ -174,7 +197,7 @@ export function createSystemTasksCapability(
           };
         }
         const result = await runner.start(params ?? {});
-        if (MACHINE_ADMIN_SYSTEM_TASK_KINDS.has(parsed.data.kind)) {
+        if (!isRequesterScopedSystemTaskKind(parsed.data.kind)) {
           const taskId = result && typeof result === 'object' ? (result as { taskId?: unknown }).taskId : undefined;
           if (typeof taskId === 'string' && taskId.trim()) machineAdminTaskIds.add(taskId.trim());
         }
