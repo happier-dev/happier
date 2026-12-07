@@ -37,7 +37,7 @@ describe('Execution Run Team credential Provider launch', () => {
     const services = createRunnerExecutionRunProviderLaunchServices({ agent: { descriptor: agent, binding }, backendTarget: target,
       runtimeRegistryLease: worker.lease, retainCleanup: cleanup => { launchReleases.push(cleanup); },
       resolvePreparation: async () => ({ providerAccountId: 'account', machineId: worker.machineId, featureEnabled: true, happyHomeDir: worker.happyHomeDir,
-        accountSettingsSnapshot: worker.snapshot, isCurrent: () => true,
+        accountSettingsSnapshot: worker.snapshot, isCurrent: () => true, readCurrentnessRefusal: async () => null,
         prepareTeamCredentialProviderBinding: async () => openSessionTeamCredentialProviderBinding({
           sessionId: 'owning-session', consumer: { kind: 'execution_run', executionRunId: 'native-run' },
           machineId: worker.machineId, agentId: worker.agentId, agentTargetKey: worker.agentTargetKey, modelId: selection.modelId,
