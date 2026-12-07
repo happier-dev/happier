@@ -315,7 +315,7 @@ const SIM_SERVERS = {
   dev: { name: 'shop-staging', rule: 'Allowed', tone: 'ok', host: 'DigitalOcean · Action defaults apply', admin: 'pre' },
 };
 const SIM_ADMIN = [
-  ['none', 'None', 'Happier never holds administrator power here, and cannot get it back later without your cloud console or your own terminal. Admin work stops and hands you the exact command.'],
+  ['none', 'None', 'Happier won’t run administrator commands here. Admin work stops and hands you the exact command. On a server Happier only watches, it never holds administrator power; on one it created, turning access on later takes your provider’s console.'],
   ['ask', 'Ask each time', 'Each administrator operation asks for the password on your phone. It is used for that one operation and never stored.'],
   ['pre', 'Preauthorized', 'Administrator operations run without a password prompt wherever the Action’s rule allows them.'],
 ];

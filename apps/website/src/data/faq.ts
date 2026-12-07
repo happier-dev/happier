@@ -39,7 +39,8 @@ import { NAMED_AGENTS } from '../r11/agentRoster';
  * Verification anchors (paths relative to happier-dev/happier @ v0.2 unless
  * marked otherwise; docs paths are apps/docs/content/docs/):
  *   MIT licence              LICENCE (repo root)
- *   every feature is free  Cloud plans change history and capacity only (see /plans)
+ *   all software is free     LICENCE; paid Cloud plans cover only services Happier
+ *                              runs (0.3: docs legal/terms-of-sale.mdx, opening line)
  *   prompt personalization   packages/protocol/src/prompts/systemPromptBaseV1.ts
  *                              + prompts/codingPromptBehaviorV1.ts;
  *                            apps/ui/sources/app/(app)/settings/session.tsx.
@@ -83,7 +84,7 @@ export const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
         id: 'free',
         q: 'Is Happier free?',
         a: [
-            'Yes. Every feature is free. The CLI, mobile apps, desktop app, web app and relay are MIT-licensed. You can self-host with your own limits or use Happier Cloud for free. Optional Lite and Plus plans keep more of your history on Happier Cloud.',
+            'Yes. All Happier software is free: the CLI, mobile apps, desktop app, web app and relay are MIT-licensed and free to run on your own infrastructure. You can self-host with your own limits or use Happier Cloud for free. Paid Happier Cloud plans cover only services Happier runs for you, such as longer history, more storage, Always-On and hosted voice.',
             'Happier runs the CLI you already have on your own computer, using the subscription or API key you already pay for. Your AI provider still bills you directly.',
         ],
     },

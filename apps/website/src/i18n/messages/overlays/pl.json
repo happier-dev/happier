@@ -407,7 +407,6 @@
   "faq.FAQ_ITEMS.code.a.0": "Twój kod zostaje na twoim komputerze. Agent czyta i zapisuje pliki lokalnie; synchronizuje się rozmowa i stan sesji potrzebny do pokazania ci tej samej sesji na innym urządzeniu.",
   "faq.FAQ_ITEMS.code.a.1": "Ta synchronizacja jest domyślnie szyfrowana end-to-end: treść jest szyfrowana na twoim urządzeniu, a serwer przechowuje szyfrogram, którego nie potrafi odczytać. Identyfikatory wiadomości, znaczniki czasu, identyfikatory urządzeń i sesji są metadanymi i nie są szyfrowane. Istnieje też jawny tryb tekstu otwartego dla osób, które chcą treści czytelnej dla serwera — jest opcjonalny, jest oznaczony i nie jest domyślny.",
   "faq.FAQ_ITEMS.code.q": "Czy mój kod jest gdziekolwiek wysyłany?",
-  "faq.FAQ_ITEMS.free.a.0": "Tak. Całkowicie. CLI, aplikacje mobilne, aplikacja desktopowa, aplikacja webowa i relay są darmowe i na licencji MIT — bez liczby stanowisk, bez okresu próbnego, bez blokad funkcji.",
   "faq.FAQ_ITEMS.free.a.1": "Uruchamia CLI, które już masz — Claude Code, Codex, OpenCode — na twoim własnym komputerze, na subskrypcji Claude albo ChatGPT lub kluczu API, za które już płacisz. Ta faktura zostaje dokładnie tam, gdzie była, i jest jedyną w tym obrazku.",
   "faq.FAQ_ITEMS.free.q": "Czy Happier jest darmowy?",
   "faq.FAQ_ITEMS.ipad.a.0": "Tak. Aplikacja na iOS jest zbudowana ze wsparciem dla tabletów, więc instaluje się z tej samej pozycji w App Store i działa jako natywna aplikacja na iPada, a nie rozciągnięta wersja telefonowa. Aplikacja webowa w Safari też działa, jeśli wolisz niczego nie instalować.",

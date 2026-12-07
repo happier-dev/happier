@@ -20,7 +20,7 @@ const SSR_RELEASES = [
         version: '0.1 Foundation',
         title: 'End-to-end encrypted relay, local daemon, and mobile session control',
         summary:
-            'The initial open-source release established the zero-knowledge relay architecture: per-session keys created on your device, sealed transcripts the server cannot read, and fast mobile approvals for coding agents running on hardware you control.',
+            'The initial open-source release established the end-to-end encrypted relay architecture: per-session keys created on your device, transcripts encrypted before they leave it so the sync server cannot read them, and fast mobile approvals for coding agents running on hardware you control.',
     },
 ];
 

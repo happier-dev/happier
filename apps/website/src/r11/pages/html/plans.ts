@@ -45,7 +45,7 @@ const planPrice = (id: 'lite' | 'plus' | 'pro') => money(paidColumn(id)?.priceMi
 
 /* ── The plan ladder: Free, Lite, Plus, Pro · Always-On and Team on one grid, the app's order and rows ── */
 const BLURB: Record<CloudPlanColumn['id'], string> = {
-    free: 'Every feature on Happier Cloud, at no cost.',
+    free: 'All Happier software on Happier Cloud, at no cost.',
     lite: 'Longer history and more room for files.',
     plus: 'A full year of history, and room to grow.',
     pro: 'Bots, webhooks and servers that keep running while your laptop sleeps.',
@@ -170,7 +170,7 @@ const ADDONS_HTML = ADDONS.filter(a => a.id === 'company-sponsors'
 
 /* ── Questions ── */
 const FAQ: ReadonlyArray<readonly [string, string]> = [
-    ['What is free, and what do paid plans cover?', 'Happier does not sell permission to use software. Every feature is MIT-licensed and works on your own machines at no cost. Paid plans cover only what Happier Cloud operates for you: longer Cloud history and storage, Always-On connections and managed servers, and Happier Voice. Every option keeps an equal path you can run yourself.'],
+    ['What is free, and what do paid plans cover?', 'Happier does not sell permission to use software. Every software capability is MIT-licensed and free to run on your own infrastructure. Paid plans cover only what Happier Cloud operates for you: longer Cloud history and storage, Always-On connections and managed servers, and Happier Voice. Every option keeps an equal path you can run yourself.'],
     ['What happens when I reach a limit?', `Metered features stop at your limit; you are never billed past your plan. Requests running at the same moment can go slightly over a usage limit.${PUBLISHED_ADD_ONS.voicePack || PUBLISHED_ADD_ONS.extraManagedServer ? ' Available add-ons are separate purchases you choose.' : ''}`],
     ...(paidColumn('lite') ? [['What’s the difference between Lite and the Supporter Pack?', `Lite keeps more on Happier Cloud: sessions ${retention(lite.sessionRetentionDays)} after their last activity, ${lite.pinnedSessions} pins and subagent transcripts for ${retention(lite.subagentRetentionDays)}. The Supporter Pack changes no limits. It’s a thank-you anyone can buy, on any server, self-hosted included.`] as const] : []),
     [`What happens when a session reaches ${retention(free.sessionRetentionDays)}?`, 'The app shows eligible sessions in Keep or let go during the notice window, 30 days by default. A session leaves Happier Cloud only after your Account receives the current policy notice and that window has passed. Pin it or keep working in it and it stays. After it leaves, the session stays in your list under External, where you can keep reading it from your agent’s log while that log exists and its machine is online. We can’t bring our copy back, because it’s encrypted to your devices. You can export any session as Markdown or JSON first.'],
@@ -200,7 +200,7 @@ export function renderPlans(analytics: CloudAnalyticsAllowances): string {
     const ladder = `${labels(facts)}${CLOUD_PLAN_COLUMNS.map((c) => column(c, facts)).join('')}`;
     return `
   <div class="wrap plainhero plainhero--center" data-sky="dawn" data-quiet>
-    <h1>Every feature, free. <span class="soft">Pay only for what we run for you.</span></h1>
+    <h1>All the software, free. <span class="soft">Pay only for what we run for you.</span></h1>
     <p class="lede">Set your own limits on a self-hosted server, or use Happier Cloud for free. Paid plans keep more of your history and run Always-On, managed servers and Happier Voice for you. The Supporter Pack is for anyone, on any server.</p>
     <p class="lede plainhero__note"><span>MIT-licensed, with no lock-in.</span> <span>Built in Switzerland · Happier Cloud hosted in the EU.</span></p>
   </div>
@@ -221,7 +221,7 @@ export function renderPlans(analytics: CloudAnalyticsAllowances): string {
           <li><canvas data-dot-icon="team" data-size="32" aria-hidden="true"></canvas>Teams</li>
         </ul>
       </div>
-      <div class="cloudband" id="cloud"><b>Happier Cloud</b><span>We run the server. Every plan has every feature.</span></div>
+      <div class="cloudband" id="cloud"><b>Happier Cloud</b><span>We run the server. Every plan runs the same software.</span></div>
       <div class="cloud" id="cloud-plans" data-cloud style="--cloud-facts:${facts.length}">${ladder}</div>
       <div class="cloudmore">
         <button type="button" class="cloudmore__btn" data-compare aria-controls="cloud-plans" aria-expanded="false"><span data-compare-label>Compare every limit</span>${CHEVRON}</button>

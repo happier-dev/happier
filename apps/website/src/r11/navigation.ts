@@ -286,8 +286,12 @@ export const R11_FOOTER_COLUMNS = [
 /** The legal pages, in the footer's base row on every page (the 0.2 site's FOOTER_LEGAL_LINKS). */
 export const R11_FOOTER_LEGAL_LINKS = [
     { label: 'Privacy', href: 'https://docs.happier.dev/legal/privacy' },
-    { label: 'Terms', href: 'https://docs.happier.dev/legal/terms' },
+    { label: 'Terms of service', href: 'https://docs.happier.dev/legal/terms' },
     { label: 'Terms of sale', href: 'https://docs.happier.dev/legal/terms-of-sale' },
     { label: 'Refunds', href: 'https://docs.happier.dev/legal/refunds' },
+    { label: 'Acceptable use', href: 'https://docs.happier.dev/legal/acceptable-use' },
+    { label: 'DPA', href: 'https://docs.happier.dev/legal/dpa' },
+    { label: 'Subprocessors', href: 'https://docs.happier.dev/legal/subprocessors' },
+    { label: 'Security policy', href: 'https://docs.happier.dev/legal/security' },
     { label: 'Imprint', href: 'https://docs.happier.dev/legal/imprint' },
 ] as const;
