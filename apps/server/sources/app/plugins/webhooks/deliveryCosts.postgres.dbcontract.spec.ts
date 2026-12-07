@@ -9,6 +9,7 @@ import { encodePlainArtifactStoredContent } from "@happier-dev/protocol/storage/
 import { initEncrypt } from "@/modules/encrypt";
 import { db, getDbProviderFromEnv, initDbPostgres, shutdownDbClient } from "@/storage/db";
 import { inReadSnapshot } from "@/storage/inTx";
+import { prismaRuntime } from "@/storage/prisma";
 import { recordDriverStatements } from "@/testkit/driverStatements";
 import { createSignedPluginInstallationPublisherHeader } from "@/testkit/pluginInstallationPublisherTestkit";
 
@@ -22,7 +23,7 @@ import { createInitialPluginWebhookCredentialV1 } from "./credentialStore";
 import { resolveCurrentPluginWebhookTargetTxV1 } from "./currentTarget";
 import { admitPluginWebhookDeliveryV1 } from "./deliveryStore";
 import { ingestPluginWebhookV1 } from "./ingest";
-import { PLUGIN_WEBHOOK_ENDPOINT_PAYLOAD_BYTES_V1 } from "./policy";
+import { PLUGIN_WEBHOOK_ACCOUNT_TERMINAL_ROWS_V1, PLUGIN_WEBHOOK_ENDPOINT_PAYLOAD_BYTES_V1 } from "./policy";
 import { purgeExpiredPluginWebhookDeliveriesV1 } from "./retention";
 import { resolvePluginWebhookRetryDelayMsV1 } from "./retryPolicy";
 import { readPluginWebhookAccountStatusV1 } from "./statusStore";
@@ -34,6 +35,7 @@ const PLUGIN_ID = "acme.webhook-costs";
 const VERSION = "1.0.0";
 const NOW = new Date("2026-08-10T00:00:00.000Z");
 const statements = vi.hoisted(() => [] as string[]);
+const quotaStatement = vi.hoisted(() => ({ current: null as { query: string; params: string } | null }));
 
 vi.mock("@/storage/prismaClientConstruction", async (importOriginal) => {
     const actual = await importOriginal<typeof import("@/storage/prismaClientConstruction")>();
@@ -42,7 +44,10 @@ vi.mock("@/storage/prismaClientConstruction", async (importOriginal) => {
         createDefaultPrismaClient: (...[url, provider, options]: Parameters<typeof actual.createDefaultPrismaClient>) =>
             actual.createDefaultPrismaClient(url, provider, {
                 ...options,
-                onDriverStatement: recordDriverStatements(({ query }) => statements.push(query)),
+                onDriverStatement: recordDriverStatements(statement => {
+                    statements.push(statement.query);
+                    if (statement.query.includes("AS endpoint_quota")) quotaStatement.current = statement;
+                }),
             }),
     };
 });
@@ -402,6 +407,79 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
             expect(quotaReads).toHaveLength(1);
         } finally {
             await db.pluginWebhookDelivery.delete({ where: { id: first.deliveryId } });
+        }
+    });
+
+    it("compacts expired terminal metadata without a second quota census and preserves the exact terminal limit", async () => {
+        const endpoint = await createEndpoint();
+        const stored = createStoredDeliveryFixture(NOW);
+        const admit = () => admitPluginWebhookDeliveryV1({
+            endpointId: endpoint.id, routeId: endpoint.routeId, expectedEndpointRevision: endpoint.revision,
+            verifierKind: "capabilityUrl_v1", deliveryIdentityDigest: randomBytes(32).toString("hex"), stored, now: NOW,
+        });
+        const first = await admit();
+        if (first.kind !== "admitted") throw new Error("Expected durable admission");
+        try {
+            // Match the policy's real terminal-history ceiling, retaining all
+            // but one row beyond this admission's retention boundary.
+            await db.$executeRaw`
+                INSERT INTO "PluginWebhookDelivery"
+                SELECT terminal.*
+                FROM "PluginWebhookDelivery" AS delivery
+                CROSS JOIN generate_series(1, ${PLUGIN_WEBHOOK_ACCOUNT_TERMINAL_ROWS_V1}::integer) AS ordinal
+                CROSS JOIN LATERAL jsonb_populate_record(NULL::"PluginWebhookDelivery",
+                    to_jsonb(delivery) || jsonb_build_object(
+                        'id', delivery.id || '_terminal_' || ordinal,
+                        'deliveryIdentityDigest', md5(delivery."deliveryIdentityDigest" || ordinal) || md5(ordinal::text),
+                        'state', 'succeeded', 'payloadBytes', 0, 'payload', NULL,
+                        'metadataDeleteAt', CASE WHEN ordinal = 1 THEN ${NOW} ELSE ${new Date(NOW.getTime() + 60_000)} END
+                    )) AS terminal
+                WHERE delivery.id = ${first.deliveryId}
+            `;
+            statements.length = 0;
+            await expect(admit()).resolves.toMatchObject({ kind: "admitted" });
+            const quotaCensuses = statements.filter(sql => sql.includes('"PluginWebhookDelivery"') && /\b(?:COUNT|SUM)\s*\(/i.test(sql));
+            expect(quotaCensuses, "one quota census even when retention deletes terminal rows").toHaveLength(1);
+            const captured = quotaStatement.current;
+            if (!captured) throw new Error("Expected the quota census statement");
+            interface QueryPlan {
+                "Node Type": string;
+                "Actual Rows": number;
+                "Index Name"?: string;
+                Output?: string[];
+                Plans?: QueryPlan[];
+            }
+            const parameters: unknown[] = JSON.parse(captured.params);
+            const explained = await db.$queryRawUnsafe<Array<{ "QUERY PLAN": Array<{ Plan: QueryPlan }> }>>(
+                `EXPLAIN (ANALYZE, VERBOSE, FORMAT JSON) ${captured.query}`, ...parameters,
+            );
+            const nodes: QueryPlan[] = [];
+            const visit = (node: QueryPlan) => {
+                nodes.push(node);
+                node.Plans?.forEach(visit);
+            };
+            visit(explained[0]!["QUERY PLAN"][0]!.Plan);
+            const payloadAggregates = nodes.filter(node => node["Node Type"] === "Aggregate"
+                && node.Output?.some(output => /\bsum\(/i.test(output)));
+            const payloadAggregateRows = payloadAggregates.map(node => node.Plans![0]!["Actual Rows"]);
+            expect(payloadAggregateRows, "terminal history never enters either payload SUM").toEqual([2, 2]);
+            console.info("WEBHOOK_QUOTA_PLAN", JSON.stringify({
+                payloadAggregateRows,
+                indexes: nodes.flatMap(node => node["Index Name"] ? [node["Index Name"]] : []),
+            }));
+            expect(await db.pluginWebhookDelivery.count({ where: {
+                endpointId: endpoint.id, state: "succeeded", payloadBytes: 0n,
+            } })).toBe(PLUGIN_WEBHOOK_ACCOUNT_TERMINAL_ROWS_V1 - 1);
+
+            // The one remaining slot is real; once filled with unexpired
+            // metadata, ingress still refuses custody at the exact limit.
+            await db.pluginWebhookDelivery.update({ where: { id: first.deliveryId }, data: {
+                state: "succeeded", payloadBytes: 0n, payload: prismaRuntime.DbNull,
+                metadataDeleteAt: new Date(NOW.getTime() + 60_000),
+            } });
+            await expect(admit()).resolves.toEqual({ kind: "quotaExceeded" });
+        } finally {
+            await db.pluginWebhookDelivery.deleteMany({ where: { endpointId: endpoint.id } });
         }
     });
 

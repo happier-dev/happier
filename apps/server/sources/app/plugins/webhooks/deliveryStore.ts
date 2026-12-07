@@ -470,12 +470,15 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                 WHERE ${column("endpointId")} = ${endpoint.id} AND ${payload}
             ) AS endpoint_quota
             CROSS JOIN (
-                SELECT COUNT(CASE WHEN ${payload} THEN 1 END) AS account_rows,
-                    COALESCE(SUM(CASE WHEN ${payload} THEN ${bytes} END), 0) AS account_bytes,
-                    COUNT(CASE WHEN ${terminal} THEN 1 END) AS terminal_rows
+                SELECT COUNT(*) AS account_rows, COALESCE(SUM(${bytes}), 0) AS account_bytes
                 FROM ${table}
-                WHERE ${column("accountId")} = ${endpoint.accountId} AND ((${payload}) OR (${terminal}))
+                WHERE ${column("accountId")} = ${endpoint.accountId} AND ${payload}
             ) AS account_quota
+            CROSS JOIN (
+                SELECT COUNT(*) AS terminal_rows
+                FROM ${table}
+                WHERE ${column("accountId")} = ${endpoint.accountId} AND ${terminal}
+            ) AS terminal_quota
         `);
         let accountTerminalRows = Number(quota.terminal_rows);
 
@@ -496,13 +499,9 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                 compactedTerminalRows = (await tx.pluginWebhookDelivery.deleteMany({
                     where: { id: { in: expired.map((row) => row.id) } },
                 })).count;
-                accountTerminalRows = await tx.pluginWebhookDelivery.count({
-                    where: {
-                        accountId: endpoint.accountId,
-                        state: { in: ["succeeded", "dead_letter", "discarded"] },
-                        payloadBytes: 0n,
-                    },
-                });
+                // This Serializable snapshot counted the exact terminal set;
+                // deleting its known subset cannot require another census.
+                accountTerminalRows -= compactedTerminalRows;
             }
         }
 
