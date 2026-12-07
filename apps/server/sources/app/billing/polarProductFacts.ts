@@ -1,0 +1,32 @@
+import { BACKUP_VAULT_TIER_IDS, resolveBackupVaultTierByProductId, type BackupVaultConfig } from '@/app/plans/backupVaultConfig';
+import { LIVE_SUBSCRIPTION_STATUSES } from './billingFacts';
+import type { PolarOrder, PolarSubscription } from './polarClient';
+
+export function productKind(item: PolarSubscription | PolarOrder): string | null {
+    const kind = item.product?.metadata?.happier_kind;
+    return typeof kind === 'string' ? kind : null;
+}
+
+/** Monthly-only launch rule: missing, yearly and annual intervals never grant access. */
+export function isMonthlySubscription(item: PolarSubscription): boolean {
+    if (item.recurring_interval?.toLowerCase() !== 'month') return false;
+    const metadataInterval = item.product?.metadata?.happier_interval ?? item.metadata?.happier_interval;
+    if (typeof metadataInterval === 'string') {
+        const normalized = metadataInterval.toLowerCase();
+        if (normalized === 'year' || normalized === 'annual') return false;
+    }
+    return true;
+}
+
+/** An unknown active product can be the Vault price replacement; do not infer cancellation from its missing mapping. */
+export function isPossibleActiveBackupVaultSubscription(
+    subscription: PolarSubscription,
+    config: BackupVaultConfig,
+    previouslyVerifiedProductId?: string,
+): boolean {
+    if (!LIVE_SUBSCRIPTION_STATUSES.has(subscription.status)) return false;
+    if (subscription.product_id === previouslyVerifiedProductId) return true;
+    if (resolveBackupVaultTierByProductId(config, subscription.product_id)) return true;
+    const kind = productKind(subscription);
+    return kind === null || kind === 'backup_vault' || BACKUP_VAULT_TIER_IDS.some(id => id === kind);
+}

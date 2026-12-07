@@ -11,6 +11,7 @@ import { inReadSnapshot } from "@/storage/inTx";
 import { readHostedVoiceQuota } from "@/app/voice/hostedVoiceQuota";
 import { readVoicePacksConfig } from "@/app/voice/voicePacksConfig";
 import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
+import { readAccountVerifiedMailboxInTx } from '@/app/auth/verifiedMailboxEvidence';
 
 import { type createPolarClient, PolarRequestError, readPolarConfig } from "./polarClient";
 import { changePolarAccountPlanSubscription } from "./accountPlanSubscription";
@@ -71,6 +72,7 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
                 statusCode: z.optional(z.number()),
             }),
             404: z.object({ error: z.literal("checkout_unavailable") }),
+            409: z.object({ error: z.literal('vault_verified_email_required') }),
         } },
     }, async (request, reply) => {
         const requestEnv = env ?? await readRequestHomeEnv(request);
@@ -101,6 +103,10 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
             ({ productId, minimumMinor, isPlan } = resolveCheckoutProduct(config.config, product));
         }
         if (!productId) return reply.code(404).send({ error: "checkout_unavailable" });
+        if (product.startsWith('backup_vault:')
+            && !await inReadSnapshot(tx => readAccountVerifiedMailboxInTx(tx, request.userId))) {
+            return reply.code(409).send({ error: 'vault_verified_email_required' });
+        }
         if (amountCents !== undefined && (minimumMinor === undefined || amountCents < minimumMinor)) {
             return reply.code(400).send({ error: "invalid_amount" });
         }

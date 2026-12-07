@@ -90,7 +90,7 @@ export type AccountBackupVaultReadback = z.infer<typeof VerifiedBackupVaultSchem
 
 const backupVaultCacheKey = (accountId: string) => `billing.polar-backup-vault.v1:${accountId}`;
 
-/** Local, rebuildable projection of verified Backup Vault readback. A changed product ID starts at zero. */
+/** Local projection of a previously verified Polar Vault subscription. Catalog edits do not revoke it. */
 export async function readAccountBackupVaultInTx(
     tx: Tx,
     accountId: string,
@@ -102,8 +102,8 @@ export async function readAccountBackupVaultInTx(
     const parsed = VerifiedBackupVaultSchema.safeParse(JSON.parse(stored.value));
     if (!parsed.success) return null;
     const tier = resolveBackupVaultTierByProductId(config, parsed.data.productId);
-    if (!tier || tier.id !== parsed.data.tierId) return null;
-    return { productId: tier.polarProductId, tierId: tier.id, storageBytes: tier.storageBytes };
+    if (tier && tier.id !== parsed.data.tierId) return null;
+    return tier ? { ...parsed.data, storageBytes: tier.storageBytes } : parsed.data;
 }
 
 export async function writeVerifiedAccountBackupVaultInTx(

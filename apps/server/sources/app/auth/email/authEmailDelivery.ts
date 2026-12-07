@@ -78,7 +78,16 @@ export type MailDeliveryTestV1 = Readonly<{
     homeName: string | null;
 }>;
 
+/** Paid Vault retention notice; `to` may be a Polar receipt mailbox when no verified Account mailbox exists. */
+export type BackupVaultLapseNoticeV1 = Readonly<{
+    kind: "backup_vault_lapse_notice";
+    to: AuthEmailRecipient;
+    phase: "read_only" | "deletion_warning";
+    deletionAt: Date;
+}>;
+
 export type AuthEmailMessage =
+    | BackupVaultLapseNoticeV1
     | MailDeliveryTestV1
     | InvitationEmailV1
     | NativeEmailVerificationV1

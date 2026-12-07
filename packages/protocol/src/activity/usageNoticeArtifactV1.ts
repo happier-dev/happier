@@ -81,6 +81,7 @@ export const AccountNoticeSourceV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('plugin'), pluginId: z.string().check(z.minLength(1)), itemId: z.string().check(z.minLength(1)) }),
   z.strictObject({ kind: z.literal('host'), topic: z.enum(['connected_service_usage', 'resource_limit']) }),
   z.strictObject({ kind: z.literal('host'), topic: z.literal('account_sign_in') }),
+  z.strictObject({ kind: z.literal('host'), topic: z.literal('backup_vault') }),
   ServiceHealthNoticeSourceV1Schema,
 ]));
 // The containing stored document may drop retired presentation fields, while
@@ -146,7 +147,7 @@ function validNoticeContent(value: z.infer<ReturnType<typeof noticeContentSchema
     && (value.healthPhase === undefined || (value.type === 'blocked' || value.type === 'update')
       && (value.healthPhase !== 'recovered' || value.type === 'update')
       && (!value.resolved || value.healthPhase === 'recovered'));
-  if (value.source.topic === 'account_sign_in') return value.type === 'update' && !value.page && !value.notice
+  if (value.source.topic === 'account_sign_in' || value.source.topic === 'backup_vault') return value.type === 'update' && !value.page && !value.notice
     && !value.healthPhase && !value.investigation && !value.recoveryChoices && !value.reviewAttention;
   if (value.source.topic !== 'service_health') return value.notice?.topic === value.source.topic
     && value.page === undefined && value.healthPhase === undefined && value.investigation === undefined && value.recoveryChoices === undefined;
@@ -230,7 +231,7 @@ export const AccountNoticePushDataV1Schema = lazyZodSchema(() => z.strictObject(
   serverId: z.optional(z.string().check(z.minLength(1))), serverUrl: z.optional(z.string().check(z.minLength(1))),
 }).check(z.refine(value => Boolean(value.serverId || value.serverUrl) && (value.source.kind === 'plugin'
   ? (!value.page || !('kind' in value.page)) && (!value.pluginNotification || value.pluginNotification.pluginId === value.source.pluginId)
-  : value.source.topic === 'account_sign_in' ? !value.page && !value.pluginNotification
+  : value.source.topic === 'account_sign_in' || value.source.topic === 'backup_vault' ? !value.page && !value.pluginNotification
   : value.source.topic === 'service_health' && value.pluginNotification === undefined && matchingHealthPage(value.source, value.page)
     && (!value.serverId || value.page && 'kind' in value.page
       && (value.page.page === 'machine_service' ? value.page.machine.serverId : value.page.environment.serverId) === value.serverId)))));

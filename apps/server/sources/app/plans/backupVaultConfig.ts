@@ -7,6 +7,7 @@ const BackupVaultTierSchema = z.strictObject({
     id: z.enum(BACKUP_VAULT_TIER_IDS),
     storageBytes: z.int().check(z.positive()),
     polarProductId: z.uuid(),
+    legacyPolarProductIds: z.optional(z.array(z.uuid())),
     amountMinor: z.int().check(z.positive()),
     currency: z.string().check(z.regex(/^[a-z]{3}$/)),
 });
@@ -35,9 +36,10 @@ export function readBackupVaultConfig(env: NodeJS.ProcessEnv): BackupVaultConfig
     const parsed = BackupVaultConfigSchema.safeParse(value);
     if (!parsed.success) return { ok: false, error: "HAPPIER_BACKUP_VAULT__CONFIG is invalid" };
     const { tiers } = parsed.data;
+    const productIds = tiers.flatMap(tier => [tier.polarProductId, ...(tier.legacyPolarProductIds ?? [])]);
     if (
         new Set(tiers.map(tier => tier.id)).size !== tiers.length
-        || new Set(tiers.map(tier => tier.polarProductId)).size !== tiers.length
+        || new Set(productIds).size !== productIds.length
     ) {
         return { ok: false, error: "HAPPIER_BACKUP_VAULT__CONFIG has duplicate tier ids or products" };
     }
@@ -49,5 +51,6 @@ export function resolveBackupVaultTierByProductId(
     productId: string | undefined,
 ): BackupVaultTier | null {
     if (!config || !productId) return null;
-    return config.tiers.find(tier => tier.polarProductId === productId) ?? null;
+    return config.tiers.find(tier => tier.polarProductId === productId
+        || tier.legacyPolarProductIds?.includes(productId)) ?? null;
 }

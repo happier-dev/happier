@@ -1,12 +1,21 @@
 import { randomUUID } from 'node:crypto';
-import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { afterTx, inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { createPolarClient, readPolarConfig, type PolarClient } from '@/app/billing/polarClient';
+import { isPossibleActiveBackupVaultSubscription } from '@/app/billing/polarProductFacts';
+import { readBackupVaultConfig } from '@/app/plans/backupVaultConfig';
+import { warn } from '@/utils/logging/log';
 import { backupVaultPrefix, openBackupVaultB2, readBackupVaultB2Config } from './b2';
+import { deliverBackupVaultLapseNotices } from './lapseNotices';
 
 const markerKey = (accountId: string) => `backup-vault.b2-attached.v1:${accountId}`;
 const lapsePrefix = 'backup-vault.lapsed-at.v1:';
 const lapseKey = (accountId: string) => `${lapsePrefix}${accountId}`;
 const deletingKey = (accountId: string) => `backup-vault.deleting.v1:${accountId}`;
 const GRACE_MS = 30 * 24 * 60 * 60 * 1000;
+
+export async function wasBackupVaultAttachedInTx(tx: Tx, accountId: string): Promise<boolean> {
+    return await tx.simpleCache.findUnique({ where: { key: markerKey(accountId) }, select: { key: true } }) !== null;
+}
 
 type BackupVaultLapse = Readonly<{
     state: 'none' | 'lapsed' | 'unknown';
@@ -32,7 +41,12 @@ export async function markBackupVaultLapsedInTx(tx: Tx, accountId: string, now: 
     const attached = await tx.simpleCache.findUnique({ where: { key: markerKey(accountId) }, select: { key: true } });
     if (!attached) return false;
     const key = lapseKey(accountId);
+    const alreadyLapsed = await tx.simpleCache.findUnique({ where: { key }, select: { key: true } });
     await tx.simpleCache.upsert({ where: { key }, create: { key, value: now.toISOString() }, update: {} });
+    if (!alreadyLapsed) afterTx(tx, () => {
+        void deliverBackupVaultLapseNotices({ accountId, lapsedAt: now.toISOString(), now, env: process.env })
+            .catch(() => warn({ module: 'backup-vault', reason: 'lapse_notice_delivery_failed' }, 'Vault notice delivery pending'));
+    });
     return true;
 }
 
@@ -40,6 +54,7 @@ export async function clearBackupVaultLapseInTx(tx: Tx, accountId: string): Prom
     const deleting = await tx.simpleCache.findUnique({ where: { key: deletingKey(accountId) }, select: { key: true } });
     if (deleting) throw new Error('backup_vault_cleanup_in_progress');
     await tx.simpleCache.deleteMany({ where: { key: lapseKey(accountId) } });
+    await tx.simpleCache.deleteMany({ where: { key: { startsWith: `backup-vault.notice.v1:${accountId}:` } } });
 }
 
 export async function isBackupVaultInReadGraceInTx(tx: Tx, accountId: string, now: Date): Promise<boolean> {
@@ -93,24 +108,41 @@ export async function eraseBackupVaultForAccount(accountId: string, env: NodeJS.
 
 /** Claim destructive cleanup before contacting B2; a renewal must wait until it finishes. */
 export async function eraseExpiredBackupVaultForAccount(accountId: string, env: NodeJS.ProcessEnv,
-    now = new Date()): Promise<boolean | null> {
+    now = new Date(), polar?: Pick<PolarClient, 'listSubscriptionsForRef' | 'listOrdersForRef'>): Promise<boolean | null> {
     const claimId = randomUUID();
     const claimed = await inTx(async tx => {
         const [lapse, active] = await Promise.all([
             tx.simpleCache.findUnique({ where: { key: lapseKey(accountId) }, select: { value: true } }),
             tx.simpleCache.findUnique({ where: { key: `billing.polar-backup-vault.v1:${accountId}` }, select: { key: true } }),
         ]);
-        if (!lapse || active) return false;
+        if (!lapse || active) return null;
         const lapsedAt = new Date(lapse.value).getTime();
-        if (!Number.isFinite(lapsedAt) || now.getTime() < lapsedAt + GRACE_MS) return false;
+        if (!Number.isFinite(lapsedAt) || now.getTime() < lapsedAt + GRACE_MS) return null;
         const key = deletingKey(accountId);
         const claim = await tx.simpleCache.upsert({ where: { key }, create: { key, value: claimId },
             update: {}, select: { value: true } });
-        return claim.value === claimId;
+        return claim.value === claimId ? lapse.value : null;
     }, { isolationLevel: 'Serializable' });
     if (!claimed) return null;
     let erased = false;
     try {
+        const catalog = readBackupVaultConfig(env);
+        const polarConfig = readPolarConfig(env);
+        const provider = polar ?? (polarConfig ? createPolarClient(polarConfig) : null);
+        if (!catalog.ok || !catalog.config || !provider) return false;
+        const vaultConfig = catalog.config;
+        try {
+            const subscriptions = await provider.listSubscriptionsForRef(accountId);
+            if (subscriptions.some(subscription => isPossibleActiveBackupVaultSubscription(subscription, vaultConfig))) return null;
+        } catch {
+            warn({ module: 'backup-vault', reason: 'polar_cleanup_proof_unavailable' }, 'Vault cleanup deferred');
+            return false;
+        }
+        try {
+            await deliverBackupVaultLapseNotices({ accountId, lapsedAt: claimed, now, env, polar });
+        } catch {
+            warn({ module: 'backup-vault', reason: 'lapse_notice_delivery_failed' }, 'Vault notice delivery pending');
+        }
         erased = await eraseBackupVaultForAccount(accountId, env);
         return erased;
     } finally {
@@ -131,7 +163,8 @@ export async function revokeBackupVaultKeysForAccount(accountId: string, env: No
 }
 
 /** Reuse the retention worker's existing sweep cadence for expired Vault custody. */
-export async function eraseExpiredBackupVaults(env: NodeJS.ProcessEnv, now = new Date()): Promise<number> {
+export async function eraseExpiredBackupVaults(env: NodeJS.ProcessEnv, now = new Date(),
+    polar?: Pick<PolarClient, 'listSubscriptionsForRef' | 'listOrdersForRef'>): Promise<number> {
     if (!readBackupVaultB2Config(env)) return 0;
     const lapses = await inReadSnapshot(tx => tx.simpleCache.findMany({ where: { key: { startsWith: lapsePrefix } },
         select: { key: true, value: true } }));
@@ -139,8 +172,14 @@ export async function eraseExpiredBackupVaults(env: NodeJS.ProcessEnv, now = new
     for (const lapse of lapses) {
         const accountId = lapse.key.slice(lapsePrefix.length);
         const lapsedAt = new Date(lapse.value).getTime();
-        if (!Number.isFinite(lapsedAt) || now.getTime() < lapsedAt + GRACE_MS) continue;
-        if (await eraseExpiredBackupVaultForAccount(accountId, env, now) === true) erased++;
+        if (!Number.isFinite(lapsedAt)) continue;
+        try {
+            await deliverBackupVaultLapseNotices({ accountId, lapsedAt: lapse.value, now, env, polar });
+        } catch {
+            warn({ module: 'backup-vault', reason: 'lapse_notice_delivery_failed' }, 'Vault notice delivery pending');
+        }
+        if (now.getTime() < lapsedAt + GRACE_MS) continue;
+        if (await eraseExpiredBackupVaultForAccount(accountId, env, now, polar) === true) erased++;
     }
     return erased;
 }

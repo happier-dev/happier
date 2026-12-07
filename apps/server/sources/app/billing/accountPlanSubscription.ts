@@ -2,7 +2,7 @@ import type { PlansConfigV1 } from '@happier-dev/protocol';
 
 import { LIVE_SUBSCRIPTION_STATUSES } from './billingFacts';
 import type { PolarClient, PolarSubscription } from './polarClient';
-import { isMonthlySubscription } from './reconcileBilling';
+import { isMonthlySubscription } from './polarProductFacts';
 
 /** Billing's one match for a person's live monthly Polar plan contract. */
 export async function readPolarAccountPlanSubscription(

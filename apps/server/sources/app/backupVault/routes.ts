@@ -4,8 +4,9 @@ import { inReadSnapshot } from '@/storage/inTx';
 import { readAccountBackupVaultInTx } from '@/app/plans/accountPlanAddOns';
 import { readBackupVaultConfig } from '@/app/plans/backupVaultConfig';
 import { readPlansConfig } from '@/app/plans/plansConfig';
+import { readAccountVerifiedMailboxInTx } from '@/app/auth/verifiedMailboxEvidence';
 import { backupVaultPrefix, openBackupVaultB2, readBackupVaultB2Config } from './b2';
-import { isBackupVaultInReadGraceInTx, markBackupVaultAttached } from './lifecycle';
+import { isBackupVaultInReadGraceInTx, markBackupVaultAttached, wasBackupVaultAttachedInTx } from './lifecycle';
 
 const RequestSchema = z.strictObject({ requestedBytes: z.number().check(z.int(), z.minimum(0)) });
 
@@ -33,6 +34,13 @@ export function registerBackupVaultRoutes(app: Fastify, deps: Readonly<{ env: No
         const entitlement = await readEntitlement();
         if (!entitlement || (entitlement.readOnly && request.body.requestedBytes > 0)) {
             return reply.code(403).send({ error: 'vault_entitlement_required' });
+        }
+        if (vaultConfig && !entitlement.readOnly) {
+            const mayAttach = await inReadSnapshot(async tx => {
+                return await wasBackupVaultAttachedInTx(tx, request.userId)
+                    || await readAccountVerifiedMailboxInTx(tx, request.userId) !== null;
+            });
+            if (!mayAttach) return reply.code(409).send({ error: 'vault_verified_email_required' });
         }
         const prefix = backupVaultPrefix(request.userId);
         try {

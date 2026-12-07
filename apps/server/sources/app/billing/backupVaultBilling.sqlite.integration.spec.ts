@@ -93,6 +93,15 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             expect(nativeRefusal.statusCode).toBe(400);
             expect(nativeRefusal.json()).toEqual({ error: "web_checkout_required" });
 
+            const missingMailbox = await app.inject({
+                method: "POST", url: "/v1/billing/checkout", headers,
+                payload: { product: "backup_vault:vault_100gb", returnUrl: webReturnUrl },
+            });
+            expect(missingMailbox.statusCode).toBe(409);
+            expect(missingMailbox.json()).toEqual({ error: "vault_verified_email_required" });
+            await db.accountEmail.create({ data: { accountId: account.id,
+                address: "vault-owner@example.test", normalizedEmail: "vault-owner@example.test" } });
+
             expect((await app.inject({
                 method: "POST", url: "/v1/billing/checkout", headers,
                 payload: { product: "backup_vault:vault_100gb", amountCents: 500, returnUrl: webReturnUrl },
@@ -149,6 +158,52 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             }));
             expect(artifactOverBase).not.toBeNull();
 
+            // A provider-side product replacement can arrive before this Home knows its new ID.
+            vault100.product_id = "33333333-3333-4333-8333-333333333301";
+            expect((await deliverWebhook()).statusCode).toBe(200);
+            expect(await readVault()).toEqual({
+                productId: VAULT_100GB_PRODUCT_ID, tierId: "vault_100gb", storageBytes: 100 * GB,
+            });
+            vault100.product_id = VAULT_100GB_PRODUCT_ID;
+            expect((await deliverWebhook()).statusCode).toBe(200);
+
+            // A catalog price/product change cannot revoke a previously verified, still-live Vault.
+            const originalVaultConfig = env.HAPPIER_BACKUP_VAULT__CONFIG;
+            env.HAPPIER_BACKUP_VAULT__CONFIG = JSON.stringify({
+                v: 1,
+                tiers: [
+                    { id: "vault_100gb", storageBytes: 100 * GB,
+                        polarProductId: "22222222-2222-4222-8222-222222222201", amountMinor: 600, currency: "usd" },
+                    { id: "vault_500gb", storageBytes: 500 * GB,
+                        polarProductId: VAULT_500GB_PRODUCT_ID, amountMinor: 1500, currency: "usd" },
+                ],
+            });
+            const changedConfig = readBackupVaultConfig(env);
+            if (!changedConfig.ok || !changedConfig.config) throw new Error("expected changed vault config");
+            expect((await deliverWebhook()).statusCode).toBe(200);
+            expect(await inTx(tx => readAccountBackupVaultInTx(tx, account.id, changedConfig.config))).toEqual({
+                productId: VAULT_100GB_PRODUCT_ID, tierId: "vault_100gb", storageBytes: 100 * GB,
+            });
+            // A declared legacy product also grants the original tier to a new subscriber.
+            env.HAPPIER_BACKUP_VAULT__CONFIG = JSON.stringify({
+                v: 1,
+                tiers: [
+                    { id: "vault_100gb", storageBytes: 100 * GB,
+                        polarProductId: "22222222-2222-4222-8222-222222222201",
+                        legacyPolarProductIds: [VAULT_100GB_PRODUCT_ID], amountMinor: 600, currency: "usd" },
+                    { id: "vault_500gb", storageBytes: 500 * GB,
+                        polarProductId: VAULT_500GB_PRODUCT_ID, amountMinor: 1500, currency: "usd" },
+                ],
+            });
+            const legacyConfig = readBackupVaultConfig(env);
+            if (!legacyConfig.ok || !legacyConfig.config) throw new Error("expected valid legacy vault config");
+            expect((await deliverWebhook()).statusCode).toBe(200);
+            expect(await inTx(tx => readAccountBackupVaultInTx(tx, account.id, legacyConfig.config))).toEqual({
+                productId: VAULT_100GB_PRODUCT_ID, tierId: "vault_100gb", storageBytes: 100 * GB,
+            });
+            env.HAPPIER_BACKUP_VAULT__CONFIG = originalVaultConfig;
+            expect((await deliverWebhook()).statusCode).toBe(200);
+
             // 4. Upgrading to 500 GB (even while 100 GB is still live) picks the highest tier (500 GB)
             const vault500 = {
                 id: "sub_vault_500", status: "active", product_id: VAULT_500GB_PRODUCT_ID,
@@ -164,6 +219,9 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             // 5. Canceling Backup Vault clears dedicated vault entitlement immediately
             vault100.status = "canceled";
             vault500.status = "canceled";
+            subscriptions.push({ id: "sub_plan_pro", status: "active",
+                product_id: "44444444-4444-4444-8444-444444444401", recurring_interval: "month",
+                metadata: { reference_id: account.id }, product: { metadata: { happier_kind: "pro" } } });
             expect((await deliverWebhook()).statusCode).toBe(200);
             expect(await readVault()).toBeNull();
         } finally {

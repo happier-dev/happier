@@ -75,6 +75,7 @@ const PolarUnitChangeSchema = z.object({ units: z.int().check(z.minimum(1)) });
 
 const PolarOrderSchema = z.object({
     id: z.string(),
+    email: z.nullish(z.string()),
     status: z.string(),
     paid: z.optional(z.boolean()),
     product_id: z.nullish(z.string()),

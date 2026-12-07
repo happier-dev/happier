@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Expo } from 'expo-server-sdk';
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { readBackupVaultConfig } from '@/app/plans/backupVaultConfig';
@@ -9,6 +10,8 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { registerBackupVaultRoutes } from './routes';
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 import { eraseExpiredBackupVaultForAccount, eraseExpiredBackupVaults, markBackupVaultAttached } from './lifecycle';
+import { deliverBackupVaultLapseNotices } from './lapseNotices';
+import type { AuthEmailDelivery, AuthEmailMessage } from '@/app/auth/email/authEmailDelivery';
 import { reconcileBillingForRef } from '@/app/billing/reconcileBilling';
 import type { PolarClient } from '@/app/billing/polarClient';
 
@@ -29,7 +32,7 @@ const env = {
 
 describe('Backup Vault B2 admission', () => {
     let harness: LightSqliteHarness;
-    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-vault-b2-' }); }, 120_000);
+    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-vault-b2-', initEncrypt: true }); }, 120_000);
     afterAll(async () => { await harness.close(); });
     beforeEach(async () => {
         vi.unstubAllGlobals();
@@ -41,9 +44,30 @@ describe('Backup Vault B2 admission', () => {
             `backup-vault.lapsed-at.v1:${accountId}`,
             `backup-vault.deleting.v1:${accountId}`,
         ] } } });
+        await db.accountPushToken.deleteMany({ where: { accountId } });
+        await db.accountChange.deleteMany({ where: { accountId } });
+        await db.artifact.deleteMany({ where: { accountId } });
         await db.account.deleteMany({ where: { id: { in: [accountId, otherId] } } });
         await db.account.create({ data: { id: accountId, publicKey: null, encryptionMode: 'plain' } });
         await db.account.create({ data: { id: otherId, publicKey: null, encryptionMode: 'plain' } });
+        await db.accountEmail.create({ data: { accountId, address: 'vault-owner@example.test', normalizedEmail: 'vault-owner@example.test' } });
+    });
+
+    it('requires a verified mailbox before first Cloud Vault attachment', async () => {
+        await db.accountEmail.deleteMany({ where: { accountId } });
+        await inTx(tx => writeVerifiedAccountBackupVaultInTx(tx, accountId, {
+            productId, tierId: 'vault_100gb', storageBytes: 100 * GB,
+        }));
+        const fetchImpl = vi.fn<typeof fetch>();
+        const app = createAuthenticatedTestApp();
+        registerBackupVaultRoutes(app, { env: process.env, fetchImpl });
+        try {
+            const response = await app.inject({ method: 'POST', url: '/v1/account/backup-vault/credentials',
+                headers: { 'x-test-user-id': accountId }, payload: { requestedBytes: 1 } });
+            expect(response.statusCode).toBe(409);
+            expect(response.json()).toMatchObject({ error: 'vault_verified_email_required' });
+            expect(fetchImpl).not.toHaveBeenCalled();
+        } finally { await app.close(); }
     });
 
     it('admits a self-hosted Account to its scoped B2 prefix without Polar and reports operator-managed storage', async () => {
@@ -329,11 +353,11 @@ describe('Backup Vault B2 admission', () => {
         expect(keys.size).toBe(1);
         await db.simpleCache.update({ where: { key: `backup-vault.lapsed-at.v1:${accountId}` },
             data: { value: new Date(Date.now() - 29 * 86_400_000).toISOString() } });
-        expect(await eraseExpiredBackupVaults(process.env)).toBe(0);
+        expect(await eraseExpiredBackupVaults(process.env, new Date(), polar)).toBe(0);
         expect(objects.size).toBe(1);
         await db.simpleCache.update({ where: { key: `backup-vault.lapsed-at.v1:${accountId}` },
             data: { value: new Date(Date.now() - 31 * 86_400_000).toISOString() } });
-        expect(await eraseExpiredBackupVaults(process.env)).toBe(1);
+        expect(await eraseExpiredBackupVaults(process.env, new Date(), polar)).toBe(1);
         expect(keys.size).toBe(0);
         expect(objects.size).toBe(0);
     });
@@ -361,6 +385,69 @@ describe('Backup Vault B2 admission', () => {
         expect(await eraseExpiredBackupVaults(process.env, new Date(Date.now() + 31 * 86_400_000))).toBe(0);
     });
 
+    it('publishes the seven-day deletion warning from the retained lapse before cleanup', async () => {
+        await markBackupVaultAttached(accountId);
+        const token = 'ExponentPushToken[vault-lapse-notice]';
+        await db.accountPushToken.create({ data: { accountId, token, clientServerUrl: 'https://home.example.test' } });
+        const push = vi.spyOn(Expo.prototype, 'sendPushNotificationsAsync')
+            .mockImplementation(async messages => messages.map(() => ({ status: 'ok', id: 'ticket' })));
+        const lapsedAt = new Date(Date.now() - 23 * 86_400_000);
+        await db.simpleCache.create({ data: { key: `backup-vault.lapsed-at.v1:${accountId}`, value: lapsedAt.toISOString() } });
+        const polar: PolarClient = { listSubscriptionsForRef: async () => [], listOrdersForRef: async () => [] };
+        expect(await eraseExpiredBackupVaults(process.env, new Date(), polar)).toBe(0);
+        expect(await db.artifact.count({ where: { accountId } })).toBe(2);
+        expect(push.mock.calls.flatMap(([messages]) => messages)).toEqual([
+            expect.objectContaining({ to: token, data: expect.objectContaining({ topic: 'account_notice',
+                source: { kind: 'host', topic: 'backup_vault' } }) }),
+            expect.objectContaining({ to: token, data: expect.objectContaining({ topic: 'account_notice',
+                source: { kind: 'host', topic: 'backup_vault' } }) }),
+        ]);
+        expect(await eraseExpiredBackupVaults(process.env, new Date(), polar)).toBe(0);
+        expect(await db.artifact.count({ where: { accountId } })).toBe(2);
+        expect(push.mock.calls.flatMap(([messages]) => messages)).toHaveLength(2);
+        push.mockRestore();
+    });
+
+    it.each([true, false])('mails the Vault lapse to verified Account mailbox (%s), then Polar receipt fallback', async verified => {
+        if (!verified) await db.accountEmail.deleteMany({ where: { accountId } });
+        const lapsedAt = new Date().toISOString();
+        await db.simpleCache.create({ data: { key: `backup-vault.lapsed-at.v1:${accountId}`, value: lapsedAt } });
+        const delivered: AuthEmailMessage[] = [];
+        const mailDelivery: AuthEmailDelivery = { isReady: async () => true,
+            deliver: async message => { delivered.push(message); return { status: 'sent' }; } };
+        const polar: PolarClient = { listSubscriptionsForRef: async () => [], listOrdersForRef: async () => [{
+            id: 'vault-receipt', status: 'paid', paid: true, product_id: productId,
+            email: 'receipt@example.test', created_at: new Date().toISOString(), subscription_id: null,
+            billing_reason: null, metadata: null, product: null,
+        }] };
+        await deliverBackupVaultLapseNotices({ accountId, lapsedAt, now: new Date(), env: process.env, polar, mailDelivery });
+        expect(delivered).toMatchObject([{ kind: 'backup_vault_lapse_notice', phase: 'read_only',
+            to: { address: verified ? 'vault-owner@example.test' : 'receipt@example.test' } }]);
+    });
+
+    it('does not erase an expired Vault while Polar still reports a live unmapped monthly product', async () => {
+        await markBackupVaultAttached(accountId);
+        await db.simpleCache.create({ data: { key: `backup-vault.lapsed-at.v1:${accountId}`,
+            value: new Date(Date.now() - 31 * 86_400_000).toISOString() } });
+        process.env.POLAR_ACCESS_TOKEN = 'polar_oat_vault_cleanup_test';
+        const b2Calls: string[] = [];
+        vi.stubGlobal('fetch', vi.fn<typeof fetch>(async input => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/subscriptions/') return Response.json({ items: [{ id: 'paid-vault-new-product',
+                product_id: '33333333-3333-4333-8333-333333333301', status: 'active', recurring_interval: 'month',
+                metadata: { reference_id: accountId } }], pagination: { total_count: 1, max_page: 1 } });
+            b2Calls.push(path);
+            if (path.endsWith('/b2_authorize_account')) return Response.json({ accountId: 'operator-account',
+                apiInfo: { storageApi: { apiUrl: 'https://api001.backblazeb2.com' } }, authorizationToken: 'operator-token' });
+            if (path.endsWith('/b2_list_file_versions')) return Response.json({ files: [], nextFileName: null, nextFileId: null });
+            if (path.endsWith('/b2_list_keys')) return Response.json({ keys: [], nextApplicationKeyId: null });
+            throw new Error(`unexpected B2 operation: ${path}`);
+        }));
+        expect(await eraseExpiredBackupVaultForAccount(accountId, process.env)).not.toBe(true);
+        expect(b2Calls).toEqual([]);
+        expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.b2-attached.v1:${accountId}` } })).not.toBeNull();
+    });
+
     it('does not publish a renewal while expired Vault deletion is underway', async () => {
         await markBackupVaultAttached(accountId);
         await inTx(tx => writeVerifiedAccountBackupVaultInTx(tx, accountId, {
@@ -386,7 +473,7 @@ describe('Backup Vault B2 admission', () => {
         await reconcileBillingForRef(accountId, { env: process.env, polar });
         await db.simpleCache.update({ where: { key: `backup-vault.lapsed-at.v1:${accountId}` },
             data: { value: new Date(Date.now() - 31 * 86_400_000).toISOString() } });
-        expect(await eraseExpiredBackupVaults(process.env)).toBe(1);
+        expect(await eraseExpiredBackupVaults(process.env, new Date(), polar)).toBe(1);
         expect(renewalPublishedDuringCleanup).toBe(false);
         expect(await db.simpleCache.findUnique({ where: { key: `billing.polar-backup-vault.v1:${accountId}` } })).toBeNull();
         await reconcileBillingForRef(accountId, { env: process.env, polar });
@@ -453,13 +540,14 @@ describe('Backup Vault B2 admission', () => {
             if (++authorizations === 1) { firstEntered(); await firstRelease; }
             return new Response('{}', { status: 503 });
         }));
-        const first = eraseExpiredBackupVaultForAccount(accountId, process.env);
+        const lapsedPolar: PolarClient = { listSubscriptionsForRef: async () => [], listOrdersForRef: async () => [] };
+        const first = eraseExpiredBackupVaultForAccount(accountId, process.env, new Date(), lapsedPolar);
         await entered;
         const polar: PolarClient = { listSubscriptionsForRef: async () => [{ id: 'renewed-vault', product_id: productId,
             status: 'active', recurring_interval: 'month', units: 1 }], listOrdersForRef: async () => [] };
         let secondResult: boolean | null;
         try {
-            secondResult = await eraseExpiredBackupVaultForAccount(accountId, process.env);
+            secondResult = await eraseExpiredBackupVaultForAccount(accountId, process.env, new Date(), lapsedPolar);
             expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.deleting.v1:${accountId}` } })).not.toBeNull();
             await expect(reconcileBillingForRef(accountId, { env: process.env, polar }))
                 .rejects.toThrow('backup_vault_cleanup_in_progress');
