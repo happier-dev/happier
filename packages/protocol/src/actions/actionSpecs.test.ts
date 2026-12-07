@@ -18,6 +18,7 @@ import {
 } from '../execution/runs/index.js';
 import { actionSpecToActionDefinitionV1, getActionDefinitionForCatalogSurface, listActionSpecsForCatalogSurface, resolveActionCatalogSurfaceProjection, searchSerializedActionSpecsForSurface, serializeActionSpec } from './actionCatalog.js';
 import { decodeVoiceAssistantActions } from '../voice/actions.js';
+import { PLUGIN_SESSION_HOOK_MANAGEMENT_ACTION_SPECS_V1 } from './specs/pluginSessionHooks.js';
 import { listVoiceToolActionSpecs } from './actionSpecs.js';
 import { resolveActionExecutionPlacementForInput } from './actionSpecs.js';
 import { ActionInputHintsSchema, ActionSpecSchema, PUBLIC_ACTION_IDS, PUBLIC_ACTION_INPUT_SCHEMAS, PUBLIC_ACTION_OUTPUT_SCHEMAS, PublicActionIdSchema, SIGNED_ROOT_ACTION_IDS, SignedRootActionIdSchema, SESSION_TRANSCRIPT_GET_MAX_LIMIT, ActionSurfaceSchema, PLUGIN_ACTION_INPUT_SCHEMAS, PLUGIN_ACTION_OUTPUT_SCHEMAS, PLUGIN_INVOCABLE_ACTION_IDS, PluginInvocableActionIdSchema, SessionTranscriptGetExternalShareableInputV1Schema, getActionContextualDefaults, getActionSpec, isActionSpecSurfacedOn, isHumanSecretApiExcludedActionId, isInternalActionId, isPluginProvenanceOnlyActionId, isPluginSurfaceExcludedActionId, isVoicePromptHotPathSpec, isVoiceSdkSafeActionSpec, listActionSpecs, listActionSpecsForSurface, listVoicePromptHotPathSpecs, projectSessionSpawnNewApiRequest, resolveRuntimeActionHostEffectClass } from './actionSpecs.js';
@@ -1500,6 +1501,7 @@ describe('Action Spec Registry', () => {
       expect(typeof spec.surfaces.api).toBe('boolean');
       expect(spec.surfaces.api, spec.id).toBe(
         !isInternalActionId(spec.id)
+          && !PLUGIN_SESSION_HOOK_MANAGEMENT_ACTION_SPECS_V1.some(hook => hook.id === spec.id && hook.sideEffectClass !== 'read')
           && !isPluginProvenanceOnlyActionId(spec.id)
           && !isHumanSecretApiExcludedActionId(spec.id)
           && (!isRuntimeActionIdV1(spec.id) || isRuntimeActionExecutorReal(spec.id))
@@ -1609,15 +1611,6 @@ describe('Action Spec Registry', () => {
       expect(spec.surfaces.rpc, spec.id).toBe(true);
       expect(spec.surfaces.api, spec.id).toBe(spec.id !== 'sessions.external.takeover');
     }
-    for (const actionId of [
-      'plugins.sessionHooks.status.get',
-      'plugins.sessionHooks.install',
-      'plugins.sessionHooks.disable',
-      'plugins.sessionHooks.enable',
-      'plugins.sessionHooks.uninstall',
-    ] as const) {
-      expect(getActionSpec(actionId).surfaces.plugin, actionId).toBe(true);
-    }
     expect(getActionSpec('voice_agent.start').surfaces.plugin).toBe(true);
     for (const spec of listActionSpecs()) {
       if (spec.id.startsWith('approval.request.')) {
@@ -1626,6 +1619,14 @@ describe('Action Spec Registry', () => {
     }
     expect(getActionSpec('session.permission.respond').surfaces.plugin).toBe(true);
     expect(getActionSpec('session.user_action.answer').surfaces.plugin).toBe(true);
+  });
+
+  it('keeps Agent hook mutations off PAT while preserving signed and plugin access', () => {
+    for (const { id, sideEffectClass } of PLUGIN_SESSION_HOOK_MANAGEMENT_ACTION_SPECS_V1) {
+      expect(PublicActionIdSchema.safeParse(id).success, id).toBe(sideEffectClass === 'read');
+      expect(SignedRootActionIdSchema.safeParse(id).success, id).toBe(true);
+      expect(PluginInvocableActionIdSchema.safeParse(id).success, id).toBe(true);
+    }
   });
 
   it('exposes ORC-19 profile publication and Settle to agents with canonical approval metadata', () => {
@@ -2197,9 +2198,9 @@ describe('Action Spec Registry', () => {
       enabled: true,
     })).toEqual({ sessionId: 'session-1', enabled: true });
 
-    for (const actionId of [
-      'sessions.external.status.get',
-      'sessions.external.backgroundFollow.set',
+    for (const { actionId, acceptsRetryable } of [
+      { actionId: 'sessions.external.status.get', acceptsRetryable: false },
+      { actionId: 'sessions.external.backgroundFollow.set', acceptsRetryable: true },
     ] as const) {
       const spec = getActionSpec(actionId);
       const projectedFailure = await spec.surfaceBindings?.plugin?.projectOutput?.({
@@ -2218,6 +2219,7 @@ describe('Action Spec Registry', () => {
         ok: false,
         errorCode: 'agent_unavailable',
         error: 'agent_unavailable',
+        ...(acceptsRetryable ? { retryable: true } : {}),
       });
       expect(await spec.surfaceBindings?.plugin?.projectOutput?.({
         ok: false,
@@ -2242,7 +2244,7 @@ describe('Action Spec Registry', () => {
         errorCode: 'agent_unavailable',
         error: 'agent_unavailable',
         retryable: true,
-      }).success, actionId).toBe(false);
+      }).success, actionId).toBe(acceptsRetryable);
       expect(spec.outputSchema?.safeParse({
         ok: false,
         errorCode: 'agent_unavailable',
