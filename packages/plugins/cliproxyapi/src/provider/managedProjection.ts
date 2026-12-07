@@ -1,3 +1,4 @@
+import { CLIPROXYAPI_ENDPOINTS } from './endpoints.js';
 import { CLIPROXYAPI_MANAGED_FAMILIES, CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES } from './managedContract.js';
 import { CLIPROXYAPI_STATIC_MODELS, CLIPROXYAPI_STATIC_MODEL_SDK_VERSION } from './staticModels.generated.js';
 
@@ -50,16 +51,9 @@ export const CLIPROXYAPI_MANAGED_ENDPOINT_TEMPLATE_IDS = Object.freeze(
     resolveManagedEndpointTemplateIds(family.protocols)))],
 );
 
-function resolveManagedEndpointTemplateId(protocol: string) {
-  return protocol === 'openai-chat'
-    ? 'cliproxyapi-openai-chat'
-    : protocol === 'openai-responses' ? 'cliproxyapi-openai-responses'
-      : protocol === 'anthropic' ? 'cliproxyapi-anthropic' : null;
-}
-
 function resolveManagedEndpointTemplateIds(protocols: readonly string[]) {
   return protocols.flatMap((protocol) => {
-    const id = resolveManagedEndpointTemplateId(protocol);
-    return id === null ? [] : [id];
+    const endpoint = CLIPROXYAPI_ENDPOINTS.find((endpoint) => endpoint.protocol === protocol);
+    return endpoint ? [endpoint.id] : [];
   });
 }

@@ -1,4 +1,5 @@
 import type { ProviderContribution as ProviderContributionV1 } from '@happier-dev/plugin-sdk/providers';
+import { CLIPROXYAPI_CATALOG_PROBE, CLIPROXYAPI_ENDPOINT_TEMPLATES } from './endpoints.js';
 import { CLIPROXYAPI_MANAGED_CLIENT_ACCESS } from './managedContract.js';
 import {
   CLIPROXYAPI_MANAGED_CONNECTED_ACCOUNTS,
@@ -7,13 +8,6 @@ import {
   CLIPROXYAPI_MANAGED_REQUEST_AUTH_USES,
   CLIPROXYAPI_MANAGED_UNAVAILABLE_CONNECTED_ACCOUNTS,
 } from './managedProjection.js';
-
-const CLIPROXYAPI_LOCAL_ORIGINS = [
-  'http://127.0.0.1:8317',
-  'http://localhost:8317',
-] satisfies string[];
-
-const CLIPROXYAPI_OPENAI_BASE_URLS = CLIPROXYAPI_LOCAL_ORIGINS.map((origin) => `${origin}/v1`);
 
 export const CLIPROXYAPI_PLUGIN_ID = 'happier.provider.cliproxyapi';
 
@@ -43,41 +37,7 @@ export const CLIPROXYAPI_PROVIDER_CONTRIBUTION = {
     sseEvents: ['codex.rate_limits'],
     errorFields: { usage_limit_reached: ['resets_at', 'resets_in_seconds', 'plan_type', 'headers'] },
   },
-  endpointTemplates: [
-    {
-      id: 'cliproxyapi-openai-responses',
-      protocol: 'openai-responses',
-      localUrlCandidates: CLIPROXYAPI_OPENAI_BASE_URLS,
-      capabilities: {
-        streaming: 'supported',
-        toolRoundTrips: 'supported',
-        statefulResponses: 'unknown',
-        reasoningControls: 'supported',
-      },
-    },
-    {
-      id: 'cliproxyapi-openai-chat',
-      protocol: 'openai-chat',
-      localUrlCandidates: CLIPROXYAPI_OPENAI_BASE_URLS,
-      capabilities: {
-        streaming: 'supported',
-        toolRoundTrips: 'supported',
-        statefulResponses: 'unknown',
-        reasoningControls: 'unknown',
-      },
-    },
-    {
-      id: 'cliproxyapi-anthropic',
-      protocol: 'anthropic',
-      localUrlCandidates: CLIPROXYAPI_LOCAL_ORIGINS,
-      capabilities: {
-        streaming: 'supported',
-        toolRoundTrips: 'supported',
-        statefulResponses: 'unknown',
-        reasoningControls: 'supported',
-      },
-    },
-  ],
+  endpointTemplates: CLIPROXYAPI_ENDPOINT_TEMPLATES,
   credential: {
     kind: 'apiKey',
     slotId: 'apiKey',
@@ -93,11 +53,7 @@ export const CLIPROXYAPI_PROVIDER_CONTRIBUTION = {
     source: 'probe',
     manualModelPolicy: 'allowed',
     sourceRegistryVersion: CLIPROXYAPI_MANAGED_CATALOG_SOURCE_REGISTRY_VERSION,
-    probes: [{
-      endpointTemplateId: 'cliproxyapi-openai-responses',
-      path: '/v1/models',
-      parser: 'openai-models',
-    }],
+    probes: [CLIPROXYAPI_CATALOG_PROBE],
   },
   discovery: {
     v: 1,
@@ -105,11 +61,7 @@ export const CLIPROXYAPI_PROVIDER_CONTRIBUTION = {
       executableBasenames: ['CLIProxyAPI', 'CLIProxyAPI.exe', 'cli-proxy-api', 'cli-proxy-api.exe'],
       defaultPorts: [8317],
     },
-    availabilityProbe: {
-      endpointTemplateId: 'cliproxyapi-openai-responses',
-      path: '/v1/models',
-      parser: 'openai-models',
-    },
+    availabilityProbe: CLIPROXYAPI_CATALOG_PROBE,
   },
   connectedAccounts: CLIPROXYAPI_MANAGED_CONNECTED_ACCOUNTS.map(
       (declaration) => ({

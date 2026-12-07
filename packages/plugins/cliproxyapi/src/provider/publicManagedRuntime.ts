@@ -7,6 +7,7 @@ import type {
   ManagedServiceSpec,
 } from '@happier-dev/plugin-sdk/managed-services';
 
+import { CLIPROXYAPI_ENDPOINTS } from './endpoints.js';
 import {
   CLIPROXYAPI_MANAGED_ENV,
   CLIPROXYAPI_MANAGED_CLIENT_ACCESS,
@@ -22,7 +23,6 @@ import {
 
 type ManagedPurposeSnapshot = Readonly<{
   protocols: readonly string[];
-  endpointTemplateIds: readonly string[];
   healthPurposes: readonly Readonly<{
     consumer: Readonly<{ pluginId: string; localId: string }>;
     purpose: string;
@@ -193,11 +193,6 @@ async function resolveManagedPurposeSnapshot(
   const protocols = Object.freeze([...new Set(families.flatMap((family) => [
     ...family.protocols,
   ]))]);
-  const endpointTemplateIds = Object.freeze(
-    CLIPROXYAPI_PROVIDER_CONTRIBUTION.endpointTemplates
-      .filter((endpoint) => protocols.includes(endpoint.protocol))
-      .map((endpoint) => endpoint.id),
-  );
   const healthPurposes = Object.freeze(families.map((family) => Object.freeze({
     consumer: Object.freeze({
       pluginId: CLIPROXYAPI_PLUGIN_ID,
@@ -207,7 +202,6 @@ async function resolveManagedPurposeSnapshot(
   })));
   return Object.freeze({
     protocols,
-    endpointTemplateIds,
     healthPurposes,
     modelListEnabled: CLIPROXYAPI_MANAGED_MODEL_LIST_ENABLED,
     serializedPurposeConfiguration: JSON.stringify({
@@ -292,13 +286,16 @@ const start: ManagedProviderRuntime['start'] = async (request, context) => {
     && request.connectionId === diagnosticConnectionId;
   const purposeSnapshot = await resolveManagedPurposeSnapshot(context, wireProjection);
   const admitsCatalogProbeEndpoints = request.reason === 'catalogProbe';
-  const endpointTemplateIds = Object.freeze(request.endpointTemplateIds.filter(
-    (endpointTemplateId) => purposeSnapshot.endpointTemplateIds.includes(
-      endpointTemplateId,
-    ) || (admitsCatalogProbeEndpoints
-      && CATALOG_PROBE_ENDPOINT_TEMPLATE_IDS.has(endpointTemplateId)),
-  ));
-  if (endpointTemplateIds.length === 0) {
+  const endpoints = request.endpointTemplateIds.flatMap((endpointTemplateId) => {
+    const endpoint = CLIPROXYAPI_ENDPOINTS.find((endpoint) => endpoint.id === endpointTemplateId);
+    if (!endpoint) return [];
+    if (purposeSnapshot.protocols.includes(endpoint.protocol)
+      || (admitsCatalogProbeEndpoints && CATALOG_PROBE_ENDPOINT_TEMPLATE_IDS.has(endpoint.id))) {
+      return [endpoint];
+    }
+    return [];
+  });
+  if (endpoints.length === 0) {
     throw new Error(
       'CLIProxyAPI managed runtime has no requested endpoint backed by a bound purpose',
     );
@@ -334,12 +331,12 @@ const start: ManagedProviderRuntime['start'] = async (request, context) => {
 
   return Object.freeze({
     service,
-    endpoints: Object.freeze(endpointTemplateIds.map((endpointTemplateId) => (
+    endpoints: Object.freeze(endpoints.map(({ id, basePath }) => (
       Object.freeze({
-        endpointTemplateId,
+        endpointTemplateId: id,
         endpoint: Object.freeze({
           kind: 'servicePath' as const,
-          path: endpointTemplateId === 'cliproxyapi-anthropic' ? '/' : '/v1',
+          path: basePath,
         }),
       })
     ))),
