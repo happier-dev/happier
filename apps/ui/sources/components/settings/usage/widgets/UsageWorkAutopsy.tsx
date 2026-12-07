@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import {
+  HAPPIER_DATA_METRICS,
   HappierDataMetric,
   HappierDataRows,
   IntervalTimeline,
@@ -389,6 +390,10 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
             variant="line"
             size={width !== undefined && width < PLOT_MIN_WIDTH_PX ? 'tile' : 'full'}
             valueFormatter={timelineCost}
+            // The line is read against money: the same value scale beside the plot that Daily usage and the burn-up
+            // draw, in this Session's currency (C93-9: "$1.62 cannot be read from it").
+            showScaleValues
+            scaleGutter={HAPPIER_DATA_METRICS.scaleGutterPx}
             unknownLabel={t('usage.board.recap.money_unpriced')}
             formattedReadings={timelineCost}
             // Exact values give the observation time for each elapsed position.
