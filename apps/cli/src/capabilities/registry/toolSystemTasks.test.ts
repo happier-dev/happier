@@ -102,6 +102,44 @@ describe('systemTasksCapability', () => {
       error: { code: 'system_task_failed', message: 'Runtime could not start' } });
   });
 
+  it('classifies cli.update.v1 start, poll, and wait as machine_install while keeping other task kinds requester-scoped', async () => {
+    const capability = createSystemTasksCapability({
+      start: async () => ({ taskId: 'cli-update-task-1' }),
+      poll: async () => ({ events: [], nextCursor: 0, pendingPrompt: null, result: null }),
+      wait: async () => ({ protocolVersion: 1, taskId: 'cli-update-task-1', ok: true, data: { started: true } }),
+      respond: async () => undefined,
+    });
+    const startEffects = capability.effects?.invoke?.start;
+    const pollEffects = capability.effects?.invoke?.poll;
+    const waitEffects = capability.effects?.invoke?.wait;
+    expect(typeof startEffects).toBe('function');
+    expect(typeof pollEffects).toBe('function');
+    expect(typeof waitEffects).toBe('function');
+    if (typeof startEffects !== 'function' || typeof pollEffects !== 'function' || typeof waitEffects !== 'function') {
+      throw new Error('Expected dynamic effect classifiers for tool.systemTasks');
+    }
+
+    expect(startEffects({
+      id: 'tool.systemTasks',
+      method: 'start',
+      params: { spec: { protocolVersion: 1, kind: 'cli.update.v1', params: {} } },
+    })).toContain('machine_install');
+    expect(startEffects({
+      id: 'tool.systemTasks',
+      method: 'start',
+      params: { spec: { protocolVersion: 1, kind: 'relay.runtime.status.v1', params: {} } },
+    })).not.toContain('machine_install');
+
+    await capability.invoke?.({
+      method: 'start',
+      params: { spec: { protocolVersion: 1, kind: 'cli.update.v1', params: {} } },
+    });
+    expect(pollEffects({ id: 'tool.systemTasks', method: 'poll', params: { taskId: 'cli-update-task-1' } })).toContain('machine_install');
+    expect(waitEffects({ id: 'tool.systemTasks', method: 'wait', params: { taskId: 'cli-update-task-1' } })).toContain('machine_install');
+    expect(pollEffects({ id: 'tool.systemTasks', method: 'poll', params: { taskId: 'other-task' } })).not.toContain('machine_install');
+    expect(waitEffects({ id: 'tool.systemTasks', method: 'wait', params: { taskId: 'other-task' } })).not.toContain('machine_install');
+  });
+
   it('advertises the remote cli.update.v1 only where this machine can update its CLI remotely (K5)', async () => {
     const detect = async (canUpdate: boolean) => await createSystemTasksCapability(undefined, () => canUpdate).detect({
       request: { id: 'tool.systemTasks' },

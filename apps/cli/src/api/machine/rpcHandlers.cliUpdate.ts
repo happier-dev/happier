@@ -12,14 +12,11 @@ export function registerMachineCliUpdateRpcHandler(
     registrar.registerHandler(RPC_METHODS.MACHINES_CLI_UPDATE_REMOTE, async (raw, context) => {
         const input = MachineCliUpdateRemoteInputV1Schema.safeParse(raw);
         if (!input.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-        if (context?.machineAdmission?.role !== 'manage') {
-            return { ok: false, errorCode: 'machine_access_denied', error: 'machine_access_denied' };
-        }
-        if (context.machineAdmission.machineId !== input.data.machineId) {
+        if (context?.machineAdmission && context.machineAdmission.machineId !== input.data.machineId) {
             return { ok: false, errorCode: 'machine_target_mismatch', error: 'machine_target_mismatch' };
         }
         const outcome = await runRemoteCliUpdateTask(async request => {
-            context.signal.throwIfAborted();
+            context?.signal.throwIfAborted();
             return { supported: true, response: await invoke(request, context) };
         });
         if (outcome.kind === 'started') return { status: 'accepted' };

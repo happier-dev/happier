@@ -2,15 +2,19 @@ import { expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SYSTEM_TASK_PROTOCOL_VERSION } from '@happier-dev/protocol';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
-import { createSystemTasksCapability, createProtocolSystemTasksRunnerAdapter } from '@/capabilities/registry/toolSystemTasks';
+import { createProtocolSystemTasksRunnerAdapter } from '@/capabilities/registry/toolSystemTasks';
+import * as liveSystemTasksRunner from '@/capabilities/systemTasks/liveSystemTasksRunner';
+import { registerCapabilitiesHandlers } from '@/rpc/handlers/capabilities';
+import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 import type { RpcHandlerContext } from '../rpc/types';
 import { registerMachineCliUpdateRpcHandler } from './rpcHandlers.cliUpdate';
 
-it('runs the exact daemon task for a Manage Agent request and preserves the updater refusal', async () => {
+it('enforces Manage at the capability owner for both machines.cli.updateRemote and capabilities.invoke cli.update.v1', async () => {
     const actionId = MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1;
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.signature`;
     const credentials = { token, encryption: null };
@@ -31,11 +35,20 @@ it('runs the exact daemon task for a Manage Agent request and preserves the upda
     const start = vi.fn(async ({ taskId }: { taskId: string }) => ({ taskId }));
     let terminalResult: { ok: true; data: { started: true } } | { ok: false; error: { code: string; message: string } } =
         { ok: true, data: { started: true } };
-    const capability = createSystemTasksCapability(createProtocolSystemTasksRunnerAdapter({
+    const runnerAdapter = createProtocolSystemTasksRunnerAdapter({
         start, wait: async ({ taskId }) => ({ protocolVersion: 1, taskId, ...terminalResult }),
-        poll: async () => undefined, respond: async () => undefined,
-    }, { createTaskId: () => 'remote-cli-task' }));
-    registerMachineCliUpdateRpcHandler(manager, request => capability.invoke!(request));
+        poll: async () => ({ events: [], nextCursor: 0, pendingPrompt: null, result: null }),
+        respond: async () => undefined,
+    }, { createTaskId: () => 'remote-cli-task' });
+    const liveRunnerSpy = vi.spyOn(liveSystemTasksRunner, 'getLiveSystemTasksRunnerAdapter')
+        .mockReturnValue(runnerAdapter as ReturnType<typeof liveSystemTasksRunner.getLiveSystemTasksRunnerAdapter>);
+    // Exercise the real capabilities.invoke + effect classification path. Default
+    // filesystemEffectAdmission refuses non-custodian requester IO, so Manage
+    // cli.update.v1 succeeds only when classified as machine_install.
+    const hostCapabilities = registerCapabilitiesHandlers(manager, {
+        filesystemEffectAdmission: createFilesystemEffectAdmission(),
+    });
+    registerMachineCliUpdateRpcHandler(manager, hostCapabilities.invokeRpc);
     const transport = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async request => {
         expect(request.machineId).toBe('target');
         expect(request.method).toBe(RPC_METHODS.MACHINES_CLI_UPDATE_REMOTE);
@@ -50,12 +63,33 @@ it('runs the exact daemon task for a Manage Agent request and preserves the upda
         await expect(run()).resolves.toMatchObject({ ok: false, errorCode: 'cli_update_in_progress' });
 
         start.mockClear();
-        ingress = { ...ingress, machineAdmission: { ...admission, role: 'use' } };
-        await expect(run()).resolves.toMatchObject({ ok: false, errorCode: 'machine_access_denied' });
+        const useIngress: RpcHandlerContext = { ...ingress, machineAdmission: { ...admission, role: 'use' } };
+        const daemonPlacedUseIngress: RpcHandlerContext = {
+            ...ingress,
+            machineAdmission: { ...admission, actorAccountId: admission.custodianAccountId, role: 'use' },
+        };
+        for (const candidateIngress of [useIngress, daemonPlacedUseIngress]) {
+            const directUseStart = await manager.invokeLocal(RPC_METHODS.CAPABILITIES_INVOKE, {
+                id: 'tool.systemTasks',
+                method: 'start',
+                params: { spec: { protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION, kind: 'cli.update.v1', params: {} } },
+            }, { rpcContext: candidateIngress });
+            expect(directUseStart).toMatchObject({ ok: false, error: { code: RPC_ERROR_CODES.FORBIDDEN } });
+            const directUseWait = await manager.invokeLocal(RPC_METHODS.CAPABILITIES_INVOKE, {
+                id: 'tool.systemTasks',
+                method: 'wait',
+                params: { taskId: 'remote-cli-task' },
+            }, { rpcContext: candidateIngress });
+            expect(directUseWait).toMatchObject({ ok: false, error: { code: RPC_ERROR_CODES.FORBIDDEN } });
+        }
+
+        ingress = useIngress;
+        await expect(run()).resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
         ingress = { ...ingress, machineAdmission: { ...admission, machineId: 'other' } };
         await expect(run()).resolves.toMatchObject({ ok: false, errorCode: 'machine_target_mismatch' });
         expect(start).not.toHaveBeenCalled();
     } finally {
         transport.mockRestore();
+        liveRunnerSpy.mockRestore();
     }
 });

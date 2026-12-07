@@ -3,7 +3,8 @@ import { SystemTaskSpecSchema } from '@happier-dev/protocol/system/tasks/spec';
 import type { SystemTaskJsonValue } from '@happier-dev/protocol';
 import { PERSONAL_HOME_SYSTEM_TASK_KIND_IDS, SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks';
 
-import { type Capability } from '../service';
+import { type Capability, type CapabilityEffects } from '../service';
+import type { CapabilitiesInvokeRequest } from '../types';
 import { DISCOVER_CONFIGURED_SSH_HOSTS_SYSTEM_TASK_KIND } from '../systemTasks/ssh/discoverConfiguredSshHosts/task';
 import { CLI_UPDATE_SYSTEM_TASK_KIND } from '../systemTasks/kinds/cliUpdateRemote';
 import { readCliUpdateFactsForThisCli } from '@/cli/runtime/update/cliUpdateFacts';
@@ -100,13 +101,34 @@ export function createProtocolSystemTasksRunnerAdapter(
   };
 }
 
+const MACHINE_ADMIN_SYSTEM_TASK_KINDS: ReadonlySet<string> = new Set([CLI_UPDATE_SYSTEM_TASK_KIND]);
+const MACHINE_ADMIN_START_EFFECTS: CapabilityEffects = ['machine_install', 'private_read', 'file_write', 'process'];
+const DEFAULT_START_EFFECTS: CapabilityEffects = ['private_read', 'file_write', 'process'];
+const MACHINE_ADMIN_READ_EFFECTS: CapabilityEffects = ['machine_install', 'private_read'];
+const DEFAULT_READ_EFFECTS: CapabilityEffects = ['private_read'];
+
 export function createSystemTasksCapability(
   runner: SystemTasksRunnerAdapter = createUnsupportedRunner(),
   canUpdateCliRemotely: () => boolean = () => readCliUpdateFactsForThisCli()?.canUpdateRemotely === true,
 ): Capability {
+  const machineAdminTaskIds = new Set<string>();
+  const readTaskEffects = (request: CapabilitiesInvokeRequest): CapabilityEffects => {
+    const taskId = typeof request.params?.taskId === 'string' ? request.params.taskId.trim() : '';
+    return taskId && machineAdminTaskIds.has(taskId)
+      ? MACHINE_ADMIN_READ_EFFECTS
+      : DEFAULT_READ_EFFECTS;
+  };
   return {
     effects: { detect: ['private_read'], invoke: {
-      start: ['private_read', 'file_write', 'process'], poll: ['private_read'], wait: ['private_read'],
+      start: (request) => {
+        const spec = request.params?.spec;
+        const kind = spec && typeof spec === 'object' ? (spec as { kind?: unknown }).kind : undefined;
+        return typeof kind === 'string' && MACHINE_ADMIN_SYSTEM_TASK_KINDS.has(kind)
+          ? MACHINE_ADMIN_START_EFFECTS
+          : DEFAULT_START_EFFECTS;
+      },
+      poll: readTaskEffects,
+      wait: readTaskEffects,
       respond: ['private_read', 'file_write', 'process'],
     } },
     descriptor: {
@@ -151,9 +173,14 @@ export function createSystemTasksCapability(
             },
           };
         }
+        const result = await runner.start(params ?? {});
+        if (MACHINE_ADMIN_SYSTEM_TASK_KINDS.has(parsed.data.kind)) {
+          const taskId = result && typeof result === 'object' ? (result as { taskId?: unknown }).taskId : undefined;
+          if (typeof taskId === 'string' && taskId.trim()) machineAdminTaskIds.add(taskId.trim());
+        }
         return {
           ok: true,
-          result: await runner.start(params ?? {}),
+          result,
         };
       }
 

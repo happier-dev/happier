@@ -78,7 +78,7 @@ export type Capability = {
     /** Empty means public data only. Unclassified definitions fail closed. */
     effects?: Readonly<{
         detect: CapabilityEffects | ((request: CapabilityDetectRequest) => CapabilityEffects);
-        invoke?: Readonly<Record<string, CapabilityEffects>>;
+        invoke?: Readonly<Record<string, CapabilityEffects | ((request: CapabilitiesInvokeRequest) => CapabilityEffects)>>;
     }>;
     detect: (args: { request: CapabilityDetectRequest; context: CapabilitiesDetectContext }) => Promise<unknown>;
     invoke?: (args: {
@@ -237,7 +237,8 @@ export function createCapabilitiesService(opts: {
         }
 
         try {
-            const effects = cap.effects?.invoke?.[method] ?? UNCLASSIFIED_EFFECTS;
+            const definition = cap.effects?.invoke?.[method];
+            const effects = typeof definition === 'function' ? definition(data) : definition ?? UNCLASSIFIED_EFFECTS;
             const execute = async () => await cap.invoke!({
                 method,
                 params: data?.params,
