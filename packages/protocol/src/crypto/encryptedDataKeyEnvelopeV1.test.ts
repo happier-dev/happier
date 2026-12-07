@@ -32,6 +32,18 @@ function deterministicRandomBytesFactory(): (length: number) => Uint8Array {
 }
 
 describe('encryptedDataKeyEnvelopeV1', () => {
+  it('refuses a legacy envelope without its purpose', () => {
+    const recipientSecretKey = new Uint8Array(32).fill(9);
+    const recipientPublicKey = tweetnacl.box.keyPair.fromSecretKey(recipientSecretKey).publicKey;
+    const input = {
+      suite: 'legacy',
+      dataKey: new Uint8Array(32).fill(4),
+      recipientPublicKey,
+      randomBytes: deterministicRandomBytesFactory(),
+    };
+    expect(() => Reflect.apply(sealEncryptedDataKeyEnvelopeV1, undefined, [input])).toThrow(TypeError);
+  });
+
   it('refuses to create an envelope without its suite', () => {
     const recipientSecretKey = new Uint8Array(32).fill(9);
     const recipientPublicKey = tweetnacl.box.keyPair.fromSecretKey(recipientSecretKey).publicKey;

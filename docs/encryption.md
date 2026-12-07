@@ -4029,7 +4029,7 @@ The fixed DEK suite table allocates tag `00` and 105 bytes for predecessor NaCl
 boxes, tag `01` and 73 bytes for purpose-bound SELF secretboxes, and tag `02`
 and 1169 bytes for recipient OTHER X-Wing draft-11 envelopes. Tag `00` is
 reserved for predecessor reads in the new profile. The existing box format
-below describes the predecessor profile. Sealers require an explicit suite. The predecessor encoding keeps
+below describes the predecessor profile. Sealers require an explicit suite and purpose. The predecessor encoding keeps
 its historical bytes. The current suites use the purpose to bind the key to its
 intended use.
 

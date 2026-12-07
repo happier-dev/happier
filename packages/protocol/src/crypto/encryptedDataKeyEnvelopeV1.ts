@@ -17,6 +17,7 @@ import {
 } from './encryptedDataKeyEnvelopeFormatV1.js';
 import {
   deriveDataKeySelfWrappingKeyV1,
+  isEncryptedDataKeyPurpose,
   type EncryptedDataKeyPurpose,
 } from './keyDerivation.js';
 
@@ -66,10 +67,11 @@ type OtherMaterial = OtherContext & Readonly<{ kem: XWingDraft11Kem; digest?: XW
 const emptyContext = new Uint8Array(0);
 
 export function sealEncryptedDataKeyEnvelopeV1(params: SealInput & (
-  | Readonly<{ suite: 'legacy'; purpose?: EncryptedDataKeyPurpose; recipientPublicKey: Uint8Array }>
+  | Readonly<{ suite: 'legacy'; purpose: EncryptedDataKeyPurpose; recipientPublicKey: Uint8Array }>
   | Readonly<{ suite: 'self' }> & SelfMaterial
   | Readonly<{ suite: 'other'; recipientPublicKey: Uint8Array }> & OtherMaterial
 )): Uint8Array<ArrayBuffer> {
+  if (!isEncryptedDataKeyPurpose(params.purpose)) throw new TypeError('An envelope purpose is required');
   if (params.dataKey.length !== ENCRYPTED_DATA_KEY_V1_BYTES) {
     throw new Error(`Invalid data key length: ${params.dataKey.length}`);
   }

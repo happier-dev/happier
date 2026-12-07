@@ -37,20 +37,27 @@ export function deriveKey(master: Uint8Array, usage: string, path: readonly stri
 
 export const ACCOUNT_SIGNING_KEY_USAGE_V2 = 'Happier Account Signing';
 
-export type EncryptedDataKeyPurpose =
-  | 'session'
-  | 'machine'
-  | 'artifact'
-  | 'artifact-provenance'
-  | 'discussion'
-  | 'task'
-  | 'saved-secret'
-  | 'private-label'
-  | 'machine-preset'
-  | 'workflow-run'
-  | 'collection'
-  | 'account-sign-in-notice'
-  | 'transfer-key';
+const encryptedDataKeyPurposes = [
+  'session',
+  'machine',
+  'artifact',
+  'artifact-provenance',
+  'discussion',
+  'task',
+  'saved-secret',
+  'private-label',
+  'machine-preset',
+  'workflow-run',
+  'collection',
+  'account-sign-in-notice',
+  'transfer-key',
+] as const;
+
+export type EncryptedDataKeyPurpose = typeof encryptedDataKeyPurposes[number];
+
+export function isEncryptedDataKeyPurpose(value: unknown): value is EncryptedDataKeyPurpose {
+  return encryptedDataKeyPurposes.some(purpose => purpose === value);
+}
 
 export type AccountScopedCipherKindV2 =
   | AccountScopedBlobKind
