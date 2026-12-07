@@ -583,28 +583,18 @@ function assertClassifiedPluginStatement(params: Readonly<{
     ]);
     if (
         transactionControl.has(keyword)
-        || keyword === 'ATTACH'
         || keyword === 'DETACH'
         || keyword === 'PRAGMA'
         || keyword === 'VACUUM'
     ) {
         fail('daemon_database_statement_forbidden', `SQLite ${keyword} is host-controlled`);
     }
-    if (/\bCREATE\s+(?:TEMP|TEMPORARY|VIRTUAL)\b/u.test(normalized)
-        || /\bLOAD_EXTENSION\s*\(/u.test(normalized)
-        // SQLite accepts temp as a quoted schema identifier too. The existing
-        // unquoted rule already rejects temp table aliases, so preserving that
-        // containment boundary for quoted identifiers does not narrow an
-        // otherwise-admitted statement form.
-        || /(?:\bTEMP\b|["`]TEMP["`]|\[TEMP\])\s*\./u.test(normalized)) {
-        fail('daemon_database_statement_forbidden', 'SQLite statement accesses an unsupported schema or module');
-    }
     if (/\b_HAPPIER_PLUGIN_SCHEMA\b/u.test(normalized)
-        || /\bSQLITE_(?:MASTER|SCHEMA|TEMP_MASTER|SEQUENCE|STAT[0-9]*)\b/u.test(normalized)
+        || /\bSQLITE_(?:SEQUENCE|STAT[0-9]*)\b/u.test(normalized)
         || containsReservedSchemaEnumerationPragma(normalized)
         || scanned.singleQuotedIdentifiers.some((identifier) => (
             /^_HAPPIER_PLUGIN_SCHEMA$/iu.test(identifier)
-            || /^SQLITE_(?:MASTER|SCHEMA|TEMP_MASTER|SEQUENCE|STAT[0-9]*)$/iu.test(identifier)
+            || /^SQLITE_(?:SEQUENCE|STAT[0-9]*)$/iu.test(identifier)
             || /^PRAGMA_TABLE_LIST$/iu.test(identifier)
         ))) {
         fail('daemon_database_reserved_schema', 'SQLite host schema is not visible to plugins');

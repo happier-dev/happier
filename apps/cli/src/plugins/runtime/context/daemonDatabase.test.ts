@@ -1183,8 +1183,15 @@ describe('plugin daemon database owner', () => {
                 .rejects.toMatchObject({ code: 'daemon_database_reserved_schema' });
             await expect(database.query("SELECT * FROM (SELECT * FROM ('_happier_plugin_schema'))"))
                 .rejects.toMatchObject({ code: 'daemon_database_reserved_schema' });
-            await expect(database.query("SELECT name FROM ('sqlite_master')"))
-                .rejects.toMatchObject({ code: 'daemon_database_reserved_schema' });
+            await expect(database.execute('BEGIN')).rejects.toMatchObject({
+                code: 'daemon_database_statement_forbidden',
+            });
+            await database.execute('CREATE VIRTUAL TABLE records_search USING fts5(value)');
+            await database.execute("INSERT INTO records_search VALUES ('searchable')");
+            await expect(database.query("SELECT value FROM records_search WHERE records_search MATCH 'searchable'"))
+                .resolves.toEqual([{ value: 'searchable' }]);
+            await expect(database.query("SELECT name FROM ('sqlite_master') WHERE name = 'records_search'"))
+                .resolves.toEqual([{ name: 'records_search' }]);
             await expect(database.query("DELETE FROM '_happier_plugin_schema'")).rejects.toMatchObject({
                 code: 'daemon_database_reserved_schema',
             });
@@ -1251,8 +1258,13 @@ describe('plugin daemon database owner', () => {
             ]);
             await expect(database.execute("INSERT INTO records (value) VALUES ('ignored'); DELETE FROM records"))
                 .rejects.toMatchObject({ code: 'daemon_database_statement_tail' });
-            await expect(database.execute('CREATE TABLE "temp".escaped_records (value TEXT NOT NULL)'))
-                .rejects.toMatchObject({ code: 'daemon_database_statement_forbidden' });
+            await database.execute('CREATE TABLE "temp".scratch (value TEXT NOT NULL)');
+            await database.execute("INSERT INTO temp.scratch VALUES ('temporary')");
+            await expect(database.query('SELECT value FROM temp.scratch')).resolves.toEqual([{ value: 'temporary' }]);
+            await database.execute("ATTACH DATABASE ':memory:' AS scratch");
+            await database.execute('CREATE TABLE scratch.test (value TEXT)');
+            await expect(database.query("SELECT name FROM scratch.sqlite_schema WHERE name = 'test'"))
+                .resolves.toEqual([{ name: 'test' }]);
 
             current = false;
             await expect(database.query('SELECT value FROM records')).rejects.toMatchObject({
