@@ -25,14 +25,14 @@ function immutablePlanFacts(config: PlansConfigV1) {
 export async function previewPlanConfigImpactInTx(tx: Tx, input: Readonly<{
     env: NodeJS.ProcessEnv; candidate: PlansConfigV1; now: Date;
 }>): Promise<PlanConfigImpact> {
-    const table = resolveLimitTable(input.env);
+    const table = resolveLimitTable(input.env, input.now);
     if (!table.ok || !table.config) return { status: 'unavailable' };
     const parsed = PlansConfigV1Schema.safeParse(input.candidate);
     if (!parsed.success || !isDeepStrictEqual(immutablePlanFacts(parsed.data), immutablePlanFacts(table.config))) {
         return { status: 'invalid' };
     }
     const candidateTable = resolveLimitTable({ ...input.env, HAPPIER_PLANS__CONFIG: JSON.stringify(parsed.data),
-        HAPPIER_PLANS__OVERRIDES: undefined });
+        HAPPIER_PLANS__OVERRIDES: undefined }, input.now);
     if (!candidateTable.ok) return { status: 'invalid' };
     const graceChanged = table.graceDays !== candidateTable.graceDays;
     const plans: PlanImpact[] = [];
@@ -50,6 +50,10 @@ export async function previewPlanConfigImpactInTx(tx: Tx, input: Readonly<{
             .filter(key => !isDeepStrictEqual(currentPlan.limits[key as keyof typeof currentPlan.limits],
                 proposedPlan.limits[key as keyof typeof proposedPlan.limits]));
         if (changedLimits.length === 0 && !graceChanged) continue;
+        const managedCapacityChanged = graceChanged
+            || currentPlan.limits.includedManagedServers !== proposedPlan.limits.includedManagedServers;
+        const monitorCapacityChanged = graceChanged
+            || currentPlan.limits.includedServerMonitors !== proposedPlan.limits.includedServerMonitors;
         let affectedTeams = 0;
         if (table.config.teams?.limitsFromPlanId === planId) {
             let teamCursor: string | undefined;
@@ -97,9 +101,10 @@ export async function previewPlanConfigImpactInTx(tx: Tx, input: Readonly<{
             const [rows, proposedRows, addOns, machines, monitors] = await Promise.all([
                 readRows(table),
                 graceChanged ? readRows(candidateTable) : Promise.resolve(null),
-                readAccountPlanAddOnsBatchInTx(tx, accountIds, table.config.alwaysOn),
-                countAccountsManagedServersInTx(tx, accountIds),
-                countAccountsServerMonitorsInTx(tx, accountIds),
+                managedCapacityChanged || monitorCapacityChanged
+                    ? readAccountPlanAddOnsBatchInTx(tx, accountIds, table.config.alwaysOn) : null,
+                managedCapacityChanged ? countAccountsManagedServersInTx(tx, accountIds) : null,
+                monitorCapacityChanged ? countAccountsServerMonitorsInTx(tx, accountIds) : null,
             ]);
             const proposedById = new Map((proposedRows ?? rows).map(row => [row.accountId, row]));
             for (const row of rows) {
@@ -121,9 +126,9 @@ export async function previewPlanConfigImpactInTx(tx: Tx, input: Readonly<{
                 count++;
                 const currentStatus = resolveAlwaysOnPlan(table, current.plan, current.graceEndsAt);
                 const nextStatus = resolveAlwaysOnPlan(candidateTable, proposed.plan, proposed.graceEndsAt);
-                const purchased = addOns.get(row.accountId);
-                const managedCount = machines.get(row.accountId) ?? 0;
-                const monitorCount = monitors.get(row.accountId) ?? 0;
+                const purchased = addOns?.get(row.accountId);
+                const managedCount = machines?.get(row.accountId) ?? 0;
+                const monitorCount = monitors?.get(row.accountId) ?? 0;
                 const managedUnits = purchased?.managedServers?.units ?? 0;
                 const monitorUnits = purchased?.serverMonitors?.units ?? 0;
                 const oldManaged = (current.limits.includedManagedServers ?? 0)

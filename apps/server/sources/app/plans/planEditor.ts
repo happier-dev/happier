@@ -3,6 +3,7 @@ import type { PlansConfigV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 
 import { readPlansFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
 
+import { capPinLimit } from './accountLimits';
 import { applyPlansOverrideValues, parsePlansOverrideDocument, readPlansBaselineConfig,
     type PlansOverrideDocument, type PlansOverrideValues } from './plansConfig';
 
@@ -19,6 +20,13 @@ type Field = HomePlansEditorReadV1['fields'][number];
 
 const hasOwn = (value: object, key: string) => Object.prototype.hasOwnProperty.call(value, key);
 
+function projectEffectivePlanConfig(base: PlansConfigV1, values: PlansOverrideValues): PlansConfigV1 {
+    const config = applyPlansOverrideValues(base, values);
+    return { ...config, plans: config.plans.map(plan => ({
+        ...plan, limits: { ...plan.limits, pinnedSessions: capPinLimit(plan.limits.pinnedSessions) },
+    })) };
+}
+
 /** One editor state derived from the same Plans config owner all consumers use. */
 export function readPlanEditorState(env: NodeJS.ProcessEnv, now: Date): ReadResult {
     const baseline = readPlansBaselineConfig(env);
@@ -31,7 +39,7 @@ export function readPlanEditorState(env: NodeJS.ProcessEnv, now: Date): ReadResu
     const activeValues = matured?.values ?? document.active;
     return { ok: true, state: {
         baseline: baseline.config, document, activeValues,
-        effective: applyPlansOverrideValues(baseline.config, activeValues), scheduled: matured ? undefined : scheduled,
+        effective: projectEffectivePlanConfig(baseline.config, activeValues), scheduled: matured ? undefined : scheduled,
     } };
 }
 
@@ -45,9 +53,12 @@ function fieldsFor(base: PlansConfigV1, effective: PlansConfigV1, values: PlansO
         for (const [key, protocolDefault] of Object.entries(plan.limits)) {
             if (protocolDefault === undefined || key === 'managedServers' || key === 'serverMonitors') continue;
             const isOverridden = !!overrides && hasOwn(overrides, key);
+            const effectiveValue = live.limits[key as keyof typeof live.limits] ?? null;
             fields.push({ path: `plans.${plan.id}.limits.${key}`,
-                protocolDefault, effectiveValue: live.limits[key as keyof typeof live.limits] ?? null,
-                isOverridden, ...(isOverridden && { overrideValue: overrides![key]! }) });
+                protocolDefault: key === 'pinnedSessions' ? capPinLimit(protocolDefault) : protocolDefault,
+                effectiveValue, isOverridden, ...(isOverridden && {
+                    overrideValue: key === 'pinnedSessions' ? effectiveValue : overrides![key]!,
+                }) });
         }
     }
     return fields;
@@ -55,7 +66,7 @@ function fieldsFor(base: PlansConfigV1, effective: PlansConfigV1, values: PlansO
 
 export function projectPlanEditor(state: PlanEditorState, revision: number): HomePlansEditorReadV1 {
     const scheduledConfig = state.scheduled
-        ? applyPlansOverrideValues(state.baseline, state.scheduled.values) : null;
+        ? projectEffectivePlanConfig(state.baseline, state.scheduled.values) : null;
     return { revision, catalog: state.baseline, effective: state.effective,
         fields: fieldsFor(state.baseline, state.effective, state.activeValues),
         scheduled: state.scheduled && scheduledConfig ? {
@@ -71,7 +82,7 @@ export function readScheduledPlanLowering(env: NodeJS.ProcessEnv, now: Date, pla
     if (!read.ok) return null;
     const { baseline, effective, activeValues, scheduled } = read.state;
     if (!scheduled) return null;
-    const scheduledConfig = applyPlansOverrideValues(baseline, scheduled.values);
+    const scheduledConfig = projectEffectivePlanConfig(baseline, scheduled.values);
     const currentFields = fieldsFor(baseline, effective, activeValues);
     const futureFields = new Map(fieldsFor(baseline, scheduledConfig, scheduled.values)
         .map(field => [field.path, field]));
@@ -119,5 +130,5 @@ export function preparePlanEditorChange(state: PlanEditorState, input: EditorCha
     if (!parsePlansOverrideDocument(JSON.stringify(document), state.baseline)) {
         return { ok: false, error: 'invalid_plan_limit' };
     }
-    return { ok: true, candidate: applyPlansOverrideValues(state.baseline, next), document };
+    return { ok: true, candidate: projectEffectivePlanConfig(state.baseline, next), document };
 }

@@ -10,8 +10,8 @@ import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCata
 import { FEATURE_CONFIG } from '@/app/features/catalog/featureServerConfig';
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { authorizeHomeGovernanceMutationInTx } from '@/app/home/governance/homeCapabilities';
-import { PLANS_ROUTED_SETTING_KEYS, readHomeSettingsInTx, setHomeSettingsInTx } from '@/app/home/settings/homeSettings';
-import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
+import { HomeSettingsMutationAbortError, PLANS_ROUTED_SETTING_KEYS, setHomeSettingsInTx } from '@/app/home/settings/homeSettings';
+import { readRequestHomeEnv, readRequestHomeEnvAndSettingsRevision } from '@/app/home/settings/requestHomeEnv';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 
 import { preparePlanEditorChange, projectPlanEditor, readPlanEditorState } from './planEditor';
@@ -29,7 +29,7 @@ export function registerHomePlanEditorRoutes(app: Fastify): void {
             response: { 200: HomePlansEditorReadV1Schema, ...responses } }, config,
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send({ error: 'invalid_home_input' });
-        const env = await readRequestHomeEnv(request);
+        const { env, revision } = await readRequestHomeEnvAndSettingsRevision(request);
         if (!isServerFeatureEnabledForRequest('plans', env)) return reply.code(404).send({ error: 'not_found' });
         const now = new Date();
         const result = await inReadSnapshot(async tx => {
@@ -37,9 +37,8 @@ export function registerHomePlanEditorRoutes(app: Fastify): void {
                 actorAccountId: request.userId, request: { operation: 'manage_home_settings' },
             });
             if (authorization.status === 'rejected') return { status: 'forbidden' as const };
-            const settings = await readHomeSettingsInTx(tx);
             const read = readPlanEditorState(env, now);
-            return read.ok ? { status: 'ok' as const, result: projectPlanEditor(read.state, settings.revision) }
+            return read.ok ? { status: 'ok' as const, result: projectPlanEditor(read.state, revision) }
                 : { status: 'invalid' as const };
         });
         if (result.status === 'forbidden') return reply.code(403).send({ error: 'home_governance_forbidden' });
@@ -79,7 +78,7 @@ export function registerHomePlanEditorRoutes(app: Fastify): void {
             response: { 200: HomePlansEditorReadV1Schema, ...responses } }, config,
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send({ error: 'invalid_home_input' });
-        const env = await readRequestHomeEnv(request);
+        const { env, revision } = await readRequestHomeEnvAndSettingsRevision(request);
         if (!isServerFeatureEnabledForRequest('plans', env)) return reply.code(404).send({ error: 'not_found' });
         if (readServerConfigRaw(process.env, FEATURE_CONFIG.plansOverrides)) {
             return reply.code(409).send({ error: 'plans_overrides_deployment_locked' });
@@ -89,16 +88,21 @@ export function registerHomePlanEditorRoutes(app: Fastify): void {
         if (!read.ok) return reply.code(409).send({ error: 'plans_config_invalid' });
         const prepared = preparePlanEditorChange(read.state, request.body, now);
         if (!prepared.ok) return reply.code(400).send({ error: prepared.error });
+        const storedDocument = JSON.stringify(prepared.document);
+        const overrideKey = FEATURE_CONFIG.plansOverrides.key;
         const outcome = await inTx(tx => setHomeSettingsInTx(tx, {
             actorAccountId: request.userId, routedKeys: PLANS_ROUTED_SETTING_KEYS,
+            basisRevision: revision,
             write: { expectedRevision: request.body.expectedRevision,
-                values: { HAPPIER_PLANS__OVERRIDES: JSON.stringify(prepared.document) } },
-        }));
+                values: { [overrideKey]: storedDocument } },
+        }), { isolationLevel: 'ReadCommitted' }).catch((error: unknown) => {
+            if (error instanceof HomeSettingsMutationAbortError) return { status: error.status };
+            throw error;
+        });
         if (outcome.status === 'forbidden') return reply.code(403).send({ error: 'home_governance_forbidden' });
         if (outcome.status === 'revision_conflict') return reply.code(409).send({ error: 'home_settings_revision_conflict' });
         if (outcome.status !== 'applied') return reply.code(400).send({ error: 'invalid_plan_change' });
-        const updated = readPlanEditorState({ ...env,
-            HAPPIER_PLANS__OVERRIDES: JSON.stringify(prepared.document) }, now);
+        const updated = readPlanEditorState({ ...env, [overrideKey]: storedDocument }, now);
         if (!updated.ok) return reply.code(409).send({ error: 'plans_config_invalid' });
         const hook = process.env.HAPPIER_PLANS_REBUILD_HOOK_URL;
         if (hook) void fetch(hook, { method: 'POST' }).catch(() => undefined);

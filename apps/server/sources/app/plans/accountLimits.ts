@@ -16,7 +16,7 @@ import { isSandboxPlanSource } from "./accountPlanState";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-function capPinLimit(limit: number | null): number | null {
+export function capPinLimit(limit: number | null): number | null {
     return limit === null ? null : Math.min(limit, SESSION_ORGANIZATION_MAX_PINNED_SESSIONS);
 }
 
@@ -167,8 +167,8 @@ function readBaseLimits(env: NodeJS.ProcessEnv, hasPaidPlans: boolean): AccountL
     };
 }
 
-export function resolveLimitTable(env: NodeJS.ProcessEnv): LimitTable {
-    const configRead = readPlansConfig(env);
+export function resolveLimitTable(env: NodeJS.ProcessEnv, now?: Date): LimitTable {
+    const configRead = readPlansConfig(env, now);
     if (!configRead.ok) return { ok: false, error: configRead.error };
     const configured = configRead.config;
     let base: AccountLimitsV1;

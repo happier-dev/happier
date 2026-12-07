@@ -6,6 +6,7 @@ import { type ServerConfigEntry, type ServerConfigRegistry, type ServerConfigVal
 import { type ServerConfigEnv } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 
 import { resolveFeatureDecisionsFromEnv } from "@/app/features/registry";
+import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
 import { acquireAccountChangePublicationLocksInTx, beforeAccountChangePublication } from "@/app/changes/markAccountChanged";
 import { recordHomeAdministrationEventInTx, type HomeAdministrationActor } from "@/app/home/audit/homeAdministrationEvents";
 import { homeAuthenticationPolicyConfigValues } from "@/app/home/governance/homeAuthenticationPolicyEnv";
@@ -340,7 +341,7 @@ async function projectRecordInTx(
     return {
         revision: record.revision,
         startedAt: startup?.snapshot.appliedAt ?? null,
-        entries,
+        entries: entries.filter(entry => !isPlansConfigSettingKey(entry.key)),
         featureDecisions,
         ...(publicServerUrl ? { githubOAuthCallbackUrl: oauthCallbackUrl(publicServerUrl, "github") } : {}),
     };
@@ -378,7 +379,12 @@ function isGovernanceRoutedEntry(entry: ServerConfigEntry): boolean {
  * applies until the next start.
  */
 export const REACHABILITY_ROUTED_SETTING_KEYS: ReadonlySet<string> = new Set(["HAPPIER_HOME_IROH_MODE"]);
-export const PLANS_ROUTED_SETTING_KEYS: ReadonlySet<string> = new Set(["HAPPIER_PLANS__OVERRIDES"]);
+export const PLANS_ROUTED_SETTING_KEYS: ReadonlySet<string> = new Set([FEATURE_ENV_KEYS.plansOverrides]);
+
+/** The overlay still consumes saved catalogs from older Homes. Deployment owns new catalogs. */
+function isPlansConfigSettingKey(key: string): boolean {
+    return key === FEATURE_ENV_KEYS.plansConfig || PLANS_ROUTED_SETTING_KEYS.has(key);
+}
 
 export type HomeSettingsSetResult =
     | Readonly<{ status: "applied"; projection: HomeSettingsProjectionV1 }>
@@ -446,8 +452,10 @@ export async function setHomeSettingsInTx(
         actorAccountId: string;
         write: HomeSettingsSetInputV1;
         registry?: ServerConfigRegistry;
-        /** Set only by a domain owner that applies these routed keys itself (the reachability owner). */
+        /** Set only by a domain owner that applies these routed keys itself. */
         routedKeys?: ReadonlySet<string>;
+        /** Settings revision from which a domain owner derived the proposed write. */
+        basisRevision?: number;
     }>,
 ): Promise<HomeSettingsSetResult> {
     const registry = input.registry ?? SERVER_CONFIG_REGISTRY;
@@ -456,6 +464,9 @@ export async function setHomeSettingsInTx(
         request: { operation: "manage_home_settings" },
     });
     if (authorization.status === "rejected") return { status: "forbidden" };
+    if (input.basisRevision !== undefined && input.write.expectedRevision !== input.basisRevision) {
+        return { status: "revision_conflict" };
+    }
 
     const discard = input.write.discardPendingRestart === true;
     let requested: SettingsWrite = { values: input.write.values, secrets: input.write.secrets };
@@ -469,7 +480,9 @@ export async function setHomeSettingsInTx(
     const validation = validateHomeSettingsWrite(registry, { values: requested.values, secrets: requested.secrets });
     if (!validation.ok) return { status: "invalid", key: validation.key, reason: validation.reason };
     for (const key of [...Object.keys(validation.values), ...Object.keys(validation.secrets)]) {
-        if (isGovernanceRoutedEntry(registry[key]!)) return { status: "invalid", key, reason: "not_home_editable" };
+        if (isGovernanceRoutedEntry(registry[key]!) || key === FEATURE_ENV_KEYS.plansConfig) {
+            return { status: "invalid", key, reason: "not_home_editable" };
+        }
         if ((REACHABILITY_ROUTED_SETTING_KEYS.has(key) || PLANS_ROUTED_SETTING_KEYS.has(key)) && !input.routedKeys?.has(key)) {
             return { status: "invalid", key, reason: "not_home_editable" };
         }

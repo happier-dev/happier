@@ -28,6 +28,9 @@ import { applyStartupHomeEnvToProcess, loadStartupHomeEnv } from '@/app/home/set
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { readPlansConfig } from '@/app/plans/plansConfig';
 import { registerHomePlanEditorRoutes } from '@/app/plans/registerHomePlanEditorRoutes';
+import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
+import { HomePlansEditorReadV1Schema } from '@happier-dev/protocol/home/governance';
+import { SESSION_ORGANIZATION_MAX_PINNED_SESSIONS } from '@happier-dev/protocol/sessions/organization/constants';
 
 const { trackApp, closeTrackedApps } = createAppCloseTracker();
 
@@ -98,6 +101,108 @@ afterEach(async () => {
 });
 
 describe("Home settings routes", () => {
+    it('pairs the Plans editor values with their captured revision even when another Apply commits mid-request', async () => {
+        vi.stubEnv('HAPPIER_PLANS__CONFIG', 'cloud');
+        try {
+            const app = createTestApp();
+            const owner = await createAccount('owner');
+            const path = 'plans.pro.limits.pinnedSessions';
+            const readPath = '/v1/home/plans/editor/read';
+            const applyPath = '/v1/home/plans/editor/apply';
+            let race: { url: string; expectedRevision: number; pinLimit: number } | undefined;
+            app.addHook('preHandler', async request => {
+                if (!race || request.url !== race.url) return;
+                const { expectedRevision, pinLimit } = race;
+                race = undefined;
+                await readRequestHomeEnv(request);
+                const apply = await post(app, applyPath, owner.token, {
+                    expectedRevision, changes: [{ path, value: pinLimit }],
+                });
+                expect(apply.statusCode, apply.body).toBe(200);
+            });
+            const readRevision = async () => {
+                const read = await post(app, readPath, owner.token, {});
+                expect(read.statusCode, read.body).toBe(200);
+                return HomePlansEditorReadV1Schema.parse(read.json());
+            };
+            const initial = await readRevision();
+            race = { url: readPath, expectedRevision: initial.revision, pinLimit: 700 };
+            const captured = await readRevision();
+            expect(captured.fields.find(field => field.path === path)).toEqual(initial.fields.find(field => field.path === path));
+            const latest = await readRevision();
+            expect(latest.revision).toBe(initial.revision + 1);
+            expect(latest.fields.find(field => field.path === path)?.effectiveValue).toBe(700);
+            expect(captured.revision).toBe(initial.revision);
+
+            race = { url: applyPath, expectedRevision: latest.revision, pinLimit: 800 };
+            const staleApply = await post(app, applyPath, owner.token, {
+                expectedRevision: latest.revision + 1, changes: [{ path: 'graceDays', value: 12 }],
+            });
+            expect(staleApply.statusCode, staleApply.body).toBe(409);
+            expect(staleApply.json()).toEqual({ error: 'home_settings_revision_conflict' });
+            expect((await readRevision()).fields.find(field => field.path === path)?.effectiveValue).toBe(800);
+        } finally { vi.unstubAllEnvs(); }
+    });
+
+    it('reserves the commerce config for its owners and still saves unrelated Home settings', async () => {
+        vi.stubEnv('HAPPIER_PLANS__CONFIG', '');
+        try {
+            const app = createTestApp();
+            const owner = await createAccount('owner');
+            const key = 'HAPPIER_PLANS__CONFIG';
+            await db.homeSettings.create({ data: { id: 'home', revision: 1, values: { [key]: 'cloud' } } });
+            const result = await post(app, '/v1/home/settings/set', owner.token,
+                { expectedRevision: 1, values: { [key]: null, HAPPIER_HOME_DISPLAY_NAME: 'Changed by bypass' } });
+            expect(result.statusCode).toBe(400);
+            expect(result.json()).toEqual({ error: 'home_settings_invalid', key, reason: 'not_home_editable' });
+            const saved = await post(app, '/v1/home/settings/set', owner.token,
+                { expectedRevision: 1, values: { HAPPIER_HOME_DISPLAY_NAME: 'Owner Home' } });
+            expect(saved.statusCode, saved.body).toBe(200);
+            expect(saved.json().entries).toEqual(expect.arrayContaining([
+                expect.objectContaining({ key: 'HAPPIER_HOME_DISPLAY_NAME', value: 'Owner Home' }),
+            ]));
+            expect(saved.json().entries).not.toEqual(expect.arrayContaining([expect.objectContaining({ key })]));
+            expect((await readHomeConfigEnv())[key]).toBe('cloud');
+        } finally { vi.unstubAllEnvs(); }
+    });
+
+    it('projects the enforced pin cap for the active and scheduled Plans editor values', async () => {
+        const value = SESSION_ORGANIZATION_MAX_PINNED_SESSIONS + 50;
+        vi.stubEnv('HAPPIER_PLANS__CONFIG', JSON.stringify({
+            ...HAPPIER_CLOUD_PLANS_CONFIG_V1,
+            plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans.map(plan => plan.id === 'pro'
+                ? { ...plan, limits: { ...plan.limits, pinnedSessions: value + 1 } } : plan),
+        }));
+        try {
+            const app = createTestApp();
+            const owner = await createAccount('owner');
+            const path = 'plans.pro.limits.pinnedSessions';
+            const preview = await post(app, '/v1/home/plans/editor/preview', owner.token, { changes: [{ path, value }] });
+            expect(preview.statusCode, preview.body).toBe(200);
+            expect(preview.json().candidate.plans.find((plan: { id: string }) => plan.id === 'pro')?.limits.pinnedSessions)
+                .toBe(SESSION_ORGANIZATION_MAX_PINNED_SESSIONS);
+            const applied = await post(app, '/v1/home/plans/editor/apply', owner.token,
+                { expectedRevision: 0, changes: [{ path, value }] });
+            expect(applied.statusCode, applied.body).toBe(200);
+            const active = HomePlansEditorReadV1Schema.parse(applied.json());
+            expect(active.effective.plans.find(plan => plan.id === 'pro')?.limits.pinnedSessions)
+                .toBe(SESSION_ORGANIZATION_MAX_PINNED_SESSIONS);
+            expect(active.fields.find(field => field.path === path)).toMatchObject({
+                protocolDefault: SESSION_ORGANIZATION_MAX_PINNED_SESSIONS,
+                effectiveValue: SESSION_ORGANIZATION_MAX_PINNED_SESSIONS,
+                overrideValue: SESSION_ORGANIZATION_MAX_PINNED_SESSIONS,
+            });
+            const scheduled = await post(app, '/v1/home/plans/editor/apply', owner.token, {
+                expectedRevision: active.revision, changes: [{ path, value: value + 1 }],
+                effectiveAt: new Date(Date.now() + 86_400_000).toISOString(),
+            });
+            expect(scheduled.statusCode, scheduled.body).toBe(200);
+            const waiting = HomePlansEditorReadV1Schema.parse(scheduled.json());
+            expect(waiting.scheduled?.fields.find(field => field.path === path)?.effectiveValue)
+                .toBe(SESSION_ORGANIZATION_MAX_PINNED_SESSIONS);
+        } finally { vi.unstubAllEnvs(); }
+    });
+
     it('lets only an owner preview and apply a live Cloud limit while retaining catalog prices', async () => {
         vi.stubEnv('HAPPIER_PLANS__CONFIG', 'cloud');
         try {

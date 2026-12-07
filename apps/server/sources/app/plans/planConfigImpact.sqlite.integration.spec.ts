@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
 import { db } from '@/storage/db';
 import { inReadSnapshot } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 
 import { previewPlanConfigImpactInTx } from './planConfigImpact';
@@ -79,6 +80,30 @@ it('includes an Account newly protected by a longer grace period', async () => {
         now: new Date('2026-12-06T12:00:00.000Z'),
     }));
     expect(result).toMatchObject({ status: 'ok', graceChanged: true, affectedAccounts: 1 });
+});
+
+it('counts impacted Accounts without querying Always-On enrollments for unchanged capacity', async () => {
+    await db.account.create({ data: { publicKey: randomUUID(), plan: 'pro', planSource: 'polar' } });
+    const config = HAPPIER_CLOUD_PLANS_CONFIG_V1;
+    const candidate = { ...config, plans: config.plans.map(plan => plan.id === 'pro'
+        ? { ...plan, limits: { ...plan.limits, pinnedSessions: 100 } }
+        : plan) };
+    const enrollmentQueries: string[] = [];
+    const stop = observeSqliteRequests({ before: ({ action, args, model }) => {
+        const sql = action === 'queryRaw' ? JSON.stringify(args) : '';
+        if (model === 'SimpleCache' || model === 'AutomationTrigger' || /managed-server-enrollment|Machine/.test(sql)) {
+            enrollmentQueries.push(model ?? action);
+        }
+    } });
+    try {
+        const result = await inReadSnapshot(tx => previewPlanConfigImpactInTx(tx, {
+            env: { HAPPIER_PLANS__CONFIG: 'cloud' }, candidate, now: new Date('2026-12-06T12:00:00.000Z'),
+        }));
+        expect(result).toMatchObject({ status: 'ok', plans: [{ planId: 'pro', affectedAccounts: 1 }],
+            alwaysOn: { managedServers: { enrolled: 0, overLimit: 0 },
+                serverMonitors: { configured: 0, overLimit: 0 } } });
+        expect(enrollmentQueries).toEqual([]);
+    } finally { stop(); }
 });
 
 it('refuses a price change in a limits preview', async () => {

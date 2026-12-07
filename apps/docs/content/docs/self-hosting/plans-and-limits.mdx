@@ -18,6 +18,8 @@ The plans rollout adds the following settings. Use them on a server release that
 
 The 0.3 development server supports Team member and per-account file storage limits. Those controls use `HAPPIER_TEAMS__MAX_MEMBERS` and `HAPPIER_ARTIFACT_ACCOUNT_LIMIT_BYTES`.
 
+On a 0.3 development Home with Plans enabled, set the catalog and prices in the deployment environment. Home owners can preview and apply limits and grace in Home Administration → Plans. An explicit `HAPPIER_PLANS__OVERRIDES` deployment value locks Apply. A catalog already saved in Home settings stays in use until a deployment value takes precedence.
+
 ## Backup Vault in 0.3 development
 
 When changing a Cloud Vault tier's Polar product, list its previous IDs in that tier's optional `legacyPolarProductIds` array of `HAPPIER_BACKUP_VAULT__CONFIG`. A previously verified Vault grant stays usable while Polar still reports that same monthly subscription as live, even if its product ID is missing from the current mapping.

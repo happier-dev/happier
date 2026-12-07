@@ -131,6 +131,15 @@ export async function readRequestHomeGovernancePolicy(request: object): Promise<
     return (await captureRequestHomeConfig(request).snapshot).homeGovernancePolicy;
 }
 
+/** Pairs the request overlay with the revision of the settings that produced it. */
+export async function readRequestHomeEnvAndSettingsRevision(request: object): Promise<Readonly<{
+    env: ServerConfigEnv;
+    revision: number;
+}>> {
+    const [snapshot, env] = await Promise.all([captureRequestHomeConfig(request).snapshot, readRequestHomeEnv(request)]);
+    return { env, revision: snapshot.record.revision };
+}
+
 /** The SMTP password's redacted posture and effective environment come from the same stored rows. */
 export async function readRequestHomeMailConfig(request: object): Promise<Readonly<{
     env: ServerConfigEnv;
