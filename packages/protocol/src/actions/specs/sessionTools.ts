@@ -39,7 +39,8 @@ export const SessionToolsCallOutputV1Schema = lazyZodSchema(() => z.discriminate
 const common = {
   requiredAuthority: 'account_automation', executionPlacement: 'session', placements: [],
   approval: { result: 'none' }, safety: 'safe', sideEffectClass: 'read',
-  surfaces: { ui: false, cli: true, agent: true, mcp: true, rpc: true, voice: false },
+  // Reached through the Session MCP transport only; no RPC dispatcher exists.
+  surfaces: { ui: false, cli: true, agent: true, mcp: true, rpc: false, voice: false },
   toolExposure: { agent: 'direct', mcp: 'direct' },
 } as const;
 
