@@ -6,7 +6,7 @@
       "id": "link-source",
       "consumer": "External Sessions Link / linked source transcript",
       "reason": "feature",
-      "why": "Link one candidate, read its initial transcript, observe it while open, and close that observation when leaving the source.",
+      "why": "Link one candidate, read its initial transcript, observe it while open, and close that observation when leaving the source. Devin transcript reads use the same private database and available WAL copy as Browse. On archived Codex .jsonl.zst rollouts, each requested backward page decompresses the stream into an invocation-local seekable view because the vendor stream offers no page seek. These are local provider costs; this Claude fixture exercises neither.",
       "rpc": [
         {
           "endpoint": "RPC daemon.externalSessions.link.ensure",

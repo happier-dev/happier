@@ -19,7 +19,7 @@
       "id": "selected-provider-candidates",
       "consumer": "External Sessions Browse selected Agent list",
       "reason": "feature",
-      "why": "Read one page of Claude candidates for this one Machine; the visible fixture is in the first page.",
+      "why": "Read one page of Claude candidates for this one Machine; the visible fixture is in the first page. For Devin, the same provider read opens a private copy of the vendor database and available WAL in a read transaction. This preserves the X6 vendor-file boundary and adds local filesystem work only.",
       "rpc": [
         {
           "endpoint": "RPC daemon.externalSessions.candidates.list",
