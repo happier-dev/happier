@@ -144,6 +144,10 @@ it('reads local path capacity on the runtime Machine before Test, on path change
   const common = { detail, destination, lifetime: account.accountLifetime, machine: runtimeMachineId,
     testID: 'capacity-setup', sourceChoices: [{ kind: 'volume' as const, sourceId: 'content', service: 'web', volume: 'content', consistency: 'stopDuringCopy' as const }],
     review: { pendingId: null, request() {}, open() {} }, configure, onChanged() {}, onClose() {} };
+  const { storage } = await import('@/sync/domains/state/storageStore');
+  const { endpointStatus } = storage.getState();
+  // The focused Home's socket is disconnected by the fixture. Supply its online ingress for the destination projection read.
+  storage.setState({ endpointStatus: 'online' });
   const screen = await renderScreen(<DeploymentBackupSetupSheet {...common} />);
   const changePath = (path: string) => act(async () => screen.findAllByType(HappierInputField)
     .find(field => field.props.field.path === 'path')!.props.onChange(path));
@@ -183,7 +187,7 @@ it('reads local path capacity on the runtime Machine before Test, on path change
     expect(screen.getTextContent()).not.toContain(formatMachineBytes(4096, 'storage'));
     expect(screen.getTextContent()).not.toContain(formatMachineBytes(8192, 'storage'));
     expect(reads).toHaveLength(6);
-  } finally { await screen.unmount(); account.dispose(); }
+  } finally { await screen.unmount(); storage.setState({ endpointStatus }); account.dispose(); }
 });
 
 it('shows unknown local capacity before effects and keeps zero capacity eligible for Keep everything', async () => {
@@ -380,6 +384,10 @@ it('sets up another Machine through its receiver recipe and retains settled cred
       destinationSetup: { ...input.destinationSetup!, senderIdentity }, setupOperation: { operationId: 'receiver-setup' } }
     : { kind: 'configured', environmentId: detail.environment.id, revision: 2,
       configuration: DeploymentBackupConfigurationV1Schema.parse(input.configuration) });
+  const { storage } = await import('@/sync/domains/state/storageStore');
+  const { endpointStatus } = storage.getState();
+  // The focused Home's socket is disconnected by the fixture. Supply its online ingress for the receiver projection read.
+  storage.setState({ endpointStatus: 'online' });
   const screen = await renderScreen(<DeploymentBackupSetupSheet detail={detail} destination={destination}
     lifetime={account.accountLifetime} machine="Controller" testID="receiver-setup"
     sourceChoices={[{ kind: 'volume', sourceId: 'content', service: 'web', volume: 'content', consistency: 'stopDuringCopy' }]}
@@ -423,7 +431,7 @@ it('sets up another Machine through its receiver recipe and retains settled cred
     expect(screen.findAllByType(Item).find(row => row.props.testID === 'receiver-saved.destination.capacityReview')?.props.title)
       .toBe(t('projects.deployments.settingsSections.setupCapacityUnknown'));
     expect(capacityReads).toHaveLength(readsBeforeReopen);
-  } finally { await screen.unmount(); account.dispose(); }
+  } finally { await screen.unmount(); storage.setState({ endpointStatus }); account.dispose(); }
 });
 
 it('opens the existing backup setup sheet for the exact readiness Environment without a write or Session', async () => {
