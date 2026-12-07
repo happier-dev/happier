@@ -582,14 +582,20 @@ export async function resolveMachinePoolForManagedPresetInTx(tx: Tx, params: Rea
     actorAccountId: string;
     teamId?: string;
     poolId: string;
-    presence: MachineDaemonPresenceInventory;
     authentication?: MachinePoolActor['authentication'];
-}>): Promise<PoolResult<Readonly<{ custodianAccountId: string; snapshot: MachinePoolCandidateSnapshot }>>> {
+}>): Promise<PoolResult<Readonly<{
+    custodianAccountId: string;
+    enabledMachineIds: readonly string[];
+    projectSnapshot: (presence: MachineDaemonPresenceInventory) => MachinePoolCandidateSnapshot;
+}>>> {
     const stored = await tx.machinePool.findUnique({ where: { id: params.poolId }, ...poolCandidateAggregate });
     const custodianAccountId = await qualifyManagedPresetPoolCustodyInTx(tx, stored ?? undefined, params);
     if (!stored || custodianAccountId === undefined) return { ok: false, error: { code: 'pool_not_found' } };
-    return { ok: true, value: { custodianAccountId,
-        snapshot: projectMachinePoolCandidateSnapshot(stored, params.presence) } };
+    return { ok: true, value: {
+        custodianAccountId,
+        enabledMachineIds: stored.members.filter(member => member.enabled).map(member => member.machineId),
+        projectSnapshot: presence => projectMachinePoolCandidateSnapshot(stored, presence),
+    } };
 }
 
 async function readOwnedPools(accountId: string, poolIds: readonly string[]): Promise<StoredCandidatePool[]> {

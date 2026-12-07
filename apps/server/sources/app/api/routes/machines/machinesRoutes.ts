@@ -9,6 +9,7 @@ import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorCon
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { log } from "@/utils/logging/log";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
@@ -97,6 +98,23 @@ function readMachineProjection(request: FastifyRequest): 'hostFacts' | undefined
 }
 
 type MachineReadProjection = 'hostFacts' | 'actionBootstrap' | 'preparedBirth';
+
+/** Read the activation-signed Session binding of each owned runner in the discovery snapshot. */
+async function readRunnerClaimsInTx(tx: Tx, creatorAccountId: string,
+    accessible: readonly { machine: Pick<MachineSerializationRow, 'id' | 'kind'>; owned: boolean }[]) {
+    const runnerIds = accessible.filter(({ machine, owned }) => owned && machine.kind === 'ephemeral_session_runner')
+        .map(({ machine }) => machine.id);
+    // Creator Account and Prisma's OFFSET each use a fixed binding.
+    const claims = new Map<string, unknown>();
+    for (const ids of portableQueryChunks({ values: runnerIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const activations = await tx.ephemeralRunnerActivation.findMany({
+            where: { creatorAccountId, machineId: { in: [...ids] } },
+            select: { machineId: true, claim: true },
+        });
+        for (const activation of activations) claims.set(activation.machineId, activation.claim);
+    }
+    return claims;
+}
 
 async function readAccessibleMachineProjectionsInTx(
     tx: Tx,
@@ -1045,7 +1063,7 @@ export function machinesRoutes(app: Fastify) {
         const isApiTokenCaller = request.authTokenKind === "api_token";
         const projection = readMachineProjection(request);
         let sharedWithTeamScopes: Awaited<ReturnType<typeof listScopedTeamMachineCandidatesInTx>> | undefined;
-        const accessible = await inReadSnapshot(async (tx) => {
+        const { accessible, claimByMachineId } = await inReadSnapshot(async (tx) => {
             sharedWithTeamScopes = request.query.sharedWithTeamId
                 ? await listScopedTeamMachineCandidatesInTx(tx, userId, request.query.sharedWithTeamId) : undefined;
             const ids = sharedWithTeamScopes ? [...sharedWithTeamScopes.keys()]
@@ -1053,27 +1071,16 @@ export function machinesRoutes(app: Fastify) {
             const machines = await readAccessibleMachineProjectionsInTx(tx, { actorAccountId: userId, machineIds: ids, request, projection,
                 compactRevoked: !isApiTokenCaller && request.query.revokedProjection === 'compact',
                 discovery: { includeRevoked: includeRevokedOwned, persistentOnly: !isApiTokenCaller } });
-            return machines.sort((left, right) => right.machine.lastActiveAt.getTime() - left.machine.lastActiveAt.getTime());
+            const accessible = machines.sort((left, right) => right.machine.lastActiveAt.getTime() - left.machine.lastActiveAt.getTime());
+            const claimByMachineId = isApiTokenCaller && projection !== 'hostFacts'
+                ? await readRunnerClaimsInTx(tx, userId, accessible) : undefined;
+            return { accessible, claimByMachineId };
         });
         if (isApiTokenCaller && projection !== 'hostFacts') {
-            // A Runner is also selectable by the exact Session it was activated
-            // for. That correspondence travels as the activation's persisted,
-            // activation-signed claim — never as a Home-authored Session id — so
-            // the SDK can verify it before sealing. Persistent Machines have none.
-            const runnerIds = accessible
-                .filter(({ machine, owned }) => owned && machine.kind === "ephemeral_session_runner")
-                .map(({ machine }) => machine.id);
-            const activations = runnerIds.length === 0 ? [] : await db.ephemeralRunnerActivation.findMany({
-                where: { creatorAccountId: userId, machineId: { in: runnerIds } },
-                select: { machineId: true, claim: true },
-            });
-            const claimByMachineId = new Map(
-                activations.map((activation) => [activation.machineId, activation.claim]),
-            );
             return accessible.map(({ machine, owned, access, callerDataEncryptionKey }) => {
                 return { ...serializeExternalActionMachineBootstrapRow({
                     ...machine,
-                    activationClaim: claimByMachineId.get(machine.id) ?? null,
+                    activationClaim: claimByMachineId?.get(machine.id) ?? null,
                     access,
                     ...(!owned ? {
                         dataEncryptionKey: access.accessState === 'ready' ? callerDataEncryptionKey : null,

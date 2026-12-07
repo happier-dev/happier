@@ -3,7 +3,7 @@ import type { MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machine
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1 } from '@happier-dev/protocol/changes';
 
-import { acquireAccountChangePublicationLocksInTx, markAccountsChanged } from "@/app/changes/markAccountChanged";
+import { acquireAccountChangePublicationLocksInTx, markAccountProjectionChanges } from "@/app/changes/markAccountChanged";
 import { eventRouter } from "@/app/events/connectionEventRouter";
 import { afterTx, type Tx } from "@/storage/inTx";
 import { log } from "@/utils/logging/log";
@@ -148,7 +148,7 @@ export async function applyMachineAccessImpactsWithPostStateInTx(
     const managers = new Map([...audiences].map(([id, recipients]) => [id, recipients.filter(accountId => roles.get(id)?.get(accountId) === 'manage')]));
     const changedAccountIds = new Set<string>();
     const revokedAccountIds = new Set<string>();
-    const publications: Array<{ machineId: string; changed: Set<string>; revoked: Set<string>; manageLost: Set<string> }> = [];
+    const publications: Array<{ machineId: string; recipients: string[]; revoked: Set<string>; manageLost: Set<string> }> = [];
     for (const [machineId, before] of beforeByMachine) {
         const changed = new Set<string>();
         const revoked = new Set<string>();
@@ -171,10 +171,10 @@ export async function applyMachineAccessImpactsWithPostStateInTx(
         // Current Manage holders consume the same changed-Machine projection to
         // refresh sharing and current recipient work; this creates no key queue.
         for (const accountId of managers.get(machineId) ?? []) changed.add(accountId);
-        publications.push({ machineId, changed, revoked, manageLost });
+        publications.push({ machineId, recipients: [...changed], revoked, manageLost });
     }
 
-    await acquireAccountChangePublicationLocksInTx(tx, publications.flatMap(publication => [...publication.changed]));
+    await acquireAccountChangePublicationLocksInTx(tx, publications.flatMap(publication => publication.recipients));
     const lostAccessMachineIds = publications.filter(({ revoked, manageLost }) => revoked.size > 0 || manageLost.size > 0)
         .map(({ machineId }) => machineId);
     const custodyByMachineId = new Map<string, { accountId: string; installationId: string | null }>();
@@ -183,9 +183,9 @@ export async function applyMachineAccessImpactsWithPostStateInTx(
             select: { id: true, accountId: true, installationId: true } });
         for (const machine of machines) custodyByMachineId.set(machine.id, machine);
     }
-    for (const { machineId, changed, revoked, manageLost } of publications) {
-        await markAccountsChanged(tx, { accountIds: [...changed], kind: MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1, entityId: machineId });
-
+    await markAccountProjectionChanges(tx, MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1,
+        new Map(publications.map(({ machineId, recipients }) => [machineId, recipients])));
+    for (const { machineId, revoked, manageLost } of publications) {
         const machine = custodyByMachineId.get(machineId);
         if (!machine) continue;
         for (const accountId of new Set([...revoked, ...manageLost])) {

@@ -3,30 +3,38 @@ import type { ManagedControllerV1 } from '@happier-dev/protocol/machines/managed
 import type { MachinePoolResolveInputV1, MachinePoolResolveResultV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { MANAGED_REPOSITORY_PRESENCE_RPC_METHOD_V1, ManagedRepositoryPresenceResponseV1Schema } from '@happier-dev/protocol/machines/managed/repositoryPresenceV1';
 import type { ForwardRpcForUser } from '@/app/api/socket/serverRpcForwarder';
-import { resolveMachinePoolForManagedPresetInTx } from '@/app/machines/pools/machinePoolService';
+import { resolveMachinePoolForManagedPresetInTx, type MachinePoolCandidateSnapshot } from '@/app/machines/pools/machinePoolService';
 import { getMachineDaemonPresenceInventory, type MachineDaemonPresenceInventory, type MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { ManagedMachineError, projectManagedControllerAccess, requireManagedControllerFromFacts, requireManagedHomeInTx,
+import { ManagedMachineError, projectManagedControllerAccess, requireManagedControllerFromFacts,
     type ManagedProjectionController } from './managedRows';
 import { getMachinePresetInTx, resolveMachinePresetForAcquireInTx } from './machinePresetService';
-import { findReusableManagedRequesterTargetInTx } from './managedAcquire';
+import { findReusableManagedRequesterTargetsInTx } from './managedAcquire';
 
 type Context = Readonly<{ accountId: string; authentication?: Partial<TeamOperationAuthenticationContext> }>;
-type Creation = Pick<ManagedMachinePresetV1, 'homeId'>
-    & Partial<Pick<ManagedMachinePresetV1, 'owner' | 'controllerPoolId'>>;
+type PoolPreset = Pick<ManagedMachinePresetV1, 'owner' | 'controllerPoolId'>;
 
-/** Pool authority stays internal: neither the roster nor private declarations leave this owner. */
-export async function readManagedPresetPoolCandidatesInTx(tx: Tx, context: Context, preset: Creation,
-    presence: MachineDaemonPresenceInventory = { state: 'unavailable' }) {
+async function readPresetPoolInTx(tx: Tx, context: Context, preset: PoolPreset) {
     if (!preset.controllerPoolId) throw new ManagedMachineError('invalid_request');
     const pool = await resolveMachinePoolForManagedPresetInTx(tx, { actorAccountId: context.accountId,
-        poolId: preset.controllerPoolId, ...(preset.owner?.kind === 'team' ? { teamId: preset.owner.teamId } : {}),
-        authentication: context.authentication, presence });
+        poolId: preset.controllerPoolId, ...(preset.owner.kind === 'team' ? { teamId: preset.owner.teamId } : {}),
+        authentication: context.authentication });
     if (!pool.ok) throw new ManagedMachineError('controller_unavailable');
-    const { custodianAccountId, snapshot } = pool.value;
-    const machineIds = snapshot.members.filter(member => member.enabled).map(member => member.machineId);
+    return pool.value;
+}
+
+/** Pool authority stays internal. The preset reader has already checked the Home in this snapshot. */
+export async function readManagedPresetPoolCandidatesInTx(tx: Tx, context: Context, preset: PoolPreset,
+    presence: MachineDaemonPresenceInventory = { state: 'unavailable' }) {
+    const { custodianAccountId, enabledMachineIds, projectSnapshot } = await readPresetPoolInTx(tx, context, preset);
+    const snapshot = projectSnapshot(presence);
+    const candidates = await readPoolControllersInTx(tx, custodianAccountId, enabledMachineIds);
+    return { custodianAccountId, snapshot, candidates };
+}
+
+async function readPoolControllersInTx(tx: Tx, custodianAccountId: string, machineIds: readonly string[]) {
     // No enabled member is the pool's state, which its managers can change; it is not an unavailable controller.
     if (!machineIds.length) throw new ManagedMachineError('pool_no_available_machine');
     const machines: ManagedProjectionController[] = [];
@@ -37,7 +45,6 @@ export async function readManagedPresetPoolCandidatesInTx(tx: Tx, context: Conte
                 active: true, revokedAt: true, replacedByMachineId: true, account: { select: { status: true } } } }));
     }
     if (!machines.some(machine => machine.installationId)) throw new ManagedMachineError('controller_unavailable');
-    await requireManagedHomeInTx(tx, preset.homeId);
     const candidates: Array<{
         controller: ManagedControllerV1;
         access: NonNullable<ReturnType<typeof projectManagedControllerAccess>>;
@@ -57,7 +64,15 @@ export async function readManagedPresetPoolCandidatesInTx(tx: Tx, context: Conte
         }
     }
     if (!candidates.length) throw new ManagedMachineError(refusal);
-    return { custodianAccountId, snapshot, candidates };
+    return candidates;
+}
+
+function readLocalityControllers(snapshot: MachinePoolCandidateSnapshot, candidates: readonly { controller: ManagedControllerV1 }[]) {
+    const controllers = new Map(candidates.map(({ controller }) => [controller.machineId, controller]));
+    const eligible = snapshot.members.filter(member => member.enabled
+        && snapshot.availableMachineIds.has(member.machineId) && controllers.has(member.machineId));
+    const tier = eligible.reduce((lowest, member) => Math.min(lowest, member.priorityTier), Number.POSITIVE_INFINITY);
+    return eligible.filter(member => member.priorityTier === tier).map(member => controllers.get(member.machineId)!);
 }
 
 /** The only pool selection: fresh acquire resolves once; admission later consumes its exact input. */
@@ -76,53 +91,44 @@ export async function resolveManagedPresetPool(params: Context & Readonly<{
             const preset = found.preset;
             if (preset.revision !== params.input.preset.revision) throw new ManagedMachineError('request_conflict');
             if (preset.controllerPoolId !== params.input.poolId) throw new ManagedMachineError('permission_denied');
-            const pool = await resolveMachinePoolForManagedPresetInTx(tx, { actorAccountId: params.accountId,
-                authentication: params.authentication, poolId: params.input.poolId,
-                ...(preset.owner.kind === 'team' ? { teamId: preset.owner.teamId } : {}), presence: { state: 'unavailable' } });
-            if (!pool.ok) throw new ManagedMachineError('controller_unavailable');
-            return { ...pool.value, preset };
+            const pool = await readPresetPoolInTx(tx, params, preset);
+            return { ...pool, preset };
         });
-        if (!initial.snapshot.members.some(member => member.enabled)) return unavailable('pool_no_available_machine', 'empty');
+        if (initial.enabledMachineIds.length === 0) return unavailable('pool_no_available_machine', 'empty');
         const presence = await getMachineDaemonPresenceInventory({ accountId: initial.custodianAccountId, io: params.io,
-            machineIds: initial.snapshot.members.filter(member => member.enabled).map(member => member.machineId) });
+            machineIds: initial.enabledMachineIds });
         if (presence.state === 'unavailable') return unavailable('controller_unavailable', 'presence_unavailable');
         if (presence.machineIds.size === 0) return unavailable('controller_unavailable',
             presence.state === 'known' ? 'no_available_machine' : 'presence_unavailable');
         const repositoryPresentMachineIds = new Set<string>();
         let repositoryLocality: 'matched' | 'not_found' | 'unavailable' | undefined;
         if (params.input.repository) {
+            const snapshot = initial.projectSnapshot(presence);
+            // Locality is advisory. Reuse the authorized roster, read current controller
+            // installations with the reusable rows, then resolve placement freshly below.
             const targets = await inReadSnapshot(async tx => {
-                const pool = await readManagedPresetPoolCandidatesInTx(tx, params, initial.preset, presence);
-                const eligible = pool.snapshot.members.filter(member => member.enabled
-                    && pool.snapshot.availableMachineIds.has(member.machineId)
-                    && pool.candidates.some(candidate => candidate.controller.machineId === member.machineId));
-                const tier = eligible.reduce((lowest, member) => Math.min(lowest, member.priorityTier), Number.POSITIVE_INFINITY);
-                const current: Array<{ machineId: string; managedId: string }> = [];
-                for (const member of eligible.filter(candidate => candidate.priorityTier === tier)) {
-                    const controller = pool.candidates.find(candidate => candidate.controller.machineId === member.machineId)!.controller;
-                    const managed = await findReusableManagedRequesterTargetInTx(tx, {
-                        homeId: params.input.preset.homeId, custodianAccountId: pool.custodianAccountId, controller,
-                        presetId: initial.preset.id, presetConfigurationRevision: initial.preset.configurationRevision ?? 0,
-                        requesterAccountId: params.accountId,
-                    });
-                    if (managed) current.push({ machineId: member.machineId, managedId: managed.id });
-                }
-                return { custodianAccountId: pool.custodianAccountId, current };
+                const candidates = await readPoolControllersInTx(tx, initial.custodianAccountId, initial.enabledMachineIds);
+                return findReusableManagedRequesterTargetsInTx(tx, {
+                    homeId: initial.preset.homeId, custodianAccountId: initial.custodianAccountId,
+                    controllers: readLocalityControllers(snapshot, candidates),
+                    presetId: initial.preset.id, presetConfigurationRevision: initial.preset.configurationRevision ?? 0,
+                    requesterAccountId: params.accountId,
+                });
             });
-            const observations = await Promise.all(targets.current.map(async target => {
+            const observations = await Promise.all([...targets].map(async ([machineId, managedId]) => {
                 try {
                     const forwarded = await params.forwardRpcForUser({
-                        userId: targets.custodianAccountId,
-                        method: `${target.machineId}:${MANAGED_REPOSITORY_PRESENCE_RPC_METHOD_V1}`,
-                        params: { machineId: target.machineId, managedId: target.managedId,
+                        userId: initial.custodianAccountId,
+                        method: `${machineId}:${MANAGED_REPOSITORY_PRESENCE_RPC_METHOD_V1}`,
+                        params: { machineId, managedId,
                             requesterAccountId: params.accountId, repository: params.input.repository },
                     });
-                    if (!forwarded.ok) return { machineId: target.machineId, status: 'unavailable' as const };
+                    if (!forwarded.ok) return { machineId, status: 'unavailable' as const };
                     const parsed = ManagedRepositoryPresenceResponseV1Schema.safeParse(forwarded.result);
-                    return { machineId: target.machineId,
+                    return { machineId,
                         status: parsed.success ? parsed.data.status : 'unavailable' as const };
                 } catch {
-                    return { machineId: target.machineId, status: 'unavailable' as const };
+                    return { machineId, status: 'unavailable' as const };
                 }
             }));
             for (const observation of observations) {

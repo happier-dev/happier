@@ -29,6 +29,8 @@ import {
 } from "./managedRows";
 import { hasMachinePresetAcquireCapacityInTx, resolveMachinePresetForAcquireInTx, validateManagedLaunchInTx } from "./machinePresetService";
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import type { Prisma } from '@prisma/client';
 import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import type { ExternalActionRetainedWorkflowRootV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -68,18 +70,17 @@ export function qualifyManagedAcquisitionPolicy(input: Pick<ReturnType<typeof re
     return resolveMachineRetentionPolicyV1({ billing: declaration.billing, nativeCapabilities: selectedCapabilities ?? declaration.retention, machineOverride: input });
 }
 
-/** The existing shared-kept admission's requester-bound idle row, also read by Pool locality without allocating. */
-export async function findReusableManagedRequesterTargetInTx(tx: Tx, input: Readonly<{
+type ReusableManagedRequesterScope = Readonly<{
     homeId: string;
     custodianAccountId: string;
-    controller: ManagedControllerV1;
     presetId: string;
     presetConfigurationRevision: number;
     requesterAccountId: string;
-}>) {
-    return await tx.managedMachine.findFirst({ where: {
+}>;
+
+function reusableManagedRequesterWhere(input: ReusableManagedRequesterScope): Prisma.ManagedMachineWhereInput {
+    return {
         homeId: input.homeId, custodianAccountId: input.custodianAccountId,
-        controllerMachineId: input.controller.machineId, controllerInstallationId: input.controller.installationId,
         presetId: input.presetId, presetConfigurationRevision: input.presetConfigurationRevision,
         allocation: 'bound', creationState: 'active', archivedAt: null, desired: 'start',
         birthSessions: { none: { archivedAt: null } },
@@ -89,7 +90,39 @@ export async function findReusableManagedRequesterTargetInTx(tx: Tx, input: Read
             { admittedInput: jsonPathEquals(['reuseIdle'], true) },
             { admittedInput: jsonPathEquals(['enrollmentAccountId'], input.requesterAccountId) },
             { retention: jsonPathEquals(['kind'], 'until-delete') }],
-    }, orderBy: { createdAt: 'asc' } });
+    };
+}
+
+/** The shared-kept admission reuses the oldest requester-bound idle row on the exact installation. */
+export async function findReusableManagedRequesterTargetInTx(tx: Tx,
+    input: ReusableManagedRequesterScope & Readonly<{ controller: ManagedControllerV1 }>) {
+    return await tx.managedMachine.findFirst({
+        where: { ...reusableManagedRequesterWhere(input),
+            controllerMachineId: input.controller.machineId, controllerInstallationId: input.controller.installationId },
+        orderBy: { createdAt: 'asc' },
+    });
+}
+
+/** Pool locality reads that same idle-row scope for its qualified controllers without allocating. */
+export async function findReusableManagedRequesterTargetsInTx(tx: Tx,
+    input: ReusableManagedRequesterScope & Readonly<{ controllers: readonly ManagedControllerV1[] }>) {
+    const installationByMachine = new Map(input.controllers.map(controller => [controller.machineId, controller.installationId]));
+    const result = new Map<string, string>();
+    // Reserve fixed binds for the scope, birth-session predicates, JSON paths and Prisma pagination.
+    for (const ids of portableQueryChunks({ values: [...installationByMachine.keys()], bindingsPerValue: 1, fixedBindings: 24 })) {
+        const rows = await tx.managedMachine.findMany({
+            where: { ...reusableManagedRequesterWhere(input), controllerMachineId: { in: [...ids] } },
+            select: { id: true, controllerMachineId: true, controllerInstallationId: true },
+            orderBy: { createdAt: 'asc' },
+        });
+        for (const row of rows) {
+            if (row.controllerMachineId && row.controllerInstallationId === installationByMachine.get(row.controllerMachineId)
+                && !result.has(row.controllerMachineId)) {
+                result.set(row.controllerMachineId, row.id);
+            }
+        }
+    }
+    return result;
 }
 
 /**
