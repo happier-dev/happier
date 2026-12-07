@@ -957,4 +957,80 @@ describe('deployment detail admission cost', () => {
         expect(ordinary).not.toHaveProperty('dataTargetLinks');
     });
 
+    it('scopes Account Data and Domains pages to actor-accessible ProjectSources before pagination without scanning foreign rows', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const ownerSource = await inTx(tx => createProjectSourceInTx(tx, owner.id,
+            { serverId, requestKey: randomUUID(), name: 'Owner scoped Project', audience: [] }));
+        const foreignSource = await inTx(tx => createProjectSourceInTx(tx, foreign.id,
+            { serverId, requestKey: randomUUID(), name: 'Foreign noisy Project', audience: [] }));
+        if (!ownerSource.ok || !foreignSource.ok) throw new Error('Expected ProjectSources');
+        const ownerMachine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}' } });
+        const foreignMachine = await db.machine.create({ data: { id: randomUUID(), accountId: foreign.id, metadata: '{}' } });
+        const content = async (accountId: string, kind: string) => {
+            const artifact = await createArtifact({ actorUserId: accountId, artifactId: randomUUID(), kind: `v1:other:${kind}`,
+                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind, title: 'Tenant scoped' })),
+                body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: '{}' })),
+                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+            if (!artifact.ok) throw new Error(artifact.error);
+            return { contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+        };
+        const foreignDomainIds: string[] = [];
+        for (let index = 0; index < 8; index++) {
+            const envId = `000-foreign-env-${String(index).padStart(2, '0')}-${randomUUID()}`;
+            const domId = `000-foreign-dom-${String(index).padStart(2, '0')}-${randomUUID()}`;
+            foreignDomainIds.push(domId);
+            await db.deploymentEnvironment.create({ data: { id: envId, projectSourceId: foreignSource.source.id,
+                createdByAccountId: foreign.id, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+                controllerMachineId: foreignMachine.id, ...await content(foreign.id, 'deployment-environment.v1') } });
+            const target = await db.deploymentTargetLink.create({ data: { environmentId: envId,
+                createdByAccountId: foreign.id, role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server',
+                targetKind: 'ownServer', state: 'configured', ...await content(foreign.id, 'deployment-target-link.v1') } });
+            await db.deploymentDomain.create({ data: { id: domId, environmentId: envId,
+                targetLinkId: target.id, createdByAccountId: foreign.id, state: 'active', ...await content(foreign.id, 'deployment-domain.v1') } });
+        }
+        const ownerEnvId = `zzz-owner-env-${randomUUID()}`;
+        const ownerDomId = `zzz-owner-dom-${randomUUID()}`;
+        await db.deploymentEnvironment.create({ data: { id: ownerEnvId, projectSourceId: ownerSource.source.id,
+            createdByAccountId: owner.id, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+            controllerMachineId: ownerMachine.id, ...await content(owner.id, 'deployment-environment.v1') } });
+        const ownerTarget = await db.deploymentTargetLink.create({ data: { environmentId: ownerEnvId,
+            createdByAccountId: owner.id, role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server',
+            targetKind: 'ownServer', state: 'configured', ...await content(owner.id, 'deployment-target-link.v1') } });
+        await db.deploymentDomain.create({ data: { id: ownerDomId, environmentId: ownerEnvId,
+            targetLinkId: ownerTarget.id, createdByAccountId: owner.id, state: 'active', ...await content(owner.id, 'deployment-domain.v1') } });
+
+        // Owner sees their own row on the first page with nextCursor: null even when foreign IDs sort ahead.
+        const dataPage = await inTx(tx => listDeploymentDataPageInTx(tx, owner.id, { serverId, limit: 2 }));
+        expect(dataPage).toMatchObject({ ok: true, items: [{ environment: { id: ownerEnvId } }], nextCursor: null });
+        const domainPage = await inTx(tx => listDeploymentDomainPageInTx(tx, owner.id, { serverId, limit: 2 }));
+        expect(domainPage).toMatchObject({ ok: true, items: [{ domain: { id: ownerDomId } }], nextCursor: null });
+
+        // Outsider with zero accessible ProjectSources gets an empty page with nextCursor: null and zero Deployment* findMany reads.
+        const outsiderQueries: string[] = [];
+        const stopOutsider = observeSqliteRequests({ before: query => {
+            if (query.model) outsiderQueries.push(`${query.model}.${query.action}`);
+        } });
+        try {
+            const outsiderData = await inTx(tx => listDeploymentDataPageInTx(tx, outsider.id, { serverId, limit: 2 }));
+            expect(outsiderData).toMatchObject({ ok: true, items: [], nextCursor: null });
+            const outsiderDomains = await inTx(tx => listDeploymentDomainPageInTx(tx, outsider.id, { serverId, limit: 2 }));
+            expect(outsiderDomains).toMatchObject({ ok: true, items: [], nextCursor: null });
+        } finally { stopOutsider(); }
+        expect(outsiderQueries.filter(q => q.startsWith('DeploymentEnvironment.') || q.startsWith('DeploymentDomain.'))).toEqual([]);
+
+        // Scoped domainIds with many foreign IDs before the owned ID resolves in one bounded pass (not O(foreign / limit) loops).
+        const scopedQueries: string[] = [];
+        const stopScoped = observeSqliteRequests({ before: query => {
+            if (query.model) scopedQueries.push(`${query.model}.${query.action}`);
+        } });
+        try {
+            const scoped = await inTx(tx => listDeploymentDomainPageInTx(tx, owner.id,
+                { serverId, domainIds: [...foreignDomainIds, ownerDomId], limit: 1 }));
+            expect(scoped).toMatchObject({ ok: true, items: [{ domain: { id: ownerDomId } }], nextCursor: null });
+        } finally { stopScoped(); }
+        expect(scopedQueries.filter(q => q === 'DeploymentDomain.findMany')).toHaveLength(1);
+    });
+
 });

@@ -124,7 +124,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('a
                 if (kind === 'domains') DeploymentDomainPageSuccessV1Schema.parse(second);
                 else DeploymentDataPageSuccessV1Schema.parse(second);
                 statements.length = 0;
-                expect(await read(outsider.id)).toMatchObject({ ok: true, items: [], projectSources: [], nextCursor: expect.any(String) });
+                expect(await read(outsider.id)).toMatchObject({ ok: true, items: [], projectSources: [], nextCursor: null });
                 expect(dataStatements()).toHaveLength(1);
                 statements.length = 0;
                 expect(await read(outsider.id, first.nextCursor)).toMatchObject({ ok: false, error: 'deployment_invalid' });

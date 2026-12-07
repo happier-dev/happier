@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import type { DeploymentDomainPageInputV1, DeploymentDataPageInputV1, DeploymentDomainPageSuccessV1, DeploymentDataPageSuccessV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -8,6 +9,7 @@ import type { AccountStatus } from '@/storage/enums.generated';
 import type { Tx } from '@/storage/inTx';
 import { SERVER_IDENTITY_CACHE_KEY, projectCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { projectSourceAccessCaptureSql, resolveProjectSourceAccessFromCapture, type ProjectSourceAccessCapture } from '@/app/projects/sources/projectSourceReadCapture';
+import { resolveProjectSourceQueryScopeInTx } from '@/app/projects/sources/projectSourceQuery';
 import { resolveProjectSourcesAccessInTx, type ProjectSourceAccessResult } from '@/app/projects/sources/projectSourceService';
 import { artifactPageReadCaptureSql, materializeArtifactPageRead, type ArtifactPageReadCapture } from '@/app/artifacts/artifactPageReadCapture';
 import { projectArtifactSourceReadersFromFacts } from '@/app/artifacts/artifactSourceReaders';
@@ -44,7 +46,19 @@ async function capturePostgresPage(tx: Tx, actorAccountId: string, input: Input,
     const domain = kind === 'domains' ? sql`to_jsonb(d) || jsonb_build_object(
         'createdAt', EXTRACT(EPOCH FROM d."createdAt") * 1000, 'updatedAt', EXTRACT(EPOCH FROM d."updatedAt") * 1000,
         'deletedAt', EXTRACT(EPOCH FROM d."deletedAt") * 1000, 'observedAt', EXTRACT(EPOCH FROM d."observedAt") * 1000)` : sql`NULL::jsonb`;
-    const rows = await tx.$queryRaw<Capture[]>(sql`WITH page AS MATERIALIZED (
+    const rows = await tx.$queryRaw<Capture[]>(sql`WITH actor_teams AS MATERIALIZED (
+        SELECT m."teamId" FROM "TeamMembership" m
+        JOIN "Team" t ON t."id" = m."teamId"
+        JOIN "Account" a ON a."id" = m."accountId"
+        WHERE m."accountId" = ${actorAccountId} AND m."status" = 'active'
+            AND a."status" = 'active' AND t."archivedAt" IS NULL
+    ), actor_groups AS MATERIALIZED (
+        SELECT g."teamId", g."teamGroupId" FROM "TeamGroupMembership" g
+        JOIN "TeamMembership" m ON m."id" = g."teamMembershipId" AND m."teamId" = g."teamId"
+        JOIN actor_teams at ON at."teamId" = g."teamId"
+        JOIN "TeamGroup" tg ON tg."id" = g."teamGroupId" AND tg."teamId" = g."teamId"
+        WHERE m."accountId" = ${actorAccountId} AND m."status" = 'active' AND tg."archivedAt" IS NULL
+    ), page AS MATERIALIZED (
         SELECT ${key} AS key, e."projectSourceId", e."contentArtifactId" AS "environmentArtifactId",
             ${kind === 'domains' ? sql`d."contentArtifactId"` : sql`NULL::text`} AS "domainArtifactId",
             to_jsonb(e) || jsonb_build_object(
@@ -56,8 +70,18 @@ async function capturePostgresPage(tx: Tx, actorAccountId: string, input: Input,
                 'previewCompanionOfEnvironment', (SELECT jsonb_build_object('previewTemplateEnvironmentId', parent."previewTemplateEnvironmentId")
                     FROM "DeploymentEnvironment" parent WHERE parent."id" = e."previewCompanionOfEnvironmentId")) AS environment,
             ${domain} AS domain
-        FROM "DeploymentEnvironment" e ${kind === 'domains' ? sql`JOIN "DeploymentDomain" d ON d."environmentId" = e."id"` : sql``}
+        FROM "DeploymentEnvironment" e
+        JOIN "ProjectSource" s ON s."id" = e."projectSourceId"
+        ${kind === 'domains' ? sql`JOIN "DeploymentDomain" d ON d."environmentId" = e."id"` : sql``}
         WHERE e."deletedAt" IS NULL ${kind === 'domains' ? sql`AND d."deletedAt" IS NULL` : sql``}
+            AND (
+                (s."owner" IS NULL AND s."createdByAccountId" = ${actorAccountId})
+                OR s."owner" @> jsonb_build_object('kind', 'account', 'accountId', ${actorAccountId})
+                OR s."audience" @> jsonb_build_array(jsonb_build_object('principal', jsonb_build_object('kind', 'account', 'accountId', ${actorAccountId})))
+                OR EXISTS (SELECT 1 FROM actor_teams t WHERE s."owner" @> jsonb_build_object('kind', 'team', 'teamId', t."teamId")
+                    OR s."audience" @> jsonb_build_array(jsonb_build_object('principal', jsonb_build_object('kind', 'team', 'teamId', t."teamId"))))
+                OR EXISTS (SELECT 1 FROM actor_groups g WHERE s."audience" @> jsonb_build_array(jsonb_build_object('principal', jsonb_build_object('kind', 'group', 'teamId', g."teamId", 'groupId', g."teamGroupId"))))
+            )
             ${input.projectSourceId ? sql`AND e."projectSourceId" = ${input.projectSourceId}` : sql``}
             ${domainIds ? sql`AND d."id" = ANY(${domainIds}::text[])` : sql``}
             ${cursor ? sql`AND ${key} > ${cursor}` : sql``}
@@ -80,40 +104,63 @@ async function capturePostgresPage(tx: Tx, actorAccountId: string, input: Input,
     return { capture, candidates };
 }
 
-async function capturePortablePage(tx: Tx, input: Input, kind: Kind, cursor: string | undefined, limit: number) {
+async function capturePortablePage(
+    tx: Tx,
+    input: Input,
+    kind: Kind,
+    cursor: string | undefined,
+    limit: number,
+    dialect: 'sqlite' | 'mysql',
+    sourceScopeWhere: Prisma.Sql,
+): Promise<Candidate[]> {
     const include = { principals: deploymentEnvironmentPrincipalSelect,
         previewCompanionOfEnvironment: { select: { previewTemplateEnvironmentId: true } } } as const;
-    const environmentWhere = { deletedAt: null, ...(input.projectSourceId ? { projectSourceId: input.projectSourceId } : {}) };
+    const identifiers = (fragment: string) => prismaRuntime.raw(dialect === 'mysql' ? fragment.replaceAll('"', '`') : fragment);
+    const sourceFilter = input.projectSourceId ? prismaRuntime.sql`AND ${identifiers('e."projectSourceId"')} = ${input.projectSourceId}` : prismaRuntime.empty;
     const domainIds = kind === 'domains' && 'domainIds' in input && input.domainIds !== undefined ? [...new Set(input.domainIds)] : undefined;
-    let candidates: Candidate[];
+    let ids: string[];
     if (kind === 'domains' && domainIds !== undefined) {
-        if (domainIds.length === 0) {
-            candidates = [];
-        } else {
-            const merged: Candidate[] = [];
-            for (const chunk of portableQueryChunks({ values: domainIds, bindingsPerValue: 1, fixedBindings: 6 })) {
-                const rows = await tx.deploymentDomain.findMany({
-                    where: { deletedAt: null, environment: environmentWhere,
-                        id: { in: [...chunk], ...(cursor ? { gt: cursor } : {}) } },
-                    include: { environment: { include } }, orderBy: { id: 'asc' }, take: limit + 1,
-                });
-                for (const row of rows) {
-                    merged.push({ key: row.id, environment: row.environment, domain: row, environmentArtifact: null, domainArtifact: null });
-                }
-            }
-            merged.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-            candidates = merged.slice(0, limit + 1);
+        if (domainIds.length === 0) return [];
+        const merged: string[] = [];
+        for (const chunk of portableQueryChunks({ values: domainIds, bindingsPerValue: 1, fixedBindings: sourceScopeWhere.values.length + 6 })) {
+            const rows = await tx.$queryRaw<Array<{ id: string }>>(prismaRuntime.sql`
+                ${identifiers('SELECT d."id" AS id FROM "DeploymentDomain" d JOIN "DeploymentEnvironment" e ON e."id" = d."environmentId" JOIN "ProjectSource" s ON s."id" = e."projectSourceId" WHERE d."deletedAt" IS NULL AND e."deletedAt" IS NULL AND ')}
+                ${sourceScopeWhere}
+                ${sourceFilter}
+                ${identifiers(' AND d."id" IN (')}${prismaRuntime.join([...chunk])})
+                ${cursor ? prismaRuntime.sql`AND ${identifiers('d."id"')} > ${cursor}` : prismaRuntime.empty}
+                ${identifiers(' ORDER BY d."id" ASC LIMIT ')}${limit + 1}
+            `);
+            for (const row of rows) merged.push(row.id);
         }
+        merged.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+        ids = merged.slice(0, limit + 1);
     } else if (kind === 'domains') {
-        candidates = (await tx.deploymentDomain.findMany({ where: { deletedAt: null, environment: environmentWhere,
-            ...(cursor ? { id: { gt: cursor } } : {}) }, include: { environment: { include } }, orderBy: { id: 'asc' }, take: limit + 1 }))
-            .map(row => ({ key: row.id, environment: row.environment, domain: row, environmentArtifact: null, domainArtifact: null }));
+        const rows = await tx.$queryRaw<Array<{ id: string }>>(prismaRuntime.sql`
+            ${identifiers('SELECT d."id" AS id FROM "DeploymentDomain" d JOIN "DeploymentEnvironment" e ON e."id" = d."environmentId" JOIN "ProjectSource" s ON s."id" = e."projectSourceId" WHERE d."deletedAt" IS NULL AND e."deletedAt" IS NULL AND ')}
+            ${sourceScopeWhere}
+            ${sourceFilter}
+            ${cursor ? prismaRuntime.sql`AND ${identifiers('d."id"')} > ${cursor}` : prismaRuntime.empty}
+            ${identifiers(' ORDER BY d."id" ASC LIMIT ')}${limit + 1}
+        `);
+        ids = rows.map(row => row.id);
     } else {
-        candidates = (await tx.deploymentEnvironment.findMany({ where: { ...environmentWhere, ...(cursor ? { id: { gt: cursor } } : {}) },
-            include, orderBy: { id: 'asc' }, take: limit + 1 }))
-            .map(row => ({ key: row.id, environment: row, domain: null, environmentArtifact: null, domainArtifact: null }));
+        const rows = await tx.$queryRaw<Array<{ id: string }>>(prismaRuntime.sql`
+            ${identifiers('SELECT e."id" AS id FROM "DeploymentEnvironment" e JOIN "ProjectSource" s ON s."id" = e."projectSourceId" WHERE e."deletedAt" IS NULL AND ')}
+            ${sourceScopeWhere}
+            ${sourceFilter}
+            ${cursor ? prismaRuntime.sql`AND ${identifiers('e."id"')} > ${cursor}` : prismaRuntime.empty}
+            ${identifiers(' ORDER BY e."id" ASC LIMIT ')}${limit + 1}
+        `);
+        ids = rows.map(row => row.id);
     }
-    return { candidates, serverIdentity: (await tx.simpleCache.findUnique({ where: { key: SERVER_IDENTITY_CACHE_KEY }, select: { value: true } }))?.value ?? null };
+    if (ids.length === 0) return [];
+    if (kind === 'domains') {
+        return (await tx.deploymentDomain.findMany({ where: { id: { in: ids } }, include: { environment: { include } }, orderBy: { id: 'asc' } }))
+            .map(row => ({ key: row.id, environment: row.environment, domain: row, environmentArtifact: null, domainArtifact: null }));
+    }
+    return (await tx.deploymentEnvironment.findMany({ where: { id: { in: ids } }, include, orderBy: { id: 'asc' } }))
+        .map(row => ({ key: row.id, environment: row, domain: null, environmentArtifact: null, domainArtifact: null }));
 }
 
 function listAccountPage(tx: Tx, actorAccountId: string, input: Input, kind: 'domains', authentication: DeploymentAuthentication): Promise<DeploymentDomainPageSuccessV1 | DeploymentFailure>;
@@ -126,8 +173,24 @@ async function listAccountPage(tx: Tx, actorAccountId: string, input: Input, kin
         cursor = openDeploymentReadCursor(actorAccountId, cursorInput);
     } catch { return refuseDeploymentReadCursor(); }
     const limit = Math.min(input.limit ?? ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ARTIFACT_LIST_PAGE_MAX_ITEMS_V1);
-    const postgres = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'postgres';
+    const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
+    const postgres = dialect === 'postgres';
     const scopedDomains = kind === 'domains' && 'domainIds' in input && input.domainIds !== undefined;
+    let portableServerIdentity: string | null = null;
+    let portableScopeWhere: Prisma.Sql | null = null;
+    if (!postgres) {
+        const cachedIdentity = (await tx.simpleCache.findUnique({ where: { key: SERVER_IDENTITY_CACHE_KEY }, select: { value: true } }))?.value ?? null;
+        portableServerIdentity = projectCurrentServerIdentityId(cachedIdentity);
+        if (portableServerIdentity !== input.serverId) return deploymentFailure('deployment_unavailable', {
+            phase: 'deployment.account.page.server', causeKind: 'server_mismatch',
+        });
+        const scope = await resolveProjectSourceQueryScopeInTx(tx, { actorAccountId, authentication, includeDeleted: true });
+        if (!scope.ok) {
+            const empty = { artifacts: [], projectSources: [], nextCursor: null, coverage: 'complete' as const };
+            return kind === 'domains' ? { ok: true as const, items: [], ...empty } : { ok: true as const, items: [], ...empty };
+        }
+        portableScopeWhere = scope.where;
+    }
     const readWindow = async (windowCursor: string | undefined) => {
         if (postgres) {
             const result = await capturePostgresPage(tx, actorAccountId, input, kind, windowCursor, limit, authentication);
@@ -138,11 +201,14 @@ async function listAccountPage(tx: Tx, actorAccountId: string, input: Input, kin
                 actorStatus: (result.capture.sources.actor?.status ?? 'disabled') as AccountStatus,
             };
         }
-        const result = await capturePortablePage(tx, input, kind, windowCursor, limit);
+        const candidates = await capturePortablePage(tx, input, kind, windowCursor, limit, dialect, portableScopeWhere!);
+        const sourceIds = [...new Set(candidates.map(row => row.environment.projectSourceId))];
         return {
-            candidates: result.candidates,
-            serverIdentity: projectCurrentServerIdentityId(result.serverIdentity),
-            sources: await resolveProjectSourcesAccessInTx(tx, actorAccountId, [...new Set(result.candidates.map(row => row.environment.projectSourceId))], authentication, { includeDeleted: true }),
+            candidates,
+            serverIdentity: portableServerIdentity,
+            sources: sourceIds.length
+                ? await resolveProjectSourcesAccessInTx(tx, actorAccountId, sourceIds, authentication, { includeDeleted: true })
+                : new Map<string, ProjectSourceAccessResult>(),
             actorStatus: 'active' as AccountStatus, // Portable reads below acquire the caller through the incumbent Artifact owner.
         };
     };
@@ -211,7 +277,7 @@ async function listAccountPage(tx: Tx, actorAccountId: string, input: Input, kin
         });
         nextCursorKey = window.candidates.length > limit ? window.candidates[limit - 1]!.key : null;
     }
-    const portableReads = postgres ? null : await readArtifactsForCallerInTx(tx, actorAccountId,
+    const portableReads = postgres || pageRows.length === 0 ? null : await readArtifactsForCallerInTx(tx, actorAccountId,
         pageRows.flatMap(({ selected }) => selected.map(item => item.reference.contentArtifactId)));
     const portableFailures = portableReads ? await admitDeploymentStoredContentReadsInTx(tx, portableReads,
         pageRows.flatMap(({ admission, selected }) => selected.map(item => ({
