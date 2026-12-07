@@ -4,6 +4,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { useSessionAgentCatalogIdentity } from '@/agents/registry/useSessionAgentCatalogIdentity';
 import { AgentCatalogIdentityIcon } from '@/agents/presentation/AgentCatalogIdentityIcon';
 import { Icon } from '@/components/ui/icons/Icon';
+import { useSessionListSurfaceDataActiveSignal } from '@/components/sessions/shell/surface/sessionListSurfaceDataActive';
 
 /**
  * Session-chrome adapter onto the canonical machine-scoped Agent catalog. A Session whose Agent is not
@@ -19,10 +20,12 @@ export const SessionAgentCatalogIdentityIcon = React.memo(function SessionAgentC
     testID?: string;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
+    const gate = useSessionListSurfaceDataActiveSignal();
     const { entry, current } = useSessionAgentCatalogIdentity({
         agentId: props.agentId,
         machineId: props.machineId,
         serverId: props.serverId,
+        gate,
     });
 
     if (props.agentId.trim().length === 0) {

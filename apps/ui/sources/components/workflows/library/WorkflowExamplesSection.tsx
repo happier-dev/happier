@@ -5,6 +5,8 @@ import { Collection, useHappierCollection, type CollectionAnatomy } from '@happi
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { workflowStarterRequiresSession, type WorkflowStarterExampleSelection, type WorkflowStarterSessionTarget, type WorkflowStarterExampleKeyV1, type WorkflowStarterExampleV1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { countWorkflowStepsV1 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import type { WorkflowBlock, WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -302,6 +304,35 @@ const EXAMPLE_CARD_MIN_WIDTH_PX = 320;
 const passThroughScroller = (children: React.ReactNode) => children;
 const readExampleKey = (example: WorkflowStarterExampleV1) => example.key;
 
+function findFirstStructureBlockInList(
+    blocks: readonly WorkflowBlock[] | undefined,
+): Extract<WorkflowBlock, { kind: 'parallel' | 'loop' | 'if' }> | null {
+    if (!blocks) return null;
+    for (const block of blocks) {
+        if (block.kind === 'parallel' || block.kind === 'loop' || block.kind === 'if') {
+            return block;
+        }
+        if (block.kind === 'group') {
+            const nested = findFirstStructureBlockInList(block.body) ?? findFirstStructureBlockInList(block.always);
+            if (nested) return nested;
+        } else {
+            const nested = findFirstStructureBlockInList(block.onFailure?.steps);
+            if (nested) return nested;
+        }
+    }
+    return null;
+}
+
+function resolveCompactExampleStructureShape(definition: WorkflowDefinitionV1): string | undefined {
+    const structure = findFirstStructureBlockInList(definition.blocks)
+        ?? findFirstStructureBlockInList(definition.onRunFailure)
+        ?? findFirstStructureBlockInList(definition.alwaysAtEnd);
+    if (!structure) return undefined;
+    return structure.kind === 'parallel'
+        ? t('workflows.editor.addParallel')
+        : workflowBlockReferenceLabel(structure);
+}
+
 /**
  * The examples as the one Collection card (DESIGN.md → "Happier has one card"): what each does, its **Use this** in
  * the right slot, the thing itself as the small map, and the one fact that sizes it at the foot. Pressing the card
@@ -322,10 +353,12 @@ function ExampleCards(props: Readonly<{
     const { theme } = useUnistyles();
     const language = getPreferredLanguage();
     const projections = React.useMemo(() => {
+        // Compact cards draw no flow map: skip full DAG layout (projectWorkMapV1) on sheet/picker open.
+        if (compact) return null;
         const nodeLabels = Object.fromEntries(Object.keys(en.workflows.examples.nodes).map(key => [key,
             t(`workflows.examples.nodes.${key as keyof typeof en.workflows.examples.nodes}`)]));
         return new Map(examples.map(example => [example.key, projectWorkflowFlow(example.definition, {}, nodeLabels)]));
-    }, [examples, language]);
+    }, [compact, examples, language]);
     const onOpenChange = React.useCallback((key: string | null) => {
         const example = examples.find(candidate => candidate.key === key);
         if (example) choose(example);
@@ -347,12 +380,16 @@ function ExampleCards(props: Readonly<{
                 : <RoundButton testID={`workflow-examples:${example.key}:use`} size="small" display="secondary"
                     title={t('workflows.examples.use')} accessibilityLabel={`${t('workflows.examples.use')}: ${tLoose(example.titleKey)}`} onPress={() => choose(example)} />),
             facts: (example) => {
-                const structure = projections.get(example.key)?.nodes.find(node => node.kind === 'parallel' || node.kind === 'loop' || node.kind === 'if');
-                const shape = structure?.kind === 'parallel' ? t('workflows.editor.addParallel') : structure?.label;
+                const shape = projections
+                    ? (() => {
+                        const structure = projections.get(example.key)?.nodes.find(node => node.kind === 'parallel' || node.kind === 'loop' || node.kind === 'if');
+                        return structure?.kind === 'parallel' ? t('workflows.editor.addParallel') : structure?.label;
+                    })()
+                    : resolveCompactExampleStructureShape(example.definition);
                 return <Text style={styles.meta}>{[t('workflows.examples.stepCount', { count: countWorkflowStepsV1(example.definition.blocks) }), shape].filter(Boolean).join(' · ')}</Text>;
             },
             ...(compact ? {} : { body: { render: (example: WorkflowStarterExampleV1) => {
-                const projection = projections.get(example.key);
+                const projection = projections?.get(example.key);
                 return projection ? <View testID={`workflow-examples:${example.key}:preview`} style={styles.preview}>
                     {/* The one map at its small size (lab nav-N3 `uwMap(…, { sm: true })`): one-line labels on
                         the card's own paper, so a short example leaves quiet space, not an empty well (DESIGN-7 P5). */}

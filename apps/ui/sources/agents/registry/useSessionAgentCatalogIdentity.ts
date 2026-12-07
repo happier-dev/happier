@@ -10,6 +10,7 @@ import { getAcpCatalogSnapshot, subscribeAcpCatalogSnapshots } from '@/sync/stor
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
+import { ALWAYS_ACTIVE, useActiveGatedExternalStore, type ActiveSignal } from '@/utils/react/activeGatedExternalStore';
 const NO_MACHINES: readonly Readonly<{ machineId: string; agentIds: readonly string[] }>[] = Object.freeze([]);
 const EMPTY_INVENTORY_KEYS: readonly string[] = Object.freeze([]);
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
@@ -39,8 +40,15 @@ export function useAgentCatalogIdentities(input: Readonly<{
     serverId: string | null;
     /** Aggregate reach words retain the Machines that supplied their concrete inventory. */
     machines?: readonly Readonly<{ machineId: string; agentIds: readonly string[] }>[];
+    /** Surface data demand: while inactive, mounted rows keep their painted mark with 0 live subscriptions. */
+    gate?: ActiveSignal;
 }>): readonly SessionAgentCatalogIdentity[] {
-    const projection = useDaemonMergedProjectionSummary(input);
+    const gate = input.gate ?? ALWAYS_ACTIVE;
+    const projection = useDaemonMergedProjectionSummary({
+        machineId: input.machineId,
+        serverId: input.serverId,
+        gate,
+    });
     const key = input.agentIds.join('\u0000');
     // The selected value may be a persisted target key; resolve just those identities.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -69,15 +77,15 @@ export function useAgentCatalogIdentities(input: Readonly<{
         const disposers = inventoryKeys.map(inventoryKey => machineAgentInventoryStore.subscribe(inventoryKey, listener));
         return () => { for (const dispose of disposers) dispose(); };
     }, [inventoryKeys]);
-    const installedDefinitions = React.useSyncExternalStore(
+    const installedDefinitions = useActiveGatedExternalStore(
+        gate,
         inventoryKeys.length > 0 ? subscribeInventory : NOOP_SUBSCRIBE,
-        inventoryKeys.length > 0 ? readInventory : READ_EMPTY_STRING_SET,
         inventoryKeys.length > 0 ? readInventory : READ_EMPTY_STRING_SET,
     );
     const readAcp = React.useCallback(() => getAcpCatalogSnapshot(scope), [scope]);
-    const acp = React.useSyncExternalStore(
+    const acp = useActiveGatedExternalStore(
+        gate,
         scope !== null ? subscribeAcpCatalogSnapshots : NOOP_SUBSCRIBE,
-        scope !== null ? readAcp : READ_NULL_ACP,
         scope !== null ? readAcp : READ_NULL_ACP,
     );
     return React.useMemo(() => agentIds.flatMap((agentId): SessionAgentCatalogIdentity[] => {
@@ -107,9 +115,15 @@ export function useSessionAgentCatalogIdentity(input: Readonly<{
     agentId: string;
     machineId: string | null;
     serverId: string | null;
+    gate?: ActiveSignal;
 }>): SessionAgentCatalogIdentity {
     const agentIds = React.useMemo(() => [input.agentId], [input.agentId]);
-    const identities = useAgentCatalogIdentities({ agentIds, machineId: input.machineId, serverId: input.serverId });
+    const identities = useAgentCatalogIdentities({
+        agentIds,
+        machineId: input.machineId,
+        serverId: input.serverId,
+        gate: input.gate,
+    });
     const identity = identities.find(candidate => isBuiltInBackendId(candidate.entry.agentId));
     // Session chrome without a configured target keeps a neutral contribution mark; it never picks an arbitrary instance.
     return React.useMemo(() => identity ?? ({ entry: resolveAgentCatalogProjection(input.agentId, { enabledAgentIds: [] }),

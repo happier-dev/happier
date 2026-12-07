@@ -147,10 +147,8 @@ export function buildBackendTargetKeyV2(target: BackendTargetRefV2 | AgentExecut
   // undefined, constructing discarded strict-JSON and Protocol errors.
   if (target?.kind === 'agent') {
     const parsedAgentTarget = AgentExecutionTargetV1Schema.parse(target);
-    return BackendTargetKeyV2Schema.parse(
-      `agent:${buildQualifiedPluginContributionKey(parsedAgentTarget.identity)}${parsedAgentTarget.definitionId === undefined
-        ? '' : `:definition:${encodeURIComponent(parsedAgentTarget.definitionId)}`}`,
-    );
+    return `agent:${buildQualifiedPluginContributionKey(parsedAgentTarget.identity)}${parsedAgentTarget.definitionId === undefined
+      ? '' : `:definition:${encodeURIComponent(parsedAgentTarget.definitionId)}`}` as BackendTargetKeyV2;
   }
   const parsedTarget = BackendTargetRefV2Schema.parse(target);
   if (parsedTarget.configuredBackendId) {
@@ -161,12 +159,10 @@ export function buildBackendTargetKeyV2(target: BackendTargetRefV2 | AgentExecut
     const identity = resolveBundledAgentIdentityV1(parsedTarget.backendId)
       ?? parseQualifiedPluginContributionKey(parsedTarget.backendId);
     if (identity) {
-      return BackendTargetKeyV2Schema.parse(
-        `agent:${buildQualifiedPluginContributionKey(identity)}`,
-      );
+      return `agent:${buildQualifiedPluginContributionKey(identity)}` as BackendTargetKeyV2;
     }
   }
-  return BackendTargetKeyV2Schema.parse(`backend:${parsedTarget.backendId}`);
+  return `backend:${parsedTarget.backendId}` as BackendTargetKeyV2;
 }
 
 export function parseBackendTargetKeyV2(key: string): PersistedBackendTargetRefV2 {

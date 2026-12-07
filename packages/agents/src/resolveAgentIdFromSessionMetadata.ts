@@ -10,7 +10,7 @@ import { resolveCanonicalAgentIdFromFlavor } from './resolveAgentIdFromFlavor.js
 import { AgentExecutionTargetV1Schema, isCustomAcpAgentContributionIdentityV1, type AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
-import { agentRoutingIdAddressesContributionIdentityV1, buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey, PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
+import { agentRoutingIdAddressesContributionIdentityV1, buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES, isBundledAgentId } from './generated/agentIds.js';
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -24,14 +24,24 @@ function hasNonEmptyStringField(metadata: Record<string, unknown>, key: string):
   return raw.trim().length > 0;
 }
 
+const BUNDLED_AGENT_ID_BY_CONTRIBUTION_KEY: ReadonlyMap<string, BundledAgentId> = new Map(
+  AGENT_IDS.map((agentId) => {
+    const bundled = BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agentId];
+    return [`${bundled.pluginId}\0${bundled.localId}`, agentId] as const;
+  }),
+);
+
 /** Exact generated identity; a coincident local id never selects a bundled Agent. */
 export function resolveBundledAgentIdFromContributionIdentity(identity: unknown): BundledAgentId | null {
-  const parsed = PluginContributionIdentityV1Schema.safeParse(identity);
-  if (!parsed.success) return null;
-  return AGENT_IDS.find(agentId => {
-    const bundled = BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agentId];
-    return bundled.pluginId === parsed.data.pluginId && bundled.localId === parsed.data.localId;
-  }) ?? null;
+  if (!identity || typeof identity !== 'object' || Array.isArray(identity)) return null;
+  const record = identity as Record<string, unknown>;
+  if (!Object.hasOwn(record, 'pluginId') || !Object.hasOwn(record, 'localId')) return null;
+  const { pluginId, localId } = record;
+  if (typeof pluginId !== 'string' || typeof localId !== 'string') return null;
+  const matched = BUNDLED_AGENT_ID_BY_CONTRIBUTION_KEY.get(`${pluginId}\0${localId}`);
+  if (!matched) return null;
+  // Preserve PluginContributionIdentityV1Schema closed-object contract without re-running Zod on every lookup.
+  return Object.keys(record).length === 2 ? matched : null;
 }
 
 /** Normalize the qualified spelling of a bundled Agent for comparison with its host routing id. */

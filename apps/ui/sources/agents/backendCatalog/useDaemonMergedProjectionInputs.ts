@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
+import { ALWAYS_ACTIVE, useActiveGatedExternalStore, type ActiveSignal } from '@/utils/react/activeGatedExternalStore';
 import { useSetting } from '@/sync/domains/state/storage';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
@@ -50,8 +51,10 @@ function normalizeKeyPart(value: string | null | undefined): string {
 export function useDaemonMergedProjectionSummary(params: Readonly<{
     machineId: string | null | undefined;
     serverId?: string | null;
+    gate?: ActiveSignal;
 }>): DaemonMergedProjectionSummary {
     useSetting('preferredLanguage');
+    const gate = params.gate ?? ALWAYS_ACTIVE;
     const machineId = normalizeKeyPart(params.machineId);
     const serverId = normalizeKeyPart(params.serverId);
     const active = useActiveServerSnapshot(!serverId);
@@ -59,7 +62,7 @@ export function useDaemonMergedProjectionSummary(params: Readonly<{
     const profilesGeneration = useServerProfilesGeneration();
     const reader = React.useMemo(() => captureDaemonMergedProjectionReader({ machineId, serverId: effectiveServerId }),
         [effectiveServerId, machineId, profilesGeneration]);
-    return React.useSyncExternalStore(reader.subscribeSummary, reader.readSummary, reader.readSummary);
+    return useActiveGatedExternalStore(gate, reader.subscribeSummary, reader.readSummary);
 }
 
 export function useDaemonMergedProjectionInputs(params: Readonly<{

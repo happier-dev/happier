@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import { useActiveGatedExternalStore } from '@/utils/react/activeGatedExternalStore';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 
@@ -7,6 +8,7 @@ import { CollectionRowOrder } from '@/components/ui/lists/collection/CollectionL
 import { useCollectionListExtensions, type CollectionListExtensions } from '@/components/ui/lists/collection/useCollectionListExtensions';
 
 import { SessionListHeaderItem } from './sessionListHeaderItem';
+import { useSessionListSurfaceDataActiveSignal } from './surface/sessionListSurfaceDataActive';
 import type { SessionListProjectHeaderViewModelState } from './sessionListProjectHeaderViewModels';
 import {
     SessionListRowViewModelBoundary,
@@ -99,6 +101,7 @@ function useSessionListRowFactsSource(): SessionListRowFactsSource {
 /** One reader's selection of the facts; it renders only when `equal` says the selection changed. */
 function useSessionListRowFactsSelection<T>(select: (facts: SessionListRowFactsWithExtensions) => T, equal: (left: T, right: T) => boolean): T {
     const source = useSessionListRowFactsSource();
+    const gate = useSessionListSurfaceDataActiveSignal();
     const last = React.useRef<{ value: T } | null>(null);
     const getSnapshot = () => {
         const next = select(source.get());
@@ -106,7 +109,7 @@ function useSessionListRowFactsSelection<T>(select: (facts: SessionListRowFactsW
         last.current = { value: next };
         return next;
     };
-    return React.useSyncExternalStore(source.subscribe, getSnapshot, getSnapshot);
+    return useActiveGatedExternalStore(gate, source.subscribe, getSnapshot);
 }
 
 function areShallowEqual<T extends Readonly<Record<string, unknown>>>(left: T, right: T): boolean {

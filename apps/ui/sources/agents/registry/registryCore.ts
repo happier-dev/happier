@@ -270,12 +270,17 @@ export function getAgentCore(id: AgentId): AgentCoreConfig | null {
     return (CANONICAL_AGENTS_CORE as Partial<Record<AgentId, AgentCoreConfig>>)[id] ?? null;
 }
 
+const BUNDLED_AGENT_DECLARATION_BY_ID: ReadonlyMap<BundledAgentId, BundledAgentDeclaration> = new Map(
+    Object.values(BUNDLED_CANONICAL_AGENT_DECLARATIONS).flatMap((declaration) => {
+        const bundledId = resolveBundledAgentIdFromContributionIdentity(declaration.identity);
+        return bundledId ? [[bundledId, declaration] as const] : [];
+    }),
+);
+
 export function getBundledAgentDeclaration(id: AgentId): BundledAgentDeclaration | null {
     const bundledId = resolveAgentIdFromFlavor(id);
     if (!bundledId) return null;
-    return Object.values(BUNDLED_CANONICAL_AGENT_DECLARATIONS).find(
-        (declaration) => resolveBundledAgentIdFromContributionIdentity(declaration.identity) === bundledId,
-    ) ?? null;
+    return BUNDLED_AGENT_DECLARATION_BY_ID.get(bundledId) ?? null;
 }
 
 export function getAllAgentProviderOwnedEnvironmentKeys(
