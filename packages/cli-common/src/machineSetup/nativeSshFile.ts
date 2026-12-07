@@ -64,13 +64,33 @@ async function effective(run: NativeRun, mainPath: string, context: NativeSshCon
     return ssh(run, connectionTestArgs(mainPath, context));
 }
 
+const SSH_PROBE_CONCURRENCY = 8;
+
+async function mapBounded<T, R>(items: readonly T[], limit: number, worker: (item: T) => Promise<R>): Promise<R[]> {
+    if (items.length === 0) return [];
+    const results = new Array<R>(items.length);
+    let next = 0;
+    const count = Math.min(limit, items.length);
+    await Promise.all(Array.from({ length: count }, async () => {
+        for (;;) {
+            const index = next++;
+            if (index >= items.length) return;
+            results[index] = await worker(items[index]!);
+        }
+    }));
+    return results;
+}
+
 function parseEffectiveSshPolicy(output: string) {
     const actual = new Map<string, string[]>();
     for (const line of output.trim().split('\n')) {
         const separator = line.indexOf(' ');
         if (separator < 1) continue;
         const key = line.slice(0, separator).toLowerCase();
-        actual.set(key, [...(actual.get(key) ?? []), line.slice(separator + 1).trim()]);
+        const existing = actual.get(key);
+        const value = line.slice(separator + 1).trim();
+        if (existing) existing.push(value);
+        else actual.set(key, [value]);
     }
     return actual;
 }
@@ -149,10 +169,27 @@ export async function validateNativeSshFile(input: Readonly<{
     try {
         const main = await candidateMain({ ...input, mainPath, staging });
         await ssh(input.run, ['-t', '-f', main]);
-        for (const context of input.probe.contexts) {
-            const output = await effective(input.run, main, context);
+        const probes = input.probe.contexts.flatMap((context, contextIndex) => (
+            context.expected === undefined
+                ? [
+                    { contextIndex, kind: 'candidate' as const, configPath: main, context },
+                    { contextIndex, kind: 'baseline' as const, configPath: mainPath, context },
+                ]
+                : [{ contextIndex, kind: 'candidate' as const, configPath: main, context }]
+        ));
+        const outputs = await mapBounded(probes, SSH_PROBE_CONCURRENCY, probe =>
+            effective(input.run, probe.configPath, probe.context));
+        const candidateByIndex = new Map<number, string>();
+        const baselineByIndex = new Map<number, string>();
+        probes.forEach((probe, idx) => {
+            if (probe.kind === 'candidate') candidateByIndex.set(probe.contextIndex, outputs[idx]!);
+            else baselineByIndex.set(probe.contextIndex, outputs[idx]!);
+        });
+        for (let contextIndex = 0; contextIndex < input.probe.contexts.length; contextIndex++) {
+            const context = input.probe.contexts[contextIndex]!;
+            const output = candidateByIndex.get(contextIndex)!;
             if (context.expected === undefined) {
-                if (output !== await effective(input.run, mainPath, context)) throw new MachineSetupEffectError('foreign_effect_conflict');
+                if (output !== baselineByIndex.get(contextIndex)) throw new MachineSetupEffectError('foreign_effect_conflict');
             } else if (!satisfies(output, context.expected)) {
                 throw new MachineSetupEffectError('foreign_effect_conflict');
             }
@@ -170,11 +207,11 @@ export async function probeNativeSshFile(probe: NativeSshProbe, run: NativeRun, 
     Promise<Readonly<{ satisfied: boolean; hostKeyEvidence?: MachineSetupSshHostKeyEvidenceV1 }>> {
     const mainPath = options.mainPath ?? mainConfiguration;
     await ssh(run, ['-t', '-f', mainPath]);
-    let configuration: string | undefined;
-    for (const context of probe.contexts) {
-        const output = await effective(run, mainPath, context);
-        configuration ??= output;
-        if (context.expected !== undefined && !satisfies(output, context.expected)) return { satisfied: false };
+    const outputs = await mapBounded(probe.contexts, SSH_PROBE_CONCURRENCY, context => effective(run, mainPath, context));
+    const configuration = outputs[0];
+    for (let index = 0; index < probe.contexts.length; index++) {
+        const context = probe.contexts[index]!;
+        if (context.expected !== undefined && !satisfies(outputs[index]!, context.expected)) return { satisfied: false };
     }
     if (!probe.publicHostKeyEvidence) return { satisfied: true };
     const paths = (configuration ?? '').split(/\r?\n/u).flatMap(line => {

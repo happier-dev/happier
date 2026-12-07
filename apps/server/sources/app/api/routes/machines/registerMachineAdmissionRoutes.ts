@@ -399,8 +399,19 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
                 || (workspaceSyncContext && !isDeepStrictEqual(workspaceSyncContext.machineAdmission, context))))) {
             return refuse('request_binding');
         }
-        const machine = await db.machine.findUnique({ where: { id: request.params.id },
-            select: { accountId: true, installationId: true, installationPublicKey: true } });
+        const reuseMachineAdmissionFacts = !isWorkspaceSyncChild && !purpose && !callerInputAuthorization;
+        const admissionFacts = reuseMachineAdmissionFacts
+            ? await db.machine.findUnique({
+                where: { id: request.params.id },
+                select: withMachineContentSelect({ ...buildMachineAdmissionFactsSelect(context.actorAccountId), installationPublicKey: true }),
+            }).then(decodeMachineStoredContent)
+            : undefined;
+        const machine = admissionFacts !== undefined
+            ? admissionFacts
+            : await db.machine.findUnique({
+                where: { id: request.params.id },
+                select: { accountId: true, installationId: true, installationPublicKey: true },
+            });
         if (!machine
             || machine.accountId !== request.userId
             || !machine.installationId
@@ -436,10 +447,14 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
             return resolveMachineAdmissionFromFactsInTx(tx, access.machine, {
                 ...operation, requiredRole: context.role, actionId: 'session.open',
             });
-        }) : verifiedSource?.sourceMachineAdmission ?? await resolveMachineAdmission({
-            ...operation,
-            ...(isWorkspaceSyncChild ? { requiredRole: 'use' as const } : { rpcMethod: operation.operationRpcMethod }),
-        });
+        }) : verifiedSource?.sourceMachineAdmission ?? (admissionFacts !== undefined
+            ? await resolveMachineAdmissionFromFactsInTx(db, admissionFacts, {
+                ...operation, rpcMethod: operation.operationRpcMethod,
+            })
+            : await resolveMachineAdmission({
+                ...operation,
+                ...(isWorkspaceSyncChild ? { requiredRole: 'use' as const } : { rpcMethod: operation.operationRpcMethod }),
+            }));
         if (!current) return refuse('session_binding');
         if (current.kind !== 'admitted' || !verifiedSource && (
             current.custodianAccountId !== context.custodianAccountId

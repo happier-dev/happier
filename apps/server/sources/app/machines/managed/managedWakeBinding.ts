@@ -1,5 +1,4 @@
-import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
-import type { Machine, Prisma } from '@prisma/client';
+import type { Prisma } from '@prisma/client';
 import type { MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { resolveManagedMachineRuntimeV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
@@ -17,7 +16,19 @@ import { ManagedMachineError, hasBoundManagedLifecycle, hasManagedProviderPowerA
     requireManagedControllerFromFacts, resolveManagedMachineRole, type StoredManagedMachine } from './managedRows';
 
 type WakeActor = Readonly<{ actorAccountId: string; machineId: string }>;
-type WakeMachine = Machine & { account: Prisma.AccountGetPayload<{ select: { status: true } }> };
+const WAKE_MACHINE_SELECT = {
+    id: true,
+    accountId: true,
+    kind: true,
+    installationId: true,
+    installationPublicKey: true,
+    active: true,
+    lastActiveAt: true,
+    revokedAt: true,
+    replacedByMachineId: true,
+    account: { select: { status: true } },
+} as const;
+type WakeMachine = Prisma.MachineGetPayload<{ select: typeof WAKE_MACHINE_SELECT }>;
 
 /** Ordinary Sends honor the wake preference; explicit power authority remains role-based. */
 export function hasManagedWakeAuthority(controllerRole: 'manage' | 'use' | null, wakeOnAcceptedMessage: boolean,
@@ -72,10 +83,14 @@ export async function readManagedWakeTargetBindingsInTx(tx: Tx, targets: readonl
     const machineIds = [...new Set([...guestIds, ...rows.flatMap(row => row.controllerMachineId ? [row.controllerMachineId] : [])])];
     const machines: WakeMachine[] = [];
     if (dialect === 'postgres') machines.push(...await tx.$queryRawUnsafe<WakeMachine[]>(
-        `SELECT m.*, jsonb_build_object('status', a."status") AS "account" FROM "Machine" m
-         JOIN "Account" a ON a."id" = m."accountId" WHERE m."id" = ANY($1::text[])`, machineIds).then(decodeMachineStoredContent));
+        `SELECT m."id", m."accountId", m."kind", m."installationId", m."installationPublicKey",
+                m."active", m."lastActiveAt", m."revokedAt", m."replacedByMachineId",
+                jsonb_build_object('status', a."status") AS "account"
+         FROM "Machine" m
+         JOIN "Account" a ON a."id" = m."accountId"
+         WHERE m."id" = ANY($1::text[])`, machineIds));
     else for (const ids of portableQueryChunks({ values: machineIds, bindingsPerValue: 1, fixedBindings: 2 })) {
-        machines.push(...await tx.machine.findMany({ where: { id: { in: [...ids] } }, include: { account: { select: { status: true } } } }).then(decodeMachineStoredContent));
+        machines.push(...await tx.machine.findMany({ where: { id: { in: [...ids] } }, select: WAKE_MACHINE_SELECT }));
     }
     const byMachine = new Map(machines.map(machine => [machine.id, machine]));
     const roles = await resolveEffectiveMachineAccessForMachinesInTx(tx, { machineIds,

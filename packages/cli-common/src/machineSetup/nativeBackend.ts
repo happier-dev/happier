@@ -14,7 +14,7 @@ import { activateNativeFile, removeNativeFile, assertProtectedNativeTarget, insp
     isMissingNativeFile as isMissing, type NativeFileState as FileState } from './nativeFileSafety.js';
 import { createNativeFirewallBackend } from './nativeFirewall.js';
 import { probeNativeSshFile, validateNativeSshFile } from './nativeSshFile.js';
-import { readNativeSecurityTargetFacts } from './nativeSecurityTargetFacts.js';
+import { createNativeSecurityTargetFactsReader } from './nativeSecurityTargetFacts.js';
 import { observeNativeFileProbe, renderNativeIniKeys, validateNativeFail2banFile } from './nativeFileFormats.js';
 
 export type MachineSetupNativeCommand = Readonly<{ executable: string; args: readonly string[]; signal?: AbortSignal; env?: Readonly<Record<string, string>>; inputBytes?: Uint8Array; discardOutput?: boolean }>;
@@ -277,8 +277,9 @@ export function createMachineSetupNativeBackend(options: Readonly<{
             ...(secret ? { protectedTarget: true as const } : {}) });
     };
     const sources = createNativePackageSourceBackend({ run, identity, inspectFile, activate });
+    const readSecurityTargetFacts = createNativeSecurityTargetFactsReader(run, options.platform);
     return {
-        readTargetFacts: facts => readNativeSecurityTargetFacts(run, options.platform, facts),
+        readTargetFacts: facts => readSecurityTargetFacts(facts),
         async onChange(service, action) {
             if ((options.platform ?? process.platform) !== 'linux') throw new MachineSetupEffectError('required_fact_unavailable');
             const result = await run('systemctl', [action, '--', service.unit], { LC_ALL: 'C' });

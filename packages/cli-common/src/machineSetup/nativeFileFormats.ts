@@ -9,13 +9,31 @@ type FileProbe = NonNullable<Extract<MachineRecipeStepV1, { kind: 'file' }>['pro
 type SecurityProbe = Extract<FileProbe, { kind: 'fail2ban' | 'audit' }>;
 const locale = { LC_ALL: 'C' };
 
+const PROBE_CONCURRENCY = 8;
+
+async function mapBounded<T, R>(items: readonly T[], limit: number, worker: (item: T) => Promise<R>): Promise<R[]> {
+    if (items.length === 0) return [];
+    const results = new Array<R>(items.length);
+    let next = 0;
+    const count = Math.min(limit, items.length);
+    await Promise.all(Array.from({ length: count }, async () => {
+        for (;;) {
+            const index = next++;
+            if (index >= items.length) return;
+            results[index] = await worker(items[index]!);
+        }
+    }));
+    return results;
+}
+
 /** Update owned options in place; leave the administrator's other INI data alone. */
 export function renderNativeIniKeys(existing: string, sections: Record<string, Record<string, string>>): string {
     const newline = existing.includes('\r\n') ? '\r\n' : '\n';
     const lines = existing.split(/\r?\n/);
     if (lines.at(-1) === '') lines.pop();
-    const remaining = new Map(Object.entries(sections).map(([section, keys]) =>
+    const lookup = new Map(Object.entries(sections).map(([section, keys]) =>
         [section, new Map(Object.entries(keys).map(([key, value]) => [key.toLowerCase(), { key, value }]))]));
+    const remaining = new Map([...lookup].map(([section, keys]) => [section, new Map(keys)]));
     const result: string[] = [];
     let current: string | undefined;
     const appendMissing = () => {
@@ -30,10 +48,9 @@ export function renderNativeIniKeys(existing: string, sections: Record<string, R
         if (section) { appendMissing(); current = section[1]!; }
         const option = /^\s*([^\s=:#;][^=:]*?)\s*[=:]/.exec(line);
         const key = option?.[1]?.trim().toLowerCase();
-        const requested = current === undefined || key === undefined ? undefined
-            : Object.entries(sections[current] ?? {}).find(([name]) => name.toLowerCase() === key);
+        const requested = current === undefined || key === undefined ? undefined : lookup.get(current)?.get(key);
         if (requested) {
-            result.push(`${requested[0]} = ${requested[1]}`);
+            result.push(`${requested.key} = ${requested.value}`);
             remaining.get(current!)?.delete(key!);
         } else result.push(line);
     }
@@ -87,9 +104,35 @@ function actionList(output: string, heading: string, empty: string): string[] | 
 }
 
 async function observeFail2ban(stepId: string, probe: Extract<SecurityProbe, { kind: 'fail2ban' }>, run: NativeRun) {
-    for (const [jail, desired] of Object.entries(probe.jails)) {
+    const jails = Object.entries(probe.jails);
+    if (jails.length === 0) return observation(stepId, 'satisfied');
+
+    type JailBaseTask = Readonly<{ jailIndex: number; jail: string; property: 'maxretry' | 'findtime' | 'bantime' | 'actions' }>;
+    const baseTasks: JailBaseTask[] = [];
+    for (let jailIndex = 0; jailIndex < jails.length; jailIndex++) {
+        const [jail, desired] = jails[jailIndex]!;
+        baseTasks.push(
+            { jailIndex, jail, property: 'maxretry' },
+            { jailIndex, jail, property: 'findtime' },
+            { jailIndex, jail, property: 'bantime' },
+        );
+        if (desired.port !== undefined) baseTasks.push({ jailIndex, jail, property: 'actions' });
+    }
+    const baseResults = await mapBounded(baseTasks, PROBE_CONCURRENCY, task =>
+        run('fail2ban-client', ['get', task.jail, task.property], locale));
+
+    const resultsByJail = jails.map(() => ({} as Partial<Record<JailBaseTask['property'], MachineSetupNativeCommandResult>>));
+    baseTasks.forEach((task, index) => { resultsByJail[task.jailIndex]![task.property] = baseResults[index]!; });
+
+    type ActionPropertyTask = Readonly<{ jailIndex: number; jail: string; action: string }>;
+    const actionTasks: ActionPropertyTask[] = [];
+    const actionsByJail: (string[] | undefined)[] = jails.map(() => undefined);
+
+    for (let jailIndex = 0; jailIndex < jails.length; jailIndex++) {
+        const [jail, desired] = jails[jailIndex]!;
+        const jailResults = resultsByJail[jailIndex]!;
         for (const [property, expected] of [['maxretry', desired.maxRetry], ['findtime', desired.findTimeSeconds], ['bantime', desired.banTimeSeconds]] as const) {
-            const result = await run('fail2ban-client', ['get', jail, property], locale);
+            const result = jailResults[property]!;
             if (result.code !== 0 && `${result.stdout}\n${result.stderr}`.includes(`Sorry but the jail '${jail}' does not exist`)) {
                 return observation(stepId, 'drifted');
             }
@@ -99,27 +142,60 @@ async function observeFail2ban(stepId: string, probe: Extract<SecurityProbe, { k
             if (Number(result.stdout.trim()) !== expected) return observation(stepId, 'drifted');
         }
         if (desired.port === undefined) continue;
-        const result = await run('fail2ban-client', ['get', jail, 'actions'], locale);
-        const failure = commandFailure(stepId, 'fail2ban-client', result);
+        const actionsResult = jailResults.actions!;
+        const failure = commandFailure(stepId, 'fail2ban-client', actionsResult);
         if (failure) return failure;
-        const actions = actionList(result.stdout, `The jail ${jail} has the following actions:`, `No actions for jail ${jail}`);
+        const actions = actionList(actionsResult.stdout, `The jail ${jail} has the following actions:`, `No actions for jail ${jail}`);
         if (!actions) return unavailable(stepId);
-        let hasPort = false;
-        for (const action of actions) {
-            const propertiesResult = await run('fail2ban-client', ['get', jail, 'actionproperties', action], locale);
+        actionsByJail[jailIndex] = actions;
+        for (const action of actions) actionTasks.push({ jailIndex, jail, action });
+    }
+
+    if (actionTasks.length > 0) {
+        const propertyResults = await mapBounded(actionTasks, PROBE_CONCURRENCY, task =>
+            run('fail2ban-client', ['get', task.jail, 'actionproperties', task.action], locale));
+        const portTasks: Array<{ taskIndex: number; jailIndex: number; jail: string; action: string }> = [];
+        const propertyObservations = new Map<number, MachineSetupStepObservationV1>();
+        for (let index = 0; index < actionTasks.length; index++) {
+            const task = actionTasks[index]!;
+            const propertiesResult = propertyResults[index]!;
             const propertyFailure = commandFailure(stepId, 'fail2ban-client', propertiesResult);
-            if (propertyFailure) return propertyFailure;
-            const properties = actionList(propertiesResult.stdout, `The jail ${jail} action ${action} has the following properties:`,
-                `No properties for jail ${jail} action ${action}`);
-            if (!properties) return unavailable(stepId);
-            if (!properties.includes('port')) continue;
-            hasPort = true;
-            const port = await run('fail2ban-client', ['get', jail, 'action', action, 'port'], locale);
-            const portFailure = commandFailure(stepId, 'fail2ban-client', port);
-            if (portFailure) return portFailure;
-            if (port.stdout.trim() !== String(desired.port)) return observation(stepId, 'drifted');
+            if (propertyFailure) { propertyObservations.set(index, propertyFailure); continue; }
+            const properties = actionList(propertiesResult.stdout,
+                `The jail ${task.jail} action ${task.action} has the following properties:`,
+                `No properties for jail ${task.jail} action ${task.action}`);
+            if (!properties) { propertyObservations.set(index, unavailable(stepId)); continue; }
+            if (properties.includes('port')) portTasks.push({ taskIndex: index, ...task });
         }
-        if (!hasPort) return observation(stepId, 'drifted');
+        const portResults = await mapBounded(portTasks, PROBE_CONCURRENCY, task =>
+            run('fail2ban-client', ['get', task.jail, 'action', task.action, 'port'], locale));
+        const portResultByTaskIndex = new Map(portTasks.map((task, idx) => [task.taskIndex, portResults[idx]!]));
+
+        let cursor = 0;
+        for (let jailIndex = 0; jailIndex < jails.length; jailIndex++) {
+            const [, desired] = jails[jailIndex]!;
+            const actions = actionsByJail[jailIndex];
+            if (desired.port === undefined || actions === undefined) continue;
+            let hasPort = false;
+            for (let actionOffset = 0; actionOffset < actions.length; actionOffset++) {
+                const taskIndex = cursor++;
+                const propertyError = propertyObservations.get(taskIndex);
+                if (propertyError) return propertyError;
+                const port = portResultByTaskIndex.get(taskIndex);
+                if (!port) continue;
+                hasPort = true;
+                const portFailure = commandFailure(stepId, 'fail2ban-client', port);
+                if (portFailure) return portFailure;
+                if (port.stdout.trim() !== String(desired.port)) return observation(stepId, 'drifted');
+            }
+            if (!hasPort) return observation(stepId, 'drifted');
+        }
+    } else {
+        for (let jailIndex = 0; jailIndex < jails.length; jailIndex++) {
+            if (jails[jailIndex]![1].port !== undefined && (actionsByJail[jailIndex]?.length ?? 0) === 0) {
+                return observation(stepId, 'drifted');
+            }
+        }
     }
     return observation(stepId, 'satisfied');
 }
@@ -141,15 +217,21 @@ function auditWatchIdentity(rule: string): string | undefined {
 }
 
 async function observeAudit(stepId: string, probe: Extract<SecurityProbe, { kind: 'audit' }>, run: NativeRun) {
+    let result: MachineSetupNativeCommandResult;
     if (probe.state !== 'absent') {
-        const result = await run('auditctl', ['-s'], locale);
-        const failure = commandFailure(stepId, 'auditctl', result);
-        if (failure) return failure;
-        const enabled = /^enabled\s+([012])\s*$/m.exec(result.stdout)?.[1];
+        const [statusResult, listResult] = await Promise.all([
+            run('auditctl', ['-s'], locale),
+            run('auditctl', ['-l'], locale),
+        ]);
+        const statusFailure = commandFailure(stepId, 'auditctl', statusResult);
+        if (statusFailure) return statusFailure;
+        const enabled = /^enabled\s+([012])\s*$/m.exec(statusResult.stdout)?.[1];
         if (enabled === undefined) return unavailable(stepId);
         if (enabled === '0') return observation(stepId, 'drifted');
+        result = listResult;
+    } else {
+        result = await run('auditctl', ['-l'], locale);
     }
-    const result = await run('auditctl', ['-l'], locale);
     const failure = commandFailure(stepId, 'auditctl', result);
     if (failure) return failure;
     const lines = result.stdout.split(/\r?\n/);

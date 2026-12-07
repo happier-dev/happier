@@ -61,28 +61,77 @@ async function nativeTimer(run: NativeRun, manager: 'apt' | 'dnf', version: stri
     return timer;
 }
 
+/** Demand-only per-backend memoized reader; shares immutable OS fact probes across recipes. */
+export function createNativeSecurityTargetFactsReader(run: NativeRun, platform: NodeJS.Platform = process.platform) {
+    let packageManagerPromise: Promise<Readonly<{ manager: 'apt' | 'dnf'; version: string }>> | undefined;
+    let timerPromise: Promise<string> | undefined;
+    let originsPromise: Promise<string | null> | undefined;
+
+    const readPackageManager = () => {
+        if (!packageManagerPromise) {
+            packageManagerPromise = (async () => {
+                const apt = await run('apt-get', ['--version'], locale);
+                if (apt.code === 0) return { manager: 'apt' as const, version: '' };
+                if (apt.errorCode === 'ENOENT') {
+                    const dnf = await run('dnf', ['--version'], locale);
+                    if (dnf.code !== 0) return unavailable('os.packageManager');
+                    return { manager: 'dnf' as const, version: dnf.stdout.trim() };
+                }
+                return unavailable('os.packageManager');
+            })().catch(error => { packageManagerPromise = undefined; throw error; });
+        }
+        return packageManagerPromise;
+    };
+
+    const readTimer = (manager: 'apt' | 'dnf', version: string, packageName: string) => {
+        if (!timerPromise) {
+            timerPromise = nativeTimer(run, manager, version, packageName)
+                .catch(error => { timerPromise = undefined; throw error; });
+        }
+        return timerPromise;
+    };
+
+    const readOrigins = (manager: 'apt' | 'dnf') => {
+        if (!originsPromise) {
+            originsPromise = (manager === 'apt' ? securityOrigins(run) : Promise.resolve(null))
+                .catch(error => { originsPromise = undefined; throw error; });
+        }
+        return originsPromise;
+    };
+
+    return async (requestedFacts: readonly MachineRecipeTargetFactKeyV1[] = securityFacts): Promise<MachineRecipeTargetFactsV1> => {
+        const requested = securityFacts.filter(fact => requestedFacts.includes(fact));
+        if (!requested.length) return {};
+        if (platform !== 'linux') return unavailable(requested[0]!);
+        const { manager, version } = await readPackageManager();
+        const facts: Partial<Record<MachineRecipeTargetFactKeyV1, string | null>> = {};
+        if (requested.includes('os.packageManager')) facts['os.packageManager'] = manager;
+        let pendingTimer: Promise<string> | undefined;
+        if (requested.includes('os.automaticUpdatesPackage') || requested.includes('os.automaticUpdatesTimer')) {
+            const packageName = manager === 'apt' ? 'unattended-upgrades' : /^4\./m.test(version) ? 'dnf-automatic'
+                : /^(?:dnf5 version )?5\./m.test(version) ? 'dnf5-plugin-automatic' : unavailable('os.automaticUpdatesPackage');
+            if (requested.includes('os.automaticUpdatesPackage')) facts['os.automaticUpdatesPackage'] = packageName;
+            if (requested.includes('os.automaticUpdatesTimer')) pendingTimer = readTimer(manager, version, packageName);
+        }
+        const pendingOrigins = requested.includes('os.securityOrigins') ? readOrigins(manager) : undefined;
+        const [timerOutcome, originsOutcome] = await Promise.allSettled([
+            pendingTimer ?? Promise.resolve(undefined),
+            pendingOrigins ?? Promise.resolve(undefined),
+        ]);
+        if (pendingTimer) {
+            if (timerOutcome.status === 'rejected') throw timerOutcome.reason;
+            facts['os.automaticUpdatesTimer'] = timerOutcome.value;
+        }
+        if (pendingOrigins) {
+            if (originsOutcome.status === 'rejected') throw originsOutcome.reason;
+            facts['os.securityOrigins'] = originsOutcome.value;
+        }
+        return facts;
+    };
+}
+
 /** Demand-only native metadata reads; no installation, scheduling override or reboot. */
 export async function readNativeSecurityTargetFacts(run: NativeRun, platform: NodeJS.Platform = process.platform,
     requestedFacts: readonly MachineRecipeTargetFactKeyV1[] = securityFacts): Promise<MachineRecipeTargetFactsV1> {
-    const requested = securityFacts.filter(fact => requestedFacts.includes(fact));
-    if (!requested.length) return {};
-    if (platform !== 'linux') return unavailable(requested[0]!);
-    const apt = await run('apt-get', ['--version'], locale);
-    let manager: 'apt' | 'dnf', version = '';
-    if (apt.code === 0) manager = 'apt';
-    else if (apt.errorCode === 'ENOENT') {
-        const dnf = await run('dnf', ['--version'], locale);
-        if (dnf.code !== 0) return unavailable('os.packageManager');
-        manager = 'dnf'; version = dnf.stdout.trim();
-    } else return unavailable('os.packageManager');
-    const facts: Partial<Record<MachineRecipeTargetFactKeyV1, string | null>> = {};
-    if (requested.includes('os.packageManager')) facts['os.packageManager'] = manager;
-    if (requested.includes('os.automaticUpdatesPackage') || requested.includes('os.automaticUpdatesTimer')) {
-        const packageName = manager === 'apt' ? 'unattended-upgrades' : /^4\./m.test(version) ? 'dnf-automatic'
-            : /^(?:dnf5 version )?5\./m.test(version) ? 'dnf5-plugin-automatic' : unavailable('os.automaticUpdatesPackage');
-        if (requested.includes('os.automaticUpdatesPackage')) facts['os.automaticUpdatesPackage'] = packageName;
-        if (requested.includes('os.automaticUpdatesTimer')) facts['os.automaticUpdatesTimer'] = await nativeTimer(run, manager, version, packageName);
-    }
-    if (requested.includes('os.securityOrigins')) facts['os.securityOrigins'] = manager === 'apt' ? await securityOrigins(run) : null;
-    return facts;
+    return createNativeSecurityTargetFactsReader(run, platform)(requestedFacts);
 }

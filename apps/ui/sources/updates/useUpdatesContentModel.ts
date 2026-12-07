@@ -199,15 +199,43 @@ export function useUpdatesContentModel(options: Readonly<{
 
     const check = React.useCallback(async () => {
         if (!updateScope || !isCurrent()) return;
-        const requests = [app.checkNow(), installed.checkNow()];
+        const refreshMachineIds: string[] = [];
         // Explicit Check is also recovery: its reply can clear a failed request observation.
         for (const machine of machines) {
             if (isMachineVisibleForLaunchSelection(machine) && machine.availability?.kind !== 'locked') {
-                requests.push(refreshMachineUpdateFacts(serverId, machine.id, { accountScope: updateScope }));
+                refreshMachineIds.push(machine.id);
             }
         }
-        const results = await Promise.allSettled(requests);
-        for (const result of results) if (result.status === 'rejected') throw result.reason;
+        const machineResults = new Array<PromiseSettledResult<void>>(refreshMachineIds.length);
+        const runMachineRefreshes = async () => {
+            if (refreshMachineIds.length === 0) return;
+            let next = 0;
+            const workerCount = Math.min(4, refreshMachineIds.length);
+            await Promise.all(Array.from({ length: workerCount }, async () => {
+                for (;;) {
+                    const index = next++;
+                    if (index >= refreshMachineIds.length) return;
+                    if (!isCurrent()) {
+                        machineResults[index] = { status: 'fulfilled', value: undefined };
+                        continue;
+                    }
+                    try {
+                        await refreshMachineUpdateFacts(serverId, refreshMachineIds[index]!, { accountScope: updateScope });
+                        machineResults[index] = { status: 'fulfilled', value: undefined };
+                    } catch (reason) {
+                        machineResults[index] = { status: 'rejected', reason };
+                    }
+                }
+            }));
+        };
+        const [appResult, installedResult] = await Promise.allSettled([
+            app.checkNow(),
+            installed.checkNow(),
+            runMachineRefreshes(),
+        ]);
+        if (appResult.status === 'rejected') throw appResult.reason;
+        if (installedResult.status === 'rejected') throw installedResult.reason;
+        for (const result of machineResults) if (result?.status === 'rejected') throw result.reason;
     }, [app.checkNow, installed.checkNow, isCurrent, machines, serverId, updateScope]);
     const { checking, checkNow: runCheck } = useUpdateCheck(updateScope ? serverAccountScopeKeySuffix(updateScope) : serverId, check);
     const checkNow = React.useCallback(() => { void executeAction('updates.check', {}); }, [executeAction]);

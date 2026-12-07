@@ -222,24 +222,38 @@ export function useMachineDoctorSnapshotCollection(input: UseMachineDoctorSnapsh
         if (targets.length === 0) {
             return;
         }
-        const entries = targets.map((target) => ({
-            target,
-            targetKey: buildMachineDoctorSnapshotTargetKey(target),
-        }));
+        const seenKeys = new Set<string>();
+        const entries: Array<{ target: MachineDoctorSnapshotTarget; targetKey: string }> = [];
+        for (const target of targets) {
+            const targetKey = buildMachineDoctorSnapshotTargetKey(target);
+            if (seenKeys.has(targetKey)) continue;
+            seenKeys.add(targetKey);
+            entries.push({ target, targetKey });
+        }
 
         setMachineDoctorSnapshotByTargetKey((prev) => markMachineDoctorSnapshotsLoading(
             prev,
             entries.map((entry) => entry.targetKey),
         ));
 
-        const results = await Promise.all(entries.map(async ({ target, targetKey }) => [
-            targetKey,
-            await fetchMachineDoctorSnapshot({
-                machineId: target.machineId,
-                serverId: target.serverId,
-                timeoutMs,
-            }),
-        ] as const));
+        const results = new Array<readonly [string, MachineDoctorSnapshotState]>(entries.length);
+        let next = 0;
+        const workerCount = Math.min(4, entries.length);
+        await Promise.all(Array.from({ length: workerCount }, async () => {
+            for (;;) {
+                const index = next++;
+                if (index >= entries.length) return;
+                const { target, targetKey } = entries[index]!;
+                results[index] = [
+                    targetKey,
+                    await fetchMachineDoctorSnapshot({
+                        machineId: target.machineId,
+                        serverId: target.serverId,
+                        timeoutMs,
+                    }),
+                ] as const;
+            }
+        }));
 
         setMachineDoctorSnapshotByTargetKey((prev) => applyMachineDoctorSnapshotResults(prev, results));
     }, [fetchMachineDoctorSnapshot, timeoutMs]);

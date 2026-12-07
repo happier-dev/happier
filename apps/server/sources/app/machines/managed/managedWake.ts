@@ -1,4 +1,3 @@
-import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import {
     ExecutionTargetV1Schema,
     ManagedPresetAcquisitionWakeV1Schema,
@@ -682,18 +681,17 @@ async function resolveSessionContextWakeTargetInTx(tx: Tx, input: Readonly<{
     return target && (placement.acceptedManagedId === undefined || target.managedId === placement.acceptedManagedId) ? target : undefined;
 }
 
-async function readManagedContextWakeTargetsInTx(tx: Tx, scope: ContextWakePlacementScope, accountIds: readonly string[]) {
+async function readManagedContextWakeInputsInTx(tx: Tx, scope: ContextWakePlacementScope, accountIds: readonly string[]): Promise<ManagedWakeTargetInput[]> {
     const originSessionIds = await readManagedWakeSessionIdsForGuestsInTx(tx, [...scope.managedIdByGuest.keys()], accountIds);
     const runs = await readWorkflowRunOriginWakeCandidatesInTx(tx, { accountIds, originSessionIds });
     const sessions = await readManagedWakeSessionsInTx(tx, runs.flatMap(run => run.originSessionId ? [run.originSessionId] : []));
     const placements = await readSessionContextWakePlacementsInTx(tx, sessions, scope);
-    const inputs = runs.flatMap(run => {
+    return runs.flatMap(run => {
         if (!run.originSessionId) return [];
         const placement = placements.get(run.originSessionId);
         return placement?.accountId === run.accountId
             ? [contextDeliveryWakeInput(placement, run.originSessionId, run.id, run.revision)] : [];
     });
-    return (await resolveManagedWakeTargetsInTx(tx, inputs)).map(({ target }) => target);
 }
 
 export { readManagedWakePublicationAccountIdsInTx } from './managedWakePublicationAudience';
@@ -818,7 +816,7 @@ export async function assertManagedWakeOriginCurrentInTx(tx: Tx, input: Readonly
     }
     if (!hasManagedWakeAuthority(await resolveManagedMachineRoleInTx(tx, row, actorAccountId), row.wakeOnAcceptedMessage, target.origin.kind, finiteActionId)
         || !await resolveEffectiveMachineRoleInTx(tx, { actorAccountId, machineId: target.enrolledMachineId })) throw new ManagedMachineError('permission_denied');
-    const guest = await tx.machine.findUnique({ where: { id: target.enrolledMachineId } }).then(decodeMachineStoredContent);
+    const guest = await tx.machine.findUnique({ where: { id: target.enrolledMachineId }, select: { revokedAt: true, replacedByMachineId: true } });
     if (classifyMachineAvailabilityState(guest) !== 'available') throw new ManagedMachineError('enrollment_retired');
 }
 
@@ -880,6 +878,7 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
     const originAccountIds = await resolveCurrentMachineRecipientAccountIdsInTx(tx, request.controller.machineId);
     // Accepted origins retain their original controller. Select by immutable
     // managed identity; the current row remains the controller-custody authority.
+    const waitingSessionIds: string[] = [];
     for (const ids of portableQueryChunks({ values: managedRows.map(row => row.id),
         bindingsPerValue: settledWakeRevisions.size === 0 ? 2 : 4, fixedBindings: 4 })) {
         const sessions = await tx.session.findMany({ where: { pendingActivationStatus: 'waiting',
@@ -892,10 +891,13 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
                     NOT: { pendingActivationManagedTarget: jsonPathEquals(['expectedIntentRevision'], settledRevision) } };
             }),
         }, select: { id: true } });
-        const wakeSessions = await readManagedWakeSessionsInTx(tx, sessions.map(session => session.id));
+        for (const session of sessions) waitingSessionIds.push(session.id);
+    }
+    if (waitingSessionIds.length > 0) {
+        const wakeSessions = await readManagedWakeSessionsInTx(tx, waitingSessionIds);
         const currentTargets = await readPendingManagedWakeTargetsInTx(tx, wakeSessions);
-        for (const session of sessions) {
-            const current = currentTargets.get(session.id);
+        for (const sessionId of waitingSessionIds) {
+            const current = currentTargets.get(sessionId);
             if (current && current.homeId === request.homeId
                 && (!current.controller || current.controller.machineId === request.controller.machineId
                     && current.controller.installationId === request.controller.installationId)) {
@@ -905,11 +907,7 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
     }
     const managedIdByGuest = new Map(managedRows.flatMap(row => row.enrolledMachineId && candidateIds.has(row.id)
         ? [[row.enrolledMachineId, row.id] as const] : []));
-    for (const target of await readManagedContextWakeTargetsInTx(tx, { homeId: request.homeId, managedIdByGuest }, originAccountIds)) {
-        if (target.homeId === request.homeId
-            && (!target.controller || target.controller.machineId === request.controller.machineId
-                && target.controller.installationId === request.controller.installationId)) targets.push(target);
-    }
+    const contextInputs = await readManagedContextWakeInputsInTx(tx, { homeId: request.homeId, managedIdByGuest }, originAccountIds);
     const readAssignedRuns = (accountIds: readonly string[], guestIds: readonly string[]) => tx.automationRun.findMany({
         where: { accountId: { in: [...accountIds] }, state: 'queued', claimedByMachineId: null,
             assignments: { some: { machineId: { in: [...guestIds] } } } },
@@ -928,7 +926,6 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
         assignments.push({ actorAccountId: run.accountId, machineId,
             origin: { kind: 'workflow-assignment', runId: run.id, revision: run.revision, assignment: { machineId } } });
     }
-    const assigned = await resolveManagedWakeTargetsInTx(tx, assignments);
     const webhookInputs: ManagedWakeTargetInput[] = [];
     const replyHandoffInputs: ManagedWakeTargetInput[] = [];
     for (const guestIds of portableQueryChunks({ values: [...machineIds], bindingsPerValue: 2, fixedBindings: 3 })) {
@@ -974,8 +971,24 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
             }
         }
     }
-    const webhookTargets = webhookInputs.length > 0 ? await resolveManagedWakeTargetsInTx(tx, webhookInputs) : [];
-    const replyHandoffTargets = replyHandoffInputs.length > 0 ? await resolveManagedWakeTargetsInTx(tx, replyHandoffInputs) : [];
+    // Resolve all four origin families through one batched wake-binding read.
+    const allOriginInputs = [...contextInputs, ...assignments, ...webhookInputs, ...replyHandoffInputs];
+    const allOriginBindings = allOriginInputs.length > 0 ? await readManagedWakeTargetBindingsInTx(tx, allOriginInputs) : [];
+    const contextCount = contextInputs.length;
+    const assignedTargets: ManagedWakeTargetV1[] = [];
+    for (let index = 0; index < allOriginInputs.length; index++) {
+        const target = projectManagedWakeTarget(allOriginInputs[index]!, allOriginBindings[index]);
+        if (!target) continue;
+        if (index < contextCount) {
+            if (target.homeId === request.homeId
+                && (!target.controller || target.controller.machineId === request.controller.machineId
+                    && target.controller.installationId === request.controller.installationId)) {
+                targets.push(target);
+            }
+        } else {
+            assignedTargets.push(target);
+        }
+    }
     const presetAcquisitionCandidates: ManagedPresetAcquisitionWakeV1[] = [];
     if (!input.managedIds) {
         const now = new Date();
@@ -1050,9 +1063,7 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
     return {
         targets: [
             ...targets,
-            ...assigned.map(({ target }) => target),
-            ...webhookTargets.map(({ target }) => target),
-            ...replyHandoffTargets.map(({ target }) => target),
+            ...assignedTargets,
         ].filter(target => candidateIds.has(target.managedId)),
         ...(presetAcquisitions.length > 0 ? { presetAcquisitions } : {}),
     };

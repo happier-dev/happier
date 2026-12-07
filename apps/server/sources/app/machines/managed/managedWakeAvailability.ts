@@ -1,7 +1,6 @@
-import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
 import type { Prisma } from '@prisma/client';
 import { resolveManagedWakeAvailabilityV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
-import { markAccountsChanged } from '@/app/changes/markAccountChanged';
+import { markAccountProjectionChanges } from '@/app/changes/markAccountChanged';
 import { readMachineAudienceAccountIdsForMachinesInTx } from '@/app/machines/machineRecipientWork';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Tx } from '@/storage/inTx';
@@ -22,7 +21,7 @@ export async function withManagedWakeAvailabilityInTx<T extends Readonly<{ manag
     const controllers = new Map(loadedMachines.map(machine => [machine.id, machine]));
     const missingControllerIds = controllerIds.filter(id => !controllers.has(id));
     for (const ids of portableQueryChunks({ values: missingControllerIds, bindingsPerValue: 1 })) {
-        for (const controller of await tx.machine.findMany({ where: { id: { in: [...ids] } }, select: withMachineContentSelect(CONTROLLER_PRESENCE_SELECT) }).then(decodeMachineStoredContent)) {
+        for (const controller of await tx.machine.findMany({ where: { id: { in: [...ids] } }, select: CONTROLLER_PRESENCE_SELECT })) {
             controllers.set(controller.id, controller);
         }
     }
@@ -61,7 +60,7 @@ export async function readManagedWakeControllerPublicationAccountIdsInTx(tx: Tx,
 
 /** Semantic controller transitions wake existing exact guest readers, never ordinary heartbeat renewal. */
 export async function invalidateManagedWakeControllerInTx(tx: Tx, controllerMachineId: string): Promise<void> {
-    for (const [machineId, accountIds] of await readManagedWakeControllerAudiencesInTx(tx, [controllerMachineId])) await markAccountsChanged(tx, {
-        accountIds, kind: 'machine', entityId: machineId,
-    });
+    const audiences = await readManagedWakeControllerAudiencesInTx(tx, [controllerMachineId]);
+    if (audiences.size === 0) return;
+    await markAccountProjectionChanges(tx, 'machine', audiences);
 }

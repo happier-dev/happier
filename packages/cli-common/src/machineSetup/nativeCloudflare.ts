@@ -130,6 +130,22 @@ async function inspect(input: ContainerInput, options: NativeOptions, name: stri
         restarts: typeof state.RestartCount === 'number' ? state.RestartCount : 0 };
 }
 type Connecting = Readonly<{ status: 'connecting' }>;
+async function observeContainer(
+    input: NativeCloudflareConnectorInput,
+    options: NativeOptions,
+    container: OwnedContainer,
+    started = false,
+): Promise<NativeCloudflareConnectorObservation | Connecting> {
+    options.signal?.throwIfAborted();
+    if (!container.running || started && container.restarts > 0) return { status: 'stopped', containerId: container.containerId };
+    const version = await runDocker(options, ['exec', '--user', '0:0', container.containerId, 'cloudflared', '--version']);
+    const observed = /^cloudflared version (\d+\.\d+\.\d+)(?:[ \t].*)?\r?\n?$/.exec(version.stdout)?.[1];
+    if (version.code !== 0 || observed !== input.connector.version) return unavailable('required_fact_unavailable', 'cloudflare_connector_version');
+    const ready = await runDocker(options, ['exec', '--user', '0:0', container.containerId,
+        'cloudflared', 'tunnel', '--metrics', metricsAddress, 'ready']);
+    if (ready.code !== 0) return started ? { status: 'connecting' } : unavailable('native_effect_failed');
+    return { status: 'ready', containerId: container.containerId };
+}
 async function observe(input: NativeCloudflareConnectorInput, options: NativeOptions, name: string): Promise<NativeCloudflareConnectorObservation>;
 async function observe(input: NativeCloudflareConnectorInput, options: NativeOptions, name: string,
     started: true): Promise<NativeCloudflareConnectorObservation | Connecting>;
@@ -139,14 +155,7 @@ async function observe(input: NativeCloudflareConnectorInput, options: NativeOpt
     try {
         const container = await inspect(input, options, name);
         if (container.status !== 'observed') return container;
-        if (!container.running || started && container.restarts > 0) return { status: 'stopped', containerId: container.containerId };
-        const version = await runDocker(options, ['exec', '--user', '0:0', container.containerId, 'cloudflared', '--version']);
-        const observed = /^cloudflared version (\d+\.\d+\.\d+)(?:[ \t].*)?\r?\n?$/.exec(version.stdout)?.[1];
-        if (version.code !== 0 || observed !== input.connector.version) return unavailable('required_fact_unavailable', 'cloudflare_connector_version');
-        const ready = await runDocker(options, ['exec', '--user', '0:0', container.containerId,
-            'cloudflared', 'tunnel', '--metrics', metricsAddress, 'ready']);
-        if (ready.code !== 0) return started ? { status: 'connecting' } : unavailable('native_effect_failed');
-        return { status: 'ready', containerId: container.containerId };
+        return await observeContainer(input, options, container, started);
     } catch {
         options.signal?.throwIfAborted();
         return unavailable('required_fact_unavailable', 'cloudflare_native_observation');
@@ -159,13 +168,9 @@ export async function observeNativeCloudflareConnector(input: NativeCloudflareCo
     options: NativeOptions): Promise<NativeCloudflareConnectorObservation> {
     if (!supportedVersion(input.connector.version)) return unavailable('required_fact_unavailable', 'supported_cloudflare_connector_version');
     const count = input.connectorsPerMachine ?? DEFAULT_CLOUDFLARE_TUNNEL_CONNECTORS_PER_MACHINE;
-    const primary = await observe(input, options, containerName(input.tunnelId));
-    if (primary.status !== 'ready') return primary;
-    for (let index = 2; index <= count; index++) {
-        const observed = await observe(input, options, containerName(input.tunnelId, index));
-        if (observed.status !== 'ready') return observed;
-    }
-    return primary;
+    const names = Array.from({ length: count }, (_, idx) => containerName(input.tunnelId, idx + 1));
+    const observations = await Promise.all(names.map(name => observe(input, options, name)));
+    return observations.find(observed => observed.status !== 'ready') ?? observations[0]!;
 }
 /** Same admitted native operation, after the real P20 file result. No service
  * process belongs to Happier's daemon lifetime, and no local retry is added.
@@ -180,14 +185,12 @@ export async function ensureNativeCloudflareConnector(input: NativeCloudflareCon
     if (options.setupResult.status !== 'applied') return { status: 'needs_setup' };
     if (!supportedVersion(input.connector.version)) return unavailable('required_fact_unavailable', 'supported_cloudflare_connector_version');
     const count = input.connectorsPerMachine ?? DEFAULT_CLOUDFLARE_TUNNEL_CONNECTORS_PER_MACHINE;
-    const primary = await ensureReplica(input, options, containerName(input.tunnelId));
-    if (primary.status !== 'ready') return primary;
-    for (let index = 2; index <= count; index++) {
-        const replica = await ensureReplica(input, options, containerName(input.tunnelId, index));
-        if (replica.status !== 'ready') return replica;
-    }
+    const names = Array.from({ length: count }, (_, idx) => containerName(input.tunnelId, idx + 1));
+    const results = await Promise.all(names.map(name => ensureReplica(input, options, name)));
+    const failed = results.find(result => result.status !== 'ready');
+    if (failed) return failed;
     const retired = await removeReplicas(input, options, count);
-    return retired.status === 'removed' ? primary : retired;
+    return retired.status === 'removed' ? results[0]! : retired;
 }
 async function ensureReplica(input: NativeCloudflareConnectorInput, options: ApplyOptions, name: string): Promise<NativeCloudflareConnectorResult> {
     let issued = false;
@@ -216,7 +219,9 @@ async function ensureReplica(input: NativeCloudflareConnectorInput, options: App
                 if (settled.code !== 0) return { status: 'outcome_unknown', reason: 'native_effect_failed' };
             }
         }
-        if (!issued) return await observe(input, options, name);
+        if (!issued && container.status === 'observed') {
+            return await observeContainer(input, options, container, false) as NativeCloudflareConnectorObservation;
+        }
         // The started container's own exit and the operation's cancel bound
         // this wait; a connector that never connects stays visibly pending.
         for (;;) {
@@ -263,11 +268,8 @@ async function removeReplicas(input: ContainerInput, options: NativeOptions, ret
         if (Number.isInteger(index) && index > retained && index <= CLOUDFLARE_TUNNEL_CONNECTOR_LIMIT
             && name === containerName(input.tunnelId, index)) ownedNames.add(name);
     }
-    for (const name of ownedNames) {
-        const removed = await removeReplica(input, options, name);
-        if (removed.status !== 'removed') return removed;
-    }
-    return { status: 'removed' };
+    const removals = await Promise.all([...ownedNames].map(name => removeReplica(input, options, name)));
+    return removals.find(removed => removed.status !== 'removed') ?? { status: 'removed' };
 }
 
 async function removeReplica(input: ContainerInput, options: NativeOptions, name: string): Promise<NativeCloudflareConnectorRemovalResult> {
