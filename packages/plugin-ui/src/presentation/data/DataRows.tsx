@@ -256,6 +256,9 @@ export function HappierDataRows(props: HappierDataRowsProps) {
  * (its detail opens beneath it), a `proportion` column draws its bar before the figure, and `valueFormatter` inks
  * numeric cells while the row still reads the exact value.
  */
+/** A cell that reads as a figure: an optional sign or qualifier and currency, then digits ("$1.05", "~12%", "1.2M"), or a dash. */
+const FIGURE_INK = /^(?:[-−~≈<>+]?\s*[^\s\d]{0,3}\s*\d[\d.,\s]*\S{0,4}|[—–-])$/u;
+
 export function HappierDataTable(props: HappierDataRowsProps) {
   const text = useHappierDataTextStyles(props.theme);
   const interactive = useChartInteractionAvailable();
@@ -311,7 +314,15 @@ export function HappierDataTable(props: HappierDataRowsProps) {
   const cellStyle = (index: number, position: number) => (position === 0
     ? { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 }
     : { flexGrow: 0, flexShrink: 1, width: widths[index]! });
-  const align = (index: number, position: number) => (index === lastVisible && position > 0 ? { textAlign: 'right' as const } : {});
+  // Figures read on their trailing edge with their header, in any column after the name: a money column beside a
+  // word column left "$1.05" and "—" ragged (D309-5). A column of words keeps its leading edge; the last column keeps
+  // the end, as before.
+  const figureColumns = new Set(props.columns.flatMap((_, index) => {
+    const cells = props.rows.map((row) => row[index]).filter((value) => value !== undefined && value !== null && value !== '');
+    return index > 0 && cells.length > 0 && cells.every((value) => typeof value === 'number' || FIGURE_INK.test(String(value))) ? [index] : [];
+  }));
+  const align = (index: number, position: number) => (position > 0 && (index === lastVisible || figureColumns.has(index))
+    ? { textAlign: 'right' as const } : {});
   const divider = { borderBottomWidth: 1, borderBottomColor: props.theme.colors.divider };
   return (
     <View
@@ -410,7 +421,7 @@ export function HappierDataTable(props: HappierDataRowsProps) {
             }
             const ink = (
               <HappierText style={{ ...(typeof value === 'number' ? text.body : { ...text.body, color: props.theme.colors.secondaryText }),
-                ...align(index, position), flexShrink: 1 }} numberOfLines={1} tabularNumbers={typeof value === 'number' || index === lastVisible}>
+                ...align(index, position), flexShrink: 1 }} numberOfLines={1} tabularNumbers={typeof value === 'number' || index === lastVisible || figureColumns.has(index)}>
                 {value === undefined ? '' : visibleValue(value, index)}
               </HappierText>
             );

@@ -1273,6 +1273,39 @@ describe('default series colour', () => {
   });
 });
 
+describe('the value scale beside the plot', () => {
+  // D309-3: on a phone the top label was pushed down to the plot's edge while the others stood above their lines, so
+  // "$5.00 → $2.50" read 17 px and "$2.50 → $0.00" 30 px for the same step.
+  it('keeps its labels on their gridlines, one step apart for one step of value', () => {
+    const series = [{ id: 'cost', label: 'Cost', points: [{ id: 'a', x: 0, y: 0.4 }, { id: 'b', x: 1, y: 4.6 }] }];
+    const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Cost over time" width={326} viewportHeight={90}
+      size="tile" variant="line" series={series} showScaleValues scaleGutter={44} valueFormatter={(value) => `$${value.toFixed(2)}`} testID="cost" />);
+    try {
+      const tops = [0, 1, 2].map((index) => parseFloat(find(mount.container, `cost-scale-${index}`).style.top));
+      expect(Math.abs((tops[0]! - tops[1]!) - (tops[1]! - tops[2]!))).toBeLessThanOrEqual(1);
+    } finally { mount.unmount(); }
+  });
+});
+
+describe('keyboard focus on a line', () => {
+  // C93-8: the focused datum showed as the browser outline of its 3 px hit column on the plot's left edge.
+  it('rings the focused point and draws no outline on its hit column', async () => {
+    const series = [{ id: 'used', label: 'Used', points: [{ id: 't0', x: 0, y: 10 }, { id: 't1', x: 50, y: 40 }, { id: 't2', x: 100, y: 64 }] }];
+    const mount = mountThroughReactNativeWeb(<BurnUpChart theme={theme} label="Weekly" width={300} viewportHeight={150} size="full"
+      series={series} minimumMaximum={100} testID="burn" />);
+    try {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+      const control = find(mount.container, 'burn-bucket-t1');
+      expect(control.style.outlineStyle).toBe('none');
+      await act(async () => { control.focus(); });
+      const ring = mount.container.querySelector('[data-testid="burn-focus-ring"] circle');
+      expect(ring).not.toBeNull();
+      await act(async () => { control.blur(); });
+      expect(mount.container.querySelector('[data-testid="burn-focus-ring"]')).toBeNull();
+    } finally { mount.unmount(); }
+  });
+});
+
 describe('labelled points inside a line chart', () => {
   it('draws each mark as a dot on its series with its label inside the plot, and no mark for an absent point', () => {
     const burn = [
@@ -1295,6 +1328,18 @@ describe('labelled points inside a line chart', () => {
       const plotRight = find(mount.container, 'burn').getBoundingClientRect().left + 300;
       expect(reset.getBoundingClientRect().right).toBeLessThanOrEqual(plotRight + 0.5);
       expect(mount.container.querySelectorAll('[data-testid^="burn-mark-dot-"]')).toHaveLength(2);
+    } finally { mount.unmount(); }
+  });
+
+  it('ends a rising end\'s label at its dot on a phone\'s narrow plot too (C93-12 at 390)', () => {
+    const burn = [
+      { id: 'used', label: 'Used', points: [{ id: 't0', x: 0, y: 10 }, { id: 't1', x: 45, y: 75 }] },
+      { id: 'pace', label: 'At this pace', lineStyle: 'dashed' as const, points: [{ id: 't1', x: 45, y: 75 }, { id: 't2', x: 100, y: 100 }] },
+    ];
+    const mount = mountThroughReactNativeWeb(<BurnUpChart theme={theme} label="Weekly" width={280} viewportHeight={150} size="full"
+      series={burn} minimumMaximum={100} testID="burn" marks={[{ seriesId: 'used', bucketId: 't1', label: '75% now' }]} />);
+    try {
+      expect(find(mount.container, 'burn-mark-used-t1').style.textAlign).toBe('right');
     } finally { mount.unmount(); }
   });
 

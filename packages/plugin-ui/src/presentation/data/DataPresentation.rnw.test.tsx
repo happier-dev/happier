@@ -278,6 +278,26 @@ describe('public data nodes through React Native Web', () => {
     }
   });
 
+  // D309-5: in Exact values the Claude column read left-aligned ("$1.05" and "—" ragged) while the last column was right.
+  it('sets every figure column on its trailing edge with its header, whatever its place', () => {
+    const context = createSurfaceContext();
+    const mount = mountThroughReactNativeWeb(<HappierDataTable testID="exact" theme={context.theme} label="Daily usage"
+      columns={[{ label: 'Day' }, { label: 'Claude' }, { label: 'Note' }, { label: 'Codex' }]}
+      rows={[['Nov 9', '$1.05', 'imported', '$3.53'], ['Nov 10', '—', 'live', '$0.00']]} />);
+    try {
+      const cells = (row: number) => [...query(mount.container, `exact-row-${row}`)!.querySelectorAll('[role="cell"] div[dir="auto"], [role="cell"] span')];
+      // The last match: the header row is preceded by its undrawn measuring copy.
+      const alignOf = (text: string) => [...mount.container.querySelectorAll<HTMLElement>('div[dir="auto"]')]
+        .filter((node) => node.textContent === text).at(-1)?.style.textAlign;
+      expect(alignOf('$1.05')).toBe('right');
+      expect(alignOf('—')).toBe('right');
+      expect(alignOf('Claude')).toBe('right');
+      // A word column keeps its leading edge.
+      expect(alignOf('imported')).not.toBe('right');
+      expect(cells(0).length).toBeGreaterThan(0);
+    } finally { mount.unmount(); }
+  });
+
   // Lab d2work (USAGE-LAB-FIDELITY-1202 D16): a wide ledger is a table whose rows keep what a list row has — its
   // identity marks around the name, the compared figure with its bar, the name as a disclosure, and detail beneath.
   it('draws a table row with the identity marks, proportion bar, compact figure and detail a list row has', () => {

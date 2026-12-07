@@ -7,6 +7,7 @@ import type { HappierUiTheme } from '../../environment/types.js';
 import { useOptionalHappierUiAccessibility, useOptionalHappierUiLocalization, useOptionalHappierUiPalette } from '../../environment/context.js';
 import { useHappierNativeMinimumInteractiveTargetSize } from '../../environment/interactiveTarget.js';
 import { HappierPressable } from '../interaction/Pressable.js';
+import { isHappierFocusVisible } from '../interaction/focusVisible.js';
 import type { HappierHitReach } from '../../environment/interactiveTarget.js';
 import { HAPPIER_MOTION_V1 } from '../interaction/motion.js';
 import type { HappierFocusable, HappierLayoutChangeEvent, HappierPortableStyle } from '../portableTypes.js';
@@ -19,6 +20,9 @@ import { SeriesHistoryDatum } from './SeriesHistoryDatum.js';
 import { buildHappierSeriesPath, describeHappierSeriesBucket, describeHappierSeriesCoordinate, formatHappierDataValue, resolveHappierSeriesGeometry, resolveHappierSeriesRampColor, resolveHappierSeriesRampStep, type HappierSeries, type HappierSeriesBucket } from './dataModel.js';
 import { HappierDataValuesToggle } from './ValuesToggle.js';
 import { HappierSkeletonBlock } from '../feedback/Skeleton.js';
+
+/** The ring is drawn on the focused point; the hit column draws no outline of its own. */
+const POINT_RING_CONTROL = Platform.OS === 'web' ? ({ outlineStyle: 'none' } as unknown as ViewStyle) : null;
 
 /** A line-chart fill between caller-produced bounds; it adds no values or forecast semantics. */
 export type StackedSeriesBand = Readonly<{
@@ -340,6 +344,8 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
   const controls = useRef(new Map<string, HappierFocusable>());
   const historyControlRef = useRef<HappierFocusable | null>(null);
   const plotHasFocus = useRef(false);
+  const ringsPoint = props.variant === 'line';
+  const [ringedId, setRingedId] = useState<string | null>(null);
   // Marks created after the first commit are joining a chart the viewer is already reading.
   const drawn = useRef(false);
   useEffect(() => { drawn.current = true; }, []);
@@ -470,6 +476,11 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     })
     : [];
   const [firstScaleLabel, , lastScaleLabel] = scaleLabels;
+  // Each label is centred on its own gridline. At the plot's top and bottom edges it stays inside the band and both
+  // ends move in by the same half line, so equal steps of value read as equal steps on the scale (D309-3: the top
+  // label alone was pushed down to the edge, so "$5 → $2.50" read 17 px and "$2.50 → $0" 30 px).
+  const scaleLabelLine = text.caption.lineHeight ?? props.theme.typography.caption.lineHeight;
+  const scaleLabelTop = (y: number) => peakInset + Math.max(0, Math.min(1, y / Math.max(1, height))) * Math.max(0, height - scaleLabelLine);
   // A second unit reads on the trailing edge, in its own scale; the primary scale then reads from the leading edge so
   // each number stands beside the side it measures.
   const rightScale = showScaleValues ? geometry.rightScale : undefined;
@@ -547,12 +558,14 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     tabIndex={withDatum && props.renderBucket ? (activeIndex === index ? 0 : -1) : undefined}
     onPress={() => { select(bucket.id); interaction?.onPress(); }}
     onHoverChange={interaction?.onHoverChange}
-    onFocusChange={(focused) => { plotHasFocus.current = focused; if (focused) setSelectedId(bucket.id); interaction?.onFocusChange(focused); }}
+    onFocusChange={(focused) => { plotHasFocus.current = focused; if (focused) setSelectedId(bucket.id);
+      if (ringsPoint) setRingedId((current) => focused ? isHappierFocusVisible() ? bucket.id : null : current === bucket.id ? null : current);
+      interaction?.onFocusChange(focused); }}
     onKeyDown={(key) => {
       const id = selectByKey(index, key);
       if (id === null) return false;
       controls.current.get(id)?.focus(); return true;
-    }} style={withDatum && (datum || props.renderBucket) ? { height } : style}>
+    }} style={[withDatum && (datum || props.renderBucket) ? { height } : style, ringsPoint ? POINT_RING_CONTROL : null]}>
       {props.renderBucket ? null : decoration}{visual}
     </HappierPressable>;
     if (withDatum && props.renderBucket) return <View key={key} style={style}>{decoration}{props.renderBucket(bucket, visual, () => select(bucket.id), control)}</View>;
@@ -782,6 +795,19 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     const risingEnd = before != null && before <= value.value && !geometry.buckets.slice(bucketIndex + 1).some((bucket) => drawn(bucket) !== null);
     return [{ mark, x, y, risingEnd, color: value.color ?? color(seriesIndex) }];
   }) : [];
+  // A line's datum is a point: keyboard focus rings that point, never the thin hit column around it (C93-8).
+  const ringedPoints = ringsPoint && ringedId !== null && plotWidth > 0 ? (() => {
+    const index = geometry.buckets.findIndex((bucket) => bucket.id === ringedId);
+    if (index < 0) return [];
+    return geometry.buckets[index]!.values.flatMap((value, seriesIndex) => value.value === null ? []
+      : [{ key: value.seriesId, x: Math.min(plotWidth - 8, Math.max(8, geometry.xAt(index))),
+        y: Math.max(8, inset + geometry.yAt(value.upper, props.series[seriesIndex]?.axis)) }]);
+  })() : [];
+  const focusInk = ringedPoints.length ? <Svg width={plotWidth} height={height} style={{ position: 'absolute', left: 0, top: 0 }}
+    testID={props.testID ? `${props.testID}-focus-ring` : undefined}>
+    {ringedPoints.map((point) => <Circle key={point.key} cx={point.x} cy={point.y} r={6} fill="none"
+      stroke={props.theme.colors.focus} strokeWidth={2} />)}
+  </Svg> : null;
   const markCharPx = (text.captionStrong.fontSize ?? props.theme.typography.caption.fontSize) * HAPPIER_DATA_METRICS.averageCharacterEm;
   const markLinePx = text.captionStrong.lineHeight ?? props.theme.typography.caption.lineHeight;
   const markLabelInk: { start: number; end: number; top: number; bottom: number }[] = [];
@@ -795,11 +821,13 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
         stroke={mark.hollow ? ink : props.theme.colors.surface} strokeWidth={mark.hollow ? 1.6 : HAPPIER_DATA_METRICS.barSeamPx} />)}
     </Svg>
     {placedMarks.map(({ mark, x, y, risingEnd }) => {
-      const preferred = x > plotWidth * 2 / 3 || (risingEnd && x >= markLabelPx) ? 'right' : x < plotWidth / 3 ? 'left' : 'center';
+      const inkPx = Math.min(markLabelPx, mark.label.length * markCharPx);
+      // A rising end's label ends at its dot whenever its own ink fits to the left, a phone's narrow plot included:
+      // judged by the 160 px box it fell back to centred and the projection ran through "now" (C93-12).
+      const preferred = x > plotWidth * 2 / 3 || (risingEnd && x >= inkPx) ? 'right' : x < plotWidth / 3 ? 'left' : 'center';
       const below = y < 22;
       // One label never prints over another (D308-2: "runs out Tue 3:34 AM" over "75% now"): where its preferred place
       // meets an earlier label's ink, it starts at its own dot, or ends at it, whichever is clear and inside the plot.
-      const inkPx = Math.min(markLabelPx, mark.label.length * markCharPx);
       const top = below ? y + 6 : y - 6 - markLinePx;
       const inkOf = (side: 'left' | 'right' | 'center') => {
         const start = side === 'right' ? x - inkPx : side === 'left' ? x : Math.min(plotWidth - inkPx, Math.max(0, x - inkPx / 2));
@@ -828,6 +856,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     {props.variant === 'bar' ? null : <View pointerEvents="none" aria-hidden importantForAccessibility="no-hide-descendants" style={{ position: 'absolute', width: '100%', height }}>
       {props.renderInk ? props.renderInk(ink, reducedMotion) : ink}
       {markInk}
+      {focusInk}
     </View>}
     <View style={{ height, flexDirection: 'row', gap: props.variant === 'bar' ? barGap : 0, paddingHorizontal: props.variant === 'bar' ? props.barLeadingInset : undefined }}>
       {props.decorative ? null : denseLine ? historyControl : geometry.plotOrder.map(({ index }, position) => {
@@ -993,10 +1022,10 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
         if (index === 2 && !pairedScaleEnds && tick.label === firstScaleLabel?.label) return null;
         if (index === (props.mirrored ? 0 : 2) && tick.label === peakText) return null;
         return <HappierText key={index} testID={props.testID ? `${props.testID}-scale-${index}` : undefined}
-          style={{ ...text.caption, position: 'absolute', ...(rightScale ? { left: 0 } : { right: 4 }), top: Math.max(0, peakInset + tick.y - 16) }} tabularNumbers>{tick.label}</HappierText>;
+          style={{ ...text.caption, position: 'absolute', ...(rightScale ? { left: 0 } : { right: 4 }), top: scaleLabelTop(tick.y) }} tabularNumbers>{tick.label}</HappierText>;
       })}
       {rightScaleLabels.map((tick, index) => <HappierText key={`right-${index}`} testID={props.testID ? `${props.testID}-right-scale-${index}` : undefined}
-        style={{ ...text.caption, position: 'absolute', right: 4, top: Math.max(0, peakInset + tick.y - 16) }} tabularNumbers>{tick.label}</HappierText>)}
+        style={{ ...text.caption, position: 'absolute', right: 4, top: scaleLabelTop(tick.y) }} tabularNumbers>{tick.label}</HappierText>)}
       {props.scaleTicks?.map((tick) => <HappierText key={tick.value} style={{ ...text.caption, position: 'absolute', right: 0, top: Math.max(0, Math.min(height - 14, inset + geometry.yAt(tick.value) - 7)) }} tabularNumbers>{tick.label}</HappierText>)}
     </View>
     {selected && (props.showReadout ?? !inline) ? <View testID={props.testID ? `${props.testID}-readout` : undefined} accessibilityLiveRegion="polite">
