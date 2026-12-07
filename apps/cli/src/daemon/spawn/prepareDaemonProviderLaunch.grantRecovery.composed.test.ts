@@ -17,9 +17,10 @@ import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSe
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
+import { resolveRespawnSessionOptionsWithRuntimeSnapshot } from '@/daemon/sessions/runtimeSnapshot/respawn';
 import { prepareDaemonProviderLaunch } from './prepareDaemonProviderLaunch';
 
-it('recovers an old Session from its retained stale grant using the reconsented catalog at new launch admission', async () => {
+it('restarts an old Session with its exact Provider confirmation after reconciling the persisted runtime', async () => {
   const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
   const resources = createProviderLaunchResourceScope();
   const credentials = { token: 'provider-reconsent-recovery', encryption: null };
@@ -119,18 +120,35 @@ it('recovers an old Session from its retained stale grant using the reconsented 
         readAccountSettingsSnapshot: context.readSnapshot, savedSecretOperationContext: context });
       expect(refused).toMatchObject({ ok: false, result: { errorDetail: { providerError: { code: 'provider_machine_grant_stale' } } } });
       expect(rowReads).toBe(0);
-      const recovery = await prepareDaemonProviderLaunch({ ...common,
-        options: { ...options, existingSessionId: 'old-session', providerBindingSecurityChangeConfirmationV1: {
-          v: 1, sessionId: 'old-session', connectionId: previous.connectionId,
+      const sessionId = 'old-session';
+      const trackedOptions = { ...options, existingSessionId: sessionId, providerBindingMetadataV1: previous };
+      const resolveReplacementOptions = (nextFingerprint: string) => resolveRespawnSessionOptionsWithRuntimeSnapshot({
+        sessionId,
+        spawnOptions: trackedOptions,
+        vendorResumeId: 'native-session',
+        defaultOptions: { ...trackedOptions, providerBindingSecurityChangeConfirmationV1: {
+          v: 1, sessionId, connectionId: previous.connectionId,
           previousBindingSecurityFingerprint: previous.bindingSecurityFingerprint,
-          nextBindingSecurityFingerprint: next.bindingSecurityFingerprint,
-        } }, persistedProviderBinding: previous, normalizedExistingSessionId: 'old-session',
+          nextBindingSecurityFingerprint: nextFingerprint,
+        } },
+        readPersistedSessionMetadata: async () => ({
+          providerBindingMetadataV1: previous,
+          modelSelectionIntentV1: { v: 1, updatedAt: 1, selection: common.modelSelection.ref },
+        }),
+      });
+      const prepareReplacement = async (nextFingerprint: string) => prepareDaemonProviderLaunch({ ...common,
+        options: await resolveReplacementOptions(nextFingerprint), persistedProviderBinding: previous,
+        normalizedExistingSessionId: sessionId,
         readAccountSettingsSnapshot: context.readSnapshot, savedSecretOperationContext: context });
+      const recovery = await prepareReplacement(next.bindingSecurityFingerprint);
       expect(recovery, JSON.stringify(recovery)).toMatchObject({ ok: true });
       if (!recovery.ok || !recovery.attempt) throw new Error('Expected recovered Provider admission');
       expect(recovery.attempt.authorization.binding.endpoint).toMatchObject({ normalizedUrl: beta });
       expect(recovery.attempt.authorization.sessionBindingMetadata.bindingSecurityFingerprint).toBe(next.bindingSecurityFingerprint);
       expect(rowReads).toBe(1);
+      expect(await prepareReplacement(previous.bindingSecurityFingerprint)).toMatchObject({
+        ok: false, result: { errorDetail: { providerError: { code: 'provider_binding_changed' } } },
+      });
       expect(boundaryError).toBeUndefined();
     });
   } finally {
