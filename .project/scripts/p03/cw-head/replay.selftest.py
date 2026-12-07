@@ -53,25 +53,33 @@ def run_case(kind):
         git("config", "user.name", "Fixture")
         git("config", "user.email", "fixture@example.invalid")
         tracked = repo / "packet.txt"
-        tracked.write_text("base\nkeep\nmore\nlast\n")
+        spacer = "a\nb\nc\nd\ne\nf\ng\nh\n" if kind == "conflict" else ""
+        old_tail = spacer + "old tail\n" if spacer else ""
+        new_tail = spacer + "landed tail\n" if spacer else ""
+        tracked.write_text("base\nkeep\nmore\nlast\n" + old_tail)
         peer = repo / "peer.txt"
         peer.write_text("before\n")
         git("add", "--", "packet.txt", "peer.txt")
         git("commit", "-qm", "fixture base")
         base = git("rev-parse", "HEAD").strip()
-        tracked.write_text("landed\nkeep\nmore\nlast\n")
+        tracked.write_text("landed\nkeep\nmore\nlast\n" + new_tail)
         patch = repo / "own.patch"
         peer.write_text("after\n")
         patch.write_text(git("diff", "--binary", "--full-index", "HEAD", "--", "packet.txt", "peer.txt"))
         peer.write_text("before\n")
         msg = repo / "message"
-        msg.write_text("fix: fixture packet\n")
+        msg.write_text("fix: fixture packet\n\nLane: FIXTURE-WRITER\n")
+        board = repo / ".project/plans/2026-10-26-implementation/BOARD.md"
+        board.parent.mkdir(parents=True)
+        board.write_text("# Fixture board\n")
         if kind == "clean":
             tracked.write_text("base\nkeep\nmore\nlast\n")
         if kind == "foreign":
             tracked.write_text("base\nkeep\nmore\nforeign\n")
         if kind == "materialized":
             tracked.write_text("landed\nkeep\nmore\nforeign\n")
+        if kind == "conflict":
+            tracked.write_text("overlapping foreign edit\nkeep\nmore\nlast\n" + new_tail)
         if kind == "dry":
             env["DRY"] = "1"
         result = subprocess.run(["bash", str(WRAPPER), str(msg), "-", str(patch)],
@@ -84,20 +92,29 @@ def run_case(kind):
             assert "DRY candidate " in details and git("rev-parse", "HEAD").strip() == base, details
         else:
             assert git("rev-parse", "HEAD^").strip() == base, details
-            assert git("show", "HEAD:packet.txt") == "landed\nkeep\nmore\nlast\n", details
-            checkout = "base\nkeep\nmore\nforeign\n" if kind == "foreign" else (
-                "landed\nkeep\nmore\nforeign\n" if kind == "materialized" else "landed\nkeep\nmore\nlast\n"
-            )
-            assert tracked.read_text() == checkout, details
-            assert ("WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT" in details) == (kind != "clean"), details
+            assert git("show", "HEAD:packet.txt") == "landed\nkeep\nmore\nlast\n" + new_tail, details
             assert git("show", "HEAD:peer.txt") == "after\n", details
-            assert peer.read_text() == ("after\n" if kind == "clean" else "before\n"), details
-            if kind != "clean":
-                assert "\npacket.txt\npeer.txt\n" in result.stderr, details
+            if kind == "conflict":
+                assert tracked.read_text() == "overlapping foreign edit\nkeep\nmore\nlast\n" + new_tail, details
+                post = board.read_text()
+                assert "→ FIXTURE-WRITER, P03 ORCH — URGENT" in post, details
+                assert git("rev-parse", "HEAD").strip() in post, post
+                assert "packet.txt" in post and "1 missing hunk" in post, post
+                assert "peer.txt" not in post, post
+            else:
+                last = "foreign" if kind in ("foreign", "materialized") else "last"
+                assert tracked.read_text() == f"landed\nkeep\nmore\n{last}\n", details
+                assert "WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT" not in details, details
+                assert board.read_text() == "# Fixture board\n", details
+            assert peer.read_text() == "after\n", details
         print(f"PASS {kind}")
 
 
-for case in ("clean", "foreign", "materialized", "dry"):
+if len(sys.argv) > 1 and sys.argv[1] == "--replay-case":
+    run_case(sys.argv[2])
+    sys.exit(0)
+
+for case in ("clean", "foreign", "materialized", "conflict", "dry"):
     run_case(case)
 
 def test_closed_stdout_during_index_publication():

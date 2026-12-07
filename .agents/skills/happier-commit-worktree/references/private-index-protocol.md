@@ -127,6 +127,13 @@ The canonical fast-path script synchronizes the commit's exact changed file path
 
 The publication worker applies the batch to a temporary index. It then claims Git's ordinary index lock, rechecks the shared index and HEAD, and atomically replaces the shared index. On contention it waits for filesystem change notifications and retries with fresh HEAD records. If the calling process exits or the worker receives SIGHUP, SIGINT, or SIGTERM, the worker cancels an in-flight Git command and releases its own files. The shell wrapper completes publication and cleanup when its stdout reader closes early. An existing lock from another writer stays under that writer's control. Interrupting publication leaves the ref update in place.
 
+After publication, the shell and Node writers reconcile the landed parent delta
+against the live checkout in a private index. Each compatible file receives
+only the proven delta. The writer preserves conflicting bytes and reports the
+commit, unresolved files, and missing hunk counts on the Board for the authoring
+lane and P03 ORCH. A conflict in one file leaves compatible files eligible for
+reconciliation.
+
 If the process is interrupted after CAS, its stderr identifies the created commit. Resume synchronization without making another commit:
 
 ```bash

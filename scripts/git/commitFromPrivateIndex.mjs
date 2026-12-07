@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { BOARD_PATH, commitLane, defaultBoard } from '../board/postBoardEntry.mjs';
 import { allocateRegisteredScratch } from '../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
 import { removeHappierTempDirAsync } from '../../packages/cli-common/tempDirOwnership.mjs';
 import { commitGateScratchRoot } from '../workspaces/commitGateScratch.mjs';
@@ -43,14 +44,20 @@ function missingHunk(landed, checkout) {
   }
   const checkoutHunks = textHunks(checkout);
   for (const hunk of textHunks(landed)) {
-    for (const edit of checkoutHunks) {
-      const line = Math.max(hunk.newLine, edit.oldLine);
-      if (hunk.newCount && edit.oldCount && line < Math.min(hunk.newLine + hunk.newCount, edit.oldLine + edit.oldCount)) {
-        return `${line}: missing landed hunk ${hunk.added[line - hunk.newLine]}`;
-      }
-      if (!hunk.newCount && edit.oldLine === hunk.newLine && edit.added.some((line) => hunk.removed.includes(line))) {
-        return `${hunk.newLine}: restored text removed by the landed hunk`;
-      }
+    const missing = missingTextHunk(hunk, checkoutHunks);
+    if (missing) return missing;
+  }
+  return null;
+}
+
+function missingTextHunk(hunk, checkoutHunks) {
+  for (const edit of checkoutHunks) {
+    const line = Math.max(hunk.newLine, edit.oldLine);
+    if (hunk.newCount && edit.oldCount && line < Math.min(hunk.newLine + hunk.newCount, edit.oldLine + edit.oldCount)) {
+      return `${line}: missing landed hunk ${hunk.added[line - hunk.newLine]}`;
+    }
+    if (!hunk.newCount && edit.oldLine === hunk.newLine && edit.added.some(line => hunk.removed.includes(line))) {
+      return `${hunk.newLine}: restored text removed by the landed hunk`;
     }
   }
   return null;
@@ -102,11 +109,13 @@ function reconcileCheckout(cwd, env, commit) {
     '--inter-hunk-context=0', from, to, '--', name], { encoding: 'buffer' }).toString('latin1');
   const apply = (input, ...flags) => runGit(cwd, env, ['-c', 'apply.ignoreWhitespace=false', 'apply', '--whitespace=nowarn', ...flags], { input });
 
+  const unresolved = [];
   for (const name of names) {
-    let landedHunks = [];
+    let missingHunks = [];
     let missing;
-    const warn = (reason, detail, hunks = landedHunks) => {
+    const warn = (reason, detail, hunks = missingHunks) => {
       const ranges = hunks.map(({ oldLine, oldCount, newLine, newCount }) => ({ oldLine, oldCount, newLine, newCount }));
+      unresolved.push({ name, reason, count: hunks.length });
       console.error(`WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT ${JSON.stringify({ commit, path: name, reason, hunks: ranges, detail })}`);
     };
     try {
@@ -121,15 +130,17 @@ function reconcileCheckout(cwd, env, commit) {
       const before = snapshot();
       const checkout = diff(commit, before, name);
       if (!checkout) continue;
-      landedHunks = textHunks(landed);
+      const landedHunks = textHunks(landed);
       const deletions = landedHunks.filter(hunk => hunk.newCount === 0);
-      const checkoutHunks = deletions.length ? textHunks(checkout) : [];
+      const checkoutHunks = textHunks(checkout);
+      missingHunks = landedHunks.filter(hunk => missingTextHunk(hunk, checkoutHunks));
       const remainingDeletions = deletions.filter(hunk => checkoutHunks.some(edit =>
         oldStart(edit) <= hunk.newLine && hunk.newLine <= oldStart(edit) + edit.oldCount));
       // A reversal can remove text another lane still owns even if a previous
       // commit inadvertently made those bytes identical to the Git pre-image.
       if (/^deleted file mode /m.test(landed) || remainingDeletions.length) {
-        warn('unproven-deletion', 'The checkout still has content at a landed deletion', remainingDeletions.length ? remainingDeletions : deletions);
+        warn('unproven-deletion', 'The checkout still has content at a landed deletion',
+          [...new Set([...missingHunks, ...remainingDeletions])]);
         continue;
       }
       missing = missingHunk(landed, checkout);
@@ -144,7 +155,7 @@ function reconcileCheckout(cwd, env, commit) {
       }
       const updateHunks = textHunks(diff(before, merged, name));
       if (updateHunks.some(hunk => hunk.newCount === 0)) {
-        warn('unproven-deletion', 'Applying the merged update would remove checkout lines', deletions);
+        warn('unproven-deletion', 'Applying the merged update would remove checkout lines');
         continue;
       }
       if (nonTextChange.test(landed) || nonTextChange.test(dirty)) {
@@ -175,6 +186,34 @@ function reconcileCheckout(cwd, env, commit) {
     } catch (error) {
       warn('unproven-preimage', [missing, error.stderr?.trim() || error.message].filter(Boolean).join('. '));
     }
+  }
+  return unresolved;
+}
+
+function reconcilePublishedCheckout(cwd, env, commit) {
+  const unresolved = reconcileCheckout(cwd, env, commit);
+  if (!unresolved.length) return;
+  try {
+    const lane = commitLane(args => runGit(cwd, env, args), commit);
+    const recipients = lane && lane !== 'P03 ORCH' ? `${lane}, P03 ORCH` : 'P03 ORCH';
+    const stamp = execFileSync('date', ['-u', '+%Y-%m-%d %H:%M'], { encoding: 'utf8' }).trim();
+    const board = path.join(cwd, BOARD_PATH);
+    const entry = path.join(path.dirname(env.GIT_INDEX_FILE), 'checkout-drift.md');
+    const files = unresolved.map(({ name, reason, count }) =>
+      `- ${JSON.stringify(name)} — ${count} missing hunk${count === 1 ? '' : 's'} (${reason})`);
+    fs.writeFileSync(entry, [
+      `### ${stamp} UTC — TOOLING-GATE-1207-C → ${recipients} — URGENT — Shared checkout needs landed hunks from ${commit.slice(0, 11)}`,
+      '',
+      `Commit \`${commit}\` landed. The files below need reconciliation with the live checkout. Preserve the existing edits and apply only the landed hunks.`,
+      '',
+      ...files,
+      '',
+    ].join('\n'), { flag: 'wx', mode: 0o600 });
+    const poster = fileURLToPath(new URL('../board/postBoardEntry.mjs', import.meta.url));
+    const args = board === defaultBoard ? [entry] : [board, entry];
+    execFileSync(process.execPath, [poster, ...args], { cwd, stdio: ['ignore', 'inherit', 'inherit'] });
+  } catch (error) {
+    console.error(`ERROR HSTACK_COMMITTED_CHECKOUT_REPORT_FAILED ${commit}: ${error.message}`);
   }
 }
 
@@ -249,7 +288,7 @@ export async function commitFromPrivateIndex({
     }
     if (gate) throw new Error(formatCommitGateRefusal(gate));
     console.error(`Committed ${commit}`);
-    reconcileCheckout(cwd, env, commit);
+    reconcilePublishedCheckout(cwd, env, commit);
     // HEAD moved: the rolling HEAD typecheck (owner ruling 2026-11-15) covers this commit; it never waits.
     const { kickRollingHeadTypecheck } = await import('../workspaces/commitPackageTypecheck.mjs');
     console.error(kickRollingHeadTypecheck({ repo: cwd }));
@@ -261,19 +300,28 @@ export async function commitFromPrivateIndex({
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const args = process.argv.slice(2);
-  const options = { paths: [] };
-  for (let i = 0; i < args.length; i += 1) {
-    if (args[i] === '--message-file') options.messageFile = path.resolve(args[++i]);
-    else if (args[i] === '--patch-file') options.patchFile = path.resolve(args[++i]);
-    else if (args[i] === '--base') options.laneBase = args[++i];
-    else if (args[i] === '--sync-commit') options.syncCommit = args[++i];
-    else if (args[i] === '--') { options.paths = args.slice(i + 1); break; }
-    else throw new Error('Usage: node scripts/git/commitFromPrivateIndex.mjs --message-file FILE [--patch-file PATCH] [--base SHA] -- <exact files>; recovery: --sync-commit SHA');
-  }
-  try {
-    console.log(await commitFromPrivateIndex(options));
-  } catch (error) {
-    console.error(error.message);
-    process.exitCode = error.exitCode ?? 1;
+  if (args[0] === '--reconcile-commit') {
+    const [, revision, scratch] = args;
+    if (args.length !== 3) throw new Error('Provide the landed commit and its private packet directory');
+    const cwd = process.cwd();
+    const env = { ...process.env, GIT_LITERAL_PATHSPECS: '1', GIT_INDEX_FILE: path.join(scratch, 'reconcile.index') };
+    const commit = gitAt(cwd, env)('rev-parse', '--verify', '--end-of-options', `${revision}^{commit}`).trim();
+    reconcilePublishedCheckout(cwd, env, commit);
+  } else {
+    const options = { paths: [] };
+    for (let i = 0; i < args.length; i += 1) {
+      if (args[i] === '--message-file') options.messageFile = path.resolve(args[++i]);
+      else if (args[i] === '--patch-file') options.patchFile = path.resolve(args[++i]);
+      else if (args[i] === '--base') options.laneBase = args[++i];
+      else if (args[i] === '--sync-commit') options.syncCommit = args[++i];
+      else if (args[i] === '--') { options.paths = args.slice(i + 1); break; }
+      else throw new Error('Usage: node scripts/git/commitFromPrivateIndex.mjs --message-file FILE [--patch-file PATCH] [--base SHA] -- <exact files>; recovery: --sync-commit SHA');
+    }
+    try {
+      console.log(await commitFromPrivateIndex(options));
+    } catch (error) {
+      console.error(error.message);
+      process.exitCode = error.exitCode ?? 1;
+    }
   }
 }

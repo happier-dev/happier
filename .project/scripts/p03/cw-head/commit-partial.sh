@@ -96,15 +96,9 @@ esac
 read -r verdict commit _ head < "$packetDir/verdict"
 [ "$verdict" = COMMITTED ]
 { git show --stat --format="%h %s" "$commit" | head -40; } 2>/dev/null || true
-# The gate may have replayed or regenerated the packet. Sync the actual landed delta.
-landedPatch=$packetDir/landed.patch
-if ! git diff --binary --full-index --no-renames --no-ext-diff --no-textconv --no-color \
-     --src-prefix=a/ --dst-prefix=b/ -U3 "$head" "$commit" > "$landedPatch" ||
-   ! git -c apply.ignoreWhitespace=false apply --whitespace=nowarn --check "$landedPatch" ||
-   ! git -c apply.ignoreWhitespace=false apply --whitespace=nowarn "$landedPatch"; then
-  printf 'WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT after %s: landed patch could not be applied to the checkout; affected files:\n' "$commit" >&2
-  git diff --no-renames --name-only "$head" "$commit" >&2
-fi
+# Reconcile the actual landed parent delta through the private-index owner.
+node "$tooling/scripts/git/commitFromPrivateIndex.mjs" --reconcile-commit "$commit" "$packetDir" ||
+  printf 'ERROR HSTACK_COMMITTED_CHECKOUT_REPORT_FAILED %s: reconciliation could not run\n' "$commit" >&2
 if [ -n "${P03_COMMIT_KICK:-}" ]; then
   $P03_COMMIT_KICK || true
 else
