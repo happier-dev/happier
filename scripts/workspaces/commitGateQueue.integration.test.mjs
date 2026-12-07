@@ -143,23 +143,25 @@ test('only the next K writers prepare ahead in ticket order',
     assert.ok(thirdQueueTiming?.fifoWaitMs >= 100, JSON.stringify(thirdQueueTiming));
   });
 
-test('the controller runs at most two off-queue preparations per repository',
+test('off-queue waiters can take either preparation slot while enforcing the two-slot limit',
   { skip: !hasFlock, timeout: 10_000 }, async t => {
     const { start } = await writerFixture(t);
     const permits = Array.from({ length: 3 }, () => ({ entered: Promise.withResolvers(), release: Promise.withResolvers() }));
-    const writers = permits.map(({ entered, release }, index) => start(index + 1, () => {
+    const writers = [];
+    const launch = (index, { entered, release } = permits[index]) => writers.push(start(index + 1, () => {
       entered.resolve();
       return release.promise;
     }, { prepareBeforeQueue: true }));
     try {
-      const entries = permits.map(({ entered }, index) => entered.promise.then(() => index));
-      const first = await Promise.race(entries);
-      const second = await Promise.race(entries.filter((_, index) => index !== first));
-      const last = entries.findIndex((_, index) => index !== first && index !== second);
-      assert.equal(await Promise.race([entries[last], delay(400, 'waiting', { ref: false })]), 'waiting');
-      permits[first].release.resolve();
-      permits[second].release.resolve();
-      assert.equal(await entries[last], last);
+      launch(0);
+      await permits[0].entered.promise;
+      launch(1);
+      await permits[1].entered.promise;
+      launch(2);
+      const last = permits[2].entered.promise.then(() => 'admitted');
+      assert.equal(await Promise.race([last, delay(400, 'waiting', { ref: false })]), 'waiting');
+      permits[1].release.resolve();
+      assert.equal(await Promise.race([last, delay(2_000, 'waiting', { ref: false })]), 'admitted');
     } finally {
       for (const { release } of permits) release.resolve();
       await Promise.all(writers);

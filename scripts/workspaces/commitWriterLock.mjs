@@ -13,12 +13,18 @@ export function commitGateLockPath(repo) {
   return join(common, 'p03-commit-partial.lock');
 }
 
-async function flock(repo, fd, flags) {
+function startFlock(repo, fd, flags) {
   const child = spawn('flock', [...flags, '3'], { cwd: repo, stdio: ['ignore', 'ignore', 'inherit', fd] });
-  const [code, signal] = await once(child, 'exit');
-  if (code === 1 && flags.includes('-n')) return false;
-  if (code !== 0) throw new Error(`commit gate: flock failed (${signal ?? code})`);
-  return true;
+  const result = once(child, 'exit').then(([code, signal]) => {
+    if (code === 1 && flags.includes('-n')) return false;
+    if (code !== 0) throw new Error(`commit gate: flock failed (${signal ?? code})`);
+    return true;
+  });
+  return { child, result };
+}
+
+function flock(repo, fd, flags) {
+  return startFlock(repo, fd, flags).result;
 }
 
 // Temporary controller limit for slow off-queue work. Keep the two permits
@@ -33,7 +39,20 @@ async function withOffQueuePreparationSlot(repo, prepare) {
       if (await flock(repo, slot, ['-x', '-n'])) return await prepare();
     }
     console.error('commit gate: waiting for one of two off-queue preparation slots');
-    await flock(repo, slots[0], ['-x']);
+    const attempts = slots.map(fd => ({ fd, ...startFlock(repo, fd, ['-x']) }));
+    let winner;
+    try {
+      winner = await Promise.any(attempts.map(({ fd, result }) => result.then(() => fd)));
+    } finally {
+      const losers = attempts.filter(({ fd }) => fd !== winner);
+      for (const { child } of losers) {
+        if (child.exitCode === null && child.signalCode === null) child.kill();
+      }
+      await Promise.allSettled(losers.map(({ result }) => result));
+      // If both slots freed together, close the losing descriptor before
+      // starting preparation so another writer can use it.
+      for (const { fd } of losers) closeSync(slots.splice(slots.indexOf(fd), 1)[0]);
+    }
     return await prepare();
   } finally {
     for (const slot of slots) closeSync(slot);
