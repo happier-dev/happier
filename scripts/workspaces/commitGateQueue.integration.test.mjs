@@ -382,10 +382,10 @@ test('a writer keeps its ticket below the disk floor and publishes below the old
     const message = join(repo, 'message.txt');
     const spaceReturned = join(repo, 'disk-space-returned');
     const preload = join(repo, 'disk-observation-fixture.mjs');
-    // df reports whole KiB. Bracket the 30,898,008,064-byte floor.
-    const floorKiB = 30_898_008_064 / 1024;
-    const belowFloorKiB = floorKiB - 1;
-    const aboveFloorKiB = floorKiB + 1;
+    // df reports whole KiB. Use the closest whole KiB strictly on either side.
+    const floorBytes = 21_619_510_272;
+    const belowFloorKiB = Math.floor((floorBytes - 1) / 1024);
+    const aboveFloorKiB = Math.ceil((floorBytes + 1) / 1024);
     const subject = 'fix(tooling): publish after disk recovery';
     const candidate = git('commit-tree', tree, '-p', base, '-m', subject);
     await writeFile(patch, git('diff', '--binary', base, tree) + '\n');
@@ -431,7 +431,7 @@ test('a writer keeps its ticket below the disk floor and publishes below the old
       delay(20_000, ['still waiting'], { ref: false }),
     ]);
     assert.equal(status, 0, stderr);
-    assert.ok(stderr.includes(`has ${belowFloorKiB * 1024} bytes available; requires 30898008064`), stderr);
+    assert.ok(stderr.includes(`has ${belowFloorKiB * 1024} bytes available; requires ${floorBytes}`), stderr);
     assert.equal(git('show', `${ref}:notes.txt`), 'writer waits for disk');
     const ledger = await readFile(join(repo, '.project/tmp/commit-tree-gate/queue-head.jsonl'), 'utf8');
     assert.deepEqual(ledger.trim().split('\n').map(line => JSON.parse(line).ticket), before);
