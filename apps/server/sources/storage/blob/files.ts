@@ -99,6 +99,10 @@ function writtenVersionId(result: unknown): string | undefined {
     return typeof versionId === 'string' && versionId !== '' ? versionId : undefined;
 }
 
+function toZeroCopyBuffer(data: Uint8Array): Buffer {
+    return Buffer.isBuffer(data) ? data : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+}
+
 const PRIVATE_OBJECT_ACL = { 'x-amz-acl': 'private' };
 
 /**
@@ -223,7 +227,7 @@ export async function initFilesS3FromEnv(env: NodeJS.ProcessEnv = process.env): 
             markPublicStorageUnavailable(new PublicStorageUnavailableError({ status: 'unavailable', reason: 's3_public_bucket_missing' }));
         },
         async writePublicFile(path: string, data: Uint8Array) {
-            const body = Buffer.from(data);
+            const body = toZeroCopyBuffer(data);
             if (publicObjectMetadata) await s3client.putObject(s3bucket, path, body, body.byteLength, publicObjectMetadata);
             else await s3client.putObject(s3bucket, path, body);
         },
@@ -242,7 +246,7 @@ export async function initFilesS3FromEnv(env: NodeJS.ProcessEnv = process.env): 
             async writePrivateFile(key, data) {
                 const objectKey = normalizePrivateFileKey(key);
                 if (data instanceof Uint8Array) {
-                    const body = Buffer.from(data);
+                    const body = toZeroCopyBuffer(data);
                     await putPrivateObject(objectKey, body, body.byteLength);
                     return;
                 }
@@ -280,7 +284,9 @@ export async function initFilesS3FromEnv(env: NodeJS.ProcessEnv = process.env): 
                 const stream = await s3client.getObject(privateBucket, normalizePrivateFileKey(key));
                 const chunks: Buffer[] = [];
                 for await (const chunk of stream) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-                return new Uint8Array(Buffer.concat(chunks));
+                if (chunks.length === 0) return new Uint8Array(0);
+                const combined = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks);
+                return new Uint8Array(combined.buffer, combined.byteOffset, combined.byteLength);
             },
             async deletePrivateFile(key) {
                 await s3client.removeObject(privateBucket, normalizePrivateFileKey(key));

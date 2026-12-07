@@ -2,6 +2,7 @@ import type { BinaryBlobAccountEncryptionStageV1 } from '@happier-dev/protocol/s
 import type { AccountEncryptionMigrateDiscussionsDirectiveV1 } from '@happier-dev/protocol/discussions/accountEncryptionMigration';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { db } from '@/storage/db';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { PrivateBinaryContentInput } from '@/storage/privateFiles/privateBinaryContent';
 import { inTx } from '@/storage/inTx';
 import { discussionAttachmentConversionUploadPrefix } from '@/storage/privateFiles/accountPrivateFileCustody';
@@ -49,23 +50,93 @@ export async function prepareDiscussionAttachmentAccountEncryptionConversions(in
     accountId: string; directive?: AccountEncryptionMigrateDiscussionsDirectiveV1;
 }>): Promise<PreparedDiscussionAttachmentConversions> {
     const result = new Map<string, PreparedDiscussionAttachmentConversion>();
-    for (const item of input.directive?.items ?? []) for (const message of item.messages) for (const attachment of message.attachments ?? []) {
-        const source = await db.discussionAttachment.findFirst({ where: { blobId: attachment.blobId, messageId: message.id, removedByAccountId: null,
-            message: { discussionId: item.discussionId, discussion: { ownerAccountId: input.accountId } } } });
+    const entries: Array<Readonly<{
+        discussionId: string;
+        messageId: string;
+        attachment: NonNullable<NonNullable<AccountEncryptionMigrateDiscussionsDirectiveV1['items'][number]['messages'][number]['attachments']>[number]>;
+    }>> = [];
+    for (const item of input.directive?.items ?? []) {
+        for (const message of item.messages) {
+            for (const attachment of message.attachments ?? []) {
+                entries.push({ discussionId: item.discussionId, messageId: message.id, attachment });
+            }
+        }
+    }
+    if (entries.length === 0) return result;
+
+    const uniqueBlobIds = [...new Set(entries.map(entry => entry.attachment.blobId))];
+    const sourceByTriple = new Map<string, DiscussionAttachmentRow>();
+    for (const blobIds of portableQueryChunks({ values: uniqueBlobIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await db.discussionAttachment.findMany({
+            where: {
+                blobId: { in: [...blobIds] },
+                removedByAccountId: null,
+                message: { discussion: { ownerAccountId: input.accountId } },
+            },
+            select: {
+                blobId: true,
+                messageId: true,
+                storageKey: true,
+                encryptionMode: true,
+                storedSizeBytes: true,
+                message: { select: { discussionId: true } },
+            },
+        });
+        for (const row of rows) {
+            sourceByTriple.set(
+                `${row.message.discussionId}\u0000${row.messageId}\u0000${row.blobId}`,
+                {
+                    blobId: row.blobId,
+                    messageId: row.messageId,
+                    storageKey: row.storageKey,
+                    encryptionMode: row.encryptionMode,
+                    storedSizeBytes: row.storedSizeBytes,
+                },
+            );
+        }
+    }
+
+    const candidateStorageKeys = new Set<string>();
+    for (const entry of entries) {
+        const source = sourceByTriple.get(`${entry.discussionId}\u0000${entry.messageId}\u0000${entry.attachment.blobId}`);
+        if (!source) continue;
+        const storageKey = discussionAttachmentCandidateStorageKey(entry.attachment.blobId, entry.attachment.content.uploadId);
+        if (source.storageKey !== storageKey) candidateStorageKeys.add(storageKey);
+    }
+
+    const custodyReuseKeyByPath = new Map<string, string>();
+    if (candidateStorageKeys.size > 0) {
+        for (const paths of portableQueryChunks({ values: [...candidateStorageKeys], bindingsPerValue: 1, fixedBindings: 2 })) {
+            const custodyRows = await db.uploadedFile.findMany({
+                where: {
+                    accountId: input.accountId,
+                    path: { in: [...paths] },
+                    reuseKey: { startsWith: discussionAttachmentConversionUploadPrefix },
+                },
+                select: { path: true, reuseKey: true },
+            });
+            for (const row of custodyRows) {
+                if (row.reuseKey !== null) custodyReuseKeyByPath.set(row.path, row.reuseKey);
+            }
+        }
+    }
+
+    for (const { discussionId, messageId, attachment } of entries) {
+        const source = sourceByTriple.get(`${discussionId}\u0000${messageId}\u0000${attachment.blobId}`);
         if (!source) continue;
         const storageKey = discussionAttachmentCandidateStorageKey(attachment.blobId, attachment.content.uploadId);
         let target = source;
         if (source.storageKey !== storageKey) {
             const prefix = `${discussionAttachmentConversionUploadPrefix}${attachment.blobId}:`;
-            const custody = await db.uploadedFile.findFirst({ where: { accountId: input.accountId, path: storageKey, reuseKey: { startsWith: prefix } } });
-            if (!custody) continue;
-            const [mode, size] = custody.reuseKey!.slice(prefix.length).split(':');
+            const reuseKey = custodyReuseKeyByPath.get(storageKey);
+            if (!reuseKey || !reuseKey.startsWith(prefix)) continue;
+            const [mode, size] = reuseKey.slice(prefix.length).split(':');
             if ((mode !== 'plain' && mode !== 'e2ee') || !/^\d+$/.test(size ?? '')) continue;
             target = { ...source, storageKey, encryptionMode: mode, storedSizeBytes: BigInt(size!) };
         }
         const prepared = await preparePrivateBinaryConversion({ accountId: input.accountId, source, target,
             stage: attachment.content, expectedContentSha256: attachment.expectedContentSha256, open: openDiscussionAttachmentBytes });
-        if (prepared) result.set(discussionConversionAttachmentKey(message.id, attachment.blobId), prepared);
+        if (prepared) result.set(discussionConversionAttachmentKey(messageId, attachment.blobId), prepared);
     }
     return result;
 }

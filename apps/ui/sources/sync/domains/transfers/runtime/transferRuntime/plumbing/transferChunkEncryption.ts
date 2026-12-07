@@ -15,6 +15,9 @@ const TRANSFER_CHUNK_DATA_KEY_BYTES = 32;
 const TRANSFER_CHUNK_NONCE_BYTES = 12;
 const TRANSFER_CHUNK_AUTH_TAG_BYTES = 16;
 const TRANSFER_CHUNK_BUNDLE_VERSION = 0;
+const RECIPIENT_PUBLIC_KEY_CACHE_MAX_ENTRIES = 64;
+const textEncoder = new TextEncoder();
+const recipientPublicKeyCache = new Map<string, Uint8Array>();
 
 type RandomBytesFn = (length: number) => Uint8Array;
 
@@ -22,14 +25,21 @@ function buildTransferChunkAad(params: Readonly<{
     transferId: string;
     sequence: number;
 }>): Uint8Array {
-    return new TextEncoder().encode(`${TRANSFER_CHUNK_BUNDLE_VERSION}:${params.transferId}:${params.sequence}`);
+    return textEncoder.encode(`${TRANSFER_CHUNK_BUNDLE_VERSION}:${params.transferId}:${params.sequence}`);
 }
 
 function parseRecipientPublicKeyBase64(recipientPublicKeyBase64: string): Uint8Array {
+    const cached = recipientPublicKeyCache.get(recipientPublicKeyBase64);
+    if (cached) return cached;
     const recipientPublicKey = decodeBase64(recipientPublicKeyBase64, 'base64');
     if (recipientPublicKey.length !== BOX_BUNDLE_PUBLIC_KEY_BYTES) {
         throw new Error('Invalid transfer recipient public key');
     }
+    if (recipientPublicKeyCache.size >= RECIPIENT_PUBLIC_KEY_CACHE_MAX_ENTRIES) {
+        const oldestKey = recipientPublicKeyCache.keys().next().value;
+        if (oldestKey !== undefined) recipientPublicKeyCache.delete(oldestKey);
+    }
+    recipientPublicKeyCache.set(recipientPublicKeyBase64, recipientPublicKey);
     return recipientPublicKey;
 }
 
@@ -126,8 +136,8 @@ export async function decryptEncryptedTransferChunkEnvelope(params: Readonly<{
 
     const nonceStart = 1;
     const ciphertextStart = nonceStart + TRANSFER_CHUNK_NONCE_BYTES;
-    const nonce = encryptedChunk.slice(nonceStart, ciphertextStart);
-    const ciphertext = encryptedChunk.slice(ciphertextStart);
+    const nonce = encryptedChunk.subarray(nonceStart, ciphertextStart);
+    const ciphertext = encryptedChunk.subarray(ciphertextStart);
 
     try {
         return await openAes256GcmBytes({

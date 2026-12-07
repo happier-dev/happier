@@ -23,10 +23,11 @@ import {
   resolveServerRoutedTransferTimeoutMs as resolveServerRoutedTransferTimeoutMsConfig,
 } from './transferRuntimeConfig';
 import {
-  readTransferPayloadChunk,
+  createTransferPayloadChunkReader,
   resolveTransferPayloadManifestHash,
   resolveTransferPayloadSizeBytes,
   disposeTransferPayloadSource,
+  type TransferPayloadChunkReader,
   type TransferPayloadSource,
 } from './transferPayloadSource';
 import { createTransferPayloadFileSink, type TransferPayloadFileResult } from './transferPayloadFileSink';
@@ -95,6 +96,7 @@ type MachineTransferSendChunkEnvelope = Extract<MachineTransferSendEnvelope['env
 type ActiveTransferState = Readonly<{
   targetMachineId: string;
   payloadSource: TransferPayloadSource;
+  payloadReader: TransferPayloadChunkReader;
   manifestHash: string;
   chunkBytes: number;
   totalChunks: number;
@@ -247,8 +249,7 @@ async function sendTransferChunk(params: Readonly<{
   const encryptedChunk = createEncryptedTransferChunkEnvelope({
     transferId: params.transferId,
     sequence: params.state.nextSequenceToSend,
-    payload: await readTransferPayloadChunk({
-      source: params.state.payloadSource,
+    payload: await params.state.payloadReader.readChunk({
       offset,
       length: params.state.chunkBytes,
     }),
@@ -328,7 +329,9 @@ export function registerServerRoutedTransferResponder(params: Readonly<{
       clearTimeout(state.timeout);
     }
     activeTransfers.delete(transferId);
-    void disposeTransferPayloadSource(state.payloadSource).catch(() => undefined);
+    void state.payloadReader.close().catch(() => undefined).finally(() => {
+      void disposeTransferPayloadSource(state.payloadSource).catch(() => undefined);
+    });
   };
 
   const rearmTransferTimeout = (transferId: string, state: ActiveTransferState): ActiveTransferState => {
@@ -592,6 +595,7 @@ export function registerServerRoutedTransferResponder(params: Readonly<{
           const stateBase: ActiveTransferState = {
             targetMachineId: payload.sourceMachineId,
             payloadSource: transferPayloadSource,
+            payloadReader: createTransferPayloadChunkReader(transferPayloadSource, transferSizeBytes),
             manifestHash: await resolveTransferPayloadManifestHash(transferPayloadSource),
             chunkBytes,
             totalChunks,

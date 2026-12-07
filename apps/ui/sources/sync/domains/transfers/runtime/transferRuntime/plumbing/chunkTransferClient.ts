@@ -76,6 +76,7 @@ export async function downloadInChunks<
     TFinalize extends { success: boolean; error?: string; errorCode?: string },
 >(params: Readonly<{
     init: () => Promise<TInit>;
+    totalChunks?: number | null;
     readChunk: (request: Readonly<{ downloadId: string; index: number }>, signal?: AbortSignal | null) => Promise<TChunk>;
     finalize: (request: Readonly<{ downloadId: string }>, signal?: AbortSignal | null) => Promise<TFinalize>;
     abort?: ((request: Readonly<{ downloadId: string }>) => Promise<unknown>) | null;
@@ -114,69 +115,90 @@ export async function downloadInChunks<
             }
         };
 
+        const knownTotalChunks = typeof params.totalChunks === 'number' && Number.isSafeInteger(params.totalChunks) && params.totalChunks > 0
+            ? params.totalChunks
+            : null;
+        const readChunkAt = (chunkIndex: number): Promise<TChunk> => params.signal
+            ? params.readChunk({ downloadId: initDownloadId, index: chunkIndex }, params.signal)
+            : params.readChunk({ downloadId: initDownloadId, index: chunkIndex });
+
         let index = 0;
         let downloadedBytes = 0;
-        while (true) {
-            if (params.signal?.aborted) {
-                return { ok: false, error: 'Download canceled' };
-            }
+        let prefetched: { index: number; promise: Promise<TChunk> } | null = null;
+        try {
+            while (true) {
+                if (params.signal?.aborted) {
+                    return { ok: false, error: 'Download canceled' };
+                }
 
-            const chunk = params.signal
-                ? await params.readChunk({ downloadId, index }, params.signal)
-                : await params.readChunk({ downloadId, index });
-            if (!chunk || typeof chunk !== 'object' || (chunk as any).success !== true) {
-                const error = typeof (chunk as any)?.error === 'string' ? (chunk as any).error : 'Download chunk failed';
-                const errorCode = typeof (chunk as any)?.errorCode === 'string' ? (chunk as any).errorCode : undefined;
-                return { ok: false, error, ...(errorCode ? { errorCode } : {}) };
-            }
+                const chunk = prefetched && prefetched.index === index
+                    ? await prefetched.promise
+                    : await readChunkAt(index);
+                prefetched = null;
+                if (!chunk || typeof chunk !== 'object' || (chunk as any).success !== true) {
+                    const error = typeof (chunk as any)?.error === 'string' ? (chunk as any).error : 'Download chunk failed';
+                    const errorCode = typeof (chunk as any)?.errorCode === 'string' ? (chunk as any).errorCode : undefined;
+                    return { ok: false, error, ...(errorCode ? { errorCode } : {}) };
+                }
 
-            const payloadBase64 = typeof (chunk as any).payloadBase64 === 'string' ? (chunk as any).payloadBase64 : '';
-            const encryptedDataKeyEnvelopeBase64 = typeof (chunk as any).encryptedDataKeyEnvelopeBase64 === 'string'
-                ? (chunk as any).encryptedDataKeyEnvelopeBase64
-                : '';
-            const contentBase64 = typeof (chunk as any).contentBase64 === 'string' ? (chunk as any).contentBase64 : '';
-            if (payloadBase64) {
-                let bytes: Uint8Array;
-                try {
-                    if (params.openEncryptedChunk) {
-                        bytes = await params.openEncryptedChunk(index, payloadBase64, encryptedDataKeyEnvelopeBase64);
-                    } else if (params.recipientSecretKeySeed) {
-                        bytes = await decryptEncryptedTransferChunkEnvelope({
-                            transferId: downloadId,
-                            sequence: index,
-                            payloadBase64,
-                            encryptedDataKeyEnvelopeBase64,
-                            recipientSecretKeySeed: params.recipientSecretKeySeed,
-                        });
-                    } else {
-                        return { ok: false, error: 'Download chunk decryption key is unavailable' };
+                const isLast = Boolean((chunk as any).isLast);
+                // Overlap fetching chunk N+1 with decrypting and writing chunk N when the exact chunk count is known.
+                if (!isLast && knownTotalChunks !== null && index + 1 < knownTotalChunks && !params.signal?.aborted) {
+                    const nextPromise = readChunkAt(index + 1);
+                    // Prevent unhandled rejection if chunk N fails decryption/write before chunk N+1 is awaited.
+                    nextPromise.catch(() => undefined);
+                    prefetched = { index: index + 1, promise: nextPromise };
+                }
+
+                const payloadBase64 = typeof (chunk as any).payloadBase64 === 'string' ? (chunk as any).payloadBase64 : '';
+                const encryptedDataKeyEnvelopeBase64 = typeof (chunk as any).encryptedDataKeyEnvelopeBase64 === 'string'
+                    ? (chunk as any).encryptedDataKeyEnvelopeBase64
+                    : '';
+                const contentBase64 = typeof (chunk as any).contentBase64 === 'string' ? (chunk as any).contentBase64 : '';
+                if (payloadBase64) {
+                    let bytes: Uint8Array;
+                    try {
+                        if (params.openEncryptedChunk) {
+                            bytes = await params.openEncryptedChunk(index, payloadBase64, encryptedDataKeyEnvelopeBase64);
+                        } else if (params.recipientSecretKeySeed) {
+                            bytes = await decryptEncryptedTransferChunkEnvelope({
+                                transferId: downloadId,
+                                sequence: index,
+                                payloadBase64,
+                                encryptedDataKeyEnvelopeBase64,
+                                recipientSecretKeySeed: params.recipientSecretKeySeed,
+                            });
+                        } else {
+                            return { ok: false, error: 'Download chunk decryption key is unavailable' };
+                        }
+                    } catch {
+                        return { ok: false, error: 'Download chunk decryption failed' };
                     }
-                } catch {
-                    return { ok: false, error: 'Download chunk decryption failed' };
+                    await params.writeBytes(bytes);
+                    downloadedBytes += bytes.byteLength;
+                    emitProgress(downloadedBytes);
+                } else if (contentBase64) {
+                    let bytes: Uint8Array;
+                    try {
+                        bytes = decodeBase64(contentBase64, 'base64');
+                    } catch {
+                        return { ok: false, error: 'Download chunk decode failed' };
+                    }
+                    await params.writeBytes(bytes);
+                    downloadedBytes += bytes.byteLength;
+                    emitProgress(downloadedBytes);
                 }
-                await params.writeBytes(bytes);
-                downloadedBytes += bytes.byteLength;
-                emitProgress(downloadedBytes);
-            } else if (contentBase64) {
-                let bytes: Uint8Array;
-                try {
-                    bytes = decodeBase64(contentBase64, 'base64');
-                } catch {
-                    return { ok: false, error: 'Download chunk decode failed' };
-                }
-                await params.writeBytes(bytes);
-                downloadedBytes += bytes.byteLength;
-                emitProgress(downloadedBytes);
-            }
 
-            const isLast = Boolean((chunk as any).isLast);
-            if (!payloadBase64 && !contentBase64 && !isLast) {
-                return { ok: false, error: 'Download chunk returned no content' };
+                if (!payloadBase64 && !contentBase64 && !isLast) {
+                    return { ok: false, error: 'Download chunk returned no content' };
+                }
+                if (isLast) {
+                    break;
+                }
+                index += 1;
             }
-            if (isLast) {
-                break;
-            }
-            index += 1;
+        } finally {
+            prefetched = null;
         }
 
         if (downloadedBytes !== totalBytes) {

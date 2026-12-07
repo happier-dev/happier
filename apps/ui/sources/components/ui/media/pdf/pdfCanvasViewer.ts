@@ -29,21 +29,37 @@ export function createPdfCanvasViewer(input: Readonly<{
     const { container } = input;
     let disposed = false;
     let scale = input.scale;
-    let matches: readonly PdfFindMatch[] = [];
+    const EMPTY_MATCHES: readonly PdfFindMatch[] = [];
+    let matchesByPage = new Map<number, PdfFindMatch[]>();
     let currentMatch: PdfFindMatch | null = null;
     let pendingReveal: PdfFindMatch | null = null;
     const listeners = new AbortController();
     type Slot = {
-        page: number; element: HTMLDivElement; visible: boolean; pageProxy: PdfCanvasPage | null;
+        page: number; element: HTMLDivElement; visible: boolean; mounted: boolean; pageProxy: PdfCanvasPage | null;
         active: object | null; task: ReturnType<PdfCanvasPage['render']> | null; text: PdfTextLayerHandle | null;
+        appliedMatches: readonly PdfFindMatch[]; appliedCurrent: PdfFindMatch | null; markedDivs: Set<HTMLElement>;
     };
     const slots: Slot[] = [];
+    const slotsByElement = new Map<Element, Slot>();
+    const sameMatchRanges = (left: readonly PdfFindMatch[], right: readonly PdfFindMatch[]) => {
+        if (left === right) return true;
+        if (left.length !== right.length) return false;
+        for (let i = 0; i < left.length; i++) if (left[i] !== right[i]) return false;
+        return true;
+    };
     const release = (slot: Slot) => {
+        if (!slot.mounted && !slot.active && !slot.task && !slot.text) return;
         slot.active = null;
         slot.task?.cancel(); slot.task = null;
         slot.text?.cancel(); slot.text = null;
-        for (const canvas of slot.element.querySelectorAll('canvas')) { canvas.width = 0; canvas.height = 0; }
-        slot.element.replaceChildren();
+        if (slot.mounted) {
+            for (const canvas of slot.element.querySelectorAll('canvas')) { canvas.width = 0; canvas.height = 0; }
+            slot.element.replaceChildren();
+            slot.mounted = false;
+        }
+        slot.appliedMatches = EMPTY_MATCHES;
+        slot.appliedCurrent = null;
+        slot.markedDivs.clear();
     };
     const reveal = () => {
         if (!pendingReveal) return;
@@ -57,7 +73,12 @@ export function createPdfCanvasViewer(input: Readonly<{
     };
     const highlight = (slot: Slot) => {
         if (!slot.text) return;
-        const ranges = matches.filter(match => match.page === slot.page);
+        const ranges = matchesByPage.get(slot.page) ?? EMPTY_MATCHES;
+        const slotCurrent = currentMatch !== null && currentMatch.page === slot.page ? currentMatch : null;
+        if (slot.appliedCurrent === slotCurrent && sameMatchRanges(slot.appliedMatches, ranges)) return;
+        slot.appliedMatches = ranges;
+        slot.appliedCurrent = slotCurrent;
+        if (ranges.length === 0 && slot.markedDivs.size === 0) return;
         let offset = 0;
         let divIndex = 0;
         for (const item of slot.text.items) {
@@ -65,19 +86,32 @@ export function createPdfCanvasViewer(input: Readonly<{
             const div = slot.text.textDivs[divIndex++];
             const end = offset + item.str.length;
             if (div) {
-                div.replaceChildren();
-                let cursor = 0;
+                let hasOverlap = false;
                 for (const range of ranges) {
-                    const start = Math.max(0, range.start - offset);
-                    const stop = Math.min(item.str.length, range.end - offset);
-                    if (start >= stop) continue;
-                    div.append(container.ownerDocument.createTextNode(item.str.slice(cursor, start)));
-                    const mark = container.ownerDocument.createElement('mark');
-                    mark.dataset.pdfFindMatch = '';
-                    if (currentMatch === range) mark.dataset.pdfFindCurrent = '';
-                    mark.textContent = item.str.slice(start, stop); div.append(mark); cursor = stop;
+                    if (Math.max(0, range.start - offset) < Math.min(item.str.length, range.end - offset)) {
+                        hasOverlap = true;
+                        break;
+                    }
                 }
-                div.append(container.ownerDocument.createTextNode(item.str.slice(cursor)));
+                if (hasOverlap) {
+                    div.replaceChildren();
+                    let cursor = 0;
+                    for (const range of ranges) {
+                        const start = Math.max(0, range.start - offset);
+                        const stop = Math.min(item.str.length, range.end - offset);
+                        if (start >= stop) continue;
+                        div.append(container.ownerDocument.createTextNode(item.str.slice(cursor, start)));
+                        const mark = container.ownerDocument.createElement('mark');
+                        mark.dataset.pdfFindMatch = '';
+                        if (slotCurrent === range) mark.dataset.pdfFindCurrent = '';
+                        mark.textContent = item.str.slice(start, stop); div.append(mark); cursor = stop;
+                    }
+                    div.append(container.ownerDocument.createTextNode(item.str.slice(cursor)));
+                    slot.markedDivs.add(div);
+                } else if (slot.markedDivs.has(div)) {
+                    div.replaceChildren(container.ownerDocument.createTextNode(item.str));
+                    slot.markedDivs.delete(div);
+                }
             }
             offset = end + ('hasEOL' in item && item.hasEOL ? 1 : 0);
         }
@@ -95,6 +129,7 @@ export function createPdfCanvasViewer(input: Readonly<{
             const canvas = container.ownerDocument.createElement('canvas');
             canvas.className = 'pdf-page-canvas'; canvas.width = size.width; canvas.height = size.height;
             canvas.style.width = `${viewport.width}px`; canvas.style.height = `${viewport.height}px`;
+            slot.mounted = true;
             slot.element.append(canvas);
             slot.task = page.render({ canvas, viewport, transform: [size.outputScale, 0, 0, size.outputScale, 0, 0] });
             const painting = slot.task.promise.catch(error => { if (!disposed && slot.active === identity) input.onError?.(error); });
@@ -113,7 +148,7 @@ export function createPdfCanvasViewer(input: Readonly<{
     };
     const observer = new IntersectionObserver(entries => {
         for (const entry of entries) {
-            const slot = slots.find(candidate => candidate.element === entry.target);
+            const slot = slotsByElement.get(entry.target);
             if (!slot) continue;
             slot.visible = entry.isIntersecting;
             if (slot.visible) void render(slot); else release(slot);
@@ -124,12 +159,18 @@ export function createPdfCanvasViewer(input: Readonly<{
         const first = await input.document.getPage(1);
         if (disposed) return;
         const viewport = first.getViewport({ scale });
+        const fragment = container.ownerDocument.createDocumentFragment();
         for (let page = 1; page <= input.document.numPages; page++) {
             const element = container.ownerDocument.createElement('div'); element.className = 'pdf-page'; element.dataset.pdfPage = String(page);
             element.style.width = `${viewport.width}px`; element.style.height = `${viewport.height}px`;
-            const slot: Slot = { page, element, visible: false, pageProxy: page === 1 ? first : null, active: null, task: null, text: null };
-            slots.push(slot); container.append(element); observer.observe(element);
+            const slot: Slot = {
+                page, element, visible: false, mounted: false, pageProxy: page === 1 ? first : null, active: null, task: null, text: null,
+                appliedMatches: EMPTY_MATCHES, appliedCurrent: null, markedDivs: new Set(),
+            };
+            slots.push(slot); slotsByElement.set(element, slot); fragment.append(element);
         }
+        container.append(fragment);
+        for (const slot of slots) observer.observe(slot.element);
         input.onPagesInit?.(input.document.numPages);
         input.onPagesLoaded?.(input.document.numPages);
     })();
@@ -173,7 +214,16 @@ export function createPdfCanvasViewer(input: Readonly<{
                 before, after: { left: anchored?.offsetLeft ?? 0, top: anchored?.offsetTop ?? 0 } });
             container.scrollLeft = scroll.left; container.scrollTop = scroll.top;
         },
-        setFindMatches(next: readonly PdfFindMatch[], current: PdfFindMatch | null) { matches = next; currentMatch = current; for (const slot of slots) highlight(slot); },
+        setFindMatches(next: readonly PdfFindMatch[], current: PdfFindMatch | null) {
+            matchesByPage = new Map();
+            for (const match of next) {
+                let bucket = matchesByPage.get(match.page);
+                if (!bucket) { bucket = []; matchesByPage.set(match.page, bucket); }
+                bucket.push(match);
+            }
+            currentMatch = current;
+            for (const slot of slots) if (slot.text) highlight(slot);
+        },
         revealMatch(match: PdfFindMatch) { pendingReveal = match; reveal(); },
         goToPage(page: number) { const slot = slots[Math.max(0, Math.min(slots.length - 1, Math.floor(page) - 1))]; if (slot) container.scrollTop = slot.element.offsetTop; },
         dispose() { if (disposed) return; disposed = true; observer.disconnect(); listeners.abort(); removeWheel(); removeTouch(); clearPinch(); for (const slot of slots) release(slot); container.replaceChildren(); input.signal?.removeEventListener('abort', viewer.dispose); },

@@ -127,6 +127,7 @@ const DIRECT_TRANSFER_OPEN_RESPONSE_MAX_BYTES = 8 * 1024;
 // base64 expansion, the encrypted data-key envelope, and JSON framing without admitting
 // the broader multi-transport protocol envelope ceiling at this direct HTTP boundary.
 const DIRECT_TRANSFER_CHUNK_RESPONSE_MAX_BYTES = 1024 * 1024;
+const utf8FatalDecoder = new TextDecoder('utf-8', { fatal: true });
 
 function isObject(value: unknown): value is Record<string, unknown> {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -505,7 +506,7 @@ async function runtimeFetchJsonWithDirectTransferTimeout(
             maxBytes: params.maxBodyBytes,
             signal: requestSignal.signal,
         });
-        const text = new TextDecoder('utf-8', { fatal: true }).decode(body);
+        const text = utf8FatalDecoder.decode(body);
         return parseDirectExportJson(text);
     } catch (error) {
         if (!params.signal?.aborted && requestSignal.signal.aborted) {
@@ -735,6 +736,7 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
 
             let writtenPlaintextBytes = 0;
             const download = await downloadInChunks({
+                totalChunks: openJson.totalChunks,
                 init: async () => ({
                     success: true as const,
                     downloadId: prepare.transferId,

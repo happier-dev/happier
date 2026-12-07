@@ -7,7 +7,7 @@ import {
   moveFileWithCrossDeviceFallback,
 } from '@/utils/fs/moveFileWithCrossDeviceFallback';
 import { writeFileHandleFully } from '@happier-dev/transfers/node';
-import { readTransferPayloadChunk, resolveTransferPayloadManifestHash, resolveTransferPayloadSizeBytes,
+import { createTransferPayloadChunkReader, resolveTransferPayloadManifestHash, resolveTransferPayloadSizeBytes,
   type TransferPayloadSource } from './transferPayloadSource';
 import { resolveDirectPeerTransferChunkBytes } from './transferRuntimeConfig';
 
@@ -37,13 +37,13 @@ export async function writeTransferPayloadSourceToFile(input: Readonly<{
   }
   input.signal?.throwIfAborted();
   const sink = await createTransferPayloadFileSink({ destinationPath: input.destinationPath });
+  const reader = createTransferPayloadChunkReader(input.source, sizeBytes);
   try {
     let offset = 0;
     const chunkSizeBytes = resolveDirectPeerTransferChunkBytes();
     while (offset < sizeBytes) {
       input.signal?.throwIfAborted();
-      const bytes = await readTransferPayloadChunk({ source: input.source, offset,
-        length: Math.min(chunkSizeBytes, sizeBytes - offset) });
+      const bytes = await reader.readChunk({ offset, length: Math.min(chunkSizeBytes, sizeBytes - offset) });
       if (bytes.length === 0) throw new Error('Transfer source ended before its admitted size');
       await sink.appendChunk(bytes);
       offset += bytes.length;
@@ -52,6 +52,7 @@ export async function writeTransferPayloadSourceToFile(input: Readonly<{
     if (offset !== sizeBytes) throw new Error('Transfer source exceeds its admitted size');
     return await sink.finalize(manifestHash);
   } catch (error) { await sink.abort(); throw error; }
+  finally { await reader.close().catch(() => undefined); }
 }
 
 export async function createTransferPayloadFileSink(input: Readonly<{

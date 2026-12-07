@@ -1,4 +1,5 @@
 import { stepNumbers, type ImageMarksDocumentV1, type ImageRectV1, type ImageMarkSizeV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
+import { releaseCanvasBackingStore } from '../releaseCanvasBackingStore';
 import type { ImageAnnotationSource } from './types';
 import type { FlattenImageResult } from './flattenImage.types';
 import { getMarkGeometry } from './markGeometry';
@@ -35,13 +36,48 @@ function clippedRect(rect: ImageRectV1, source: ImageAnnotationSource): ImageRec
   return { x, y, width: Math.max(0, Math.min(source.width, Math.ceil(rect.x + rect.width)) - x), height: Math.max(0, Math.min(source.height, Math.ceil(rect.y + rect.height)) - y) };
 }
 
-function burnBlur(untouched: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, output: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, rect: ImageRectV1, size: ImageMarkSizeV1, source: ImageAnnotationSource, crop: ImageRectV1): void {
+function rectsIntersect(left: ImageRectV1, right: ImageRectV1): boolean {
+  return left.x < right.x + right.width && left.x + left.width > right.x
+    && left.y < right.y + right.height && left.y + left.height > right.y;
+}
+
+function burnBlur(
+  image: HTMLImageElement,
+  output: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  rect: ImageRectV1,
+  size: ImageMarkSizeV1,
+  source: ImageAnnotationSource,
+  crop: ImageRectV1,
+  reuseUntouchedOutput: boolean,
+): boolean {
   const region = clippedRect(rect, source);
-  if (!region.width || !region.height) return;
-  const pixels = untouched.getImageData(region.x, region.y, region.width, region.height);
-  pixels.data.set(pixelateSourcePixels(pixels.data, region.width, region.height, blurBlockEdge(size, source.scale)));
-  // putImageData ignores transforms, and the canvas clips to the cropped output.
-  output.putImageData(pixels, region.x - crop.x, region.y - crop.y);
+  if (!region.width || !region.height || !rectsIntersect(region, crop)) return true;
+  if (
+    reuseUntouchedOutput
+    && region.x === crop.x
+    && region.y === crop.y
+    && region.width === crop.width
+    && region.height === crop.height
+  ) {
+    const pixels = output.getImageData(0, 0, region.width, region.height);
+    pixels.data.set(pixelateSourcePixels(pixels.data, region.width, region.height, blurBlockEdge(size, source.scale)));
+    output.putImageData(pixels, 0, 0);
+    return true;
+  }
+  const scratch = createRaster(region.width, region.height);
+  if (!scratch) return false;
+  try {
+    const untouched = context2d(scratch);
+    if (!untouched) return false;
+    untouched.drawImage(image, -region.x, -region.y, source.width, source.height);
+    const pixels = untouched.getImageData(0, 0, region.width, region.height);
+    pixels.data.set(pixelateSourcePixels(pixels.data, region.width, region.height, blurBlockEdge(size, source.scale)));
+    // putImageData ignores transforms, and the canvas clips to the cropped output.
+    output.putImageData(pixels, region.x - crop.x, region.y - crop.y);
+    return true;
+  } finally {
+    releaseCanvasBackingStore(scratch);
+  }
 }
 
 /** Blur reads only the untouched raster; every vector is drawn afterwards in document order. */
@@ -49,16 +85,23 @@ export async function flattenAnnotatedImage(source: ImageAnnotationSource, docum
   let image: HTMLImageElement;
   try { image = await decodeSource(source); }
   catch { return { ok: false, reason: 'decodeFailed' }; }
+  let output: Raster | null = null;
   try {
     const crop = clippedRect(document.crop ?? { x: 0, y: 0, width: source.width, height: source.height }, source);
     if (!crop.width || !crop.height) return { ok: false, reason: 'canvasUnavailable' };
-    const original = createRaster(source.width, source.height), output = createRaster(crop.width, crop.height);
-    if (!original || !output) return { ok: false, reason: 'canvasUnavailable' };
-    const untouched = context2d(original), context = context2d(output);
-    if (!untouched || !context) return { ok: false, reason: 'canvasUnavailable' };
-    untouched.drawImage(image, 0, 0, source.width, source.height);
-    context.drawImage(original, -crop.x, -crop.y);
-    for (const mark of document.marks) if (mark.kind === 'blur') burnBlur(untouched, context, mark.rect, mark.size, source, crop);
+    output = createRaster(crop.width, crop.height);
+    if (!output) return { ok: false, reason: 'canvasUnavailable' };
+    const context = context2d(output);
+    if (!context) return { ok: false, reason: 'canvasUnavailable' };
+    context.drawImage(image, -crop.x, -crop.y, source.width, source.height);
+    let outputUntouched = true;
+    for (const mark of document.marks) {
+      if (mark.kind !== 'blur') continue;
+      if (!burnBlur(image, context, mark.rect, mark.size, source, crop, outputUntouched)) {
+        return { ok: false, reason: 'canvasUnavailable' };
+      }
+      outputUntouched = false;
+    }
     context.translate(-crop.x, -crop.y);
     const numbers = stepNumbers(document);
     for (const mark of document.marks) {
@@ -88,6 +131,9 @@ export async function flattenAnnotatedImage(source: ImageAnnotationSource, docum
     const png = await encodePng(output);
     return png ? { ok: true, png, width: crop.width, height: crop.height } : { ok: false, reason: 'canvasUnavailable' };
   } catch { return { ok: false, reason: 'canvasUnavailable' }; }
+  finally {
+    releaseCanvasBackingStore(output);
+  }
 }
 
 export async function rasterizeBlurPreview(source: ImageAnnotationSource, rect: ImageRectV1, size: ImageMarkSizeV1): Promise<FlattenImageResult> {
