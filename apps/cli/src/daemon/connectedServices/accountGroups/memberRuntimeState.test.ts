@@ -44,6 +44,51 @@ it('restores a missing usage limiter without replacing a newer persisted rate-li
   expect(buildObservedFailureMemberRuntimeState({ ...failure, existing: recovered })).toEqual(recovered);
 });
 
+it('clears only the limiter proved usable by a mixed-state quota snapshot', () => {
+  for (const [available, stillBlocked] of [['usage_limit', 'rate_limit'], ['rate_limit', 'usage_limit']] as const) {
+    const state = {
+      lastFailureKind: stillBlocked,
+      lastFailureProviderLimitId: 'session',
+      lastObservedAtMs: 20_000,
+      quotaExhaustedUntilMs: 90_000,
+      rateLimitedUntilMs: 80_000,
+    };
+    const evidence = {
+      state,
+      quotaSnapshot: {
+        capturedAtMs: 52_000,
+        meters: [{ meterId: 'weekly', providerLimitId: 'weekly',
+          limitCategory: available, remainingPct: 80, resetAtMs: null }],
+      },
+      policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V1, nowMs: 52_000, quotaFreshnessMs: 60_000,
+    };
+    const cleared = available === 'usage_limit' ? 'quotaExhaustedUntilMs' : 'rateLimitedUntilMs';
+    const result = reconcileMemberRuntimeStateWithFreshQuotaEvidence(evidence);
+    expect(result).not.toHaveProperty(cleared);
+    const expected = { ...state };
+    Reflect.deleteProperty(expected, cleared);
+    expect(result).toEqual(expected);
+  }
+});
+
+it('retains the newer exclusion when replaying an older rejection of the same model', () => {
+  const failure = {
+    existing: null,
+    policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V1,
+    reason: 'plan',
+    limitCategory: 'plan_invalid',
+    quotaScope: 'model',
+    providerLimitId: 'gpt-5.6-sol',
+    retryAtMs: null,
+    planType: null,
+    observedAtMs: 20_000,
+  };
+  const newer = buildObservedFailureMemberRuntimeState(failure);
+  expect(buildObservedFailureMemberRuntimeState({
+    ...failure, existing: newer, observedAtMs: 1_000,
+  })).toEqual(newer);
+});
+
 describe('buildObservedFailureMemberRuntimeState', () => {
   it('restores a usage cooldown from the original failure time when the provider supplied no reset', () => {
     const failure = {
