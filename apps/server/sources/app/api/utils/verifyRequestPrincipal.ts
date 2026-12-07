@@ -1,9 +1,55 @@
 import { AuthTokenProvenanceSchema, AuthTokenProvenanceV2Schema, AuthTokenAuthoritySchema, type AuthTokenKind, type AuthTokenProvenanceAny, type AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
 
-import { auth, type VerifiedApiTokenPrincipal, type VerifiedAuthToken } from "@/app/auth/auth";
+import {
+    auth,
+    type AuthTokenVerificationDisposition,
+    type VerifiedApiTokenPrincipal,
+    type VerifiedAuthToken,
+} from "@/app/auth/auth";
 import type { VerifiedEphemeralSessionRunnerPrincipal } from "@happier-dev/protocol/ephemeralRunner/principal";
 import { enforceLoginEligibility } from "@/app/auth/enforceLoginEligibility";
 import type { LoginEligibilityResult } from "@/app/auth/loginEligibilityResult";
+
+type MemoizedRequestTokenDisposition = Readonly<{
+    token: string;
+    allowLegacyHome: boolean;
+    disposition: AuthTokenVerificationDisposition;
+}>;
+
+const requestTokenDispositionByRequest = new WeakMap<object, MemoizedRequestTokenDisposition>();
+
+/**
+ * Verify a request's bearer token disposition at most once per HTTP request
+ * object for the exact `(token, allowLegacyHome)` pair.
+ *
+ * Shared between rate-limit key generation (`onRequest`) and `verifyRequestPrincipal`
+ * (`preHandler`) so an authenticated, rate-limited request avoids verifying the
+ * same bearer token and AccountSignIn row twice. Scoped strictly to one request
+ * object via WeakMap — never cached across requests.
+ */
+export async function verifyRequestTokenDispositionOnce(
+    request: object | null | undefined,
+    token: string,
+    options: Readonly<{ allowLegacyHome: boolean }>,
+): Promise<AuthTokenVerificationDisposition> {
+    const cached = request ? requestTokenDispositionByRequest.get(request) : undefined;
+    if (
+        cached
+        && cached.token === token
+        && cached.allowLegacyHome === options.allowLegacyHome
+    ) {
+        return cached.disposition;
+    }
+    const disposition = await auth.verifyTokenDisposition(token, options);
+    if (request) {
+        requestTokenDispositionByRequest.set(request, {
+            token,
+            allowLegacyHome: options.allowLegacyHome,
+            disposition,
+        });
+    }
+    return disposition;
+}
 
 /**
  * The one bearer-credential verification every HTTP entry point performs.
@@ -151,11 +197,13 @@ export async function verifyRequestPrincipal(input: Readonly<{
     allowLegacyHomeToken: boolean;
     /** The request's Home overlay reader, which carries the live sign-in policy. */
     readEnv: () => Promise<NodeJS.ProcessEnv>;
+    /** Optional HTTP request object for per-request token-disposition reuse. */
+    request?: object;
 }>): Promise<RequestPrincipalVerification> {
     const token = readBearerCredential(input.authorizationHeader);
     if (token === null) return { status: "absent" };
 
-    const disposition = await auth.verifyTokenDisposition(token, {
+    const disposition = await verifyRequestTokenDispositionOnce(input.request, token, {
         allowLegacyHome: input.allowLegacyHomeToken,
     });
     if (disposition.status === "rejected_restricted") {

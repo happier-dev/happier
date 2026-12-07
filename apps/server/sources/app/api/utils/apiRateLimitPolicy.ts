@@ -83,7 +83,9 @@ export function createApiRateLimitKeyGenerator(
         if (!token) return ipKey;
 
         try {
-            const verified = await auth.verifyTokenForRoute(token);
+            const allowLegacyHome = request?.routeOptions?.config?.allowAccountDirectoryToken !== true;
+            const disposition = await verifyRequestTokenDispositionOnce(request, token, { allowLegacyHome });
+            const verified = disposition.status === "verified" ? disposition.credential : null;
             if (isRestrictedAuthTokenKind(verified?.authTokenKind)) {
                 return ipKey;
             }

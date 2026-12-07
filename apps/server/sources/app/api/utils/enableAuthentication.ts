@@ -123,6 +123,7 @@ export function enableAuthentication(app: Fastify) {
         const bearer = readBearerCredential(request.headers.authorization);
         if (bearer === null || parseAccountApiTokenBearerV1(bearer) === null) return;
         const verification = await verifyRequestPrincipal({
+            request,
             authorizationHeader: request.headers.authorization,
             allowLegacyHomeToken: request.routeOptions.config.allowAccountDirectoryToken !== true,
             readEnv: () => readRequestHomeLoginEligibilityEnv(request),
@@ -163,7 +164,7 @@ export function enableAuthentication(app: Fastify) {
         }
         if (hasExternalActionHeader) {
             const requesterVerification = authHeader !== undefined
-                ? earlyRequestPrincipals.get(request) ?? await verifyRequestPrincipal({ authorizationHeader: authHeader,
+                ? earlyRequestPrincipals.get(request) ?? await verifyRequestPrincipal({ request, authorizationHeader: authHeader,
                     allowLegacyHomeToken: request.routeOptions?.config?.allowAccountDirectoryToken !== true,
                     readEnv: () => readRequestHomeLoginEligibilityEnv(request) }) : null;
             // A rejected execution carrier does not invalidate a verified
@@ -333,6 +334,7 @@ export function enableAuthentication(app: Fastify) {
         // credential remains valid at this Home, and a 401 would make the
         // client discard it.
         const verification = earlyRequestPrincipals.get(request) ?? await timeWebLatencyPhase('auth.verify_principal', () => verifyRequestPrincipal({
+            request,
             authorizationHeader: authHeader,
             allowLegacyHomeToken: request.routeOptions?.config?.allowAccountDirectoryToken !== true,
             readEnv: () => readRequestHomeLoginEligibilityEnv(request),
