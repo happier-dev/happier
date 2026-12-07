@@ -616,11 +616,12 @@ describe('Deployment Action front door', () => {
     // Only Artifact persistence is substituted. Origin capture, input signing,
     // strict replay decoding and durable transition rules remain real.
     const deps = {
+      resolveEnvironmentApprovalScope: async () => ({ scope: { kind: 'environment', environmentId: originalInput.environmentId } }),
       approvalsCreate: async ({ request }) => {
         stored = ApprovalRequestV2Schema.parse(JSON.parse(JSON.stringify(request)));
         return { artifactId: 'promote-approval' };
       },
-    } satisfies Pick<ActionExecutorDeps, 'approvalsCreate'>;
+    } satisfies Pick<ActionExecutorDeps, 'resolveEnvironmentApprovalScope' | 'approvalsCreate'>;
     // This focused persistence/transport fixture does not mount unrelated host domains.
     const executor = createActionExecutor(deps as ActionExecutorDeps);
     expect(await executor.execute('approval.request.create', { actionId, actionArgs: preparedInput,
@@ -841,6 +842,7 @@ describe('Deployment Action front door', () => {
     // The durable Artifact writer is the system boundary; generic approval and
     // deployment preparation admission remain the real canonical owners.
     const executor = createActionExecutor({
+      resolveEnvironmentApprovalScope: async () => ({ scope: { kind: 'environment', environmentId: input.environmentId } }),
       prepareDeploymentAction: async () => ({ input: reviewed, preview: { images: ['pinned-image'] } }),
       approvalsCreate: async ({ request }) => { persisted = request; return { artifactId: 'deployment-approval' }; },
     } as ActionExecutorDeps);
@@ -859,6 +861,7 @@ describe('Deployment Action front door', () => {
     let persisted: unknown;
     // Native preparation and durable approval storage are the host/network boundaries.
     const executor = createActionExecutor({
+      resolveEnvironmentApprovalScope: async () => ({ scope: { kind: 'environment', environmentId: input.environmentId } }),
       prepareDeploymentAction: async request => {
         expect(request.input).toEqual(input);
         return { input: prepared ? reviewed : input, preview: { promotion: { artifact: 'image' } } };

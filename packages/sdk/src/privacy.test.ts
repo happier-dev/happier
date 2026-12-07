@@ -570,7 +570,7 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
       caseName: 'deployments.backups.restore',
       actionId: 'deployments.backups.restore',
       input: { serverId: pins.serverIdentityId, environmentId: 'environment', machineId: 'machine-1', installationId: 'installation-1',
-        targetLinkId: 'runtime', deploymentId: 'deployment', restoreBackupId: 'backup', expectedRevision: 1, mode: 'prepare' },
+        targetLinkId: 'runtime', deploymentId: 'deployment', source: { kind: 'repository', snapshotId: 'backup' }, expectedRevision: 1, mode: 'prepare' },
       options: undefined,
       expectsContentAccess: true,
     },
