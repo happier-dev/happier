@@ -76,8 +76,8 @@ async function capturePostgresPage(tx: Tx, actorAccountId: string, input: Input,
         WHERE e."deletedAt" IS NULL ${kind === 'domains' ? sql`AND d."deletedAt" IS NULL` : sql``}
             AND (
                 (s."owner" IS NULL AND s."createdByAccountId" = ${actorAccountId})
-                OR s."owner" @> jsonb_build_object('kind', 'account', 'accountId', ${actorAccountId})
-                OR s."audience" @> jsonb_build_array(jsonb_build_object('principal', jsonb_build_object('kind', 'account', 'accountId', ${actorAccountId})))
+                OR s."owner" @> jsonb_build_object('kind', 'account', 'accountId', ${actorAccountId}::text)
+                OR s."audience" @> jsonb_build_array(jsonb_build_object('principal', jsonb_build_object('kind', 'account', 'accountId', ${actorAccountId}::text)))
                 OR EXISTS (SELECT 1 FROM actor_teams t WHERE s."owner" @> jsonb_build_object('kind', 'team', 'teamId', t."teamId")
                     OR s."audience" @> jsonb_build_array(jsonb_build_object('principal', jsonb_build_object('kind', 'team', 'teamId', t."teamId"))))
                 OR EXISTS (SELECT 1 FROM actor_groups g WHERE s."audience" @> jsonb_build_array(jsonb_build_object('principal', jsonb_build_object('kind', 'group', 'teamId', g."teamId", 'groupId', g."teamGroupId"))))
