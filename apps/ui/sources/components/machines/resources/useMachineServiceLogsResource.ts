@@ -3,6 +3,7 @@ import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDi
 import { ManagedServiceNativeLogResultV1Schema, type ManagedServiceNativeLogResultV1 } from '@happier-dev/protocol/local/services/nativeLogsV1';
 import type { PluginUiHostReadReferenceV1 } from '@happier-dev/protocol/plugins/ui/client';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { recordMachineServiceLogPageChunk } from '@/components/machines/services/machineServiceLogIndex';
 import { useMachineServiceResource } from './useMachineServiceResource';
 
 type LogsReference = Extract<PluginUiHostReadReferenceV1, { hostRead: 'machines.services.logs' | 'deployments.logs' }>;
@@ -33,6 +34,7 @@ const LOG_PROJECTION = Object.freeze({
             ...(page.secretMasking === 'incomplete' || prior?.page.secretMasking === 'incomplete'
                 ? { secretMasking: 'incomplete' as const } : {}),
         } };
+        recordMachineServiceLogPageChunk(lastGoodPage.page, prior?.page, page.text);
         return { result: lastGoodPage, lastGoodPage, rowIds };
     },
 });

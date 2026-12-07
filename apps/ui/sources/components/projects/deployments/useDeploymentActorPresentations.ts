@@ -65,11 +65,13 @@ export function useDeploymentActorPresentations(input: Readonly<{
     }> | null>(null);
     // A raw direct detail can retain its server-readable placeholder name.
     // Store pushes invalidate the display observation; only the opener supplies names.
-    const automationDisplaySignals = useStorage(useShallow(state => automationIds.map(automationId => {
-        const definition = state.profileScope && areServerAccountScopesEqual(state.profileScope, scope)
-            ? state.automations[automationId] : null;
-        return definition ? JSON.stringify([definition.templateVersion, definition.name]) : null;
-    })));
+    const automationDisplaySignals = useStorage(useShallow(state => {
+        const inScope = Boolean(state.profileScope && areServerAccountScopesEqual(state.profileScope, scope));
+        return automationIds.flatMap(automationId => {
+            const definition = inScope ? state.automations[automationId] : null;
+            return definition ? [definition.templateVersion, definition.name] : [null, null];
+        });
+    }));
     const namesByAutomationId = React.useMemo(() => new Map(active && automationDisplayRead?.lifetime === accountLifetime
         ? automationDisplayRead.names.map(value => [value.automationId, value.displayName] as const) : []),
     [active, accountLifetime, automationDisplayRead]);

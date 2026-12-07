@@ -178,4 +178,50 @@ describe('deployment actor display through the existing scoped owners', () => {
         await vi.waitFor(() => expect(homes.requestsFor(definitionRoute).map(request => request.serverId)).toEqual([scope.serverId, scope.serverId]));
         expect(hook.getCurrent().map(actor => actor.displayName)).toEqual(['Publish nightly preview', 'Publish nightly preview']);
     });
+
+    it('does not call JSON.stringify inside the Zustand selector on unrelated store ticks', async () => {
+        const scope = await createHome();
+        const route = '/v3/automations/runs/workflow-storage';
+        homes.answer(scope.serverId, route, { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
+        const automationId = 'nightly-selector-perf';
+        const definition = AutomationDefinitionDetailSchema.parse({
+            id: automationId, name: 'Automation', description: null, enabled: true,
+            targetType: null, existingSessionId: null, templateVersion: 3, lastRunAt: null,
+            createdAt: 1, updatedAt: 1, assignments: [], triggers: [],
+            executionRecipe: { v: 1, templateVersion: 3, triggerEvidence: null,
+                template: { t: 'plain', v: { v: 1, prompt: '', actionInput: { kind: 'literal', value: {} },
+                    display: { name: 'Nightly selector check', description: null } } },
+                target: { kind: 'contributedAction', action: { pluginId: 'com.example.deploy', localId: 'publish' } },
+            },
+        });
+        homes.answer(scope.serverId, 'POST /v3/automations/query', { body: { automations: [definition], nextCursor: null } });
+        storage.getState().upsertAutomation(createAutomationDefinitionFromDetail(definition));
+        const actors: readonly ActionActorV1[] = [{ actorKind: 'workflow', runId: 'run-perf-1', automationId }];
+        const hook = await renderHook(() => useActors(scope, actors, true));
+        await vi.waitFor(() => expect(hook.getCurrent()[0]?.displayName).toBe('Nightly selector check'));
+
+        let renders = 0;
+        const unsubscribe = hook.subscribe(() => { renders++; });
+        const stringifySpy = vi.spyOn(JSON, 'stringify');
+        try {
+            for (let tick = 0; tick < 5; tick++) {
+                await act(async () => {
+                    storage.setState(state => ({
+                        sessionListRowsByServerId: {
+                            ...state.sessionListRowsByServerId,
+                            [scope.serverId]: {
+                                ...state.sessionListRowsByServerId[scope.serverId],
+                                [`unrelated-${tick}`]: createSessionListRenderableSessionFixture({ id: `unrelated-${tick}` }),
+                            },
+                        },
+                    }));
+                });
+            }
+            expect(stringifySpy).not.toHaveBeenCalled();
+            expect(renders).toBe(0);
+        } finally {
+            stringifySpy.mockRestore();
+            unsubscribe();
+        }
+    });
 });
