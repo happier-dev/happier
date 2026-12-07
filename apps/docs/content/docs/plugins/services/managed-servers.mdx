@@ -103,16 +103,18 @@ deadline. The timeout does not cover the response body. An admitted finite
 request completes across credential or scope revocation; the next request is
 refused. Caller cancellation and explicit Stop or disposal still end that work.
 Set `interactive: true` for open-ended event subscriptions, as above, so scope
-retirement also closes the stream. The host rejects redirects, absolute
-URLs, caller authorization headers, path ambiguity, stale handles, and retired
-invocation scopes before exposing a response.
+retirement also closes the stream. Pass a relative path on the service handle.
+The host rejects absolute request URLs, caller authorization headers, ambiguous
+paths, stale handles, and retired invocation scopes. Service responses can
+redirect through the shared HTTP redirect policy, which protects host-managed
+credentials across hops.
 
 The snapshot may expose the validated `baseUrl` needed by declaration contracts
 such as MCP discovery, but not a separate host, port, PID, token, password, or
 custody identity. `clientAccess` defaults to `{ kind: 'none' }`. Generated access
-is spawn-only: `{ kind: 'hostBearer', ... }` is limited to a canonical
-managed-Provider start, while `{ kind: 'hostBasic', ... }` is limited to an
-owned Session-runner spawn. Attach accepts `{ kind: 'none' }` (or omission) or
+is available for owned spawns. `hostBearer` requires a managed Provider start.
+`hostBasic` requires an exact Session under runner custody or an exact
+operation under daemon custody. Attach accepts `{ kind: 'none' }` (or omission) or
 `{ kind: 'declaredSecretBasic', passwordSecretId, ... }`. The latter names a
 Settings field declared with `secret: { custody: 'daemon' }`; the host resolves
 that daemon-local secret and applies Basic authentication to health probes and

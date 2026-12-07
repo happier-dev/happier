@@ -21,13 +21,11 @@ for that wait. Per-probe health budgets are separate. Cancellation, process
 exit or observation failure ends pending endpoint discovery without allowing
 a late scan to republish the retired attempt.
 
-Client access defaults to `none`; an owned Session-runner
-spawn may use `hostBasic`, while `hostBearer` is reserved for managed-Provider
-spawn. Attach accepts only `none`, and plugin code receives neither the raw
-generated `hostBasic` password nor its encoded `Authorization` header. A
-request timeout covers establishment through validated response headers only;
-it does not limit the streaming body after headers. In 0.3 development source,
-an admitted finite request completes across credential or scope revocation,
+Client access defaults to `none`. For authenticated services, choose the
+client-access mode that matches the service's launch or attachment. See the
+[managed services reference](/plugins/services/managed-servers#exact-handle-http-requests).
+A request timeout covers establishment through validated response headers.
+In 0.3 development source, an admitted finite request completes across credential or scope revocation,
 and the next request is refused. Caller cancellation and explicit Stop or
 disposal still end that work. An `interactive: true` event subscription also
 closes when its scope retires.
