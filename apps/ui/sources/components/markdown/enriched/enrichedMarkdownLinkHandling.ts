@@ -176,68 +176,96 @@ function normalizeExplicitMarkdownLinks(
 ): string {
     // Explicit links and the encoded reference tokens projected inside code both need this marker.
     if (!markdown.includes('](')) return markdown;
-    let out = '';
     const closingDelimiters = indexClosingMarkdownDelimiters(markdown);
-    const codeRanges = new Map<number, number>();
+    const codeRangeStarts: number[] = [];
+    const codeRangeEnds: number[] = [];
     if (references || markdown.includes(INLINE_REFERENCE_HREF_PREFIX_V1)) {
         parseMarkdownSyntax(markdown).iterate({ enter(node) {
             if (node.name !== 'InlineCode' && node.name !== 'FencedCode' && node.name !== 'CodeBlock') return;
-            codeRanges.set(node.from, node.to);
+            codeRangeStarts.push(node.from);
+            codeRangeEnds.push(node.to);
             return false;
         } });
     }
-    for (let index = 0; index < markdown.length; index += 1) {
-        const char = markdown[index];
-        const codeEnd = codeRanges.get(index);
-        if (codeEnd !== undefined) {
-            out += projectInlineReferenceLabelsV1(markdown.slice(index, codeEnd));
-            index = codeEnd - 1;
+
+    const chunks: string[] = [];
+    let emitCursor = 0;
+    let index = 0;
+    let codeIndex = 0;
+    const len = markdown.length;
+
+    while (index < len) {
+        const nextBracket = markdown.indexOf('[', index);
+        const nextCodeStart = codeIndex < codeRangeStarts.length ? codeRangeStarts[codeIndex]! : -1;
+        if (nextBracket === -1 && nextCodeStart === -1) break;
+
+        if (nextCodeStart !== -1 && (nextBracket === -1 || nextCodeStart <= nextBracket)) {
+            const codeEnd = codeRangeEnds[codeIndex]!;
+            codeIndex += 1;
+            const rawCode = markdown.slice(nextCodeStart, codeEnd);
+            const projected = projectInlineReferenceLabelsV1(rawCode);
+            if (projected !== rawCode) {
+                if (nextCodeStart > emitCursor) chunks.push(markdown.slice(emitCursor, nextCodeStart));
+                chunks.push(projected);
+                emitCursor = codeEnd;
+            }
+            index = codeEnd;
             continue;
         }
-        if (char !== '[' || markdown[index - 1] === '!') {
-            out += char;
+
+        index = nextBracket;
+        if (index > 0 && markdown[index - 1] === '!') {
+            index += 1;
             continue;
         }
 
         const labelEnd = closingDelimiters.get(index) ?? -1;
         if (labelEnd < 0 || markdown[labelEnd + 1] !== '(') {
-            out += char;
+            index += 1;
             continue;
         }
         const destinationStart = labelEnd + 1;
         const destinationEnd = closingDelimiters.get(destinationStart) ?? -1;
         if (destinationEnd < 0) {
-            out += char;
+            index += 1;
             continue;
         }
 
         const label = markdown.slice(index + 1, labelEnd);
         const extracted = extractMarkdownLinkDestination(markdown.slice(destinationStart + 1, destinationEnd));
         if (!extracted) {
-            out += markdown.slice(index, destinationEnd + 1);
-            index = destinationEnd;
+            index = destinationEnd + 1;
             continue;
         }
-        const reference = resolveInlineReferenceLink(extracted.destination, markdown.slice(index, destinationEnd + 1), references, resolved);
+        const rawLink = markdown.slice(index, destinationEnd + 1);
+        const reference = resolveInlineReferenceLink(extracted.destination, rawLink, references, resolved);
+        let replacement: string;
         if (reference) {
-            out += reference;
-            index = destinationEnd;
-            continue;
+            replacement = reference;
+        } else {
+            // A link whose URL is still streaming carries the repair placeholder. It is not an
+            // openable destination — `normalizeMarkdownLinkUrl` rejects it, and that rejection
+            // is what keeps a press inert — but it must survive as a destination so the label
+            // renders inside its Link node from first paint instead of re-parenting when the
+            // real URL arrives.
+            const normalizedDestination = isStreamingIncompleteLinkHref(extracted.destination)
+                ? STREAMING_INCOMPLETE_LINK_HREF
+                : normalizeMarkdownLinkUrl(extracted.destination, options);
+            replacement = normalizedDestination
+                ? `[${label}](${normalizedDestination}${extracted.suffix})`
+                : label;
         }
-        // A link whose URL is still streaming carries the repair placeholder. It is not an
-        // openable destination — `normalizeMarkdownLinkUrl` rejects it, and that rejection
-        // is what keeps a press inert — but it must survive as a destination so the label
-        // renders inside its Link node from first paint instead of re-parenting when the
-        // real URL arrives.
-        const normalizedDestination = isStreamingIncompleteLinkHref(extracted.destination)
-            ? STREAMING_INCOMPLETE_LINK_HREF
-            : normalizeMarkdownLinkUrl(extracted.destination, options);
-        out += normalizedDestination
-            ? `[${label}](${normalizedDestination}${extracted.suffix})`
-            : label;
-        index = destinationEnd;
+        if (replacement !== rawLink) {
+            if (index > emitCursor) chunks.push(markdown.slice(emitCursor, index));
+            chunks.push(replacement);
+            emitCursor = destinationEnd + 1;
+        }
+        index = destinationEnd + 1;
     }
-    return out;
+
+    if (chunks.length === 0) return markdown;
+    if (emitCursor < len) chunks.push(markdown.slice(emitCursor));
+    return chunks.join('');
 }
 
 /**
@@ -274,18 +302,23 @@ export function applyEnrichedMarkdownImagePolicy(markdown: string, options: Read
             continue;
         }
 
-        const imageStart = frame.cursor;
-        if (markdown[imageStart] !== '!' || markdown[imageStart + 1] !== '[') {
-            chunks.push(markdown[imageStart]!);
-            frame.cursor += 1;
+        const imageStart = markdown.indexOf('![', frame.cursor);
+        if (imageStart === -1 || imageStart >= frame.end) {
+            chunks.push(markdown.slice(frame.cursor, frame.end));
+            frame.cursor = frame.end;
+            frames.pop();
             continue;
+        }
+        if (imageStart > frame.cursor) {
+            chunks.push(markdown.slice(frame.cursor, imageStart));
+            frame.cursor = imageStart;
         }
 
         const labelStart = imageStart + 1;
         const labelEnd = closingDelimiters.get(labelStart) ?? -1;
         if (labelEnd < 0 || labelEnd >= frame.end) {
-            chunks.push(markdown[imageStart]!);
-            frame.cursor += 1;
+            chunks.push('![');
+            frame.cursor = imageStart + 2;
             continue;
         }
 
@@ -294,8 +327,8 @@ export function applyEnrichedMarkdownImagePolicy(markdown: string, options: Read
         if (markdown[destinationStart] === '(') {
             const destinationEnd = closingDelimiters.get(destinationStart) ?? -1;
             if (destinationEnd < 0 || destinationEnd >= frame.end) {
-                chunks.push(markdown[imageStart]!);
-                frame.cursor += 1;
+                chunks.push('![');
+                frame.cursor = imageStart + 2;
                 continue;
             }
             imageEnd = destinationEnd;

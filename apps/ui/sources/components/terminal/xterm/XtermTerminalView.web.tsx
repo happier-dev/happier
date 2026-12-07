@@ -196,6 +196,11 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
 
     const outputPreviewRef = React.useRef('');
     const outputPreviewDirtyRef = React.useRef(false);
+    const pendingPreviewChunksRef = React.useRef<Array<string | Uint8Array>>([]);
+    const pendingPreviewApproxBytesRef = React.useRef(0);
+    const screenElementRef = React.useRef<Element | null>(null);
+    const layoutGeometryRef = React.useRef<Readonly<{ rows: number; rowHeight: number; screenTopOffset: number }> | null>(null);
+    const lastReportedContentHeightRef = React.useRef<number | null>(null);
 
     const resetWriteState = React.useCallback(() => {
         writeQueueRef.current?.clear();
@@ -203,6 +208,8 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
         for (const resolve of settledWaitersRef.current.splice(0)) resolve();
         outputPreviewRef.current = '';
         outputPreviewDirtyRef.current = false;
+        pendingPreviewChunksRef.current = [];
+        pendingPreviewApproxBytesRef.current = 0;
         if (containerRef.current) {
             containerRef.current.removeAttribute('data-happier-terminal-text');
         }
@@ -213,6 +220,35 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
         writeRafRef.current = null;
     }, []);
 
+    const materializeOutputPreview = React.useCallback(() => {
+        const chunks = pendingPreviewChunksRef.current;
+        if (chunks.length === 0) return;
+        pendingPreviewChunksRef.current = [];
+        pendingPreviewApproxBytesRef.current = 0;
+
+        // Walk backwards so we only decode/keep the trailing window needed for OUTPUT_PREVIEW_MAX_CHARS.
+        const maxTailBytes = OUTPUT_PREVIEW_MAX_CHARS * 4;
+        const decodedParts: string[] = [];
+        let collectedChars = 0;
+        for (let i = chunks.length - 1; i >= 0 && collectedChars < OUTPUT_PREVIEW_MAX_CHARS; i -= 1) {
+            const chunk = chunks[i]!;
+            const text = typeof chunk === 'string'
+                ? (chunk.length > OUTPUT_PREVIEW_MAX_CHARS ? chunk.slice(chunk.length - OUTPUT_PREVIEW_MAX_CHARS) : chunk)
+                : decodeTerminalBytesForPreview(chunk, maxTailBytes);
+            if (!text) continue;
+            decodedParts.push(text);
+            collectedChars += text.length;
+        }
+        decodedParts.reverse();
+        const appended = decodedParts.join('');
+        const nextPreview = collectedChars >= OUTPUT_PREVIEW_MAX_CHARS
+            ? appended
+            : outputPreviewRef.current + appended;
+        outputPreviewRef.current = nextPreview.length > OUTPUT_PREVIEW_MAX_CHARS
+            ? nextPreview.slice(nextPreview.length - OUTPUT_PREVIEW_MAX_CHARS)
+            : nextPreview;
+    }, []);
+
     const applyOutputPreviewAttribute = React.useCallback(() => {
         if (!outputPreviewDirtyRef.current) {
             return;
@@ -221,9 +257,10 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
         if (!container) {
             return;
         }
+        materializeOutputPreview();
         outputPreviewDirtyRef.current = false;
         container.setAttribute('data-happier-terminal-text', outputPreviewRef.current);
-    }, []);
+    }, [materializeOutputPreview]);
 
     const flushWrites = React.useCallback(() => {
         writeQueueRef.current?.flush();
@@ -270,15 +307,33 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
     }, [scheduleFlushWrites]);
 
     const appendOutputPreview = React.useCallback((data: string | Uint8Array) => {
-        const preview = typeof data === 'string' ? data : decodeTerminalBytesForPreview(data);
-        if (!preview) {
+        const size = typeof data === 'string' ? data.length : data.byteLength;
+        if (size === 0) {
             return;
         }
-        const nextPreview = outputPreviewRef.current + preview;
-        outputPreviewRef.current =
-            nextPreview.length > OUTPUT_PREVIEW_MAX_CHARS
-                ? nextPreview.slice(nextPreview.length - OUTPUT_PREVIEW_MAX_CHARS)
-                : nextPreview;
+        const chunks = pendingPreviewChunksRef.current;
+        const maxRetainedBytes = OUTPUT_PREVIEW_MAX_CHARS * 4;
+        if (size >= maxRetainedBytes) {
+            pendingPreviewChunksRef.current = [data];
+            pendingPreviewApproxBytesRef.current = size;
+            outputPreviewRef.current = '';
+        } else {
+            chunks.push(data);
+            pendingPreviewApproxBytesRef.current += size;
+            // Drop older queued chunks once the pending tail already exceeds the preview budget.
+            if (chunks.length > 16 && pendingPreviewApproxBytesRef.current > maxRetainedBytes * 2) {
+                let keptBytes = 0;
+                let keepFrom = chunks.length;
+                while (keepFrom > 0 && keptBytes < maxRetainedBytes) {
+                    keepFrom -= 1;
+                    const entry = chunks[keepFrom]!;
+                    keptBytes += typeof entry === 'string' ? entry.length : entry.byteLength;
+                }
+                pendingPreviewChunksRef.current = chunks.slice(keepFrom);
+                pendingPreviewApproxBytesRef.current = keptBytes;
+                outputPreviewRef.current = '';
+            }
+        }
         outputPreviewDirtyRef.current = true;
     }, []);
 
@@ -369,6 +424,7 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
 
         try {
             fitAddon.fit();
+            layoutGeometryRef.current = null;
             reportSize(term.cols, term.rows, kind);
             return true;
         } catch {
@@ -565,15 +621,30 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
             surfaceBase: theme.colors.surface.base,
         };
 
+        const readLayoutGeometry = () => {
+            const cached = layoutGeometryRef.current;
+            if (cached && cached.rows === term.rows) return cached;
+            let screen = screenElementRef.current;
+            if (!screen || !screen.isConnected) {
+                screen = term.element?.querySelector('.xterm-screen') ?? container;
+                screenElementRef.current = screen;
+            }
+            const screenRect = screen.getBoundingClientRect();
+            const rowHeight = term.rows > 0 ? screenRect.height / term.rows : 0;
+            if (rowHeight <= 0) return null;
+            const screenTopOffset = screen === container ? 0 : screenRect.top - container.getBoundingClientRect().top;
+            const next = { rows: term.rows, rowHeight, screenTopOffset };
+            layoutGeometryRef.current = next;
+            return next;
+        };
+
         const reportCursorRow = () => {
             if (!onCursorRowChangeRef.current) return;
             const buffer = term.buffer.active;
             const row = buffer.baseY + buffer.cursorY - buffer.viewportY;
-            const screen = term.element?.querySelector('.xterm-screen') ?? container;
-            const rect = screen.getBoundingClientRect();
-            const height = rect.height / term.rows;
-            onCursorRowChangeRef.current(row >= 0 && row < term.rows && height > 0
-                ? { top: rect.top - container.getBoundingClientRect().top + row * height, height }
+            const geometry = readLayoutGeometry();
+            onCursorRowChangeRef.current(row >= 0 && row < term.rows && geometry !== null
+                ? { top: geometry.screenTopOffset + row * geometry.rowHeight, height: geometry.rowHeight }
                 : null);
         };
         const reportContentHeight = () => {
@@ -586,15 +657,21 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
                     break;
                 }
             }
-            const screen = term.element?.querySelector('.xterm-screen') ?? container;
-            const rowHeight = screen.getBoundingClientRect().height / term.rows;
-            if (rowHeight > 0) onContentHeightChangeRef.current((lastRow + 1) * rowHeight);
+            const geometry = readLayoutGeometry();
+            if (!geometry) return;
+            const height = (lastRow + 1) * geometry.rowHeight;
+            if (lastReportedContentHeightRef.current === height) return;
+            lastReportedContentHeightRef.current = height;
+            onContentHeightChangeRef.current(height);
         };
         const writeParsedDisposable = term.onWriteParsed(reportContentHeight);
         const cursorDisposable = term.onCursorMove(reportCursorRow);
         const selectionDisposable = term.onSelectionChange(() => onSelectionChangeRef.current?.());
         const scrollDisposable = term.onScroll(reportCursorRow);
-        const sizeDisposable = term.onResize(reportCursorRow);
+        const sizeDisposable = term.onResize(() => {
+            layoutGeometryRef.current = null;
+            reportCursorRow();
+        });
 
         const osc52Disposable = term.parser.registerOscHandler(52, () => (
             shouldConsumeTerminalControlSequence(XTERM_INTERACTION_CONTRACT, 'osc52')
@@ -719,6 +796,7 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
                 resizeTimeoutRef.current = typeof window !== 'undefined'
                     ? window.setTimeout(() => {
                         resizeTimeoutRef.current = null;
+                        layoutGeometryRef.current = null;
                         fitTerminal('resize');
                         reportCursorRow();
                     }, 80)
@@ -772,6 +850,9 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
             terminalRef.current = null;
             writeQueueRef.current = null;
             fitAddonRef.current = null;
+            screenElementRef.current = null;
+            layoutGeometryRef.current = null;
+            lastReportedContentHeightRef.current = null;
             didReportReadyRef.current = false;
             readyFitRetryCountRef.current = 0;
             lastReportedSizeRef.current = null;
@@ -805,6 +886,9 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
             attach: (host) => {
                 containerRef.current = container;
                 activeHostRef.current = host;
+                screenElementRef.current = null;
+                layoutGeometryRef.current = null;
+                lastReportedContentHeightRef.current = null;
                 didReportReadyRef.current = false;
                 lastReportedSizeRef.current = null;
                 outputPreviewDirtyRef.current = true;
@@ -847,6 +931,9 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
                 onReadyRef.current = () => {};
                 onCursorRowChangeRef.current = undefined;
                 onContentHeightChangeRef.current = undefined;
+                screenElementRef.current = null;
+                layoutGeometryRef.current = null;
+                lastReportedContentHeightRef.current = null;
                 activeHostRef.current = null;
                 // Pending parser callbacks still publish their exact applied cursor before handoff.
                 writeQueueRef.current?.flush();

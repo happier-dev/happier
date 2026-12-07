@@ -244,29 +244,62 @@ function NativePassageSelection(
   );
 }
 
-/** Text nodes in document order with their offsets in the element's `textContent`. */
-function domRangeAt(
-  element: HTMLElement,
+type IndexedTextNodes = Readonly<{
+  nodes: readonly Node[];
+  starts: readonly number[];
+  ends: readonly number[];
+  textContent: string;
+}>;
+
+/** Collect text nodes and cumulative offsets in one TreeWalker pass so P passages resolve in O(T + P log T). */
+function indexElementTextNodes(element: HTMLElement): IndexedTextNodes {
+  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  const nodes: Node[] = [];
+  const starts: number[] = [];
+  const ends: number[] = [];
+  const parts: string[] = [];
+  let offset = 0;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const text = node.textContent ?? '';
+    const length = text.length;
+    nodes.push(node);
+    starts.push(offset);
+    offset += length;
+    ends.push(offset);
+    if (length > 0) parts.push(text);
+  }
+  return { nodes, starts, ends, textContent: parts.join('') };
+}
+
+function domRangeFromIndex(
+  index: IndexedTextNodes,
   start: number,
   end: number,
 ): Range | null {
-  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-  const range = document.createRange();
-  let offset = 0;
-  let started = false;
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    const length = node.textContent?.length ?? 0;
-    if (!started && start < offset + length) {
-      range.setStart(node, start - offset);
-      started = true;
-    }
-    if (started && end <= offset + length) {
-      range.setEnd(node, end - offset);
-      return range;
-    }
-    offset += length;
+  const count = index.nodes.length;
+  if (count === 0) return null;
+  // Binary search for the first text node where start < ends[i].
+  let low = 0;
+  let high = count;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (index.ends[mid]! <= start) low = mid + 1;
+    else high = mid;
   }
-  return null;
+  if (low >= count) return null;
+  const startNodeIndex = low;
+  // Binary search for the first text node where end <= ends[i].
+  high = count;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (index.ends[mid]! < end) low = mid + 1;
+    else high = mid;
+  }
+  if (low >= count) return null;
+  const range = document.createRange();
+  range.setStart(index.nodes[startNodeIndex]!, start - index.starts[startNodeIndex]!);
+  range.setEnd(index.nodes[low]!, end - index.starts[low]!);
+  return range;
 }
 
 function WebPassageSelection(
@@ -394,13 +427,17 @@ function WebPassageSelection(
         width: rect.width,
         height: rect.height,
       });
-      const runs = readSegmentElements(segments, segmentViews.current);
+      const runs = readSegmentElements(segments, segmentViews.current).map(({ segment, node }) => ({
+        segment,
+        node,
+        textIndex: segment.kind === 'prose' ? indexElementTextNodes(node) : null,
+      }));
       const next = new Map<string, readonly Rect[]>();
       for (const passage of passages) {
         if (passage.location.state === 'detached') continue;
         const { start, end } = passage.location.range;
         const rects: Rect[] = [];
-        for (const { segment, node } of runs) {
+        for (const { segment, node, textIndex } of runs) {
           const segmentEnd = segment.start + segment.markdown.length;
           if (end <= segment.start || start >= segmentEnd) continue;
           // A painted suggestion stands for its passage as a whole: its thread aligns with the painted block.
@@ -408,19 +445,20 @@ function WebPassageSelection(
             if (segment.id === passage.id) rects.push(relative(node.getBoundingClientRect()));
             continue;
           }
+          if (!textIndex) continue;
           const at = mapMarkdownSourceToRenderedRange({
             markdown: segment.markdown,
-            rendered: node.textContent ?? '',
+            rendered: textIndex.textContent,
             start: Math.max(start, segment.start) - segment.start,
             end: Math.min(end, segmentEnd) - segment.start,
           });
-          const range = at ? domRangeAt(node, at.start, at.end) : null;
+          const range = at ? domRangeFromIndex(textIndex, at.start, at.end) : null;
           if (!range) continue;
           for (const rect of range.getClientRects()) if (rect.width > 0 && rect.height > 0) rects.push(relative(rect));
         }
         if (rects.length > 0) next.set(passage.id, rects);
       }
-      setMarks(next);
+      setMarks((previous) => (previous.size === 0 && next.size === 0 ? previous : next));
     };
     const schedule = () => {
       cancelAnimationFrame(frameRequest);
