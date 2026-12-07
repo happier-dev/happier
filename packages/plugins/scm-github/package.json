@@ -26,6 +26,11 @@
       "types": "./dist/manifest.d.ts",
       "default": "./dist/manifest.js"
     },
+    "./repository-directory": {
+      "happier-source": "./src/repositories/contracts.ts",
+      "types": "./dist/repositories/contracts.d.ts",
+      "default": "./dist/repositories/contracts.js"
+    },
     "./happier-plugin-ui/github-account-runtime": "./src/accountRuntime.ts",
     "./happier-plugin-ui/github-detail-native": "./src/ui/renderSurface.tsx",
     "./happier-plugin-ui/github-forge-native": "./src/ui/forge/renderForgeSurface.tsx",

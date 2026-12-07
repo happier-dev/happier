@@ -76,6 +76,7 @@ export type GithubRepositoryReadV1 =
     /** Native GraphQL id from this same repository DTO, when GitHub supplied it. */
     nodeId?: string | null;
     repositoryKey: string | null;
+    defaultBranch?: string | null;
     mergeSettings: GithubRepositoryMergeSettingsV1;
     archived: boolean | null;
     hasIssues: boolean | null;
@@ -110,6 +111,7 @@ export function decodeGithubRepositoryMetadata(body: unknown): Extract<GithubRep
   const route = isRecord(body) ? parseGithubRoutingToken(body.full_name) : null;
   return {
     kind: 'readable', repositoryId, repositoryKey: route === null ? null : buildGithubRepositoryKey(route),
+    defaultBranch: isRecord(body) && typeof body.default_branch === 'string' && body.default_branch !== '' ? body.default_branch : null,
     nodeId: isRecord(body) && typeof body.node_id === 'string' && body.node_id !== '' ? body.node_id : null,
     mergeSettings: readMergeSettings(body),
     archived: isRecord(body) ? readDeclaredBoolean(body.archived) : null,

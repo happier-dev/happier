@@ -8,6 +8,8 @@ export * from './pullRequests/mapping.js';
 export * from './pullRequests/restAdapter.js';
 export * from './repositoryProvisioning/index.js';
 export * from './remoteUrl.js';
+export { GITHUB_REPOSITORY_DIRECTORY_ACTION_ID_V1, GithubRepositoryDirectoryInputV1Schema,
+  GithubRepositoryDirectoryResultV1Schema } from './repositories/contracts.js';
 export * from './webhookAction.js';
 export { GITHUB_AUTOMATION_EVENT_LOCAL_IDS } from './githubAutomationEvents.js';
 export { readGithubManagedRepositoryHookSource, writeGithubManagedRepositoryWebhook } from './githubManagedRepositoryWebhook.js';

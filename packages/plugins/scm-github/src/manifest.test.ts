@@ -32,6 +32,7 @@ import { GITHUB_AUTOMATION_REPOSITORY_BASELINE_RESET_ACTION_ID, GITHUB_CONNECTED
 import { GITHUB_NATIVE_READ_ACTIONS } from './triage/readActions.js';
 import { GITHUB_FILE_VIEWED_ACTION_IDS_V1 } from './triage/fileViewedContracts.js';
 import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS } from './githubAutomationEvents.js';
+import { GITHUB_REPOSITORY_DIRECTORY_ACTION_ID_V1 } from './repositories/directory.js';
 
 it('requires approval before an agent or MCP caller starts a new repository Event baseline', () => {
   const admitted = ingestPluginManifestV2(PLUGIN_MANIFEST);
@@ -352,6 +353,7 @@ describe('GitHub SCM manifest', () => {
       GITHUB_RELEASE_MOUNTED_ACTION_ID_V1,
       GITHUB_OVERVIEW_TARGET_ACTION_ID,
       GITHUB_PROJECT_READINESS_ACTION_ID_V1,
+      GITHUB_REPOSITORY_DIRECTORY_ACTION_ID_V1,
       GITHUB_DEPLOYMENT_REVIEW_TARGET_ACTION_ID,
       GITHUB_DEPLOYMENT_MONITORING_OPEN_ACTION_ID,
       // Plan 07's exact selected-alert/detail reads, not global commands.
