@@ -126,18 +126,12 @@ function ManagedProvisionerMark(props: ProvisionerMarkProps) {
 }
 
 /**
- * Brand art is full-bleed, while an icon glyph keeps a 2-unit margin in its 24-unit grid. Drawn at a slot's
- * full size, a Hetzner square reads larger than the glyph beside it; drawn at the glyph's ink extent inside
- * the same slot, every provider's mark reads one size.
+ * Brand art fills the slot its row or tile gives a glyph. How heavy a solid mark reads beside an open one is the mark
+ * owner's optical scale (`HappierBrandMark`, from the bundled marks' producer), the one place a mark is drawn smaller
+ * than its box; a second ratio here drew the same provider smaller in a picker row than in the field above it.
  */
-const GLYPH_INK_RATIO = 20 / 24;
-
 function ManagedProvisionerBrandArt(props: Readonly<{ brand: HostCatalogMark; size: number }>) {
-    return (
-        <View style={{ width: props.size, height: props.size, alignItems: 'center', justifyContent: 'center' }}>
-            <HappierBrandMark brand={props.brand} externallyLabelled pixelSize={Math.round(props.size * GLYPH_INK_RATIO)} />
-        </View>
-    );
+    return <HappierBrandMark brand={props.brand} externallyLabelled pixelSize={props.size} />;
 }
 
 /** A brand stands for a provider only with its art; a name alone would be drawn as a second (letter) fallback. */

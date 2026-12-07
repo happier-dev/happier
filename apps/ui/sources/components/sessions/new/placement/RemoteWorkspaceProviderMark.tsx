@@ -1,14 +1,9 @@
 import * as React from 'react';
-import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { useBundledPluginBrandPresentation } from '@/components/plugins/shared/installedPluginBrandPresentation';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { HappierBrandMark, type HostCatalogMark } from '@/components/ui/media/HappierBrandMark';
-
-// Matches `ManagedProvisionerBrandArt` in `useManagedProvisionerPresentation.tsx`:
-// full-bleed brand art drawn at the 20/24 glyph ink extent inside the slot.
-const GLYPH_INK_RATIO = 20 / 24;
 
 function withArt(brand: HostCatalogMark | null): HostCatalogMark | null {
     return brand && (brand.bytes || brand.light || brand.dark) ? brand : null;
@@ -26,15 +21,8 @@ export function RemoteWorkspaceProviderMark(props: Readonly<{
     const { theme } = useUnistyles();
     const brand = withArt(useBundledPluginBrandPresentation(props.pluginId));
     if (brand) {
-        return (
-            <View style={{ width: props.size, height: props.size, alignItems: 'center', justifyContent: 'center' }}>
-                <HappierBrandMark
-                    brand={brand}
-                    externallyLabelled
-                    pixelSize={Math.round(props.size * GLYPH_INK_RATIO)}
-                />
-            </View>
-        );
+        // The slot's own size: the mark owner's optical scale is the one place a mark is drawn smaller than its box.
+        return <HappierBrandMark brand={brand} externallyLabelled pixelSize={props.size} />;
     }
     return (
         <Icon
