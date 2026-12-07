@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { execFile } from "node:child_process";
 import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 
 import { PGlite } from "@electric-sql/pglite";
@@ -136,10 +136,6 @@ describe('manager Follow migration', () => {
     });
 });
 
-function repoRelativePath(repoRoot: string, path: string): string {
-    return relative(repoRoot, path).split(sep).join("/");
-}
-
 async function createMigrationDir(prefix: string, migrations: ReadonlyArray<Readonly<{ name: string; sql: string }>>): Promise<string> {
     const dir = await mkdtemp(join(tmpdir(), prefix));
     for (const migration of migrations) {
@@ -242,13 +238,6 @@ function readRenamedIndexPairs(sql: string): Array<Readonly<{ from: string; to: 
     return pairs;
 }
 
-async function listMigrationPolicySqlFiles(repoRoot: string, migrationRoots: readonly string[]): Promise<string[]> {
-    const files = await Promise.all(
-        migrationRoots.map((migrationRoot) => listMigrationSqlFiles(join(repoRoot, migrationRoot))),
-    );
-    return files.flat().sort((left, right) => left.localeCompare(right));
-}
-
 describe("Prisma migration identifier hygiene", () => {
     it("selects migration files deterministically regardless of whether git tracks them", async () => {
         const repoRoot = await mkdtemp(join(tmpdir(), "happier-migration-hygiene-git-state-"));
@@ -265,9 +254,9 @@ describe("Prisma migration identifier hygiene", () => {
                 await writeFile(join(migrationDir, "migration.sql"), migration.sql, "utf8");
             }
 
-            const beforeStaging = await listMigrationPolicySqlFiles(repoRoot, [migrationRoot]);
+            const beforeStaging = await listMigrationSqlFiles(join(repoRoot, migrationRoot));
             await execFileAsync("git", ["add", "--", migrationRoot], { cwd: repoRoot });
-            const afterStaging = await listMigrationPolicySqlFiles(repoRoot, [migrationRoot]);
+            const afterStaging = await listMigrationSqlFiles(join(repoRoot, migrationRoot));
             await execFileAsync(
                 "git",
                 [
@@ -282,7 +271,7 @@ describe("Prisma migration identifier hygiene", () => {
                 ],
                 { cwd: repoRoot },
             );
-            const afterCommit = await listMigrationPolicySqlFiles(repoRoot, [migrationRoot]);
+            const afterCommit = await listMigrationSqlFiles(join(repoRoot, migrationRoot));
 
             expect(beforeStaging.map((file) => file.slice(repoRoot.length + 1))).toEqual([
                 "prisma/mysql/migrations/20200101000000_first/migration.sql",
@@ -295,79 +284,54 @@ describe("Prisma migration identifier hygiene", () => {
         }
     });
 
-    it("enforces current migration identifier and collation hygiene", async () => {
-        const repoRoot = join(__dirname, "../../..");
-        const migrationRoots = [
-            "apps/server/prisma/migrations",
-            "apps/server/prisma/mysql/migrations",
-            "apps/server/prisma/sqlite/migrations",
-        ];
-        const flavorDirs = migrationRoots.map((root) => join(repoRoot, root));
-        const migrationPolicyFiles = new Set(await listMigrationPolicySqlFiles(repoRoot, migrationRoots));
+    it("enforces MySQL migration identifier and collation hygiene", async () => {
+        // PostgreSQL's identifier limit is checked in migrationsConsistency.spec.ts.
+        // SQLite accepts longer constraint names.
+        const mysqlMigrations = join(__dirname, "../prisma/mysql/migrations");
         const createTimeViolations: string[] = [];
         const mysqlCollationViolations: string[] = [];
         const renameTargetViolations: string[] = [];
         const finalViolations: string[] = [];
+        const finalIdentifiers = new Set<string>();
 
-        for (const file of migrationPolicyFiles) {
+        for (const file of await listMigrationSqlFiles(mysqlMigrations)) {
             const sql = await readFile(file, "utf8");
-            const relativePath = repoRelativePath(repoRoot, file);
+            const migration = `${basename(dirname(file))}/${basename(file)}`;
+            const droppedIndexes = readDroppedIndexIdentifiers(sql);
+            const renamedIndexes = readRenamedIndexPairs(sql);
+            const legacyIndexReferences = new Set([...droppedIndexes, ...renamedIndexes.map(({ from }) => from)]);
 
-            if (relativePath.startsWith("apps/server/prisma/mysql/migrations/")) {
-                const legacyIndexReferences = new Set([
-                    ...readDroppedIndexIdentifiers(sql),
-                    ...readRenamedIndexPairs(sql).map(({ from }) => from),
-                ]);
-                for (const identifier of readCreatedIndexOrConstraintIdentifiers(sql)) {
-                    if (identifier.length > maxMysqlIdentifierLength) {
-                        createTimeViolations.push(
-                            `${basename(dirname(file))}/${basename(file)}:${identifier.length}:${identifier}`,
-                        );
-                    }
+            for (const identifier of droppedIndexes) finalIdentifiers.delete(identifier);
+            for (const { from, to } of renamedIndexes) {
+                if (to.length > maxMysqlIdentifierLength) {
+                    renameTargetViolations.push(`${migration}:${to.length}:${to}`);
                 }
-                for (const match of sql.matchAll(/`([^`]+)`/g)) {
-                    const identifier = match[1] ?? "";
-                    if (
-                        identifier.length > maxMysqlIdentifierLength
-                        && !legacyIndexReferences.has(identifier)
-                    ) {
-                        createTimeViolations.push(
-                            `${basename(dirname(file))}/${basename(file)}:${identifier.length}:${identifier}`,
-                        );
-                    }
+                finalIdentifiers.delete(from);
+                finalIdentifiers.add(to);
+            }
+            for (const identifier of readCreatedIndexOrConstraintIdentifiers(sql)) {
+                if (identifier.length > maxMysqlIdentifierLength) {
+                    createTimeViolations.push(`${migration}:${identifier.length}:${identifier}`);
                 }
-                for (const match of sql.matchAll(/CREATE TABLE\s+`[^`]+`\s*\([\s\S]*?\)\s*(?:DEFAULT[^;]+)?;/g)) {
-                    const statement = match[0];
-                    if (statement.includes("VARCHAR") && !/DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;/.test(statement)) {
-                        mysqlCollationViolations.push(`${basename(dirname(file))}/${basename(file)}`);
-                    }
+                finalIdentifiers.add(identifier);
+            }
+            for (const match of sql.matchAll(/`([^`]+)`/g)) {
+                const identifier = match[1] ?? "";
+                if (identifier.length > maxMysqlIdentifierLength && !legacyIndexReferences.has(identifier)) {
+                    createTimeViolations.push(`${migration}:${identifier.length}:${identifier}`);
+                }
+            }
+            for (const match of sql.matchAll(/CREATE TABLE\s+`[^`]+`\s*\([\s\S]*?\)\s*(?:DEFAULT[^;]+)?;/g)) {
+                const statement = match[0];
+                if (statement.includes("VARCHAR") && !/DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;/.test(statement)) {
+                    mysqlCollationViolations.push(migration);
                 }
             }
         }
 
-        for (const dir of flavorDirs) {
-            const finalIndexes = new Set<string>();
-            for (const file of await listMigrationSqlFiles(dir)) {
-                const sql = await readFile(file, "utf8");
-                for (const identifier of readDroppedIndexIdentifiers(sql)) {
-                    finalIndexes.delete(identifier);
-                }
-                for (const pair of readRenamedIndexPairs(sql)) {
-                    if (pair.to.length > maxMysqlIdentifierLength) {
-                        renameTargetViolations.push(`${basename(dirname(file))}/${basename(file)}:${pair.to.length}:${pair.to}`);
-                    }
-                    finalIndexes.delete(pair.from);
-                    finalIndexes.add(pair.to);
-                }
-                for (const identifier of readCreatedIndexOrConstraintIdentifiers(sql)) {
-                    finalIndexes.add(identifier);
-                }
-            }
-
-            for (const identifier of finalIndexes) {
-                if (identifier.length > maxMysqlIdentifierLength) {
-                    finalViolations.push(`${basename(dir)}:${identifier.length}:${identifier}`);
-                }
+        for (const identifier of finalIdentifiers) {
+            if (identifier.length > maxMysqlIdentifierLength) {
+                finalViolations.push(`mysql:${identifier.length}:${identifier}`);
             }
         }
 
