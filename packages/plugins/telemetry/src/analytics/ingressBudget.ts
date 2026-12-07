@@ -49,6 +49,19 @@ export function createAnalyticsIngressBudget(env: NodeJS.ProcessEnv, { enforceMo
             }
             // Even an empty batch consumes one token for parsing and admission work.
             const cost = Math.max(events, 1);
+            const balance = partitions.get(partition) ?? { tokens: burst, updated: now, events: 0, bytes: 0 };
+            const tokens = availableTokens(balance, now, burst, perSecond);
+            const usedEvents = monthlyEvents === undefined ? 0 : balance.events + events;
+            const usedBytes = monthlyBytes === undefined ? 0 : balance.bytes + bytes;
+            if ((monthlyEvents !== undefined && usedEvents > monthlyEvents) || (monthlyBytes !== undefined && usedBytes > monthlyBytes)) {
+                return { code: 'monthly_quota_exceeded', message: 'Monthly product event quota exceeded',
+                    retryAfter: Math.max(1, Math.ceil((nextMonth - now) / 1000)) };
+            }
+            if (cost > tokens) {
+                return { code: 'rate_limited', message: 'Product event rate exceeded',
+                    retryAfter: Math.max(1, Math.ceil((cost - tokens) / perSecond)) };
+            }
+            // Only a request admitted by the Environment can spend its IP allowance.
             const ip = options?.publicNoOriginIp;
             if (ip) {
                 const balances = noOriginIps.get(partition) ?? new Map<string, TokenBalance>();
@@ -65,18 +78,6 @@ export function createAnalyticsIngressBudget(env: NodeJS.ProcessEnv, { enforceMo
                     balances.set(ip, { tokens: ipTokens - cost, updated: now });
                     noOriginIps.set(partition, balances);
                 }
-            }
-            const balance = partitions.get(partition) ?? { tokens: burst, updated: now, events: 0, bytes: 0 };
-            const tokens = availableTokens(balance, now, burst, perSecond);
-            const usedEvents = monthlyEvents === undefined ? 0 : balance.events + events;
-            const usedBytes = monthlyBytes === undefined ? 0 : balance.bytes + bytes;
-            if ((monthlyEvents !== undefined && usedEvents > monthlyEvents) || (monthlyBytes !== undefined && usedBytes > monthlyBytes)) {
-                return { code: 'monthly_quota_exceeded', message: 'Monthly product event quota exceeded',
-                    retryAfter: Math.max(1, Math.ceil((nextMonth - now) / 1000)) };
-            }
-            if (cost > tokens) {
-                return { code: 'rate_limited', message: 'Product event rate exceeded',
-                    retryAfter: Math.max(1, Math.ceil((cost - tokens) / perSecond)) };
             }
             partitions.set(partition, { tokens: tokens - cost, updated: now,
                 events: usedEvents, bytes: usedBytes });

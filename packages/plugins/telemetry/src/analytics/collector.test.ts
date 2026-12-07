@@ -505,6 +505,48 @@ it('rate-limits Origin-less public-key ingest per IP without blocking browser Or
     } finally { vi.unstubAllEnvs(); }
 });
 
+it('preserves the Origin-less IP allowance when the Environment rate refuses a request', async () => {
+    vi.stubEnv('HAPPIER_TELEMETRY_ANALYTICS_RATE_BURST', '3');
+    vi.stubEnv('HAPPIER_TELEMETRY_ANALYTICS_RATE_EVENTS_PER_SECOND', '3');
+    vi.stubEnv('HAPPIER_TELEMETRY_ANALYTICS_NO_ORIGIN_IP_BURST', '3');
+    vi.stubEnv('HAPPIER_TELEMETRY_ANALYTICS_NO_ORIGIN_IP_EVENTS_PER_SECOND', '1');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+        await withCollector(async ({ endpoint }) => {
+            const post = (events: number, browser = false) => fetch(`${endpoint}/v1/analytics/events`, {
+                method: 'POST',
+                headers: {
+                    authorization: `Bearer ${key}`,
+                    'content-type': 'application/json',
+                    ...(browser ? { origin } : {}),
+                },
+                body: JSON.stringify({ events: Array.from({ length: events }, () => ({ name: 'buy' })) }),
+            });
+            expect(await (await post(3, true)).json()).toEqual({ accepted: 3 });
+            for (let attempt = 0; attempt < 3; attempt++) {
+                const denied = await post(1);
+                expect(denied.status).toBe(429);
+                expect(await denied.json()).toMatchObject({ code: 'rate_limited' });
+            }
+
+            vi.setSystemTime(Date.now() + 1_000);
+            const recovered = await post(3);
+            expect(recovered.status).toBe(200);
+            expect(await recovered.json()).toEqual({ accepted: 3 });
+
+            vi.setSystemTime(Date.now() + 1_000);
+            const ipLimited = await post(3);
+            expect(ipLimited.status).toBe(429);
+            expect(ipLimited.headers.get('retry-after')).toBe('2');
+            expect(await ipLimited.json()).toMatchObject({ code: 'rate_limited' });
+            expect(await (await post(1)).json()).toEqual({ accepted: 1 });
+        });
+    } finally {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+    }
+});
+
 it('allows a full protocol batch in the default Origin-less IP burst and refuses the next event', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
