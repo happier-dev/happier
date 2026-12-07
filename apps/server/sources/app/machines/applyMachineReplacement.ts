@@ -12,6 +12,7 @@ import type { MachineReplacementSource } from "./validateMachineReplacement";
 import { validateMachineReplacement } from "./validateMachineReplacement";
 import { readMachineAccessKeySessionBindingsInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
 import { catchUpAutomationRunLifecycleSourcesForRestoredMachineTx } from "@/app/automations/automationRunLifecycleAdmission";
+import type { AutomationPresetPoolSelection } from '@/app/automations/automationPresetPoolSelection';
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
 import { readMachineDevcontainerChildInTx } from './managed/managedRows';
 import { resolveMachineAccessInTx } from './machineAccess';
@@ -158,6 +159,7 @@ export async function clearMachineReplacement(params: Readonly<{
     tx: Tx;
     accountId: string;
     oldMachineId: string;
+    presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>;
 }>): Promise<void> {
     await acquireWorkflowPublicationLocksInTx(params.tx, {
         accountId: params.accountId,
@@ -178,7 +180,8 @@ export async function clearMachineReplacement(params: Readonly<{
         },
     });
 
-    await catchUpAutomationRunLifecycleSourcesForRestoredMachineTx(params.tx, params.accountId, params.oldMachineId);
+    await catchUpAutomationRunLifecycleSourcesForRestoredMachineTx(params.tx, params.accountId, params.oldMachineId,
+        params.presetPoolSelections);
     await invalidateManagedWakeControllerInTx(params.tx, params.oldMachineId);
     const child = await readMachineDevcontainerChildInTx(params.tx, params.oldMachineId);
     const access = await resolveMachineAccessInTx(params.tx, { actorAccountId: params.accountId, machineId: params.oldMachineId });

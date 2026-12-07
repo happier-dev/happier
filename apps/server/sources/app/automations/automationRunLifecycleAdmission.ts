@@ -2,7 +2,8 @@ import { AutomationRunLifecycleOccurrenceEvidenceV1Schema, type AutomationRunLif
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import type { Tx } from "@/storage/inTx";
+import { inReadSnapshot, type Tx } from "@/storage/inTx";
+import { db } from "@/storage/db";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { resolveReadableWorkflowRunAccountsInTx, resolveWorkflowRunAccessInTx } from "@/app/workflows/workflowRunAccess";
@@ -11,6 +12,10 @@ import { AUTOMATION_RUN_TERMINAL_STATES } from "./automationTypes";
 import { AutomationValidationError } from "./automationValidation";
 import { automationRunCauseSelect } from "./automationPersistenceSelect";
 import { admitAutomationRunsTx } from "./automationRunAdmissionService";
+import type { AutomationPresetPoolSelection } from './automationPresetPoolSelection';
+import { resolveAutomationPresetPoolSelections } from './automationPresetPoolSelection';
+import type { Fastify } from '@/app/api/types';
+import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
 import { decodeAutomationRunLifecycleConfiguration } from "./automationRunLifecycleConfigurationCodec";
 import {
     isAutomationOriginRunPublisherTx,
@@ -30,6 +35,7 @@ type WorkflowLifecycleWatcherRow = LifecycleTriggerRow & Readonly<{
     sourceRunId: string | null;
     automation: Readonly<{ accountId: string }>;
 }>;
+export type WorkflowLifecyclePoolSelections = ReadonlyMap<string, ReadonlyMap<string, AutomationPresetPoolSelection>>;
 
 const workflowLifecycleWatcherSelect = {
     id: true,
@@ -43,6 +49,7 @@ const workflowLifecycleWatcherSelect = {
 async function reserveAndAdmitLifecycleMatchesTx(params: Readonly<{
     tx: Tx;
     accountId: string;
+    presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>;
     matches: readonly Readonly<{
         row: LifecycleTriggerRow;
         evidence: AutomationRunLifecycleOccurrenceEvidenceV1;
@@ -94,6 +101,7 @@ async function reserveAndAdmitLifecycleMatchesTx(params: Readonly<{
     const results = await admitAutomationRunsTx({
         tx: params.tx,
         accountId: params.accountId,
+        ...(params.presetPoolSelections ? { presetPoolSelections: params.presetPoolSelections } : {}),
         admissions: reserved.map(({ row, evidence }) => ({
             automationId: row.automationId,
             now: new Date(evidence.occurredAt),
@@ -157,7 +165,7 @@ export async function validateAutomationRunLifecycleSourceTx(tx: Tx, accountId: 
 
 /** Consumes exactly one persisted source budget through the incumbent occurrence/admission owner. */
 async function admitRunLifecycleOccurrenceTx(tx: Tx, accountId: string, occurrence: AutomationRunLifecycleOccurrenceEvidenceV1,
-    automationId?: string) {
+    automationId?: string, presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>) {
     const evidence = AutomationRunLifecycleOccurrenceEvidenceV1Schema.parse(occurrence);
     const rows = await tx.automationTrigger.findMany({ where: { kind: "runLifecycle", sourceRunId: evidence.source.runId,
         ...(automationId ? { automationId } : {}),
@@ -179,13 +187,26 @@ async function admitRunLifecycleOccurrenceTx(tx: Tx, accountId: string, occurren
     }
     if (matches.length === 0) return [];
     await validateAutomationRunLifecycleSourceTx(tx, accountId, matches[0]!.definition);
-    return reserveAndAdmitLifecycleMatchesTx({ tx, accountId, matches });
+    return reserveAndAdmitLifecycleMatchesTx({ tx, accountId, matches, presetPoolSelections });
+}
+
+/** Broad candidate read for pool placement; write-TX matching remains authoritative. */
+export async function readExecutionRunLifecycleCandidateAutomationIds(params: Readonly<{
+    accountId: string; machineId: string; runId: string;
+}>): Promise<string[]> {
+    const rows = await db.automationTrigger.findMany({ where: { kind: 'runLifecycle',
+        sourceRunId: params.runId, sourceRunMachineId: params.machineId,
+        enabled: true, deletedAt: null, remainingOccurrences: 1,
+        automation: { accountId: params.accountId, enabled: true, deletedAt: null } },
+        select: { automationId: true }, orderBy: { id: 'asc' } });
+    return [...new Set(rows.map(row => row.automationId))];
 }
 
 /** Shared set-based admission for workflow_run watchers (live transition and catch-up). */
 async function admitWorkflowRunLifecycleWatchersTx(
     tx: Tx,
     watchers: readonly WorkflowLifecycleWatcherRow[],
+    presetPoolSelections?: WorkflowLifecyclePoolSelections,
 ): Promise<void> {
     if (watchers.length === 0) return;
     const watchersByRunId = new Map<string, WorkflowLifecycleWatcherRow[]>();
@@ -296,12 +317,51 @@ async function admitWorkflowRunLifecycleWatchersTx(
     }
 
     for (const [accountId, matches] of matchesByAccount) {
-        await reserveAndAdmitLifecycleMatchesTx({ tx, accountId, matches });
+        await reserveAndAdmitLifecycleMatchesTx({ tx, accountId, matches,
+            presetPoolSelections: presetPoolSelections?.get(accountId) });
     }
 }
 
+/** Prepare readable watcher targets before a workflow write; the write transaction still matches the retained fact. */
+export async function prepareWorkflowRunLifecyclePoolSelections(params: Readonly<{
+    runId: string;
+    io: MachineDaemonPresenceSocketServer;
+    forwardRpcForUser: Fastify['forwardRpcForUser'];
+}>): Promise<WorkflowLifecyclePoolSelections> {
+    const watchers = await inReadSnapshot(async tx => {
+        const rows = await tx.automationTrigger.findMany({
+            where: { kind: 'runLifecycle', sourceRunId: params.runId, sourceRunMachineId: null,
+                deletedAt: null, enabled: true, remainingOccurrences: 1,
+                automation: { enabled: true, deletedAt: null } },
+            select: workflowLifecycleWatcherSelect,
+            orderBy: { id: 'asc' },
+        });
+        if (rows.length === 0) return rows;
+        const source = await tx.automationRun.findUnique({ where: { id: params.runId },
+            select: { id: true, accountId: true, workflowCustodyState: true,
+                sourceArtifactId: true, visibleTeamId: true } });
+        if (!source || source.workflowCustodyState === null) return [];
+        const readable = (await resolveReadableWorkflowRunAccountsInTx(tx, [source],
+            new Map([[source.id, new Set(rows.map(row => row.automation.accountId))]]))).get(source.id);
+        return rows.filter(row => readable?.has(row.automation.accountId));
+    });
+    const requestsByAccount = new Map<string, Array<{ automationId: string; requestKey: string }>>();
+    for (const watcher of watchers) {
+        const requests = requestsByAccount.get(watcher.automation.accountId) ?? [];
+        requests.push({ automationId: watcher.automationId, requestKey: `${watcher.id}:${params.runId}` });
+        requestsByAccount.set(watcher.automation.accountId, requests);
+    }
+    const selections = new Map<string, ReadonlyMap<string, AutomationPresetPoolSelection>>();
+    for (const [accountId, requests] of requestsByAccount) {
+        selections.set(accountId, await resolveAutomationPresetPoolSelections({ accountId, requests,
+            io: params.io, forwardRpcForUser: params.forwardRpcForUser }));
+    }
+    return selections;
+}
+
 /** FIN transition and registration catch-up both re-read the same retained facts and attention predicate. */
-export async function admitWorkflowRunLifecycleAutomationRunsTx(tx: Tx, runId: string, automationId?: string): Promise<void> {
+export async function admitWorkflowRunLifecycleAutomationRunsTx(tx: Tx, runId: string, automationId?: string,
+    presetPoolSelections?: WorkflowLifecyclePoolSelections): Promise<void> {
     const watchers = await tx.automationTrigger.findMany({
         where: {
             kind: "runLifecycle",
@@ -316,12 +376,13 @@ export async function admitWorkflowRunLifecycleAutomationRunsTx(tx: Tx, runId: s
         select: workflowLifecycleWatcherSelect,
         orderBy: { id: "asc" },
     });
-    await admitWorkflowRunLifecycleWatchersTx(tx, watchers);
+    await admitWorkflowRunLifecycleWatchersTx(tx, watchers, presetPoolSelections);
 }
 
 /** Only the authenticated exact Machine publisher supplies execution-owner terminal evidence. */
 export async function admitExecutionRunLifecycleAutomationRunsTx(params: Readonly<{
     tx: Tx; accountId: string; machineId: string; occurrence: AutomationRunLifecycleOccurrenceEvidenceV1;
+    presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>;
 }>) {
     const occurrence = AutomationRunLifecycleOccurrenceEvidenceV1Schema.parse(params.occurrence);
     if (occurrence.source.kind !== "execution_run" || occurrence.source.machineId !== params.machineId || occurrence.condition !== "terminal") {
@@ -331,11 +392,12 @@ export async function admitExecutionRunLifecycleAutomationRunsTx(params: Readonl
         { accountId: params.accountId, machineId: params.machineId, runId: occurrence.originRunId })) {
         throw new AutomationValidationError("source_unavailable");
     }
-    return admitRunLifecycleOccurrenceTx(params.tx, params.accountId, occurrence);
+    return admitRunLifecycleOccurrenceTx(params.tx, params.accountId, occurrence, undefined, params.presetPoolSelections);
 }
 
 /** CRUD calls this after persistence in its transaction; it cannot miss an already satisfied FIN source. */
-export async function catchUpAutomationRunLifecycleSourcesTx(tx: Tx, automationId: string): Promise<void> {
+export async function catchUpAutomationRunLifecycleSourcesTx(tx: Tx, automationId: string,
+    presetPoolSelections?: WorkflowLifecyclePoolSelections): Promise<void> {
     const watchers = await tx.automationTrigger.findMany({
         where: {
             automationId,
@@ -350,11 +412,27 @@ export async function catchUpAutomationRunLifecycleSourcesTx(tx: Tx, automationI
         select: workflowLifecycleWatcherSelect,
         orderBy: { id: "asc" },
     });
-    await admitWorkflowRunLifecycleWatchersTx(tx, watchers);
+    await admitWorkflowRunLifecycleWatchersTx(tx, watchers, presetPoolSelections);
 }
 
 /** Supported Machine undo retries only the waiting registrations assigned to that restored target. */
-export async function catchUpAutomationRunLifecycleSourcesForRestoredMachineTx(tx: Tx, accountId: string, machineId: string): Promise<void> {
+export async function readRestoredMachineRunLifecycleCandidateAutomationIds(params: Readonly<{
+    accountId: string; machineId: string;
+}>): Promise<string[]> {
+    const rows = await db.automationTrigger.findMany({
+        where: {
+            kind: 'runLifecycle', deletedAt: null, enabled: true,
+            sourceRunMachineId: null, sourceRunId: { not: null }, remainingOccurrences: 1,
+            automation: { accountId: params.accountId, enabled: true, deletedAt: null,
+                assignments: { some: { machineId: params.machineId, enabled: true } } },
+        },
+        select: { automationId: true }, orderBy: { id: 'asc' },
+    });
+    return [...new Set(rows.map(row => row.automationId))];
+}
+
+export async function catchUpAutomationRunLifecycleSourcesForRestoredMachineTx(tx: Tx, accountId: string, machineId: string,
+    presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>): Promise<void> {
     const watchers = await tx.automationTrigger.findMany({
         where: {
             kind: "runLifecycle",
@@ -373,5 +451,6 @@ export async function catchUpAutomationRunLifecycleSourcesForRestoredMachineTx(t
         select: workflowLifecycleWatcherSelect,
         orderBy: { id: "asc" },
     });
-    await admitWorkflowRunLifecycleWatchersTx(tx, watchers);
+    await admitWorkflowRunLifecycleWatchersTx(tx, watchers,
+        presetPoolSelections ? new Map([[accountId, presetPoolSelections]]) : undefined);
 }

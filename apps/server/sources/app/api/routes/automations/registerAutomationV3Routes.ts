@@ -16,11 +16,13 @@ import { type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protoco
 import { type Fastify } from "../../types";
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
 import { failUninitializedWorkflowRunForMissingKey, getWorkflowRun, summarizeWorkflowRuns } from '@/app/workflows/workflowRunService';
+import { prepareWorkflowRunLifecyclePoolSelections } from '@/app/automations/automationRunLifecycleAdmission';
 import { loadAutomationScheduleOccurrences } from '@/app/automations/automationScheduleOccurrenceProjection';
 import { loadAutomationScheduleHolds } from '@/app/automations/automationRunQueueService';
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
-import { admitExecutionRunLifecycleAutomationRunsTx } from "@/app/automations/automationRunLifecycleAdmission";
+import { admitExecutionRunLifecycleAutomationRunsTx, readExecutionRunLifecycleCandidateAutomationIds } from "@/app/automations/automationRunLifecycleAdmission";
+import { resolveAutomationPresetPoolSelections } from '@/app/automations/automationPresetPoolSelection';
 import { decodeAutomationRunLifecycleConfiguration } from "@/app/automations/automationRunLifecycleConfigurationCodec";
 import {
     automationAccountCurrentnessSelect,
@@ -843,8 +845,14 @@ export function registerAutomationV3Routes(
             accountId: request.userId, request, path: "/v3/automations/worker/run-lifecycle",
             machineId: body.machineId })) return reply.code(401).send(null);
         try {
+            const candidateIds = await readExecutionRunLifecycleCandidateAutomationIds({ accountId: request.userId,
+                machineId: body.machineId, runId: body.occurrence.source.runId });
+            const presetPoolSelections = await resolveAutomationPresetPoolSelections({ accountId: request.userId,
+                requests: candidateIds.map(automationId => ({ automationId,
+                    requestKey: `${body.occurrence.source.runId}:${body.occurrence.sourceRevision}` })),
+                io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser });
             const results = await inTx(tx => admitExecutionRunLifecycleAutomationRunsTx({ tx, accountId: request.userId,
-                machineId: body.machineId, occurrence: body.occurrence }), {
+                machineId: body.machineId, occurrence: body.occurrence, presetPoolSelections }), {
                     // Trigger revision/budget CAS and occurrence uniqueness own admission.
                     isolationLevel: "ReadCommitted",
                     transactionClass: "automation-execution-run-lifecycle-admit",
@@ -1058,6 +1066,9 @@ export function registerAutomationV3Routes(
             && await failUninitializedWorkflowRunForMissingKey({
                 accountId: request.userId, runId: request.params.runId, machineId: body.machineId,
                 installationId: publisher.machineInstallationId, attempt: body.attempt, accountCurrentness: body.accountCurrentness,
+                ...(app.machineDaemonPresence && app.forwardRpcForUser ? { lifecyclePoolSelections: await prepareWorkflowRunLifecyclePoolSelections({
+                    runId: request.params.runId, io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser,
+                }) } : {}),
             })) return reply.code(204).send();
         const run = await failAutomationRun({
             accountId: request.userId,

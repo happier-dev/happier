@@ -63,7 +63,7 @@ import { log } from '@/utils/logging/log';
 import { assertWorkflowStoredEnvelopeOuterForMode, WorkflowStoredContentError } from "./runs/storedContent";
 import { workflowRunAttentionWhere, workflowRunSqlIdentifier, workflowRunFailureUnseen,
     readWorkflowRunInvocationAttentionInTx, readWorkflowRunInvocationHoldIndexInTx, workflowRunAttentionSql, workflowRunFailureUnseenSql, workflowRunInvocationAttentionSql } from "./workflowRunAttention";
-import { admitWorkflowRunLifecycleAutomationRunsTx } from "@/app/automations/automationRunLifecycleAdmission";
+import { admitWorkflowRunLifecycleAutomationRunsTx, type WorkflowLifecyclePoolSelections } from "@/app/automations/automationRunLifecycleAdmission";
 import {
     WorkflowRunAccessError, resolveWorkflowRunAccessInTx, readWorkflowRunKeyProjectionInTx, readWorkflowRunWithKeyProjectionInTx,
     readWorkflowRunControlAccessInTx,
@@ -77,6 +77,7 @@ import { initializeDiscussionRoundOutcomeInTx, updateDiscussionRoundOutcomeInTx 
 
 type WorkflowRunState = WorkflowRunSummaryV1["state"];
 type WorkflowCustodyState = "pending" | "settled";
+type WorkflowLifecyclePoolInput = Readonly<{ lifecyclePoolSelections?: WorkflowLifecyclePoolSelections }>;
 const MAX_DATABASE_BIGINT = 9_223_372_036_854_775_807n;
 // A continuation cursor, rather than an unbounded SQL `take`, carries reads
 // that need more rows. This is an internal fetch bound, not a workflow quota.
@@ -437,6 +438,7 @@ async function markWorkflowRunChangedTx(
         prefetchedRun?: WorkflowRunMutationRow | null;
         prefetchedDeliveryAfter?: OriginDeliverySignal | null;
         skipLifecycleAdmission?: boolean;
+        lifecyclePoolSelections?: WorkflowLifecyclePoolSelections;
         onDeliveryReconciled?: (signal: OriginDeliverySignal | null) => void;
     }>,
 ): Promise<AccountChangePublication> {
@@ -467,7 +469,7 @@ async function markWorkflowRunChangedTx(
     // Lifecycle watchers can only fire when the Run is terminal or has active attention.
     if (run !== null && run.workflowCustodyState !== null && !options?.skipLifecycleAdmission
         && (isTerminal || finalDelivery === undefined || finalDelivery === null || finalDelivery.attention)) {
-        await admitWorkflowRunLifecycleAutomationRunsTx(tx, runId);
+        await admitWorkflowRunLifecycleAutomationRunsTx(tx, runId, undefined, options?.lifecyclePoolSelections);
     }
     if (run?.workflowCustodyState !== null && isTerminal) {
         await applyManagedCreationScopeEndInTx(tx, { managedId: run.managedCreationId, accountId,
@@ -681,7 +683,7 @@ async function findUnsettledWorkflowInvocationInTx(tx: Tx, runId: string, reconc
 /** Installation authority can report only this non-content terminal refusal. */
 export async function recordWorkflowRequesterCustodyUnavailable(input: Readonly<{
     runId: string; machineId: string; installationId: string;
-}>): Promise<void> {
+}> & WorkflowLifecyclePoolInput): Promise<void> {
     await inTx(async tx => {
         const current = await tx.automationRun.findFirst({ where: { id: input.runId,
             workflowCustodyState: 'pending', state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
@@ -710,7 +712,8 @@ export async function recordWorkflowRequesterCustodyUnavailable(input: Readonly<
                 machineId: input.machineId, admittedMachineInstallationId: input.installationId,
             } } }, errorCode: 'requester_custody_unavailable', settleWorkflowCustody: unsettled === null, now });
         if (!result.changed) return;
-        await markWorkflowRunChangedTx(tx, current.accountId, input.runId);
+        await markWorkflowRunChangedTx(tx, current.accountId, input.runId, undefined, false, undefined,
+            { lifecyclePoolSelections: input.lifecyclePoolSelections });
     }, { isolationLevel: 'ReadCommitted', transactionClass: 'workflow-requester-custody-refusal' });
 }
 
@@ -718,7 +721,7 @@ export async function recordWorkflowRequesterCustodyUnavailable(input: Readonly<
 export async function failUninitializedWorkflowRunForMissingKey(input: Readonly<{
     accountId: string; runId: string; machineId: string; installationId: string;
     attempt: number; accountCurrentness: AutomationAccountCurrentnessWitnessV1;
-}>): Promise<boolean> {
+}> & WorkflowLifecyclePoolInput): Promise<boolean> {
     try {
         return await inTx(async tx => {
             const mode = await loadCurrentWorkflowAccountModeTx(tx, input.accountId, input.accountCurrentness, input.runId);
@@ -731,7 +734,8 @@ export async function failUninitializedWorkflowRunForMissingKey(input: Readonly<
                     attempt: input.attempt, leaseExpiresAt: workerLeaseActiveWhere(now), assignments: { some: {
                         machineId: input.machineId, admittedMachineInstallationId: input.installationId,
                     } } } });
-            if (result.changed) await markWorkflowRunChangedTx(tx, input.accountId, input.runId);
+            if (result.changed) await markWorkflowRunChangedTx(tx, input.accountId, input.runId, undefined, false, undefined,
+                { lifecyclePoolSelections: input.lifecyclePoolSelections });
             return result.changed;
         }, { isolationLevel: 'ReadCommitted', transactionClass: 'workflow-missing-key-refusal' });
     } catch (error) {
@@ -787,7 +791,7 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
     authentication?: TeamOperationAuthenticationContext;
     recipientKeyEnvelopes?: readonly WorkflowRunRecipientKeyEnvelopeV1[];
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
-}>) {
+}> & WorkflowLifecyclePoolInput) {
     if (!Number.isSafeInteger(params.expectedAttempt) || params.expectedAttempt < 0) throw new WorkflowRunServiceError("invalid_input");
     return await inTx(async (tx) => {
         // Only unresolved snapshots have a prospective audience. Rejoin keeps
@@ -901,6 +905,7 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
             { actorAccountId: params.accountId, runId: params.runId }, workflowRunSelect));
         await markWorkflowRunChangedTx(tx, params.accountId, params.runId, undefined, false, undefined, {
             prefetchedRun: row as WorkflowRunMutationRow,
+            lifecyclePoolSelections: params.lifecyclePoolSelections,
         });
         return {
             disposition: "created" as const,
@@ -2528,7 +2533,7 @@ type WorkflowReviewMutationInput = Readonly<{
     accountId: string; runId: string; invocationId: string; invocationAttempt: bigint;
     expectedContentRevision: bigint; contentEnvelope: string;
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
-}>;
+}> & WorkflowLifecyclePoolInput;
 
 /** Account review writes share the exact parent lock used by parking and controls. */
 async function loadWorkflowReviewMutationTx(tx: Tx, input: WorkflowReviewMutationInput) {
@@ -2584,6 +2589,7 @@ export async function publishWorkflowInvocationDraft(input: WorkflowReviewMutati
             summaryChanged: false, attentionChanged: WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1.some(lifecycle => lifecycle === row.lifecycle),
         }, {
             prefetchedRun: current.run,
+            lifecyclePoolSelections: input.lifecyclePoolSelections,
             prefetchedDeliveryAfter: current.deliveryBefore,
         });
         return { invocation: { index: projectInvocation(row), contentEnvelope: row.contentEnvelope }, parentRevision: current.run.revision };
@@ -2634,6 +2640,7 @@ export async function completeWorkflowInvocationReview(input: WorkflowReviewMuta
         let reconciledDelivery = null as OriginDeliverySignal | null;
         const cursor = await markWorkflowRunChangedTx(tx, current.ownerAccountId, input.runId, current.deliveryBefore, false, undefined, {
             prefetchedRun: run,
+            lifecyclePoolSelections: input.lifecyclePoolSelections,
             ...(nextLifecycle === "waiting_for_review"
                 ? {
                     prefetchedDeliveryAfter: {
@@ -3007,7 +3014,7 @@ type WorkflowInvocationFactParams = Readonly<{
 } & (
     | { parentAttempt: number; expectedRevision?: never; resolution?: "observed_terminal_execution" }
     | { expectedRevision: number; parentAttempt?: never; resolution: "observed_terminal_execution" | "root_list_progress" }
-)>;
+)> & WorkflowLifecyclePoolInput;
 
 /** Commit a claimed fact, terminal observation, or exact root projection on the assigned interrupted Run. */
 export async function commitWorkflowInvocationFact(params: WorkflowInvocationFactParams): Promise<ReturnType<typeof WorkflowInvocationFactResultV1Schema.parse>> {
@@ -3195,6 +3202,7 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
                 attentionChanged: wasInAttention || isInAttention,
             }, {
                 prefetchedRun: postUpdateRun,
+                lifecyclePoolSelections: params.lifecyclePoolSelections,
                 prefetchedDeliveryAfter: deliveryAfter,
                 skipLifecycleAdmission: !attentionTransition && !AUTOMATION_RUN_TERMINAL_STATES.some(state => state === postUpdateRun.state),
                 onDeliveryReconciled: (signal) => { finalDelivery = signal; },
@@ -3262,7 +3270,7 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
 export async function recordWorkflowRunOriginInputWithdrawn(params: Readonly<{
     accountId: string; originSessionId: string; runId: string; invocationRecordId: string;
     expectedRevision: number; accountCurrentness: AutomationAccountCurrentnessWitnessV1;
-}>) {
+}> & WorkflowLifecyclePoolInput) {
     if (!Number.isSafeInteger(params.expectedRevision) || params.expectedRevision < 0) throw new WorkflowRunServiceError("invalid_input");
     return await inTx(async (tx) => {
         const session = await tx.session.findFirst({ where: { id: params.originSessionId, accountId: params.accountId }, select: { id: true } });
@@ -3295,6 +3303,7 @@ export async function recordWorkflowRunOriginInputWithdrawn(params: Readonly<{
         };
         await markWorkflowRunChangedTx(tx, params.accountId, params.runId, deliveryBefore, false, undefined, {
             prefetchedRun: parent,
+            lifecyclePoolSelections: params.lifecyclePoolSelections,
         });
         return { index: projectInvocation(updated) };
     }, {
@@ -3304,7 +3313,7 @@ export async function recordWorkflowRunOriginInputWithdrawn(params: Readonly<{
     });
 }
 
-export async function transitionWorkflowRun(params: Readonly<{ accountId: string; runId: string; machineId: string; parentAttempt: number; expectedRevision: number; state: WorkflowRunState; errorCode?: string | null; checkpointEnvelope: string; resultEnvelope?: string | null; custodyState?: WorkflowCustodyState; settleCustodyWhenClear?: true; discussionRound?: WorkflowDiscussionRoundProgressV1; invocationTransitions?: readonly Readonly<{ id: string; expectedLifecycle: WorkflowInvocationLifecycleV1; lifecycle: WorkflowInvocationLifecycleV1; expectedContentRevision: bigint }>[]; accountCurrentness: AutomationAccountCurrentnessWitnessV1 }>) {
+export async function transitionWorkflowRun(params: Readonly<{ accountId: string; runId: string; machineId: string; parentAttempt: number; expectedRevision: number; state: WorkflowRunState; errorCode?: string | null; checkpointEnvelope: string; resultEnvelope?: string | null; custodyState?: WorkflowCustodyState; settleCustodyWhenClear?: true; discussionRound?: WorkflowDiscussionRoundProgressV1; invocationTransitions?: readonly Readonly<{ id: string; expectedLifecycle: WorkflowInvocationLifecycleV1; lifecycle: WorkflowInvocationLifecycleV1; expectedContentRevision: bigint }>[]; accountCurrentness: AutomationAccountCurrentnessWitnessV1 }> & WorkflowLifecyclePoolInput) {
     return await inTx(async (tx) => {
         if (!Number.isSafeInteger(params.parentAttempt) || params.parentAttempt < 0) throw new WorkflowRunServiceError("invalid_input");
         const transitionsToTerminal = AUTOMATION_RUN_TERMINAL_STATES.some(
@@ -3529,6 +3538,7 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
             : undefined;
         const cursor = await markWorkflowRunChangedTx(tx, params.accountId, params.runId, deliveryBefore, false, undefined, {
             prefetchedRun: row,
+            lifecyclePoolSelections: params.lifecyclePoolSelections,
             ...(prefetchedDeliveryAfter !== undefined ? { prefetchedDeliveryAfter } : {}),
             onDeliveryReconciled: (signal) => { reconciledDelivery = signal; },
         });
@@ -3551,7 +3561,7 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
 async function controlWorkflowRun(params: Readonly<{
     accountId: string; runId: string; expectedRevision: number;
     transitions: readonly Readonly<{ eligibleStates: readonly WorkflowRunState[]; state: WorkflowRunState; clearClaim?: boolean; recordResume?: boolean }>[];
-}>) {
+}> & WorkflowLifecyclePoolInput) {
     return await inTx(async (tx) => {
         if (!Number.isSafeInteger(params.expectedRevision) || params.expectedRevision < 0) throw new WorkflowRunServiceError("invalid_input");
         const access = await resolveEditableWorkflowRunAccessTx(tx, { actorAccountId: params.accountId, runId: params.runId });
@@ -3597,6 +3607,7 @@ async function controlWorkflowRun(params: Readonly<{
         let reconciledDelivery = null as OriginDeliverySignal | null;
         const cursor = await markWorkflowRunChangedTx(tx, ownerAccountId, params.runId, deliveryBefore, false, undefined, {
             prefetchedRun: row,
+            lifecyclePoolSelections: params.lifecyclePoolSelections,
             onDeliveryReconciled: (signal) => { reconciledDelivery = signal; },
         });
         if (row.state === "queued") {
@@ -3616,7 +3627,7 @@ async function controlWorkflowRun(params: Readonly<{
     });
 }
 
-export async function pauseWorkflowRun(params: Readonly<{ accountId: string; runId: string; expectedRevision: number }>) {
+export async function pauseWorkflowRun(params: Readonly<{ accountId: string; runId: string; expectedRevision: number }> & WorkflowLifecyclePoolInput) {
     const run = await controlWorkflowRun({ ...params, transitions: [
         { eligibleStates: ["queued", "waiting_for_review"], state: "paused", clearClaim: true },
         { eligibleStates: ["claimed", "running"], state: "pause_requested" },
@@ -3624,7 +3635,7 @@ export async function pauseWorkflowRun(params: Readonly<{ accountId: string; run
     return { run, intent: "pause_requested" as const };
 }
 
-export async function resumeWorkflowRunBoundary(params: Readonly<{ accountId: string; runId: string; expectedRevision: number }>) {
+export async function resumeWorkflowRunBoundary(params: Readonly<{ accountId: string; runId: string; expectedRevision: number }> & WorkflowLifecyclePoolInput) {
     const run = await controlWorkflowRun({ ...params, transitions: [
         { eligibleStates: ["paused", "interrupted"], state: "queued", clearClaim: true, recordResume: true },
     ] });
@@ -3640,6 +3651,7 @@ export async function cancelWorkflowRunTx(
         accountEncryptionMode: "plain" | "e2ee";
         cause?: "permanent_target_loss" | typeof WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1;
         machineId?: string;
+        lifecyclePoolSelections?: WorkflowLifecyclePoolSelections;
     }>,
 ) {
     const current = await tx.automationRun.findFirst({
@@ -3757,6 +3769,7 @@ export async function cancelWorkflowRunTx(
     let reconciledDelivery = null as OriginDeliverySignal | null;
     const cursor = await markWorkflowRunChangedTx(tx, params.accountId, params.runId, deliveryBefore, false, undefined, {
         prefetchedRun: row as WorkflowRunFullRow,
+        lifecyclePoolSelections: params.lifecyclePoolSelections,
         onDeliveryReconciled: (signal) => { reconciledDelivery = signal; },
     });
     if (!settlesCustody) {
@@ -3777,7 +3790,7 @@ export async function cancelWorkflowRunTx(
     };
 }
 
-type CancelWorkflowRunInput = Readonly<{ accountId: string; runId: string; expectedRevision: number }>;
+type CancelWorkflowRunInput = Readonly<{ accountId: string; runId: string; expectedRevision: number }> & WorkflowLifecyclePoolInput;
 const workflowRunCancellationTransaction = {
     // Ordered publication locks/replay and mode/control/row predicates fence this mutation.
     isolationLevel: "ReadCommitted",
@@ -3785,16 +3798,17 @@ const workflowRunCancellationTransaction = {
 } as const;
 
 /** Stop using the caller's existing Run edit authority. */
-export async function cancelWorkflowRun({ accountId, runId, expectedRevision }: CancelWorkflowRunInput) {
+export async function cancelWorkflowRun({ accountId, runId, expectedRevision, lifecyclePoolSelections }: CancelWorkflowRunInput) {
     return await inTx(async (tx) => {
         const access = await resolveEditableWorkflowRunAccessTx(tx, { actorAccountId: accountId, runId });
         const accountEncryptionMode = await loadAccountModeTx(tx, access.ownerAccountId, runId);
-        return await cancelWorkflowRunTx(tx, { accountId: access.ownerAccountId, runId, expectedRevision, accountEncryptionMode });
+        return await cancelWorkflowRunTx(tx, { accountId: access.ownerAccountId, runId, expectedRevision, accountEncryptionMode,
+            lifecyclePoolSelections });
     }, workflowRunCancellationTransaction);
 }
 
 /** Stop a foreign Run on a Machine the caller owns and return only the intent. */
-export async function cancelWorkflowRunAsMachineOwner({ accountId, runId, expectedRevision, machineId }: CancelWorkflowRunInput & Readonly<{ machineId: string }>) {
+export async function cancelWorkflowRunAsMachineOwner({ accountId, runId, expectedRevision, machineId, lifecyclePoolSelections }: CancelWorkflowRunInput & Readonly<{ machineId: string }>) {
     return await inTx(async (tx) => {
         if (!await isMachineOwnedByAccountInTx(tx, { actorAccountId: accountId, machineId })) {
             throw new WorkflowRunServiceError("run_not_found");
@@ -3806,7 +3820,7 @@ export async function cancelWorkflowRunAsMachineOwner({ accountId, runId, expect
         if (!run) throw new WorkflowRunServiceError("run_not_found");
         const accountEncryptionMode = await loadAccountModeTx(tx, run.accountId, runId);
         const { intent } = await cancelWorkflowRunTx(tx, { accountId: run.accountId, runId, expectedRevision, machineId, accountEncryptionMode,
-            cause: WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1 });
+            cause: WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, lifecyclePoolSelections });
         return { intent };
     }, workflowRunCancellationTransaction);
 }
@@ -3879,7 +3893,7 @@ export async function recoverWorkflowInvocations(params: Readonly<{
         newInvocationId: string;
         contentEnvelope: string;
     }>[];
-}>) {
+}> & WorkflowLifecyclePoolInput) {
     if (params.recoveries.length === 0) throw new WorkflowRunServiceError("invalid_input");
     return await inTx(async (tx) => {
         const access = await resolveEditableWorkflowRunAccessTx(tx, { actorAccountId: params.accountId, runId: params.runId });
@@ -4019,7 +4033,8 @@ export async function recoverWorkflowInvocations(params: Readonly<{
             replacementByPriorId.set(previous.id, recovery.newInvocationId);
         }
         const updatedParent = await tx.automationRun.findUniqueOrThrow({ where: { id: params.runId }, select: workflowRunSelect });
-        const cursor = await markWorkflowRunChangedTx(tx, ownerAccountId, params.runId, deliveryBefore);
+        const cursor = await markWorkflowRunChangedTx(tx, ownerAccountId, params.runId, deliveryBefore, false, undefined,
+            { lifecyclePoolSelections: params.lifecyclePoolSelections });
         await publishWorkflowRunMachineWakeInTx(tx, { accountId: ownerAccountId,
             run: updatedParent as WorkflowRunFullRow, cursor });
         return { disposition: "accepted" as const, run: await projectRunInTx(tx, updatedParent as WorkflowRunProjectionRow, params.accountId), invocations: created.map(projectInvocation) };

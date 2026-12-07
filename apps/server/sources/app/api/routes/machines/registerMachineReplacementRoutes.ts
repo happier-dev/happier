@@ -1,5 +1,7 @@
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { applyMachineReplacement, clearMachineReplacement, MachineReplacementWriteConflictError } from "@/app/machines/applyMachineReplacement";
+import { readRestoredMachineRunLifecycleCandidateAutomationIds } from '@/app/automations/automationRunLifecycleAdmission';
+import { resolveAutomationPresetPoolSelections } from '@/app/automations/automationPresetPoolSelection';
 import {
     enforceCurrentAccountStoredContentCompatibilityForHttpRequest,
     readAccountStoredContentCompatibilityForHttpRequest,
@@ -127,6 +129,13 @@ export function registerMachineReplacementRoutes(app: Fastify): void {
             readAccountStoredContentCompatibilityForHttpRequest(request)
                 .supportsCurrentProtocol;
 
+        const candidateIds = await readRestoredMachineRunLifecycleCandidateAutomationIds({ accountId: userId,
+            machineId: oldMachineId });
+        const presetPoolSelections = await resolveAutomationPresetPoolSelections({ accountId: userId,
+            requests: candidateIds.map(automationId => ({ automationId,
+                requestKey: `machine-restored:${oldMachineId}:${automationId}` })),
+            io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser });
+
         const result = await inTx(async (tx) => {
             const machine = await tx.machine.findFirst({
                 where: { accountId: userId, id: oldMachineId },
@@ -141,7 +150,7 @@ export function registerMachineReplacementRoutes(app: Fastify): void {
                 return { kind: "upgrade_required" as const };
             }
 
-            await clearMachineReplacement({ tx, accountId: userId, oldMachineId });
+            await clearMachineReplacement({ tx, accountId: userId, oldMachineId, presetPoolSelections });
 
             const updatedMachine = await tx.machine.findFirst({
                 where: { accountId: userId, id: oldMachineId },

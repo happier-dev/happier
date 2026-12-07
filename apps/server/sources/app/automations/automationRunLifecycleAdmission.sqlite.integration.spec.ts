@@ -1,17 +1,27 @@
 import { randomUUID } from 'node:crypto';
+import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2, AutomationRunCauseSchema,
-  deriveAutomationManualOccurrenceKeyV1 } from '@happier-dev/protocol';
+  deriveAutomationManualOccurrenceKeyV1, MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64,
+  encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { admitExecutionRunLifecycleAutomationRunsTx, admitWorkflowRunLifecycleAutomationRunsTx, catchUpAutomationRunLifecycleSourcesTx,
+  readExecutionRunLifecycleCandidateAutomationIds,
+  prepareWorkflowRunLifecyclePoolSelections,
+  readRestoredMachineRunLifecycleCandidateAutomationIds,
   validateAutomationRunLifecycleSourceTx } from './automationRunLifecycleAdmission';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { decodeAutomationRunCause, encodeAutomationRunCause } from './automationRunCauseCodec';
 import { automationRunCauseSelect } from './automationPersistenceSelect';
 import { cancelWorkflowRun } from '@/app/workflows/workflowRunService';
 import { applyMachineReplacement, clearMachineReplacement } from '@/app/machines/applyMachineReplacement';
+import type { Fastify } from '@/app/api/types';
+import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
+import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
 
 describe('Run lifecycle source admission (retained SQLite owners)', () => {
   let harness: LightSqliteHarness;
@@ -48,6 +58,135 @@ describe('Run lifecycle source admission (retained SQLite owners)', () => {
     expect(runs).toHaveLength(1);
     expect(decodeAutomationRunCause(runs[0]!)).toMatchObject({ triggerKind: 'runLifecycle', evidence: { source, sourceRevision: 200 } });
     expect((await db.automationTrigger.findUniqueOrThrow({ where: { id: trigger.id } })).remainingOccurrences).toBe(0);
+  });
+
+  it('preflights only the authenticated Account’s execution Run watchers', async () => {
+    const owner = await fixture();
+    const other = await fixture();
+    const runId = randomUUID();
+    for (const candidate of [owner, other]) {
+      await db.automationTrigger.create({ data: { automationId: candidate.automationId, kind: 'runLifecycle',
+        enabled: true, sourceRunId: runId, sourceRunMachineId: owner.machineId, remainingOccurrences: 1,
+        runLifecycleConfigurationJson: JSON.stringify({ kind: 'runLifecycle',
+          source: { kind: 'execution_run', machineId: owner.machineId, runId }, condition: 'terminal' }) } });
+    }
+    expect(await readExecutionRunLifecycleCandidateAutomationIds({ accountId: owner.accountId,
+      machineId: owner.machineId, runId })).toEqual([owner.automationId]);
+  });
+
+  it('preflights workflow Run watchers only for Accounts allowed to read the source', async () => {
+    const owner = await fixture();
+    const foreign = await fixture();
+    const source = await db.automationRun.create({ data: { accountId: owner.accountId, originKind: 'direct',
+      causeKind: null, state: 'succeeded', scheduledAt: new Date(), dueAt: new Date(),
+      workflowCustodyState: 'settled', workflowAcceptedSnapshotEnvelope: '{}', revision: 1 } });
+    for (const watcher of [owner, foreign]) {
+      await db.automationTrigger.create({ data: { automationId: watcher.automationId, kind: 'runLifecycle',
+        enabled: true, sourceRunId: source.id, remainingOccurrences: 1,
+        runLifecycleConfigurationJson: JSON.stringify({ kind: 'runLifecycle',
+          source: { kind: 'workflow_run', runId: source.id }, condition: 'terminal' }) } });
+    }
+    const selections = await prepareWorkflowRunLifecyclePoolSelections({ runId: source.id,
+      io: {} as MachineDaemonPresenceSocketServer,
+      forwardRpcForUser: (async () => { throw new Error('No pool transport expected'); }) as Fastify['forwardRpcForUser'] });
+    expect([...selections.keys()]).toEqual([owner.accountId]);
+  });
+
+  it('preflights only waiting Run watchers assigned to the restored Account Machine', async () => {
+    const owner = await fixture();
+    const other = await fixture();
+    await db.automationAssignment.create({ data: { automationId: other.automationId,
+      machineId: owner.machineId, enabled: true } });
+    for (const candidate of [owner, other]) {
+      await db.automationTrigger.create({ data: { automationId: candidate.automationId, kind: 'runLifecycle',
+        enabled: true, sourceRunId: randomUUID(), sourceRunMachineId: null, remainingOccurrences: 1,
+        runLifecycleConfigurationJson: JSON.stringify({ kind: 'runLifecycle',
+          source: { kind: 'workflow_run', runId: randomUUID() }, condition: 'terminal' }) } });
+    }
+    expect(await readRestoredMachineRunLifecycleCandidateAutomationIds({ accountId: owner.accountId,
+      machineId: owner.machineId })).toEqual([owner.automationId]);
+  });
+
+  it('admits a lifecycle occurrence through its selected pool preset controller', async () => {
+    const f = await fixture();
+    const homeId = await getOrCreateServerIdentityId();
+    const installationId = randomUUID();
+    await db.machine.update({ where: { id: f.machineId }, data: { installationId, active: true,
+      installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+      metadata: encodePlainMachineStoredContent({ host: 'pool-controller', platform: 'linux', happyCliVersion: 'test',
+        homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
+      dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });
+    const poolId = randomUUID();
+    const presetId = randomUUID();
+    await db.machinePool.create({ data: { id: poolId, accountId: f.accountId,
+      name: storedPlainPrivateLabel('Lifecycle pool'), members: { create: { machineId: f.machineId, priorityTier: 0 } } } });
+    await db.managedMachinePreset.create({ data: { id: presetId, homeId, custodianAccountId: f.accountId,
+      name: '', launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', recipients: [],
+        controllerPoolId: poolId, content: { t: 'plain', v: { v: 1, name: 'Lifecycle preset',
+          launch: { provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1,
+            name: 'Fixture', choices: {} } } } }) } });
+    const serialized = serializeAutomationStoredWorkflowDefinitionRecipeV2({ v: 2, templateVersion: 1,
+      triggerEvidence: null, presetTarget: { homeId, presetId, controllerMachineId: f.machineId },
+      workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+        inlineDefinition: { version: 1, blocks: [{ kind: 'action', id: 'notice',
+          actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Done' } } }] } } } });
+    if (serialized.kind !== 'available') throw new Error('Invalid preset recipe');
+    await db.automation.update({ where: { id: f.automationId }, data: { templateCiphertext: serialized.serialized } });
+    const source = { kind: 'execution_run' as const, machineId: f.machineId, runId: randomUUID() };
+    await db.automationTrigger.create({ data: { automationId: f.automationId, kind: 'runLifecycle', enabled: true,
+      sourceRunId: source.runId, sourceRunMachineId: f.machineId, remainingOccurrences: 1,
+      runLifecycleConfigurationJson: JSON.stringify({ kind: 'runLifecycle', source, condition: 'terminal' }) } });
+    const occurrence = { v: 1 as const, kind: 'runLifecycle' as const, source, condition: 'terminal' as const,
+      sourceRevision: 1, occurredAt: Date.now() };
+    const withoutSelection = await inTx(tx => admitExecutionRunLifecycleAutomationRunsTx({ tx, ...f, occurrence }));
+    expect(withoutSelection.map(item => item.result)).toEqual([expect.objectContaining({ kind: 'ineligible' })]);
+    const result = await inTx(tx => admitExecutionRunLifecycleAutomationRunsTx({ tx, ...f, occurrence,
+      presetPoolSelections: new Map([[f.automationId, { kind: 'resolved' as const, homeId, presetId,
+        presetRevision: 0, poolId, controllerMachineId: f.machineId, controllerInstallationId: installationId }]]) }));
+    expect(result.map(item => item.result)).toEqual([expect.objectContaining({ kind: 'admitted' })]);
+    expect(await db.automationRun.count({ where: { automationId: f.automationId } })).toBe(1);
+  });
+
+  it('admits a workflow Run watcher through its selected pool preset controller', async () => {
+    const f = await fixture();
+    const homeId = await getOrCreateServerIdentityId();
+    const installationId = randomUUID();
+    await db.machine.update({ where: { id: f.machineId }, data: { installationId, active: true,
+      installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+      metadata: encodePlainMachineStoredContent({ host: 'workflow-pool-controller', platform: 'linux',
+        happyCliVersion: 'test', homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
+      dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });
+    const poolId = randomUUID();
+    const presetId = randomUUID();
+    await db.machinePool.create({ data: { id: poolId, accountId: f.accountId,
+      name: storedPlainPrivateLabel('Workflow lifecycle pool'),
+      members: { create: { machineId: f.machineId, priorityTier: 0 } } } });
+    await db.managedMachinePreset.create({ data: { id: presetId, homeId, custodianAccountId: f.accountId,
+      name: '', launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', recipients: [],
+        controllerPoolId: poolId, content: { t: 'plain', v: { v: 1, name: 'Workflow lifecycle preset',
+          launch: { provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1,
+            name: 'Fixture', choices: {} } } } }) } });
+    const serialized = serializeAutomationStoredWorkflowDefinitionRecipeV2({ v: 2, templateVersion: 1,
+      triggerEvidence: null, presetTarget: { homeId, presetId, controllerMachineId: f.machineId },
+      workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+        inlineDefinition: { version: 1, blocks: [{ kind: 'action', id: 'notice',
+          actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Done' } } }] } } } });
+    if (serialized.kind !== 'available') throw new Error('Invalid preset recipe');
+    await db.automation.update({ where: { id: f.automationId }, data: { templateCiphertext: serialized.serialized } });
+    const sourceRun = await db.automationRun.create({ data: { accountId: f.accountId, originKind: 'direct',
+      causeKind: null, state: 'succeeded', scheduledAt: new Date(), dueAt: new Date(),
+      workflowCustodyState: 'settled', workflowAcceptedSnapshotEnvelope: '{}', revision: 1 } });
+    const trigger = await db.automationTrigger.create({ data: { automationId: f.automationId, kind: 'runLifecycle',
+      enabled: true, sourceRunId: sourceRun.id, remainingOccurrences: 1,
+      runLifecycleConfigurationJson: JSON.stringify({ kind: 'runLifecycle',
+        source: { kind: 'workflow_run', runId: sourceRun.id }, condition: 'terminal' }) } });
+    await inTx(tx => admitWorkflowRunLifecycleAutomationRunsTx(tx, sourceRun.id));
+    expect(await db.automationRun.count({ where: { triggerId: trigger.id } })).toBe(0);
+    const selection = new Map([[f.automationId, { kind: 'resolved' as const, homeId, presetId,
+      presetRevision: 0, poolId, controllerMachineId: f.machineId, controllerInstallationId: installationId }]]);
+    await inTx(tx => admitWorkflowRunLifecycleAutomationRunsTx(tx, sourceRun.id, undefined,
+      new Map([[f.accountId, selection]])));
+    expect(await db.automationRun.count({ where: { triggerId: trigger.id } })).toBe(1);
   });
 
   it('catches up retained FIN attention using the full predicate and fails closed on lost Account access', async () => {
