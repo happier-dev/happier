@@ -1164,7 +1164,7 @@ describe('useInSessionAgentPickerControls', () => {
         expect(optionsOf(hook.getCurrent())).toEqual([CURRENT_AGENT_ROW]);
     });
 
-    it('shows no Agent rail for a Session that names no Machine, instead of rows waiting on a read nobody can ask', async () => {
+    it('says once why a Session that names no Machine offers no other Agent, without asking a read nobody can answer (REREVIEW-C-1207 #5)', async () => {
         const hook = await renderControls({
             entries: [entry('claude'), entry('codex'), entry('gemini')],
             source: { ...supportedSource, machinePresence: 'unknown', namesNoMachine: true },
@@ -1174,6 +1174,13 @@ describe('useInSessionAgentPickerControls', () => {
 
         expect(optionsOf(hook.getCurrent())).toEqual([CURRENT_AGENT_ROW]);
         expect(machineRpcWithServerScope).not.toHaveBeenCalled();
+        expect(optionsOf(hook.getCurrent()).map(option => option.id))
+            .toEqual(['engine:claude', 'backend:codex', 'backend:gemini']);
+        // The other Agents stay listed and can't be taken; the one reason is their group's heading, not a row's line.
+        for (const option of optionsOf(hook.getCurrent()).slice(1)) {
+            expect(option).toMatchObject({ disabled: true, sectionLabel: t('session.agentContinuation.unavailable.noMachine') });
+            expect(option.subtitle).toBeUndefined();
+        }
     });
 
     it('never calls an offline machine and keeps candidates visible with its reason', async () => {

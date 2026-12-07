@@ -437,10 +437,10 @@ type SessionAgentPickerTargetRow = Readonly<{
  * Why this one Agent is blocked, or null when the reason is a fact about the whole
  * Session rather than about this Agent.
  *
- * A Session-scoped reason is never rendered. When one applies it applies to every
- * target at once, and the picker then drops the Agent rail entirely rather than
- * repeating one fact down a list of choices that cannot be taken. Only a reason
- * that can single out one Agent inside an otherwise live rail has copy.
+ * A Session-scoped reason applies to every target at once. Read-only and external
+ * Sessions drop the Agent rail entirely. A Session that names no Machine keeps its
+ * other Agents listed and says why once, as their shared group heading, the way an
+ * offline machine does, so the picker never reads as a hole (REREVIEW-C-1207 #5).
  */
 function resolveTargetRowUnavailableText(
     eligibility: UnavailableEligibility,
@@ -463,10 +463,11 @@ function resolveTargetRowUnavailableText(
     switch (eligibility.reason) {
         case 'target_no_sessions':
             return t('session.agentContinuation.unavailable.targetNoSessions', { agent: agentLabel });
+        case 'no_machine':
+            return t('session.agentContinuation.unavailable.noMachine');
         // Facts about this Session, decided before any target is considered.
         case 'read_only':
         case 'external_session':
-        case 'no_machine':
             return null;
     }
 }
@@ -992,7 +993,9 @@ export function useInSessionAgentPickerControls(
         // A retained submitted snapshot is already in custody reconciliation. It
         // is not a next-message arm, and offering another one before the existing
         // localId is spent could overwrite the only retry identity.
-        if (!featureEnabled || !railOffersRows || retainedSubmissionArm !== null) return [];
+        // A Session that names no Machine offers no rail to arm (`railOffersRows`), yet lists its other Agents,
+        // all unavailable under one heading that says why.
+        if (!featureEnabled || retainedSubmissionArm !== null || !railOffersRows && sessionReason !== 'no_machine') return [];
         // A continuation intent has to name the Agent it leaves. The rail decision
         // already proves one exists, but it is latched through a ref now, so the
         // proof is re-established here as a value the nested callbacks can carry.
@@ -1142,6 +1145,7 @@ export function useInSessionAgentPickerControls(
         railOffersRows,
         readTargetSelection,
         retainedSubmissionArm,
+        sessionReason,
         targetEntries,
         targetRows,
     ]);

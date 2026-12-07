@@ -10022,6 +10022,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
         updateCli: "Обновите CLI на этой машине, чтобы сменить агента.",
         updateOrReconnect: "Не удалось проверить переключение агента. Закройте и снова откройте список, чтобы повторить попытку.",
         targetNoSessions: ({ agent }: { agent: string }) => `${agent} не может вести сессию.`,
+        noMachine: "У этой сессии нет машины, на которой мог бы работать другой агент.",
         targetNotProven: ({ agent }: { agent: string }) => `Переключение на ${agent} пока не поддерживается.`,
         targetUnavailable: ({ agent }: { agent: string }) => `${agent} недоступен на этой машине.`,
       },

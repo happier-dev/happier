@@ -9246,6 +9246,7 @@ export const zhHans: TranslationStructure = {
         updateCli: "请更新这台机器上的 CLI 以切换代理。",
         updateOrReconnect: "无法检查代理切换。请关闭并重新打开选择器以重试。",
         targetNoSessions: ({ agent }: { agent: string }) => `${agent} 无法运行会话。`,
+        noMachine: "此会话没有可运行其他智能体的机器。",
         targetNotProven: ({ agent }: { agent: string }) => `尚不支持切换到 ${agent}。`,
         targetUnavailable: ({ agent }: { agent: string }) => `${agent} 在这台机器上不可用。`,
       },

@@ -10489,6 +10489,7 @@ const enSession = {
       updateOrReconnect: "Agent switching could not be checked. Close and reopen the picker to retry.",
       targetNoSessions: ({ agent }: { agent: string }) =>
         `${agent} can’t run a Session.`,
+      noMachine: "This Session has no machine to run another Agent.",
       targetNotProven: ({ agent }: { agent: string }) =>
         `Switching to ${agent} isn’t supported yet.`,
       targetUnavailable: ({ agent }: { agent: string }) =>

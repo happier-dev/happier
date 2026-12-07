@@ -8049,6 +8049,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                     updateCli: '請更新這台機器上的 CLI 以切換代理。',
                     updateOrReconnect: "無法檢查代理切換。請關閉並重新開啟選擇器以重試。",
                     targetNoSessions: ({ agent }: { agent: string }) => `${agent} 無法執行工作階段。`,
+                    noMachine: "此工作階段沒有可執行其他智慧體的機器。",
                     targetNotProven: ({ agent }: { agent: string }) => `尚未支援切換到 ${agent}。`,
                     targetUnavailable: ({ agent }: { agent: string }) => `${agent} 在這台機器上無法使用。`,
                 },
