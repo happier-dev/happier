@@ -311,7 +311,8 @@ async function prepareAdmittedPacket(request) {
       `--machine=${process.env.HAPPIER_DEV_TARGET_EXECUTION === '1' ? 'worker' : 'local'}`,
       '--identity-arg=node', '--identity-arg=scripts/workspaces/commitGate.mjs', '--exec-admitted',
       '--', process.execPath, fileURLToPath(import.meta.url), '--prepare-packet',
-    ], { cwd: repo, stdio: ['pipe', 'pipe', 'inherit'], ownedProcessGroup: true });
+    ], { cwd: repo, env: { ...process.env, HAPPIER_COMMIT_GATE_WRITER_PRIORITY: request.writerPriority ? '1' : '' },
+      stdio: ['pipe', 'pipe', 'inherit'], ownedProcessGroup: true });
     let stdout = '';
     let failure;
     child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
@@ -368,9 +369,9 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
     const timing = { admissionWaitMs: 0, applyMs: 0, recheckMs: 0, refUpdateMs: 0, attempts: 0, reused: 0,
       publicationApplyMs: 0, publicationChecksMs: 0 };
     let published = 0;
-    const plan = async () => {
+    const plan = async ({ writerPriority } = {}) => {
       const prepared = await prepareAdmittedPacket({
-        repo, ref, packet, message, priority, replayScratchRoot, submitted: Date.now(),
+        repo, ref, packet, message, priority, replayScratchRoot, writerPriority, submitted: Date.now(),
       });
       timing.attempts++;
       for (const [phase, elapsed] of Object.entries(prepared.timing)) timing[phase] += elapsed;

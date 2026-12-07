@@ -84,6 +84,8 @@ function preparationStepKey(item) {
 }
 const COMMIT_ENTRY_CPU_SHARE = HEAVYWEIGHT_COMMAND_RESOURCES['gate-entry-loads'].cpuCores;
 const isCommitEntry = item => (item.resourceClass ?? item.className) === 'gate-entry-loads';
+const isPromotedCommitEntry = item => item.commitWriterPriority === true
+  && admissionScriptClass(item) === 'gate-entry-loads scripts/workspaces/commitGate.mjs';
 
 function headPriorityRank(request) {
   const classPriority = HEAVYWEIGHT_COMMAND_RESOURCES[request.resourceClass ?? request.className]?.headPriority;
@@ -1112,10 +1114,12 @@ export function createAdmissionBroker({ root,
       ? [...hostBoundFirst, ...waiting.filter(item => !hostBoundFirst.has(item))] : [...waiting];
     // Keep a small share for one memory-ready commit entry load while it
     // waits for enough CPU for the normal grant. Never revoke live grants.
-    const commitEntry = hasCommitEntry() ? undefined : serviceOrder.find(item =>
-      isCommitEntry(item) && !item.slot && !item.blocked && !item.socket.destroyed && !item.noWait
-      && hostMemoryFloorFits(item) && (item.floorOptions?.at(-1).floorKiB ?? item.floorKiB) <= availableMemoryKiB
-      && minimumCpuCores(item) <= totalCpuCores);
+    const waitingForGatePreparation = item => isCommitEntry(item) && !item.slot && !item.blocked
+      && !item.socket.destroyed && !item.noWait && minimumCpuCores(item) <= totalCpuCores;
+    const promotedEntry = serviceOrder.find(item => waitingForGatePreparation(item) && isPromotedCommitEntry(item));
+    const commitEntry = promotedEntry ?? (hasCommitEntry() ? undefined : serviceOrder.find(item =>
+      waitingForGatePreparation(item) && hostMemoryFloorFits(item)
+      && (item.floorOptions?.at(-1).floorKiB ?? item.floorKiB) <= availableMemoryKiB));
     const commitEntryShare = item => commitEntry && item !== commitEntry && !commitEntry.slot
       && !commitEntry.blocked && !commitEntry.socket.destroyed
       ? Math.min(COMMIT_ENTRY_CPU_SHARE, minimumCpuCores(commitEntry)) : 0;
@@ -1182,7 +1186,7 @@ export function createAdmissionBroker({ root,
         && accountedCpuCores(item) <= ordinaryCpuCores ? item.floorKiB - availableMemoryKiB : 0;
       const fits = item.floorOptions ? fitting !== undefined
         : item.floorKiB <= availableMemoryKiB + borrowKiB && accountedCpuCores(item) <= offerCpuCores;
-      if (extraGate && (foundCapacityWaiter || !fits)) {
+      if (extraGate && (foundCapacityWaiter || !fits || promotedEntry && !promotedEntry.slot)) {
         item.waitingForMemory = minimumFloorKiB > availableMemoryKiB;
         item.waitingForCpu = !item.waitingForMemory && !foundCapacityWaiter;
         if (item.noWait) refuse(item, item.waitingForMemory ? 'HSTACK_MEMORY_BUSY' : 'HSTACK_CPU_BUSY');

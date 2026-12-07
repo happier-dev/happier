@@ -101,6 +101,22 @@ test('retained legacy CPU requests take the class bound in original queue order'
   ]);
 });
 
+test('a promoted commit writer takes the next gate preparation grant despite older speculative waiters', { ...linux, timeout: 6000 }, async t => {
+  const { root } = await fixture(t, { cpuCores: 12 });
+  const gate = { resourceClass: 'gate-entry-loads', component: '.', entry: 'node scripts/workspaces/commitGate.mjs' };
+  const runningGate = await (await acquire(root, 45, t, gate)).admit();
+  const blocker = await (await acquire(root, 55, t)).admit();
+  const now = Date.now();
+  const speculative = await acquire(root, 52, t, { ...gate, arrivedAt: now - 60_000 });
+  const promoted = await acquire(root, 52, t, { ...gate, arrivedAt: now, commitWriterPriority: true });
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 2);
+  await blocker.release();
+  const first = await Promise.race([speculative.next().then(() => 'speculative'), promoted.next().then(() => 'promoted')]);
+  assert.equal(first, 'promoted');
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 1);
+  await runningGate.release();
+});
+
 test('a head past its class learned duration stops focused backfill until it can start', { ...linux, timeout: 6000 }, async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);

@@ -844,7 +844,10 @@ that still breaks HEAD. The packet must close the outstanding imports using only
 their missing producers or edits to the affected import declarations. An exact
 replay that clears working dependency-input drift blocking fleet reload preflight
 also gets priority. The gate verifies that agreement at publication. Expired
-repairs use ordinary publication.
+repairs use ordinary publication. A writer holding a priority ticket gets the
+next available gate preparation grant ahead of speculative gate preparations.
+Admitted work keeps its grant. A running broker must load the new admission
+policy before it recognizes that priority.
 
 The synchronous local import check reads changed source files and their relative
 and `@/` producers from the replayed Git tree. It reports missing modules and

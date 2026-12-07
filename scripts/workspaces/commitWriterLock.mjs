@@ -150,7 +150,7 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
     let prepared;
     let yielded = false;
     for (;;) {
-      if (plan && !prepared) prepared = await plan();
+      if (plan && !prepared) prepared = await plan({ writerPriority: ticket.name === ticket.priorityName });
       const predecessor = pendingPredecessor();
       if (predecessor) {
         await pruneTicket(predecessor, true);
