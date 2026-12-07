@@ -110,7 +110,10 @@ test('a Protocol-only declaration change checks its bundled manifest at the cand
   assert.deepEqual(await judge(git('rev-parse', 'HEAD'), [declaration, asset]), []);
 });
 
-test('bundled manifest freshness attributes inherited drift and refuses new drift in the same scope', async t => {
+test('bundled manifest freshness records inherited drift without reading history and refuses new drift in the same scope', async t => {
+  const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'p03-manifest-probes-'));
+  t.after(() => fs.rmSync(probeDir, { recursive: true, force: true }));
+  const probes = path.join(probeDir, 'probes.jsonl');
   const input = 'packages/protocol/src/plugins/projection.ts';
   const telegramAsset = 'apps/cli/assets/bundled-plugin-manifests/channel-telegram.json';
   const designAsset = 'apps/cli/assets/bundled-plugin-manifests/design.json';
@@ -127,10 +130,12 @@ test('bundled manifest freshness attributes inherited drift and refuses new drif
     [telegramAsset]: 'legacy',
     [designAsset]: 'legacy',
     'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
-      import { readFileSync } from 'node:fs';
+      import { appendFileSync, readFileSync } from 'node:fs';
       import { createHash } from 'node:crypto';
       const read = path => readFileSync(path, 'utf8');
-      const expected = JSON.parse(read(${JSON.stringify(input)}));
+      const projection = read(${JSON.stringify(input)});
+      appendFileSync(${JSON.stringify(probes)}, JSON.stringify(projection) + '\\n');
+      const expected = JSON.parse(projection);
       const assets = ${JSON.stringify([telegramAsset, designAsset])};
       const findings = assets.flatMap((asset, index) => {
         const plugin = 'plugins-' + asset.split('/').at(-1).slice(0, -5);
@@ -162,7 +167,31 @@ test('bundled manifest freshness attributes inherited drift and refuses new drif
       env: process.env, reportPreexisting: fault => preexisting.push(fault) });
     return { findings, preexisting };
   };
-  assert.deepEqual(await judge(unchanged), { findings: [], preexisting: [{ path: telegramAsset, introduced }] });
+  const ref = 'refs/heads/admission';
+  git('update-ref', ref, base);
+  const tree = git('rev-parse', unchanged + '^{tree}');
+  const message = 'fix: preserve inherited manifest drift';
+  const createCommit = ({ tree, base }) => git('commit-tree', tree, '-p', base, '-m', message);
+  const { commit } = await finalizeGatedCommit({ repo, ref, message, label: 'manifest fixture',
+    packet: { base, tree }, createCommit });
+  assert.equal(git('rev-parse', ref), commit);
+  assert.deepEqual(fs.readFileSync(probes, 'utf8').trim().split('\n').map(JSON.parse), [
+    '["telegram v2", "legacy"] ',
+    ' ["telegram v2", "legacy"]',
+  ], 'admission probes only the candidate and exact parent');
+
+  const { reportInheritedBundledManifestDrift } = await import('./commitPackageTypecheck.mjs');
+  const posts = [];
+  const report = () => reportInheritedBundledManifestDrift({ repo,
+    env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: path.join(repo, 'rolling-state') },
+    post: entry => posts.push(entry),
+  });
+  await report();
+  assert.equal(posts.length, 1);
+  assert.ok(posts[0].includes(telegramAsset));
+  assert.ok(posts[0].includes(introduced));
+  await report();
+  assert.equal(posts.length, 1);
   assert.deepEqual((await judge(bothStale)).findings, [`generated manifest is stale: ${designAsset}`]);
   assert.deepEqual((await judge(changedDrift)).findings, [`generated manifest is stale: ${telegramAsset}`]);
 });

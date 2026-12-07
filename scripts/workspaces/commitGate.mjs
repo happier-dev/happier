@@ -57,18 +57,18 @@ export async function runCommitGate({ repo, base, tree, env = process.env, phase
 }
 
 async function runFastCommitGate({ repo, base, tree, phase = 'commit', cacheDir = process.env.P03_GATE_CACHE, env = process.env,
-  observe, freshInputs }) {
+  observe, freshness }) {
   const scratch = cacheDir ? undefined : allocateRegisteredScratch('commit-scratch', commitGateScratchRoot(), 'happier-commit-gate-');
   try {
-    return await judgeFastCommit({ repo, base, tree, cacheDir: resolve(cacheDir ?? scratch), phase, env, observe, freshInputs });
+    return await judgeFastCommit({ repo, base, tree, cacheDir: resolve(cacheDir ?? scratch), phase, env, observe, freshness });
   } finally {
     if (scratch) await removeHappierTempDirAsync(scratch);
   }
 }
 
-async function judgeFastCommit({ repo, base, tree, cacheDir, phase, env, observe, freshInputs }) {
+async function judgeFastCommit({ repo, base, tree, cacheDir, phase, env, observe, freshness }) {
   const notes = [];
-  let inputs = freshInputs ?? [];
+  let checkedFreshness = freshness ?? { inputs: [] };
   let publicationGate;
   const judge = (check, run) => measureCheck(notes, check, run);
   const refused = (check, findings) => ({ verdict: 'refused', check, findings, notes });
@@ -111,10 +111,9 @@ async function judgeFastCommit({ repo, base, tree, cacheDir, phase, env, observe
     const paths = commitChangedPaths({ repo, base, tree });
     const prisma = await judge('Prisma runtime imports', () => commitPrismaRuntimeImports({ tree, paths, readView }));
     if (prisma.findings.length) return refused('Prisma runtime imports', prisma.findings);
-    if (freshInputs === undefined) {
-      const fresh = await judgeGeneratedFreshness({ repo, base, tree, paths, env, notes });
-      if (fresh.gate) return fresh.gate;
-      inputs = fresh.inputs;
+    if (freshness === undefined) {
+      checkedFreshness = await judgeGeneratedFreshness({ repo, base, tree, paths, env, notes });
+      if (checkedFreshness.gate) return checkedFreshness.gate;
     }
     if (observe) {
       // The former disjoint-publication path also checked this broader closure.
@@ -125,7 +124,7 @@ async function judgeFastCommit({ repo, base, tree, cacheDir, phase, env, observe
     }
   }
 
-  return { verdict: 'pass', check: null, findings: [], notes, inputs, publicationGate };
+  return { verdict: 'pass', check: null, findings: [], notes, ...checkedFreshness, publicationGate };
 }
 
 async function judgeGeneratedFreshness({ repo, base, tree, paths, env, notes }) {
@@ -134,11 +133,12 @@ async function judgeGeneratedFreshness({ repo, base, tree, paths, env, notes }) 
     recordInputs: captured => captured.forEach(path => inputs.add(path)) };
   const judge = (check, run) => measureCheck(notes, check, run);
   const refused = (check, findings) => ({ gate: { verdict: 'refused', check, findings, notes } });
+  const inheritedManifestDrift = [];
   const manifests = await judge('bundled plugin manifest freshness',
     () => checkCommitBundledPluginManifestFreshness({ ...freshness, base,
-      reportPreexisting: ({ path, introduced, reason }) => {
-        const origin = introduced ? `introduced by ${introduced}` : `introduction unverified: ${reason}`;
-        notes.push(`pre-existing bundled plugin manifest drift: ${path} (${origin})`);
+      reportPreexisting: drift => {
+        inheritedManifestDrift.push(drift);
+        notes.push(`pre-existing bundled plugin manifest drift: ${drift.path}`);
       },
     }));
   if (manifests.length) return refused('bundled plugin manifest freshness', manifests);
@@ -146,7 +146,7 @@ async function judgeGeneratedFreshness({ repo, base, tree, paths, env, notes }) 
   if (generated.length) return refused('generated output freshness', [
     ...generated, 'Run the owning generator and include the updated files in the candidate.',
   ]);
-  return { inputs: [...inputs] };
+  return { inputs: [...inputs], inheritedManifestDrift };
 }
 
 export function formatCommitGateIncomplete(result) {
@@ -244,7 +244,7 @@ function composePacketAgainstHead({ git, head, packet, replayScratchRoot }) {
   return head === packet.base ? packet : composeReplayedPacket({ git, packet, head, scratchRoot: replayScratchRoot });
 }
 
-async function checkPreparedPacket({ repo, git, head, packet, exact, message, priority, readView, observe, freshInputs, reuse, refreshFreshness }) {
+async function checkPreparedPacket({ repo, git, head, packet, exact, message, priority, readView, observe, freshness, reuse, refreshFreshness }) {
   if (priority?.dependencyInputs && !await clearsWorkingDependencyInputDrift({ repoDir: repo, head, tree: exact.tree })) {
     return { priorityExpired: true };
   }
@@ -268,7 +268,7 @@ async function checkPreparedPacket({ repo, git, head, packet, exact, message, pr
     const { findings } = await measureCheck(notes, 'plugin import boundary', () => commitExtensionBoundaries(basis));
     console.error(`commit gate: publication ${notes[0]}`);
     if (findings.length) return { gate: { verdict: 'refused', check: 'plugin import boundary', findings, notes } };
-    if (!refreshFreshness) return { inputs: reuse.inputs };
+    if (!refreshFreshness) return { inputs: reuse.inputs, inheritedManifestDrift: reuse.inheritedManifestDrift };
     const freshnessNotes = [];
     const result = await judgeGeneratedFreshness({ ...basis, paths: commitChangedPaths(basis), env: process.env,
       notes: freshnessNotes });
@@ -289,9 +289,11 @@ async function checkPreparedPacket({ repo, git, head, packet, exact, message, pr
     }
     return {};
   }
-  const gate = await runFastCommitGate({ ...basis, observe, freshInputs });
+  const gate = await runFastCommitGate({ ...basis, observe, freshness });
   for (const note of gate.notes) console.error(`commit gate: ${note}`);
-  return gate.verdict === 'pass' ? { inputs: gate.inputs, publicationGate: gate.publicationGate } : { gate };
+  return gate.verdict === 'pass'
+    ? { inputs: gate.inputs, publicationGate: gate.publicationGate, inheritedManifestDrift: gate.inheritedManifestDrift }
+    : { gate };
 }
 
 function frozenCandidate(git, candidate) {
@@ -456,14 +458,16 @@ const PREPARED_PACKET = 'HAPPIER_COMMIT_GATE_PREPARED ';
 
 const touchesGeneratedInputs = (path, inputs) => inputs.some(input => path === input || path.startsWith(`${input}/`));
 
-function reusableFreshnessInputs({ repo, head, tree, previous }) {
+function reusableFreshness({ repo, head, tree, previous }) {
   if (!previous?.inputs || commitChangedPaths({ repo, base: previous.tree, tree })
     .some(({ path }) => DEPENDENCY_INPUT.test(path) || touchesGeneratedInputs(path, previous.inputs))) return;
   // Generator selection depends on the paths in the packet as well as the
   // captured inputs. A replay can change the packet's effective path set.
   const selected = commitChangedPaths({ repo, base: previous.head, tree: previous.tree });
   const next = commitChangedPaths({ repo, base: head, tree });
-  if (selected.length === next.length && selected.every(({ path }, index) => next[index].path === path)) return previous.inputs;
+  if (selected.length === next.length && selected.every(({ path }, index) => next[index].path === path)) {
+    return { inputs: previous.inputs, inheritedManifestDrift: previous.inheritedManifestDrift };
+  }
 }
 
 async function refreshPreparedPacket({ repo, git, head, packet, message, priority, replayScratchRoot, previous: prepared, timing,
@@ -505,14 +509,14 @@ async function refreshPreparedPacket({ repo, git, head, packet, message, priorit
       if (result.gate || result.priorityExpired) return { head, ...result };
       console.error(refreshFreshness ? 'commit gate: reused import checks after refreshing generated outputs'
         : 'commit gate: reused preparation after disjoint ref advance');
-      return { head, tree: exact.tree, inputs: result.inputs, importClosure: prepared.importClosure, generated: prepared.generated, message: prepared.message, reused: true };
+      return { head, tree: exact.tree, inputs: result.inputs, importClosure: prepared.importClosure, generated: prepared.generated, message: prepared.message, inheritedManifestDrift: result.inheritedManifestDrift, reused: true };
     }
     const readView = createRevisionViewReader(repo, { trackedOnly: true });
     if (commitImportsOverlap({ paths, intervening, preparedTree: prepared.tree, replayedTree: exact.tree, readView })) return;
     const result = await checkPreparedPacket({ repo, git, head, packet, exact, message, priority, readView });
     if (result.gate || result.priorityExpired) return { head, ...result };
     console.error('commit gate: reused preparation after disjoint ref advance');
-    return { head, tree: exact.tree, reused: true };
+    return { head, tree: exact.tree, inheritedManifestDrift: prepared.inheritedManifestDrift, reused: true };
   } finally { timing.recheckMs += performance.now() - checkAt; }
 }
 
@@ -547,8 +551,8 @@ async function preparePacket({ repo, ref, packet, message, priority, replayScrat
     const checkAt = performance.now();
     try {
       const observe = offQueue ? { files: new Set(), missingDirectories: new Set(), workingSources: new Map(), reverseTerms: new Set() } : undefined;
-      const freshInputs = offQueue && !exact.generated ? reusableFreshnessInputs({ repo, head, tree: exact.tree, previous }) : undefined;
-      const result = await checkPreparedPacket({ repo, git, head, packet, exact, message, priority, observe, freshInputs });
+      const freshness = offQueue && !exact.generated ? reusableFreshness({ repo, head, tree: exact.tree, previous }) : undefined;
+      const result = await checkPreparedPacket({ repo, git, head, packet, exact, message, priority, observe, freshness });
       const importClosure = observe && Object.fromEntries(Object.entries(observe).map(([name, value]) =>
         [name, typeof value === 'boolean' ? value : [...value]]));
       const regeneratedMessage = exact.generated && generatedReplayMessage(git, message, packet.tree, exact.tree, generatedOutputs);
@@ -736,7 +740,8 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
         finally { timing.refUpdateMs += performance.now() - started; }
         published = 1;
       }
-      return { commit, head, tree };
+      return { commit, head, tree, ...(prepared.inheritedManifestDrift?.length ?
+        { inheritedManifestDrift: prepared.inheritedManifestDrift } : {}) };
     };
     return await withCommitLock({ repo, ref, label, arrival, plan, refresh, maxSpeculativePreparations,
       prepareBeforeQueue: generatedOutputs.length > 0 || (!priority && process.env.P03_CP_PREPARE_OFF_QUEUE === 'true'),
@@ -748,16 +753,29 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
         reportHold(repo, timing, elapsed, published, queue);
       } }, publish);
   };
+  let result;
   for (;;) {
     const priority = await identifyPriority();
-    const result = await land(priority);
-    if (!result.priorityExpired) return result;
+    result = await land(priority);
+    if (!result.priorityExpired) break;
     if (!priority?.exactTrees || result.proofTreeChanged) {
       console.error('commit gate: HEAD repair priority expired; resuming ordinary publication');
-      return await land();
+      result = await land();
+      break;
     }
     console.error('commit gate: HEAD advanced before publication; refreshing the proof with the earned arrival');
   }
+  if (!dry && result.commit && result.inheritedManifestDrift?.length) {
+    const ledger = defaultCommitTreeLedger(repo);
+    try {
+      mkdirSync(dirname(ledger), { recursive: true });
+      const { commit, head: base, inheritedManifestDrift: drifts } = result;
+      appendFileSync(ledger, `${JSON.stringify({ kind: 'inherited-manifest-drift', commit, base, drifts })}\n`);
+    } catch (error) {
+      console.error(`commit gate: could not record inherited manifest drift for ${result.commit}: ${error.message}`);
+    }
+  }
+  return result;
 }
 
 async function finalizeFrozenPacket({ repo, candidate, message, patch, ref, dry }) {

@@ -530,21 +530,17 @@ export async function checkCommitBundledPluginManifestFreshness({ repo, base, tr
       findings.push(drift.finding);
       continue;
     }
-    if (reportPreexisting) {
-      try {
-        const introduced = await locateBundledManifestDrift({ ...target, base, matches });
-        reportPreexisting({ path: drift.path, introduced });
-      } catch (error) {
-        reportPreexisting({ path: drift.path, introduced: null, reason: error.message });
-      }
-    }
+    reportPreexisting?.({ path: drift.path, digest: drift.digest });
   }
   return findings;
 }
 
-async function locateBundledManifestDrift({ base, matches, ...target }) {
-  const revisions = target.git(['rev-list', '--first-parent', base]).toString().trim().split('\n');
-  const stale = async index => (await readBundledManifestDrift({ ...target, tree: revisions[index] })).some(matches);
+/** Attribute inherited drift after publication, starting from the verified exact parent. */
+export async function locateBundledManifestDrift({ repo, base, drift, env }) {
+  const git = gitAt(repo);
+  const revisions = git(['rev-list', '--first-parent', base]).toString().trim().split('\n');
+  const stale = async index => (await readBundledManifestDrift({ repo, git, tree: revisions[index],
+    paths: [drift.path], env })).some(previous => sameBundledManifestDrift(previous, drift));
   // Bracket and verify an adjacent clean-to-stale transition. Most faults are
   // recent. Exponential steps only pay for older history when drift persists.
   let bad = 0;

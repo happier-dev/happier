@@ -49,7 +49,8 @@ import { WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE, isWorkspaceBundleLockActive, wit
 import { BOARD_PATH, commitLane } from '../board/postBoardEntry.mjs';
 import packageExportMatch from '../../packages/cli-common/packageExportMatch.cjs';
 import { packageNameOfSpecifier, resolveWorkspaceSource, workspaceSourcePackageClosure } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
-import { readCommitTreeWorkspacePackages, selectCommitTreeEntryGraphs, ROLLING_ENTRY_LOAD_RESULT, reportRollingEntryLoadDiskRefusal } from './commitTreeEntryLoads.mjs';
+import { defaultCommitTreeLedger, locateBundledManifestDrift, readCommitTreeWorkspacePackages,
+  selectCommitTreeEntryGraphs, ROLLING_ENTRY_LOAD_RESULT, reportRollingEntryLoadDiskRefusal } from './commitTreeEntryLoads.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
 import { createFileChangeObserver } from '../../packages/cli-common/fileChangeObserver.mjs';
@@ -3100,6 +3101,40 @@ async function rollingAttribution(repo) {
   });
 }
 
+/** Locate origins for the exact-parent drift recorded by published writers. */
+export async function reportInheritedBundledManifestDrift({ repo, env = process.env,
+  post = entry => postBoardEntry(repo, entry), log = console.error }) {
+  const ledger = defaultCommitTreeLedger(repo);
+  if (!existsSync(ledger)) return;
+  const entries = readFileSync(ledger, 'utf8').split('\n');
+  entries.pop(); // A publisher may still be appending the last line.
+  const verdictPath = join(commitPackageTypecheckStateDir(repo, env), 'verdicts.log');
+  const verdicts = existsSync(verdictPath) ? readFileSync(verdictPath, 'utf8') : '';
+  const reported = new Set([...verdicts.matchAll(/^\S+ MANIFEST-ORIGIN (.+)$/gmu)].map(match => match[1]));
+  const git = gitAt(repo);
+  for (const entry of entries) {
+    if (!entry.startsWith('{"kind":"inherited-manifest-drift",')) continue;
+    const { commit, base, drifts } = JSON.parse(entry);
+    for (const drift of drifts) {
+      const key = `${commit} ${drift.path}`;
+      if (reported.has(key)) continue;
+      try {
+        const origin = await locateBundledManifestDrift({ repo, base, drift, env });
+        await postRollingVerdict({ repo, git, head: origin, kind: 'bundled manifest origin',
+          status: 'RECORDED', rows: [drift.path],
+          subject: `Bundled manifest drift introduced by ${origin.slice(0, 11)}`,
+          body: `${inlineCode(drift.path)} was inherited by ${inlineCode(commit)}. The first-parent transition introduced it in ${inlineCode(origin)}.`,
+          post });
+        mkdirSync(dirname(verdictPath), { recursive: true });
+        appendFileSync(verdictPath, `${new Date().toISOString()} MANIFEST-ORIGIN ${key}\n`);
+        reported.add(key);
+      } catch (error) {
+        log(`[rolling-commit-reports] manifest origin pending for ${commit} ${drift.path}: ${redactFailureDiagnostic(error.message, env)}`);
+      }
+    }
+  }
+}
+
 async function rollingReports(repo) {
   const state = commitPackageTypecheckStateDir(repo);
   const { head, recorded } = rollingRevisions(repo, state);
@@ -3116,6 +3151,7 @@ async function rollingReports(repo) {
       } catch (error) {
         console.error(`[rolling-commit-reports] disk advisory unavailable: ${error.message}`);
       }
+      await reportInheritedBundledManifestDrift({ repo });
       return 0;
     });
     if (status !== 0 || attempted === head()) return status;
