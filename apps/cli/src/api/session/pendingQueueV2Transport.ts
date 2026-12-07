@@ -810,17 +810,89 @@ function assertProviderDeliveryClaimMaterialization(params: {
     throw new PendingProviderDeliveryMaterializationContractError(localId);
 }
 
+type InFlightPendingReadEntry = {
+    promise: Promise<unknown>;
+    controller: AbortController;
+    waiters: number;
+};
+
+const inFlightPendingQueueReads = new Map<string, InFlightPendingReadEntry>();
+
+function awaitPendingReadWithSignal(entry: InFlightPendingReadEntry, signal?: AbortSignal): Promise<unknown> {
+    if (!signal) {
+        entry.waiters += 1;
+        return entry.promise.finally(() => {
+            entry.waiters = Math.max(0, entry.waiters - 1);
+        });
+    }
+    if (signal.aborted) {
+        return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+    }
+    entry.waiters += 1;
+    return new Promise<unknown>((resolve, reject) => {
+        let settled = false;
+        const finish = () => {
+            if (settled) return false;
+            settled = true;
+            signal.removeEventListener('abort', onAbort);
+            entry.waiters = Math.max(0, entry.waiters - 1);
+            return true;
+        };
+        const onAbort = () => {
+            if (!finish()) return;
+            if (entry.waiters === 0) entry.controller.abort(signal.reason);
+            reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        entry.promise.then(
+            value => { if (finish()) resolve(value); },
+            error => { if (finish()) reject(error); },
+        );
+    });
+}
+
+/** Joins strictly concurrent identical GET /v2/sessions/:id/pending reads without caching across sequential calls. */
+function fetchStandardPendingQueueSnapshotCoalesced(params: Readonly<{
+    serverUrl: string;
+    token: string;
+    sessionId: string;
+    signal?: AbortSignal;
+}>): Promise<unknown> {
+    params.signal?.throwIfAborted();
+    const key = `${params.serverUrl}\0${params.token}\0${params.sessionId}`;
+    let entry = inFlightPendingQueueReads.get(key);
+    if (!entry) {
+        const controller = new AbortController();
+        const url = `${params.serverUrl}/v2/sessions/${encodeURIComponent(params.sessionId)}/pending`;
+        const promise = axios.get<unknown>(url, {
+            headers: {
+                ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+                Authorization: `Bearer ${params.token}`,
+            },
+            timeout: 10_000,
+            signal: controller.signal,
+        }).then(response => response?.data).finally(() => {
+            if (inFlightPendingQueueReads.get(key) === entry) {
+                inFlightPendingQueueReads.delete(key);
+            }
+        });
+        entry = { promise, controller, waiters: 0 };
+        inFlightPendingQueueReads.set(key, entry);
+    }
+    return awaitPendingReadWithSignal(entry, params.signal);
+}
+
 export async function listPendingQueueV2LocalIdsFromServer(params: {
     token: string;
     sessionId: string;
 }): Promise<string[]> {
     try {
         const serverUrl = resolveServerHttpBaseUrl();
-        const response = await axios.get(`${serverUrl}/v2/sessions/${params.sessionId}/pending`, {
-            headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${params.token}` },
-            timeout: 10_000,
-        });
-        const data = response?.data as { pending?: unknown } | null | undefined;
+        const data = await fetchStandardPendingQueueSnapshotCoalesced({
+            serverUrl,
+            token: params.token,
+            sessionId: params.sessionId,
+        }) as { pending?: unknown } | null | undefined;
         const pending = Array.isArray(data?.pending) ? data.pending : [];
         return pending
             .map((row: unknown) => {
@@ -848,11 +920,12 @@ export async function listPendingQueueV2LocalIdsFromServer(params: {
 export async function listPendingQueueV2ResetStartDemands(params: Readonly<{
     token: string; sessionId: string; signal?: AbortSignal;
 }>): Promise<readonly Readonly<{ localId: string; reset: PendingResetStartBindingV1 }>[]> {
-    const response = await axios.get<unknown>(`${resolveServerHttpBaseUrl()}/v2/sessions/${encodeURIComponent(params.sessionId)}/pending`, {
-        headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${params.token}` },
-        ...(params.signal ? { signal: params.signal } : {}),
+    const data = await fetchStandardPendingQueueSnapshotCoalesced({
+        serverUrl: resolveServerHttpBaseUrl(),
+        token: params.token,
+        sessionId: params.sessionId,
+        signal: params.signal,
     });
-    const data = response.data;
     if (!data || typeof data !== 'object' || !Array.isArray(Reflect.get(data, 'pending'))) {
         throw new Error('Invalid Pending snapshot');
     }
@@ -878,17 +951,11 @@ export async function readPendingQueueV2ActivationEligibilityFromServer(params: 
     requestId: string;
 }): Promise<PendingQueueV2ActivationEligibility> {
     const serverUrl = resolveServerHttpBaseUrl();
-    const response = await axios.get(
-        `${serverUrl}/v2/sessions/${encodeURIComponent(params.sessionId)}/pending`,
-        {
-            headers: {
-                ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-                Authorization: `Bearer ${params.token}`,
-            },
-            timeout: 10_000,
-        },
-    );
-    const data = response?.data as { pending?: unknown } | null | undefined;
+    const data = await fetchStandardPendingQueueSnapshotCoalesced({
+        serverUrl,
+        token: params.token,
+        sessionId: params.sessionId,
+    }) as { pending?: unknown } | null | undefined;
     const pending = Array.isArray(data?.pending) ? data.pending : [];
     for (const row of pending) {
         if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
@@ -992,12 +1059,19 @@ export async function listPendingQueueV2DeliveryStatusesFromServer(params: {
     const authorizationHeaders = params.resolveAuthorizationHeaders?.({ method: 'GET', path })
         ?? (params.resolveAuthorizationHeaders ? null : { Authorization: `Bearer ${params.token}` });
     if (!authorizationHeaders) throw createExternalActionHeaderRefusalError();
-    const response = await axios.get(`${serverUrl}${path}`, {
-        headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authorizationHeaders },
-        timeout: 10_000,
-        ...(params.signal ? { signal: params.signal } : {}),
-    });
-    const data = response?.data as { pending?: unknown; recipient?: unknown } | null | undefined;
+    const canCoalesce = !recipient && params.includeDiscarded !== true && !params.resolveAuthorizationHeaders;
+    const data = (canCoalesce
+        ? await fetchStandardPendingQueueSnapshotCoalesced({
+            serverUrl,
+            token: params.token,
+            sessionId: params.sessionId,
+            signal: params.signal,
+        })
+        : (await axios.get(`${serverUrl}${path}`, {
+            headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authorizationHeaders },
+            timeout: 10_000,
+            ...(params.signal ? { signal: params.signal } : {}),
+        }))?.data) as { pending?: unknown; recipient?: unknown } | null | undefined;
     if (recipient) {
         const echoedRecipient = ParticipantExecutionRunRecipientRoutingIdentityV1Schema.safeParse(data?.recipient);
         if (!echoedRecipient.success || echoedRecipient.data.runId !== recipient.runId) {
@@ -1031,11 +1105,11 @@ export async function listPendingQueueV2ProviderDeliveryLocalIdsFromServer(param
 }): Promise<string[]> {
     try {
         const serverUrl = resolveServerHttpBaseUrl();
-        const response = await axios.get(`${serverUrl}/v2/sessions/${encodeURIComponent(params.sessionId)}/pending`, {
-            headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${params.token}` },
-            timeout: 10_000,
-        });
-        const data = response?.data as { pending?: unknown } | null | undefined;
+        const data = await fetchStandardPendingQueueSnapshotCoalesced({
+            serverUrl,
+            token: params.token,
+            sessionId: params.sessionId,
+        }) as { pending?: unknown } | null | undefined;
         const pending = Array.isArray(data?.pending) ? data.pending : [];
         const seen = new Set<string>();
         const localIds: string[] = [];

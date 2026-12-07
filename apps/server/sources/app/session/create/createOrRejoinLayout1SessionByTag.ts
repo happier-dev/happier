@@ -338,11 +338,12 @@ export async function createOrRejoinLayout1SessionByTag(
     sessionCreationAuthorization?: SessionCreationExecutionAuthorization,
     poolTransport?: SessionLifecyclePoolTransport,
 ): Promise<Layout1SessionCreateOutcome> {
-    const audience = poolTransport ? await inReadSnapshot(tx =>
+    const accountLocal = hasOnlyAccountLocalCreationAdmission(prepared, authentication, sessionCreationAuthorization);
+    const audience = poolTransport && !accountLocal ? await inReadSnapshot(tx =>
         readLayout1SessionCreatePublicationAudienceInTx(tx, { ...prepared, sessionCreationAuthorization })) : undefined;
-    const presetPoolSelections = poolTransport && audience
+    const presetPoolSelections = poolTransport && (accountLocal || audience)
         ? await prepareNewbornSessionLifecyclePoolSelections({ accountId: prepared.accountId,
-            audienceAccountIds: audience.accountIds, initialTriggers: prepared.initialTriggers ?? [],
+            audienceAccountIds: audience ? audience.accountIds : [prepared.accountId], initialTriggers: prepared.initialTriggers ?? [],
             requestKey: `${prepared.accountId}:${prepared.preparedFinalSessionId ?? prepared.tag}:sessionStarted`,
             transport: poolTransport }) : undefined;
     // Each composed owner rechecks mutable admission during terminal
@@ -350,7 +351,7 @@ export async function createOrRejoinLayout1SessionByTag(
     // Placement deletion holds its existing exclusive Account admission.
     const isolationLevel = "ReadCommitted";
     try {
-        const fresh = hasOnlyAccountLocalCreationAdmission(prepared, authentication, sessionCreationAuthorization)
+        const fresh = accountLocal
             ? await inTx(tx => tryCreateAccountLocalSessionInTx(tx, prepared, authentication, presetPoolSelections), {
                 isolationLevel: "ReadCommitted",
                 transactionClass: "session.private-create",

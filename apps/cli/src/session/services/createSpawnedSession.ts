@@ -41,6 +41,7 @@ import {
 } from '@/rpc/handlers/spawnSessionOptionsContract';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { readMachineOperationProtocolCapabilitiesV1 } from '@/api/machine/machineOperationProtocolCapabilities';
 import {
   fetchSessionById,
@@ -362,8 +363,11 @@ async function waitForSpawnedSessionVisibility(params: Readonly<{
   }
 }
 
-async function readKnownSessionAccountEncryptionCurrentness(params: Pick<CreateSpawnedSessionParams,
-  'credentials' | 'signal' | 'accountEncryptionCurrentness' | 'launchOperationId'>, sessionId?: string
+async function readKnownSessionAccountEncryptionCurrentness(
+  params: Pick<CreateSpawnedSessionParams,
+    'credentials' | 'signal' | 'accountEncryptionCurrentness' | 'launchOperationId'>,
+  sessionId?: string,
+  options?: Readonly<{ forWrite?: boolean }>,
 ): Promise<AccountEncryptionCurrentnessResponse | null> {
   if (params.signal?.aborted) return null;
   const finish = startSessionLaunchPhase('spawn_requester_account_currentness', {
@@ -374,10 +378,16 @@ async function readKnownSessionAccountEncryptionCurrentness(params: Pick<CreateS
     return params.accountEncryptionCurrentness;
   }
   try {
-    const currentness = await fetchAccountEncryptionCurrentness({
-      token: params.credentials.token,
-      ...(params.signal ? { signal: params.signal } : {}),
-    });
+    const currentness = options?.forWrite
+      ? await fetchAccountEncryptionCurrentness({
+          token: params.credentials.token,
+          ...(params.signal ? { signal: params.signal } : {}),
+        })
+      : await readAccountEncryptionCurrentnessForRead({
+          token: params.credentials.token,
+          credentials: params.credentials,
+          ...(params.signal ? { signal: params.signal } : {}),
+        });
     finish('completed', { source: 'fetched' });
     return currentness;
   } catch {
@@ -743,7 +753,7 @@ async function createSeededSpawnedSession(args: Readonly<{
       { tag },
     );
   }
-  const accountEncryptionCurrentness = await readKnownSessionAccountEncryptionCurrentness(params);
+  const accountEncryptionCurrentness = await readKnownSessionAccountEncryptionCurrentness(params, undefined, { forWrite: true });
   let connectedServiceChildLaunch = params.connectedServiceChildLaunch
     ?? createConnectedServiceChildLaunchContext({
       spawn: args.spawnRequestInput,
@@ -1789,7 +1799,11 @@ export async function createSpawnedSession(
     };
   }
 
-  const accountEncryptionCurrentness = await readKnownSessionAccountEncryptionCurrentness(params, sessionId);
+  const accountEncryptionCurrentness = await readKnownSessionAccountEncryptionCurrentness(
+    params,
+    sessionId,
+    { forWrite: Boolean(params.legacyMetadataLabel) },
+  );
   if (
     !accountEncryptionCurrentness
     && (

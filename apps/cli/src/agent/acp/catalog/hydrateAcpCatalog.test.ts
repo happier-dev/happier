@@ -651,4 +651,48 @@ describe('ACP Account catalog hydration', () => {
       expect(getActiveAccountSettingsSnapshot()?.acpCatalog).toBeUndefined();
     } finally { release(); await pending; }
   });
+
+  it('coalesces concurrent invocation-scoped ACP catalog reads on the same operationContext without caching sequential reads', async () => {
+    const credentials = account();
+    const operationContext = createInvocationSavedSecretOperationContextV1({
+      credentials,
+      serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+      snapshot: getActiveAccountSettingsSnapshot()!,
+      isCurrent: async () => true,
+    });
+    let release!: () => void;
+    let entered!: () => void;
+    let rowEntered = new Promise<void>(resolve => { entered = resolve; });
+    let rowRelease = new Promise<void>(resolve => { release = resolve; });
+    let acpRowReads = 0;
+    vi.spyOn(axios, 'get').mockImplementation(async input => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
+      if (path === '/v1/account/entity-rows/acp') {
+        acpRowReads += 1;
+        entered();
+        await rowRelease;
+        return { status: 200, data: { status: 'present', revision: 7, content: { t: 'plain', v: record('coalesced') } } };
+      }
+      throw new Error(`Unexpected invocation ACP read: ${path}`);
+    });
+
+    const first = refreshActiveAcpCatalog({ credentials, operationContext });
+    const second = refreshActiveAcpCatalog({ credentials, operationContext });
+    await rowEntered;
+    release();
+    const [a, b] = await Promise.all([first, second]);
+    expect(a).toEqual({ status: 'ready', revision: 7, record: record('coalesced') });
+    expect(b).toBe(a);
+    expect(acpRowReads).toBe(1);
+
+    // A sequential read after settlement still fetches fresh (zero TTL cache).
+    rowEntered = new Promise<void>(resolve => { entered = resolve; });
+    rowRelease = new Promise<void>(resolve => { release = resolve; });
+    const third = refreshActiveAcpCatalog({ credentials, operationContext });
+    await rowEntered;
+    release();
+    expect(await third).toBe(a);
+    expect(acpRowReads).toBe(2);
+  });
 });

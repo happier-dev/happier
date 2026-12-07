@@ -195,10 +195,14 @@ describe("POST /v1/sessions birth SQL cost breakdown & optimization contracts (S
             console.info("SESSION_CREATE_E2EE_BARE_SQL", JSON.stringify(e2eeBirth.summary));
 
             // Cost contracts (RED before optimization -> GREEN after):
-            // 1. Fresh private birth must not re-select Session for personal projection, initial access, or lifecycle audience
-            //    (only 1 tag lookup SELECT + 1 markAccountChanged lookup SELECT = <= 2, down from 5).
+            // 1. Fresh private birth must NOT open a pre-birth inReadSnapshot audience census TX at
+            //    createOrRejoinLayout1SessionByTag.ts (txCount drops 3 -> 2 on SQLite and 2 -> 1 on PG17,
+            //    zero fingerprints from sessionCreationPublicationAudience, and SELECT Session <= 2).
+            expect(e2eeBirth.summary?.txCount).toBeLessThanOrEqual(2);
+            expect(plainPlacement.summary?.txCount).toBeLessThanOrEqual(2);
             expect(countTableVerb(plainBirth.summary?.sqlFingerprints, "SELECT", "Session")).toBeLessThanOrEqual(2);
             expect(countTableVerb(e2eeBirth.summary?.sqlFingerprints, "SELECT", "Session")).toBeLessThanOrEqual(2);
+            expect((e2eeBirth.summary?.sqlFingerprints ?? []).filter((entry) => entry.callSite?.includes("sessionCreationPublicationAudience"))).toEqual([]);
             // 2. Fresh private birth must not query empty newborn relations (SessionMessage, AccountSessionFollow,
             //    SessionPin, SessionAttentionStanding, SessionShare, SessionGrant, SessionDataKeyEnvelope).
             for (const table of [
@@ -213,11 +217,33 @@ describe("POST /v1/sessions birth SQL cost breakdown & optimization contracts (S
                 expect(countTableVerb(plainBirth.summary?.sqlFingerprints, "SELECT", table), `plain SELECT ${table}`).toBe(0);
                 expect(countTableVerb(e2eeBirth.summary?.sqlFingerprints, "SELECT", table), `e2ee SELECT ${table}`).toBe(0);
             }
-            // 3. Total physical SQL count for folder placement birth drops from 45 -> <= 29 (zero N+1 flags).
-            expect(plainPlacement.summary?.sqlCount).toBeLessThanOrEqual(29);
+            // 3. Total physical SQL count drops with the eliminated pre-birth audience snapshot (zero N+1 flags).
+            expect(plainPlacement.summary?.sqlCount).toBeLessThanOrEqual(28);
             expect(plainPlacement.summary?.n1).toEqual([]);
-            expect(plainBirth.summary?.sqlCount).toBeLessThanOrEqual(22);
-            expect(e2eeBirth.summary?.sqlCount).toBeLessThanOrEqual(23);
+            expect(plainBirth.summary?.sqlCount).toBeLessThanOrEqual(21);
+            expect(e2eeBirth.summary?.sqlCount).toBeLessThanOrEqual(22);
+
+            // 4. Duplicate-tag rejoin on the same private Account still succeeds and returns the existing Session.
+            const plainRejoin = await app.inject({
+                method: "POST",
+                url: "/v1/sessions",
+                headers: {
+                    "content-type": "application/json",
+                    "x-test-user-id": plainAccount.id,
+                    "x-happier-account-stored-content-protocol": "4",
+                },
+                payload: {
+                    tag: "sqlcost-plain-bare",
+                    metadataLayoutVersion: 1,
+                    sharedMetadata: { ciphertext: JSON.stringify({ v: 1 }) },
+                    ownerMetadata: PLAIN_OWNER_METADATA,
+                    agentState: null,
+                    dataEncryptionKey: null,
+                    encryptionMode: "plain",
+                },
+            });
+            expect(plainRejoin.statusCode, plainRejoin.body).toBe(200);
+            expect(V2SessionByIdResponseSchema.parse(plainRejoin.json()).created).toBe(false);
         });
     });
 });

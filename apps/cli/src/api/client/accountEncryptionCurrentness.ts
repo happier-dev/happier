@@ -63,10 +63,86 @@ export async function fetchAccountEncryptionCurrentness(params: AccountEncryptio
   return await fetchAccountEncryptionCurrentnessFromServer(params);
 }
 
+type InFlightCurrentnessEntry = {
+  promise: Promise<AccountEncryptionCurrentnessResponse>;
+  controller: AbortController;
+  waiters: number;
+};
+
+const inFlightCurrentnessReads = new Map<string, InFlightCurrentnessEntry>();
+
+function awaitWithAbortSignal<T>(
+  entry: { promise: Promise<T>; controller: AbortController; waiters: number },
+  signal?: AbortSignal,
+): Promise<T> {
+  if (!signal) {
+    entry.waiters += 1;
+    return entry.promise.finally(() => {
+      entry.waiters = Math.max(0, entry.waiters - 1);
+    });
+  }
+  if (signal.aborted) {
+    return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+  }
+  entry.waiters += 1;
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return false;
+      settled = true;
+      signal.removeEventListener('abort', onAbort);
+      entry.waiters = Math.max(0, entry.waiters - 1);
+      return true;
+    };
+    const onAbort = () => {
+      if (!finish()) return;
+      if (entry.waiters === 0) entry.controller.abort(signal.reason);
+      reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    entry.promise.then(
+      value => { if (finish()) resolve(value); },
+      error => { if (finish()) reject(error); },
+    );
+  });
+}
+
 /** The observation's initial/unknown/reconnect read; never consult its own pending fact. */
 export async function fetchAccountEncryptionCurrentnessFromServer(params: AccountEncryptionCurrentnessRead): Promise<AccountEncryptionCurrentnessResponse> {
   const serverBaseUrl = (params.serverBaseUrl ?? resolveServerHttpBaseUrl())
     .replace(/\/+$/, '');
+  const canCoalesce = !params.request && !params.authorizationHeaders && params.timeoutMs === undefined;
+  if (canCoalesce) {
+    params.signal?.throwIfAborted();
+    const key = `${serverBaseUrl}\0${params.token}\0${params.allowCredentialRecovery === false ? '0' : '1'}`;
+    let entry = inFlightCurrentnessReads.get(key);
+    if (!entry) {
+      const controller = new AbortController();
+      const promise = fetchAccountEncryptionCurrentnessFromServerUncoalesced({
+        token: params.token,
+        allowCredentialRecovery: params.allowCredentialRecovery,
+        requestOrigin: params.requestOrigin,
+        serverBaseUrl,
+        signal: controller.signal,
+      }).finally(() => {
+        if (inFlightCurrentnessReads.get(key) === entry) {
+          inFlightCurrentnessReads.delete(key);
+        }
+      });
+      entry = { promise, controller, waiters: 0 };
+      inFlightCurrentnessReads.set(key, entry);
+    }
+    const parsed = await awaitWithAbortSignal(entry, params.signal);
+    if (params.credentials) await admitCliReportedAccountMode(parsed.mode, params.credentials);
+    return parsed;
+  }
+  return await fetchAccountEncryptionCurrentnessFromServerUncoalesced({ ...params, serverBaseUrl });
+}
+
+async function fetchAccountEncryptionCurrentnessFromServerUncoalesced(
+  params: AccountEncryptionCurrentnessRead & Readonly<{ serverBaseUrl: string }>,
+): Promise<AccountEncryptionCurrentnessResponse> {
+  const { serverBaseUrl } = params;
   const readCurrentness = params.request ?? (async () => await axios.get(
     `${serverBaseUrl}/v1/account/encryption/currentness`,
     {

@@ -53,9 +53,9 @@ describe("session create-or-load placement (SQLite integration)", () => {
     }
 
     it.each([
-        { tagCount: 0, expectedSqlCount: 29 },
-        { tagCount: 1, expectedSqlCount: 33 },
-        { tagCount: 50, expectedSqlCount: 33 },
+        { tagCount: 0, expectedSqlCount: 28 },
+        { tagCount: 1, expectedSqlCount: 32 },
+        { tagCount: 50, expectedSqlCount: 32 },
     ])("creates a layout-v1 session with a folder and $tagCount tags in $expectedSqlCount SQL statements", async ({
         tagCount, expectedSqlCount,
     }) => {

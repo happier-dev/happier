@@ -12,6 +12,7 @@ export { readActiveAcpCatalog } from '@/settings/accountSettings/activeAccountSe
 type RefreshInput = Readonly<{ credentials: StoredCredentials; signal?: AbortSignal; operationContext?: SavedSecretOperationContextV1 }>;
 type CapturedAccount = Readonly<{ scopeKey: string; lifetimeToken: number }>;
 const pending = new Map<string, Promise<AcpCatalogSnapshotV1>>();
+const pendingByOperation = new WeakMap<SavedSecretOperationContextV1, Promise<AcpCatalogSnapshotV1>>();
 const refreshAfterInFlight = new Set<string>();
 type DaemonHydrationObserver = Readonly<{ credentials: StoredCredentials; scopeKey: string;
   onReady(input: Readonly<{ catalog: Extract<AcpCatalogSnapshotV1, { status: 'ready' }>; signal?: AbortSignal; isCurrent(): boolean }>): Promise<void>;
@@ -49,18 +50,26 @@ function failure(error: unknown, signal?: AbortSignal): AcpCatalogSnapshotV1 {
 
 function refresh(input: RefreshInput, captured?: CapturedAccount, afterChange = false): Promise<AcpCatalogSnapshotV1> {
   const operation = input.operationContext;
-  if (operation) return (async () => {
-    const store = createCliAcpCatalogStore(input);
-    let catalog: AcpCatalogSnapshotV1;
-    // Ordinary reads retain settled authority; publication admits revisions and retains equal observations.
-    if (!await operation.isCurrent()) return { status: 'unavailable', reason: 'scope-retired' };
-    if (!operation.readSnapshot()?.acpCatalog
-      && !await operation.commitAcpCatalog({ catalog: { status: 'loading' } })) return { status: 'unavailable', reason: 'scope-retired' };
-    try { catalog = await store.readCatalog(); } catch (error) { catalog = failure(error, input.signal); }
-    if (!await operation.isCurrent()) return { status: 'unavailable', reason: 'scope-retired' };
-    // The holder may retain an equivalent publication from a concurrent read.
-    return await operation.commitAcpCatalog({ catalog }) ?? { status: 'unavailable', reason: 'source-stale' };
-  })();
+  if (operation) {
+    const existing = pendingByOperation.get(operation);
+    if (existing) return existing;
+    const work = (async () => {
+      const store = createCliAcpCatalogStore(input);
+      let catalog: AcpCatalogSnapshotV1;
+      // Ordinary reads retain settled authority; publication admits revisions and retains equal observations.
+      if (!await operation.isCurrent()) return { status: 'unavailable', reason: 'scope-retired' } as const;
+      if (!operation.readSnapshot()?.acpCatalog
+        && !await operation.commitAcpCatalog({ catalog: { status: 'loading' } })) return { status: 'unavailable', reason: 'scope-retired' } as const;
+      try { catalog = await store.readCatalog(); } catch (error) { catalog = failure(error, input.signal); }
+      if (!await operation.isCurrent()) return { status: 'unavailable', reason: 'scope-retired' } as const;
+      // The holder may retain an equivalent publication from a concurrent read.
+      return await operation.commitAcpCatalog({ catalog }) ?? { status: 'unavailable', reason: 'source-stale' } as const;
+    })().finally(() => {
+      if (pendingByOperation.get(operation) === work) pendingByOperation.delete(operation);
+    });
+    pendingByOperation.set(operation, work);
+    return work;
+  }
   const scopeKey = captured?.scopeKey ?? resolveAccountSettingsScopeKey(input.credentials);
   const lifetimeToken = captured?.lifetimeToken ?? getActiveAccountSettingsSnapshotLifetimeToken();
   const current = () => getActiveAccountSettingsSnapshot()?.scopeKey === scopeKey
