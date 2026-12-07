@@ -20,24 +20,24 @@ describe('provider local auth registry', () => {
         }]);
     });
 
-    it('returns a Codex launch strategy that runs the direct login command', () => {
+    it('returns Codex primary and device-code launches that run the direct login commands', () => {
         const plugin = getProviderLocalAuthPlugin('codex');
         const launches = plugin?.buildAuthLaunches?.({ resolvedPath: '/usr/local/bin/codex' }) ?? [];
 
-        expect(launches).toEqual([{
-            kind: 'primary',
-            initialCommand: '/usr/local/bin/codex login',
-        }]);
+        expect(launches).toEqual([
+            { kind: 'primary', initialCommand: '/usr/local/bin/codex login' },
+            { kind: 'device_code', initialCommand: '/usr/local/bin/codex login --device-auth' },
+        ]);
     });
 
-    it('returns a Copilot launch strategy that runs the direct login command', () => {
+    it('returns Copilot primary and device-code launches that run the direct login commands', () => {
         const plugin = getProviderLocalAuthPlugin('copilot');
         const launches = plugin?.buildAuthLaunches?.({ resolvedPath: '/usr/local/bin/copilot' }) ?? [];
 
-        expect(launches).toEqual([{
-            kind: 'primary',
-            initialCommand: '/usr/local/bin/copilot login',
-        }]);
+        expect(launches).toEqual([
+            { kind: 'primary', initialCommand: '/usr/local/bin/copilot login' },
+            { kind: 'device_code', initialCommand: '/usr/local/bin/copilot login --device-code' },
+        ]);
     });
 
     it('returns a Kilo launch strategy that starts the CLI and submits /connect as terminal input', () => {
@@ -101,10 +101,10 @@ describe('provider local auth registry', () => {
             platform: 'darwin',
         }) ?? null;
 
-        expect(launches).toEqual([{
+        expect(launches?.[0]).toEqual({
             kind: 'primary',
             initialCommand: `'bun' '/opt/tools/fake-codex.js' login`,
-        }]);
+        });
     });
 
     it('quotes a fallback resolvedPath when the CLI path contains spaces', () => {
@@ -115,9 +115,9 @@ describe('provider local auth registry', () => {
             platform: 'darwin',
         }) ?? null;
 
-        expect(launches).toEqual([{
+        expect(launches?.[0]).toEqual({
             kind: 'primary',
             initialCommand: `'/Applications/Codex App/bin/codex' login`,
-        }]);
+        });
     });
 });

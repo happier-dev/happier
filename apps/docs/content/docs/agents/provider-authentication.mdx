@@ -59,6 +59,12 @@ What happens:
 
 When the login flow exits, Happier refreshes the provider auth state automatically.
 
+### Use device code
+
+Codex, Copilot and Grok also offer **Use device code**. It runs the provider's device-code login (`codex login --device-auth`, `copilot login --device-code`, `grok login --device-auth`), which prints a short code and a URL instead of opening a browser on the machine. Use it when the machine is headless or remote: open the URL on any device, enter the code, and the login on the machine completes.
+
+If device-code login is turned off for your Codex account or server, Codex says so in the login terminal; use the normal login instead.
+
 ### Check now
 
 **Check now** forces an immediate auth refresh for the selected provider on the selected machine.
