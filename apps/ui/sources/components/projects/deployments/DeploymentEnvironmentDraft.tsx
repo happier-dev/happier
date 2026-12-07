@@ -634,12 +634,16 @@ export const DeploymentEnvironmentDraft = React.memo(
     const onPlatform = targetKey !== null && recommendation.target?.targetClass === 'platform';
     // The Home can also send a platform's deploys itself, with a token the person lets it read: offered on the active
     // Home for the requester's own repository Project (what the Home admits), for the platform's Git integration.
-    const homeOfferDemanded = onPlatform || !stepped || configureVisited;
-    const homeOffer = useActiveHomeAlwaysOnOffer(props.lifetime?.scope.serverId ?? null, { enabled: homeOfferDemanded });
-    const homeDeployOffered = onPlatform && homeOffer.kind !== 'unavailable' && sourceId !== null && !props.copyFrom
+    const platformHomeDeployEligible = onPlatform && sourceId !== null && !props.copyFrom
       && Boolean(props.actions?.createHosted)
       && source?.repository != null && source.owner?.kind === 'account' && source.owner.accountId === props.lifetime?.scope.accountId
       && platformTarget?.sourceMethods.includes('gitIntegration') === true;
+    const lookedAfterMachineId = !onPlatform && chosen ? chosen.id : null;
+    const machineLookAfterDemanded = lookedAfterMachineId !== null && (!stepped || configureVisited);
+    const homeOffer = useActiveHomeAlwaysOnOffer(props.lifetime?.scope.serverId ?? null, {
+      enabled: platformHomeDeployEligible || machineLookAfterDemanded,
+    });
+    const homeDeployOffered = platformHomeDeployEligible && homeOffer.kind !== 'unavailable';
     // With no Machine that deploys, the Home is the place; otherwise a Machine deploys, as before, until the person picks the Home.
     const homeDeploys = homeDeployOffered && (deployFromHome || !machines.some(deploysHere));
     const platformEnvironment = React.useMemo(() => sourceId ? { projectSourceId: sourceId, definition, repositoryBranch: branch,
@@ -647,7 +651,6 @@ export const DeploymentEnvironmentDraft = React.memo(
     [sourceId, definition, branch, chosen?.id, homeDeploys]);
     // "Looked after by" (lab f-d3/f-d5): the chosen Machine, or the Home's Always-On, with what that costs; its press
     // runs before Create so a refused or pending purchase creates nothing.
-    const lookedAfterMachineId = !onPlatform && chosen ? chosen.id : null;
     const lookedAfterMachineName = lookedAfterMachineId !== null && chosen ? getMachineDisplayName(chosen, allMachines ?? []) : null;
     const lookedAfterMachineOnline = chosenPresence === 'online';
     // The chosen Machine's provider (its managed record), read only while this Home offers Always-On.
@@ -672,7 +675,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         : others;
     }, [allMachines, answers, lookedAfterMachineId, lookedAfterMachineName, lookedAfterMachineOnline]);
     const alwaysOn = useAlwaysOnLookAfter({ serverId: props.lifetime?.scope.serverId ?? null, machine: lookedAfterMachine,
-      caretakerMachines, enabled: homeOfferDemanded, testID: 'project-deployments.draft' });
+      caretakerMachines, enabled: machineLookAfterDemanded, testID: 'project-deployments.draft' });
     const setupProviderNotice = onPlatform && platformTarget ? platformProvider?.reviewNotice : null;
     const railpack = !onPlatform && repositoryBuild === 'railpack' && !storedDefinition && !props.copyFrom && !hasCatalogApp
       && source?.repository != null;

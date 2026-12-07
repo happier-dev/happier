@@ -51,7 +51,7 @@ export function useFirstConnection(
     account: QualifiedConnectedAccountRef;
     lifetime: ServerAccountScopeLifetime | null;
     scope: ServerAccountScopeLifetime | null;
-    status: 'checking' | 'unavailable';
+    status: 'awaitingPublication' | 'checking' | 'unavailable';
   }> | null>(null);
   const awaiting = acknowledged && acknowledged.lifetime === lifetime && service
     && buildQualifiedPluginContributionKey(acknowledged.account.service) === buildQualifiedPluginContributionKey(service)
@@ -63,7 +63,7 @@ export function useFirstConnection(
     if (awaiting && !accounts.some(candidate => sameQualifiedConnectedAccountRef(candidate.ref, awaiting))) return 'settling';
     return holdsConnectedAccountForService(accounts, service) ? 'available' : 'missing';
   }, inventoryKeys);
-  // The Account profile decides readiness. One foreground read settles a missed or delayed publication.
+  // The Account profile settles the saved connection through push. Retry reads it if delivery was missed.
   React.useEffect(() => {
     if (!acknowledged) return;
     if (!awaiting || inventory === 'available') {
@@ -103,7 +103,8 @@ export function useFirstConnection(
       controller.abort();
     };
   }, [acknowledged, awaiting, inventory]);
-  const retry = () => setAcknowledged(current => current ? { ...current, status: 'checking' } : current);
+  const retry = React.useCallback(() => setAcknowledged(current =>
+    current && current.status !== 'checking' ? { ...current, status: 'checking' } : current), []);
   const connect = async () => {
     if (!service) return;
     const scope = lifetime ?? captureActiveServerAccountScopeLifetime();
@@ -114,11 +115,12 @@ export function useFirstConnection(
       ...(initialMachineTarget ? { initialMachineTarget } : {}),
     });
     if (result.kind === 'dismissed' || scope && !scope.isCurrent()) return;
-    setAcknowledged({ account: result.account, lifetime, scope, status: 'checking' });
+    setAcknowledged({ account: result.account, lifetime, scope, status: 'awaitingPublication' });
     onConnected(result.account);
   };
   return {
     missing: inventory === 'missing' && !hasEntitledTeamResource && !teamCatalogLoading,
+    awaitingPublication: inventory === 'settling' && acknowledged?.status === 'awaitingPublication',
     pending: inventory === 'settling' && acknowledged?.status === 'checking',
     unavailable: inventory === 'settling' && acknowledged?.status === 'unavailable',
     connect,

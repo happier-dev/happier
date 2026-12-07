@@ -159,6 +159,34 @@ async function openSetup(state: 'free' | 'proAtLimit', events: string[]) {
 }
 
 describe('Deploy Setup "Looked after by" (lab f-d3/f-d5)', () => {
+  it('skips the Home plan read on an empty new deployment draft', async () => {
+    const previous = storage.getState();
+    const serverId = await homes.addHome({
+      name: 'Deployment plan demand', serverUrl: 'https://deploy-plan-demand.example', accountId: 'alice',
+      serverIdentityId: `srv_${'c'.repeat(32)}`, currentAccount: true,
+    });
+    const account = await captureLazyActionAccountContext(serverId);
+    homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
+    homes.answer(serverId, '/v1/account/plan', { body: plan('free') });
+    function Draft() {
+      const projectChoice = useDeploymentProjectChoice({ lifetime: account.accountLifetime, initiallyNew: true });
+      return <DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId={null} projectChoice={projectChoice}
+        definitionKind="compose" phone={false} onDiscard={() => {}} onApprovalRequested={() => {}} onSaved={() => {}} />;
+    }
+    const screen = await renderScreen(<Draft />);
+    const countPlanReads = () => homes.requestsFor('/v1/account/plan').length;
+    try {
+      expect(screen.findByTestId('project-deployments.draft.header')).not.toBeNull();
+      await act(async () => {});
+      expect(countPlanReads()).toBe(0);
+    } finally {
+      await screen.unmount();
+      standardCleanup();
+      account.dispose();
+      storage.setState(previous);
+    }
+  });
+
   it('Pro at its limit: pairs the field with Machine, names the added server, buys it and enrolls before Create', async () => {
     const previous = storage.getState();
     const events: string[] = [];

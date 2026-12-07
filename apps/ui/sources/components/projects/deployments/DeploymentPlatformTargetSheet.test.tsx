@@ -719,6 +719,7 @@ it.each(['push', 'retry'] as const)('continues with an acknowledged platform tok
     const sheet = () => screen.root.findAllByType(ConnectSheetContent)[0];
     await waitForHomeGovernance(async () => { await act(async () => {}); expect(sheet()).toBeDefined(); });
     expect(sheet()!.props.request).toMatchObject({ service, intent: 'add' });
+    const profileReadsBeforeConnect = homes.requestsFor('/v1/account/profile').length;
     const ref = { service, accountId: 'new-token' };
     await act(async () => sheet()!.props.onResult({ kind: 'connected', account: ref }));
     expect(screen.findByTestId('project-deployments.platform.connect')).toBeNull();
@@ -733,9 +734,9 @@ it.each(['push', 'retry'] as const)('continues with an acknowledged platform tok
     } else {
       await waitForHomeGovernance(async () => {
         await act(async () => {});
-        expect(screen.findByTestId('project-deployments.platform.connectionPending')).toBeNull();
         expect(screen.findByTestId('project-deployments.platform.connectionRetry')).not.toBeNull();
       });
+      expect.soft(homes.requestsFor('/v1/account/profile')).toHaveLength(profileReadsBeforeConnect);
       homes.answer(serverId, '/v1/account/profile', { body: profile });
       await screen.pressByTestIdAsync('project-deployments.platform.connectionRetry');
     }
@@ -747,6 +748,7 @@ it.each(['push', 'retry'] as const)('continues with an acknowledged platform tok
     });
     expect(screen.findByTestId('project-deployments.platform.connect')).toBeNull();
     expect(screen.findByTestId('project-deployments.platform.check')).not.toBeNull();
+    expect(homes.requestsFor('/v1/account/profile')).toHaveLength(profileReadsBeforeConnect + (delivery === 'retry' ? 1 : 0));
   } finally {
     storage.setState({ profile: previous, profileScope: previousScope });
     await installed.dispose();

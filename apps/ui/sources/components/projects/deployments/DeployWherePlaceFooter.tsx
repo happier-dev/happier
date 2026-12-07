@@ -141,15 +141,17 @@ function DeployWhereConnect(
     props.target.service,
     NO_CONNECTED,
   );
+  const canRefresh = connection.awaitingPublication || connection.unavailable;
   return (
     <View style={styles.line}>
       <TextLinkButton
         testID={`${props.testID}:connect`}
         size="row"
-        label={t('projects.deployments.platformLink.connectAction', {
+        label={connection.pending ? t('common.loading') : canRefresh ? t('common.refresh') : t('projects.deployments.platformLink.connectAction', {
           platform: props.target.title,
         })}
-        onPress={connection.connect}
+        onPress={canRefresh ? connection.retry : connection.connect}
+        disabled={connection.pending}
       />
     </View>
   );

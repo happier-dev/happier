@@ -455,7 +455,7 @@ export function DeploymentPlatformTargetEditor(
   }, undefined, teamResourcesEnabled ? teamCredentialCatalog : undefined);
   const needsConnect = target !== null && !hasCredential && firstConnection.missing;
   const connectionPending = firstConnection.pending;
-  const connectionNeeded = needsConnect || connectionPending || firstConnection.unavailable;
+  const connectionNeeded = needsConnect || connectionPending || firstConnection.awaitingPublication || firstConnection.unavailable;
   const sourceRead = useProjectSource(props.lifetime, props.environment.projectSourceId);
   const source = sourceRead.source?.source ?? null;
   const repository = React.useMemo(
@@ -1053,7 +1053,7 @@ export function DeploymentPlatformTargetEditor(
   const currentNotice = createNotice?.key === noticeKey ? createNotice : null;
   const awaitingNotice = props.presentation === 'card' && noticeKey !== null && currentNotice === null;
   const waitingFor = !onWaitingForChange || !target || (create ? createIntentReady && !awaitingNotice : ready || recoveryReady) ? null
-    : connectLabel ?? (connectionPending || awaitingNotice || (draft && reservedResource) || (autoCheck && busy === 'check') ? t('common.loading')
+    : connectLabel ?? (connectionPending || firstConnection.awaitingPublication || awaitingNotice || (draft && reservedResource) || (autoCheck && busy === 'check') ? t('common.loading')
       : recoveryMissing ? t('projects.deployments.platformLink.reviewMissing', { field: recoveryMissing.title ?? recoveryMissing.path })
       : firstConnection.unavailable ? t('errors.connectedAccountsUnavailable')
       : !hasCredential ? t(hosted ? 'projects.deployments.platformLink.onPlatformBodyHome' : 'projects.deployments.platformLink.onPlatformBody')
@@ -1339,6 +1339,11 @@ export function DeploymentPlatformTargetEditor(
               {connectionPending ? (
                 <SurfaceStateCard testID="project-deployments.platform.connectionPending" size="line" kind="loading"
                   title={t('common.loading')} />
+              ) : firstConnection.awaitingPublication ? (
+                <SurfaceStateCard testID="project-deployments.platform.connectionSaved" size="line" kind="success"
+                  title={t('status.connected')}
+                  action={{ label: t('common.refresh'), onPress: firstConnection.retry,
+                    testID: 'project-deployments.platform.connectionRetry' }} />
               ) : firstConnection.unavailable ? (
                 <SurfaceStateCard testID="project-deployments.platform.connectionUnavailable" size="line" kind="unavailable"
                   title={t('projects.deployments.platformLink.connection')} reason={t('errors.connectedAccountsUnavailable')}
