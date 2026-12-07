@@ -109,9 +109,11 @@ export async function prepareCopilotConnectedAccount<T extends CopilotAccountReq
     const secret = material.kind === 'environment' ? material.env[nativeKey.environmentKey] : undefined;
     const baseUrl = baseKey && material.kind === 'environment' ? material.env[baseKey] : 'baseUrl' in nativeKey ? nativeKey.baseUrl : undefined;
     if (!secret?.trim() || !baseUrl) throw new PluginError({ code: 'copilot_account_materialization_unavailable', message: 'The selected Copilot account did not provide its native key and endpoint.' });
-    return { request: withAccountEnvironment(request, buildCopilotProviderEnvironment({ protocol: nativeKey.protocol,
-      baseUrl, modelId, credential: { kind: nativeKey.protocol === 'anthropic' ? 'api-key' : 'bearer', value: secret } })),
-      models: { ...COPILOT_ACP_MODEL_CONTROLS, catalogConfidence: 'account_unverified' }, dispose() {} };
+    const providers = await writePrivateEmptyProvidersFile();
+    return { request: withAccountEnvironment(request, { ...buildCopilotProviderEnvironment({ protocol: nativeKey.protocol,
+      baseUrl, modelId, credential: { kind: nativeKey.protocol === 'anthropic' ? 'api-key' : 'bearer', value: secret } }),
+      COPILOT_PROVIDERS_CONFIG: providers.path }),
+      models: { ...COPILOT_ACP_MODEL_CONTROLS, catalogConfidence: 'account_unverified' }, dispose: providers.dispose };
   }
   const materialized = await accounts.materialize(declaration.purpose, {
     kind: 'httpHeaders', origin: 'https://chatgpt.com', headerNames: ['Authorization', 'ChatGPT-Account-Id'],

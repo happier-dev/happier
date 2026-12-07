@@ -6,7 +6,7 @@ import type { AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime
 import { createAcpMcpPolicyFixture } from '@/agent/acp/testkit/mcpToolPolicyHarness';
 import { projectAgentConnectedAccountLaunchCatalogEntry } from '@/plugins/projection/registry/agentCatalogEntryHooks';
 import { activate } from '../../activate.js';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentAcpRuntimeOptions, AgentSessionOpenRequest, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ConnectedAccountRuntime, ConnectedAccountsService } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -70,7 +70,10 @@ describe('Copilot selected native key launch', () => {
       expect(launch.env).toMatchObject({ COPILOT_PROVIDER_TYPE: row.provider, COPILOT_PROVIDER_BASE_URL: row.base,
         COPILOT_MODEL: 'selected-model', COPILOT_PROVIDER_BEARER_TOKEN: row.key });
       expect(launch.env.COPILOT_GITHUB_TOKEN).toBeUndefined();
-      expect(launch.env.COPILOT_PROVIDERS_CONFIG).toBeUndefined();
+      // A saved providers.json outranks COPILOT_PROVIDER_*; the selected private file declares nothing.
+      expect(launch.env.COPILOT_PROVIDERS_CONFIG).toBeTruthy();
+      expect(launch.env.COPILOT_PROVIDERS_CONFIG).not.toBe('/ambient/providers.json');
+      expect(JSON.parse(await readFile(launch.env.COPILOT_PROVIDERS_CONFIG!, 'utf8'))).toEqual({ providers: [], models: [] });
     } finally {
       try { await session?.dispose(); } finally {
         try { await fixture?.fixtureServer.dispose(); } finally {
@@ -93,8 +96,12 @@ describe('Copilot selected native key launch', () => {
     const open = vi.fn(async (_request: AgentSessionOpenRequest, _options: AgentAcpRuntimeOptions) => ({ dispose() {} }) as never);
     const runtime = await createCopilotAgentRuntime({ plugin: { id: 'happier.agent.copilot', version: '0.0.0' }, agent: { id: 'copilot' }, signal });
     const context = { signal, services: { connectedAccounts }, protocols: { acp: { open } } } as unknown as AgentSessionRuntimeContext;
+    // The user's saved registry names another loopback origin and key; it must not outrank the selected route.
+    const userHome = await mkdtemp(join(tmpdir(), 'happier-copilot-user-home-'));
+    await writeFile(join(userHome, 'providers.json'), JSON.stringify({ providers: [{ name: 'user', type: 'openai',
+      baseUrl: 'http://127.0.0.1:18702/v1', apiKey: 'user-dummy-key' }], models: [{ id: 'user-model', provider: 'user' }] }));
     const request = { cwd: '/workspace', configuration,
-      launchEnvironment: { values: { AMBIENT: 'retained', FACTORY_API_KEY: 'ambient', COPILOT_GITHUB_TOKEN: 'ambient', COPILOT_PROVIDERS_CONFIG: '/ambient/config', COPILOT_PROVIDER_BEARER_TOKEN: 'ambient' }, unset: [] } };
+      launchEnvironment: { values: { AMBIENT: 'retained', FACTORY_API_KEY: 'ambient', COPILOT_GITHUB_TOKEN: 'ambient', COPILOT_HOME: userHome, COPILOT_PROVIDERS_CONFIG: '/ambient/config', COPILOT_PROVIDER_BEARER_TOKEN: 'ambient' }, unset: [] } };
     const opened = await runtime.sessions!.open({ ...request, kind: 'resume', providerSessionId: 'native-session', sessionId: 'session' }, context);
     try {
       expect(materialize).toHaveBeenCalledTimes(1);
@@ -103,7 +110,10 @@ describe('Copilot selected native key launch', () => {
       expect(request.launchEnvironment?.values).toMatchObject({ COPILOT_PROVIDER_BASE_URL: row.base, COPILOT_PROVIDER_TYPE: row.provider, COPILOT_MODEL: 'selected-model' });
       expect(request.launchEnvironment?.values[row.provider === 'anthropic' ? 'COPILOT_PROVIDER_API_KEY' : 'COPILOT_PROVIDER_BEARER_TOKEN']).toBe(row.key);
       expect(request.launchEnvironment?.values.COPILOT_GITHUB_TOKEN).toBeUndefined();
-      expect(request.launchEnvironment?.values.COPILOT_PROVIDERS_CONFIG).toBeUndefined();
-    } finally { await opened.dispose(); }
+      const selected = request.launchEnvironment?.values.COPILOT_PROVIDERS_CONFIG;
+      expect(selected).toBeTruthy();
+      expect(selected!.startsWith(userHome)).toBe(false);
+      expect(JSON.parse(await readFile(selected!, 'utf8'))).toEqual({ providers: [], models: [] });
+    } finally { await opened.dispose(); await rm(userHome, { recursive: true, force: true }); }
   });
 });
