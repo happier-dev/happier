@@ -3,7 +3,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -71,6 +71,43 @@ test('three ordinary writers publish in arrival order even when newer writers pr
       await Promise.all([oldest, middle, newest]);
     }
     assert.equal(git('log', '-3', '--reverse', '--format=%s'), 'writer 1\nwriter 2\nwriter 3');
+  });
+
+test('a linked checkout priority ticket orders writers on the shared ref',
+  { skip: !hasFlock, timeout: 10_000 }, async t => {
+    const { repo, git, start } = await writerFixture(t);
+    const linked = join(dirname(repo), basename(repo) + '-linked');
+    t.after(() => rm(linked, { recursive: true, force: true }));
+    git('worktree', 'add', '--detach', linked, 'HEAD');
+    const checked = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const primary = withCommitLock({
+      repo: linked,
+      ref: 'refs/heads/main',
+      arrival: 2,
+      restoresHead: true,
+      async plan() {
+        const head = git('rev-parse', 'HEAD');
+        checked.resolve();
+        await release.promise;
+        return { head };
+      },
+    }, (publish, { head }) => {
+      const commit = git('commit-tree', git('rev-parse', 'HEAD^{tree}'), '-p', head, '-m', 'linked priority');
+      publish({ commit, head, reason: 'writer fixture' });
+    });
+    await checked.promise;
+    const ready = Promise.withResolvers();
+    const ordinary = start(1, ready.resolve);
+    try {
+      await ready.promise;
+      assert.equal(await Promise.race([ordinary, delay(400, 'waiting', { ref: false })]), 'waiting');
+    } finally {
+      release.resolve();
+      await Promise.allSettled([primary, ordinary]);
+    }
+    await Promise.all([primary, ordinary]);
+    assert.equal(git('log', '-2', '--reverse', '--format=%s'), 'linked priority\nwriter 1');
   });
 
 test('only the next K writers prepare ahead in ticket order',

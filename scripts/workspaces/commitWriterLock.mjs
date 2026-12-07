@@ -99,6 +99,11 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
   let lock;
   let lockedAt;
 
+  // Tickets are already scoped to the Git common directory. Keep the primary
+  // checkout in the record so older controller writers can read linked tickets.
+  const primaryWorktree = git(['worktree', 'list', '--porcelain', '-z']).split('\0', 1)[0].slice('worktree '.length);
+  const writerRecord = priority => JSON.stringify({ repo: primaryWorktree, ref: scopeRef, restoresHead: priority });
+
   const enterQueue = async priority => {
     const draft = mkdtempSync(join(queue, '.writer-'));
     const suffix = basename(draft).slice('.writer-'.length);
@@ -107,13 +112,13 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
     ticket = { dir: draft, fd: undefined, name, priorityName };
     ticket.fd = openSync(join(draft, 'writer'), 'wx+', 0o600);
     await flock(repo, ticket.fd, ['-x', '-n']);
-    writeFileSync(ticket.fd, JSON.stringify({ repo, ref: scopeRef, restoresHead: priority }));
+    writeFileSync(ticket.fd, writerRecord(priority));
     renameSync(draft, join(queue, name));
     ticket.dir = join(queue, name);
   };
   const reservePriorityTurn = () => {
     if (ticket.name === ticket.priorityName) return;
-    writeFileSync(join(ticket.dir, 'writer'), JSON.stringify({ repo, ref: scopeRef, restoresHead: true }));
+    writeFileSync(join(ticket.dir, 'writer'), writerRecord(true));
     renameSync(ticket.dir, join(queue, ticket.priorityName));
     ticket.name = ticket.priorityName;
     ticket.dir = join(queue, ticket.name);
@@ -148,7 +153,7 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
           yield entry;
           continue;
         }
-        if (record?.repo === repo && record.ref === scopeRef && (!priority || record.restoresHead)) yield entry;
+        if (record?.ref === scopeRef && (!priority || record.restoresHead)) yield entry;
       }
     }
     const pendingPredecessor = () => predecessors().next().value;

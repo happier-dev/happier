@@ -851,8 +851,9 @@ of the form `Lane: <board name>`. Use the lane's board sender name. The gate
 checks the frozen commit's trailer before queue admission, and the rolling
 reports use it to address failures attributed to that commit.
 
-On the controller, ordinary writers start
-preparation inside an arrival-ordered window. Its size uses available cores
+On the controller, worktrees of the same Git repository share one writer
+queue per target ref. Ordinary writers start preparation inside an
+arrival-ordered window. Its size uses available cores
 and memory, budgets 7 GiB per preparation from 568 controller samples, and
 leaves one preparation's memory for a promoted writer when possible. The
 oldest ordinary writer can reach admission even with a full memory budget.
