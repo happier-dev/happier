@@ -178,6 +178,34 @@ export async function ensureHandyMasterSecret(env: LightEnv, opts?: { dataDir?: 
     env.HANDY_MASTER_SECRET = existing;
 }
 
+/** A light Home retains its independent storage key beside its local database. */
+export async function ensureStorageSealingKeyring(env: LightEnv, opts?: { dataDir?: string; homedir?: string }): Promise<void> {
+    if (env.HAPPIER_SERVER_STORAGE_KEYRING?.trim()) return;
+    const dataDir = opts?.dataDir ?? resolveLightDataDir(env, { homedir: opts?.homedir });
+    await mkdir(dataDir, { recursive: true });
+    const secretPath = join(dataDir, 'server-storage-keyring.json');
+    try {
+        const existing = (await readFile(secretPath, 'utf8')).trim();
+        if (!existing) throw new Error('Stored server storage keyring is empty');
+        env.HAPPIER_SERVER_STORAGE_KEYRING = existing;
+        return;
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    const generated = JSON.stringify({ active: {
+        id: randomBytes(12).toString('hex'), secret: randomBytes(32).toString('base64url'),
+    }, previous: [] });
+    try {
+        await writeFile(secretPath, generated, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+        env.HAPPIER_SERVER_STORAGE_KEYRING = generated;
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        const existing = (await readFile(secretPath, 'utf8')).trim();
+        if (!existing) throw new Error('Stored server storage keyring is empty');
+        env.HAPPIER_SERVER_STORAGE_KEYRING = existing;
+    }
+}
+
 /** Loads the already-restored canonical secret without creating replacement
  * authority. Stopped verification uses this instead of ordinary startup so a
  * missing archive secret fails closed. */

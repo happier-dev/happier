@@ -7690,14 +7690,17 @@ graph LR
     end
 
     subgraph "Server"
-        Secret[HANDY_MASTER_SECRET]
+        Secret[HANDY_MASTER_SECRET for auth]
+        Storage[Storage sealing keyring]
         KeyTree[KeyTree]
+        Legacy[Legacy KeyTree]
         Encrypt[Encrypt]
     end
 
     DB[(Postgres)]
 
-    Secret --> KeyTree --> Encrypt
+    Storage --> KeyTree --> Encrypt
+    Secret --> Legacy --> Encrypt
     GH & Tokens & Settings & Artifacts --> Encrypt --> DB
 
     style GH fill:#fff3e0
@@ -7708,8 +7711,16 @@ graph LR
 
 The server encrypts certain OAuth/service tokens and may seal selected plain-account
 settings, connected-service credentials, and Artifact content at rest. These values
-use a server-only KeyTree derived from `HANDY_MASTER_SECRET`; they are not end-to-end
-encrypted. The server opens them for authorized application use and returns canonical
+use a server-only KeyTree derived from the active storage sealing key; they are not end-to-end
+encrypted. New ciphertext carries its key ID. The server also reads legacy ciphertext
+derived from `HANDY_MASTER_SECRET` and ciphertext from listed previous storage keys,
+so operators can re-seal retained values before retiring a key. An unknown key ID
+fails closed. Light Homes retain the keyring with their local data and include it
+in server-state backups. Other deployments set `HAPPIER_SERVER_STORAGE_KEYRING`
+from their secret manager before enabling new writes; when unset, the server continues
+to write the legacy format for compatibility. Keep `HANDY_MASTER_SECRET` for legacy
+rows and auth material until both have been migrated. The server opens sealed values
+for authorized application use and returns canonical
 plain envelopes, never the internal `sealed_v1`/`server_sealed` wrapper.
 
 In 0.3 development, Direct Team recipient material for plain Accounts uses the

@@ -6054,7 +6054,10 @@ database locally; selecting the adapter does not turn it into an API/worker spli
 ## Environment variables
 **Required for the full Postgres/S3 recipe**
 - `DATABASE_URL`: Postgres connection string.
-- `HANDY_MASTER_SECRET`: master key for auth tokens and server-side encryption.
+- `HANDY_MASTER_SECRET`: master key for auth tokens and legacy server-side ciphertext.
+- `HAPPIER_SERVER_STORAGE_KEYRING`: JSON object with `active: { id, secret }` and
+  optional `previous: [{ id, secret }]`, supplied from a secret manager for new
+  server-side sealed writes. Keep previous keys until their ciphertext is re-sealed.
 - `S3_HOST`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET`, `S3_PUBLIC_URL`: object storage config.
 
 If the public S3 bucket is missing, denies access, or cannot be reached, the

@@ -43,6 +43,7 @@ import {
     applyLightDefaultEnv,
     applyPackagedLightRuntimeSqliteDefaults,
     ensureHandyMasterSecret,
+    ensureStorageSealingKeyring,
     resolveLightSqliteDatabaseUrl,
 } from '@/flavors/light/env';
 import { applySqliteMigrationsIfNeeded, resolveSqliteDatabaseFilePath } from '@/flavors/light/sqliteMigrations';
@@ -200,6 +201,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         applyLightDefaultEnv(process.env);
         applyPackagedLightRuntimeSqliteDefaults(process.env);
         await ensureHandyMasterSecret(process.env);
+        await ensureStorageSealingKeyring(process.env);
     }
 
     // Parse the one Collection deployment policy before opening external

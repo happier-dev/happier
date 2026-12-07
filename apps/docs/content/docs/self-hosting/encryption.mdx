@@ -158,12 +158,12 @@ If you store plaintext session content on the server, treat it as sensitive appl
 - Encrypt disks and backups at rest.
 - Restrict database access and enable audit logging where possible.
 - Define retention and deletion policies appropriate for your organization.
-- Test backup restores together with the matching `HANDY_MASTER_SECRET`; do not count a database-only restore as complete when `server_sealed` is enabled.
-- Keep the existing master secret until a verified domain-complete re-seal migration is available.
+- Test backup restores together with the matching `HANDY_MASTER_SECRET` and storage keyring; do not count a database-only restore as complete when `server_sealed` is enabled.
+- Keep the existing master secret for auth and legacy sealed rows, and each previous storage key until its rows are re-sealed.
 
 ## When it goes wrong
 
-- **Restored settings, credentials, or Artifacts are unreadable:** `HANDY_MASTER_SECRET` is missing or does not match the secret used when `server_sealed` rows were written. Restore the original secret alongside the database.
+- **Restored settings, credentials, or Artifacts are unreadable:** restore the original storage keyring and `HANDY_MASTER_SECRET` alongside the database. Legacy rows still use the master secret; key-ID rows use their matching storage key.
 - **Older clients fail to create sessions or send messages:** the server policy is set to `plaintext_only`, which rejects encrypted writes. Switch to `optional` until all clients are updated.
 - **Account encryption toggle does not appear in the app:** verify both `HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY=optional` and `HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT=1` are set on the server.
 

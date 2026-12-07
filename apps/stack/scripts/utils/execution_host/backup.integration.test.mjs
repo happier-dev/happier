@@ -851,11 +851,13 @@ async function createRestorableServerStateArchive(t) {
   const dataDir = join(stackDir, 'server-light');
   const databasePath = join(dataDir, 'happier-server-light.sqlite');
   const secretPath = join(dataDir, 'handy-master-secret.txt');
+  const keyringPath = join(dataDir, 'server-storage-keyring.json');
   await mkdir(join(dataDir, 'files'), { recursive: true });
   await Promise.all([
     writeFile(join(stackDir, 'env'), 'HAPPIER_STACK_STACK=main\n', 'utf8'),
     writeFile(join(dataDir, 'files', 'upload.txt'), 'retained upload\n', 'utf8'),
     writeFile(secretPath, 'retained-master-secret\n', { mode: 0o640 }),
+    writeFile(keyringPath, '{"active":{"id":"retained","secret":"storage-secret"}}\n', { mode: 0o600 }),
   ]);
   await chmod(secretPath, 0o640);
   const created = await runCommandCapture('python3', ['-c', `
@@ -940,6 +942,8 @@ test('server-state restore plans, validates, and promotes only into an absent na
   assert.equal(await readFile(join(plan.targetServerLightDir, 'files', 'upload.txt'), 'utf8'), 'retained upload\n');
   assert.equal(await readFile(join(plan.targetServerLightDir, 'handy-master-secret.txt'), 'utf8'), 'retained-master-secret\n');
   assert.equal((await stat(join(plan.targetServerLightDir, 'handy-master-secret.txt'))).mode & 0o777, 0o640);
+  assert.equal(await readFile(join(plan.targetServerLightDir, 'server-storage-keyring.json'), 'utf8'), '{"active":{"id":"retained","secret":"storage-secret"}}\n');
+  assert.equal((await stat(join(plan.targetServerLightDir, 'server-storage-keyring.json'))).mode & 0o777, 0o600);
 
   await assert.rejects(
     () => executionHostBackup.restoreExecutionHostServerState({

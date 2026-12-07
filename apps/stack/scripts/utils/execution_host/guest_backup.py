@@ -26,6 +26,7 @@ STACK_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
 ARCHIVE_ROOT = "stack/server-light"
 DATABASE_ARCHIVE_PATH = f"{ARCHIVE_ROOT}/happier-server-light.sqlite"
 SECRET_ARCHIVE_PATH = f"{ARCHIVE_ROOT}/handy-master-secret.txt"
+KEYRING_ARCHIVE_PATH = f"{ARCHIVE_ROOT}/server-storage-keyring.json"
 
 
 def read_env(path: Path) -> dict[str, str]:
@@ -143,13 +144,17 @@ def build_backup_plan(stack_name: str) -> tuple[dict[str, object], Path, Path, P
     )
     database_path = data_dir / "happier-server-light.sqlite"
     secret_path = data_dir / "handy-master-secret.txt"
+    keyring_path = data_dir / "server-storage-keyring.json"
     if not database_path.is_file() or database_path.is_symlink():
         raise RuntimeError("the Stack SQLite database is missing")
     if not secret_path.is_file() or secret_path.is_symlink():
         raise RuntimeError("the Stack handy master secret is missing")
+    if keyring_path.exists() and (not keyring_path.is_file() or keyring_path.is_symlink()):
+        raise RuntimeError("the Stack storage keyring is not a regular file")
 
     source_entries = [
         archive_entry(secret_path, "stack/server-light/handy-master-secret.txt"),
+        *([archive_entry(keyring_path, KEYRING_ARCHIVE_PATH)] if keyring_path.is_file() else []),
         *archive_tree_entries(files_dir, "stack/server-light/files"),
     ]
     source_bytes = sum(archive_entry_bytes(entry) for entry in source_entries)
@@ -566,6 +571,9 @@ def create_backup(stack_name: str) -> None:
                 add_archive_entry(bundle, secret_path, secret_entry)
                 for entry in source_entries:
                     if entry is secret_entry:
+                        continue
+                    if entry["path"] == KEYRING_ARCHIVE_PATH:
+                        add_archive_entry(bundle, secret_path.parent / "server-storage-keyring.json", entry)
                         continue
                     archive_name = str(entry["path"])
                     relative_name = archive_name.removeprefix(f"{ARCHIVE_ROOT}/files")

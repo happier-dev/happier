@@ -7,6 +7,7 @@ import {
   applyLightDefaultEnv,
   applyPackagedLightRuntimeSqliteDefaults,
   ensureHandyMasterSecret,
+  ensureStorageSealingKeyring,
   loadExistingHandyMasterSecret,
   resolveLightDataDir,
   resolveLightDatabaseDir,
@@ -16,6 +17,22 @@ import {
 import { resolveLocalPrivateFilesDir } from "../../storage/privateFiles/privateFilesLocal";
 
 describe("light env helpers", () => {
+  it('persists a distinct storage sealing keyring for an existing light Home', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-storage-keyring-'));
+    try {
+      const first: NodeJS.ProcessEnv = { HANDY_MASTER_SECRET: 'signing-secret' };
+      await ensureStorageSealingKeyring(first, { dataDir: dir });
+      const keyring = JSON.parse(first.HAPPIER_SERVER_STORAGE_KEYRING!) as { active: { id: string; secret: string } };
+      expect(keyring.active.id).toBeTruthy();
+      expect(keyring.active.secret).not.toBe(first.HANDY_MASTER_SECRET);
+      const second: NodeJS.ProcessEnv = { HANDY_MASTER_SECRET: 'signing-secret' };
+      await ensureStorageSealingKeyring(second, { dataDir: dir });
+      expect(second.HAPPIER_SERVER_STORAGE_KEYRING).toBe(first.HAPPIER_SERVER_STORAGE_KEYRING);
+      expect((await stat(join(dir, 'server-storage-keyring.json'))).mode & 0o777).toBe(0o600);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
   it("applyLightDefaultEnv fills defaults without overriding explicit values", () => {
     const env: NodeJS.ProcessEnv = {
       PORT: "4000",
