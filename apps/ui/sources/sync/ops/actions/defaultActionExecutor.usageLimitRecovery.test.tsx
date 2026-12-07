@@ -175,9 +175,9 @@ it.each(controls.flatMap(control => (['approve', 'reject'] as const).map(decisio
                 const agentResult = await createDefaultActionExecutor().execute(actionId, { sessionId: session.id, ...args }, {
                     surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' }, serverId, defaultSessionId: session.id,
                 });
-                if (actionId === 'session.usageLimit.consumeResetCredit') {
-                    // Exact Session and Machine custody supports a deferred Ask for the agent.
-                    if (!agentResult.ok) throw new Error(`Credit approval failed: ${agentResult.errorCode}`);
+                if (actionId === 'session.usageLimit.checkNow' || actionId === 'session.usageLimit.consumeResetCredit') {
+                    // Both Actions require Agent approval before the Session RPC is sent.
+                    if (!agentResult.ok) throw new Error(`Recovery approval failed: ${agentResult.errorCode}`);
                     const receipt = ActionApprovalRequestCreatedResultSchema.parse(agentResult.result);
                     expect(receipt.actionId).toBe(actionId);
                     const artifacts = home.artifacts(serverId);
