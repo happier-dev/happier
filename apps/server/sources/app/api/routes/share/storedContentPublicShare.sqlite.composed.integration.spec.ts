@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as privacyKit from "privacy-kit";
 import { createHash } from "node:crypto";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, ARTIFACT_HTML_BUNDLE_MIME_V1, encodePlainArtifactStoredContent, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, buildAccountStoredContentCompatibilityHttpHeadersV1, StoredContentPublicShareCreateResponseV1Schema } from "@happier-dev/protocol";
@@ -867,25 +867,61 @@ describe("stored-content public share owner (real SQLite)", () => {
         });
     });
 
-    it("enforces the configured shared public visitor rate limit", async () => {
+    it("enforces the configured shared public visitor rate limit and recovers the same published Session", async () => {
         const previous = { ...process.env };
+        const windowMs = 60_000;
         process.env.HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_CHECKER = "fixed_window";
         process.env.HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_MAX_REQUESTS = "1";
-        process.env.HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_WINDOW_MS = "60000";
+        process.env.HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_WINDOW_MS = String(windowMs);
         try {
             const owner = await db.account.create({ data: { encryptionMode: "plain" } });
-            const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: owner.id, headerVersion: 1, bodyVersion: 1,
-                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ title: "Limited" })), body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: "Text" })), dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
+            const session = await db.session.create({ data: {
+                accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: "plain", metadataLayoutVersion: 1,
+                metadata: '{"v":1}', ownerMetadata: JSON.stringify(createPlainSessionOwnerMetadataEnvelopeV1({ v: 1, workspace: {} })),
+                seq: 2, currentStorageState: 'snapshot_complete', materializationPublicationId: crypto.randomUUID(),
+                materializedThroughSourceAt: 1n, publishedThroughServerSeq: 1,
+            } });
+            await db.sessionMessage.createMany({ data: [
+                { sessionId: session.id, seq: 1, content: { t: 'plain', v: { text: 'Published' } } },
+                { sessionId: session.id, seq: 2, content: { t: 'plain', v: { text: 'Unpublished' } } },
+            ] });
             await withAuthenticatedTestApp(publicShareRoutes, async app => {
                 const lookupId = crypto.randomUUID();
-                const created = await app.inject({ method: "POST", url: "/v1/public-grants", headers: { "x-test-user-id": owner.id }, payload: { subject: { kind: "artifact", id: artifact.id }, lookupId, keyDerivation: "fragment_v1" } });
+                const created = await app.inject({ method: "POST", url: "/v1/public-shares", headers: { "x-test-user-id": owner.id },
+                    payload: { subject: { kind: "session", id: session.id }, lookupId, keyDerivation: "fragment_v1" } });
                 expect(created.statusCode, created.body).toBe(200);
-                const headers = { host: new URL(created.json().viewerOrigin).host };
-                expect((await app.inject({ method: "GET", url: `/v1/public-grants/${lookupId}/content`, headers })).statusCode).toBe(200);
-                expect((await app.inject({ method: "GET", url: `/v1/public-grants/${lookupId}/content`, headers })).statusCode).toBe(429);
-                expect((await app.inject({ method: "GET", url: `/s/${lookupId}`, headers })).statusCode).toBe(200);
-                expect((await app.inject({ method: "GET", url: `/s/${lookupId}/viewer.js`, headers })).statusCode).toBe(200);
-                expect((await db.publicSessionShare.findUniqueOrThrow({ where: { id: created.json().publicShare.id } })).useCount).toBe(1);
+                const { publicShare, viewerOrigin } = StoredContentPublicShareCreateResponseV1Schema.parse(created.json());
+                const headers = { host: new URL(viewerOrigin).host };
+                const url = `/v1/public-shares/${lookupId}/content`;
+                const read = () => app.inject({ method: 'GET', url, headers });
+                const published = { subject: { kind: 'session', id: session.id }, content: { messages: [{ seq: 1,
+                    content: { t: 'plain', v: { text: 'Published' } } }] } };
+                const now = Date.now();
+                const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+                try {
+                    const wrongOrigin = await app.inject({ method: 'GET', url, headers: { host: 'home.example.test' } });
+                    expect(wrongOrigin.statusCode).toBe(404);
+                    expect(wrongOrigin.json()).toEqual({ error: 'public_share_unavailable' });
+                    const first = await read();
+                    expect(first.statusCode, first.body).toBe(200);
+                    expect(first.json()).toMatchObject(published);
+                    expect(first.json().content.messages).toHaveLength(1);
+                    const limited = await read();
+                    expect(limited.statusCode, limited.body).toBe(429);
+                    expect(limited.json()).toEqual({ error: 'public_share_unavailable' });
+                    expect((await app.inject({ method: "GET", url: `/s/${lookupId}`, headers })).statusCode).toBe(200);
+                    expect((await app.inject({ method: "GET", url: `/s/${lookupId}/viewer.js`, headers })).statusCode).toBe(200);
+                    expect((await db.publicSessionShare.findUniqueOrThrow({ where: { id: publicShare.id } })).useCount).toBe(1);
+
+                    clock.mockReturnValue(now + windowMs);
+                    const recovered = await read();
+                    expect(recovered.statusCode, recovered.body).toBe(200);
+                    expect(recovered.json()).toMatchObject(published);
+                    expect(recovered.json().content.messages).toHaveLength(1);
+                    expect((await db.publicSessionShare.findUniqueOrThrow({ where: { id: publicShare.id } })).useCount).toBe(2);
+                } finally {
+                    clock.mockRestore();
+                }
             });
         } finally {
             for (const name of ["HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_CHECKER", "HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_MAX_REQUESTS", "HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_WINDOW_MS"]) {
