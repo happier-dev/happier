@@ -22,6 +22,7 @@ import { BugReportMachineDiagnosticsSnapshotSchema } from '../../bugs/reports/ma
 import { SharedSavedSecretCreateInputV1Schema } from '../../account/settings/savedSecretResourceActionsV1.js';
 import { MachineRetentionPolicyV1Schema } from '../../account/settings/machineRetentionDefaultsV1.js';
 import { ManagedAcquireAgentStartV1Schema } from './agentStartV1.js';
+import { ManagedNativeResourceIdentityCommitmentV1Schema } from './nativeResourceIdentityCommitmentV1.js';
 import { isManagedOpaquePresetMachineV1, ManagedControllerV1Schema, ManagedCredentialSelectionsV1Schema, RetainedManagedCredentialSelectionsV1Schema, ManagedMachinePublicFullV1Schema, ManagedMachineV1Schema, ManagedOpaquePresetMachineV1Schema, RetentionV1Schema, ValidatedLaunchSnapshotV1Schema, type ManagedMachineV1 } from './managedMachineV1.js';
 import { AcquireResultV1Schema, ManagedGuestPlatformV1Schema, ManagedOpaquePresetObservationV1Schema, ManagedRefusalCodeV1Schema, ManagedResourceV1Schema, ProviderObservationV1Schema, MachineProvisionerSizeV1Schema, type AcquireResultV1 } from './providerFactsV1.js';
 import { MANAGED_EXEC_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1, MANAGED_MACHINE_ACTION_IDS_V1, type ManagedMachineActionIdV1 } from './actionIdsV1.js';
@@ -759,6 +760,8 @@ export const ManagedControllerReportV1Schema = lazyZodSchema(() => z.union([
   })),
   z.strictObject({ ...current(), result: ManagedOpaquePresetAcquireResultV1Schema,
     presetContent: ManagedControllerPresetContentV1Schema,
+    /** Signed equality proof only; the native provider resource remains sealed in preset content. */
+    resourceIdentityCommitment: z.optional(ManagedNativeResourceIdentityCommitmentV1Schema),
     presetRecipients: z.optional(ManagedMachinePresetRecipientsV1Schema),
     bootstrapInstalled: z.optional(z.literal(true)), observation: mini.optional(ManagedOpaquePresetObservationV1Schema),
   }).check(z.superRefine((value, context) => {

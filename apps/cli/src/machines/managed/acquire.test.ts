@@ -2271,9 +2271,12 @@ describe('opaque managed preset admission', () => {
             homeId: carrier.admission.machine.homeId, managedId: carrier.admission.machine.id, expectedIntentRevision: 0,
             requestId: 'existing-report', result: { kind: 'bound', resource: {
                 contributionRef: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, value: { id: 'native' } } },
+            resourceIdentityCommitment: 'D'.repeat(43),
         };
         const report = ManagedControllerReportV1Schema.parse(await hydrator.prepareControllerReport('report', nativeReport));
         if (!('presetContent' in report)) throw new Error('Expected opaque report');
+        expect(report).toMatchObject({ resourceIdentityCommitment: 'D'.repeat(43), result: { kind: 'bound' } });
+        expect(report.result).not.toHaveProperty('resource');
         expect(censusHttp).toHaveBeenCalledTimes(1);
         expect(censusHttp.mock.calls[0]?.[1]).toEqual({ homeId: carrier.admission.machine.homeId, managedId: carrier.admission.machine.id });
         expect(openManagedMachinePresetContentV1({ presetId: carrier.admission.machine.preset.id, mode: 'e2ee',
@@ -2298,8 +2301,11 @@ describe('opaque managed preset admission', () => {
         const report = ManagedControllerReportV1Schema.parse(await hydrator.prepareControllerReport('report', {
             homeId: opened.homeId, managedId: opened.id, expectedIntentRevision: opened.intentRevision,
             requestId: 'plain-existing-report', result: { kind: 'bound', resource: opened.resource },
+            resourceIdentityCommitment: 'C'.repeat(43),
         }));
-        expect(report).toMatchObject({ presetContent: { t: 'plain' } });
+        expect(report).toMatchObject({ presetContent: { t: 'plain' }, resourceIdentityCommitment: 'C'.repeat(43),
+            result: { kind: 'bound' } });
+        expect(report.result).not.toHaveProperty('resource');
         expect(http).not.toHaveBeenCalled();
     });
     it('fails closed when a Team custodian key no longer matches the current E2EE identity', async () => {

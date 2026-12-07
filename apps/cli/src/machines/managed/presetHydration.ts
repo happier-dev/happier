@@ -18,6 +18,7 @@ import { ManagedMachinePresetContentV1Schema, ManagedMachinePresetStoredContentV
     type ManagedMachinePresetContentV1, type ManagedMachinePresetNativeControlResultV1,
     type ManagedMachinePresetStoredContentCarrierV1, type ManagedMachinePresetStoredContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { ManagedConfigurationFactsV1Schema, type ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
+import { ManagedNativeResourceIdentityCommitmentV1Schema } from '@happier-dev/protocol/machines/managed/nativeResourceIdentityCommitmentV1';
 import { AcquireResultV1Schema, ProviderObservationV1Schema, projectManagedOpaquePresetObservationV1,
     type AcquireResultV1, type MachineProvisionerSizeV1, type ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { ManagedAcquireInputV1Schema, ManagedResizeOutputV1Schema, isManagedOpaquePresetReadV1, isManagedPresetAcquireInputV1,
@@ -519,6 +520,9 @@ export function createManagedPresetHydrator(input: Readonly<{
             return {
                 ...common,
                 result: projectManagedOpaquePresetAcquireResultV1(result.data), presetContent, ...recipients,
+                ...(value.resourceIdentityCommitment === undefined ? {} : {
+                    resourceIdentityCommitment: ManagedNativeResourceIdentityCommitmentV1Schema.parse(value.resourceIdentityCommitment),
+                }),
                 ...(value.bootstrapInstalled === true ? { bootstrapInstalled: true as const } : {}),
                 ...(observation === undefined ? {} : { observation: projectManagedOpaquePresetObservationV1(observation) }),
             };

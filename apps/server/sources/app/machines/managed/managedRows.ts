@@ -14,6 +14,7 @@ import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValu
 import { ManagedCreationScopeRetentionV1Schema, createManagedMachineV1Schema, RetainedManagedLaunchSnapshotV1Schema, type ManagedMachineV1, type ValidatedLaunchSnapshotV1, type RetainedManagedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedAdmissionComputeInputV1Schema, ManagedAdmissionPresetContentV1Schema, ManagedControllerCurrentnessV1Schema, ManagedControlAdmissionInputV1Schema, isManagedPresetAcquireInputV1, type ManagedControllerCurrentnessV1, type ManagedAdmissionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachinePresetLaunchNameOverrideV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { ManagedNativeResourceIdentityCommitmentV1Schema } from '@happier-dev/protocol/machines/managed/nativeResourceIdentityCommitmentV1';
 import { ExternalActionRetainedWorkflowRootV1Schema } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { ManagedPolicyAdmissionInputV1Schema, type ManagedMachinePolicyChangeHintV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { SupportedNativeIntentSchema, ManagedResourceV1Schema, ManagedGuestPlatformV1Schema, type ManagedResourceV1, type SupportedNativeIntent, type ManagedRefusalCodeV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
@@ -151,6 +152,8 @@ const StoredManagedAdmissionSchema = z.strictObject({
     bootstrapInstalled: z.optional(z.literal(true)),
     creationScopeRetention: z.optional(ManagedCreationScopeRetentionV1Schema),
     enrollmentAccountId: z.optional(z.string().check(z.minLength(1))),
+    /** Signed same-controller equality proof for a sealed preset resource; absent old rows cannot reuse clones. */
+    resourceIdentityCommitment: z.optional(ManagedNativeResourceIdentityCommitmentV1Schema),
     requestEnvelopeDigest: z.optional(z.string().check(z.minLength(1))),
     /** First admitted opaque name override, retained only until the controller snapshots it into launch content. */
     presetContentOverride: z.optional(ManagedMachinePresetLaunchNameOverrideV1Schema),

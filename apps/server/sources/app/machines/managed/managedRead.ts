@@ -24,7 +24,7 @@ import {
     hasPossibleManagedNativeResource, readStoredOpaquePresetLaunch,
     resolveManagedMachineRoleInTx, resolveManagedMachineRolesInTx, resolveManagedMachineRole, resolveManagedRowDeclarationInTx,
 } from "./managedRows";
-import { hasUniqueManagedNativeResourceInTx } from './nativeResourceIdentity';
+import { hasUniqueManagedNativeResourceInTx, readManagedNativeResourceCommitmentStatusInTx } from './nativeResourceIdentity';
 
 type ManagedResourceDependencyTarget =
     | Readonly<{ kind: "account"; accountId: string }>
@@ -156,10 +156,15 @@ export function isManagedMachineCreator(row: Pick<StoredManagedMachine, 'admitte
 export async function hasManagedRequesterRepositoryCacheInTx(tx: Tx, row: StoredManagedMachine,
     requesterAccountId: string): Promise<boolean> {
     const admission = readManagedAdmissionState(row.admittedInput);
-    if (row.archivedAt || row.creationState !== 'active' || row.allocation !== 'bound' || row.resource === null
+    if (row.archivedAt || row.creationState !== 'active' || row.allocation !== 'bound'
         || row.retention === null || typeof row.retention !== 'object' || !('kind' in row.retention)
         || row.retention.kind !== 'until-delete' || row.desired !== 'start'
         || admission.acquisitionMode !== 'resource-bound' || admission.enrollmentAccountId !== requesterAccountId) return false;
+    if (isStoredOpaquePresetMachine(row)) {
+        return admission.resourceIdentityCommitment !== undefined
+            && await readManagedNativeResourceCommitmentStatusInTx(tx, row, admission.resourceIdentityCommitment) === 'unique';
+    }
+    if (row.resource === null) return false;
     const declaration = await resolveManagedRowDeclarationInTx(tx, row);
     const identityPath = declaration?.provisioner.resourceIdentityPath;
     if (!identityPath) return false;

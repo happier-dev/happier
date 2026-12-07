@@ -49,6 +49,8 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { readInputPath } from '@happier-dev/protocol/inputs';
+import { computeManagedNativeResourceIdentityCommitmentV1 } from '@happier-dev/protocol/machines/managed/nativeResourceIdentityCommitmentV1';
 import { ManagedBootstrapCarrierV1Schema, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { captureManagedPendingNativeIdentity, captureManagedSubmittedNativeIdentity, readManagedIssuedNativeFact,
     type CapturedManagedNativeIdentity } from '@happier-dev/cli-common/machines/managed/reconcile';
@@ -567,9 +569,18 @@ export function createManagedMachineControllerClient(input: ManagedMachineAcquis
             // review remains the exact acquisition basis. Never ask Home to
             // reconstruct or receive that private review a second time.
             const opaquePreset = hydrator.isOpaque(machine);
+            const identityPath = opaquePreset && fact.kind === 'bound'
+                ? resolveRetainedMachineProvisioner(input.runtimeRegistry.contributes.machineProvisioners, machine.launch)?.definition.resourceIdentityPath
+                : undefined;
+            const nativeId = identityPath && fact.kind === 'bound' ? readInputPath(fact.resource.value, identityPath) : undefined;
+            const resourceIdentityCommitment = input.externalActionMachineRequestPrivateKey
+                && (typeof nativeId === 'string' || typeof nativeId === 'number') && fact.kind === 'bound'
+                ? computeManagedNativeResourceIdentityCommitmentV1({ privateKey: input.externalActionMachineRequestPrivateKey,
+                    provider: fact.resource.contributionRef, nativeId }) : undefined;
             const reviewedFacts = configurationFacts ?? (opaquePreset ? hydrator.readReviewedFacts(machine) : undefined);
             if (reviewedFacts && !opaquePreset) hydrator.rememberReviewedFacts(machine, reviewedFacts);
             const body = { ...correlation(captured.machine), result,
+                ...(resourceIdentityCommitment ? { resourceIdentityCommitment } : {}),
                 ...(reviewedFacts === undefined ? {} : { configurationFacts: reviewedFacts }) };
             if (usesReviewedSessionAcquire || !originProjection()) return await row(reportPath, body, null);
             const authorization = options.context?.externalActionExecutionAuthorization;

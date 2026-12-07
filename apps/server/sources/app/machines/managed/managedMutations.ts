@@ -24,7 +24,7 @@ import * as privacyKit from "privacy-kit";
 import { afterTx, inReadSnapshot, type Tx } from "@/storage/inTx";
 import { getActivePrismaRuntime } from "@/storage/db";
 import { jsonPathEquals } from "@/storage/jsonPathFilter";
-import { hasUniqueManagedNativeResourceInTx } from './nativeResourceIdentity';
+import { hasUniqueManagedNativeResourceInTx, readManagedNativeResourceCommitmentStatusInTx } from './nativeResourceIdentity';
 import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { applyMachineReplacement } from "@/app/machines/applyMachineReplacement";
@@ -870,6 +870,17 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
             const { presetContentOverride: _override, ...nextAdmission } = admitted;
             if (canonical.result.kind === "bound") {
                 if (row.allocation !== "may-exist" && row.allocation !== "bound") throw new ManagedMachineError("intent_changed");
+                const commitment = canonical.resourceIdentityCommitment;
+                if (commitment) {
+                    if (admitted.resourceIdentityCommitment && admitted.resourceIdentityCommitment !== commitment) {
+                        throw new ManagedMachineError('resource_mismatch');
+                    }
+                    if (await readManagedNativeResourceCommitmentStatusInTx(tx, row, commitment) === 'duplicate') {
+                        throw new ManagedMachineError('resource_mismatch');
+                    }
+                }
+                // A mixed-version controller may omit proof on a later bind. Drop the old proof with that report.
+                const { resourceIdentityCommitment: _previousCommitment, ...boundAdmission } = nextAdmission;
                 const changed = await tx.managedMachine.updateMany({ where: { id: row.id, intentRevision: row.intentRevision,
                     creationState: row.creationState,
                     launch: { equals: readManagedJsonEqualityOperand(row.launch) },
@@ -881,7 +892,8 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
                     recovery: getActivePrismaRuntime().DbNull,
                     launch: replacementLaunch,
                     admittedInput: {
-                        ...nextAdmission,
+                        ...boundAdmission,
+                        ...(commitment ? { resourceIdentityCommitment: commitment } : {}),
                         ...(canonical.bootstrapInstalled ? { bootstrapInstalled: true } : {}),
                     },
                     ...(row.creationState !== "active" && row.archivedAt === null ? { cleanup: { disposition: "pending", reason: "late_allocation" } } : {}),

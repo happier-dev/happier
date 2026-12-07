@@ -2276,6 +2276,51 @@ describe("managed acquisition durable authority", () => {
             await tx.managedMachine.findUniqueOrThrow({ where: { id: first.machine.id } }), fixture.account.id))).toBe(false);
     });
 
+    it('refuses duplicate committed opaque requester resources and admits unique retained caches', async () => {
+        const fixture = await createManagedComputeFixture('opaque-requester-native-identity', undefined, true);
+        const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const launch = storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', recipients: [],
+            content: { t: 'plain', v: { v: 1, name: 'Opaque native identity', launch: fixture.input.selection.launch } } });
+        const preset = await db.managedMachinePreset.create({ data: { homeId: fixture.homeId,
+            custodianAccountId: fixture.account.id, name: '', launch } });
+        const makeRow = async (requestId: string, requesterAccountId: string) => db.managedMachine.create({ data: {
+            homeId: fixture.homeId, custodianAccountId: fixture.account.id,
+            controllerMachineId: fixture.controller.machineId, controllerInstallationId: fixture.controller.installationId,
+            admittedActionRequestId: requestId, admittedInput: { acquisitionMode: 'resource-bound',
+                enrollmentAccountId: requesterAccountId }, presetId: preset.id, presetRevision: 1,
+            launch, allocation: 'may-exist', creationState: 'active', desired: 'start', desiredWhen: 'now',
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+        } });
+        const report = async (requestId: string, requesterAccountId: string, commitment: string) => {
+            const row = await makeRow(requestId, requesterAccountId);
+            const result = await reportManagedAcquire({ homeId: fixture.homeId, managedId: row.id,
+                expectedIntentRevision: 0, requestId, controller: fixture.controller,
+                result: { kind: 'bound' as const }, presetContent: launch.content,
+                resourceIdentityCommitment: commitment });
+            return result.machine.id;
+        };
+        const firstId = await report('opaque-native-first', fixture.account.id, 'A'.repeat(43));
+        await expect(report('opaque-native-duplicate', other.id, 'A'.repeat(43)))
+            .rejects.toMatchObject({ code: 'resource_mismatch' });
+        expect(await inTx(async tx => hasManagedRequesterRepositoryCacheInTx(tx,
+            await tx.managedMachine.findUniqueOrThrow({ where: { id: firstId } }), fixture.account.id))).toBe(true);
+        const secondId = await report('opaque-native-distinct', other.id, 'B'.repeat(43));
+        expect(secondId).not.toBe(firstId);
+        expect(await inTx(async tx => hasManagedRequesterRepositoryCacheInTx(tx,
+            await tx.managedMachine.findUniqueOrThrow({ where: { id: secondId } }), other.id))).toBe(true);
+        await reportManagedAcquire({ homeId: fixture.homeId, managedId: firstId, expectedIntentRevision: 0,
+            requestId: 'opaque-native-first', controller: fixture.controller,
+            result: { kind: 'bound' }, presetContent: launch.content });
+        expect(await inTx(async tx => hasManagedRequesterRepositoryCacheInTx(tx,
+            await tx.managedMachine.findUniqueOrThrow({ where: { id: firstId } }), fixture.account.id))).toBe(false);
+        const legacy = await makeRow('opaque-native-legacy', other.id);
+        await db.managedMachine.update({ where: { id: legacy.id }, data: { allocation: 'bound' } });
+        expect(await inTx(async tx => hasManagedRequesterRepositoryCacheInTx(tx,
+            await tx.managedMachine.findUniqueOrThrow({ where: { id: legacy.id } }), other.id))).toBe(false);
+        expect(await inTx(async tx => hasManagedRequesterRepositoryCacheInTx(tx,
+            await tx.managedMachine.findUniqueOrThrow({ where: { id: secondId } }), other.id))).toBe(false);
+    });
+
     it("creates one durable reviewed allocation through the real current provisioner declaration", async () => {
         const { homeId, account, controller, controllerKeys, manifest, declaration, input, request, launch, native } = await createManagedComputeFixture('first');
         const created = await admitManagedAcquire(request);
