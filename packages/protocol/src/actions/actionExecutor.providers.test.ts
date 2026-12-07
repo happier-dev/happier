@@ -141,7 +141,9 @@ describe('Provider Settings Actions', () => {
 
   it('preserves the typed probe refusal through real Provider dispatch and approval decision observation', async () => {
     let stored: ApprovalRequestV2 | null = null;
-    const error = createProviderErrorV1('provider_endpoint_unavailable', { connectionId: 'gateway', machineId: 'hub' });
+    const error = createProviderErrorV1('provider_connection_invalid', {
+      connectionId: 'gateway', machineId: 'hub', reason: 'managed_purpose_bindings_missing',
+    });
     const executor = createActionExecutor({
       isApprovalExecutionOriginCurrent: async () => true,
       approvalsCreate: async ({ request }) => {
@@ -172,7 +174,9 @@ describe('Provider Settings Actions', () => {
       .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
     expect(await executor.execute('approval.request.decide', { artifactId: 'probe-approval', decision: 'approve' }, { ...invocation, ...context }))
       .toMatchObject({ ok: true, result: { execution: { ok: false,
-        errorCode: error.code, error: error.code } } });
+        errorCode: error.code, details: error } } });
+    expect(await executor.execute('approval.request.get', { artifactId: 'probe-approval' }, { ...invocation, ...context }))
+      .toMatchObject({ ok: true, result: { request: { execution: { ok: false, errorCode: error.code, details: error } } } });
   });
   it.each(['updated', 'refused', 'conflict', 'terminal_lost'] as const)(
     'settles a deferred Account gateway slot approval with %s disposition without daemon replay', async disposition => {
@@ -212,10 +216,10 @@ describe('Provider Settings Actions', () => {
           return { artifactId: 'approval-gateway-slot' };
         },
         approvalsGet: async () => stored && structuredClone(stored),
-        approvalsUpdate: async ({ request }) => {
+        approvalsUpdate: async ({ request, expectedStatus }) => {
           if (!stored) throw new Error('Missing approval');
           const next = ApprovalRequestV2Schema.parse(request);
-          const transition = decideApprovalRequestTransition(stored, next);
+          const transition = decideApprovalRequestTransition(stored, next, { expectedStatus });
           if (!transition.ok) return transition;
           if (disposition === 'terminal_lost' && next.status === 'executed') {
             throw Object.assign(new Error('Lost terminal receipt'), { code: 'ECONNRESET' });
@@ -247,14 +251,14 @@ describe('Provider Settings Actions', () => {
         expect(decided).toMatchObject({ ok: false, errorCode: 'approval_execution_outcome_unknown' });
         expect(readStored()).toMatchObject({ status: 'executing' });
         expect(readStored().execution).toBeUndefined();
-        expect(statuses).toEqual(['open', 'approved', 'executing']);
+        expect(statuses).toEqual(['open', 'executing']);
       } else {
         const failed = disposition === 'refused' || disposition === 'conflict';
         expect(decided).toMatchObject({ ok: true, result: { status: failed ? 'failed' : 'executed' } });
         expect(readStored().execution).toMatchObject(failed
           ? { ok: false, errorCode: disposition === 'refused' ? 'provider_connection_invalid' : 'provider_connection_changed' }
           : { ok: true });
-        expect(statuses).toEqual(['open', 'approved', 'executing', failed ? 'failed' : 'executed']);
+        expect(statuses).toEqual(['open', 'executing', failed ? 'failed' : 'executed']);
       }
       expect(catalog.connections[0]?.purposeBindingDefaults).toEqual(
         disposition === 'updated' || disposition === 'terminal_lost' ? { 'anthropic-upstream': target } : undefined,

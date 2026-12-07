@@ -668,7 +668,17 @@ function readDomainExecutionFailure(request: Pick<ApprovalRequest, 'actionId' | 
     return errorCode === 'applied' || errorCode === 'satisfied' || errorCode === 'unchanged'
       ? null : { ok: false, errorCode, error: errorCode, details: result };
   }
-  if (!familySchema) return readDeclaredDomainFailure(schema, result);
+  if (!familySchema) {
+    const failure = readDeclaredDomainFailure(schema, result);
+    if (failure && isProviderActionIdV1(request.actionId) && result && typeof result === 'object' && 'error' in result) {
+      const error = createStoredReadSchema(ProviderErrorV1Schema).safeParse(result.error);
+      if (error.success && error.data.code === failure.errorCode) {
+        return { ...failure, details: error.data,
+          ...(error.data.failureCause === undefined ? {} : { failureCause: error.data.failureCause }) };
+      }
+    }
+    return failure;
+  }
   if (!result || typeof result !== 'object' || !('kind' in result)) return null;
   if (request.actionId === 'action.operations.cancel' && (result.kind === 'unsupported' || result.kind === 'not_found')) {
     return { ok: false, errorCode: result.kind, error: result.kind, details: result };
