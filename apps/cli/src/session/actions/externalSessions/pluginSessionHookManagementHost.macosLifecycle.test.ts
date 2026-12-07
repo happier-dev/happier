@@ -396,12 +396,14 @@ describe.runIf(process.platform === 'darwin')(
                 .flatMap((target) => target.changes)
                 .find((change) => change.nativeEventName === 'Stop');
             if (!stopChange) throw new Error('Missing Stop preview');
+            expect(stopChange.entry.matcher).toBeNull();
+            const nativeStopEntry = { hooks: stopChange.entry.hooks };
 
             const withIdenticalForeignPredecessor = {
                 ...foreignConfig,
                 hooks: {
                     ...foreignConfig.hooks,
-                    Stop: [stopChange.entry],
+                    Stop: [nativeStopEntry],
                 },
             };
             await writeFile(
@@ -475,8 +477,8 @@ describe.runIf(process.platform === 'darwin')(
                 withIdenticalForeignPredecessor.hooks.ForeignEvent,
             );
             expect(installedConfig.hooks.Stop).toEqual([
-                stopChange.entry,
-                stopChange.entry,
+                nativeStopEntry,
+                nativeStopEntry,
             ]);
 
             const tokensBeforeReload = new Set(firstIngress.createdTokens);
@@ -607,7 +609,7 @@ describe.runIf(process.platform === 'darwin')(
             expect(afterUninstall.hooks.ForeignEvent).toEqual(
                 withIdenticalForeignPredecessor.hooks.ForeignEvent,
             );
-            expect(afterUninstall.hooks.Stop).toEqual([stopChange.entry]);
+            expect(afterUninstall.hooks.Stop).toEqual([nativeStopEntry]);
             expect(afterUninstall.hooks.SessionStart).toEqual([]);
             expect(afterUninstallBytes.includes(
                 Buffer.from(JSON.stringify(foreignByteMarker), 'utf8'),
