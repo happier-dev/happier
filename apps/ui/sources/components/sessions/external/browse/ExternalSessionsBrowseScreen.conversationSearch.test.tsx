@@ -252,6 +252,30 @@ describe('History unified conversation search', () => {
         expect.soft(rpc.mock.calls).toHaveLength(smallRequests);
         expect(reads.filter(digest => digest === current.manifest.sections['familiesById.pluginUi'])).toHaveLength(0);
     });
+    it('commits no Browse renders when an unrelated Account profile field changes', async () => {
+        rpc.mockImplementation(async call => {
+            if (call.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return { protocolVersion: 1, projection };
+            if (call.method === RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET) return DEFAULT_MEMORY_SETTINGS;
+            if (call.method === RPC_METHODS.DAEMON_EXTERNAL_SESSIONS_CANDIDATES_LIST) return ExternalSessionsCandidatesListResponseSchema.parse({ ok: true, candidates: [], nextCursor: null });
+            throw new Error(`Unexpected Browse transport ${call.method}`);
+        });
+        const onRender = vi.fn();
+        const screen = await renderScreen(
+            <React.Profiler id="external-browse" onRender={onRender}>
+                <ExternalSessionsBrowseScreen lockScope={{ machineId: 'machine-1', serverId, providerId: 'acme.archive', source: { kind: 'archive' } }} />
+            </React.Profiler>,
+        );
+        await waitForHomeGovernance(async () => {
+            await flush();
+            expect(screen.findAllByType(ExternalSessionBrowseCandidatesList)[0].props.loading).toBe(false);
+        });
+        onRender.mockClear();
+        for (const firstName of ['Updated', 'Updated again', 'Final']) {
+            await act(async () => storage.setState(state => ({ profile: { ...state.profile, firstName } })));
+        }
+        expect(onRender).toHaveBeenCalledTimes(0);
+    });
+
     it('retains the offline Machine verdict when its Home socket withdraws', async () => {
         rpc.mockImplementation(async call => {
             if (call.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return { protocolVersion: 1, projection };

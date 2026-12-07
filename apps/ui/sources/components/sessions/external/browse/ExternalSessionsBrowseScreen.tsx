@@ -3,6 +3,7 @@ import { EXTERNAL_SESSION_CANDIDATE_DELETE_ACTION_ID_V1 } from '@happier-dev/pro
 import { openChatWithFindSeed } from '@/components/appShell/panes/fileFindSeedHandoff';
 import { View } from 'react-native';
 import { readExternalSessionsSettingsV1 } from '@happier-dev/protocol/sessions/external/followLifecycleV1';
+import type { AccountProfile } from '@happier-dev/protocol/account/profile';
 import { ExternalSessionCandidateDeleteResponseSchema, type ExternalSessionsAgentId, type ExternalSessionsSource } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useOptionalAppPaneContext } from '@/components/appShell/panes/AppPaneProvider';
@@ -101,6 +102,9 @@ export type ExternalSessionsBrowseScopeLock = Readonly<{
 
 export type ExternalSessionsBrowseInteraction = 'openSession' | 'pickRemoteSessionId';
 
+const browseSourceProfileKeys = ['connectedServicesV2'] as const;
+const selectBrowseSourceProfile = (profile: AccountProfile) => ({ connectedServicesV2: profile.connectedServicesV2 });
+
 const stylesheet = StyleSheet.create((theme: AppTheme) => ({
     root: {
         flex: 1,
@@ -146,7 +150,7 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
         fileFindSeedAccountBindings: value.fileFindSeedAccountBindings,
     }));
     const styles = stylesheet;
-    const profile = useProfile();
+    const profile = useProfile(selectBrowseSourceProfile, browseSourceProfileKeys);
     const profileScope = useActiveServerAccountScope();
     const expectedSettingsScope = useAccountSettingsScope();
     const writeSetting = useSettingActionWriter();
@@ -154,8 +158,10 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
     const labelsByKey = useConnectedMetadataCatalog(props.accountLifetime
         ? props.accountLifetime.isCurrent() ? props.accountLifetime.scope : null : undefined, selectConnectedMetadataLabels);
     const activeServerId = useActiveServerSnapshot().serverId;
-    const externalSessionsSettings = readExternalSessionsSettingsV1(
-        useSetting('externalSessionsSettingsV1'),
+    const rawExternalSessionsSettings = useSetting('externalSessionsSettingsV1');
+    const externalSessionsSettings = React.useMemo(
+        () => readExternalSessionsSettingsV1(rawExternalSessionsSettings),
+        [rawExternalSessionsSettings],
     );
     const autoLinkMutationPendingRef = React.useRef(false);
     const candidateOpenStateRef = React.useRef<ExternalSessionCandidateOpenState>({ requestToken: 0, linkingCandidateKey: null });
