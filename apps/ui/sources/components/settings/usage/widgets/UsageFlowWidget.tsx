@@ -69,7 +69,7 @@ function UsageFlowWidgetOriginal(props: UsageBodyProps) {
   const areaInk = useUsageSeriesAreaInk();
   const byModel = usesUsageModelFlow(props.query.breakdown);
   const cost = metric === 'cost';
-  const numberFormat = usageSeriesValueFormatters(metric, view?.pageCost.selection?.currency ?? 'USD');
+  const { valueFormatter: format, formattedReadings } = usageSeriesValueFormatters(metric, view?.pageCost.selection?.currency ?? 'USD');
   const accounting = cost ? view?.pageCost.accounting : props.slice.accounting;
   const range = React.useMemo(() => resolveUsageShownCalendarRange(props.query, props.slice.accounting?.coverage, props.slice.accounting, props.slice.accountingObservationRange),
     [props.query, props.slice.accounting, props.slice.accountingObservationRange]);
@@ -156,7 +156,7 @@ function UsageFlowWidgetOriginal(props: UsageBodyProps) {
   const lens = useUsageSeriesLens({
     gapLabel,
     series,
-    format: numberFormat.valueFormatter,
+    format,
     ...(costCaption ? { footer: costCaption } : {}),
     accentColor: theme.colors.text.primary,
     ...(drillable ? { choice } : {}),
@@ -217,7 +217,8 @@ function UsageFlowWidgetOriginal(props: UsageBodyProps) {
                 ]),
             ),
           })}
-      {...numberFormat}
+      valueFormatter={format}
+      formattedReadings={formattedReadings}
       unknownLabel={'—'}
       // The breaks at unrecorded days carry the daily bars' hatch and the same key entry (78 N10).
       gapLabel={gapLabel}

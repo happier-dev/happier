@@ -656,7 +656,8 @@ export function useUsageWidgetBatchInventorySlice(): UsageQueryResultSlice | und
 
 const NO_COST_BASES: readonly UsageQuery['costBasis'][] = Object.freeze([]);
 const hasAccounting = (slice: UsageQueryResultSlice) => slice.accounting !== undefined;
-function selectCostBasis(slice: UsageQueryResultSlice | null) {
+type CostBasisReading = Omit<UsageWidgetCostBasis, 'pending'>;
+function selectCostBasis(slice: UsageQueryResultSlice | null): CostBasisReading {
     if (!slice?.accounting) return { options: NO_COST_BASES, resolvedKind: null, appCalls: false };
     const mode = slice.shownQuery.costBasis;
     // Use the accounting cost projection that supplies the lead's chip, including repricing and compact results.
@@ -667,7 +668,6 @@ function selectCostBasis(slice: UsageQueryResultSlice | null) {
         appCalls: readUsageAppCallsEnvironmentIds(slice.shownQuery.sources) !== null,
     };
 }
-type CostBasisReading = ReturnType<typeof selectCostBasis>;
 const sameCostBasis = (left: CostBasisReading, right: CostBasisReading) =>
     left.resolvedKind === right.resolvedKind && left.appCalls === right.appCalls
     && left.options.length === right.options.length && left.options.every((mode, index) => mode === right.options[index]);

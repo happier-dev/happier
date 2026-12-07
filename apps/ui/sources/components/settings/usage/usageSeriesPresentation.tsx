@@ -357,7 +357,10 @@ export function usageDailyBarGeometry(bucketCount: number) {
  * How a Usage chart says its values: tokens compactly, money in the lab's style, whole amounts without cents ("$12",
  * the round steps of a cost scale) and a fractional amount with them ("$4.80").
  */
-export function usageSeriesValueFormatters(metric: 'tokens' | 'cost' | 'requests', currency: string) {
+export function usageSeriesValueFormatters(metric: 'tokens' | 'cost' | 'requests', currency: string): Readonly<{
+    valueFormatter: (value: number | null) => string;
+    formattedReadings?: (value: number | null) => string;
+}> {
     if (metric !== 'cost') return { valueFormatter: formatTokenCount };
     const formattedReadings = (value: number | null) => formatUsageCost(value, currency);
     const valueFormatter = (value: number | null) => value !== null && Number.isInteger(value)

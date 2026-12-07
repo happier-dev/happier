@@ -856,6 +856,26 @@ describe('shared Usage identity and dependent coverage', () => {
             hour: 'numeric', minute: '2-digit',
         }).format(now));
     });
+    it('shows a compact Agent token total when Daily has no execution source partitions', async () => {
+        const day = 86_400_000;
+        const query = normalizeUsageQuery({ period: { startMs: 0, endMs: day * 2 }, metric: 'tokens' });
+        const tokens = { input: 1_200, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1_200 };
+        const cost = { reportedUsd: 1, estimatedUsd: 0, currency: 'USD' };
+        const facts = { eventCount: 2, tokens, cost: { ...cost, reportedUsd: 2 } };
+        const slice = resolveUsagePageAggregation({ queries: [query], accounting: [{ query, status: 'available', value: {
+            v: 1, totals: facts,
+            engineTimeline: [0, day].map(bucketStartMs => ({ bucketStartMs, bucketEndMs: bucketStartMs + day,
+                leaders: [{ key: 'codex:local', eventCount: 1, cost, tokens: { ...tokens, input: 600, total: 600 } }],
+            })),
+        } }] }, bundledUsageModelPriceCatalog).results[0]!;
+        const model: UsageWidgetBodyModel = { requestedQuery: null, shownQuery: null, slice, pending: false, error: null,
+            freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} };
+        const screen = await renderScreen(<UsageDailyWidget query={query} slice={slice} model={model}
+            serverId="home" id="usage_daily" testID="daily" />);
+        expect(screen.findByType(StackedSeriesChart).props.series).toEqual([
+            expect.objectContaining({ label: usageAgentTitle('codex'), detail: '1.2K' }),
+        ]);
+    });
     it('keeps Agent identity and execution source partitions in mounted Daily and Flow charts', async () => {
         const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 86_400_000 }, metric: 'tokens' });
         const tokens = { input: 10, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 10 };

@@ -119,7 +119,7 @@ export function WidgetSheetShell(props: Readonly<{
     onRequestClose: () => void;
     testID: string;
     children: React.ReactNode;
-}>): React.ReactElement {
+}>): React.ReactElement | null {
     const insets = useChromeSafeAreaInsets();
     const { height: windowHeight } = useWindowDimensions();
     const layerPortal = useLayerOverlayPortal();
