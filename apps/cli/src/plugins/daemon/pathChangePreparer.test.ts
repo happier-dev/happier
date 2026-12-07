@@ -3095,7 +3095,7 @@ await runPluginAuthorMaterializationChild();
       .plugins['acme.descriptor']?.state.enabled).toBe(false);
   });
 
-  it('reuses source trust for narrowed development grants but reviews wider authority', async () => {
+  it('reviews changed development grants and reuses an equivalent approved scope', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-plugin-home-'));
     roots.push(happyHomeDir);
     const pluginRoot = await createDescriptorPlugin({
@@ -3129,8 +3129,6 @@ await runPluginAuthorMaterializationChild();
       }>;
       optional: unknown[];
     };
-    // Dropping an origin reaches nowhere the approved grant could not, so the
-    // incumbent authority carries the replacement without a new decision.
     hostAccess.required[0]!.scope.targets = [{
       kind: 'fixedOrigin',
       origin: 'https://api.example.test',
@@ -3142,12 +3140,31 @@ await runPluginAuthorMaterializationChild();
       '',
     ].join('\n'), 'utf8');
 
+    const narrowed = await service.requestPluginChange({
+      kind: 'development',
+      sourceRootPath: pluginRoot,
+    });
+    expect(narrowed).toMatchObject({
+      kind: 'reviewRequired', reviewKind: 'installation',
+      reason: 'authorityExpansion', authorityExpansion: ['requiredHostAccess'],
+    });
+    if (narrowed.kind !== 'reviewRequired') throw new Error('Expected scope review');
+    await expect(service.decidePluginChange({
+      pendingChangeId: narrowed.pendingChangeId,
+      decision: 'installAndTrust',
+    })).resolves.toMatchObject({ kind: 'committed', pluginId: 'acme.descriptor' });
+
+    await writeFile(join(pluginRoot, 'src', 'index.ts'), [
+      `export const manifest = ${JSON.stringify(manifest)};`,
+      'export async function activate(): Promise<void> {}',
+      '',
+    ].join('\n'), 'utf8');
     await expect(service.requestPluginChange({
       kind: 'development',
       sourceRootPath: pluginRoot,
     })).resolves.toMatchObject({ kind: 'committed', pluginId: 'acme.descriptor' });
 
-    // Re-adding the dropped origin widens the incumbent's current grant.
+    // Re-adding the dropped origin changes the approved scope.
     hostAccess.required[0]!.scope.targets = [
       { kind: 'fixedOrigin', origin: 'https://api.example.test' },
       { kind: 'fixedOrigin', origin: 'https://secondary.example.test' },

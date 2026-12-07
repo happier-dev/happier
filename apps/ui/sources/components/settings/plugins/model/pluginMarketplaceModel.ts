@@ -1,6 +1,8 @@
 import { z } from 'zod/mini';
 import type { MachineAuthorityPresentationV1 } from '@happier-dev/protocol';
-import { presentPluginInstallationReviewAuthority } from './pluginInstallationReviewFacts';
+import { presentMachineAuthorityV1 } from '@happier-dev/protocol/machines/machineAuthorityV1';
+import type { PluginContentNotImportedV1 } from '@happier-dev/protocol/plugins/source-spec';
+import type { RegistryVendorPluginSummaryV1 } from '@happier-dev/protocol/registries';
 import type { DaemonMergedProjectionPhase } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import type { useMachineCapabilitiesCache } from '@/hooks/server/useMachineCapabilitiesCache';
 import type { StatusPillVariant } from '@/components/ui/status/StatusPill';
@@ -358,7 +360,7 @@ function projectPendingInstallationReview(change: Extract<PluginChangePendingRev
         currentVersion: change.currentVersion,
         authorityExpansion: change.authorityExpansion,
         review: change.review,
-        authority: presentPluginInstallationReviewAuthority(change.review),
+        authority: presentMachineAuthorityV1({ observation: change.review.daemonRights?.observation, freshness: 'stale' }),
     };
 }
 
@@ -998,4 +1000,26 @@ function readDevelopmentDiagnosticCopy(
     if (diagnostic?.code === 'plugin_manifest_missing') return t('settingsPlugins.developmentDiagnostic.manifestMissing');
     if (diagnostic?.code === 'plugin_dev_project_missing') return t('settingsPlugins.developmentDiagnostic.projectMissing');
     return diagnostic?.message ?? null;
+}
+
+export function describePluginContentOmissions(omissions: Partial<PluginContentNotImportedV1> | undefined): string[] {
+  if (!omissions) return [];
+  return [
+    ...(omissions.hooks ? [t('settingsPlugins.gitInstall.omittedHooks', { count: omissions.hooks })] : []),
+    ...(omissions.commands ? [t('settingsPlugins.gitInstall.omittedCommands', { count: omissions.commands })] : []),
+    ...(omissions.agents ? [t('settingsPlugins.gitInstall.omittedAgents', { count: omissions.agents })] : []),
+    ...(omissions.mcpServers ? [t('settingsPlugins.gitInstall.omittedMcp', { count: omissions.mcpServers })] : []),
+    ...(omissions.other ?? []),
+  ];
+}
+
+/** What a vendor package contains ("8 skills", "1 MCP server"), in the catalog's own counts; absent counts stay unknown. */
+export function describePluginContentCounts(counts: RegistryVendorPluginSummaryV1['contentCounts']): string[] {
+  if (!counts) return [];
+  return [
+    ...(counts.skills ? [t('settingsPlugins.surfaces.countSkills', { count: counts.skills })] : []),
+    ...(counts.commands ? [t('settingsPlugins.surfaces.countCommands', { count: counts.commands })] : []),
+    ...(counts.agents ? [t('settingsPlugins.surfaces.countAgents', { count: counts.agents })] : []),
+    ...(counts.mcpServers ? [t('settingsPlugins.surfaces.countMcpServers', { count: counts.mcpServers })] : []),
+  ];
 }

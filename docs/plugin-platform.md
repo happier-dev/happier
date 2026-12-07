@@ -14169,9 +14169,10 @@ installation review owns approval of the evaluated candidate and its declared
 access; there is no separate permission to evaluate trusted plugin code.
 Development replacements compare authority against the incumbent's accepted
 manifest and optional grants, including an admitted bundled incumbent with no
-persisted installation. Equal or narrower authority needs no new review;
-expanded authority follows the shared Account update-review policy. Code bytes
-and source custody do not themselves expand authority. A later same-root source
+persisted installation. A new or changed granted scope follows the shared
+Account update-review policy. Equivalent scopes carry forward, and removed
+declarations drop their grants. Code bytes and source custody do not themselves
+change granted scope. A later same-root source
 observation needing no new grant automatically cancels its obsolete development
 review and releases pending custody; an enclosing Action's explicit approval
 remains required. A registry change during development preparation refuses that
@@ -14523,8 +14524,8 @@ For a person's own first install from a Store or Settings listing, pressing
 bound to the selected listing, Account, and Machine. For npm listings the input
 includes the exact version. The daemon applies the evaluated
 candidate through the installation CAS and records its approved manifest and
-trust in the installation state. Scope-widening installed updates still present
-their new authority for confirmation. Other callers that require approval use
+trust in the installation state. With confirmation enabled, installed updates
+present new or changed granted scopes for review. Other callers that require approval use
 the ordinary `ApprovalRequestV2` Artifact and Inbox presentation. The public
 `approval.request.decide` Action accepts the approval Artifact ID and the daemon
 retains candidate custody through the decision.

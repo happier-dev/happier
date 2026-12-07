@@ -11,8 +11,7 @@ import { t } from '@/text';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
 import { pluginListingAdds } from '../model/pluginContributionKindLabel';
-import { browseCategoryTitle } from '../model/pluginMarketplaceModel';
-import { describePluginContentCounts, describePluginContentOmissions } from '../model/pluginInstallationReviewFacts';
+import { browseCategoryTitle, describePluginContentCounts, describePluginContentOmissions } from '../model/pluginMarketplaceModel';
 import type { PluginMarketplaceCatalogEntry } from '../readPluginMarketplaceCatalog';
 import { BrowserExtensionListingFacts, type BrowserExtensionListingFactsProps } from './BrowserExtensionListingFacts';
 

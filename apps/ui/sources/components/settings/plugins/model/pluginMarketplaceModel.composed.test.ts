@@ -6,7 +6,6 @@ import { PluginInstallationReviewSchema } from '@happier-dev/protocol/marketplac
 import { BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION } from '@/agents/registry/generatedBundledPluginEntries';
 import { createPluginInstallationReviewFixture } from '@happier-dev/protocol/testing/pluginInstallationReviewFixture';
 import { resolvePluginLocalizedText } from '@/sync/domains/plugins/ui/i18n';
-import { presentPluginInstallationReviewAuthority } from './pluginInstallationReviewFacts';
 import { resolvePluginDetailFacts } from '../detail/PluginDetailHeader';
 
 import {
@@ -127,7 +126,7 @@ const installed: InstalledPluginEntry = {
 };
 
 describe('selected plugin truth read lifecycle', () => {
-  it('keeps captured daemon power last-known at both the review model and dialog facts boundaries', () => {
+  it('keeps captured daemon power last-known in a retained review', () => {
     const review = PluginInstallationReviewSchema.parse({ ...completeReview, daemonRights: {
       freshness: 'current', observation: {
         version: 1, observedAt: 1, daemonUid: 0, daemonUsername: 'root', daemonIdentity: 'root',
@@ -142,7 +141,6 @@ describe('selected plugin truth read lifecycle', () => {
     const expected = { hostAuthority: 'unknown', lastKnownHostAuthority: 'administrator', freshness: 'stale',
       tailscaledOperator: { authorization: 'allowed', currentAuthorization: 'unknown', freshness: 'stale' } };
     expect(parsed?.authority).toMatchObject(expected);
-    expect(presentPluginInstallationReviewAuthority(review)).toMatchObject(expected);
   });
 
   it('keeps an online target unresolved until its fresh execution target exists', () => {

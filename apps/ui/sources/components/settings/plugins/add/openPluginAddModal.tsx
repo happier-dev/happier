@@ -19,10 +19,9 @@ import { t } from '@/text';
 
 import { PluginMark } from '../PluginMark';
 import { PluginListingAddsSection, PluginListingFacts } from '../listing/PluginListingFacts';
-import { catalogReviewStatusLabel } from '../model/pluginMarketplaceModel';
+import { catalogReviewStatusLabel, describePluginContentCounts, describePluginContentOmissions } from '../model/pluginMarketplaceModel';
 import { buildPluginListingRoute, type PluginListingRouteParams, type PluginsSurfaceHost } from '../model/pluginsSurfaceRoutes';
 import { usePluginCatalogWithSources } from '../model/usePluginCatalog';
-import { describePluginContentCounts, describePluginContentOmissions } from '../model/pluginInstallationReviewFacts';
 import type { PluginGitSourcePreviewResult } from '../model/usePluginSettingsScreenState';
 import type { PluginMarketplaceCatalogEntry } from '../readPluginMarketplaceCatalog';
 

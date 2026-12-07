@@ -145,7 +145,7 @@ function interceptorManifest(requestInterceptors: readonly Readonly<Record<strin
 }
 
 describe('Connected Accounts plugin update review policy', () => {
-  it('treats kind order as canonical and reopens review only for a selected materialization expansion', () => {
+  it('treats kind order as canonical and reopens review for a selected materialization change', () => {
     const current = manifest(['environment', 'files']);
     const granted = [upstreamSelection(['environment', 'files'])];
 
@@ -158,12 +158,12 @@ describe('Connected Accounts plugin update review policy', () => {
       current,
       manifest(['environment']),
       granted,
-    )).toBe(false);
+    )).toBe(true);
     expect(hasPluginAuthorityExpansion(
       current,
       manifest(),
       granted,
-    )).toBe(false);
+    )).toBe(true);
     expect(hasPluginAuthorityExpansion(
       manifest(['environment']),
       current,
@@ -183,7 +183,7 @@ describe('Connected Accounts plugin update review policy', () => {
     )).toBe(false);
   });
 
-  it('carries an optional selection forward only while the declaration stays inside it', () => {
+  it('carries an optional selection forward only while the declared scope matches it', () => {
     const selection = upstreamSelection(['environment']);
 
     expect(preserveValidPluginOptionalSelections(
@@ -200,7 +200,7 @@ describe('Connected Accounts plugin update review policy', () => {
       'acme.consumer',
       manifest(),
       [selection],
-    )).toEqual([upstreamSelection()]);
+    )).toBeNull();
     expect(preserveValidPluginOptionalSelections(
       'acme.consumer',
       manifest(['environment'], {
@@ -219,7 +219,7 @@ describe('Connected Accounts plugin update review policy', () => {
     )).toBeNull();
   });
 
-  it('classifies generated Agent purpose materialization expansion in one direction', () => {
+  it('requires review for a changed Agent purpose materialization declaration', () => {
     const current = agentManifest(['environment', 'files']);
 
     expect(hasPluginAuthorityExpansion(
@@ -231,12 +231,12 @@ describe('Connected Accounts plugin update review policy', () => {
       current,
       agentManifest(['environment']),
       [],
-    )).toBe(false);
+    )).toBe(true);
     expect(hasPluginAuthorityExpansion(
       current,
       agentManifest(),
       [],
-    )).toBe(false);
+    )).toBe(true);
     expect(hasPluginAuthorityExpansion(
       agentManifest(['environment']),
       current,
@@ -302,7 +302,7 @@ describe('Connected Accounts plugin update review policy', () => {
 
     expect(hasPluginAuthorityExpansion(defaultIntent, defaultIntent, [])).toBe(false);
     expect(hasPluginAuthorityExpansion(defaultIntent, privateIntent, [])).toBe(true);
-    expect(hasPluginAuthorityExpansion(privateIntent, defaultIntent, [])).toBe(false);
+    expect(hasPluginAuthorityExpansion(privateIntent, defaultIntent, [])).toBe(true);
   });
 
   it('requires review when an existing request interceptor widens its declared policy', () => {
@@ -319,6 +319,6 @@ describe('Connected Accounts plugin update review policy', () => {
 
     expect(hasPluginAuthorityExpansion(current, current, [])).toBe(false);
     expect(hasPluginAuthorityExpansion(current, widened, [])).toBe(true);
-    expect(hasPluginAuthorityExpansion(widened, current, [])).toBe(false);
+    expect(hasPluginAuthorityExpansion(widened, current, [])).toBe(true);
   });
 });

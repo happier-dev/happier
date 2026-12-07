@@ -27,7 +27,6 @@ import { SurfaceFreshnessLine, SurfaceFreshnessOnSheetProvider } from '@/compone
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { IconButton } from '@/components/ui/buttons/IconButton';
-import { describePluginContentCounts } from './model/pluginInstallationReviewFacts';
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
@@ -73,6 +72,7 @@ import {
     type DevelopmentPluginEntry,
     type InstalledPluginEntry,
     type PendingPluginChangeListing,
+    describePluginContentCounts,
 } from './model/pluginMarketplaceModel';
 import type { DevelopmentStartUnavailableReason } from './development/developmentStartAvailability';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';

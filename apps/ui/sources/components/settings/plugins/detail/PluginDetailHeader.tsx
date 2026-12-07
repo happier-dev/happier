@@ -9,7 +9,7 @@ import { PageHeaderMenu, PageHeaderStateSwitch, type PageHeaderMenuAction } from
 import { t } from '@/text';
 
 import type { InstalledPluginEntry } from '../model/pluginMarketplaceModel';
-import { describePluginContentOmissions } from '../model/pluginInstallationReviewFacts';
+import { describePluginContentOmissions } from '../model/pluginMarketplaceModel';
 import { PluginMark } from '../PluginMark';
 
 function resolveTrustPolicyLabel(trustPolicy: string | null | undefined): string {

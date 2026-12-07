@@ -14,6 +14,10 @@ Each request contains:
 - `reason`: user-readable justification;
 - `scope`: the strict, capability-specific description of intended access.
 
+With the Account’s update policy set to confirm permission changes, updates
+ask for approval when a required scope or a selected optional scope changes.
+Equivalent scopes carry forward. Removing a request drops its grant.
+
 ## Not every declaration is a gate
 
 In unreleased 0.3 development source, host-access declarations remain accepted

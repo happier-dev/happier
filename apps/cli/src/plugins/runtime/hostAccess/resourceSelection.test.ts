@@ -4,7 +4,7 @@ import { createDefaultPluginAccessScopeRegistry } from '@/plugins/store/install/
 import { isPluginHostAccessRequestAuthorizedBySelection } from './resourceSelection';
 
 describe('isPluginHostAccessRequestAuthorizedBySelection', () => {
-    it('authorizes a current declaration contained in the selected scope, and nothing wider or foreign', () => {
+    it('refuses a changed or foreign Connected Account declaration', () => {
         const registry = createDefaultPluginAccessScopeRegistry();
         const selection = registry.createSelection({
             pluginId: 'acme.plugin',
@@ -32,7 +32,7 @@ describe('isPluginHostAccessRequestAuthorizedBySelection', () => {
             },
             required: false,
             optionalAccess: [selection],
-        })).toBe(true);
+        })).toBe(false);
 
         const widerRequest = {
             id: 'account',
@@ -64,7 +64,7 @@ describe('isPluginHostAccessRequestAuthorizedBySelection', () => {
         })).toBe(false);
     });
 
-    it('authorizes an MCP declaration covered by its selection and refuses one that reaches further', () => {
+    it('authorizes an unchanged MCP selection and refuses a changed scope', () => {
         const registry = createDefaultPluginAccessScopeRegistry();
         const request = {
             id: 'tools',
@@ -105,7 +105,7 @@ describe('isPluginHostAccessRequestAuthorizedBySelection', () => {
             request,
             required: false,
             optionalAccess: [staleBroaderSelection],
-        })).toBe(true);
+        })).toBe(false);
         expect(isPluginHostAccessRequestAuthorizedBySelection({
             pluginId: 'acme.plugin',
             request: { ...request, scope: { ...request.scope, operations: ['listTools', 'callTools'] } },

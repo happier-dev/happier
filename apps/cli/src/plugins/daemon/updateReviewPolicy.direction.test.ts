@@ -184,7 +184,7 @@ function rawCredentialManifest(options: Readonly<{
   return result.manifest;
 }
 
-describe('hasPluginAuthorityExpansion is directional', () => {
+describe('plugin update scope changes', () => {
   it('does not reopen review for disclosure copy that grants no new authority', () => {
     const previous = networkManifest({ origins: ['https://api.example.test'] });
     const reworded = networkManifest({
@@ -220,7 +220,7 @@ describe('hasPluginAuthorityExpansion is directional', () => {
     )).toBe(true);
   });
 
-  it('does not reopen review for a removed or narrowed required host-access declaration', () => {
+  it('reopens review for a narrowed required scope while a removed declaration needs no review', () => {
     const previous = networkManifest({
       origins: ['https://api.example.test', 'https://accounts.example.test'],
     });
@@ -229,7 +229,7 @@ describe('hasPluginAuthorityExpansion is directional', () => {
       previous,
       networkManifest({ origins: ['https://api.example.test'] }),
       [],
-    )).toBe(false);
+    )).toBe(true);
     expect(hasPluginAuthorityExpansion(
       previous,
       networkManifest({ origins: ['https://api.example.test'], omitRequired: true }),
@@ -242,7 +242,7 @@ describe('hasPluginAuthorityExpansion is directional', () => {
         methods: ['GET'],
       }),
       [],
-    )).toBe(false);
+    )).toBe(true);
   });
 
   it('does not reopen review for an added or widened optional declaration the user never selected', () => {
@@ -270,28 +270,28 @@ describe('hasPluginAuthorityExpansion is directional', () => {
     )).toBe(true);
   });
 
-  it('does not reopen review when a selected optional declaration narrows inside the granted scope', () => {
+  it('reopens review when a selected optional declaration narrows', () => {
     const selections = [sessionsSelection(['read', 'write'])];
 
     expect(hasPluginAuthorityExpansion(
       sessionsOptionalManifest(['read', 'write']),
       sessionsOptionalManifest(['read']),
       selections,
-    )).toBe(false);
+    )).toBe(true);
   });
 
-  it('reopens review only when Connected Account purpose authority expands', () => {
+  it('reopens review when Connected Account purpose authority changes', () => {
     const wide = agentPurposeManifest(['environment', 'files']);
     const narrow = agentPurposeManifest(['environment']);
 
     expect(hasPluginAuthorityExpansion(narrow, wide, [])).toBe(true);
-    expect(hasPluginAuthorityExpansion(wide, narrow, [])).toBe(false);
-    expect(hasPluginAuthorityExpansion(wide, agentPurposeManifest(), [])).toBe(false);
+    expect(hasPluginAuthorityExpansion(wide, narrow, [])).toBe(true);
+    expect(hasPluginAuthorityExpansion(wide, agentPurposeManifest(), [])).toBe(true);
     expect(hasPluginAuthorityExpansion(narrow, agentPurposeManifest(['environment'], true), []))
       .toBe(true);
   });
 
-  it('reopens review only when request-interceptor reach expands', () => {
+  it('reopens review when request-interceptor reach changes', () => {
     const previous = interceptorManifest({
       origins: ['https://api.example.test', 'https://accounts.example.test'],
       methods: ['GET', 'POST'],
@@ -302,7 +302,7 @@ describe('hasPluginAuthorityExpansion is directional', () => {
       previous,
       interceptorManifest({ origins: ['https://api.example.test'], methods: ['GET'], priority: 20 }),
       [],
-    )).toBe(false);
+    )).toBe(true);
     expect(hasPluginAuthorityExpansion(
       previous,
       interceptorManifest({
@@ -331,14 +331,14 @@ describe('hasPluginAuthorityExpansion is directional', () => {
     )).toBe(false);
   });
 
-  it('reopens review only when raw-credential reach expands', () => {
+  it('reopens review when raw-credential reach changes', () => {
     const previous = rawCredentialManifest();
 
     expect(hasPluginAuthorityExpansion(
       previous,
       rawCredentialManifest({ headerNames: ['authorization'], secretKinds: ['apiKey'] }),
       [],
-    )).toBe(false);
+    )).toBe(true);
     expect(hasPluginAuthorityExpansion(
       previous,
       rawCredentialManifest({ slotTitle: 'Voice credential (v2)' }),
@@ -357,15 +357,15 @@ describe('hasPluginAuthorityExpansion is directional', () => {
   });
 });
 
-describe('preserveValidPluginOptionalSelections follows a narrowed declaration', () => {
-  it('keeps the granted selection narrowed to the current declaration', () => {
+describe('preserveValidPluginOptionalSelections requires an unchanged grant', () => {
+  it('refuses to carry a stale selection to a narrower declaration', () => {
     const preserved = preserveValidPluginOptionalSelections(
       PLUGIN_ID,
       sessionsOptionalManifest(['read']),
       [sessionsSelection(['read', 'write'])],
     );
 
-    expect(preserved).toEqual([sessionsSelection(['read'])]);
+    expect(preserved).toBeNull();
   });
 
   it('refuses a selection the current declaration widens beyond', () => {
@@ -417,7 +417,7 @@ describe('evaluatePluginAuthorityReview applies the user update review mode', ()
     })).toEqual({ requiresReview: false, authorityExpansion: [], preservedOptionalAccess: [] });
   });
 
-  it('keeps each still-valid optional grant and drops only the widened one in auto-apply mode', () => {
+  it('keeps each still-valid optional grant and drops changed grants in auto-apply mode', () => {
     expect(evaluatePluginAuthorityReview({
       previous: sessionsOptionalManifest(['read']),
       candidate: sessionsOptionalManifest(['read', 'write']),
@@ -429,7 +429,7 @@ describe('evaluatePluginAuthorityReview applies the user update review mode', ()
       candidate: sessionsOptionalManifest(['read']),
       selectedOptionalAccess: [sessionsSelection(['read', 'write'])],
       readAccountSettings: () => ({ pluginUpdateReviewModeV1: 'autoApply' }),
-    })).toMatchObject({ requiresReview: false, preservedOptionalAccess: [sessionsSelection(['read'])] });
+    })).toMatchObject({ requiresReview: false, preservedOptionalAccess: [] });
   });
 
 });
