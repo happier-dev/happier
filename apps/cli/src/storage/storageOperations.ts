@@ -179,10 +179,14 @@ export function createStorageOperations(input: Readonly<{
         }
         return trash;
     }
-    async function resolveRef(ref: StorageItemRefV1, actor: StorageOperationActor, snapshot?: Awaited<ReturnType<typeof protectionSnapshot>>) {
-        await assertActor(actor);
-            let discovered = snapshot?.discovered ?? await catalog.discover([ref.path]);
-        await assertActor(actor);
+    async function resolveRef(ref: StorageItemRefV1, actor: StorageOperationActor, snapshot?: Awaited<ReturnType<typeof protectionSnapshot>>,
+        actorVerified = false) {
+        if (!actorVerified) await assertActor(actor);
+        let discovered = snapshot?.discovered;
+        if (!discovered) {
+            discovered = await catalog.discover([ref.path]);
+            await assertActor(actor);
+        }
         if (actor.sessionIds !== undefined && !discovered.some(item => item.itemId === ref.itemId && permitted(item, actor))) {
             throw Object.assign(new Error('Storage item is not owned by this Account'), { code: 'unauthorized' });
         }
@@ -235,11 +239,16 @@ export function createStorageOperations(input: Readonly<{
                 await assertActor(actor);
                 // Apply acquires one initial inventory. Later checks still inspect
                 // this target and its descendants afresh, not unrelated categories.
-                const snapshot = readSnapshot ?? await protectionSnapshot([ref.path], undefined, undefined,
-                    needsInventory ? undefined : [ref.path]);
-                needsInventory = false;
-                await assertActor(actor);
-                return { resolve: (ref: PileItemRefV1) => resolveRef(ref, actor, snapshot),
+                let snapshot = readSnapshot;
+                if (!snapshot) {
+                    snapshot = await protectionSnapshot([ref.path], undefined, undefined,
+                        needsInventory ? undefined : [ref.path]);
+                    needsInventory = false;
+                    await assertActor(actor);
+                } else {
+                    needsInventory = false;
+                }
+                return { resolve: (ref: PileItemRefV1) => resolveRef(ref, actor, snapshot, true),
                     classify: async (path: string, item: StorageCleanupItem) => classifyItem(item, path, snapshot.facts),
                     cleanupLimitation: async (path: string, items: readonly StorageCleanupItem[]) =>
                         catalog.groupedCleanupLimitation(path, snapshot.discovered) ?? await catalog.cleanupLimitation(path, items) };

@@ -30,10 +30,11 @@ export async function applyPile(input: PileApplyInput, deps: PileApplyDeps): Pro
     const acted: string[] = [];
     const completedChildren = new Set<string>();
     const reduced = minimalPileUnion(input.items, item => item.ref.path);
-    async function execute(checked: PileApplyInput['items'][number], ancestorBeforeEffect?: () => Promise<void>): Promise<boolean> {
+    async function execute(checked: PileApplyInput['items'][number], ancestorBeforeEffect?: () => Promise<void>,
+        preloadedFacts?: Awaited<ReturnType<typeof readPileFacts>>): Promise<boolean> {
         try {
-            await input.assertCurrent?.();
-            const reviewedFacts = await readPileFacts(checked.ref, deps);
+            if (!preloadedFacts) await input.assertCurrent?.();
+            const reviewedFacts = preloadedFacts ?? await readPileFacts(checked.ref, deps);
             if (reviewedFacts.classification.verdict === 'forbidden') throw new PileFactError('storage_forbidden', reviewedFacts.classification.reason);
             if (reviewedFacts.expect !== checked.expect) throw new PileFactError('changed_since_review');
             const recheck = async () => {
@@ -51,11 +52,13 @@ export async function applyPile(input: PileApplyInput, deps: PileApplyDeps): Pro
             // but their bytes and original back-references must remain inside that one payload.
             const separateChildren = reviewedFacts.item.retirementKind === 'main' || reviewedFacts.item.retirementKind === 'common'
                 ? [] : reviewedFacts.children;
+            let childAttempted = false;
             for (const child of [...separateChildren].sort((left, right) => right.ref.path.length - left.ref.path.length)) {
                 if (completedChildren.has(child.ref.itemId)) continue;
-                await recheck();
+                if (childAttempted) await recheck();
+                childAttempted = true;
                 const childFacts = await readPileFacts(child.ref, deps);
-                const completed = await execute({ ref: child.ref, expect: childFacts.expect }, async () => { await recheck(); });
+                const completed = await execute({ ref: child.ref, expect: childFacts.expect }, async () => { await recheck(); }, childFacts);
                 if (!completed) throw new PileFactError('facts_unavailable', { code: 'facts_unavailable', detail: { itemId: child.ref.itemId } });
             }
             // With no child effects there has been no wait since the admission
@@ -76,10 +79,9 @@ export async function applyPile(input: PileApplyInput, deps: PileApplyDeps): Pro
             if (input.mode === 'trash') {
                 const prepared = await deps.trashStore.prepare({ path: facts.ref.path, batchId: result.batchId, title: facts.item.title,
                     categoryId: facts.item.categoryId, identity: facts.identity, size, movedBy: input.actor, ownerData: adapter.ownerData,
-                    restorable: adapter.restorable, payloadIdentityLeaf: adapter.payloadIdentityLeaf, assertCurrentAuthority: input.assertCurrent });
+                    restorable: adapter.restorable, payloadIdentityLeaf: adapter.payloadIdentityLeaf });
                 const entry = await prepared.commit(async ({ payloadPath, beforeEffect: trashBeforeEffect }) => {
                     const composedBeforeEffect = async () => { await trashBeforeEffect?.(); await beforeEffect(); };
-                    await input.assertCurrent?.();
                     await adapter.retire({ payloadPath, beforeEffect: composedBeforeEffect, removalContext: input.removalContext });
                 });
                 movedEntries.push({ entryId: entry.entryId, itemId: checked.ref.itemId, payloadPath: prepared.payloadPath,
@@ -87,7 +89,7 @@ export async function applyPile(input: PileApplyInput, deps: PileApplyDeps): Pro
                 result.inTrashBytes += entry.size.allocatedBytes;
                 result.outcomes.push({ itemId: checked.ref.itemId, status: 'moved' });
             } else {
-                await input.assertCurrent?.(); await adapter.discard({ beforeEffect, removalContext: input.removalContext });
+                await adapter.discard({ beforeEffect, removalContext: input.removalContext });
                 try { await readStoragePathIdentity(facts.ref.path); throw new Error('Storage owner left the removed path behind'); }
                 catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
                 result.freedBytes += measured.totalExclusiveBytes;

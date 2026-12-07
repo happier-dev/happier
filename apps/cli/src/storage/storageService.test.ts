@@ -2155,4 +2155,48 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             expect(await changed).toMatchObject({ changed: true, summary: { categories: [], revision: expect.any(Number) } });
         } finally { routes.dispose(); }
     });
+
+    it('deduplicates back-to-back assertActor calls in freshFacts and resolveRef during itemsCheck and trashMove', async () => {
+        const home = join(scratch, 'actor-count-home');
+        const server = join(home, 'servers', 'home');
+        const cache = join(home, 'cache', 'demo-cache');
+        await mkdir(server, { recursive: true });
+        await mkdir(cache, { recursive: true });
+        await writeFile(join(cache, 'payload'), Buffer.alloc(4096, 2));
+        const sampler = createMachineVitalsSampler({ readers: { read: async () => ({ state: 'unavailable', reason: 'helper_missing' }) },
+            historyStore: await createMinuteHistoryStore({ directory: join(server, 'history') }) });
+        const resourceSummary = createMachineResourceSummary({ sampler, readNearlyFull: () => null, onError: error => { throw error; } });
+        const activityLog = await createActivityLog({ activeServerDir: server, resourceSummary });
+        let assertCurrentCalls = 0;
+        const actor = {
+            accountId: 'owner', kind: 'person' as const, custodianAccountId: 'owner',
+            assertCurrent: async () => { assertCurrentCalls++; },
+            assertCurrentAuthority: async () => {},
+        };
+        const service = createStorageService({
+            resourcesPolicy: await createStoragePolicyFixture(),
+            catalog: { happyHomeDir: home, activeServerDir: server, tempRoot: join(scratch, 'actor-count-absent-temp'),
+                readProjects: () => ({ status: 'ready', projects: [] }),
+                readInUsePaths: () => ({ reliable: true, paths: [] }) },
+            activityLog, machineId: 'machine', homeDir: scratch,
+            readVolumes: () => [{ id: 'fixture', label: 'Fixture', mount: scratch, totalBytes: 1_000_000, availableBytes: 500_000 }],
+        });
+        try {
+            const cached = (await service.categoryList('caches')).items.find(item => item.path === cache)!;
+            assertCurrentCalls = 0;
+            const reviewed = await service.itemsCheck([{ itemId: cached.itemId, path: cached.path }], { actor });
+            expect(reviewed.items).toHaveLength(1);
+            // Entry + resolveRef(with snapshot) + freshFacts(with snapshot) + exit = 4 (down from 8).
+            expect(assertCurrentCalls).toBe(4);
+
+            assertCurrentCalls = 0;
+            const moved = await service.trashMove({
+                machineId: 'machine',
+                items: reviewed.items.map(item => ({ ref: item.ref, expect: item.expect })),
+            }, { actor });
+            expect(moved.outcomes).toEqual([{ itemId: cached.itemId, status: 'moved' }]);
+            // Entry + execute admission + freshFacts(2) + beforeEffect recheck + freshFacts(2) = 7 (down from 13).
+            expect(assertCurrentCalls).toBe(7);
+        } finally { service.dispose(); resourceSummary.stop(); await sampler.stop(); }
+    });
 });

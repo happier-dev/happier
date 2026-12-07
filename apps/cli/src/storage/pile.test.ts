@@ -506,4 +506,50 @@ describe.skipIf(process.platform === 'win32' && process.arch !== 'x64')('canonic
         expect(await f.trash.list({ batchId: result.batchId })).toHaveLength(1);
         expect(await readFile(join(f.grandchild, 'new'), 'utf8')).toBe('new owner data');
     });
+
+    it('reads each nested child once at admission and avoids duplicate assertCurrent checks at effect boundaries', async () => {
+        const f = await nestedFixture('nested-scan-cost');
+        const review = await reviewPile([await ref(f.parent)], f.deps);
+        const resolves = new Map<string, number>();
+        const countedDeps: PileReviewDeps = {
+            ...f.deps,
+            resolve: async reference => {
+                resolves.set(reference.itemId, (resolves.get(reference.itemId) ?? 0) + 1);
+                return f.deps.resolve(reference);
+            },
+        };
+        const result = await applyPile({ items: review.items, mode: 'trash', actor, custodianAccountId: 'owner', assertCurrentAuthority: async () => {} },
+            { ...countedDeps, trashStore: f.trash, resolveAdapter: f.adapter });
+        expect(result.outcomes).toEqual([f.grandchild, f.child, f.parent].map(itemId => ({ itemId, status: 'moved' })));
+        // Each child is read once at admission (reused by recursive execute) and once in beforeEffect recheck.
+        expect(resolves.get(f.grandchild)).toBe(2);
+        expect(resolves.get(f.child)).toBe(2);
+        // Parent is read once at admission (no redundant recheck before the first child), plus real recheck boundaries.
+        expect(resolves.get(f.parent)).toBe(6);
+
+        const single = await fixtures('single-assert-cost');
+        const trashFile = join(single.candidates, 'trash-item');
+        const deleteFile = join(single.candidates, 'delete-item');
+        await writeFile(trashFile, Buffer.alloc(4096));
+        await writeFile(deleteFile, Buffer.alloc(4096));
+        const trashReview = await reviewPile([await ref(trashFile)], single.deps);
+        let trashCurrentChecks = 0;
+        const trashResult = await applyPile({
+            items: trashReview.items, mode: 'trash', actor, custodianAccountId: 'owner',
+            assertCurrent: async () => { trashCurrentChecks++; },
+            assertCurrentAuthority: async () => {},
+        }, { ...single.deps, trashStore: single.trash, resolveAdapter: single.adapter });
+        expect(trashResult.outcomes).toEqual([{ itemId: trashFile, status: 'moved' }]);
+        expect(trashCurrentChecks).toBe(2);
+
+        const deleteReview = await reviewPile([await ref(deleteFile)], single.deps);
+        let deleteCurrentChecks = 0;
+        const deleteResult = await applyPile({
+            items: deleteReview.items, mode: 'delete', actor, custodianAccountId: 'owner',
+            assertCurrent: async () => { deleteCurrentChecks++; },
+            assertCurrentAuthority: async () => {},
+        }, { ...single.deps, trashStore: single.trash, resolveAdapter: single.adapter });
+        expect(deleteResult.outcomes).toEqual([{ itemId: deleteFile, status: 'deleted' }]);
+        expect(deleteCurrentChecks).toBe(2);
+    });
 });
