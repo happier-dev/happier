@@ -5,6 +5,7 @@ import {
     CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
     DeploymentReceiptGetResultV1Schema,
     DeploymentTargetLinkResultV1Schema,
+    computeContentPublicKeyFingerprint,
     computeExternalActionRequestEnvelopeDigestV1,
     encodeExternalActionResolvedTargetV1,
     encodePlainMachineStoredContent,
@@ -12,6 +13,7 @@ import {
     openEncryptedDataKeyEnvelopeV1,
     openSessionDataKeyBundleV0,
     sealEncryptedDataKeyEnvelopeV1,
+    sealPublicShareDataKeyV1,
     sealSessionDataKeyBundleV0,
     signExternalActionMachineRequestV1,
 } from '@happier-dev/protocol';
@@ -51,6 +53,7 @@ import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
+import { registerArtifactSignedInLinkRoutes } from '@/app/api/routes/share/registerArtifactSignedInLinkRoutes';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import {
     listDeploymentEnvironmentsInTx,
@@ -156,6 +159,7 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
         });
         return {
             id: artifact.id,
+            dataKey,
             document,
             ref: { contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 },
         };
@@ -2237,6 +2241,218 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
                 // The member-minted grant must neither land nor admit the outside person to the database.
                 expect({ status: minted.statusCode, outsider: await attempt(outsider, machine.id, 'action.invoke', read) })
                     .toMatchObject({ status: 403, outsider: { admitted: false } });
+            });
+        });
+
+        it('refuses kind-laundering a Link Artifact through a signed-in link (F1) while allowing unclassified row labelling', async () => {
+            const owner = await e2eeAccount();
+            const member = await e2eeAccount();
+            const outsider = await e2eeAccount();
+            const ownerTeam = await db.team.create({ data: { name: 'F1 Launder Owners' } });
+            await db.teamMembership.createMany({ data: [
+                { teamId: ownerTeam.id, accountId: owner.id, role: 'owner' },
+                { teamId: ownerTeam.id, accountId: member.id, role: 'member' },
+            ] });
+            const machine = await createMachine(owner.id, `inst-f1-launder-${crypto.randomUUID()}`, ownerTeam.id);
+            const sourceId = crypto.randomUUID();
+            await db.projectSource.create({ data: { id: sourceId, name: 'f1-launder', owner: { kind: 'team', teamId: ownerTeam.id },
+                attachments: [], audience: [], revision: 1, createdByAccountId: owner.id } });
+            // Member is the Link Artifact author (e.g. demoted Team admin or former personal owner),
+            // yet does not manage the Environment now.
+            const primary = await seedDeployedEnvironment({ owner: member, teamId: ownerTeam.id, sourceId, machine, label: 'launder' });
+            const loaded = await inTx(tx => readDeploymentEnvironmentInTx(tx, member.id, { serverId, environmentId: primary.environmentId }));
+            expect(loaded.ok && loaded.environment.capabilities.manage).toBeFalsy();
+            const read = dbRead(primary, primary.receipt.id, primary.link.id);
+
+            await withAuthenticatedTestApp(app => {
+                artifactsRoutes(app);
+                registerArtifactSignedInLinkRoutes(app);
+                registerDeploymentRoutes(app);
+            }, async app => {
+                // Step 0: direct Link grant write is refused by B32.
+                const directGrant = await app.inject({
+                    method: 'PUT',
+                    url: `/v1/artifacts/${primary.linkContent.id}/access/grants`,
+                    headers: { 'x-test-user-id': member.id, ...protocolHeaders },
+                    payload: { artifactId: primary.linkContent.id, principal: { kind: 'account', accountId: outsider.id }, accessLevel: 'view' },
+                });
+                expect(directGrant.statusCode, directGrant.body).toBe(403);
+
+                // Step 1: attempt to flip the Link Artifact's stored kind to an unlisted kind hint.
+                const flipOut = await app.inject({
+                    method: 'POST',
+                    url: `/v1/artifacts/${primary.linkContent.id}`,
+                    headers: { 'x-test-user-id': member.id, ...protocolHeaders },
+                    payload: { kind: 'v1:other:unlisted-hint.v1', expectedHeaderVersion: 1 },
+                });
+
+                // Step 2: attempt to mint a signed-in link on the Link Artifact.
+                const lookupId = `f1-lookup-${crypto.randomUUID()}`;
+                const mintLink = await app.inject({
+                    method: 'POST',
+                    url: '/v1/artifact-signed-in-links',
+                    headers: { 'x-test-user-id': member.id, ...protocolHeaders },
+                    payload: {
+                        artifactId: primary.linkContent.id,
+                        lookupId,
+                        encryptedDataKey: sealPublicShareDataKeyV1({
+                            dataKey: primary.linkContent.dataKey,
+                            secret: 'A'.repeat(43),
+                            randomBytes: tweetnacl.randomBytes,
+                        }),
+                    },
+                });
+
+                // Step 3: outsider attempts to join the signed-in link.
+                const outsiderJoin = await app.inject({
+                    method: 'POST',
+                    url: `/v1/artifact-signed-in-links/${lookupId}/join`,
+                    headers: { 'x-test-user-id': outsider.id, ...protocolHeaders },
+                    payload: {
+                        keyEnvelope: {
+                            recipientAccountId: outsider.id,
+                            encryptedDataKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                                dataKey: primary.linkContent.dataKey,
+                                recipientPublicKey: outsider.publicKey,
+                                randomBytes: tweetnacl.randomBytes,
+                            })),
+                            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(outsider.publicKey),
+                        },
+                    },
+                });
+
+                // Step 4: author revokes any signed-in link.
+                await app.inject({
+                    method: 'DELETE',
+                    url: `/v1/artifact-signed-in-links/${primary.linkContent.id}`,
+                    headers: { 'x-test-user-id': member.id, ...protocolHeaders },
+                });
+
+                // Step 5: author attempts to flip the kind back to the Link stored kind.
+                await app.inject({
+                    method: 'POST',
+                    url: `/v1/artifacts/${primary.linkContent.id}`,
+                    headers: { 'x-test-user-id': member.id, ...protocolHeaders },
+                    payload: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, expectedHeaderVersion: 1 },
+                });
+
+                // Step 6: outsider must NOT be admitted and must hold NO ArtifactGrant on the Link Artifact;
+                // the kind flip itself must have been refused.
+                expect({
+                    flipOutStatus: flipOut.statusCode,
+                    mintLinkStatus: mintLink.statusCode,
+                    outsiderJoinStatus: outsiderJoin.statusCode,
+                    outsiderGrantCount: await db.artifactGrant.count({
+                        where: { artifactId: primary.linkContent.id, principalKind: 'account', accountId: outsider.id },
+                    }),
+                    outsiderAdmission: await attempt(outsider, machine.id, 'action.invoke', read),
+                }).toMatchObject({
+                    flipOutStatus: 400,
+                    mintLinkStatus: 400,
+                    outsiderJoinStatus: 404,
+                    outsiderGrantCount: 0,
+                    outsiderAdmission: { admitted: false },
+                });
+
+                // Labelling an unclassified (kind: null) Artifact as a deployment Artifact kind stays allowed.
+                const unclassifiedKey = tweetnacl.randomBytes(32);
+                const unclassified = await db.artifact.create({
+                    data: {
+                        id: crypto.randomUUID(),
+                        accountId: owner.id,
+                        kind: null,
+                        header: new Uint8Array(await sealSessionDataKeyBundleV0({ v: 1 }, unclassifiedKey)),
+                        body: new Uint8Array(await sealSessionDataKeyBundleV0({ v: 1 }, unclassifiedKey)),
+                        dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+                            dataKey: unclassifiedKey,
+                            recipientPublicKey: owner.publicKey,
+                            randomBytes: tweetnacl.randomBytes,
+                        })),
+                        headerVersion: 1,
+                        bodyVersion: 1,
+                    },
+                });
+                const labelled = await app.inject({
+                    method: 'POST',
+                    url: `/v1/artifacts/${unclassified.id}`,
+                    headers: { 'x-test-user-id': owner.id, ...protocolHeaders },
+                    payload: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, expectedHeaderVersion: 1 },
+                });
+                expect(labelled.statusCode, labelled.body).toBe(200);
+                expect((await db.artifact.findUniqueOrThrow({ where: { id: unclassified.id }, select: { kind: true } })).kind)
+                    .toBe(DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1);
+            });
+        });
+
+        it('threads request credential context into Link grant set/remove under a restricted Team sign-in policy (F3)', async () => {
+            const owner = await e2eeAccount();
+            const guest = await e2eeAccount();
+            const ownerTeam = await db.team.create({
+                data: {
+                    name: 'F3 Restricted Policy Owners',
+                    authenticationPolicy: { v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'key_challenge' }] },
+                },
+            });
+            await db.teamMembership.create({ data: { teamId: ownerTeam.id, accountId: owner.id, role: 'owner' } });
+            const guestTeam = await db.team.create({ data: { name: 'F3 Policy Guests' } });
+            await db.teamMembership.createMany({ data: [
+                { teamId: guestTeam.id, accountId: owner.id, role: 'owner' },
+                { teamId: guestTeam.id, accountId: guest.id, role: 'member' },
+            ] });
+            const machine = await createMachine(owner.id, `inst-f3-policy-${crypto.randomUUID()}`, ownerTeam.id);
+            const sourceId = crypto.randomUUID();
+            await db.projectSource.create({ data: { id: sourceId, name: 'f3-policy', owner: { kind: 'team', teamId: ownerTeam.id },
+                attachments: [], audience: [], revision: 1, createdByAccountId: owner.id } });
+            const primary = await seedDeployedEnvironment({ owner, teamId: ownerTeam.id, sourceId, machine, label: 'f3-policy' });
+
+            const qualifiedHeaders = {
+                'x-test-user-id': owner.id,
+                'x-test-authentication-evidence': JSON.stringify([{ kind: 'home_method', methodId: 'key_challenge', verifiedAtMs: Date.now() }]),
+                ...protocolHeaders,
+            };
+            const unqualifiedHeaders = {
+                'x-test-user-id': owner.id,
+                ...protocolHeaders,
+            };
+
+            await withAuthenticatedTestApp(app => {
+                artifactsRoutes(app);
+            }, async app => {
+                // Without matching Team sign-in evidence, set is refused.
+                const refusedSet = await app.inject({
+                    method: 'PUT',
+                    url: `/v1/artifacts/${primary.linkContent.id}/access/grants`,
+                    headers: unqualifiedHeaders,
+                    payload: { artifactId: primary.linkContent.id, principal: { kind: 'account', accountId: guest.id }, accessLevel: 'view' },
+                });
+                expect(refusedSet.statusCode, refusedSet.body).toBe(403);
+
+                // With valid matching Team sign-in evidence, set succeeds.
+                const admittedSet = await app.inject({
+                    method: 'PUT',
+                    url: `/v1/artifacts/${primary.linkContent.id}/access/grants`,
+                    headers: qualifiedHeaders,
+                    payload: { artifactId: primary.linkContent.id, principal: { kind: 'account', accountId: guest.id }, accessLevel: 'view' },
+                });
+                expect(admittedSet.statusCode, admittedSet.body).toBe(200);
+
+                // Without matching Team sign-in evidence, remove is refused.
+                const refusedRemove = await app.inject({
+                    method: 'DELETE',
+                    url: `/v1/artifacts/${primary.linkContent.id}/access/grants`,
+                    headers: unqualifiedHeaders,
+                    payload: { artifactId: primary.linkContent.id, principal: { kind: 'account', accountId: guest.id } },
+                });
+                expect(refusedRemove.statusCode, refusedRemove.body).toBe(403);
+
+                // With valid matching Team sign-in evidence, remove succeeds.
+                const admittedRemove = await app.inject({
+                    method: 'DELETE',
+                    url: `/v1/artifacts/${primary.linkContent.id}/access/grants`,
+                    headers: qualifiedHeaders,
+                    payload: { artifactId: primary.linkContent.id, principal: { kind: 'account', accountId: guest.id } },
+                });
+                expect(admittedRemove.statusCode, admittedRemove.body).toBe(200);
             });
         });
     });

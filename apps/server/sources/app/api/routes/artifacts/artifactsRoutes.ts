@@ -580,7 +580,8 @@ export function artifactsRoutes(app: Fastify) {
             response: { 200: ArtifactAccessGrantMutationResponseV1Schema, ...accessErrors } },
     }, async (request, reply) => {
         if (request.body.artifactId !== request.params.id) return reply.code(400).send({ error: "artifact_not_found" });
-        const result = await inTx(tx => removeArtifactAccessGrantInTx(tx, { ...request.body, actorAccountId: request.userId }), {
+        const result = await inTx(tx => removeArtifactAccessGrantInTx(tx, { ...request.body, actorAccountId: request.userId,
+            authentication: readSessionAccessAuthenticationFromRequest(request) }), {
             isolationLevel: "ReadCommitted", transactionClass: "artifact-access-grant-remove",
         });
         return result.ok ? reply.send(result.value) : reply.code(accessErrorStatus(result.error)).send({ error: result.error });

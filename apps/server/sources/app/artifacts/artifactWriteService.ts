@@ -21,6 +21,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readArtifactStorageEnv } from '@/app/features/catalog/readFeatureEnv';
 import { deletePrivateFile, PrivateStorageUnavailableError } from '@/storage/blob/files';
 import { tryDeriveArtifactStoredKindV1, ArtifactStoredKindV1Schema, decodeArtifactKindV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, getArtifactContentDeliveryPolicyV1, isDesignArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { isDeploymentArtifactKindV1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { prepareArtifactBlobCandidate, storeArtifactBlobCandidate, prepareArtifactBlobWrite, admitArtifactBlobWriteInTx, completeArtifactBlobCandidateCustodyInTx, discardArtifactBlobCandidate, cleanupArtifactOrphanBlobs, captureArtifactOrphanBlobsInTx, cleanupArtifactOrphanBlobsAfterCommit, cleanupRejectedArtifactBlobUploads, artifactBlobRejectedUploadReuseKey, type PreparedArtifactBlobWrite, type ArtifactBlobWriteInput } from './artifactBlobService';
 import { acquireAccountChangePublicationLocksInTx, markAccountChanged, markAccountsChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { readArtifactKindsV1 } from '@happier-dev/protocol/changes';
@@ -1539,8 +1540,9 @@ export async function updateArtifactTx(
         return { ok: false, error: 'invalid-params' };
     }
     if (nextKind && nextKind.kind !== current.kind &&
-        (isDesignArtifactKindV1(decodeArtifactKindV1(current.kind).kindHint) ||
-            isDesignArtifactKindV1(decodeArtifactKindV1(nextKind.kind).kindHint))) {
+        (isDesignArtifactKindV1(currentKind) ||
+            isDesignArtifactKindV1(decodeArtifactKindV1(nextKind.kind).kindHint) ||
+            (currentKind !== null && isDeploymentArtifactKindV1(currentKind)))) {
         return { ok: false, error: 'invalid-params' };
     }
     if (!await admitSessionApprovalConsentWriteInTx(tx, { actorAccountId: params.actorUserId, ownerAccountId,

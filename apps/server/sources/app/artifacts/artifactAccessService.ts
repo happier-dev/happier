@@ -1304,9 +1304,22 @@ export async function setArtifactAccessGrantInTx(tx: Tx, input: ArtifactAccessGr
 }
 
 /** A deployment Link's grants are decided by its Environment owner (loaded lazily: deployments import this module). */
-async function mayManageDeploymentTargetLinkGrantsAsActorInTx(tx: Tx, input: Readonly<{ actorAccountId: string; artifactId: string }>) {
+async function mayManageDeploymentTargetLinkGrantsAsActorInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string; artifactId: string; authentication?: SessionAccessAuthentication;
+}>) {
     const { mayManageDeploymentTargetLinkGrantsInTx } = await import('@/app/deployments/deploymentEnvironmentService');
-    return mayManageDeploymentTargetLinkGrantsInTx(tx, input);
+    return mayManageDeploymentTargetLinkGrantsInTx(tx, {
+        actorAccountId: input.actorAccountId,
+        artifactId: input.artifactId,
+        ...(input.authentication ? {
+            authentication: {
+                env: input.authentication.env,
+                authenticationAuthority: input.authentication.authority,
+                authenticationEvidence: input.authentication.authenticationEvidence,
+                ...(input.authentication.tokenEpoch === undefined ? {} : { authenticatedTokenEpoch: input.authentication.tokenEpoch }),
+            },
+        } : {}),
+    });
 }
 
 /** A grant mutation answers with the roster only; the authorship mark belongs to the list read. */
@@ -1427,7 +1440,7 @@ async function readArtifactGrantMutationInTx(tx: Tx, input: ArtifactAccessGrantS
 }
 
 /** Revocation removes unreachable envelopes and reports success without a roster when the caller loses access. */
-export async function removeArtifactAccessGrantInTx(tx: Tx, input: ArtifactAccessGrantRemoveInputV1 & { actorAccountId: string }): Promise<AccessResult<ArtifactAccessGrantMutationResponseV1>> {
+export async function removeArtifactAccessGrantInTx(tx: Tx, input: ArtifactAccessGrantRemoveInputV1 & { actorAccountId: string; authentication?: SessionAccessAuthentication }): Promise<AccessResult<ArtifactAccessGrantMutationResponseV1>> {
     await acquireArtifactPublicationLocksInTx(tx, input.artifactId, [input.actorAccountId], { intent: "content" });
     const access = await resolveArtifactAccessInTx(tx, input);
     if (!access) return { ok: false, error: "artifact_not_found" };

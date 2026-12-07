@@ -290,6 +290,7 @@ export async function loadDeploymentEnvironmentForReadInTx(
  */
 export async function mayManageDeploymentTargetLinkGrantsInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; artifactId: string;
+    authentication?: DeploymentAuthentication;
 }>): Promise<boolean> {
     const links = await tx.deploymentTargetLink.findMany({ where: { contentArtifactId: input.artifactId },
         select: { environmentId: true } });
@@ -297,7 +298,7 @@ export async function mayManageDeploymentTargetLinkGrantsInTx(tx: Tx, input: Rea
     const serverId = await readCurrentServerIdentityId(process.env, tx);
     if (!serverId) return false;
     for (const environmentId of new Set(links.map(link => link.environmentId))) {
-        const loaded = await loadDeploymentEnvironmentInTx(tx, input.actorAccountId, serverId, environmentId);
+        const loaded = await loadDeploymentEnvironmentInTx(tx, input.actorAccountId, serverId, environmentId, input.authentication);
         if (!loaded.ok || !loaded.admission.canManage) return false;
     }
     return true;
