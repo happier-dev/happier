@@ -1,9 +1,13 @@
 import type { Prisma } from "@prisma/client";
 import type { DiscussionAttentionFactsV1 } from '@happier-dev/protocol/discussions/models';
+import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
 
-import { getActivePrismaRuntime } from "@/storage/db";
+import { db, getActivePrismaRuntime } from "@/storage/db";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
+import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { filterDiscussionsWithCurrentReadAccessInTx } from "./access";
+import { TASK_DISCUSSION_ID_PREFIX, taskRowIdForDiscussion } from './taskDiscussionIdentity';
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { DISCUSSION_DEFAULT_PAGE_SIZE_V1, DISCUSSION_MAX_PAGE_SIZE_V1, type DiscussionAttentionQueryV1,
     type DiscussionAttentionResponseV1 } from '@happier-dev/protocol/discussions/api';
@@ -16,6 +20,142 @@ import { discussionFailure, discussionSuccess, type DiscussionResult } from './s
 import { prismaRuntime as sql, getDbProviderFromEnv } from '@/storage/prisma';
 import { discussionSqlName as name, discussionSqlTimestamp } from './readSql';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
+
+type PostgresAttentionEmptyProbeRow = Readonly<{
+    viewerId: string;
+    viewerStatus: string;
+    viewerTokenEpoch: number | bigint;
+    viewerPublicKey: string | null;
+    viewerEncryptionMode: string;
+    viewerContentPublicKey: Uint8Array | Buffer | null;
+    viewerContentPublicKeySig: Uint8Array | Buffer | null;
+    hasSharedE2ee: boolean;
+    hasOwnedE2eeKeyless: boolean;
+    hasOwnedE2eeAny: boolean;
+    hasAttentionCandidate: boolean;
+}>;
+
+/**
+ * Single-statement PostgreSQL MVCC probe (`tx = 0, sql = 1, orm = 1`) for the
+ * overwhelmingly common empty/caught-up `GET /v1/discussions/attention` case.
+ * Combines viewer admission, conservative E2EE keyless detection, and unread /
+ * open-proposal existence into one atomic snapshot; returns `null` whenever any
+ * candidate or keyless E2EE discussion requires the full `inReadSnapshot` path.
+ */
+async function tryReadEmptyDiscussionAttentionPostgres(params: Readonly<{
+    actorAccountId: string;
+    authentication: SessionAccessAuthentication;
+    discussionId?: string;
+    cursor: ReturnType<typeof decodeDiscussionListCursorV1>;
+    afterCursor: ReturnType<typeof decodeDiscussionListCursorV1>;
+}>): Promise<DiscussionResult<DiscussionAttentionResponseV1> | null> {
+    if (
+        resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) !== 'postgres'
+        || typeof (db as { $queryRaw?: unknown }).$queryRaw !== 'function'
+        || params.authentication.sessionRuntimePrincipal !== undefined
+        || (params.discussionId !== undefined && taskRowIdForDiscussion(params.discussionId) !== null)
+    ) {
+        return null;
+    }
+    if (params.authentication.apiTokenGrant?.targets != null) {
+        return discussionSuccess({ discussions: [], nextCursor: null, incomplete: false });
+    }
+    const position = params.cursor ? discussionSqlTimestamp(new Date(params.cursor.at)) : sql.empty;
+    const oldestPosition = params.afterCursor ? discussionSqlTimestamp(new Date(params.afterCursor.at)) : sql.empty;
+    const window = sql.sql`
+        ${params.afterCursor ? sql.sql`AND (m.${name('createdAt')} > ${oldestPosition} OR (m.${name('createdAt')} = ${oldestPosition} AND m.${name('id')} >= ${params.afterCursor.id}))` : sql.empty}
+        ${params.cursor ? sql.sql`AND (m.${name('createdAt')} < ${position} OR (m.${name('createdAt')} = ${position} AND m.${name('id')} < ${params.cursor.id}))` : sql.empty}`;
+    const disposition = sql.sql`m.${name('docEditProposalDispositionV1')}`;
+    const open = sql.sql`${disposition} = '{"state":"open"}'::jsonb`;
+    const envelopeVariants = Object.entries(ENCRYPTED_DATA_KEY_ENVELOPE_SUITES).map(([tag, { bytes }]) =>
+        sql.sql`(OCTET_LENGTH(d.${name('dataEncryptionKey')}) = ${bytes} AND SUBSTR(d.${name('dataEncryptionKey')}, 1, 1) = ${new Uint8Array([Number(tag)])})`);
+    const validOwnedEnvelope = sql.sql`(d.${name('dataEncryptionKey')} IS NOT NULL AND (${sql.join(envelopeVariants, ' OR ')}))`;
+    const candidateDiscussions = discussionCandidateIdsSql(params.actorAccountId, true, params.discussionId);
+
+    const rows = await inReadSnapshot(
+        tx => tx.$queryRaw<PostgresAttentionEmptyProbeRow[]>(sql.sql`
+            WITH viewer AS (
+                SELECT a.${name('id')}, CAST(a.${name('status')} AS TEXT) AS ${name('status')}, a.${name('tokenEpoch')},
+                    a.${name('publicKey')}, a.${name('encryptionMode')}, a.${name('contentPublicKey')}, a.${name('contentPublicKeySig')}
+                FROM ${name('Account')} a
+                WHERE a.${name('id')} = ${params.actorAccountId}
+            ),
+            candidate_discussions AS (
+                SELECT d.${name('id')}, d.${name('ownerAccountId')}, d.${name('encryptionMode')}, d.${name('dataEncryptionKey')}
+                FROM (${candidateDiscussions}) ids
+                INNER JOIN ${name('Discussion')} d ON d.${name('id')} = ids.id
+                WHERE d.${name('archivedAt')} IS NULL
+            )
+            SELECT
+                v.${name('id')} AS ${name('viewerId')},
+                v.${name('status')} AS ${name('viewerStatus')},
+                v.${name('tokenEpoch')} AS ${name('viewerTokenEpoch')},
+                v.${name('publicKey')} AS ${name('viewerPublicKey')},
+                v.${name('encryptionMode')} AS ${name('viewerEncryptionMode')},
+                v.${name('contentPublicKey')} AS ${name('viewerContentPublicKey')},
+                v.${name('contentPublicKeySig')} AS ${name('viewerContentPublicKeySig')},
+                EXISTS (
+                    SELECT 1 FROM candidate_discussions d
+                    WHERE d.${name('encryptionMode')} = 'e2ee'
+                      AND d.${name('id')} NOT LIKE ${`${TASK_DISCUSSION_ID_PREFIX}%`}
+                      AND d.${name('ownerAccountId')} <> v.${name('id')}
+                ) AS ${name('hasSharedE2ee')},
+                EXISTS (
+                    SELECT 1 FROM candidate_discussions d
+                    WHERE d.${name('encryptionMode')} = 'e2ee'
+                      AND d.${name('id')} NOT LIKE ${`${TASK_DISCUSSION_ID_PREFIX}%`}
+                      AND d.${name('ownerAccountId')} = v.${name('id')}
+                      AND NOT (${validOwnedEnvelope})
+                ) AS ${name('hasOwnedE2eeKeyless')},
+                EXISTS (
+                    SELECT 1 FROM candidate_discussions d
+                    WHERE d.${name('encryptionMode')} = 'e2ee'
+                      AND d.${name('id')} NOT LIKE ${`${TASK_DISCUSSION_ID_PREFIX}%`}
+                      AND d.${name('ownerAccountId')} = v.${name('id')}
+                ) AS ${name('hasOwnedE2eeAny')},
+                EXISTS (
+                    SELECT 1
+                    FROM candidate_discussions d
+                    LEFT JOIN ${name('DiscussionReadState')} c
+                        ON c.${name('discussionId')} = d.${name('id')} AND c.${name('accountId')} = ${params.actorAccountId}
+                    WHERE EXISTS (
+                        SELECT 1 FROM ${name('DiscussionMessage')} m
+                        WHERE m.${name('discussionId')} = d.${name('id')}
+                          AND m.${name('seq')} > c.${name('lastReadSeq')}
+                          AND ${discussionUnreadMessageAuthorSql(params.actorAccountId)}
+                          AND (${open}) IS NOT TRUE ${window}
+                    )
+                    OR EXISTS (
+                        SELECT 1 FROM ${name('DiscussionMessage')} m
+                        WHERE m.${name('discussionId')} = d.${name('id')}
+                          AND ${open} ${window}
+                    )
+                ) AS ${name('hasAttentionCandidate')}
+            FROM viewer v
+        `),
+        { singleStatementRead: true },
+    );
+
+    const row = rows[0];
+    if (!row || !isActiveHomeAccountStatus(row.viewerStatus)
+        || (params.authentication.tokenEpoch !== undefined && params.authentication.tokenEpoch !== Number(row.viewerTokenEpoch))) {
+        return discussionSuccess({ discussions: [], nextCursor: null, incomplete: false });
+    }
+    const readiness = deriveAccountRecipientEnvelopeReadinessFromRow({
+        publicKey: row.viewerPublicKey,
+        encryptionMode: row.viewerEncryptionMode,
+        contentPublicKey: row.viewerContentPublicKey === null ? null : new Uint8Array(row.viewerContentPublicKey),
+        contentPublicKeySig: row.viewerContentPublicKeySig === null ? null : new Uint8Array(row.viewerContentPublicKeySig),
+    });
+    const mayHaveKeyless = row.hasSharedE2ee
+        || (readiness.status === 'available'
+            ? row.hasOwnedE2eeKeyless
+            : readiness.reason !== 'plain_account' && row.hasOwnedE2eeAny);
+    if (mayHaveKeyless || row.hasAttentionCandidate) {
+        return null;
+    }
+    return discussionSuccess({ discussions: [], nextCursor: null, incomplete: false });
+}
 
 /**
  * One Home/Account attention page over original messages, private read cursors and
@@ -30,6 +170,14 @@ export async function readDiscussionAttention(input: Readonly<{
     if (input.afterCursor !== undefined && (!afterCursor || input.discussionId === undefined)) {
         return discussionFailure('discussion_invalid_content');
     }
+    const fastEmpty = await tryReadEmptyDiscussionAttentionPostgres({
+        actorAccountId: input.actorAccountId,
+        authentication: input.authentication,
+        discussionId: input.discussionId,
+        cursor,
+        afterCursor,
+    });
+    if (fastEmpty) return fastEmpty;
     return inReadSnapshot(async tx => {
         const access = await readDiscussionAttentionAccessInTx(tx, { accountId: input.actorAccountId,
             authentication: input.authentication, discussionId: input.discussionId });

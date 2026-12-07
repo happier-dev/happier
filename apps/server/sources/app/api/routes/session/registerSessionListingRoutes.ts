@@ -1,6 +1,7 @@
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { buildAccountStoredContentUpgradeRequired, type AccountStoredContentCompatibilityEvaluation } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { z } from "zod/mini";
+import type { Prisma } from '@prisma/client';
 import { readSessionComputerBindingsInTx } from '@/app/session/metadata/sessionComputerBinding';
 import { readWorkflowOriginSessionBindingsInTx } from '@/app/workflows/workflowRunService';
 
@@ -9,10 +10,23 @@ import { OperationUpdateRequiredV1Schema } from '@happier-dev/protocol/compat/op
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SESSION_LIST_PAGE_DEFAULT_LIMIT, SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
 import { SESSION_DETAIL_FINISHED_TURN_PROJECTION, SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, V2SessionByIdNotFoundSchema, V2SessionByIdResponseSchema, V2SessionListResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { encodeSessionTeamCredentialSlotKeyV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { ExecutionRunIdSchema } from '@happier-dev/protocol/sessions/idsV1';
+import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
+import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
+import { db } from "@/storage/db";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
-import { prismaRuntime } from '@/storage/prisma';
+import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
+import { resolveDbSqlDialect } from '@/config/databaseProvider';
+import { AUTOMATION_RUN_TERMINAL_STATES } from '@/app/automations/automationTypes';
+import { deriveAccountEncryptionCurrentnessFromRow } from '@/app/encryption/accountContentKeyAdmission';
+import { resolveSessionRollbackEligibleTurnRelationLimit } from '@/app/session/listing/readLimits';
+import { isExternalShareableSessionTurnVisible, isSessionTranscriptShareable, resolveSessionTranscriptNonOwnerRecencyMs } from '@/app/session/sessionTranscriptPublicationPolicy';
+import { parseStoredSessionTurns, parseStoredSessionTurnTranscriptAnchors, type SessionTurnStoredRow } from '@/app/session/turns/parseSessionTurnState';
+import { QUIET_SESSION_PERSONAL_DISCUSSION_FACTS } from '@/app/session/personal/discussionFacts';
 import { sessionEvidenceSql } from '@/app/usage/query/sessionEvidenceSql';
 import { readSessionObservationCursorInTx } from '@/app/session/access/readObservation';
 import { type Fastify } from "../../types";
@@ -20,6 +34,7 @@ import {
     createV2SessionListRowSelect,
     createV2SessionListLegacyRowSelect,
     mapV2SessionListRow,
+    type V2SessionListRow,
 } from "@/app/session/listing/rows";
 import { readSessionListOtherNamedCollaboratorFacts, readSessionListViewerDiscussionFacts } from "@/app/session/listing/page";
 import {
@@ -28,7 +43,7 @@ import {
 } from "@/app/session/listing/page";
 import { listSessionsForAccount, SessionListInvalidCursorError } from "@/app/session/listing/service";
 import { loadSessionLatestFailureSequencesInTx } from "@/app/session/personal/projection";
-import { loadSessionRuleReadStatesInTx } from "@/app/session/personal/readState";
+import { loadSessionRuleReadStatesInTx, type SessionRuleReadBoundary } from "@/app/session/personal/readState";
 import { readAccountFollowRuleProjectionRowsInTx, projectAccountFollowRuleReceiverCounts } from "@/app/session/follow/accountFollowRuleService";
 import { createV2SessionListServerTiming } from "@/app/session/listing/timing";
 import { registerSessionFilteredListingRoute } from "./registerSessionFilteredListingRoute";
@@ -50,7 +65,7 @@ import {
     enforceCurrentAccountStoredContentCompatibilityForHttpRequest,
     readAccountStoredContentCompatibilityForHttpRequest,
 } from "@/app/clientCompatibility/accountStoredContentCompatibility";
-import { readSessionAccessProjectionContextInTx, resolveSessionAccessForRowsInTx, resolveSessionAccessCapabilitiesForRowsInTx, SESSION_ACCESS_SESSION_BATCH_SIZE, type SessionAccessOperationDecision, type SessionAccessProjectionContext } from "@/app/session/access/sessionAccess";
+import { readSessionAccessProjectionContextInTx, resolveSessionAccessForRowsInTx, resolveSessionAccessCapabilitiesForRowsInTx, SESSION_ACCESS_SESSION_BATCH_SIZE, type SessionAccessOperationDecision, type SessionAccessProjectionContext, type SessionAccessProjectionRow } from "@/app/session/access/sessionAccess";
 import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { listQueuedExecutionRunPendingTargetsForSessions } from "@/app/session/pending/pendingMessageService";
 import { loadPendingActivationPublicationsInTx } from '@/app/session/pending/publishPendingMutation';
@@ -192,6 +207,928 @@ function sessionDetailFailure(error: unknown): SessionDetailCapture {
         : { kind: 'error', error };
 }
 
+type PostgresSessionDetailRollbackTurnJson = Readonly<{
+    transcriptAnchorsJson: string | null;
+    rollbackState: string | null;
+}>;
+
+type PostgresSessionDetailTurnJson = Readonly<{
+    turnId: string;
+    agentId: string | null;
+    agentTurnId: string | null;
+    status: string;
+    initiator: string;
+    workDepth: number;
+    workflowInvocationJson: string | null;
+    automationLifecycleFactsJson: string | null;
+    startedAt: string;
+    updatedAt: string;
+    terminalAt: string | null;
+    lastRuntimeIssueJson: string | null;
+    transcriptAnchorsJson: string | null;
+    rollbackState: string | null;
+    rollbackReason: string | null;
+    agentRollbackOrdinal: number | null;
+    rollbackUpdatedAt: string | null;
+    lastMutationId: string | null;
+}>;
+
+type PostgresSessionDetailRawRow = Readonly<{
+    id: string;
+    originKind: string;
+    originRunId: string | null;
+    originDiscussionId: string | null;
+    originDiscussionParticipantSlotId: string | null;
+    workDepth: number;
+    accountId: string;
+    primaryTeamId: string | null;
+    seq: number | bigint;
+    currentStorageState: string;
+    acceptedThroughServerSeq: number | bigint | null;
+    materializationPublicationId: string | null;
+    materializedThroughSourceAt: bigint | number | string | null;
+    publishedThroughServerSeq: number | bigint | null;
+    createdAt: Date | string;
+    updatedAt: Date | string;
+    meaningfulActivityAt: Date | string | null;
+    archivedAt: Date | string | null;
+    encryptionMode: string;
+    metadata: string;
+    metadataBytes: Uint8Array | Buffer | null;
+    metadataVersion: number | bigint;
+    metadataLayoutVersion: number | bigint;
+    projectKey: string | null;
+    botPausedAt: bigint | number | string | null;
+    projectKeyNone: boolean;
+    ownerMetadata: string | null;
+    displayProjectionV1: string | null;
+    agentState: string | null;
+    agentStateBytes: Uint8Array | Buffer | null;
+    agentStateVersion: number | bigint;
+    pendingPermissionRequestCount: number | bigint;
+    pendingSharedActionConfirmationCount: number | bigint;
+    pendingUserActionRequestCount: number | bigint;
+    pendingRequestObservedAt: Date | string | null;
+    latestTurnId: string | null;
+    latestTurnStatus: string | null;
+    latestTurnStatusObservedAt: bigint | number | string | null;
+    runtimeMachineTarget: Prisma.JsonValue | null;
+    lastRuntimeIssue: string | null;
+    runtimeActivityState: string;
+    runtimeActivityActiveCount: number | bigint;
+    runtimeActivityScheduledWake: Prisma.JsonValue | null;
+    runtimeActivityObservedAt: bigint | number | string | null;
+    runtimeActivityRevision: bigint | number | string;
+    latestReadyEventSeq: number | bigint | null;
+    latestReadyEventAt: Date | string | null;
+    thinking: boolean;
+    thinkingAt: Date | string | null;
+    pendingCount: number | bigint;
+    pendingBlockedCount: number | bigint;
+    pendingVersion: number | bigint;
+    pendingActivationRequestId: string | null;
+    pendingActivationRequestedAt: Date | string | null;
+    pendingActivationStatus: string | null;
+    pendingActivationFailureCode: string | null;
+    pendingActivationManagedTarget: Prisma.JsonValue | null;
+    responsibleAccountId: string | null;
+    active: boolean;
+    lastActiveAt: Date | string;
+    owner_status: SessionAccessProjectionRow['account']['status'];
+    owner_publicKey: string | null;
+    owner_encryptionMode: string;
+    owner_contentPublicKey: Uint8Array | Buffer | null;
+    owner_contentPublicKeySig: Uint8Array | Buffer | null;
+    viewer_id: string | null;
+    viewer_seq: number | bigint | null;
+    viewer_status: SessionAccessProjectionRow['account']['status'] | null;
+    viewer_publicKey: string | null;
+    viewer_encryptionMode: string | null;
+    viewer_contentPublicKey: Uint8Array | Buffer | null;
+    viewer_contentPublicKeySig: Uint8Array | Buffer | null;
+    resp_id: string | null;
+    resp_name: string | null;
+    resp_firstName: string | null;
+    resp_lastName: string | null;
+    resp_username: string | null;
+    resp_avatar: Prisma.JsonValue | null;
+    vg_id: string | null;
+    vg_effectiveAt: Date | string | null;
+    vg_accessLevel: SessionAccessProjectionRow['grants'][number]['accessLevel'] | null;
+    vg_canApprovePermissions: boolean | null;
+    vg_requiredByTeamPolicy: boolean | null;
+    rs_accountId: string | null;
+    rs_lastViewedSessionSeq: number | bigint | null;
+    rs_unreadSince: Date | string | null;
+    af_accountId: string | null;
+    af_following: boolean | null;
+    af_includeInVoice: boolean | null;
+    af_followPolicy: string | null;
+    af_notifyOnce: string | null;
+    af_hasPersistentFollow: boolean | null;
+    is_pinned: boolean;
+    sas_accountId: string | null;
+    sas_standing: boolean | null;
+    sas_remindAt: Date | string | null;
+    dke_encryptedDataKey: Uint8Array | Buffer | null;
+    viewer_authored_message: boolean;
+    has_collective_grant: boolean;
+    has_other_direct_share: boolean;
+    has_discussions: boolean;
+    has_manager_edge: boolean;
+    has_team_credential_binding: boolean;
+    viewer_has_follow_rules: boolean;
+    pending_review_runs: number | bigint;
+    latest_failed_turn_anchors: string | null;
+    rollback_turns: readonly PostgresSessionDetailRollbackTurnJson[] | string | null;
+    pending_run_ids: readonly (string | null)[] | string | null;
+    all_turns: readonly PostgresSessionDetailTurnJson[] | string | null;
+}>;
+
+const PROVIDER_MODEL_SLOT_KEY_BYTES = Buffer.from(encodeSessionTeamCredentialSlotKeyV1({ kind: 'provider_model' }));
+const FOLLOW_RULE_PREFIX_LIKE = `${SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1}%`;
+const EMPTY_MANAGED_SESSIONS = Object.freeze({
+    total: 0,
+    working: 0,
+    needsYou: 0,
+    stalled: 0,
+    archived: 0,
+    finished: 0,
+    attentionPrimary: null,
+});
+
+const POSTGRES_SESSION_DETAIL_BATCH_SQL = `SELECT
+    s."id",
+    s."originKind",
+    s."originRunId",
+    s."originDiscussionId",
+    s."originDiscussionParticipantSlotId",
+    s."workDepth",
+    s."accountId",
+    s."primaryTeamId",
+    s."seq",
+    s."currentStorageState",
+    s."acceptedThroughServerSeq",
+    s."materializationPublicationId",
+    s."materializedThroughSourceAt",
+    s."publishedThroughServerSeq",
+    s."createdAt",
+    s."updatedAt",
+    s."meaningfulActivityAt",
+    s."archivedAt",
+    s."encryptionMode",
+    s."metadata",
+    s."metadataBytes",
+    s."metadataVersion",
+    s."metadataLayoutVersion",
+    s."projectKey",
+    s."botPausedAt",
+    s."projectKeyNone",
+    s."ownerMetadata",
+    s."displayProjectionV1",
+    s."agentState",
+    s."agentStateBytes",
+    s."agentStateVersion",
+    s."pendingPermissionRequestCount",
+    s."pendingSharedActionConfirmationCount",
+    s."pendingUserActionRequestCount",
+    s."pendingRequestObservedAt",
+    s."latestTurnId",
+    s."latestTurnStatus",
+    s."latestTurnStatusObservedAt",
+    s."runtimeMachineTarget",
+    s."lastRuntimeIssue",
+    s."runtimeActivityState",
+    s."runtimeActivityActiveCount",
+    s."runtimeActivityScheduledWake",
+    s."runtimeActivityObservedAt",
+    s."runtimeActivityRevision",
+    s."latestReadyEventSeq",
+    s."latestReadyEventAt",
+    s."thinking",
+    s."thinkingAt",
+    s."pendingCount",
+    s."pendingBlockedCount",
+    s."pendingVersion",
+    s."pendingActivationRequestId",
+    s."pendingActivationRequestedAt",
+    s."pendingActivationStatus",
+    s."pendingActivationFailureCode",
+    s."pendingActivationManagedTarget",
+    s."responsibleAccountId",
+    s."active",
+    s."lastActiveAt",
+    CAST(owner_acc."status" AS TEXT) AS "owner_status",
+    owner_acc."publicKey" AS "owner_publicKey",
+    owner_acc."encryptionMode" AS "owner_encryptionMode",
+    owner_acc."contentPublicKey" AS "owner_contentPublicKey",
+    owner_acc."contentPublicKeySig" AS "owner_contentPublicKeySig",
+    viewer_acc."id" AS "viewer_id",
+    viewer_acc."seq" AS "viewer_seq",
+    CAST(viewer_acc."status" AS TEXT) AS "viewer_status",
+    viewer_acc."publicKey" AS "viewer_publicKey",
+    viewer_acc."encryptionMode" AS "viewer_encryptionMode",
+    viewer_acc."contentPublicKey" AS "viewer_contentPublicKey",
+    viewer_acc."contentPublicKeySig" AS "viewer_contentPublicKeySig",
+    resp_acc."id" AS "resp_id",
+    resp_acc."name" AS "resp_name",
+    resp_acc."firstName" AS "resp_firstName",
+    resp_acc."lastName" AS "resp_lastName",
+    resp_acc."username" AS "resp_username",
+    resp_acc."avatar" AS "resp_avatar",
+    vg."id" AS "vg_id",
+    vg."effectiveAt" AS "vg_effectiveAt",
+    CAST(vg."accessLevel" AS TEXT) AS "vg_accessLevel",
+    vg."canApprovePermissions" AS "vg_canApprovePermissions",
+    vg."requiredByTeamPolicy" AS "vg_requiredByTeamPolicy",
+    rs."accountId" AS "rs_accountId",
+    rs."lastViewedSessionSeq" AS "rs_lastViewedSessionSeq",
+    rs."unreadSince" AS "rs_unreadSince",
+    af."accountId" AS "af_accountId",
+    af."following" AS "af_following",
+    af."includeInVoice" AS "af_includeInVoice",
+    af."followPolicy" AS "af_followPolicy",
+    af."notifyOnce" AS "af_notifyOnce",
+    af."hasPersistentFollow" AS "af_hasPersistentFollow",
+    (sp."accountId" IS NOT NULL) AS "is_pinned",
+    sas."accountId" AS "sas_accountId",
+    sas."standing" AS "sas_standing",
+    sas."remindAt" AS "sas_remindAt",
+    dke."encryptedDataKey" AS "dke_encryptedDataKey",
+    EXISTS (
+        SELECT 1 FROM "SessionMessage" sm
+        WHERE sm."authorAccountId" = $2 AND sm."sessionId" = s."id"
+    ) AS "viewer_authored_message",
+    EXISTS (
+        SELECT 1 FROM "SessionShare" cg
+        WHERE cg."sessionId" = s."id" AND cg."principalKind" IN ('team', 'group')
+    ) AS "has_collective_grant",
+    EXISTS (
+        SELECT 1 FROM "SessionShare" og
+        INNER JOIN "Account" oga ON oga."id" = og."sharedWithUserId" AND oga."status" = 'active'
+        WHERE og."sessionId" = s."id"
+          AND og."principalKind" = 'account'
+          AND og."sharedWithUserId" <> $2
+    ) AS "has_other_direct_share",
+    EXISTS (
+        SELECT 1 FROM "Discussion" d
+        WHERE d."anchorSessionId" = s."id"
+    ) AS "has_discussions",
+    (
+        EXISTS (
+            SELECT 1 FROM "SessionFollowEdge" fe
+            WHERE fe."relation" = 'manager' AND fe."sourceSessionId" = s."id"
+        )
+        OR EXISTS (
+            SELECT 1 FROM "SessionFollowEdge" fe
+            WHERE fe."relation" = 'manager' AND fe."destinationSessionId" = s."id"
+        )
+    ) AS "has_manager_edge",
+    (
+        s."accountId" = $2
+        AND EXISTS (
+            SELECT 1 FROM "SessionTeamCredentialBinding" cb
+            WHERE cb."sessionId" = s."id" AND cb."slotKey" = $5
+        )
+    ) AS "has_team_credential_binding",
+    (
+        $7::boolean
+        AND EXISTS (
+            SELECT 1 FROM "UserKVStore" kv
+            WHERE kv."accountId" = $2 AND kv."key" LIKE $8
+        )
+    ) AS "viewer_has_follow_rules",
+    COALESCE(ar_cnt."cnt", 0) AS "pending_review_runs",
+    (
+        SELECT ft."transcriptAnchorsJson"
+        FROM "SessionTurn" ft
+        WHERE s."latestTurnStatus" = 'failed'
+          AND s."latestTurnId" IS NOT NULL
+          AND ft."sessionId" = s."id"
+          AND ft."turnId" = s."latestTurnId"
+          AND ft."status" = 'failed'
+        LIMIT 1
+    ) AS "latest_failed_turn_anchors",
+    rt_agg."rollback_turns",
+    pm_agg."pending_run_ids",
+    st_agg."all_turns"
+FROM "public"."Session" s
+INNER JOIN "Account" owner_acc ON owner_acc."id" = s."accountId"
+LEFT JOIN "Account" viewer_acc ON viewer_acc."id" = $2
+LEFT JOIN "Account" resp_acc ON resp_acc."id" = s."responsibleAccountId"
+LEFT JOIN "SessionShare" vg
+    ON vg."sessionId" = s."id"
+    AND vg."principalKind" = 'account'
+    AND vg."sharedWithUserId" = $2
+    AND viewer_acc."status" = 'active'
+LEFT JOIN "AccountSessionReadState" rs
+    ON rs."accountId" = $2 AND rs."sessionId" = s."id"
+LEFT JOIN "AccountSessionFollow" af
+    ON af."accountId" = $2 AND af."sessionId" = s."id"
+LEFT JOIN "SessionPin" sp
+    ON sp."accountId" = $2 AND sp."sessionId" = s."id"
+LEFT JOIN "SessionAttentionStanding" sas
+    ON sas."accountId" = $2 AND sas."sessionId" = s."id"
+LEFT JOIN "SessionDataKeyEnvelope" dke
+    ON dke."sessionId" = s."id" AND dke."recipientAccountId" = $2
+LEFT JOIN (
+    SELECT ar."causeSourceSessionId", COUNT(*)::int AS "cnt"
+    FROM "AutomationRun" ar
+    WHERE ar."causeSourceSessionId" = ANY($1::text[])
+      AND ar."causeTriggerKind" = 'sessionLifecycle'::"AutomationTriggerKind"
+      AND ar."causeSessionLifecycleEvent" IN (
+          'parentTurnCompleted'::"AutomationSessionLifecycleEvent",
+          'parentTurnFailed'::"AutomationSessionLifecycleEvent",
+          'parentTurnCancelled'::"AutomationSessionLifecycleEvent"
+      )
+      AND CAST(ar."state" AS TEXT) <> ALL($4::text[])
+    GROUP BY ar."causeSourceSessionId"
+) ar_cnt ON ar_cnt."causeSourceSessionId" = s."id"
+LEFT JOIN LATERAL (
+    SELECT COALESCE(jsonb_agg(jsonb_build_object(
+        'transcriptAnchorsJson', rt."transcriptAnchorsJson",
+        'rollbackState', rt."rollbackState"
+    )), '[]'::jsonb) AS "rollback_turns"
+    FROM (
+        SELECT t."transcriptAnchorsJson", t."rollbackState"
+        FROM "SessionTurn" t
+        WHERE t."sessionId" = s."id" AND t."rollbackState" = 'eligible'
+        ORDER BY t."updatedAt" DESC, t."createdAt" DESC, t."id" DESC
+        LIMIT $3
+    ) rt
+) rt_agg ON TRUE
+LEFT JOIN LATERAL (
+    SELECT COALESCE(jsonb_agg(pm."targetExecutionRunId" ORDER BY pm."position" ASC), '[]'::jsonb) AS "pending_run_ids"
+    FROM "SessionPendingMessage" pm
+    WHERE s."accountId" = $2
+      AND (s."pendingVersion" > 0 OR s."pendingCount" > 0)
+      AND pm."sessionId" = s."id"
+      AND pm."status" = 'queued'
+      AND pm."targetExecutionRunId" IS NOT NULL
+) pm_agg ON TRUE
+LEFT JOIN LATERAL (
+    SELECT COALESCE(jsonb_agg(jsonb_build_object(
+        'turnId', st."turnId",
+        'agentId', st."agentId",
+        'agentTurnId', st."agentTurnId",
+        'status', st."status",
+        'initiator', st."initiator",
+        'workDepth', st."workDepth",
+        'workflowInvocationJson', st."workflowInvocationJson",
+        'automationLifecycleFactsJson', st."automationLifecycleFactsJson",
+        'startedAt', CAST(st."startedAt" AS TEXT),
+        'updatedAt', CAST(st."updatedAt" AS TEXT),
+        'terminalAt', CAST(st."terminalAt" AS TEXT),
+        'lastRuntimeIssueJson', st."lastRuntimeIssueJson",
+        'transcriptAnchorsJson', st."transcriptAnchorsJson",
+        'rollbackState', st."rollbackState",
+        'rollbackReason', st."rollbackReason",
+        'agentRollbackOrdinal', st."agentRollbackOrdinal",
+        'rollbackUpdatedAt', CAST(st."rollbackUpdatedAt" AS TEXT),
+        'lastMutationId', st."lastMutationId"
+    ) ORDER BY st."updatedAt" ASC, st."createdAt" ASC), '[]'::jsonb) AS "all_turns"
+    FROM "SessionTurn" st
+    WHERE $6::boolean AND st."sessionId" = s."id"
+) st_agg ON TRUE
+WHERE s."id" = ANY($1::text[])`;
+
+function toPgDate(value: Date | string): Date {
+    return value instanceof Date ? value : new Date(value);
+}
+
+function toPgNullableDate(value: Date | string | null): Date | null {
+    return value === null ? null : toPgDate(value);
+}
+
+function toPgBigInt(value: bigint | number | string): bigint {
+    return typeof value === 'bigint' ? value : BigInt(value);
+}
+
+function toPgNullableBigInt(value: bigint | number | string | null): bigint | null {
+    return value === null ? null : toPgBigInt(value);
+}
+
+function toPgNullableBytes(value: Uint8Array | Buffer | null): Uint8Array<ArrayBuffer> | null {
+    if (value === null) return null;
+    if (value instanceof Uint8Array && value.buffer instanceof ArrayBuffer) {
+        return value as Uint8Array<ArrayBuffer>;
+    }
+    return new Uint8Array(value);
+}
+
+function parsePgJsonArray<T>(raw: readonly T[] | string | null): readonly T[] {
+    if (raw === null) return [];
+    return typeof raw === 'string' ? (JSON.parse(raw) as T[]) : raw;
+}
+
+type DecodedPostgresDetailRow = V2SessionListRow & Readonly<{
+    account: V2SessionListRow['account'] & Readonly<{
+        publicKey: string | null;
+        encryptionMode: string;
+        contentPublicKey: Uint8Array | null;
+        contentPublicKeySig: Uint8Array | null;
+    }>;
+}>;
+
+function hydratePostgresSessionDetailRow(raw: PostgresSessionDetailRawRow, userId: string): DecodedPostgresDetailRow {
+    const rollbackTurns = parsePgJsonArray(raw.rollback_turns).map(turn => ({
+        transcriptAnchorsJson: turn.transcriptAnchorsJson,
+        rollbackState: turn.rollbackState,
+    }));
+    const grants: SessionAccessProjectionRow['grants'] = raw.vg_id !== null && raw.vg_accessLevel !== null
+        ? [{
+            id: raw.vg_id,
+            principalKind: 'account',
+            accountId: userId,
+            teamId: null,
+            teamGroupId: null,
+            effectiveAt: toPgNullableDate(raw.vg_effectiveAt),
+            accessLevel: raw.vg_accessLevel,
+            canApprovePermissions: raw.vg_canApprovePermissions === true,
+            requiredByTeamPolicy: raw.vg_requiredByTeamPolicy === true,
+            account: { status: raw.viewer_status ?? 'active' },
+            team: null,
+            teamGroup: null,
+        }]
+        : [];
+    const viewerDataKey = toPgNullableBytes(raw.dke_encryptedDataKey);
+    const rowWithBytes = {
+        id: raw.id,
+        originKind: raw.originKind,
+        originRunId: raw.originRunId,
+        originDiscussionId: raw.originDiscussionId,
+        originDiscussionParticipantSlotId: raw.originDiscussionParticipantSlotId,
+        workDepth: Number(raw.workDepth),
+        accountId: raw.accountId,
+        primaryTeamId: raw.primaryTeamId,
+        seq: Number(raw.seq),
+        currentStorageState: raw.currentStorageState,
+        acceptedThroughServerSeq: raw.acceptedThroughServerSeq === null ? null : Number(raw.acceptedThroughServerSeq),
+        materializationPublicationId: raw.materializationPublicationId,
+        materializedThroughSourceAt: toPgNullableBigInt(raw.materializedThroughSourceAt),
+        publishedThroughServerSeq: raw.publishedThroughServerSeq === null ? null : Number(raw.publishedThroughServerSeq),
+        createdAt: toPgDate(raw.createdAt),
+        updatedAt: toPgDate(raw.updatedAt),
+        meaningfulActivityAt: toPgNullableDate(raw.meaningfulActivityAt),
+        archivedAt: toPgNullableDate(raw.archivedAt),
+        encryptionMode: raw.encryptionMode,
+        metadata: raw.metadata,
+        metadataBytes: toPgNullableBytes(raw.metadataBytes),
+        metadataVersion: Number(raw.metadataVersion),
+        metadataLayoutVersion: Number(raw.metadataLayoutVersion),
+        projectKey: raw.projectKey,
+        botPausedAt: toPgNullableBigInt(raw.botPausedAt),
+        projectKeyNone: raw.projectKeyNone,
+        ownerMetadata: raw.ownerMetadata,
+        displayProjectionV1: raw.displayProjectionV1,
+        agentState: raw.agentState,
+        agentStateBytes: toPgNullableBytes(raw.agentStateBytes),
+        agentStateVersion: Number(raw.agentStateVersion),
+        pendingPermissionRequestCount: Number(raw.pendingPermissionRequestCount),
+        pendingSharedActionConfirmationCount: Number(raw.pendingSharedActionConfirmationCount),
+        pendingUserActionRequestCount: Number(raw.pendingUserActionRequestCount),
+        pendingRequestObservedAt: toPgNullableDate(raw.pendingRequestObservedAt),
+        latestTurnId: raw.latestTurnId,
+        latestTurnStatus: raw.latestTurnStatus,
+        latestTurnStatusObservedAt: toPgNullableBigInt(raw.latestTurnStatusObservedAt),
+        runtimeMachineTarget: raw.runtimeMachineTarget,
+        lastRuntimeIssue: raw.lastRuntimeIssue,
+        runtimeActivityState: raw.runtimeActivityState,
+        runtimeActivityActiveCount: Number(raw.runtimeActivityActiveCount),
+        runtimeActivityScheduledWake: raw.runtimeActivityScheduledWake,
+        runtimeActivityObservedAt: toPgNullableBigInt(raw.runtimeActivityObservedAt),
+        runtimeActivityRevision: toPgBigInt(raw.runtimeActivityRevision),
+        latestReadyEventSeq: raw.latestReadyEventSeq === null ? null : Number(raw.latestReadyEventSeq),
+        latestReadyEventAt: toPgNullableDate(raw.latestReadyEventAt),
+        thinking: raw.thinking,
+        thinkingAt: toPgNullableDate(raw.thinkingAt),
+        pendingCount: Number(raw.pendingCount),
+        pendingBlockedCount: Number(raw.pendingBlockedCount),
+        pendingVersion: Number(raw.pendingVersion),
+        pendingActivationRequestId: raw.pendingActivationRequestId,
+        pendingActivationRequestedAt: toPgNullableDate(raw.pendingActivationRequestedAt),
+        pendingActivationStatus: raw.pendingActivationStatus,
+        pendingActivationFailureCode: raw.pendingActivationFailureCode,
+        pendingActivationManagedTarget: raw.pendingActivationManagedTarget,
+        responsibleAccountId: raw.responsibleAccountId,
+        responsibleAccount: raw.resp_id !== null ? {
+            id: raw.resp_id,
+            name: raw.resp_name,
+            firstName: raw.resp_firstName,
+            lastName: raw.resp_lastName,
+            username: raw.resp_username,
+            avatar: raw.resp_avatar,
+        } : null,
+        active: raw.active,
+        lastActiveAt: toPgDate(raw.lastActiveAt),
+        account: {
+            status: raw.owner_status,
+            publicKey: raw.owner_publicKey,
+            encryptionMode: raw.owner_encryptionMode,
+            contentPublicKey: toPgNullableBytes(raw.owner_contentPublicKey),
+            contentPublicKeySig: toPgNullableBytes(raw.owner_contentPublicKeySig),
+        },
+        grants,
+        turns: rollbackTurns,
+        messages: raw.viewer_authored_message ? [{ id: '1' }] : [],
+        accountReadStates: raw.rs_accountId !== null ? [{
+            accountId: raw.rs_accountId,
+            lastViewedSessionSeq: Number(raw.rs_lastViewedSessionSeq),
+            unreadSince: toPgNullableDate(raw.rs_unreadSince),
+        }] : [],
+        accountFollows: raw.af_accountId !== null ? [{
+            accountId: raw.af_accountId,
+            following: raw.af_following === true,
+            includeInVoice: raw.af_includeInVoice === true,
+            followPolicy: raw.af_followPolicy,
+            notifyOnce: raw.af_notifyOnce,
+            hasPersistentFollow: raw.af_hasPersistentFollow === true,
+        }] : [],
+        sessionPins: raw.is_pinned ? [{ accountId: userId }] : [],
+        sessionAttentionStandings: raw.sas_accountId !== null ? [{
+            accountId: raw.sas_accountId,
+            standing: raw.sas_standing === true,
+            remindAt: toPgNullableDate(raw.sas_remindAt),
+        }] : [],
+        dataKeyEnvelopes: viewerDataKey !== null && raw.viewer_id !== null ? [{
+            encryptedDataKey: viewerDataKey,
+            recipientAccount: {
+                id: raw.viewer_id,
+                publicKey: raw.viewer_publicKey,
+                encryptionMode: raw.viewer_encryptionMode,
+                contentPublicKey: toPgNullableBytes(raw.viewer_contentPublicKey),
+                contentPublicKeySig: toPgNullableBytes(raw.viewer_contentPublicKeySig),
+            },
+        }] : [],
+    };
+    return decodeSessionStoredContent(rowWithBytes) as unknown as DecodedPostgresDetailRow;
+}
+
+function hydratePostgresTurnRow(raw: PostgresSessionDetailTurnJson): SessionTurnStoredRow {
+    return {
+        turnId: raw.turnId,
+        agentId: raw.agentId,
+        agentTurnId: raw.agentTurnId,
+        status: raw.status,
+        initiator: raw.initiator,
+        workDepth: Number(raw.workDepth),
+        workflowInvocationJson: raw.workflowInvocationJson,
+        automationLifecycleFactsJson: raw.automationLifecycleFactsJson,
+        startedAt: BigInt(raw.startedAt),
+        updatedAt: BigInt(raw.updatedAt),
+        terminalAt: raw.terminalAt === null ? null : BigInt(raw.terminalAt),
+        lastRuntimeIssueJson: raw.lastRuntimeIssueJson,
+        transcriptAnchorsJson: raw.transcriptAnchorsJson,
+        rollbackState: raw.rollbackState,
+        rollbackReason: raw.rollbackReason,
+        agentRollbackOrdinal: raw.agentRollbackOrdinal,
+        rollbackUpdatedAt: raw.rollbackUpdatedAt === null ? null : BigInt(raw.rollbackUpdatedAt),
+        lastMutationId: raw.lastMutationId,
+    };
+}
+
+function parseQueuedPendingRunIds(raw: PostgresSessionDetailRawRow['pending_run_ids']): string[] {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const candidate of parsePgJsonArray(raw)) {
+        const parsed = ExecutionRunIdSchema.safeParse(candidate);
+        if (!parsed.success || seen.has(parsed.data)) continue;
+        seen.add(parsed.data);
+        out.push(parsed.data);
+    }
+    return out;
+}
+
+function canUsePostgresSessionDetailFastPath(
+    input: SessionDetailInput & Readonly<{ underSessionId?: string }>,
+    reader: unknown,
+): reader is Pick<Tx, '$queryRawUnsafe'> {
+    return resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'postgres'
+        && typeof reader === 'object'
+        && reader !== null
+        && typeof (reader as { $queryRawUnsafe?: unknown }).$queryRawUnsafe === 'function'
+        && input.underSessionId === undefined
+        && input.authentication.sessionRuntimePrincipal === undefined
+        && !input.authentication.contentDisclosureSessionId
+        && input.usageProjection !== true
+        && input.runtimeSnapshot !== true
+        && input.finishedTurn !== true
+        && input.initialTranscriptResults === undefined;
+}
+
+type PostgresSessionDetailFastBatchOutcome = Readonly<{
+    captured: Map<string, SessionDetailCapture>;
+    ruleReceiverCounts: ReadonlyMap<string, number> | null;
+    ruleBoundaries: ReadonlyMap<string, readonly SessionRuleReadBoundary[]>;
+}>;
+
+/**
+ * Single-statement PostgreSQL MVCC read for ordinary personal & direct-shared Session
+ * details (and optional turns + empty private-rule projection). Falls back cleanly to
+ * `null` for team/group grants, anchored discussions, manager relations, pending
+ * activation publications, team credential bindings, computer bindings, or custom
+ * account follow rules.
+ */
+async function tryReadSessionDetailsBatchPostgres(params: Readonly<{
+    batch: readonly string[];
+    input: SessionDetailInput & Readonly<{ underSessionId?: string }>;
+    snapshot?: Readonly<{ tx?: Tx; transcriptAccess?: Map<string, SessionTranscriptAccessWitness> }>;
+    includeRuleProjectionForBatch?: boolean;
+}>): Promise<PostgresSessionDetailFastBatchOutcome | null> {
+    const { batch, input, snapshot } = params;
+    const targetClient = snapshot?.tx ?? db;
+    if (!canUsePostgresSessionDetailFastPath(input, targetClient)) return null;
+
+    const { userId, authentication } = input;
+    const accessMode = input.accessProjectionVersion === 1 ? 'effective_access_v1' : 'legacy_owner_or_direct';
+    const includeTurns = input.turnResults !== undefined;
+    const checkFollowRules = input.includePrivateRuleProjection !== false || params.includeRuleProjectionForBatch === true;
+
+    const executeQuery = (client: Tx) => client.$queryRawUnsafe<PostgresSessionDetailRawRow[]>(
+        POSTGRES_SESSION_DETAIL_BATCH_SQL,
+        [...batch],
+        userId,
+        resolveSessionRollbackEligibleTurnRelationLimit(),
+        [...AUTOMATION_RUN_TERMINAL_STATES],
+        PROVIDER_MODEL_SLOT_KEY_BYTES,
+        includeTurns,
+        checkFollowRules,
+        FOLLOW_RULE_PREFIX_LIKE,
+    );
+
+    const rawRows = snapshot?.tx
+        ? await executeQuery(snapshot.tx)
+        : await inReadSnapshot(executeQuery, { singleStatementRead: true });
+
+    const result = new Map<string, SessionDetailCapture>();
+    if (rawRows.length === 0) {
+        if (snapshot?.transcriptAccess) {
+            for (const id of batch) snapshot.transcriptAccess.set(id, null);
+        }
+        for (const id of batch) {
+            result.set(id, { kind: 'response', response: { status: 404, body: { error: 'Session not found' } } });
+        }
+        return { captured: result, ruleReceiverCounts: null, ruleBoundaries: new Map() };
+    }
+
+    const first = rawRows[0]!;
+    // Missing viewer Account falls back so readSessionObservationCursorInTx preserves its exact error.
+    if (first.viewer_id === null) return null;
+    if (checkFollowRules && first.viewer_has_follow_rules) return null;
+
+    for (const raw of rawRows) {
+        if (
+            raw.has_collective_grant
+            || raw.has_discussions
+            || raw.has_manager_edge
+            || (raw.accountId === userId && raw.pendingActivationStatus !== null)
+            || (raw.accountId === userId && raw.has_team_credential_binding)
+            || (raw.accountId !== userId && Number(raw.metadataLayoutVersion) === 1 && raw.runtimeMachineTarget !== null)
+            || (raw.responsibleAccountId !== null && raw.resp_id === null)
+        ) {
+            return null;
+        }
+    }
+
+    const observationCursor = authentication.authority === 'present_user'
+        ? Number(first.viewer_seq)
+        : undefined;
+
+    let ruleReceiverCounts: ReadonlyMap<string, number> | null = null;
+    if (checkFollowRules && !(authentication.apiTokenGrant && isApiTokenGrantRestrictedV1(authentication.apiTokenGrant))) {
+        const viewerActive = first.viewer_status !== null && isActiveHomeAccountStatus(first.viewer_status);
+        if (viewerActive) {
+            const viewerCurrentness = deriveAccountEncryptionCurrentnessFromRow({
+                publicKey: first.viewer_publicKey,
+                encryptionMode: first.viewer_encryptionMode,
+                contentPublicKey: toPgNullableBytes(first.viewer_contentPublicKey),
+                contentPublicKeySig: toPgNullableBytes(first.viewer_contentPublicKeySig),
+            });
+            if (viewerCurrentness.status === 'ready') {
+                ruleReceiverCounts = new Map<string, number>();
+            }
+        }
+    }
+
+    const rawById = new Map(rawRows.map(raw => [raw.id, raw] as const));
+    const rows = rawRows.map(raw => hydratePostgresSessionDetailRow(raw, userId));
+    // All collective grants were ruled out above and there is no runtime/disclosure principal,
+    // so canonical access resolution runs 0 SQL queries and guarantees 100% access parity.
+    const combined = (input.turnResults || snapshot?.transcriptAccess)
+        ? await resolveSessionAccessCapabilitiesForRowsInTx(targetClient as Tx, { accountId: userId, authentication }, rows,
+            [{ accessMode }, { capability: 'readTranscript' }])
+        : undefined;
+    const admissions = combined?.[0]
+        ?? await resolveSessionAccessForRowsInTx(targetClient as Tx, { accountId: userId, authentication, accessMode }, rows);
+
+    if (snapshot?.transcriptAccess && combined) {
+        for (const id of batch) snapshot.transcriptAccess.set(id, null);
+        for (const row of rows) {
+            const decision = combined[1]?.get(row.id);
+            if (decision) snapshot.transcriptAccess.set(row.id, { row, decision });
+        }
+    }
+
+    const candidates = rows.filter(session => admissions.get(session.id)?.status === 'allowed'
+        && (session.metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1 || input.storedContentCompatibility.supportsCurrentProtocol));
+
+    for (const id of batch) {
+        const admission = admissions.get(id);
+        result.set(id, {
+            kind: 'response',
+            response: !admission || admission.status !== 'allowed'
+                ? sessionDetailDenial(admission?.status ?? 'unavailable')
+                : { status: 426, body: input.storedContentCompatibility.upgradeRequired ?? buildAccountStoredContentUpgradeRequired() },
+        });
+    }
+
+    if (candidates.length === 0) {
+        return { captured: result, ruleReceiverCounts, ruleBoundaries: new Map() };
+    }
+
+    const discussionFacts = new Map(candidates.map(session => [session.id, QUIET_SESSION_PERSONAL_DISCUSSION_FACTS] as const));
+    const latestFailureSequences = new Map<string, number>();
+    for (const candidate of candidates) {
+        const raw = rawById.get(candidate.id)!;
+        if (raw.latest_failed_turn_anchors) {
+            const seq = parseStoredSessionTurnTranscriptAnchors(raw.latest_failed_turn_anchors)?.endSeqInclusive;
+            if (typeof seq === 'number') latestFailureSequences.set(candidate.id, seq);
+        }
+    }
+
+    const ownerModes = new Map<string, ReturnType<typeof deriveSessionMetadataOwnerAccountMode>>();
+    const includeReceivedRuleCount = input.includePrivateRuleProjection !== false && ruleReceiverCounts !== null;
+
+    for (const session of candidates) {
+        try {
+            const admission = admissions.get(session.id)!;
+            if (admission.status !== 'allowed') continue;
+            const raw = rawById.get(session.id)!;
+            if (requiresSessionMetadataOwnerAccountMode({ session }) && !ownerModes.has(session.accountId)) {
+                ownerModes.set(session.accountId, deriveSessionMetadataOwnerAccountMode(session.account));
+            }
+            const hasOtherNamedCollaborator = (raw.owner_status === 'active' && raw.accountId !== userId)
+                || (isSessionTranscriptShareable(session) && raw.has_other_direct_share);
+            const mapped = mapV2SessionListRow({
+                row: session,
+                userId,
+                ownerAccountMode: ownerModes.get(session.accountId),
+                discussionFacts,
+                latestFailureSequences,
+                hasOtherNamedCollaborator,
+                effectiveAccess: admission.access,
+                omitViewer: false,
+            });
+            const isOwner = admission.access.level === 'owner';
+            const withManager = {
+                ...mapped,
+                pendingReviewRuns: Number(raw.pending_review_runs),
+                managedSessions: { ...EMPTY_MANAGED_SESSIONS },
+                ...(includeReceivedRuleCount && ruleReceiverCounts !== null && session.accountId === userId
+                    ? { receivedRuleCount: ruleReceiverCounts.get(session.id) ?? 0 }
+                    : {}),
+            };
+            delete withManager.manager;
+            const payload = {
+                session: assembleProjectedSessionRecord(isOwner ? {
+                    ...withManager,
+                    acceptedTeamCredentialBinding: null,
+                    primaryTeamId: session.primaryTeamId ?? null,
+                    pendingActivationAuthorization: undefined,
+                    pendingExecutionRunIds: parseQueuedPendingRunIds(raw.pending_run_ids),
+                } : withManager),
+            };
+            result.set(session.id, { kind: 'found', session: payload.session, observationCursor });
+        } catch (error) {
+            result.set(session.id, sessionDetailFailure(error));
+        }
+    }
+
+    if (input.turnResults) {
+        const rowsById = new Map(rows.map(row => [row.id, row] as const));
+        for (const id of batch) {
+            if (result.get(id)?.kind !== 'found') continue;
+            try {
+                const row = rowsById.get(id);
+                const decision = combined?.[1]?.get(id);
+                if (!row || decision?.status !== 'allowed') {
+                    input.turnResults.set(id, { status: 'fulfilled', value: { status: 404, body: { error: 'Session not found' } } });
+                    continue;
+                }
+                const raw = rawById.get(id)!;
+                const storedTurns = parsePgJsonArray(raw.all_turns).map(hydratePostgresTurnRow);
+                const visibleTurns = parseStoredSessionTurns(
+                    storedTurns.filter(turn => isExternalShareableSessionTurnVisible({ row: turn, publication: row })),
+                );
+                const visibleIds = new Set(visibleTurns.map(turn => turn.turnId));
+                input.turnResults.set(id, {
+                    status: 'fulfilled',
+                    value: {
+                        status: 200,
+                        body: {
+                            v: 1,
+                            sessionId: id,
+                            ...(row.latestTurnId && visibleIds.has(row.latestTurnId) ? { latestTurnId: row.latestTurnId } : {}),
+                            updatedAt: isSessionTranscriptShareable(row)
+                                ? resolveSessionTranscriptNonOwnerRecencyMs(row, row.updatedAt)
+                                : 0,
+                            turns: visibleTurns,
+                        },
+                    },
+                });
+            } catch (reason) {
+                input.turnResults.set(id, { status: 'rejected', reason });
+            }
+        }
+    }
+
+    return { captured: result, ruleReceiverCounts, ruleBoundaries: new Map() };
+}
+
+type SessionBatchTurnsResult = Awaited<ReturnType<typeof readSessionTurnsForRowsInTx>> extends ReadonlyMap<string, infer R>
+    ? (R extends PromiseSettledResult<infer V> ? V : never)
+    : never;
+
+export type SessionBatchPostgresSingleStatementResult = Readonly<{
+    details: Map<string, PromiseSettledResult<SessionDetailResponse>>;
+    turnResults?: Map<string, PromiseSettledResult<SessionBatchTurnsResult>>;
+    ruleProjection?: Readonly<{
+        receiverCounts: ReadonlyMap<string, number> | null;
+        boundaries: ReadonlyMap<string, readonly SessionRuleReadBoundary[]>;
+    }>;
+}>;
+
+/**
+ * Single-statement PostgreSQL MVCC batch loader (`tx = 0, sql = 1, orm = 1`) for
+ * `POST /v2/sessions/read-batch` when reading ordinary snapshots (with optional turns
+ * and private rule projection, without messages or initialTranscript). Returns `null`
+ * whenever any session requires fallback to the multi-statement `inReadSnapshot` path.
+ */
+export async function tryReadSessionBatchPostgresSingleStatement(input: Readonly<{
+    userId: string;
+    sessionIds: readonly string[];
+    authentication: SessionAccessAuthentication;
+    accessProjectionVersion?: number;
+    storedContentCompatibility: AccountStoredContentCompatibilityEvaluation;
+    underSessionId?: string;
+    runtimeSnapshot?: boolean;
+    includeTurns: boolean;
+}>): Promise<SessionBatchPostgresSingleStatementResult | null> {
+    const ids = [...new Set(input.sessionIds)];
+    if (ids.length === 0 || ids.length > SESSION_ACCESS_SESSION_BATCH_SIZE) return null;
+    if (input.accessProjectionVersion !== undefined && input.accessProjectionVersion !== 1) return null;
+    const turnResults = input.includeTurns
+        ? new Map<string, PromiseSettledResult<SessionBatchTurnsResult>>()
+        : undefined;
+    const detailInput: SessionDetailInput & Readonly<{ underSessionId?: string }> = {
+        userId: input.userId,
+        authentication: input.authentication,
+        accessProjectionVersion: input.accessProjectionVersion,
+        storedContentCompatibility: input.storedContentCompatibility,
+        underSessionId: input.underSessionId,
+        includePrivateRuleProjection: false,
+        runtimeSnapshot: input.runtimeSnapshot,
+        ...(turnResults ? { turnResults } : {}),
+    };
+    const fast = await tryReadSessionDetailsBatchPostgres({
+        batch: ids,
+        input: detailInput,
+        includeRuleProjectionForBatch: true,
+    });
+    if (!fast) return null;
+    const details = new Map<string, PromiseSettledResult<SessionDetailResponse>>();
+    let hasAdmittedViewer = false;
+    for (const [id, row] of fast.captured) {
+        if (row.kind === 'error') {
+            details.set(id, { status: 'rejected', reason: row.error });
+        } else if (row.kind === 'found') {
+            if (row.session.viewer) hasAdmittedViewer = true;
+            details.set(id, {
+                status: 'fulfilled',
+                value: {
+                    status: 200,
+                    body: {
+                        session: row.session,
+                        ...(row.observationCursor !== undefined ? { observationCursor: row.observationCursor } : {}),
+                    },
+                },
+            });
+        } else {
+            details.set(id, { status: 'fulfilled', value: row.response });
+        }
+    }
+    return {
+        details,
+        ...(turnResults ? { turnResults } : {}),
+        ...(hasAdmittedViewer ? {
+            ruleProjection: {
+                receiverCounts: fast.ruleReceiverCounts,
+                boundaries: fast.ruleBoundaries,
+            },
+        } : {}),
+    };
+}
+
 /** One canonical detail owner: fact families are loaded per transport batch, never per Session. */
 export async function readSessionDetails(input: SessionDetailInput & Readonly<{ sessionIds: readonly string[]; underSessionId?: string }>,
     snapshot?: Readonly<{ tx?: Tx; transcriptAccess?: Map<string, SessionTranscriptAccessWitness> }>,
@@ -219,7 +1156,8 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
     for (let offset = 0; offset < ids.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
         const batch = ids.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE);
         try {
-            const captured = await capture(async (tx): Promise<Map<string, SessionDetailCapture>> => {
+            const fast = await tryReadSessionDetailsBatchPostgres({ batch, input, snapshot });
+            const captured = fast ? fast.captured : await capture(async (tx): Promise<Map<string, SessionDetailCapture>> => {
                 const observationCursor = await readSessionObservationCursorInTx(tx, userId, authentication);
                 const managedIds = await readManagedIds(tx, batch);
                 const verifiedSessionRuntimePrincipal = authentication.sessionRuntimePrincipal !== undefined;

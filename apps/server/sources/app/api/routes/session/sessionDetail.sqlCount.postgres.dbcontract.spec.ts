@@ -137,11 +137,16 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
             relation: 'manager', managerSourceSessionId: session.id, policyJson: JSON.stringify({ preset: 'important' }),
         } });
         const originalTransaction = db.$transaction;
+        const originalQueryRawUnsafe = db.$queryRawUnsafe;
         const tracedClient = client!;
-        // Rebind only the database transport to observe engine-emitted SQL.
+        // Rebind only the database transport to observe engine-emitted SQL
+        // across both interactive transactions and single-statement MVCC reads.
         // The real transaction, admission and projection owners still run.
         db.$transaction = new Proxy(originalTransaction, { apply(_target, _receiver, args) {
             return Reflect.apply(tracedClient.$transaction, tracedClient, args);
+        } });
+        db.$queryRawUnsafe = new Proxy(originalQueryRawUnsafe, { apply(_target, _receiver, args) {
+            return Reflect.apply(tracedClient.$queryRawUnsafe, tracedClient, args);
         } });
         try {
             await withAuthenticatedTestApp(app => {
@@ -197,6 +202,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
             });
         } finally {
             db.$transaction = originalTransaction;
+            db.$queryRawUnsafe = originalQueryRawUnsafe;
             await db.session.deleteMany({ where: { accountId: owner.id } });
             await db.account.delete({ where: { id: owner.id } });
         }
@@ -486,6 +492,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
             sessionId: session.id, createdByAccountId: owner.id, accountId: viewer.id, accessLevel: 'view',
         } });
         const originalTransaction = db.$transaction;
+        const originalQueryRawUnsafe = db.$queryRawUnsafe;
         try {
             await withAuthenticatedTestApp(app => {
                 registerSessionListingRoutes(app);
@@ -512,14 +519,22 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
                 };
                 await read(200);
                 let revoked = false;
-                // Commit real concurrent revocation after the admission snapshot
-                // closes, without mocking any access decision.
-                db.$transaction = new Proxy(originalTransaction, { async apply(target, receiver, args) {
-                    const result: unknown = await Reflect.apply(target, receiver, args);
+                const revokeOnce = async () => {
                     if (!revoked) {
                         revoked = true;
                         await db.sessionGrant.delete({ where: { principalKind: 'account', id: share.id } });
                     }
+                };
+                // Commit real concurrent revocation after the admission snapshot
+                // closes, without mocking any access decision.
+                db.$transaction = new Proxy(originalTransaction, { async apply(target, receiver, args) {
+                    const result: unknown = await Reflect.apply(target, receiver, args);
+                    await revokeOnce();
+                    return result;
+                } });
+                db.$queryRawUnsafe = new Proxy(originalQueryRawUnsafe, { async apply(target, receiver, args) {
+                    const result: unknown = await Reflect.apply(target, receiver, args);
+                    await revokeOnce();
                     return result;
                 } });
                 await read(200);
@@ -528,6 +543,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
             });
         } finally {
             db.$transaction = originalTransaction;
+            db.$queryRawUnsafe = originalQueryRawUnsafe;
             await db.session.delete({ where: { id: session.id } });
             await db.account.deleteMany({ where: { id: { in: [owner.id, viewer.id] } } });
         }
