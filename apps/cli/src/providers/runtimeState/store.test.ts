@@ -77,8 +77,12 @@ describe('provider runtime-state store', () => {
     expect(vi.mocked(readFile).mock.calls.slice(settledReadStart)
       .filter(([path]) => path === reader.path)).toHaveLength(0);
     await reader.updateTransientEndpointHealth((records) => records.map((record) => ({
-      ...record, state: { ...record.state, activity: 'checking' as const },
+      ...record, lastAccessedAt: 99, state: { ...record.state, activity: 'checking' as const },
     })));
+    const checkingReadStart = vi.mocked(readFile).mock.calls.length;
+    await expect(reader.read()).resolves.toEqual(fileWithEndpoint(endpointRecord('responses', 1, 'checking')));
+    expect(vi.mocked(readFile).mock.calls.slice(checkingReadStart)
+      .filter(([path]) => path === reader.path)).toHaveLength(0);
     const changed = fileWithEndpoint({
       ...endpointRecord('responses', 2), state: { status: 'available', activity: 'idle', observedAt: 2 },
     });
@@ -88,9 +92,13 @@ describe('provider runtime-state store', () => {
         ...changed.endpointHealth[0]!.state, activity: 'checking',
       } }],
     });
+    const retirementReadStart = vi.mocked(readFile).mock.calls.length;
     await reader.updateTransientEndpointHealth((records) => records.map((record) => ({
       ...record, state: { ...record.state, activity: 'idle' as const },
-    })));
+    })), { refreshDurable: true });
+    await expect(reader.read()).resolves.toEqual(changed);
+    expect(vi.mocked(readFile).mock.calls.slice(retirementReadStart)
+      .filter(([path]) => path === reader.path)).toHaveLength(0);
     await writer.update((state) => ({ ...state, endpointHealth: [] }));
     await expect(reader.read()).resolves.toMatchObject({ endpointHealth: [] });
   });

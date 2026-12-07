@@ -1664,12 +1664,12 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
       if (context.catalogFingerprint !== null && context.catalogRuntimeRecord?.state.snapshot == null
         && projectModelCatalog(identity, context).rows.length === 0) {
         const error = await awaitWithinProviderOperation(
-          scheduleDemandRefresh(identity, 'picker_open', operationScope), operationScope.lifetime,
+          scheduleDemandRefresh(identity, 'picker_open', admittedScope), operationScope.lifetime,
         );
         if (error) return { status: 'error', error };
         return projectModels(identity, projectProviderCatalogContextRuntimeState(context, await runtimeStore.read()));
       }
-      void scheduleDemandRefresh(identity, 'picker_open', operationScope);
+      void scheduleDemandRefresh(identity, 'picker_open', admittedScope);
       return projectModels(identity, context);
     },
   })(request, signal);

@@ -307,7 +307,8 @@ describe('runtime provider services', () => {
     });
     const transport = vi.fn(async () => ({ status: 200, headers: { 'content-type': 'application/json' },
       body: Buffer.from('{"data":[{"id":"probe-a"}]}') }));
-    const services = createRuntimeProviderServices({ machineId: 'machine-a', happyHomeDir, registry: probeRegistry,
+    const resolveRegistry = vi.fn(async () => probeRegistry);
+    const services = createRuntimeProviderServices({ machineId: 'machine-a', happyHomeDir, resolveRegistry,
       getAccountSettingsSnapshot: () => snapshot, resolveAddresses: async () => ['1.1.1.1'],
       featureGate: { isEnabled: () => true },
       client: createProviderProbeHttpClient({ resolveAddresses: resolveProbeAddresses, transport }),
@@ -318,6 +319,7 @@ describe('runtime provider services', () => {
     const initial = await services.models(identity);
     expect(initial).toMatchObject(failure);
     if (initial.status !== 'error') throw new Error('Expected unresolved host failure');
+    expect(resolveRegistry).toHaveBeenCalledTimes(1);
     expect(resolveProbeAddresses).toHaveBeenCalledTimes(1);
     expect(transport).not.toHaveBeenCalled();
     // Fresh readers (including reopening the detail and its rail) consume the
