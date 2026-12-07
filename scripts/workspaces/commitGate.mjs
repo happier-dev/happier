@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // The exact-tree safety checks and ref lock shared by every commit writer.
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { clearsWorkingDependencyInputDrift, RELOAD_DEPENDENCY_INPUTS } from '../../apps/stack/scripts/runtime/launch/reloadDependencyInputs.mjs';
@@ -15,6 +16,8 @@ import { checkCommitBundledPluginManifestFreshness, checkCommitGeneratedOutputFr
 import { withCommitLock } from './commitWriterLock.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 import { getForegroundCommandResult, spawnForegroundCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
+import { readLinuxAdmissionMemory } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
+import { COMMAND_MEMORY_MEASUREMENTS, HEAVYWEIGHT_COMMAND_RESOURCES } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { allocateRegisteredScratch } from '../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
 import { removeHappierTempDirAsync } from '../../packages/cli-common/tempDirOwnership.mjs';
 import { assertCommitGateDisk, commitGateScratchRoot } from './commitGateScratch.mjs';
@@ -350,6 +353,16 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
   const git = gitIn(repo);
   const arrival = Number(process.env.HAPPIER_COMMIT_GATE_ARRIVED_AT) || Date.now();
   assertCommitGateDisk(process.env, repo, replayScratchRoot, process.env.P03_GATE_CACHE);
+  const gateClass = 'gate-entry-loads';
+  const gateMemory = COMMAND_MEMORY_MEASUREMENTS[gateClass];
+  const preparationKiB = Math.ceil(gateMemory.maxKiB / gateMemory.roundingKiB) * gateMemory.roundingKiB;
+  // Keep one preparation's measured capacity available for a promoted repair,
+  // while the oldest ordinary writer can still reach the broker under pressure.
+  const maxSpeculativePreparations = process.platform === 'linux' && process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1'
+    && existsSync(join(repo, 'apps/stack/bin/hstack-exec'))
+    ? Math.max(1, Math.min(Math.floor(availableParallelism() / HEAVYWEIGHT_COMMAND_RESOURCES[gateClass].cpuCores),
+      Math.floor(readLinuxAdmissionMemory().availableMemoryKiB / preparationKiB) - 1))
+    : undefined;
   const priority = candidate && !dry && await identifyHeadRestoration({ repo, git, ref, packet, message, replayScratchRoot });
   const land = async priority => {
     const timing = { admissionWaitMs: 0, applyMs: 0, recheckMs: 0, refUpdateMs: 0, attempts: 0, reused: 0,
@@ -415,7 +428,7 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
       }
       return { commit, head, tree };
     };
-    return await withCommitLock({ repo, ref, label, arrival, plan, refresh,
+    return await withCommitLock({ repo, ref, label, arrival, plan, refresh, maxSpeculativePreparations,
       restoresHead: priority?.breaking ?? priority?.dependencyInputs,
       onPublishedHold: elapsed => {
         timing.ticketElapsedMs = Date.now() - arrival;

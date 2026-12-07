@@ -13,7 +13,7 @@ import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 const gate = fileURLToPath(new URL('./commitGate.mjs', import.meta.url));
 const hasFlock = process.platform !== 'win32' && spawnSync('flock', ['--version']).status === 0;
 
-async function writerFixture(t) {
+async function writerFixture(t, maxSpeculativePreparations) {
   const repo = await mkdtemp(join(tmpdir(), 'happier-writer-fifo-'));
   t.after(() => rm(repo, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
@@ -25,6 +25,7 @@ async function writerFixture(t) {
   const start = (arrival, prepare) => withCommitLock({
     repo,
     arrival,
+    maxSpeculativePreparations,
     plan: async () => {
       const head = git('rev-parse', 'HEAD');
       await prepare?.();
@@ -69,6 +70,35 @@ test('three ordinary writers publish in arrival order even when newer writers pr
       await Promise.all([oldest, middle, newest]);
     }
     assert.equal(git('log', '-3', '--reverse', '--format=%s'), 'writer 1\nwriter 2\nwriter 3');
+  });
+
+test('only the next K writers prepare ahead in ticket order',
+  { skip: !hasFlock, timeout: 10_000 }, async t => {
+    const { git, start } = await writerFixture(t, 2);
+    const entered = [1, 2, 3, 4].map(() => Promise.withResolvers());
+    const release = entered.map(() => Promise.withResolvers());
+    const started = [];
+    const launch = index => start(index + 1, () => {
+      started.push(index + 1);
+      entered[index].resolve();
+      return release[index].promise;
+    });
+    const writers = [launch(0), launch(1)];
+    try {
+      await Promise.all(entered.slice(0, 2).map(entry => entry.promise));
+      writers.push(launch(2), launch(3));
+      assert.equal(await Promise.race([entered[2].promise.then(() => 'preparing'), delay(400, 'queued', { ref: false })]), 'queued');
+      assert.deepEqual([...started].sort(), [1, 2]);
+      release[0].resolve();
+      await entered[2].promise;
+      assert.equal(await Promise.race([entered[3].promise.then(() => 'preparing'), delay(200, 'queued', { ref: false })]), 'queued');
+      release[1].resolve();
+      await entered[3].promise;
+    } finally {
+      for (const permit of release) permit.resolve();
+      await Promise.all(writers);
+    }
+    assert.equal(git('log', '-4', '--reverse', '--format=%s'), 'writer 1\nwriter 2\nwriter 3\nwriter 4');
   });
 
 test('a stale priority writer lets disjoint writers publish during a full recheck',

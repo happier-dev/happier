@@ -29,6 +29,9 @@ export function resolveSourceWebExportMemoryFloorKiB(workers) {
 // UI components have their own class and are excluded from focused calibration.
 export const COMMAND_MEMORY_MEASUREMENTS = Object.freeze({
   'focused-validation': Object.freeze({ samples: 18, p95KiB: 779072, maxKiB: 779072, roundingKiB: 1024 * 1024 }),
+  // nl2 controller completed-slot-memory.jsonl, 2026-12-06 19:51 UTC to 12-07 01:51 UTC.
+  // Sampled process-tree RSS for 568 gate-entry-load preparations on this host.
+  'gate-entry-loads': Object.freeze({ samples: 568, p95KiB: 6142208, maxKiB: 7072636, roundingKiB: 1024 * 1024 }),
   // 2026-11-21 nl3 and nl1 completed source-reload scope peaks (38 + 16).
   'source-reload': Object.freeze({ samples: 54, maxKiB: 7472696, roundingKiB: 512 * 1024 }),
   // 2026-11-10 completed-slot-memory.jsonl across linux1, windows2-linux, nl1, nl3:

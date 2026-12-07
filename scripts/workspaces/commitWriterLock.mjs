@@ -58,7 +58,7 @@ export async function withCommitLock(options, run) {
 }
 
 async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label = 'commit-gate', arrival, plan,
-  onPublishedHold, restoresHead, refresh }, run) {
+  onPublishedHold, restoresHead, refresh, maxSpeculativePreparations }, run) {
   const currentHead = () => git(['rev-parse', '--verify', ref]).trim();
   const withoutLock = async () => await run(moveRef, plan && await plan());
   if (process.platform === 'win32') return await withoutLock();
@@ -104,16 +104,23 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
     }
 
     const tickets = () => readdirSync(queue).filter(entry => /^\d{16}-\w+$/u.test(entry));
-    const pendingPredecessor = () => tickets().sort().find(entry => {
-      if (entry >= ticket.name) return false;
-      let record;
-      // A live writer rewrites its ticket in place when it is promoted, so a concurrent reader
-      // can see a partial file. Only a live writer is ever mid-write: treat it as pending.
-      try { record = readRecord(join(queue, entry, 'writer')); }
-      catch (error) { if (error instanceof SyntaxError) return true; throw error; }
-      return record?.repo === repo && record.ref === scopeRef &&
-        (!entry.startsWith(priorityPrefix) || record.restoresHead);
-    });
+    function* predecessors({ ordinaryOnly = false } = {}) {
+      for (const entry of tickets().sort()) {
+        if (entry >= ticket.name) break;
+        const priority = entry.startsWith(`${priorityPrefix}-`);
+        if (ordinaryOnly && priority) continue;
+        let record;
+        // A live writer can be rewriting its ticket. Wait on a torn record too.
+        try { record = readRecord(join(queue, entry, 'writer')); }
+        catch (error) {
+          if (!(error instanceof SyntaxError)) throw error;
+          yield entry;
+          continue;
+        }
+        if (record?.repo === repo && record.ref === scopeRef && (!priority || record.restoresHead)) yield entry;
+      }
+    }
+    const pendingPredecessor = () => predecessors().next().value;
     const pruneTicket = async (entry, wait) => {
       const waiting = join(queue, entry);
       const fd = openTicket(waiting);
@@ -123,9 +130,22 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
       } finally { closeSync(fd); }
     };
 
-    // Dead ordinary writers never delay a live writer. Reap their records outside the ref lock.
+    // Dead ordinary writers never occupy a preparation window or delay publication.
     for (const entry of tickets()) {
       if (entry < ticket.name && !entry.startsWith(priorityPrefix)) await pruneTicket(entry, false);
+    }
+    if (plan && !restoresHead && Number.isSafeInteger(maxSpeculativePreparations) && maxSpeculativePreparations > 0) {
+      let reported = false;
+      for (;;) {
+        const ahead = [...predecessors({ ordinaryOnly: true })];
+        const boundary = ahead.at(-maxSpeculativePreparations);
+        if (!boundary) break;
+        if (!reported) {
+          console.error(`commit gate: waiting for preparation window (${maxSpeculativePreparations} slots, ${ahead.length} older writers)`);
+          reported = true;
+        }
+        await pruneTicket(boundary, true);
+      }
     }
     let prepared;
     let yielded = false;

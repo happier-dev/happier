@@ -830,6 +830,14 @@ admission to judge the new exact tree. Each publishing writer advances the ref
 with one compare-and-swap. A refused or unavailable check leaves its packet
 unpublished. Runtime entry loads continue in the post-commit report.
 
+On the controller, ordinary writers start
+preparation inside an arrival-ordered window. Its size uses available cores
+and memory, budgets 7 GiB per preparation from 568 controller samples, and
+leaves one preparation's memory for a promoted writer when possible. The
+oldest ordinary writer can reach admission even with a full memory budget.
+Writers retrying an invalidated preparation after yielding their ticket retain
+that retry path.
+
 A commit message with a `Restores-HEAD: <breaking-commit>` trailer gets priority
 when the gate verifies that the named ancestor introduced a missing local import
 that still breaks HEAD. The packet must close the outstanding imports using only
