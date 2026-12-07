@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 
@@ -591,7 +591,7 @@ describe('Claude external-session candidate listing', () => {
         expect(transcriptPaths(fsMockState.openCalls)).toEqual([]);
     });
 
-    it('serves unsearched Browse newest-activity-first and reads titles only for shown rows', async () => {
+    it.each([undefined, 'fast'] as const)('resumes unsearched Browse (%s mode) in activity order after an append', async (searchMode) => {
         const root = await mkdtemp(join(tmpdir(), 'happier-claude-plugin-newest-first-'));
         roots.push(root);
         const configDir = join(root, '.claude');
@@ -615,7 +615,7 @@ describe('Claude external-session candidate listing', () => {
             remoteSessionId: 'zzz-oldest',
             updatedAt: new Date('2026-01-01T00:00:00.000Z'),
         });
-        await createCandidate({
+        const lastShownPath = await createCandidate({
             configDir,
             projectId: 'project-other',
             remoteSessionId: 'bbb-second',
@@ -627,6 +627,7 @@ describe('Claude external-session candidate listing', () => {
             source: { kind: 'claudeConfig', configDir, projectId: null },
             env: {},
             limit: 2,
+            searchMode,
         });
 
         expect(result).not.toHaveProperty('preparation');
@@ -640,11 +641,16 @@ describe('Claude external-session candidate listing', () => {
             .toEqual(['aaa-newest.jsonl', 'bbb-second.jsonl']);
         expect(result.nextCursor).toEqual(expect.any(String));
 
+        await appendFile(lastShownPath, jsonlLine({ type: 'user', uuid: 'append', message: { content: 'New activity' } }));
+        const appendTime = new Date('2026-01-04T00:00:00.000Z');
+        await utimes(lastShownPath, appendTime, appendTime);
+
         const next = await listClaudeExternalSessionCandidates({
             source: { kind: 'claudeConfig', configDir, projectId: null },
             env: {},
             cursor: result.nextCursor ?? undefined,
             limit: 2,
+            searchMode,
         });
         expect(next).not.toHaveProperty('preparation');
         expect(next.candidates.map(candidateIdentity)).toEqual([

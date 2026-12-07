@@ -49,23 +49,26 @@ type ClaudeCandidateSearchContext = Readonly<{
   searchTarget: 'metadata' | 'content';
 }>;
 
-type ClaudeCandidateCursorV5 =
+type ClaudeCandidateMetadataCursor =
   | Readonly<{
-      v: 5;
-      kind: 'claudeCandidateIndexScan';
+      kind: 'claudeCandidateMetadataScan';
       sourceGeneration: string;
       scanPosition: ClaudeJsonlSessionScanPosition;
       scanned: number;
       search: ClaudeCandidateSearchContext;
     }>
   | Readonly<{
-      v: 5;
       kind: 'claudeCandidateExactId';
       sourceGeneration: string;
       remoteSessionId: string;
       offset: number;
       search: ClaudeCandidateSearchContext;
     }>;
+
+type ClaudeCandidateBrowseCursor = Readonly<{
+  kind: 'claudeCandidateBrowse';
+  scanPosition: ClaudeJsonlSessionScanPosition;
+}>;
 
 type ClaudeCandidateContentCursor = Readonly<{
   v: 7;
@@ -77,6 +80,8 @@ type ClaudeCandidateContentCursor = Readonly<{
   unfinished?: ClaudeJsonlSessionScanPosition;
   contentProgress?: ClaudeContentSearchProgress;
 }>;
+
+type ClaudeCandidateCursor = ClaudeCandidateMetadataCursor | ClaudeCandidateBrowseCursor | ClaudeCandidateContentCursor;
 
 function encodeRecentPosition(position: ClaudeJsonlSessionScanPosition | null): unknown {
   return position?.recent ? [position.recent.updatedAtMs, position.projectId, position.recent.remoteSessionId] : null;
@@ -108,7 +113,10 @@ export class ClaudeCandidateInvalidCursorError extends Error {
   readonly name = 'ClaudeCandidateInvalidCursorError';
 }
 
-function encodeCandidateCursor(cursor: ClaudeCandidateCursorV5 | ClaudeCandidateContentCursor): string {
+function encodeCandidateCursor(cursor: ClaudeCandidateCursor): string {
+  if (cursor.kind === 'claudeCandidateBrowse') {
+    return Buffer.from(JSON.stringify([8, encodeRecentPosition(cursor.scanPosition)]), 'utf8').toString('base64url');
+  }
   const searchMode = cursor.search.searchMode === 'fast' ? 'f' : 'l';
   if (cursor.kind === 'claudeCandidateContentScan') {
     return Buffer.from(JSON.stringify([7, cursor.search.searchTerm, searchMode, cursor.startedAtMs,
@@ -116,12 +124,8 @@ function encodeCandidateCursor(cursor: ClaudeCandidateCursorV5 | ClaudeCandidate
       ...(cursor.unfinished && cursor.contentProgress ? [encodeRecentPosition(cursor.unfinished), cursor.contentProgress] : []),
     ]), 'utf8').toString('base64url');
   }
-  if (cursor.kind === 'claudeCandidateIndexScan' && cursor.scanPosition.recent && !cursor.search.searchTerm) {
-    // Unsearched Browse in activity order resumes strictly after this position.
-    return Buffer.from(JSON.stringify([8, encodeRecentPosition(cursor.scanPosition)]), 'utf8').toString('base64url');
-  }
   const value =
-    cursor.kind === 'claudeCandidateIndexScan'
+    cursor.kind === 'claudeCandidateMetadataScan'
       ? [
           5,
           cursor.sourceGeneration,
@@ -145,9 +149,7 @@ function encodeCandidateCursor(cursor: ClaudeCandidateCursorV5 | ClaudeCandidate
   return Buffer.from(JSON.stringify(value), 'utf8').toString('base64url');
 }
 
-function decodeCandidateCursor(
-  raw: string | undefined,
-): ClaudeCandidateCursorV5 | ClaudeCandidateContentCursor | null {
+function decodeCandidateCursor(raw: string | null | undefined): ClaudeCandidateCursor | null {
   if (typeof raw !== 'string' || raw.trim().length === 0) return null;
   try {
     const parsed = JSON.parse(
@@ -169,10 +171,7 @@ function decodeCandidateCursor(
     }
     if (Array.isArray(parsed) && parsed[0] === 8 && parsed.length === 2) {
       const scanPosition = decodeRecentPosition(parsed[1]);
-      return scanPosition ? {
-        v: 5, kind: 'claudeCandidateIndexScan', sourceGeneration: '', scanPosition, scanned: 0,
-        search: { searchTerm: '', searchMode: 'full', searchTarget: 'metadata' },
-      } : null;
+      return scanPosition ? { kind: 'claudeCandidateBrowse', scanPosition } : null;
     }
     // Intermediate development content cursors have no compatibility obligation.
     if (!Array.isArray(parsed) || parsed.length !== 8 || parsed[0] !== 5 || parsed[7] !== 'metadata') return null;
@@ -198,7 +197,6 @@ function decodeCandidateCursor(
       (parsed[4] as number) >= 0
     ) {
       return {
-        v: 5,
         kind: 'claudeCandidateExactId',
         sourceGeneration: parsed[2],
         remoteSessionId: parsed[3],
@@ -216,8 +214,7 @@ function decodeCandidateCursor(
       Number.isSafeInteger(parsed[4]) &&
       (parsed[4] as number) >= 0
       ? {
-          v: 5,
-          kind: 'claudeCandidateIndexScan',
+          kind: 'claudeCandidateMetadataScan',
           sourceGeneration: parsed[1],
           scanPosition: {
             projectId: parsed[2],
@@ -470,6 +467,7 @@ export async function listClaudeExternalSessionCandidates(
     typeof params.searchTerm === 'string' ? params.searchTerm.trim() : '';
   const search = normalizeCandidateSearchContext(params);
   const searchTerm = search.searchTerm;
+  const browse = search.searchTarget === 'metadata' && !searchTerm && !params.logFacts;
   const contentFileSystem =
     search.searchTarget === 'content'
       ? createExternalSessionContentSearchControl(params)
@@ -483,12 +481,12 @@ export async function listClaudeExternalSessionCandidates(
     }
     throw new ClaudeCandidateInvalidCursorError('Claude candidate cursor is invalid.');
   }
-  if (
-    suppliedCursor &&
-    (suppliedCursor.search.searchTerm !== search.searchTerm ||
-      suppliedCursor.search.searchMode !== search.searchMode ||
-      suppliedCursor.search.searchTarget !== search.searchTarget)
-  ) {
+  const cursorMatchesSearch = !suppliedCursor || (suppliedCursor.kind === 'claudeCandidateBrowse'
+    ? browse
+    : !browse && suppliedCursor.search.searchTerm === search.searchTerm &&
+      suppliedCursor.search.searchMode === search.searchMode &&
+      suppliedCursor.search.searchTarget === search.searchTarget);
+  if (!cursorMatchesSearch) {
     throw new ClaudeCandidateInvalidCursorError(
       'Claude candidate cursor does not match the current search.',
     );
@@ -556,7 +554,6 @@ export async function listClaudeExternalSessionCandidates(
         const candidateCursor =
           nextOffset < exactFilenameMatches.length
             ? encodeCandidateCursor({
-                v: 5,
                 kind: 'claudeCandidateExactId',
                 sourceGeneration: exactFilenameSnapshot.sourceGeneration,
                 remoteSessionId: rawSearchTerm,
@@ -582,7 +579,6 @@ export async function listClaudeExternalSessionCandidates(
           continue;
         }
         const continuation = encodeCandidateCursor({
-          v: 5,
           kind: 'claudeCandidateExactId',
           sourceGeneration: exactFilenameSnapshot.sourceGeneration,
           remoteSessionId: rawSearchTerm,
@@ -605,7 +601,6 @@ export async function listClaudeExternalSessionCandidates(
         nextCursor:
           nextOffset < exactFilenameMatches.length
             ? encodeCandidateCursor({
-                v: 5,
                 kind: 'claudeCandidateExactId',
                 sourceGeneration: exactFilenameSnapshot.sourceGeneration,
                 remoteSessionId: rawSearchTerm,
@@ -625,10 +620,7 @@ export async function listClaudeExternalSessionCandidates(
   if (search.searchTarget === 'content' && !params.ripgrep) {
     return { candidates: [], nextCursor: null, contentCoverage: 'unsupported' };
   }
-  const scanPosition =
-    decodedCursor?.kind === 'claudeCandidateIndexScan'
-      ? decodedCursor.scanPosition
-      : contentCursor?.scanPosition ?? null;
+  const scanPosition = decodedCursor?.scanPosition ?? contentCursor?.scanPosition ?? null;
   // Recency needs the native file metadata set, never its transcript bodies.
   // Reuse that one listing for this content page instead of restatting it
   // for each hit-sized chunk. Returned hits keep the existing page budget.
@@ -640,22 +632,31 @@ export async function listClaudeExternalSessionCandidates(
     ...(search.searchTarget === 'content' ? { order: 'recent' as const,
       recentWindow: { startedAtMs, changedBeforeMs: contentCursor?.changedBeforeMs },
       unfinished: contentCursor?.unfinished,
-    } : !searchTerm && !params.logFacts ? {
+    } : browse ? {
       // Unsearched Browse: one stat pass orders every transcript by mtime and
       // the page reads titles only for the rows it shows.
       order: 'recent' as const,
     } : {}),
     signal: params.signal,
   });
-  const encodeScanCursor = (resume: Extract<ClaudeCandidateCursorV5, { kind: 'claudeCandidateIndexScan' }>
-    & { contentProgress?: ClaudeContentSearchProgress; unfinished?: ClaudeJsonlSessionScanPosition }) =>
-    encodeCandidateCursor(search.searchTarget === 'content'
-      ? { v: 7, kind: 'claudeCandidateContentScan', search, startedAtMs,
+  const encodeScanCursor = (
+    scanPosition: ClaudeJsonlSessionScanPosition,
+    sourceGeneration: string,
+    scanned: number,
+    pending?: Pick<ClaudeCandidateContentCursor, 'contentProgress' | 'unfinished'>,
+  ): string | null => {
+    if (browse) {
+      return scanPosition.recent ? encodeCandidateCursor({ kind: 'claudeCandidateBrowse', scanPosition }) : null;
+    }
+    if (search.searchTarget === 'content') {
+      return encodeCandidateCursor({ v: 7, kind: 'claudeCandidateContentScan', search, startedAtMs,
           changedBeforeMs: contentCursor?.changedBeforeMs,
-          scanPosition: resume.scanPosition.recent ? resume.scanPosition : null,
-          ...(resume.contentProgress && resume.unfinished ? { contentProgress: resume.contentProgress, unfinished: resume.unfinished } : {}),
-        }
-      : resume);
+          scanPosition: scanPosition.recent ? scanPosition : null,
+          ...(pending?.contentProgress && pending.unfinished ? { contentProgress: pending.contentProgress, unfinished: pending.unfinished } : {}),
+      });
+    }
+    return encodeCandidateCursor({ kind: 'claudeCandidateMetadataScan', sourceGeneration, scanPosition, scanned, search });
+  };
   // Capture T1 only after finishing the main pass. No later write can move a
   // file back into this final pass; the next fresh search covers writes after T1.
   let endContentCursor: Promise<string | null> | undefined;
@@ -669,7 +670,7 @@ export async function listClaudeExternalSessionCandidates(
   })();
   let contentPartial = false;
   if (
-    decodedCursor?.kind === 'claudeCandidateIndexScan' &&
+    decodedCursor?.kind === 'claudeCandidateMetadataScan' &&
     decodedCursor.sourceGeneration !== traversed.sourceGeneration
   ) {
     throw new ClaudeCandidateSourceChangedError(
@@ -677,7 +678,7 @@ export async function listClaudeExternalSessionCandidates(
     );
   }
   const scannedBefore =
-    decodedCursor?.kind === 'claudeCandidateIndexScan'
+    decodedCursor?.kind === 'claudeCandidateMetadataScan'
       ? decodedCursor.scanned
       : 0;
   const scanned = scannedBefore + traversed.scanned;
@@ -742,29 +743,12 @@ export async function listClaudeExternalSessionCandidates(
     const session = traversed.entries[traversalIndex];
     if (!session) continue;
     throwIfAborted(params.signal);
-    const cursorBefore = previousScanPosition
-      ? encodeScanCursor({
-          v: 5,
-          kind: 'claudeCandidateIndexScan',
-          sourceGeneration: previousSourceGeneration,
-          scanPosition: previousScanPosition,
-          scanned: scannedBefore + traversalIndex,
-          search,
-          ...(traversalIndex === 0 && contentCursor?.contentProgress ? {
-            contentProgress: contentCursor.contentProgress, unfinished: contentCursor.unfinished,
-          } : {}),
-        })
-      : encodeScanCursor({
-          v: 5,
-          kind: 'claudeCandidateIndexScan',
-          sourceGeneration: traversed.sourceGeneration,
-          scanPosition: { projectId: session.projectId, sessionEntryOffset: 0 },
-          scanned: scannedBefore + traversalIndex,
-          search,
-          ...(traversalIndex === 0 && contentCursor?.contentProgress ? {
-            contentProgress: contentCursor.contentProgress, unfinished: contentCursor.unfinished,
-          } : {}),
-        });
+    const cursorBefore = encodeScanCursor(
+      previousScanPosition ?? { projectId: session.projectId, sessionEntryOffset: 0 },
+      previousSourceGeneration,
+      scannedBefore + traversalIndex,
+      traversalIndex === 0 ? contentCursor ?? undefined : undefined,
+    );
     if (
       search.searchTarget === 'content' &&
       params.deadlineAtMs !== undefined
@@ -946,14 +930,7 @@ export async function listClaudeExternalSessionCandidates(
 
     const cursorAfter =
       traversalIndex < traversed.entries.length - 1 || traversed.hasMore
-        ? encodeScanCursor({
-            v: 5,
-            kind: 'claudeCandidateIndexScan',
-            sourceGeneration: session.sourceGeneration,
-            scanPosition: session.scanPosition,
-            scanned: scannedBefore + traversalIndex + 1,
-            search,
-          })
+        ? encodeScanCursor(session.scanPosition, session.sourceGeneration, scannedBefore + traversalIndex + 1)
         : await finishContentPass();
     if (candidate.match && params.resultBudget) {
       const original = candidate;
@@ -1110,14 +1087,7 @@ export async function listClaudeExternalSessionCandidates(
 
   const nextCursor =
     traversed.hasMore && traversed.nextScanPoint
-      ? encodeScanCursor({
-          v: 5,
-          kind: 'claudeCandidateIndexScan',
-          sourceGeneration: traversed.nextScanPoint.sourceGeneration,
-          scanPosition: traversed.nextScanPoint.scanPosition,
-          scanned,
-          search,
-        })
+      ? encodeScanCursor(traversed.nextScanPoint.scanPosition, traversed.nextScanPoint.sourceGeneration, scanned)
       : await finishContentPass();
   if (
     params.resultBudget &&
