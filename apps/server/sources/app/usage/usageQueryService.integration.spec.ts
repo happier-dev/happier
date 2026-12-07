@@ -90,26 +90,50 @@ describe("usageQueryService scoped aggregation", () => {
         const machine = await db.machine.create({ data: { id: 'claude-native-link-machine', accountId, metadata: '{}' } });
         const externalIdentityTag = `direct:v1:${'a'.repeat(64)}`;
         await db.session.update({ where: { id: sessionId }, data: { externalIdentityTag } });
+        const foreign = await createUsageOwner('foreign-claude-native-link');
+        const foreignTag = `direct:v1:${'c'.repeat(64)}`;
+        await db.session.update({ where: { id: foreign.sessionId }, data: { externalIdentityTag: foreignTag } });
 
         const base = {
             observedAt: Date.UTC(2026, 0, 1), agentId: 'claude', source: 'claude-native', scope: 'turn_delta',
             isCumulative: false, tokens: { input: 5, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 5 },
             cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' },
         } as const;
-        const events = [externalIdentityTag, `direct:v1:${'b'.repeat(64)}`].map((tag, index) => {
+        const links = [
+            { sessionId, externalIdentityTag },
+            { sessionId, externalIdentityTag: `direct:v1:${'b'.repeat(64)}` },
+            { sessionId: foreign.sessionId, externalIdentityTag: foreignTag },
+        ];
+        const events = links.map((nativeSessionLink, index) => {
             const subject = { kind: 'native' as const, machineId: machine.id,
                 agent: { pluginId: 'happier.agent.claude', localId: 'claude' },
                 sourceRootKey: 'fixture-root', nativeSessionKey: `fixture-session-${index}` };
             const event = UsageEventIngestRequestSchema.parse({ ...base, subject,
-                nativeSessionLink: { sessionId, externalIdentityTag: tag }, externalKey: `fixture-event-${index}` });
+                nativeSessionLink, externalKey: `fixture-event-${index}` });
             return { ...event, subject };
         });
-        if (ingest === 'batch') expect(await recordNativeUsageEventBatch(accountId, events, () => false)).toEqual({ acknowledgedCount: 2 });
-        else for (const event of events) expect(await recordUsageEvent(accountId, event)).toMatchObject({ ok: true });
+        const receipts = [];
+        if (ingest === 'batch') {
+            expect(await recordNativeUsageEventBatch(accountId, events, () => false)).toEqual({ acknowledgedCount: events.length });
+        } else {
+            for (const event of events) receipts.push(await recordUsageEvent(accountId, event));
+        }
 
-        expect(await db.usageEvent.findMany({
-            where: { accountId }, orderBy: { externalKey: 'asc' }, select: { sessionId: true },
-        })).toEqual([{ sessionId }, { sessionId: null }]);
+        const rows = await db.usageEvent.findMany({
+            where: { accountId }, orderBy: { externalKey: 'asc' },
+            select: { id: true, createdAt: true, externalKey: true, sessionId: true },
+        });
+        expect(rows.map(({ externalKey, sessionId }) => ({ externalKey, sessionId }))).toEqual([
+            { externalKey: 'fixture-event-0', sessionId },
+            { externalKey: 'fixture-event-1', sessionId: null },
+            { externalKey: 'fixture-event-2', sessionId: null },
+        ]);
+        if (ingest === 'single') {
+            expect(receipts).toEqual(rows.map(({ id, createdAt }) => ({ ok: true, event: { id, createdAt } })));
+        }
+        expect(await db.usageEvent.count({
+            where: { OR: [{ accountId: foreign.accountId }, { sessionId: foreign.sessionId }] },
+        })).toBe(0);
     });
 
     beforeEach(() => {
