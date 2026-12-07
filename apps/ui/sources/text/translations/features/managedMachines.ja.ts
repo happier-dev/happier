@@ -348,6 +348,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             unavailableOn: ({ computer }: { computer: string }) => `${computer} では実行できません。`,
             notOffered: ({ provider }: { provider: string }) => `${provider} ではここで提供されていません。`,
             unavailableWithChoices: "ほかの選択とは組み合わせられません。",
+            fieldNotOffered: ({ field, provider }: { field: string; provider: string }) => `${field}: ${provider} ではこの値は使えません。`,
         },
         controller: {
             waiting: ({ controller }: { controller: string }) => `${controller} を待っています`,
@@ -1051,6 +1052,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         name: "名前",
         savePreset: "プリセットとしても保存",
         savePresetHint: "次回はワンタップで",
+        savePresetHintChecked: ({ name }: { name: string }) => `次回は「${name}」で`,
         addAccount: ({ service }: { service: string }) => `${service} アカウントを追加…`,
         connectFirst: ({ provider }: { provider: string }) => `${provider} を接続すると作成できるものが表示されます`,
         connectFirstHint: ({ provider }: { provider: string }) => `一度サインインすれば、${provider} のすべてのサンドボックスとプリセットで使えます。`,

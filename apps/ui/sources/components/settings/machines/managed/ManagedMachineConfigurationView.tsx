@@ -96,7 +96,7 @@ import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/
 import type { ManagedReceiptModel } from './MachineConfigurationReceipt';
 import { createManagedConfiguratorDraft, refreshManagedConfiguratorOptions, refreshManagedConfiguratorProvisioner, beginManagedConfiguratorRead, settleManagedConfiguratorRead,
     managedConfiguratorFacts, managedConfiguratorPresetLaunch, managedConfiguratorProjection, managedConfiguratorMissingDimension, managedConfiguratorOneOffSelection, managedConfiguratorAcquireInput, resolveManagedConfiguratorAcquireDraft, managedConfiguratorOptionsSelectors, setManagedConfiguratorOptionsSelectors, setManagedConfiguratorCredentials, managedConfiguratorCredentialSelections, managedConfiguratorCapabilities,
-    type ManagedConfiguratorDraft } from './managedConfiguratorModel';
+    managedConfiguratorRefusedSelectorPath, type ManagedConfiguratorDraft } from './managedConfiguratorModel';
 import { describeKeepCosts, describeRetentionConsequence } from './managedRetentionPresentation';
 import { useAgentSignInTargets } from '@/components/settings/connectedServices/defaults/useAgentSignInTargets';
 import { countryName } from './managedMachineDisplay';
@@ -462,6 +462,10 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         ? managedConfiguratorOptionsSelectors(draft, optionsInput.schema, optionHints) : null,
         [draft?.optionsSelectors, draft?.selected, draft?.preset, optionsInput, optionHints]);
     const selectorKey = JSON.stringify(selectors);
+    // A form that doesn't parse names the field whose own value the provider refuses, so that is said once, by name.
+    const refusedSelectorPath = React.useMemo(() => selectors === null && draft?.optionsSelectors && optionsInput.kind === 'ready'
+        ? managedConfiguratorRefusedSelectorPath(optionsInput.schema, draft.optionsSelectors, (optionHints?.fields ?? []).map(field => field.path))
+        : undefined, [selectors, draft?.optionsSelectors, optionsInput, optionHints]);
     // The fields show the live draft; the provider is asked once the person pauses editing.
     const readSelectors = useSettledSelectors(selectors, selectorKey);
     const readSelectorKey = JSON.stringify(readSelectors);
@@ -483,6 +487,9 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     // fold into one Advanced disclosure. The set is decided once, when the provider first answers, so no field moves
     // while the person types; a required field it left blank stays in view.
     const advancedPaths = React.useRef<Readonly<{ key: string; paths: ReadonlySet<string> }> | null>(null);
+    // Where the form's fields stand (size, image, place) follows the provider's last answer that drew its choices;
+    // see `placementDimensions`.
+    const placementAnswer = React.useRef<Readonly<{ key: string; dimensions: NonNullable<ManagedConfiguratorDraft['options']>['dimensions'] }> | null>(null);
     const [advancedOpen, setAdvancedOpen] = React.useState(false);
     const fields = React.useMemo(() => props.presetOnly || optionsInput.kind === 'ready'
         ? resolveEffectiveActionInputFields({ inputHints: optionHints }, fieldInput) : [],
@@ -798,9 +805,14 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     // The options query accepts partial hardware; the launch declaration names what Create still needs.
     const requiredLaunchPaths = new Set(deriveActionInputHints(provisioner?.descriptor.launchSchema, undefined)?.fields
         ?.filter(field => field.required).map(field => field.path));
-    const missingLaunchField = launchFields.find(field => (field.required || requiredLaunchPaths.has(field.path))
+    // While the provider's answer is pending, only what the person must fill can be missing: a field the launch needs
+    // but the form leaves to the provider (Vercel's run timeout, from its account limit) arrives with that answer, so
+    // calling it required in between would be false and would open More settings for nothing (REREVIEW-C-1207 #1).
+    const missingLaunchField = launchFields.find(field => (field.required
+        || requiredLaunchPaths.has(field.path) && draft?.optionStatus !== 'loading')
         && isBlankInput(readInputPath(fieldInput, field.path)));
     const missingDimension = draft ? managedConfiguratorMissingDimension(draft, projection) : undefined;
+    const refusedLaunchField = refusedSelectorPath === undefined ? undefined : launchFields.find(field => field.path === refusedSelectorPath);
     // Account roles can require a managing Machine for delivery. Their Account input comes first.
     const accountCredentialFirst = requiresControllerSelection && declaredAcquireTarget === 'account'
         && !creationPreset && requiredCredentialPurposes && requiredCredentialPurposes.length > 0;
@@ -825,6 +837,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             ? localized(catalogProvisioner.contribution.pluginId, draft.check.status) : t('managedMachines.providers.unavailable'))
         : draft?.check?.available !== true ? blockedCreation('checkPending', t('managedMachines.options.loading', { provider: title }))
         : launchRefusal ? blockedCreation('launchRefused', localized(catalogProvisioner.contribution.pluginId, launchRefusal.status))
+        : refusedLaunchField ? blockedCreation('launchFieldRefused', t('managedMachines.options.fieldNotOffered', { field: refusedLaunchField.title, provider: title }))
         : error?.during === 'read' && error.reason ? blockedCreation('readFailed', error.reason)
         : !facts ? missingLaunchField ? blockedCreation('launchFieldRequired', t('session.actionsDraft.validation.requiredField', { field: missingLaunchField.title }))
             : missingDimension ? blockedCreation('dimensionRequired', t('session.actionsDraft.validation.requiredField', {
@@ -1309,7 +1322,9 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     }
     // A refusal the provider pins to a field the form shows is said there and as Create's reason; the launch it
     // replaced is not drawn again as a generic "no longer available" choice.
-    const refusalOnField = !!launchRefusal?.fieldPath && launchFields.some(field => field.path === launchRefusal.fieldPath);
+    // A value the declared form refuses is the same kind of refusal: the footer names its field once (REREVIEW-C-1207 #2).
+    const refusalOnField = !!launchRefusal?.fieldPath && launchFields.some(field => field.path === launchRefusal.fieldPath)
+        || refusedLaunchField !== undefined;
     const controllerReadUnavailable = error?.during === 'read' && error.code === 'controller_unavailable';
     const choicesBlocked = poolUnavailableAtReview || controllerReadUnavailable;
     const retainedChoice = !choicesBlocked && facts?.optionStatus === 'unavailable' && !refusalOnField ? draft?.selected : undefined;
@@ -1332,7 +1347,16 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     // A free-form host (Cua, Lima) sizes itself from its form: at most one size row comes back, echoing what was asked.
     // The form is then the one Size choice; the fields that row assigns move into Size and no echo table is drawn.
     // A preset's sole size reads as that row (CPU, memory and disk in their units), like its image and place.
-    const sizeAssigned = new Set(draft?.options?.dimensions.size.flatMap(row => row.assignments.map(assignment => assignment.path)) ?? []);
+    // An answer that drew no choices (a read still running, or a launch a blank or refused field left unparsed) says
+    // nothing about where the fields stand: they keep the last answer's places, so no field moves while the person
+    // types (REREVIEW-C-1207 #1). Before any answer has drawn its choices there is nothing to keep.
+    const placementKey = draft ? buildQualifiedPluginContributionKey(draft.provisioner.contribution) : '';
+    const answeredDimensions = draft?.options?.dimensions;
+    if (answeredDimensions && (draft?.options?.base || (['size', 'image', 'location'] as const).some(dimension => answeredDimensions[dimension].length > 0))) {
+        if (placementAnswer.current?.dimensions !== answeredDimensions) placementAnswer.current = { key: placementKey, dimensions: answeredDimensions };
+    }
+    const placementDimensions = placementAnswer.current?.key === placementKey ? placementAnswer.current.dimensions : answeredDimensions;
+    const sizeAssigned = new Set(placementDimensions?.size.flatMap(row => row.assignments.map(assignment => assignment.path)) ?? []);
     // One row that assigns a form field exactly echoes what the form asked (a free-form host's image or place).
     const echoesField = (rows: readonly Readonly<{ assignments: readonly Readonly<{ path: string }>[] }>[], path: string) =>
         rows.length === 1 && rows[0]!.assignments.some(assignment => assignment.path === path);
@@ -1340,7 +1364,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     // once given): the size is that object.
     const parentPath = (path: string) => path.includes('.') ? path.slice(0, path.lastIndexOf('.')) : null;
     const sizeObjects = new Set([...sizeAssigned].map(parentPath).filter((path): path is string => path !== null));
-    const sizeFields = draft && (draft.options?.dimensions.size.length ?? 0) <= 1
+    const sizeFields = draft && (placementDimensions?.size.length ?? 0) <= 1
         && !(presetLocked && draft.options?.dimensions.size[0]?.nativeFacts?.size)
         ? launchFields.filter(field => sizeAssigned.has(field.path)
         || sizeObjects.has(parentPath(field.path) ?? '')) : [];
@@ -1380,7 +1404,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     // Only once the size is chosen elsewhere (its own form section or a size table) are the rest details; a provider
     // whose form is its only choice keeps it in view. A preset's launch reads as its chosen rows, and the editor
     // keeps every field in view.
-    const sizeChosenElsewhere = sizeFields.length > 0 || (draft?.options?.dimensions.size.length ?? 0) > 1;
+    const sizeChosenElsewhere = sizeFields.length > 0 || (placementDimensions?.size.length ?? 0) > 1;
     // A form led by one blank required field (a container's image) asks that first: what the provider defaulted is detail.
     // A provider with several required fields, or one editing a filled-in form, keeps them in view.
     const ledByRequiredField = advancedSet !== null && formFields.filter(field => field.required && !advancedSet.has(field.path)).length === 1;
@@ -1388,7 +1412,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     // fields stand for Size: one editor per choice, never a one-row menu above and the raw field again under More.
     const flowStep = !!props.flowHeading && !props.presetOnly;
     const echoedFields = (dimension: 'image' | 'location') => flowStep && !presetLocked
-        ? formFields.filter(field => echoesField(draft?.options?.dimensions[dimension] ?? [], field.path)) : [];
+        ? formFields.filter(field => echoesField(placementDimensions?.[dimension] ?? [], field.path)) : [];
     const imageEcho = echoedFields('image');
     const locationEcho = echoedFields('location');
     const echoed = (field: (typeof formFields)[number]) => imageEcho.includes(field) || locationEcho.includes(field);
@@ -1458,11 +1482,11 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         ? setManagedConfiguratorOptionsSelectors(current, { ...fieldInput, ...patch }) : current);
     // A flow step (lab machine-pick-1204 o-2): only what has no default, as field pairs on the sheet; what has a default
     // waits behind More settings; keeping it as a preset rides along with the one primary.
-    const flowLaunchField = (field: (typeof launchFields)[number]) => {
+    const flowLaunchField = (field: (typeof launchFields)[number], wide = false) => {
         const cell = <ActionInputFields key={`launch:${field.path}`} fields={[field]} frame={props.flowHeading ? 'field' : undefined}
             input={fieldInput} editable={launchEditable} busy={busy} resolveFieldOptions={fieldOptions.resolveOptions}
             resolveFieldTestID={candidate => `managed-config.field:${candidate.path}`} onPatch={patchLaunch} />;
-        return field.description ? <ManagedFlowWideField key={`launch:${field.path}`}>{cell}</ManagedFlowWideField> : cell;
+        return field.description || wide ? <ManagedFlowWideField key={`launch:${field.path}`}>{cell}</ManagedFlowWideField> : cell;
     };
     const flowStepBody = props.flowHeading && draft && !props.presetOnly ? (() => {
         const credentialEditable = !!catalogProvisioner && catalogPlacementAvailable && !busy && !preset;
@@ -1514,7 +1538,9 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 disabled={!credentialEditable} onConnect={() => { void openAccountSetup(purpose.purpose); }} />);
         const before = [...accountCells, ...(showLaunchFields ? primaryFields.map(flowLaunchField) : [])];
         const sizeCells = formSized && showLaunchFields ? sizeFields.map(flowLaunchField) : [];
-        const imageCells = showLaunchFields ? imageEcho.map(flowLaunchField) : [];
+        // An image is a long path an input can't shorten: on a phone it takes the line instead of being cut mid-word
+        // (REREVIEW-C-1207 #11, "vercel/sandbox/univer").
+        const imageCells = showLaunchFields ? imageEcho.map(field => flowLaunchField(field, compact)) : [];
         const locationCells = showLaunchFields ? locationEcho.map(flowLaunchField) : [];
         // A provider that needs a machine to create and wake it names that machine; one this app creates needs none.
         const after = scope.selection && !accountAcquire && !pooledDraft ? [<ManagedFlowManagedFrom key="managed-from" serverId={props.serverId}
@@ -1571,7 +1597,9 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                         {agentFacts.length ? <FactStrip layout="columns" testID="managed-config.flow.facts" facts={agentFacts} /> : null}
                     </>}
             </ManagedFlowMoreSettings>
-            <ManagedFlowCheckbox testID="managed-config.flow.save-preset" label={t('managedOneOff.savePreset')} hint={t('managedOneOff.savePresetHint')}
+            {/* Checked, the hint names the preset it saves, under the name the step gives the machine (lab o-2more). */}
+            <ManagedFlowCheckbox testID="managed-config.flow.save-preset" label={t('managedOneOff.savePreset')}
+                hint={flowSavesPreset && draft.name.trim() ? t('managedOneOff.savePresetHintChecked', { name: draft.name.trim() }) : t('managedOneOff.savePresetHint')}
                 checked={flowSavesPreset} onChange={setFlowSavesPreset} disabled={!maySave || busy} />
             {flowHosted && !accountAcquire ? <ManagedFlowHostedBilling homeName={homeName} /> : null}
         </>;

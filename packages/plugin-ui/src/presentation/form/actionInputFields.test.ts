@@ -117,7 +117,10 @@ describe('shared Action form semantics', () => {
 
     expect(integer.parseText?.('-')).toBe('-');
     expect(integer.parseText?.('-5')).toBe(-5);
-    expect(integer.parseText?.('1.5')).toBe('1.5');
+    // A whole-number field keeps digits only (the shared field-draft rule): letters and a decimal point never land.
+    expect(integer.parseText?.('1.5')).toBe(15);
+    expect(integer.parseText?.('abc')).toBeUndefined();
+    expect(integer.parseText?.('2a')).toBe(2);
     expect(number.parseText?.('1.')).toBe('1.');
     expect(number.parseText?.('1.5')).toBe(1.5);
     expect(number.parseText?.('1e')).toBe('1e');

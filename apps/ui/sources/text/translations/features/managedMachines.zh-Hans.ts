@@ -348,6 +348,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             unavailableOn: ({ computer }: { computer: string }) => `无法在 ${computer} 上运行。`,
             notOffered: ({ provider }: { provider: string }) => `${provider} 在这里不提供此项。`,
             unavailableWithChoices: "与你的其他选择不兼容。",
+            fieldNotOffered: ({ field, provider }: { field: string; provider: string }) => `${field}：${provider} 不提供此值。`,
         },
         controller: {
             waiting: ({ controller }: { controller: string }) => `正在等待 ${controller}`,
@@ -1051,6 +1052,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         name: "名称",
         savePreset: "同时保存为预设",
         savePresetHint: "下次一键即可",
+        savePresetHintChecked: ({ name }: { name: string }) => `下次用“${name}”`,
         addAccount: ({ service }: { service: string }) => `添加 ${service} 账户…`,
         connectFirst: ({ provider }: { provider: string }) => `连接 ${provider} 后即可查看可创建的内容`,
         connectFirstHint: ({ provider }: { provider: string }) => `登录一次，所有 ${provider} 沙盒和预设都会使用它。`,

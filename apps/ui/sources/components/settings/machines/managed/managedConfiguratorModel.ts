@@ -226,6 +226,19 @@ export function managedConfiguratorOptionsSelectors(draft: ManagedConfiguratorDr
             : schema.safeParse(seeded({}));
     return parsed.success ? PluginJsonValueV2Schema.parse(parsed.data) : null;
 }
+/**
+ * The first form field whose own value the declared options schema refuses (a size the provider doesn't offer), when
+ * the person's form as a whole does not parse. Each value is checked alone: the options schema leaves every field
+ * optional, so a lone operand fails only on its own account.
+ */
+export function managedConfiguratorRefusedSelectorPath(inputSchema: PluginJsonSchemaV2,
+    input: Readonly<Record<string, unknown>>, paths: readonly string[]): string | undefined {
+    const schema = createPluginJsonSchemaZodValueAdapter(inputSchema);
+    return paths.find(path => {
+        const value = readInputPath(input, path);
+        return value !== undefined && !schema.safeParse(writeInputPath({}, path, value)).success;
+    });
+}
 export function setManagedConfiguratorOptionsSelectors(draft: ManagedConfiguratorDraft,
     selectors: Readonly<Record<string, unknown>>): ManagedConfiguratorDraft {
     return { ...draft, optionsSelectors: selectors, optionsSelectorsEdited: true, optionStatus: 'loading' };

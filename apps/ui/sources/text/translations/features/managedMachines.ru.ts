@@ -348,6 +348,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             unavailableOn: ({ computer }: { computer: string }) => `Не запускается на ${computer}.`,
             notOffered: ({ provider }: { provider: string }) => `${provider} здесь это не предлагает.`,
             unavailableWithChoices: "Недоступно с другими выбранными параметрами.",
+            fieldNotOffered: ({ field, provider }: { field: string; provider: string }) => `${field}: ${provider} не предлагает это значение.`,
         },
         controller: {
             waiting: ({ controller }: { controller: string }) => `Ожидание ${controller}`,
@@ -1052,6 +1053,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         name: "Имя",
         savePreset: "Также сохранить как пресет",
         savePresetHint: "в следующий раз — одним нажатием",
+        savePresetHintChecked: ({ name }: { name: string }) => `«${name}», на следующий раз`,
         addAccount: ({ service }: { service: string }) => `Добавить аккаунт ${service}…`,
         connectFirst: ({ provider }: { provider: string }) => `Подключите ${provider}, чтобы увидеть, что можно создать`,
         connectFirstHint: ({ provider }: { provider: string }) => `Войдите один раз — все песочницы и пресеты ${provider} будут его использовать.`,

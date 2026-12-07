@@ -356,6 +356,7 @@ export const managedMachinesEn = {
             unavailableOn: ({ computer }: { computer: string }) => `Can’t run on ${computer}.`,
             notOffered: ({ provider }: { provider: string }) => `${provider} doesn’t offer this here.`,
             unavailableWithChoices: "Not available with your other choices.",
+            fieldNotOffered: ({ field, provider }: { field: string; provider: string }) => `${field}: ${provider} doesn’t offer this value.`,
         },
         controller: {
             waiting: ({ controller }: { controller: string }) => `Waiting for ${controller}`,
@@ -1060,6 +1061,7 @@ export const managedMachinesEn = {
         name: "Name",
         savePreset: "Also save as a preset",
         savePresetHint: "next time it’s one press",
+        savePresetHintChecked: ({ name }: { name: string }) => `“${name}”, for next time`,
         addAccount: ({ service }: { service: string }) => `Add a ${service} account…`,
         connectFirst: ({ provider }: { provider: string }) => `Connect ${provider} to see what you can create`,
         connectFirstHint: ({ provider }: { provider: string }) => `Sign in once; every ${provider} sandbox and preset uses it.`,

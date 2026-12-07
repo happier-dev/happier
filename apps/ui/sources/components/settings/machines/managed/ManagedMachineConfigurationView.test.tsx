@@ -590,6 +590,103 @@ describe('mounted managed configurator', () => {
       expect(screen.tree.findAllByType(HappierField).filter(node => node.props.label === t('managedOneOff.name'))).toHaveLength(1);
     } finally { await screen.unmount(); }
   });
+  it('as the one-off flow\'s second step, keeps its shape while a typed size resolves and names a value the provider refuses once (REREVIEW-C-1207 #1, #2)', async () => {
+    const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1280, height: 844, scale: 1, fontScale: 1 });
+    restoreViewport = () => viewport.mockRestore();
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://one-off-shape.example', serverIdentityId: 'srv_one_off_shape',
+      accountId: 'owner', currentAccount: true });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: 'host', installationId: 'installation' })]);
+    const regions = ['iad1', 'sfo1'] as const;
+    // Vercel's shape: the size has no default, accepts 1 or an even 2–32, and the run timeout the launch needs comes
+    // only in the provider's answer (its account limit), never from the form.
+    const vcpus = defineProtocolUnion([defineProtocolLiteral(1), defineProtocolNumber({ integer: true, minimum: 2, maximum: 32, multipleOf: 2 })]);
+    const image = defineProtocolString({ minLength: 1 });
+    const region = defineProtocolUnion(regions.map(value => defineProtocolLiteral(value)) as never);
+    const timeoutMs = defineProtocolNumber({ integer: true, minimum: 1 });
+    const launchSchema = defineProtocolObject({ image, region, vcpus, timeoutMs }, { policy: 'closed' }).jsonSchema;
+    const optionsSchema = defineProtocolObject({ image: image.optional(), region: region.optional(), vcpus: vcpus.optional(),
+      timeoutMs: timeoutMs.optional() }, { policy: 'closed' }).jsonSchema;
+    const native = { ...provisioner, descriptor: { ...provisioner.descriptor, kindTitle: 'Sandbox', launchSchema } };
+    const action = PluginProjectedActionV2Schema.parse({ id: 'options', pluginId: provisioner.contribution.pluginId,
+      occurrenceId: provisioner.occurrenceId, title: 'Native options', scopes: ['machine'], surfaces: ['cli', 'plugin'],
+      execution: { target: 'daemon' }, available: true, dangerLevel: 'safe',
+      inputHints: { fields: [
+        { path: 'image', title: 'Image', widget: 'text', required: true, defaultValue: 'sandbox/universal:latest' },
+        { path: 'region', title: 'Region', widget: 'select', required: true, defaultValue: 'iad1', options: regions.map(value => ({ value, label: value })) },
+        { path: 'vcpus', title: 'vCPUs', widget: 'integer', required: true },
+        { path: 'timeoutMs', title: 'Run timeout', widget: 'integer' },
+      ] } });
+    const projection = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1, projection: {
+      ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE, agentsById: {}, diagnostics: [],
+      installedPackagesById: { [action.pluginId]: { ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE.installedPackagesById['acme.review'], id: action.pluginId } },
+      actionsById: { [buildQualifiedPluginContributionKey({ pluginId: action.pluginId, localId: action.id })]: action } } });
+    nativeBoundary.rpc.mockImplementation(async (request: { method: string }) =>
+      request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE ? projection
+        : request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ ? { ok: true, inputSchema: optionsSchema }
+          : { ok: false, code: 'unsupported' });
+    const answer = (actionId: string, result: (input: unknown) => unknown | Promise<unknown>) => answerProvisionerAction(serverId, `/v1/actions/${actionId}`, {
+      select: async (value) => { const request = readProvisionerRequest(value);
+        return { body: { v: 1, actionId, requestId: request.requestId, execution: { ok: true, result: await result(request.input) } } }; } });
+    await answer('machines.provisioners.list', () => ({ controller: defaultController, provisioners: [native] }));
+    await answer('machines.provisioners.check', () => ({ available: true }));
+    let hold: ReturnType<typeof createDeferred<void>> | null = null;
+    const empty = { network: [], duration: [], image: [], location: [], size: [] };
+    await answer('machines.provisioners.options', async (input) => {
+      await hold?.promise;
+      const selectors = (input as { selectors?: { image?: string; region?: string; vcpus?: number } }).selectors ?? {};
+      // Like Vercel, a launch it can't parse (no size yet, or a size it refuses) answers with no choices at all.
+      if (typeof selectors.vcpus !== 'number') return createMachineProvisionerOptionsFixture({ dimensions: empty });
+      const launch = { image: selectors.image ?? 'sandbox/universal:latest', region: selectors.region ?? 'iad1', vcpus: selectors.vcpus, timeoutMs: 300000 };
+      return createMachineProvisionerOptionsFixture({ base: { launch }, dimensions: { ...empty,
+        image: [{ id: launch.image, title: launch.image, assignments: [{ path: 'image', value: launch.image }], nativeFacts: { image: { id: launch.image, title: launch.image } } }],
+        location: [{ id: launch.region, title: launch.region, assignments: [{ path: 'region', value: launch.region }], nativeFacts: { location: { id: launch.region, title: launch.region } } }],
+        size: [{ id: `${launch.vcpus}`, title: 'Custom size', assignments: [{ path: 'vcpus', value: launch.vcpus }],
+          nativeFacts: { size: { id: `${launch.vcpus}`, title: 'Custom size', cpuCores: launch.vcpus } } }] } });
+    });
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const { HappierInputField } = await import('@happier-dev/plugin-ui/presentation');
+    const sheetFooter = vi.fn<(footer: React.ReactNode | null) => void>();
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey(provisioner.contribution)} initialController={defaultController}
+      onUse={vi.fn()} startsSession sheetFooter={sheetFooter} flowHeading={() => undefined} onCancel={vi.fn()} />);
+    const drawn = (path: string) => screen.tree.findAllByType(HappierInputField).filter(node => node.props.field.path === path).length;
+    const typeSize = (value: unknown) => act(async () => screen.tree.findAllByType(HappierInputField)
+      .find(node => node.props.field.path === 'vcpus')!.props.onChange(value));
+    const footerText = async () => {
+      const footer = await renderScreen(<>{sheetFooter.mock.calls.at(-1)?.[0]}</>);
+      try { return footer.getTextContent(); } finally { await footer.unmount(); }
+    };
+    const unavailable = t('managedMachines.options.unavailable');
+    const occurrences = (text: string, part: string) => text.split(part).length - 1;
+    try {
+      await waitForHomeGovernance(() => expect(drawn('vcpus')).toBe(1));
+      await typeSize(2);
+      await waitForHomeGovernance(() => expect(drawn('image')).toBe(1));
+      // Settled: the size, image and region stand on the sheet; More settings is closed.
+      expect(screen.findByTestId('managed-config.flow.more.body')).toBeNull();
+      // While the next size resolves, nothing moves and no field is called missing that the answer fills.
+      hold = createDeferred<void>();
+      await typeSize(4);
+      await flushHookEffects();
+      expect(screen.findByTestId('managed-config.flow.more.body')).toBeNull();
+      expect(drawn('image')).toBe(1);
+      expect(drawn('region')).toBe(1);
+      expect(await footerText()).not.toContain(t('session.actionsDraft.validation.requiredField', { field: 'Run timeout' }));
+      await act(async () => hold!.resolve());
+      hold = null;
+      await flushHookEffects();
+      expect(screen.findByTestId('managed-config.flow.more.body')).toBeNull();
+      expect(drawn('image')).toBe(1);
+      // A size it refuses is said once, by name, with no band and no row repeating it; the fields keep their places.
+      await typeSize(0);
+      await waitForHomeGovernance(async () => expect(await footerText()).toContain(t('managedMachines.options.fieldNotOffered', { field: 'vCPUs', provider: native.descriptor.title })));
+      expect(screen.findByTestId('managed-config.retained-choice')).toBeNull();
+      expect(occurrences(screen.getTextContent(), unavailable) + occurrences(await footerText(), unavailable)).toBe(0);
+      expect(screen.findByTestId('managed-config.flow.more.body')).toBeNull();
+      expect(drawn('image')).toBe(1);
+      expect(drawn('vcpus')).toBe(1);
+    } finally { await screen.unmount(); }
+  });
   it('projects the pool owner answer before Use without deciding availability again', async () => {
     const { isManagedPoolUnavailableAtReview } = await import('./ManagedMachineConfigurationView');
     expect(isManagedPoolUnavailableAtReview({ availability: { state: 'known', connectedCount: 0, enabledCount: 1 } }, true)).toBe(true);

@@ -1,4 +1,5 @@
 import { readInputPath, writeInputPath, type InputFieldHint } from '@happier-dev/plugin-sdk/actions/input-hints';
+import { filterHappierFieldDraft } from './fieldValueDraft.js';
 
 type InputRecord = Readonly<Record<string, unknown>>;
 
@@ -85,12 +86,13 @@ function readTextList(value: unknown): readonly string[] {
 }
 
 function parseNumericDraft(widget: 'number' | 'integer', text: string): number | string | undefined {
-  const trimmed = text.trim();
+  // A whole number keeps digits (and one leading minus) only, as every typed-in-place number field does.
+  const trimmed = widget === 'integer' ? filterHappierFieldDraft('integer', text.trim(), true) : text.trim();
   if (trimmed === '') return undefined;
   const complete = widget === 'integer'
     ? /^[+-]?\d+$/.test(trimmed)
     : /^[+-]?(?:\d+|\d+\.\d+|\.\d+)(?:[eE][+-]?\d+)?$/.test(trimmed);
-  if (!complete) return text;
+  if (!complete) return widget === 'integer' ? trimmed : text;
   const parsed = Number(trimmed);
   return Number.isFinite(parsed) ? parsed : text;
 }

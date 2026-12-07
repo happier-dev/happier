@@ -348,6 +348,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             unavailableOn: ({ computer }: { computer: string }) => `Non può essere eseguito su ${computer}.`,
             notOffered: ({ provider }: { provider: string }) => `${provider} non lo offre qui.`,
             unavailableWithChoices: "Non disponibile con le altre scelte.",
+            fieldNotOffered: ({ field, provider }: { field: string; provider: string }) => `${field}: ${provider} non offre questo valore.`,
         },
         controller: {
             waiting: ({ controller }: { controller: string }) => `In attesa di ${controller}`,
@@ -1051,6 +1052,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         name: "Nome",
         savePreset: "Salva anche come preset",
         savePresetHint: "la prossima volta, con un clic",
+        savePresetHintChecked: ({ name }: { name: string }) => `«${name}», per la prossima volta`,
         addAccount: ({ service }: { service: string }) => `Aggiungi un account ${service}…`,
         connectFirst: ({ provider }: { provider: string }) => `Collega ${provider} per vedere cosa puoi creare`,
         connectFirstHint: ({ provider }: { provider: string }) => `Accedi una volta; ogni sandbox e preset di ${provider} lo usa.`,
