@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from '@/api/client/credentialAxios';
-import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { readDeploymentNoticeMachineLabels } from '@/deployments/deploymentNoticeLabels';
 import type { MachineServiceRowV1 } from '@happier-dev/protocol/actions/specs/machine/services';
 import type { ProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import { attachDeploymentServiceHealthNotices, notifyDeploymentServiceHealthNoticesSettled } from '@/deployments/deploymentServiceHealthNotices';
@@ -106,10 +108,13 @@ function createHttpHarness(accountId: string) {
     const stored = new Map<string, { id: string } & Record<string, unknown>>();
     const counts = {
         artifactListGets: 0,
+        artifactReadBatchPosts: 0,
         artifactIdGets: 0,
         artifact404Gets: 0,
         artifactWrites: 0,
         machineLabelReads: 0,
+        machineListAllGets: 0,
+        machineSingleGets: 0,
     };
     const namedMachine = (id: string, displayName: string) => ({
         id,
@@ -138,10 +143,12 @@ function createHttpHarness(accountId: string) {
         }
         if (path === '/v1/machines/machine-a') {
             counts.machineLabelReads += 1;
+            counts.machineSingleGets += 1;
             return { status: 200, data: { machine: namedMachine('machine-a', 'Production server') } };
         }
         if (path === '/v1/machines') {
             counts.machineLabelReads += 1;
+            counts.machineListAllGets += 1;
             return { status: 200, data: [namedMachine('machine-a', 'Production server')] };
         }
         if (path === '/v1/artifacts') {
@@ -176,7 +183,10 @@ function createHttpHarness(accountId: string) {
                 }),
             };
         }
-        if (path === '/v1/artifacts/read') return artifactReadResponse(input, id => stored.get(id) ?? null);
+        if (path === '/v1/artifacts/read') {
+            counts.artifactReadBatchPosts += 1;
+            return artifactReadResponse(input, id => stored.get(id) ?? null);
+        }
         const mutation = readCarrierMutation(input);
         const id = typeof mutation.id === 'string' ? mutation.id : path.split('/')[3]!;
         const prior = stored.get(id);
@@ -301,7 +311,8 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
             expect(http.counts.artifactWrites).toBe(0);
             expect(http.counts.machineLabelReads).toBe(0);
             expect(readHealthAlertSource).not.toHaveBeenCalled();
-            expect(http.counts.artifactListGets, 'concurrent environment boots share one open-notice scan').toBe(1);
+            expect(http.counts.artifactListGets, 'concurrent environment boots must not page all account notices').toBe(0);
+            expect(http.counts.artifactReadBatchPosts, 'concurrent environment boots share one key-based open-notice batch read').toBe(1);
         } finally {
             a1.dispose();
             a2.dispose();
@@ -549,6 +560,207 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
             });
         } finally {
             attachment.dispose();
+            http.restore();
+        }
+    });
+
+    it('stops native workload receipt streaming at the first needed receipt on healthy boot and loads rollback history lazily on outage', async () => {
+        const http = createHttpHarness(accountId);
+        const environment = createDeploymentEnvironmentDetailV1();
+        environment.environment.controllerMachineId = 'machine-a';
+        const targetLink = environment.targetLinks[0]!.targetLink;
+        const member = { machineId: 'machine-a', installationId: 'installation-a' };
+        targetLink.members = [{ ...member, state: 'active' }];
+        targetLink.machines = ['machine-a'];
+
+        const makeReceipt = (index: number) => {
+            const id = `release-${index}`;
+            const receipt = createDeploymentReceiptDetailV1({
+                deployment: {
+                    ...createDeploymentReceiptHeaderV1({
+                        id,
+                        environmentId: environment.environment.id,
+                        targetLinkId: targetLink.id,
+                        state: 'succeeded',
+                    }),
+                    contentArtifactId: `artifact-${id}`,
+                },
+            });
+            receipt.content.machineResults = [{
+                ...member,
+                steps: [],
+                activation: 'succeeded',
+                health: 'healthy',
+                currentDeploymentId: id,
+            }];
+            receipt.content.ownServer = {
+                approvedInputBasis: {
+                    v: 1,
+                    environmentId: environment.environment.id,
+                    environmentRevision: environment.environment.revision,
+                    targetLinkId: targetLink.id,
+                    targetLinkRevision: targetLink.revision,
+                    sourceIntent: receipt.content.sourceIntent,
+                    manifestFingerprint: `manifest-${index}`,
+                    configInputDigests: [],
+                    physicalProjectName: 'test-compose',
+                    toolVersion: '2.40.1',
+                    services: ['web'],
+                    profiles: [],
+                    members: [member],
+                    bindings: [],
+                    images: [],
+                },
+            };
+            return receipt;
+        };
+
+        const allReceipts = Array.from({ length: 15 }, (_, index) => makeReceipt(index + 1));
+        targetLink.activeDeploymentId = allReceipts[0]!.deployment.id;
+
+        const harness = createServiceHarness({
+            environmentId: environment.environment.id,
+            machineId: 'machine-a',
+            serverId: environment.environment.serverId,
+            serviceNames: ['web'],
+        });
+        (harness.handles[0] as { deploymentId: string }).deploymentId = allReceipts[0]!.deployment.id;
+
+        let receiptsConsumedOnBoot = 0;
+        let totalReceiptsConsumed = 0;
+        let receiptStreamCalls = 0;
+        const attachment = attachDeploymentServiceHealthNotices({
+            credentials: { token, encryption: null },
+            serverId: environment.environment.serverId,
+            homeServerIdentityId: environment.environment.serverId,
+            serverHttpBaseUrl,
+            machineId: 'machine-a',
+            environment,
+            recoveryReceipt: allReceipts[0]!,
+            handles: harness.handles,
+            serviceRows: harness.serviceRows as unknown as Parameters<typeof attachDeploymentServiceHealthNotices>[0]['serviceRows'],
+            readEnvironment: async () => environment,
+            readHealthAlertSource: async () => ({ kind: 'unconfigured' as const }),
+            nativeWorkload: {
+                installationId: 'installation-a',
+                handles: harness.handles as unknown as NonNullable<Parameters<typeof attachDeploymentServiceHealthNotices>[0]['nativeWorkload']>['handles'],
+                rows: harness.serviceRows as unknown as NonNullable<Parameters<typeof attachDeploymentServiceHealthNotices>[0]['nativeWorkload']>['rows'],
+                async *receipts() {
+                    receiptStreamCalls += 1;
+                    for (const receipt of allReceipts) {
+                        totalReceiptsConsumed += 1;
+                        yield receipt;
+                    }
+                },
+            },
+        });
+
+        try {
+            await attachment.settled();
+            receiptsConsumedOnBoot = totalReceiptsConsumed;
+            console.info('CLI_BOOT_RECEIPT_COUNTS', { receiptStreamCalls, receiptsConsumedOnBoot, totalAvailable: allReceipts.length });
+            expect(receiptsConsumedOnBoot, 'healthy boot must stop at the 1st needed receipt instead of draining all 15').toBe(1);
+
+            // Outage triggers lazy rollback history load once.
+            harness.setHealth(harness.handles[0]!, 'down');
+            await attachment.settled();
+            expect(receiptStreamCalls, 'rollback history loads lazily on first outage').toBe(2);
+            expect(totalReceiptsConsumed, 'rollback history loaded on outage').toBe(1 + allReceipts.length);
+        } finally {
+            attachment.dispose();
+            http.restore();
+        }
+    });
+
+    it('queries only open service_health notices by key instead of paging unrelated account_notice.v1 artifacts on healthy boot', async () => {
+        const http = createHttpHarness(accountId);
+        // Seed 50 unrelated account_notice.v1 artifacts (all scanned & decoded under store.list).
+        for (let index = 0; index < 50; index++) {
+            const id = `unrelated-notice-${index}`;
+            http.stored.set(id, {
+                id,
+                ownerAccountId: accountId,
+                access: 'owner',
+                publicAudience: 'none',
+                encryptionMode: 'plain',
+                dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                kind: 'v1:other:account_notice.v1',
+                header: encodePlainArtifactStoredContent({
+                    v: 1,
+                    kind: 'account_notice.v1',
+                    title: `Unrelated notice ${index}`,
+                    type: 'update',
+                    status: 'open',
+                    resolved: false,
+                    source: { kind: 'plugin', pluginId: 'happier.test', localId: `notice-${index}` },
+                }),
+                body: encodePlainArtifactStoredContent({}),
+                headerVersion: 1,
+                bodyVersion: 1,
+                seq: 1,
+                createdAt: 1,
+                updatedAt: index + 1,
+            });
+        }
+        const environment = createDeploymentEnvironmentDetailV1();
+        const harness = createServiceHarness({
+            environmentId: environment.environment.id,
+            machineId: 'machine-a',
+            serverId: environment.environment.serverId,
+            serviceNames: ['svc-1', 'svc-2', 'svc-3', 'svc-4', 'svc-5'],
+        });
+        const attachment = attachDeploymentServiceHealthNotices({
+            credentials: { token, encryption: null },
+            serverId: environment.environment.serverId,
+            homeServerIdentityId: environment.environment.serverId,
+            serverHttpBaseUrl,
+            machineId: 'machine-a',
+            environment,
+            handles: harness.handles,
+            serviceRows: harness.serviceRows as unknown as Parameters<typeof attachDeploymentServiceHealthNotices>[0]['serviceRows'],
+            readEnvironment: async () => environment,
+            readHealthAlertSource: async () => ({ kind: 'unconfigured' as const }),
+        });
+
+        try {
+            await attachment.settled();
+            console.info('CLI_HEALTHY_NOTICE_COUNTS', {
+                artifactListGets: http.counts.artifactListGets,
+                artifactReadBatchPosts: http.counts.artifactReadBatchPosts,
+                artifact404Gets: http.counts.artifact404Gets,
+            });
+            expect(http.counts.artifactListGets, 'healthy boot must NOT page all account_notice.v1 artifacts').toBe(0);
+            expect(http.counts.artifactReadBatchPosts, 'healthy boot queries only its service_health notice keys in one batch').toBe(1);
+            expect(http.counts.artifact404Gets).toBe(0);
+        } finally {
+            attachment.dispose();
+            http.restore();
+        }
+    });
+
+    it('reads only the requested machineId(s) for notice labels instead of listing all Account Machines', async () => {
+        const http = createHttpHarness(accountId);
+        try {
+            const labels = await readDeploymentNoticeMachineLabels({
+                credentials: { token, encryption: null },
+                token,
+                serverHttpBaseUrl,
+                machineIds: ['machine-a'],
+            });
+            expect(labels.get('machine-a')).toBe('Production server');
+            expect(http.counts.machineListAllGets, 'must never call GET /v1/machines whole-account list').toBe(0);
+            expect(http.counts.machineSingleGets, 'must read only the requested machineId').toBe(1);
+
+            const empty = await readDeploymentNoticeMachineLabels({
+                credentials: { token, encryption: null },
+                token,
+                serverHttpBaseUrl,
+                machineIds: [],
+            });
+            expect(empty.size).toBe(0);
+            expect(http.counts.machineSingleGets).toBe(1);
+            expect(http.counts.machineListAllGets).toBe(0);
+        } finally {
             http.restore();
         }
     });

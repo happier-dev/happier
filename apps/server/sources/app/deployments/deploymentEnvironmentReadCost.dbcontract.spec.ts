@@ -4,7 +4,8 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, signM
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { computeEnvironmentSecretLaunchAdmissionDigestV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { decodeBase64 } from 'privacy-kit';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { DeploymentEnvironmentHeaderV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
@@ -396,6 +397,128 @@ it('narrows accepted and registry Environment reads without dropping saved secre
         });
         expect(readiness).not.toHaveProperty('runtimeReinstall');
     } finally {
+        await client.$disconnect();
+    }
+});
+
+it('counts paginated includeTotal without Zod-parsing the full inventory and skips redundant receipt link-grant queries', async () => {
+    const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const team = await db.team.create({ data: { name: 'List cost team' } });
+    await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+    const guestMembership = await db.teamMembership.create({ data: { teamId: team.id, accountId: reader.id, role: 'guest' } });
+    const group = await db.teamGroup.create({ data: { teamId: team.id, name: 'Read-only guests' } });
+    await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id,
+        teamMembershipId: guestMembership.id, nativeContribution: true } });
+    const personalSource = await inTx(tx => createProjectSourceInTx(tx, owner.id,
+        { serverId, requestKey: randomUUID(), name: 'Owner Personal Source', audience: [] }));
+    if (!personalSource.ok) throw new Error(personalSource.error);
+
+    const sharedSource = await inTx(tx => createProjectSourceInTx(tx, owner.id,
+        { serverId, requestKey: randomUUID(), name: 'Shared Viewer Source',
+            audience: [{ principal: { kind: 'group', teamId: team.id, groupId: group.id }, level: 'view' }] }));
+    if (!sharedSource.ok) throw new Error(sharedSource.error);
+
+    const writeArtifact = (kind: string) => db.artifact.create({ data: {
+        id: randomUUID(), accountId: owner.id, kind, headerVersion: 1, bodyVersion: 1,
+        header: decodeBase64(encodePlainArtifactStoredContent({ kind, title: 'List cost' })),
+        body: decodeBase64(encodePlainArtifactStoredContent({})),
+        dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+    } });
+    const machine = await db.machine.create({ data: {
+        id: randomUUID(), accountId: owner.id, metadata: '{}', installationId: randomUUID(),
+    } });
+
+    // Create 15 environments in owner's personal source so limit=3 requires pagination.
+    for (let index = 0; index < 15; index++) {
+        const artifact = await writeArtifact('v1:other:deployment-environment.v1');
+        await db.deploymentEnvironment.create({ data: {
+            projectSourceId: personalSource.source.id, createdByAccountId: owner.id, controllerMachineId: machine.id,
+            protection: 'nonProduction', purpose: 'standard', deployerMode: 'members',
+            contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
+        } });
+    }
+
+    // Create 1 shared environment (reader has view-only Source audience -> canDeployMember=false) with a deployment receipt and no Link grant.
+    const teamEnvArtifact = await writeArtifact('v1:other:deployment-environment.v1');
+    const teamLinkArtifact = await writeArtifact('v1:other:deployment-target-link.v1');
+    const teamReceiptArtifact = await writeArtifact('v1:other:deployment-receipt.v1');
+    await db.artifactGrant.create({ data: {
+        principalKind: 'account', accountId: reader.id, accessLevel: 'view',
+        createdByAccountId: owner.id, artifactId: teamEnvArtifact.id,
+    } });
+    const teamEnv = await db.deploymentEnvironment.create({ data: {
+        projectSourceId: sharedSource.source.id, createdByAccountId: owner.id, controllerMachineId: machine.id,
+        protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+        contentArtifactId: teamEnvArtifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
+    } });
+    const teamLink = await db.deploymentTargetLink.create({ data: {
+        environmentId: teamEnv.id, createdByAccountId: owner.id, role: 'runtime', sourceKind: 'host',
+        hostTargetId: 'own-server', targetKind: 'ownServer', state: 'deployed',
+        contentArtifactId: teamLinkArtifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
+        machines: { create: [{ machineId: machine.id, installationId: machine.installationId!, position: 0, state: 'active' }] },
+    } });
+    const teamReceipt = await db.deployment.create({ data: {
+        environmentId: teamEnv.id, targetLinkId: teamLink.id, requestedByAccountId: owner.id,
+        operation: 'deploy', state: 'succeeded', requestKey: randomUUID(), actionOperationId: randomUUID(),
+        contentArtifactId: teamReceiptArtifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
+    } });
+    await db.deploymentEnvironment.update({ where: { id: teamEnv.id }, data: { runtimeTargetLinkId: teamLink.id } });
+    await db.deploymentTargetLink.update({ where: { id: teamLink.id }, data: { activeDeploymentId: teamReceipt.id } });
+
+    const provider = getDbProviderFromEnv(process.env, 'sqlite');
+    const selects: string[] = [];
+    const record = ({ query }: { query: string }) => {
+        if (/^SELECT\b/i.test(query.trimStart())) selects.push(query);
+    };
+    const client = await createDbMaintenanceClient(provider, undefined, provider === 'postgres'
+        ? { onDriverStatement: recordDriverStatements(record) }
+        : { log: [{ emit: 'event', level: 'query' }] });
+    if (provider !== 'postgres') onDbClientQuery(client, record);
+    const run = <T>(action: (tx: Parameters<Parameters<typeof inTx>[0]>[0]) => Promise<T>) =>
+        client.$transaction(action, provider === 'postgres' ? { isolationLevel: 'RepeatableRead' } : undefined);
+    const statementsFrom = (table: string) => selects.filter(sql => new RegExp(
+        '\\bFROM\\s+(?:["\\x60]\\w+["\\x60]\\.)?["\\x60]' + table + '["\\x60]', 'i').test(sql)).length;
+
+    const parseSpy = vi.spyOn(DeploymentEnvironmentHeaderV1Schema, 'parse');
+    try {
+        // 1. Paginated includeTotal=true on 15 owner environments with limit=3:
+        selects.length = 0;
+        parseSpy.mockClear();
+        const page = await run(tx => listDeploymentEnvironmentsInTx(tx, owner.id, {
+            serverId, projectSourceId: personalSource.source.id, limit: 3, includeTotal: true,
+        }));
+        expect(page).toMatchObject({ ok: true, totalCount: 15, nextCursor: expect.any(String) });
+        if (!page.ok) throw new Error(page.error);
+        expect(page.items).toHaveLength(3);
+        const totalZodParses = parseSpy.mock.calls.length;
+        const totalArtifactSelects = statementsFrom('Artifact');
+        const totalDeployerJoins = selects.filter(sql => /DeploymentEnvironmentDeployer/i.test(sql)).length;
+        console.info('SERVER_LIST_TOTAL_COST', provider, {
+            totalZodParses,
+            totalArtifactSelects,
+            totalDeployerJoins,
+            totalSelects: selects.length,
+        });
+        expect(totalZodParses, 'totalCount must NOT Zod-parse rows beyond the returned page (limit=3)').toBe(3);
+        expect(totalArtifactSelects, 'totalCount on owner personal source must NOT issue extra Artifact queries').toBe(1);
+        expect(totalDeployerJoins, 'totalCount must NOT join DeploymentEnvironmentDeployer for the full inventory').toBe(1);
+
+        // 2. Source-reader (canDeployMember=false) without Link grants listing environments:
+        selects.length = 0;
+        const readerList = await run(tx => listDeploymentEnvironmentsInTx(tx, reader.id, { serverId }));
+        expect(readerList).toMatchObject({ ok: true, items: [{ id: teamEnv.id }], currentDeployments: [], servingDeployments: [] });
+        const redundantLinkGrantReads = selects.filter(sql =>
+            /\bFROM\s+(?:["\x60]\w+["\x60]\.)?["\x60]DeploymentTargetLink["\x60]/i.test(sql)
+            && !/activeDeployment/i.test(sql)
+            && /contentArtifactId|predecessorLinkId/i.test(sql)).length;
+        console.info('SERVER_READER_LINK_GRANT_COST', provider, {
+            redundantLinkGrantReads,
+            totalSelects: selects.length,
+        });
+        expect(redundantLinkGrantReads, 'must carry link-grant map instead of running redundant receipt link-grant query').toBe(0);
+    } finally {
+        parseSpy.mockRestore();
         await client.$disconnect();
     }
 });

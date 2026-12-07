@@ -30,10 +30,11 @@ import { PushNotificationClient } from '@/api/pushNotifications';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
-import { OwnServerDeploymentInputBasisV1Schema } from '@happier-dev/deployments/contracts/v1';
+import { createOwnServerEnvironmentConfigurationV1, OwnServerDeploymentInputBasisV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { logger } from '@/ui/logger';
 import { readDeploymentNoticeHistory } from './deploymentNoticeRecovery';
 import { readDeploymentNoticeMachineLabels } from './deploymentNoticeLabels';
+import { MIGRATION_STEP } from './targets/ownServer/migration';
 
 afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
 
@@ -47,7 +48,7 @@ describe('settlement notice admission and arrival cost', () => {
     })())).toEqual([]);
     vi.spyOn(axios, 'get').mockRejectedValue(new RangeError('PRIVATE-MACHINE'));
     expect(await readDeploymentNoticeMachineLabels({ token: 'notice-token', credentials: { token: 'notice-token', encryption: null },
-      serverHttpBaseUrl: 'http://notice-machines.test' })).toEqual(new Map());
+      serverHttpBaseUrl: 'http://notice-machines.test', machineIds: ['machine-a'] })).toEqual(new Map());
     expect(diagnostic).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
       failureCause: { phase: 'deployment.notice.history', errorCode: 'ECONNRESET', httpStatus: null, errorClass: 'TypeError' },
     }));
@@ -267,6 +268,29 @@ describe('settlement notice admission and arrival cost', () => {
     const firstFailure = lateArtifact && readOwnedNoticeArtifactV1(lateArtifact, 'account-owner');
     expect(firstFailure).toMatchObject({ healthPhase: 'open', page: { deploymentId: receipt.deployment.id } });
     expect(firstFailure).not.toHaveProperty('recoveryChoices');
+
+    environment.environment.protection = 'nonProduction';
+    const observedConfiguration = environment.content.ownServer;
+    environment.content.ownServer = createOwnServerEnvironmentConfigurationV1({ ...observedConfiguration,
+      migration: { service: 'app', argv: ['migrate'] }, migrationFailurePolicy: 'rollbackCodeOnly',
+    });
+    const approvedBasis = receipt.content.ownServer.approvedInputBasis;
+    receipt.content.ownServer.approvedInputBasis = { ...approvedBasis, ownServer: {
+      ...environment.content.ownServer, migrationFailurePolicy: 'ask',
+    } };
+    const noticeId = [...rows.keys()][0]!;
+    for (const [state, type] of [['skipped', 'update'], ['running', 'update'], ['failed', 'blocked'], ['succeeded', 'blocked']] as const) {
+      receipt.content.steps = [{ id: MIGRATION_STEP, label: 'Run candidate migration', state }];
+      await arrive();
+      expect([...rows.keys()]).toEqual([noticeId]);
+      const notice = await runWithServerHttpBaseUrl(baseUrl, () => store.read(noticeId, { includeSharedAudience: false }));
+      expect.soft(notice && readOwnedNoticeArtifactV1(notice, 'account-owner')).toMatchObject({
+        type, healthPhase: 'open', page: { deploymentId: receipt.deployment.id },
+      });
+    }
+    receipt.content.ownServer.approvedInputBasis = approvedBasis;
+    receipt.content.steps = [];
+    environment.content.ownServer = observedConfiguration;
 
     environment.environment.protection = 'production';
     link.activeDeploymentId = undefined;
