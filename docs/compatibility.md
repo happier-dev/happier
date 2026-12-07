@@ -8994,7 +8994,10 @@ pace only from witnessed window duration, reset and utilization facts. Unknown
 or incomparable evidence is explicit. Advisory targets do not enforce a spend
 ceiling. Optional subscription monetary facts distinguish provider-observed
 paid amounts from versioned, dated list prices; absence is not a zero cost or an
-inferred payment.
+inferred payment. In 0.3 development source, mounted and headless readers of
+`projection` derive the requested exact range through the same Protocol owner.
+The CLI consumes accepted history pages and retained day summaries. If a
+requested history page cannot be read, it returns the typed content refusal.
 
 In development UI source, a requested refresh does not start a follow-up quota
 poll. Material writes and newly retained observations publish the existing

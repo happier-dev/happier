@@ -44,9 +44,29 @@ export async function readProviderAccountUsageQuotaV4(input: ConnectedServiceQuo
   }
   const material = options.accountMode === 'e2ee' ? requireAccountEncryptionCredentials(options.credentials).encryption : undefined;
   const recordRead = options.head ? options.head.record : resolution ? readQualifiedProviderAccountUsageRecordV4({ ...transport, recordId: resolution.recordId }) : null;
-  const historyRead = request.history && resolution ? Promise.all([
-    readQualifiedProviderAccountUsageHistoryV4({ ...transport, query: { recordId: resolution.recordId, history: request.history } }),
-    readQualifiedProviderAccountUsageDaySummariesV4({ ...transport, query: { recordId: resolution.recordId, range: request.history.range } }),
+  const range = request.projection?.range ?? request.history?.range;
+  const historyRead = range && resolution ? Promise.all([
+    (async () => {
+      const recordId = resolution.recordId;
+      const readPage = async (history: NonNullable<ConnectedServiceQuotaGetInputV1['history']>) => {
+        const page = await readQualifiedProviderAccountUsageHistoryV4({ ...transport, query: { recordId, history } });
+        await options.assertCurrent?.();
+        if (!page) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_unavailable');
+        return openProviderAccountUsageHistoryPageV4({ recordId, accountMode: options.accountMode, material, page });
+      };
+      if (request.history) return readPage(request.history);
+      // The exact projection consumes all accepted observations in its range.
+      // Use the ordinary history transport, without publishing a stored projection.
+      const demand = { range, pageSize: 100 };
+      const history = await readPage(demand);
+      while (history.nextCursor) {
+        const next = await readPage({ ...demand, cursor: history.nextCursor });
+        for (const entry of next.entries) history.entries.push(entry);
+        history.nextCursor = next.nextCursor;
+      }
+      return history;
+    })(),
+    readQualifiedProviderAccountUsageDaySummariesV4({ ...transport, query: { recordId: resolution.recordId, range } }),
   ]).then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error })) : null;
   const pendingRead = options.includePendingWork === false ? null
     : readPendingResetStartsForSource({ token: options.credentials.token, source: request.source,
@@ -62,13 +82,14 @@ export async function readProviderAccountUsageQuotaV4(input: ConnectedServiceQuo
   if (history?.ok === false) throw history.error;
   const [page, summaryRead] = history?.value ?? [null, null];
   await options.assertCurrent?.();
-  if (request.history && resolution && !page) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_unavailable');
   const { nowMs, waitingWork } = pendingRead
     ? await readWaitingWork(await pendingRead, current, options)
     : { nowMs: options.nowMs ?? Date.now(), waitingWork: undefined };
-  const daySummaries = request.history && resolution ? (summaryRead?.summaries ?? []).map(summary => openProviderAccountUsageDaySummaryV1({ recordId: resolution.recordId,
+  const daySummaries = range && resolution ? (summaryRead?.summaries ?? []).map(summary => openProviderAccountUsageDaySummaryV1({ recordId: resolution.recordId,
     dayStartAtMs: summary.dayStartAtMs, accountMode: options.accountMode, material, content: summary.payload.content })) : undefined;
-  return projectProviderAccountUsageQuotaReadV1({ input: request, current, daySummaries, ...(request.history ? { history: page && resolution ? openProviderAccountUsageHistoryPageV4({ recordId: resolution.recordId, accountMode: options.accountMode, material, page }) : { entries: [], nextCursor: null } } : {}), nowMs, targets: options.targets, waitingWork });
+  return projectProviderAccountUsageQuotaReadV1({ input: request, current, daySummaries,
+    history: page ?? (request.history ? { entries: [], nextCursor: null } : undefined),
+    nowMs, targets: options.targets, waitingWork });
 }
 
 async function readWaitingWork(pendingRead: { ok: true; value: Awaited<ReturnType<typeof readPendingResetStartsForSource>> }
