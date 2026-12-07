@@ -22,7 +22,7 @@ import { normalizeOptionalParam } from '@/profileRouteParams';
 import { readBackendNewSessionOptionStateByTargetKey } from '@/utils/sessions/backendNewSessionOptionState';
 import { peekTempData, type NewSessionData } from '@/utils/sessions/tempDataStore';
 import { useSetting } from '@/sync/domains/state/storage';
-import { useExternalSessionBrowseSettings } from '@/agents/catalog/useAgentUiSettings';
+import { useExternalSessionBrowseSettings } from '@/components/sessions/external/browse/useExternalSessionBrowseSettings';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { getConnectedMetadataCatalog } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
 import { useProfile as useAccountProfile } from '@/sync/store/hooks';
@@ -165,11 +165,15 @@ function ResumeBrowsePickerScreenContent(props: Readonly<{
      * phase (`ready`, `unsupported`, `error`, or `idle` when there is no machine at all)
      * may prove the lock unavailable.
      */
-    const awaitingProjection = inventory.phase === 'loading';
-
-    const settings = useExternalSessionBrowseSettings(daemonMergedProjectionInputs?.pluginProjectionV2, operationalAgentId ? [operationalAgentId] : []);
+    const { settings, settingsPending } = useExternalSessionBrowseSettings({
+        agentId: operationalAgentId,
+        machineId: effectiveMachineId,
+        serverId: effectiveServerId,
+        projectionInputs: daemonMergedProjectionInputs,
+    });
+    const awaitingProjection = inventory.phase === 'loading' || settingsPending;
     const lockScope = React.useMemo(() => {
-        if (inventory.phase !== 'ready') return null;
+        if (inventory.phase !== 'ready' || settingsPending) return null;
         if (!effectiveMachineId) return null;
         if (!operationalAgentId) return null;
         if (!canBrowseExternalSessions({
@@ -200,12 +204,12 @@ function ResumeBrowsePickerScreenContent(props: Readonly<{
             providerId: operationalAgentId,
             source,
         };
-    }, [accountProfile, agentOptionState, inventory.phase, daemonMergedProjectionInputs?.pluginProjectionV2, effectiveMachineId, effectiveServerId, operationalAgentId, settings]);
+    }, [accountProfile, agentOptionState, inventory.phase, daemonMergedProjectionInputs?.pluginProjectionV2, effectiveMachineId, effectiveServerId, operationalAgentId, settings, settingsPending]);
 
     React.useEffect(() => {
-        if (lockScope || inventory.phase !== 'ready') return;
+        if (lockScope || inventory.phase !== 'ready' || settingsPending) return;
         safeRouterBack({ router, navigation, fallbackHref: pickerFallbackHref });
-    }, [inventory.phase, lockScope, navigation, pickerFallbackHref, router]);
+    }, [inventory.phase, lockScope, navigation, pickerFallbackHref, router, settingsPending]);
 
     const headerTitle = t('externalSessions.browseTitle');
     const headerBackTitle = t('common.cancel');

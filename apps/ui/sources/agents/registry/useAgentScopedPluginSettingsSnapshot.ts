@@ -33,6 +33,7 @@ export function useAgentScopedPluginSettingsSnapshot(params: Readonly<{
     serverId: string | null;
     machineId: string | null | undefined;
     accountLifetime: ActiveServerAccountScopeLifetime | null;
+    accountFieldIds?: readonly string[];
     /** The projection the declarations come from is current. */
     enabled: boolean;
 }>): Readonly<{
@@ -51,8 +52,9 @@ export function useAgentScopedPluginSettingsSnapshot(params: Readonly<{
         resolveAgentScopedPluginSettingsDeclarations({
             agentId: params.agentId,
             projectionInputs: params.projectionInputs,
+            accountFieldIds: params.accountFieldIds,
         })
-    ), [params.projectionInputs, params.agentId]);
+    ), [params.projectionInputs, params.agentId, params.accountFieldIds]);
     const selectedAgentSettingsTargets = React.useMemo(() => {
         const serverIdentityId = resolveScopedPluginSettingsServerIdentity(params.serverId);
         const resolveTarget = (declaration: typeof selectedAgentScopedSettingsDeclarations.account) => (

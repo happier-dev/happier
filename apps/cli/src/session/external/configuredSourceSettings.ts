@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { configuredExternalSessionSourceSettingsKeys } from '@happier-dev/protocol/plugins/backendExternalSessionSourceInstances';
 import { resolveAgentAccountSettingsApplicationContext, type AgentPluginAccountSettingsSource } from '@/plugins/runtime/agentPluginSettings';
 import { subscribePluginAccountSettingsWatchInvalidation } from '@/plugins/runtime/context/pluginAccountSettingsChangeBroker';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
-import { configuredExternalSessionSourceSettingsKeys, subscribeActiveAccountSettingsKeys } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { subscribeActiveAccountSettingsKeys } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { ConfiguredExternalSessionSourceAgentContribution } from './configuredSourceMaterializer';
 
 type SettingsRegistry = Pick<ResolvedExecutablePluginRuntimeRegistry, 'contributes' | 'createPluginSettingsService'>;

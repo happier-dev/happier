@@ -15,7 +15,7 @@ import type { AccountSettingsSecretReadCustody } from '@/settings/secrets/settin
 import { readHostedSessionScope, type HostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { normalizeActionsSettingsV1, readScopedActionApprovalPreference, type ActionApprovalScopeV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { createHash } from 'node:crypto';
-import { materializeExternalSessionSourceInstances, type ExternalSessionSourceDeclarationInput } from '@happier-dev/protocol/plugins/backendExternalSessionSourceInstances';
+import { configuredExternalSessionSourceSettingsKeys, materializeExternalSessionSourceInstances, type ExternalSessionSourceDeclarationInput } from '@happier-dev/protocol/plugins/backendExternalSessionSourceInstances';
 import { readBuiltInLegacyConnectedServiceIdForQualifiedService } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import type { ConnectedPresentationCatalogSnapshotV1, ConnectedAcknowledgementsCatalogSnapshotV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
@@ -1091,16 +1091,6 @@ export function resolveActiveAccountConfiguredExternalSessionSourceRevision(
 function configuredExternalSessionSourceServiceIds(sources: readonly ExternalSessionSourceDeclarationInput[]): ReadonlySet<string> {
   return new Set(sources.flatMap(source => (source.instances ?? []).flatMap(instance =>
     instance.kind === 'connectedServiceProfiles' && typeof instance.serviceId === 'string' ? [instance.serviceId] : [])));
-}
-
-/** Account preference roots consumed by declaration-owned native source instances. */
-export function configuredExternalSessionSourceSettingsKeys(
-  sources: readonly ExternalSessionSourceDeclarationInput[],
-): readonly string[] {
-  return [...new Set(sources.flatMap(source => (source.instances ?? []).flatMap(instance =>
-    instance.kind === 'agentSetting' || instance.kind === 'agentSettingOverride'
-      ? [instance.settingId, instance.byServerIdSettingId].filter((key): key is string => typeof key === 'string')
-      : [])))];
 }
 
 /**

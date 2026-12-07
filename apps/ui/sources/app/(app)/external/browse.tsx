@@ -5,12 +5,11 @@ import { WorkspaceRouteEntry } from '@/components/appShell/workspace/createWorks
 import { ExternalSessionsBrowseSurface } from '@/components/sessions/external/browse/ExternalSessionsBrowseModal';
 import { ExternalSessionsBrowseRouteGate } from '@/components/sessions/external/browse/ExternalSessionsBrowseRouteGate';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
-import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
 import {
     canBrowseExternalSessions,
     resolveExternalSessionBrowseLockedSource,
 } from '@/components/sessions/external/browse/resolveExternalSessionBrowseLockedSourceOption';
-import { useExternalSessionBrowseSettings } from '@/agents/catalog/useAgentUiSettings';
+import { EXTERNAL_SESSION_BROWSE_PROJECTION_SECTIONS, useExternalSessionBrowseSettings } from '@/components/sessions/external/browse/useExternalSessionBrowseSettings';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { getConnectedMetadataCatalog } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
 import { useMachine, useProfile } from '@/sync/store/hooks';
@@ -47,15 +46,20 @@ const ExternalSessionsBrowseRouteContent = React.memo(function ExternalSessionsB
         serverId: resolvedScope?.serverId ?? null,
         enabled: resolvedScope !== null,
         refreshKey: projectionRefreshKey,
-        sections: DAEMON_AGENT_CATALOG_SECTIONS,
+        sections: EXTERNAL_SESSION_BROWSE_PROJECTION_SECTIONS,
     });
     // The projection owner retains Account-scoped metadata while refreshing.
     // Keep Browse mounted so invalidation cannot discard its query and hits;
     // the screen still requires current daemon authority before opening a row.
     const projection = daemonMergedProjection.inputs?.pluginProjectionV2 ?? null;
-    const settings = useExternalSessionBrowseSettings(projection, resolvedScope ? [resolvedScope.agentId] : []);
+    const { settings, settingsPending } = useExternalSessionBrowseSettings({
+        agentId: resolvedScope?.agentId,
+        machineId: resolvedScope?.machineId,
+        serverId: resolvedScope?.serverId,
+        projectionInputs: daemonMergedProjection.inputs,
+    });
     const lockScope = React.useMemo(() => {
-        if (!resolvedScope || !projection) {
+        if (!resolvedScope || !projection || settingsPending) {
             return null;
         }
         const { agentId, agent, machineId, serverId } = resolvedScope;
@@ -92,6 +96,7 @@ const ExternalSessionsBrowseRouteContent = React.memo(function ExternalSessionsB
         projection,
         resolvedScope,
         settings,
+        settingsPending,
     ]);
 
     const machine = useMachine(resolvedScope?.machineId ?? '', resolvedScope !== null);
@@ -101,7 +106,7 @@ const ExternalSessionsBrowseRouteContent = React.memo(function ExternalSessionsB
 
     if (scoped && !lockScope) {
         const loading = routeScope.kind === 'scoped'
-            && daemonMergedProjection.phase === 'loading';
+            && (daemonMergedProjection.phase === 'loading' || settingsPending);
         // A projection that could not be read is a failure with a way forward, never "no integrations".
         const failedPhase = routeScope.kind === 'scoped'
             && (daemonMergedProjection.phase === 'error' || daemonMergedProjection.phase === 'unsupported')

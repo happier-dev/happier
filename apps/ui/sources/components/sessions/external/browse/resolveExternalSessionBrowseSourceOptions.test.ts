@@ -4,11 +4,15 @@ import {
     PluginContributesV2Schema} from '@happier-dev/protocol/plugins/contributions/v2';
 import {
     PluginProjectionV2Schema,
+    projectPluginSettingsContributionV2,
     type PluginProjectionV2,
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { connectedServiceProfileKey } from '@happier-dev/protocol/connect/connectedServiceProfilePreferences';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+
+installDisconnectedServerSocketBoundary();
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -20,6 +24,12 @@ vi.mock('@/text', async () => {
 });
 
 const externalSessionBrowseModulePromise = import('./resolveExternalSessionBrowseSourceOptions');
+const { createProviderSettingsAccountHarness } = await import('@/dev/testkit/harness/providerSettingsHarness');
+const { renderHook } = await import('@/dev/testkit');
+const { useExternalSessionBrowseSettings } = await import('./useExternalSessionBrowseSettings');
+const { publishDaemonMergedProjectionInputs } = await import('@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters');
+const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+const { resolveExternalSessionBrowseLockedSource } = await import('./resolveExternalSessionBrowseLockedSourceOption');
 
 describe('qualified accounting source browse admission', () => {
     it('offers the default native Devin source from its real manifest to qualified Browse', async () => {
@@ -641,6 +651,45 @@ describe('resolveExternalSessionBrowseSourceOptions', () => {
         expect(resolve({
             opencodeServerBaseUrlByServerIdV1: { cloud: 'https://opencode:secret@example.com' },
         })).toEqual([expect.objectContaining(managedDefault)]);
+    });
+
+    it('reads the OpenCode attach source from its plugin record with the selected Home override', async () => {
+        const account = createProviderSettingsAccountHarness();
+        const serverIdentityId = 'srv_opencode_browse';
+        const path = `/v1/account/plugin-settings/${OPENCODE_PLUGIN_MANIFEST.id}`;
+        await account.restore({ machines: [], serverIdentityId });
+        account.home.answer(account.serverId, path, {
+            body: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, values: {
+                opencodeServerBaseUrl: 'http://127.0.0.1:9999',
+                opencodeServerBaseUrlByServerIdV1: { [serverIdentityId]: 'http://127.0.0.1:4096' },
+            } } } },
+        });
+        const pluginId = OPENCODE_PLUGIN_MANIFEST.id;
+        const manifest = PluginContributesV2Schema.parse(OPENCODE_PLUGIN_MANIFEST.contributes);
+        const declaration = createOpenCodeProjection();
+        const projection = PluginProjectionV2Schema.parse({
+            ...declaration,
+            agentsById: { opencode: { ...declaration.agentsById.opencode, identity: { pluginId, localId: 'opencode' } } },
+            settingsById: Object.fromEntries(manifest.settings.map(definition => [
+                buildQualifiedPluginContributionKey({ pluginId, localId: definition.id }),
+                projectPluginSettingsContributionV2({ pluginId, definition }),
+            ])),
+        });
+        const projectionInputs = publishDaemonMergedProjectionInputs({ projection });
+        const hook = await renderHook(() => useExternalSessionBrowseSettings({
+            agentId: 'opencode', serverId: account.serverId, projectionInputs,
+        }));
+        try {
+            await vi.waitFor(() => {
+                expect(resolveExternalSessionBrowseLockedSource({
+                    accountScope: getActiveServerAccountScope(), serverId: account.serverId, providerId: 'opencode',
+                    profile: null, labelsByKey: {}, projection, agentSettings: hook.getCurrent().settings,
+                })).toEqual({ kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:4096/' });
+            });
+        } finally {
+            await hook.unmount();
+            await account.reset();
+        }
     });
 
     it('resolves provider-owned link ensure extras through registered browse behavior', async () => {

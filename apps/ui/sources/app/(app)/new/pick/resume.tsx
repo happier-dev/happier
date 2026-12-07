@@ -10,7 +10,6 @@ import { buildBackendTargetRouteParams, resolveBackendTargetFromRouteParams } fr
 import { getResolvedBackendCatalogEntries, resolveBackendTargetOperationalAgentId, resolveCatalogAgentIdForBackendTarget } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { resolvePersistedAgentIdForBackendTarget } from '@/agents/backendCatalog/resolvePersistedAgentIdForBackendTarget';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
-import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
 import { useAcpCatalogForServer } from '@/sync/store/useAcpCatalog';
 import { NewSessionResumeSelectionContent } from '@/components/sessions/new/components/NewSessionResumeSelectionContent';
 import { openExternalSessionsResumeIdPickerModal } from '@/components/sessions/external/browse/openExternalSessionsResumeIdPickerModal';
@@ -25,7 +24,7 @@ import { readBackendNewSessionOptionStateByTargetKey } from '@/utils/sessions/ba
 import { peekTempData, type NewSessionData } from '@/utils/sessions/tempDataStore';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useSetting } from '@/sync/domains/state/storage';
-import { useExternalSessionBrowseSettings } from '@/agents/catalog/useAgentUiSettings';
+import { EXTERNAL_SESSION_BROWSE_PROJECTION_SECTIONS, useExternalSessionBrowseSettings } from '@/components/sessions/external/browse/useExternalSessionBrowseSettings';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { getConnectedMetadataCatalog } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
 import { useProfile as useAccountProfile } from '@/sync/store/hooks';
@@ -90,8 +89,7 @@ export default function ResumePickerScreen() {
         serverId: effectiveServerId,
     });
     const daemonMergedProjection = useDaemonMergedProjectionInputs({
-        // Backend entries and external-session sources read Agent declarations only.
-        sections: DAEMON_AGENT_CATALOG_SECTIONS,
+        sections: EXTERNAL_SESSION_BROWSE_PROJECTION_SECTIONS,
         machineId: effectiveMachineId,
         serverId: effectiveServerId,
     });
@@ -115,7 +113,6 @@ export default function ResumePickerScreen() {
         acpCatalog,
         backendEnabledByTargetKey,
     ]);
-    const settings = useExternalSessionBrowseSettings(daemonMergedProjectionInputs?.pluginProjectionV2, resolvedBackendEntries.map(entry => entry.agentId));
     const routeBackendTarget = React.useMemo(() => {
         return resolveBackendTargetFromRouteParams({
             backendTarget: params.backendTarget,
@@ -177,7 +174,13 @@ export default function ResumePickerScreen() {
         const map = readBackendNewSessionOptionStateByTargetKey(tempSessionData);
         return map?.[effectiveBackendTargetKey] ?? null;
     }, [effectiveBackendTargetKey, tempSessionData]);
-    const resumeBrowseEnabled = catalogReady && externalSessionsFeatureEnabled
+    const { settings, settingsPending } = useExternalSessionBrowseSettings({
+        agentId: operationalAgentId,
+        machineId: effectiveMachineId,
+        serverId: effectiveServerId,
+        projectionInputs: daemonMergedProjectionInputs,
+    });
+    const resumeBrowseEnabled = catalogReady && externalSessionsFeatureEnabled && !settingsPending
         && Boolean(effectiveMachineId)
         && operationalAgentId !== null
         && canBrowseExternalSessions({

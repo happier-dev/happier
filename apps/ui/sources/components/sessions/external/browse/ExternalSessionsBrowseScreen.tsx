@@ -15,7 +15,6 @@ import {
     type ResolvedAgentCatalogEntry,
 } from '@/agents/backendCatalog/agentCatalogProjection';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
-import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
 import { AgentCatalogIdentityIcon } from '@/agents/presentation/AgentCatalogIdentityIcon';
 import { useMachineAdministrationTargetFilter } from '@/components/settings/machines/MachineAdministrationTargetSelector';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
@@ -46,6 +45,7 @@ import type { Theme } from '@/theme';
 import { t } from '@/text';
 
 import { getPreferredExternalSessionBrowseProviderId } from './getPreferredExternalSessionBrowseProviderId';
+import { EXTERNAL_SESSION_BROWSE_PROJECTION_SECTIONS, useExternalSessionBrowseSettings } from './useExternalSessionBrowseSettings';
 import {
     listExternalSessionBrowseProviderIds,
     resolveExternalSessionBrowseSourceOption,
@@ -152,9 +152,6 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
     const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
     const labelsByKey = useConnectedMetadataCatalog(props.accountLifetime
         ? props.accountLifetime.isCurrent() ? props.accountLifetime.scope : null : undefined, selectConnectedMetadataLabels);
-    const agentSettings = React.useMemo(() => ({
-        backendEnabledByTargetKey,
-    }), [backendEnabledByTargetKey]);
     const activeServerId = useActiveServerSnapshot().serverId;
     const externalSessionsSettings = readExternalSessionsSettingsV1(
         useSetting('externalSessionsSettingsV1'),
@@ -210,7 +207,7 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
         serverId: effectiveSelectedServerId,
         enabled: effectiveSelectedMachineId !== null,
         refreshKey: daemonProjectionRefreshKey,
-        sections: DAEMON_AGENT_CATALOG_SECTIONS,
+        sections: EXTERNAL_SESSION_BROWSE_PROJECTION_SECTIONS,
         retainInputsAcrossScopeChange: true,
     });
     const daemonMergedProjectionInputs = daemonMergedProjection.inputs;
@@ -251,6 +248,13 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
     const providerIds = React.useMemo<readonly ExternalSessionBrowseProviderId[]>(() => providers.map((provider) => provider.id), [providers]);
     const [preferredProviderId, setPreferredProviderId] = React.useState<ExternalSessionBrowseProviderId | null>(null);
     const selectedProviderId = lockScope?.providerId ?? getPreferredExternalSessionBrowseProviderId(providerIds, preferredProviderId);
+    const { settings, settingsPending } = useExternalSessionBrowseSettings({
+        agentId: lockScope ? null : selectedProviderId,
+        machineId: effectiveSelectedMachineId,
+        serverId: effectiveSelectedServerId,
+        projectionInputs: daemonMergedProjectionInputs,
+    });
+    const agentSettings = React.useMemo(() => ({ ...settings, backendEnabledByTargetKey }), [settings, backendEnabledByTargetKey]);
     const sourceOptions = React.useMemo(() => {
         if (lockScope) {
             const resolvedOption = resolveExternalSessionBrowseSourceOption({
@@ -272,7 +276,7 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
                 source: lockScope.source,
             }];
         }
-        if (!selectedProviderId) return [];
+        if (!selectedProviderId || settingsPending) return [];
         return resolveExternalSessionBrowseSourceOptions({
             providerId: selectedProviderId,
             machineId: effectiveSelectedMachineId,
@@ -283,7 +287,7 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
             activeServerId: effectiveSelectedServerId ?? activeServerId,
             interaction,
         });
-    }, [activeServerId, daemonMergedProjectionInputs?.pluginProjectionV2, effectiveSelectedMachineId, effectiveSelectedServerId, interaction, lockScope, lockedProfileScopeMatches, lockedSettingsScopeMatches, profile, props.accountLifetime, selectedProviderId, agentSettings, labelsByKey]);
+    }, [activeServerId, daemonMergedProjectionInputs?.pluginProjectionV2, effectiveSelectedMachineId, effectiveSelectedServerId, interaction, lockScope, lockedProfileScopeMatches, lockedSettingsScopeMatches, profile, props.accountLifetime, selectedProviderId, settingsPending, agentSettings, labelsByKey]);
     const [preferredSourceKey, setPreferredSourceKey] = React.useState<string | null>(null);
     const selectedSourceOption = sourceOptions.find((option) => option.key === preferredSourceKey) ?? sourceOptions[0];
     const selectedSourceKey = selectedSourceOption?.key ?? null;
