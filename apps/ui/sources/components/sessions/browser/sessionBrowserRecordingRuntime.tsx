@@ -182,13 +182,13 @@ export function useSessionBrowserRecordingRuntime(
     const serverId = typeof params.serverId === 'string' && params.serverId.trim().length > 0
         ? params.serverId.trim()
         : null;
-    const { execute, isCurrent, ready, approval } = useMountedActionExecution(serverId, { retainInvocation: true });
+    const { execute, isCurrent, ready, approval } = useMountedActionExecution(params.enabled ? serverId : null, { retainInvocation: true });
     const approvalReview = useInPlaceApprovalReview(approval);
     const enabled = params.enabled && machineId != null && presented && ready;
     const nowMs = params.nowMs ?? Date.now;
     const recordingCapabilities = params.recordingCapabilities
         ?? readRecordingCapabilitiesFromSnapshot(snapshot.status === 'ready' ? snapshot.features.capabilities.browser : null);
-    const nativeViewCaptureHandlerRegistered = useDesktopBrowserRecordingReverseCaptureHandler(machineId);
+    const nativeViewCaptureHandlerRegistered = useDesktopBrowserRecordingReverseCaptureHandler(params.enabled ? machineId : null);
 
     const onViewAttached = React.useCallback((view: Pick<BrowserRecordingSessionV1, 'browserSessionId' | 'viewId'>) => {
         if (!enabled || !machineId) return;

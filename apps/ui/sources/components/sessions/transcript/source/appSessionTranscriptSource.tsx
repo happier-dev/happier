@@ -359,7 +359,9 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
             });
         },
         useAwareness: () => useSessionAwareness(sessionId, serverId).awareness,
-        useRuntimeLastObservedAt: () => useSessionField((session) => typeof session?.activeAt === 'number' && Number.isFinite(session.activeAt) ? session.activeAt : null),
+        useRuntimeLastObservedAt: (enabled = true) => useSessionField((session) => (
+            enabled && typeof session?.activeAt === 'number' && Number.isFinite(session.activeAt) ? session.activeAt : null
+        )),
     } satisfies Pick<SessionTranscriptSource,
         | 'useMessageIdsOldestFirst' | 'useMessagesById' | 'useHasWorkflowPrompt' | 'useEventEmphasis' | 'useMessage' | 'useMessagesByIds'
         | 'useReducerState' | 'useMetadata' | 'useAgentState' | 'useAgentStateSelection' | 'useWorkspacePath'

@@ -3,6 +3,7 @@ import type { ScmPullRequestSummary } from '@happier-dev/protocol/scm/pullReques
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import { sessionScmPullRequestList } from '@/sync/ops/sessionScm';
 import { scmStatusSync } from '@/scm/scmStatusSync';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 function isSameOpenPullRequest(
     current: ScmPullRequestSummary | null | undefined,
@@ -26,17 +27,20 @@ export function useGitPullRequestDiscovery(input: Readonly<{
     snapshot: ScmWorkingSnapshot | null;
     machineReachable: boolean;
     lastPushedAt: number | null;
+    enabled?: boolean;
 }>) {
     const { sessionId, serverId, snapshot, machineReachable, lastPushedAt } = input;
+    const presented = useLayoutPresentationActive();
     const head = snapshot?.branch.head;
     const repoRoot = snapshot?.repo.rootPath;
-    const enabled = machineReachable && snapshot?.repo.isRepo === true && snapshot.capabilities?.readPullRequestStatus === true;
+    const canQuery = machineReachable && snapshot?.repo.isRepo === true && snapshot.capabilities?.readPullRequestStatus === true;
+    const enabled = (input.enabled ?? true) && presented && canQuery;
     const openPullRequestRef = React.useRef<ScmPullRequestSummary | null>(snapshot?.pullRequestStatus?.openPullRequest ?? null);
     openPullRequestRef.current = snapshot?.pullRequestStatus?.openPullRequest ?? null;
     const refresh = React.useCallback(async () => {
-        if (!enabled || !head) return null;
+        if (!canQuery || !head) return null;
         return await sessionScmPullRequestList(sessionId, { head, state: 'open' }, serverId);
-    }, [enabled, head, repoRoot, serverId, sessionId]);
+    }, [canQuery, head, repoRoot, serverId, sessionId]);
     React.useEffect(() => {
         if (!enabled || !head) return;
         let cancelled = false;

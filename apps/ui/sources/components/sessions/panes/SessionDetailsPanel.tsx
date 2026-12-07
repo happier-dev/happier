@@ -3,7 +3,9 @@ import { Platform, Pressable } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
-import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { useAppPaneScope, type AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
+import { buildDetailsWorkspaceStateView } from '@/components/appShell/panes/details/workspace/detailsWorkspaceSelectors';
 import { getRightSidebarBuiltinTab } from '@/components/appShell/rightSidebar/rightSidebarTabRegistry';
 import type { PaneSurfaceScope } from '@/components/appShell/panes/types';
 import { resolvePluginUiRuntimeFormFactor } from '@/components/appShell/panes/layout/resolveMultiPaneDeviceType';
@@ -105,11 +107,47 @@ export const SessionDetailsPanel = React.memo((props: SessionDetailsPanelProps) 
     return startIsPresented && !inStartSheet ? null : <SessionDetailsPanelContent {...props} />;
 });
 
+const EMPTY_TAB_STATE: Readonly<Record<string, unknown>> = Object.freeze({});
+const CLOSED_BOTTOM_PANE_STATE = Object.freeze({
+    isOpen: false,
+    activeTabId: null,
+    selectedDestination: null,
+    tabState: EMPTY_TAB_STATE,
+});
+
+const selectSessionDetailsPanelScope = (scope: PaneScopeState | null) => ({
+    mainHidden: scope?.mainHidden === true,
+    rightIsOpen: scope?.right.isOpen === true,
+    rawDetails: scope?.details ?? null,
+});
+
+function resolveSessionDetailsTabIconName(tab: DetailsTabState): string | null | undefined {
+    return resolveSessionDetailsSurfaceIconName({ tab }) ?? resolveProviderSessionDetailsTabIconName(tab);
+}
+
 const SessionDetailsPanelContent = React.memo((props: SessionDetailsPanelProps) => {
     const { theme } = useUnistyles();
     const inheritedStateSize = useSurfaceStateCardSize();
     const insets = useChromeSafeAreaInsets();
-    const pane = useAppPaneScope(props.scopeId);
+    const pane = useAppPaneScope(props.scopeId, selectSessionDetailsPanelScope);
+    const detailsView = React.useMemo(
+        () => (pane.scopeState.rawDetails ? buildDetailsWorkspaceStateView(pane.scopeState.rawDetails) : null),
+        [pane.scopeState.rawDetails],
+    );
+    const detailsPaneApi = React.useMemo<AppPaneScopeApi>(() => ({
+        ...pane,
+        scopeState: detailsView ? {
+            mainHidden: pane.scopeState.mainHidden,
+            right: {
+                isOpen: pane.scopeState.rightIsOpen,
+                activeTabId: null,
+                selectedDestination: null,
+                tabState: EMPTY_TAB_STATE,
+            },
+            details: detailsView,
+            bottom: CLOSED_BOTTOM_PANE_STATE,
+        } : null,
+    }), [detailsView, pane]);
     const { open: openWorkspaceFile } = useWorkspaceFileOpener();
     const controlledDestination = props.destinationTab !== undefined;
     const requestClose = props.onRequestClose ?? pane.closeDetails;
@@ -117,7 +155,7 @@ const SessionDetailsPanelContent = React.memo((props: SessionDetailsPanelProps) 
     const showHeaderActions = props.showHeaderActions !== false;
     const closeButtonAtStart = showHeaderActions && props.presentation === 'screen' && Platform.OS !== 'web';
     const panelPaddingTop = closeButtonAtStart ? 0 : insets.top;
-    const rightPaneOpen = pane.scopeState?.right?.isOpen === true;
+    const rightPaneOpen = pane.scopeState.rightIsOpen;
     const showRightPaneToggle = showHeaderActions && props.presentation !== 'screen';
     const inheritedViewerAccountLifetime = useSessionViewerSourceAccountLifetime();
     const pluginRuntime = useSessionDetailsPanelPluginRuntime({
@@ -148,7 +186,10 @@ const SessionDetailsPanelContent = React.memo((props: SessionDetailsPanelProps) 
     const boardHasContent = mountedBoard?.binding.status === 'ready'
         && mountedBoard.binding.snapshot.itemsById.size > 0;
     const showDedicatedBoardAction = boardFeatureEnabled
-        && (boardHasContent || isSessionBoardVisibleInDetails(pane.scopeState?.details));
+        && (boardHasContent || isSessionBoardVisibleInDetails(detailsView ?? undefined));
+    const hasBrowserTab = controlledDestination
+        ? props.destinationTab?.kind === 'browser-view'
+        : detailsView?.tabs.some((tab) => tab.kind === 'browser-view') === true;
     const simulatorPreview = props.simulatorPreview;
     const simulatorViewerId = JSON.stringify([
         mountedSessionAddress ? sessionAddressKey(mountedSessionAddress) : props.scopeId,
@@ -157,9 +198,10 @@ const SessionDetailsPanelContent = React.memo((props: SessionDetailsPanelProps) 
     const browserContextProductModel = useSessionBrowserContextProductModel({
         machineId: pluginRuntime.machineId,
         serverId: pluginRuntime.serverId,
+        enabled: hasBrowserTab,
     });
     const liveBrowserRecordingRuntime = useSessionBrowserRecordingRuntime({
-        enabled: props.browserRecording === undefined,
+        enabled: props.browserRecording === undefined && hasBrowserTab,
         scopeKey: mountedSessionAddress ? sessionAddressKey(mountedSessionAddress) : props.scopeId,
         sessionId: props.sessionId,
         machineId: pluginRuntime.machineId,
@@ -295,7 +337,7 @@ const SessionDetailsPanelContent = React.memo((props: SessionDetailsPanelProps) 
             sessionScreenTestIdsEnabled,
             closeDetailsTab,
             openDetailsTab,
-            boardHost: pane.scopeState?.mainHidden === true ? 'focusedDetails' : 'details',
+            boardHost: pane.scopeState.mainHidden ? 'focusedDetails' : 'details',
         }) : [], [
         openBrowserViewTarget,
         browserProductModels,
@@ -305,7 +347,7 @@ const SessionDetailsPanelContent = React.memo((props: SessionDetailsPanelProps) 
         openFileTab,
         closeDetailsTab,
         openDetailsTab,
-        pane.scopeState?.mainHidden,
+        pane.scopeState.mainHidden,
         pluginRuntime.machineId,
         pluginRuntime.interactionEnabled,
         pluginRuntime.phase,
@@ -373,7 +415,7 @@ const SessionDetailsPanelContent = React.memo((props: SessionDetailsPanelProps) 
         />
     ), [fileWriteScope, openEmptyEditorFile, openEmptyEditorReview, props.sessionId]);
 
-    const renderOverlay = React.useCallback((overlay: NonNullable<typeof pane.scopeState>['details']['overlay']) => {
+    const renderOverlay = React.useCallback((overlay: NonNullable<typeof detailsView>['overlay']) => {
         if (!overlay) return null;
         return (
             <PluginDetailsPaneOverlay
@@ -425,7 +467,7 @@ const SessionDetailsPanelContent = React.memo((props: SessionDetailsPanelProps) 
         tabClose: (safeTabKey: string) => resolveOptionalSessionScreenTestId(sessionScreenTestIdsEnabled, `session-details-tab-close-${safeTabKey}`),
     }), [sessionScreenTestIdsEnabled]);
 
-    const closeButton = (
+    const closeButton = React.useMemo(() => (
         <IconButton
             variant="plain"
             size={DETAILS_TAB_STRIP_METRICS.actionSizePx}
@@ -440,7 +482,7 @@ const SessionDetailsPanelContent = React.memo((props: SessionDetailsPanelProps) 
                 />
                 : <Icon name="x" size={DETAILS_TAB_STRIP_METRICS.actionGlyphPx} color={theme.colors.text.secondary} />}
         />
-    );
+    ), [closeButtonAtStart, requestClose, sessionScreenTestIdsEnabled, theme.colors.chrome.header.foreground, theme.colors.text.secondary]);
 
     const toggleRightPane = React.useCallback(() => {
         if (rightPaneOpen) {
@@ -448,7 +490,7 @@ const SessionDetailsPanelContent = React.memo((props: SessionDetailsPanelProps) 
             return;
         }
         pane.openRight();
-    }, [pane, rightPaneOpen]);
+    }, [pane.closeRight, pane.openRight, rightPaneOpen]);
 
     const renderHeaderLeadingActions = React.useCallback(() => (
         showHeaderActions && closeButtonAtStart ? closeButton : null
@@ -534,16 +576,12 @@ const SessionDetailsPanelContent = React.memo((props: SessionDetailsPanelProps) 
         <DetailsSplitWorkspace
             sessionId={props.sessionId}
             serverId={pluginRuntime.serverId}
-            pane={pane}
+            pane={detailsPaneApi}
             paddingTop={panelPaddingTop}
             headerPaddingTop={0}
             testIds={testIds}
             resolveTabPresentation={resolveTabPresentation}
-            resolveTabIconName={(tab) =>
-                resolveSessionDetailsSurfaceIconName({
-                    tab,
-                }) ?? resolveProviderSessionDetailsTabIconName(tab)
-            }
+            resolveTabIconName={resolveSessionDetailsTabIconName}
             renderTabContent={renderTabContent}
             renderOverlay={renderOverlay}
             renderHeaderLeadingActions={renderHeaderLeadingActions}

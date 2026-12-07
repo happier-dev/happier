@@ -90,6 +90,9 @@ type WorkspaceFocusedRouteStore = Readonly<{ getSnapshot(): WorkspaceFocusedRout
 const WorkspaceFocusedRouteStoreContext = React.createContext<WorkspaceFocusedRouteStore | null>(null);
 /** The focused target's path alone: params-only updates keep this value, so path readers do not render. */
 const WorkspaceFocusedPathnameContext = React.createContext<string | null>(null);
+type WorkspaceFocusedPathnameStore = Readonly<{ getSnapshot(): string | null; subscribe(listener: () => void): () => void }>;
+/** The same focused pathname as a store, so shell readers can select narrow facts without per-session re-renders. */
+const WorkspaceFocusedPathnameStoreContext = React.createContext<WorkspaceFocusedPathnameStore | null>(null);
 const WorkspaceSectionPathnameContext = React.createContext<string | null>(null);
 const NO_CATALOG: readonly CompactAppDestination[] = Object.freeze([]);
 /**
@@ -146,6 +149,14 @@ export function WorkspaceNavigationProvider(props: React.PropsWithChildren<{
     const tabPathname = React.useMemo(() => focusedRoute
         ? hrefForDestinationRef(focusedRoute.catalog, focusedRoute.target)?.split(/[?#]/, 1)[0] ?? '' : null, [focusedRoute]);
     const focusedPathname = tabPathname ?? props.routePathname ?? null;
+    const focusedPathnameRef = React.useRef(focusedPathname);
+    focusedPathnameRef.current = focusedPathname;
+    const [focusedPathnameListeners] = React.useState(() => new Set<() => void>());
+    const [focusedPathnameStore] = React.useState<WorkspaceFocusedPathnameStore>(() => ({
+        getSnapshot: () => focusedPathnameRef.current,
+        subscribe(listener) { focusedPathnameListeners.add(listener); return () => { focusedPathnameListeners.delete(listener); }; },
+    }));
+    React.useLayoutEffect(() => { for (const listener of focusedPathnameListeners) listener(); }, [focusedPathname, focusedPathnameListeners]);
     const focusedRouteRef = React.useRef(focusedRoute);
     focusedRouteRef.current = focusedRoute;
     const [focusedRouteListeners] = React.useState(() => new Set<() => void>());
@@ -167,11 +178,13 @@ export function WorkspaceNavigationProvider(props: React.PropsWithChildren<{
             <WorkspaceRouterOperationsContext.Provider value={routerOperations}>
             <WorkspaceFocusedRouteStoreContext.Provider value={focusedRouteStore}>
             <WorkspaceFocusedRouteContext.Provider value={focusedRoute}>
+                <WorkspaceFocusedPathnameStoreContext.Provider value={focusedPathnameStore}>
                 <WorkspaceFocusedPathnameContext.Provider value={focusedPathname}>
                     <WorkspaceFileNavigationContext.Provider value={capabilities}>
                         <WorkspaceDestinationTitlesContext.Provider value={props.destinationTitles ?? NO_DESTINATION_TITLES}>{props.children}</WorkspaceDestinationTitlesContext.Provider>
                     </WorkspaceFileNavigationContext.Provider>
                 </WorkspaceFocusedPathnameContext.Provider>
+                </WorkspaceFocusedPathnameStoreContext.Provider>
             </WorkspaceFocusedRouteContext.Provider>
             </WorkspaceFocusedRouteStoreContext.Provider>
             </WorkspaceRouterOperationsContext.Provider>
@@ -223,6 +236,23 @@ export function useWorkspaceFocusedRouteSelector<T>(select: (route: WorkspaceFoc
 /** The path readers follow: the focused tab's, else the router's. Null only where no workspace provider exists. */
 export function useWorkspaceFocusedPathname(): string | null {
     return React.useContext(WorkspaceFocusedPathnameContext);
+}
+
+/**
+ * One selected fact of the focused workspace pathname. The reader renders only when its selection
+ * changes (shallowly), not on every session switch inside the same rail section.
+ */
+export function useWorkspaceFocusedPathnameSelector<T>(select: (pathname: string | null) => T): T {
+    const store = React.useContext(WorkspaceFocusedPathnameStoreContext);
+    const getSnapshot = React.useMemo(() => {
+        let previous: Readonly<{ value: T }> | undefined;
+        return () => {
+            const next = select(store?.getSnapshot() ?? null);
+            if (!previous || !shallow(previous.value, next)) previous = { value: next };
+            return previous.value;
+        };
+    }, [select, store]);
+    return React.useSyncExternalStore(store?.subscribe ?? subscribeNoFocusedRoute, getSnapshot, getSnapshot);
 }
 
 /** Whether the workspace hosts the current route; tab, title and history changes do not reach this reader. */

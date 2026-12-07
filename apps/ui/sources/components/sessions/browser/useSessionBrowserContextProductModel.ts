@@ -17,15 +17,24 @@ import { useSessionBrowserContextRuntimeContext } from './sessionBrowserContextR
 export function useSessionBrowserContextProductModel(input: Readonly<{
     machineId: string | null | undefined;
     serverId: string | null | undefined;
+    enabled?: boolean;
 }>) {
+    const enabled = input.enabled !== false;
     const runtime = useSessionBrowserContextRuntimeContext();
-    const machineId = input.machineId ?? null;
-    const serverId = input.serverId ?? null;
-    const previewScope = useSessionWorkspaceTarget(runtime?.sessionTarget?.sessionId, runtime?.sessionTarget?.serverId);
-    const machineHappyHomeDir = useStorage(state => machineId && serverId
+    const machineId = enabled ? input.machineId ?? null : null;
+    const serverId = enabled ? input.serverId ?? null : null;
+    const previewScope = useSessionWorkspaceTarget(
+        enabled ? runtime?.sessionTarget?.sessionId : undefined,
+        enabled ? runtime?.sessionTarget?.serverId : undefined,
+    );
+    const machineHappyHomeDir = useStorage(state => enabled && machineId && serverId
         ? state.machineListByServerId?.[serverId]?.find(machine => machine.id === machineId)?.metadata?.happyHomeDir ?? null
         : null);
-    const sendCommand = useBrowserDaemonControlTransport({ machineId, serverId, sessionId: runtime?.sessionTarget?.sessionId });
+    const sendCommand = useBrowserDaemonControlTransport({
+        machineId,
+        serverId,
+        sessionId: enabled ? runtime?.sessionTarget?.sessionId : undefined,
+    });
     const daemonControl = React.useMemo(() => {
         if (!sendCommand) return undefined;
         // One host subscriber per session product model, not another browser state owner.
@@ -42,23 +51,23 @@ export function useSessionBrowserContextProductModel(input: Readonly<{
     }, [sendCommand]);
     // Capturing another item reconstructs the map without navigating. Keep that
     // publication from cancelling other captures still using the same page.
-    const navigation = JSON.stringify(runtime?.state.navigationGenerationByViewId ?? {});
+    const navigation = enabled ? JSON.stringify(runtime?.state.navigationGenerationByViewId ?? {}) : '';
     const captureBinding = React.useMemo(() => {
-        if (!machineId) return null;
+        if (!enabled || !machineId) return null;
         const lifetime = { controller: new AbortController() };
         return { lifetime, provider: createManagedChromiumBrowserAnnotationCaptureProvider({ machineId, serverId, previewScope, machineHappyHomeDir,
             get signal() { return lifetime.controller.signal; } }) };
-    }, [machineId, serverId, navigation, previewScope, machineHappyHomeDir]);
+    }, [enabled, machineId, serverId, navigation, previewScope, machineHappyHomeDir]);
     React.useEffect(() => {
         if (!captureBinding) return;
         if (captureBinding.lifetime.controller.signal.aborted) captureBinding.lifetime.controller = new AbortController();
         return () => captureBinding.lifetime.controller.abort();
     }, [captureBinding]);
     const provider = captureBinding?.provider;
-    const shellContext = runtime?.browserShellContext;
+    const shellContext = enabled ? runtime?.browserShellContext : undefined;
     return React.useMemo(() => {
-        if (!shellContext) return shellContext;
+        if (!enabled || !shellContext) return shellContext;
         return { ...shellContext, daemonControl,
             ...(provider ? { annotationCaptureProvider: provider, managedAnnotationCaptureProvider: true } : {}) };
-    }, [daemonControl, provider, shellContext]);
+    }, [daemonControl, enabled, provider, shellContext]);
 }

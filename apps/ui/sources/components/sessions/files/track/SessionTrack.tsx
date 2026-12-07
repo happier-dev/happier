@@ -3,7 +3,10 @@ import { Platform, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import type { Href } from 'expo-router';
 
+import { useShallow } from 'zustand/react/shallow';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
+import { buildDetailsWorkspaceStateView } from '@/components/appShell/panes/details/workspace/detailsWorkspaceSelectors';
 import { unsavedWorkspaceFilePaths } from '@/components/appShell/panes/details/workspace/detailsTabChrome';
 import { DETAILS_TAB_STRIP_METRICS } from '@/components/appShell/panes/details/header/detailsTabHeaderMetrics';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
@@ -15,7 +18,8 @@ import { useSessionLiveFileWrites } from '@/sync/domains/session/changes/hooks/u
 import { projectUiSessionRuntimeAwareness } from '@/sync/domains/session/attention/runtimePresentation';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
-import { useActiveServerAccountScope, useSession } from '@/sync/store/hooks';
+import { useActiveServerAccountScope, useSessionSelector } from '@/sync/store/hooks';
+import type { Session } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 import { HappierStatusCapsule } from '@happier-dev/plugin-ui/presentation';
 import { CORE_CAPSULE_HOST, useCoreCapsuleColors } from '@/components/ui/status/capsuleHost';
@@ -46,6 +50,17 @@ function isInsideTrackCapsule(target: unknown): boolean {
 export type SessionTrackModel = TrackAgentEditsModel &
   Readonly<{ agentId: string | null; agentTitle: string; reveal: TrackReveal | null }>;
 
+const selectSessionTrackRawDetails = (scope: PaneScopeState | null) => scope?.details ?? null;
+
+function selectSessionTrackSessionFacts(session: Session | null) {
+  if (!session) return { sessionActive: false, agentId: null as string | null };
+  const awareness = projectUiSessionRuntimeAwareness(session);
+  return {
+    sessionActive: awareness.live && (awareness.working || awareness.backgroundActive),
+    agentId: readSessionPresentationAgentId(session),
+  };
+}
+
 /**
  * The Session pane's one Track composition (P5 U7): P3's Session-current writes, P4's dirty paths and the
  * canonical opener feed the one controller. Mounted once per Session pane; the strip and the phone read it.
@@ -58,22 +73,21 @@ export function useSessionTrack(
     active: boolean;
   }>,
 ): SessionTrackModel {
-  const pane = useAppPaneScope(params.scopeId);
-  const session = useSession(
+  const pane = useAppPaneScope(params.scopeId, selectSessionTrackRawDetails);
+  const { sessionActive, agentId } = useSessionSelector(
     params.sessionAddress.sessionId,
     params.sessionAddress.serverId,
+    useShallow(selectSessionTrackSessionFacts),
   );
   const writes = useSessionLiveFileWrites(
     params.sessionAddress,
     params.workspaceRoot,
   );
-  const awareness = session ? projectUiSessionRuntimeAwareness(session) : null;
-  const sessionActive =
-    awareness !== null &&
-    awareness.live &&
-    (awareness.working || awareness.backgroundActive);
   const accountScope = useActiveServerAccountScope(params.sessionAddress.serverId);
-  const details = pane.scopeState?.details;
+  const details = React.useMemo(
+    () => (pane.scopeState ? buildDetailsWorkspaceStateView(pane.scopeState) : undefined),
+    [pane.scopeState],
+  );
   const dirtyList = unsavedWorkspaceFilePaths({
     accountId: accountScope?.accountId ?? null,
     details,
@@ -118,7 +132,6 @@ export function useSessionTrack(
     revealRegion,
     openFile,
   });
-  const agentId = session ? readSessionPresentationAgentId(session) : null;
   const agentTitle = agentId
     ? resolveAgentCatalogTitle(agentId)
     : t('newSession.wizardSection.agent');

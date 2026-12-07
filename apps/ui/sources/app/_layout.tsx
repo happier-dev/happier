@@ -7,7 +7,7 @@ import * as Fonts from 'expo-font';
 import { loadBundledFontAssets } from '@/constants/bundledFonts';
 import { FontAwesome, Ionicons } from '@expo/vector-icons';
 import { Slot, Stack } from 'expo-router';
-import { useCurrentRoutePathname, useCurrentRouteSegments } from '@/components/appShell/workspace/currentRouteLocation';
+import { useCurrentRoutePathname, useCurrentRoutePathnameSelector, useCurrentRouteSegments } from '@/components/appShell/workspace/currentRouteLocation';
 import { ctx } from 'expo-router/_ctx';
 import { registerWorkspaceRouteContext } from '@/components/appShell/workspace/workspaceRouteContext';
 import { preloadWorkspaceDestinationBody } from '@/components/appShell/workspace/WorkspaceDestinationBody';
@@ -737,12 +737,72 @@ function RestartBugReportNavigation(props: Readonly<{ pending: boolean; onDispat
     return null;
 }
 
+const GESTURE_HANDLER_ROOT_STYLE = { flex: 1 } as const;
+const POSTHOG_AUTOCAPTURE = { captureScreens: false } as const;
+const EMPTY_SEGMENTS: readonly string[] = Object.freeze([]);
+
+/** Isolated leaf so route/session switches do not re-render AppBoot and all root providers. */
+const AppBootScreenTracker = React.memo(function AppBootScreenTracker(): null {
+    useTrackScreens();
+    return null;
+});
+
+/** Isolated leaf so pathname changes clear non-session visibility without re-rendering AppBoot. */
+const AppBootSessionVisibilityRouteSync = React.memo(function AppBootSessionVisibilityRouteSync(): null {
+    const pathname = useCurrentRoutePathname();
+    React.useEffect(() => {
+        clearSessionSurfaceVisibilityForNonSessionRoute(pathname);
+    }, [pathname]);
+    return null;
+});
+
+/** Isolated leaf that holds the web launch curtain only while standalone lazy routes mount. */
+const AppBootLaunchCurtainHold = React.memo(function AppBootLaunchCurtainHold(props: Readonly<{ enabled: boolean }>): null {
+    const pathname = useCurrentRoutePathname();
+    const launchDestinationMounted = useLaunchDestinationBodyMounted();
+    const waitsForStandaloneRoute = isTerminalConnectWebPathname(pathname) || pathname === HOME_RECOVERY_ROUTE;
+    useLaunchCurtainHold(props.enabled && waitsForStandaloneRoute && !launchDestinationMounted);
+    return null;
+});
+
+/** Captures initial route segments only while boot is still pending (before onAuthResolved). */
+const AppBootFirstOpenSegmentsSync = React.memo(function AppBootFirstOpenSegmentsSync(props: Readonly<{
+    segmentsRef: React.MutableRefObject<readonly string[]>;
+}>): null {
+    const segments = useCurrentRouteSegments();
+    props.segmentsRef.current = segments;
+    return null;
+});
+
+/** Narrow boolean leaf so session/route switches do not re-render AppBoot for favicon gating. */
+const AppBootFaviconPermissionIndicator = React.memo(function AppBootFaviconPermissionIndicator(): React.ReactElement | null {
+    const isTerminalConnectRoute = useCurrentRoutePathnameSelector(isTerminalConnectWebPathname);
+    return isTerminalConnectRoute ? null : <FaviconPermissionIndicator />;
+});
+
+/** Narrow boolean leaf so session/route switches do not re-render AppBoot for docked composer gating. */
+const AppBootDockedHostGate = React.memo(function AppBootDockedHostGate(props: React.PropsWithChildren<Readonly<{
+    fullChrome: boolean;
+}>>): React.ReactElement {
+    const isTerminalConnectRoute = useCurrentRoutePathnameSelector(isTerminalConnectWebPathname);
+    return props.fullChrome && !isTerminalConnectRoute
+        ? <SignedInNewSessionDockedHost>{props.children}</SignedInNewSessionDockedHost>
+        : <>{props.children}</>;
+});
+
+/** Observes welcome-route status only while the desktop first-open overlay is actively eligible. */
+const AppBootWelcomeShellLayoutBridge = React.memo(function AppBootWelcomeShellLayoutBridge(props: Readonly<{
+    onAcknowledgeLayout?: (event: LayoutChangeEvent) => void;
+    children: (onLayout: ((event: LayoutChangeEvent) => void) | undefined) => React.ReactElement;
+}>): React.ReactElement {
+    const segments = useCurrentRouteSegments();
+    return props.children(isWelcomeRoute(segments) ? undefined : props.onAcknowledgeLayout);
+});
+
 function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
     //
     // Init sequence
     //
-    const pathname = useCurrentRoutePathname();
-    const segments = useCurrentRouteSegments();
     const isDesktopOverlayWindow = desktopWindowContext.role === 'presenter';
     const isFirstOpenPresenter = getDesktopHostWindowLabel() === 'first_open_overlay';
     const primaryRealm = desktopWindowContext.role === 'primary';
@@ -770,21 +830,19 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
         return () => { current = false; };
     }, [bootReady, primaryRealm]);
 
-    const isTerminalConnectRoute = isTerminalConnectWebPathname(pathname);
-    const firstOpenSegments = React.useRef(segments);
-    firstOpenSegments.current = segments;
-    const { opening, Host: OpeningHost, admitOpening, onShellLayout } = useFirstOpenBoot(isWelcomeRoute(segments));
+    const firstOpenSegments = React.useRef<readonly string[]>(EMPTY_SEGMENTS);
+    const { opening, Host: OpeningHost, admitOpening, onShellLayout } = useFirstOpenBoot(false);
     // The main web window shows one Loading planet from the HTML shell to the first destination drawn.
     const launchCurtain = primaryRealm && Platform.OS === 'web' && !isFirstOpenPresenter;
-    const launchDestinationMounted = useLaunchDestinationBodyMounted();
-    // These full-viewport routes reach their first body through Expo's lazy navigator.
-    const waitsForStandaloneRoute = isTerminalConnectRoute || pathname === HOME_RECOVERY_ROUTE;
-    useLaunchCurtainHold(launchCurtain && waitsForStandaloneRoute && !launchDestinationMounted);
     React.useLayoutEffect(() => {
         if (!launchCurtain || storageOpenFailed) finishLaunchCurtain();
     }, [launchCurtain, storageOpenFailed]);
     const renderFirstOpen = (content: React.ReactNode, launch?: React.ReactNode) => (
         <>
+            <AppBootScreenTracker />
+            <AppBootSessionVisibilityRouteSync />
+            {launchCurtain ? <AppBootLaunchCurtainHold enabled={launchCurtain} /> : null}
+            {!bootReady ? <AppBootFirstOpenSegmentsSync segmentsRef={firstOpenSegments} /> : null}
             {launch}
             {/* The host must wrap the first navigator mount. Inserting it after boot
                 discards Expo's hydrated child state, including the initial link. */}
@@ -794,10 +852,6 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
             {launchCurtain ? <LaunchCurtain /> : null}
         </>
     );
-
-    React.useEffect(() => {
-        clearSessionSurfaceVisibilityForNonSessionRoute(pathname);
-    }, [pathname]);
 
     React.useEffect(() => {
         if (isFirstOpenPresenter) {
@@ -867,9 +921,6 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
     }, [initState]);
 
 
-    // Track the screens
-    useTrackScreens()
-
     //
     // Not inited
     //
@@ -911,14 +962,27 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
         ? realtimeRouteContent
         : <AppActivityOwner>{realtimeRouteContent}</AppActivityOwner>;
 
-    const appShellWithRootDesktopDragSurface = (
+    const rootAuthenticated = initState?.authenticatedDisplay ?? (initState?.credentials != null);
+    const rootShellBody = primaryRealm ? <PersonalHomeBootstrapRuntimeMount>{routeContent}</PersonalHomeBootstrapRuntimeMount> : routeContent;
+    const appShellWithRootDesktopDragSurface = opening?.decision === 'overlay-eligible' ? (
+        <AppBootWelcomeShellLayoutBridge onAcknowledgeLayout={onShellLayout}>
+            {(effectiveOnLayout) => (
+                <RootShellChromeFrame
+                    onLayout={effectiveOnLayout}
+                    isAuthenticated={rootAuthenticated}
+                    fullChrome={fullChrome}
+                >
+                    {rootShellBody}
+                </RootShellChromeFrame>
+            )}
+        </AppBootWelcomeShellLayoutBridge>
+    ) : (
         <RootShellChromeFrame
             onLayout={onShellLayout}
-            isAuthenticated={initState?.authenticatedDisplay ?? (initState?.credentials != null)}
+            isAuthenticated={rootAuthenticated}
             fullChrome={fullChrome}
-            isTerminalConnectRoute={isTerminalConnectRoute}
         >
-            {primaryRealm ? <PersonalHomeBootstrapRuntimeMount>{routeContent}</PersonalHomeBootstrapRuntimeMount> : routeContent}
+            {rootShellBody}
         </RootShellChromeFrame>
     );
 
@@ -930,9 +994,9 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
                 {/* Routes and hosted workspace destinations share the retained source owner.
                     Keep its portal beneath the same keyboard and current-UI contexts. */}
                 <BrowserPresentationRetentionProvider>
-                    {fullChrome && !isTerminalConnectRoute
-                        ? <SignedInNewSessionDockedHost>{appShellWithRootDesktopDragSurface}</SignedInNewSessionDockedHost>
-                        : appShellWithRootDesktopDragSurface}
+                    <AppBootDockedHostGate fullChrome={fullChrome}>
+                        {appShellWithRootDesktopDragSurface}
+                    </AppBootDockedHostGate>
                 </BrowserPresentationRetentionProvider>
                 {DEMO_ROOT_CHROME}
             </HorizontalSafeAreaRoot>
@@ -947,7 +1011,7 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
     let providers = (
         <SafeAreaProvider initialMetrics={initialWindowMetrics}>
             <KeyboardProvider>
-                <GestureHandlerRootView style={{ flex: 1 }}>
+                <GestureHandlerRootView style={GESTURE_HANDLER_ROOT_STYLE}>
                     <WindowFoldMetricsProvider>
                     {/*
                       * Keyed on the boot auth generation: `0` on every normal boot, so the key never
@@ -1004,13 +1068,13 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
             </>
         );
         if (tracking.client) {
-            providers = <PostHogProvider client={tracking.client} autocapture={{ captureScreens: false }}>{providers}</PostHogProvider>;
+            providers = <PostHogProvider client={tracking.client} autocapture={POSTHOG_AUTOCAPTURE}>{providers}</PostHogProvider>;
         }
     }
 
     return renderFirstOpen(
         <>
-            {primaryRealm && !isTerminalConnectRoute ? <FaviconPermissionIndicator /> : null}
+            {primaryRealm ? <AppBootFaviconPermissionIndicator /> : null}
             {providers}
         </>
     );
@@ -1055,9 +1119,9 @@ function RootShellChromeFrame(props: React.PropsWithChildren<Readonly<{
     onLayout?: (event: LayoutChangeEvent) => void;
     isAuthenticated: boolean;
     fullChrome: boolean;
-    isTerminalConnectRoute: boolean;
 }>>) {
     const { isAuthenticated } = useAuth();
+    const isTerminalConnectRoute = useCurrentRoutePathnameSelector(isTerminalConnectWebPathname);
     const chromeSafeArea = useChromeSafeAreaInsets();
     const isTablet = useIsTablet();
     const desktopHost = isDesktopHost();
@@ -1065,7 +1129,7 @@ function RootShellChromeFrame(props: React.PropsWithChildren<Readonly<{
         isAuthenticated: props.isAuthenticated,
         isDesktopHost: desktopHost,
         isTablet,
-        isTerminalConnectRoute: props.isTerminalConnectRoute,
+        isTerminalConnectRoute,
     });
     const shell = <View onLayout={props.onLayout} style={{ flex: 1, position: 'relative' }}>
         {chromeHost === 'narrow-desktop-fallback' ? <DesktopFallbackShellChrome chromeSafeArea={chromeSafeArea} /> : null}

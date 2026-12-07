@@ -21,8 +21,11 @@ import {
     useTranscriptNavigationCurrentAnchorId,
     useTranscriptNavigationVisibleAnchorIds,
 } from '@/components/sessions/transcript/viewport/visibility/transcriptNavigationVisibilityStore';
+import { useShallow } from 'zustand/react/shallow';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
-import { useSession } from '@/sync/domains/state/storage';
+import type { Session } from '@/sync/domains/state/storageTypes';
+import { useSessionSelector } from '@/sync/store/hooks';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { t } from '@/text';
@@ -55,24 +58,29 @@ function defaultTestIDPrefix(prefix: string | undefined): string {
 
 const NOT_FOUND_OUTCOME = Object.freeze({ status: 'not-found' as const });
 
+function selectSessionStartFacts(session: Session | null) {
+    if (!session) return { hasSession: false, createdAt: null as number | null, agentId: null as string | null };
+    return {
+        hasSession: true,
+        createdAt: typeof session.createdAt === 'number' ? session.createdAt : null,
+        agentId: readSessionPresentationAgentId(session),
+    };
+}
+
 /** "Session started … · Claude on MacBook Pro": who ran it and where, when both are known. */
 function useSessionStart(sessionId: string, machineName: string | null): TranscriptNavigationSessionStart | null {
-    const session = useSession(sessionId);
-    const createdAt = session?.createdAt;
+    const { hasSession, createdAt, agentId } = useSessionSelector(sessionId, null, useShallow(selectSessionStartFacts));
     const agentLabel = React.useMemo(() => {
-        if (!session) return null;
-        const agentId = readSessionPresentationAgentId(session);
         const core = agentId ? getAgentCore(agentId) : null;
         return core ? formatAgentLikeIdForDisplay(core.id) : null;
-    }, [session]);
-    const hasSession = session !== null;
-    // Keyed on the primitives, not the Session object: heartbeats must not re-render the list.
+    }, [agentId]);
+    // Selected primitives only: heartbeats (activeAt/thinking) never wake this pane.
     return React.useMemo(() => {
         if (!hasSession) return null;
         const detail = agentLabel && machineName
             ? t('session.transcriptNavigation.agentOnMachine', { agent: agentLabel, machine: machineName })
             : agentLabel ?? machineName ?? null;
-        return { atMs: typeof createdAt === 'number' ? createdAt : null, detail };
+        return { atMs: createdAt, detail };
     }, [agentLabel, createdAt, hasSession, machineName]);
 }
 
@@ -83,11 +91,47 @@ function useSessionStart(sessionId: string, machineName: string | null): Transcr
  * it is the only thing that can move a live viewport — and the pane reaches it through the
  * session's jump-handler registry at press time.
  */
-export const SessionTranscriptNavigationPane = React.memo((props: SessionTranscriptNavigationPaneProps) => (
-    <AppSessionTranscriptSourceProvider key={props.sessionId} sessionId={props.sessionId}>
-        <SessionTranscriptNavigationPaneContent {...props} />
-    </AppSessionTranscriptSourceProvider>
-));
+export const SessionTranscriptNavigationPane = React.memo((props: SessionTranscriptNavigationPaneProps) => {
+    const presented = useLayoutPresentationActive();
+    return (
+        <React.Activity mode={presented ? 'visible' : 'hidden'}>
+            <AppSessionTranscriptSourceProvider key={props.sessionId} sessionId={props.sessionId}>
+                <SessionTranscriptNavigationPaneContent {...props} />
+            </AppSessionTranscriptSourceProvider>
+        </React.Activity>
+    );
+});
+
+type SessionTranscriptNavigationPanelWithPresenceProps = Omit<
+    React.ComponentProps<typeof TranscriptNavigationPanel>,
+    'newestTurn' | 'offline'
+> & Readonly<{
+    machineName: string | null;
+}>;
+
+/**
+ * Isolates live session awareness / offline presence from the outline entry derivation,
+ * so session heartbeats (activeAt) never re-run `useSessionTranscriptNavigationEntries`.
+ */
+const SessionTranscriptNavigationPanelWithPresence = React.memo(function SessionTranscriptNavigationPanelWithPresence(
+    props: SessionTranscriptNavigationPanelWithPresenceProps,
+) {
+    const { machineName, ...panelProps } = props;
+    const present = useTranscriptNavigationSessionPresent();
+    const offline = React.useMemo(() => (present.offline ? {
+        asOfMs: present.offlineSinceMs,
+        reason: machineName
+            ? t('session.transcriptNavigation.machineOffline', { machine: machineName })
+            : t('session.transcriptNavigation.sessionOffline'),
+    } : null), [machineName, present.offline, present.offlineSinceMs]);
+    return (
+        <TranscriptNavigationPanel
+            {...panelProps}
+            newestTurn={present.newestTurn}
+            offline={offline}
+        />
+    );
+});
 
 function SessionTranscriptNavigationPaneContent(props: SessionTranscriptNavigationPaneProps) {
     const styles = stylesheet;
@@ -103,7 +147,6 @@ function SessionTranscriptNavigationPaneContent(props: SessionTranscriptNavigati
     } = useSessionTranscriptNavigationEntries(sessionId);
     const activeEntryId = useTranscriptNavigationCurrentAnchorId(sessionId);
     const visibleEntryIds = useTranscriptNavigationVisibleAnchorIds(sessionId);
-    const present = useTranscriptNavigationSessionPresent();
     const machineName = useSessionMachineName(sessionId);
     const sessionStart = useSessionStart(sessionId, machineName);
     const [loadingEarlier, setLoadingEarlier] = React.useState(false);
@@ -135,26 +178,18 @@ function SessionTranscriptNavigationPaneContent(props: SessionTranscriptNavigati
         );
     }, [loadingEarlier, requestEarlierHistory, source]);
 
-    const offline = React.useMemo(() => (present.offline ? {
-        asOfMs: present.offlineSinceMs,
-        reason: machineName
-            ? t('session.transcriptNavigation.machineOffline', { machine: machineName })
-            : t('session.transcriptNavigation.sessionOffline'),
-    } : null), [machineName, present.offline, present.offlineSinceMs]);
-
     return (
         <View testID={`${testIDPrefix}-pane`} style={styles.pane}>
-            <TranscriptNavigationPanel
+            <SessionTranscriptNavigationPanelWithPresence
                 sessionId={sessionId}
                 entries={transcriptNavigationEntries}
                 activeEntryId={activeEntryId}
                 visibleEntryIds={visibleEntryIds}
-                newestTurn={present.newestTurn}
+                machineName={machineName}
                 historyComplete={historyComplete}
                 onLoadEarlier={handleLoadEarlier}
                 loadingEarlier={loadingEarlier}
                 sessionStart={sessionStart}
-                offline={offline}
                 onEntryPress={handleEntryPress}
                 onRequestClose={props.onRequestClose}
                 isLoading={!isLoaded}

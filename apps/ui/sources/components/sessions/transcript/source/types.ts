@@ -60,7 +60,7 @@ export type SessionTranscriptSource = Readonly<{
     useReducerState(options?: Readonly<{ textUpdates?: boolean }>): ReducerState | null;
     useAwareness(): SessionAwarenessProjectionV1 | null;
     /** Runtime observation time for offline labels; static datasets have no runtime. */
-    useRuntimeLastObservedAt(): number | null;
+    useRuntimeLastObservedAt(enabled?: boolean): number | null;
     useMetadata(): Metadata | null;
     useAgentState(): AgentState | null;
     useAgentStateSelection<T>(select: (agentState: AgentState | null) => T): T;

@@ -9,7 +9,8 @@ import { useHappierMaterialColorResolver, useHappierTabSelection } from '@happie
 
 import { resolveAppRailBand, useActivateAppDestination, type AppRailBand } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { useLaunchCurtainState } from '@/boot/launchCurtain';
-import { usePathname } from '@/components/appShell/workspace/destinationRoute';
+import { useWorkspaceFocusedPathnameSelector } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { usePathname as useExpoPathname } from 'expo-router';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -128,10 +129,14 @@ export const AppRail = React.memo(function AppRail() {
 
     // Deployments, Monitoring and Machines join the rail the first time the person has something there (owner 11-28).
     const scope = useActiveServerAccountScope();
-    const pathname = usePathname();
+    const expoPathname = useExpoPathname();
     const launching = useLaunchCurtainState() !== 'gone';
+    const checkWaitingSessionPath = Platform.OS === 'web' && launching && scope === null;
+    const selectWaitingSessionPath = React.useCallback((focusedPathname: string | null) => (
+        checkWaitingSessionPath ? (focusedPathname ?? expoPathname).startsWith('/session/') : false
+    ), [checkWaitingSessionPath, expoPathname]);
     // Reserve the rail frame while the returning Account's device-local arrivals are still unaddressable.
-    const waitingForPlacement = Platform.OS === 'web' && pathname.startsWith('/session/') && launching && scope === null;
+    const waitingForPlacement = useWorkspaceFocusedPathnameSelector(selectWaitingSessionPath);
     const arrived = useAppRailArrivals(scope);
     const items = React.useMemo(() => buildAppRailPlacementItems(entries, updatesVisible, arrived), [arrived, entries, updatesVisible]);
     const arrivalTitles = React.useMemo(() => {
@@ -198,42 +203,50 @@ export const AppRailSurface = React.memo(function AppRailSurface(props: Readonly
     const { placementItems, updatesVisible, arrived } = props;
     const items = React.useMemo(() => placementItems ?? buildAppRailPlacementItems(entries, updatesVisible === true, arrived),
         [placementItems, entries, arrived, updatesVisible]);
-    const placements = resolveNavigationPlacements(items, props.preferences);
-    // Bots pinned to the rail stand right under the one Bots entry, in the person's order (60s3). A pin
-    // is its own explicit placement: when the Bots entry is in overflow or hidden, the pins close the top.
-    const botPins = entries.bots.map((bot): AppRailTopItem => ({ kind: 'botPin', id: bot.id, group: 'app', bot }));
-    const isBotsEntry = (item: AppRailPlacementItem) => item.kind === 'destination' && item.entry.activation === 'botsRoster';
-    const topItems = placements.pinned.filter(item => item.group !== 'account');
-    const top: AppRailTopItem[] = [
-        ...topItems.flatMap((item): AppRailTopItem[] => isBotsEntry(item) ? [item, ...botPins] : [item]),
-        ...(topItems.some(isBotsEntry) ? [] : botPins),
-    ];
-    const bottom = placements.pinned.filter(item => item.group === 'account');
-    // The anchored footer has priority when space is short. Measuring it in the first top band avoids
-    // counting a divider between the footer and the top: only top bands divide.
-    const firstBand = top[0] ? appRailItemBand(top[0]) : 'work';
-    const fitted = resolveNavigationOverflow([
-        ...bottom.map(item => ({ id: item.id, group: firstBand })),
-        ...top.map(item => ({ id: item.id, group: appRailItemBand(item) })),
-    ], placements.overflow.map(item => ({ id: item.id, group: appRailItemBand(item) })), {
-        availableSize: availableHeight, itemSize: APP_RAIL_ITEM_SLOT_PX, separatorSize: RAIL_SEPARATOR_SIZE_PX,
-    });
-    const shownIds = new Set(fitted.shown.map(item => item.id));
-    const shownTop = top.filter(item => shownIds.has(item.id));
-    const shownBottom = bottom.filter(item => shownIds.has(item.id));
-    const overflowIds = new Set(fitted.overflow.map(item => item.id));
-    const overflow = placements.ordered.filter(item => overflowIds.has(item.id));
-    // A measured overflow keeps every rail-pinned Bot reachable in More.
-    const overflowBotSlots = entries.bots.filter(bot => overflowIds.has(bot.id));
-    const overflowBots = overflowBotSlots.filter((bot): bot is AppRailBotEntry => bot.session !== null);
+    const { fitted, shownTop, shownBottom, overflow, overflowBotSlots, overflowBots } = React.useMemo(() => {
+        const placements = resolveNavigationPlacements(items, props.preferences);
+        // Bots pinned to the rail stand right under the one Bots entry, in the person's order (60s3). A pin
+        // is its own explicit placement: when the Bots entry is in overflow or hidden, the pins close the top.
+        const botPins = entries.bots.map((bot): AppRailTopItem => ({ kind: 'botPin', id: bot.id, group: 'app', bot }));
+        const isBotsEntry = (item: AppRailPlacementItem) => item.kind === 'destination' && item.entry.activation === 'botsRoster';
+        const topItems = placements.pinned.filter(item => item.group !== 'account');
+        const top: AppRailTopItem[] = [
+            ...topItems.flatMap((item): AppRailTopItem[] => isBotsEntry(item) ? [item, ...botPins] : [item]),
+            ...(topItems.some(isBotsEntry) ? [] : botPins),
+        ];
+        const bottom = placements.pinned.filter(item => item.group === 'account');
+        // The anchored footer has priority when space is short. Measuring it in the first top band avoids
+        // counting a divider between the footer and the top: only top bands divide.
+        const firstBand = top[0] ? appRailItemBand(top[0]) : 'work';
+        const nextFitted = resolveNavigationOverflow([
+            ...bottom.map(item => ({ id: item.id, group: firstBand })),
+            ...top.map(item => ({ id: item.id, group: appRailItemBand(item) })),
+        ], placements.overflow.map(item => ({ id: item.id, group: appRailItemBand(item) })), {
+            availableSize: availableHeight, itemSize: APP_RAIL_ITEM_SLOT_PX, separatorSize: RAIL_SEPARATOR_SIZE_PX,
+        });
+        const shownIds = new Set(nextFitted.shown.map(item => item.id));
+        const overflowIds = new Set(nextFitted.overflow.map(item => item.id));
+        const nextOverflowBotSlots = entries.bots.filter(bot => overflowIds.has(bot.id));
+        return {
+            fitted: nextFitted,
+            shownTop: top.filter(item => shownIds.has(item.id)),
+            shownBottom: bottom.filter(item => shownIds.has(item.id)),
+            overflow: placements.ordered.filter(item => overflowIds.has(item.id)),
+            // A measured overflow keeps every rail-pinned Bot reachable in More.
+            overflowBotSlots: nextOverflowBotSlots,
+            overflowBots: nextOverflowBotSlots.filter((bot): bot is AppRailBotEntry => bot.session !== null),
+        };
+    }, [availableHeight, entries.bots, items, props.preferences]);
     // Pins already there when the rail mounts stand still; only a newly accepted pin lands.
     const seenBotIdsRef = React.useRef<ReadonlySet<string> | null>(null);
     const seenBotIds = seenBotIdsRef.current;
     React.useEffect(() => {
         seenBotIdsRef.current = new Set([...(seenBotIdsRef.current ?? []), ...entries.bots.map(bot => bot.id)]);
     }, [entries.bots]);
-    const renderFooter = props.renderFooter ?? ((item: AppRailPlacementItem, trigger?: SidebarFooterPopoverTrigger) =>
-        <AppRailFooterItem item={item} renderTrigger={trigger} activeId={activeId} onOpen={open} />);
+    const defaultRenderFooter = React.useCallback((item: AppRailPlacementItem, trigger?: SidebarFooterPopoverTrigger) => (
+        <AppRailFooterItem item={item} renderTrigger={trigger} activeId={activeId} onOpen={open} />
+    ), [activeId, open]);
+    const renderFooter = props.renderFooter ?? defaultRenderFooter;
 
     // The rail is a dock: its popovers and its column peeks answer one hover intent.
     return (<AppRailHoverScope>

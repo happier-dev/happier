@@ -93,6 +93,26 @@ export function useCurrentRoutePathname(): string {
     return React.useSyncExternalStore(store.subscribe, readPathname, readPathname);
 }
 
+/**
+ * One selected fact of the current route's pathname (same owner as {@link useCurrentRoutePathname}).
+ * The reader renders only when its selection changes (shallowly), not on every session or route switch.
+ * `select` must keep its identity (a module-level function or memoized callback).
+ */
+export function useCurrentRoutePathnameSelector<T>(select: (pathname: string) => T): T {
+    const store = React.useContext(CurrentRouteLocationStoreContext) ?? windowRouteLocationStore;
+    const expoPathname = usePathname();
+    const getSnapshot = React.useMemo(() => {
+        let previous: Readonly<{ value: T }> | undefined;
+        return () => {
+            const pathname = store.getSnapshot()?.pathname ?? expoPathname;
+            const next = select(pathname);
+            if (!previous || !shallow(previous.value, next)) previous = { value: next };
+            return previous.value;
+        };
+    }, [expoPathname, select, store]);
+    return React.useSyncExternalStore(store.subscribe, getSnapshot, getSnapshot);
+}
+
 /** File-pattern segments from the same current location as the route params, never concrete path values. */
 export function useCurrentRouteSegments(): readonly string[] {
     const store = React.useContext(CurrentRouteLocationStoreContext) ?? windowRouteLocationStore;
