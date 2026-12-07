@@ -2277,6 +2277,7 @@ type QualifiedCredentialHealthMutationParams = Readonly<{
 async function readQualifiedCredentialHealthMutationInTx(
     tx: Tx,
     canonical: QualifiedCredentialHealthMutationParams,
+    phase: "observe" | "admit",
 ): Promise<QualifiedConnectedServiceCredentialHealthMutationResult | Readonly<{
     status: "change_required";
     current: NonNullable<Awaited<ReturnType<typeof readCurrentByQualifiedRef>>>;
@@ -2314,69 +2315,77 @@ async function readQualifiedCredentialHealthMutationInTx(
         || canonical.health.status !== "needs_reauth" || !canonical.health.reconnectRequired)) {
         return { status: "revision_required" };
     }
-    const content =
-        decodeQualifiedConnectedServiceCredentialRowContent({
-            accountId: canonical.accountId,
-            ref: canonical.ref,
-            row: current,
-            isV4: projection.format === "v4",
-        });
-    if (!content) return { status: "unsupported_format" };
-    if (!isEnvelopeModeCompatible(
-        accountModeResult.accountMode,
-        content,
-    )) {
-        return { status: "storage_mode_mismatch" };
-    }
-    const configuration =
-        decodeQualifiedConnectedAccountConfigurationRowContent({
-            accountId: canonical.accountId,
-            ref: canonical.ref,
-            row: current,
-        });
-    if (
-        configuration
-        && !isEnvelopeModeCompatible(
-            accountModeResult.accountMode,
-            configuration.configurationContent,
-        )
-    ) {
-        return { status: "storage_mode_mismatch" };
-    }
-    if (
-        canonical.expectedCredentialRevision
-            !== projection.credentialRevision
-        || (assigningRevision && (content.t !== "encrypted" || content.c !== canonical.expectedLegacyCiphertext))
-    ) {
-        return {
-            status: "superseded",
-            reason: "credential_revision_mismatch",
-            credentialRevision: projection.credentialRevision,
-            configurationRevision: current.configurationRevision,
-        };
-    }
-    if (
-        canonical.expectedConfigurationRevision
-            !== current.configurationRevision
-    ) {
-        return {
-            status: "superseded",
-            reason: "configuration_revision_mismatch",
-            credentialRevision: projection.credentialRevision,
-            configurationRevision: current.configurationRevision,
-        };
-    }
     const assignedCredentialRevision = assigningRevision ? createConnectedServiceCredentialRevision() : undefined;
     const credentialRevision = projection.credentialRevision ?? assignedCredentialRevision;
-    if (!credentialRevision) return { status: "revision_required" };
     const metadata = withQualifiedCredentialHealthForStoredFormat({
         metadata: current.metadata,
         health: canonical.health,
         exportProjection: canonical.exportProjection,
         assignedCredentialRevision,
     });
+    const unchanged = metadata !== null && sameStrictJsonValue(metadata, current.metadata);
+    // A changed observation only requests fenced admission. Validate its stored
+    // envelopes there once; equal acknowledgements and refusals still validate
+    // this read snapshot, and legacy CAS still needs its ciphertext comparison.
+    if (phase === "admit" || assigningRevision || unchanged || metadata === null
+        || canonical.expectedCredentialRevision !== projection.credentialRevision
+        || canonical.expectedConfigurationRevision !== current.configurationRevision) {
+        const content =
+            decodeQualifiedConnectedServiceCredentialRowContent({
+                accountId: canonical.accountId,
+                ref: canonical.ref,
+                row: current,
+                isV4: projection.format === "v4",
+            });
+        if (!content) return { status: "unsupported_format" };
+        if (!isEnvelopeModeCompatible(
+            accountModeResult.accountMode,
+            content,
+        )) {
+            return { status: "storage_mode_mismatch" };
+        }
+        const configuration =
+            decodeQualifiedConnectedAccountConfigurationRowContent({
+                accountId: canonical.accountId,
+                ref: canonical.ref,
+                row: current,
+            });
+        if (
+            configuration
+            && !isEnvelopeModeCompatible(
+                accountModeResult.accountMode,
+                configuration.configurationContent,
+            )
+        ) {
+            return { status: "storage_mode_mismatch" };
+        }
+        if (
+            canonical.expectedCredentialRevision
+                !== projection.credentialRevision
+            || (assigningRevision && (content.t !== "encrypted" || content.c !== canonical.expectedLegacyCiphertext))
+        ) {
+            return {
+                status: "superseded",
+                reason: "credential_revision_mismatch",
+                credentialRevision: projection.credentialRevision,
+                configurationRevision: current.configurationRevision,
+            };
+        }
+        if (
+            canonical.expectedConfigurationRevision
+                !== current.configurationRevision
+        ) {
+            return {
+                status: "superseded",
+                reason: "configuration_revision_mismatch",
+                credentialRevision: projection.credentialRevision,
+                configurationRevision: current.configurationRevision,
+            };
+        }
+    }
+    if (!credentialRevision) return { status: "revision_required" };
     if (!metadata) return { status: "unsupported_format" };
-    if (sameStrictJsonValue(metadata, current.metadata)) {
+    if (unchanged) {
         return {
             status: "written",
             credentialRevision,
@@ -2421,7 +2430,7 @@ export async function mutateQualifiedConnectedServiceCredentialHealth(
             && ConnectedAccountDirectExportProjectionV1Schema.parse(params.exportProjection) };
     // An equal committed observation publishes no cursor. It can acknowledge
     // that coherent snapshot without joining unrelated Account writers.
-    const observed = await inReadSnapshot(tx => readQualifiedCredentialHealthMutationInTx(tx, canonical), {
+    const observed = await inReadSnapshot(tx => readQualifiedCredentialHealthMutationInTx(tx, canonical, "observe"), {
         transactionClass: "connected-account-credential-health-read",
     });
     if (observed.status !== "change_required") return observed;
@@ -2429,7 +2438,7 @@ export async function mutateQualifiedConnectedServiceCredentialHealth(
         const recheckAdmission = await acquireAccountCredentialSourceTeamAdmissionInTx(tx, { accountId: canonical.accountId, intent: 'content' });
         // A real publication still admits mode, credential/configuration CAS
         // and equality after the Account fence; the earlier read grants nothing.
-        const admitted = await readQualifiedCredentialHealthMutationInTx(tx, canonical);
+        const admitted = await readQualifiedCredentialHealthMutationInTx(tx, canonical, "admit");
         if (admitted.status !== "change_required") return admitted;
         const { current, metadata } = admitted;
         const write = await tx.serviceAccountToken.updateMany({
