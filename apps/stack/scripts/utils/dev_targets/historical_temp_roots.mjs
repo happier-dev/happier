@@ -39,15 +39,18 @@ function inspectTree(path, countedInodes = new Set(), ownerUid = process.getuid(
   return { info, newestMtimeMs, bytes, identities, ownedRootActive };
 }
 
-function isSshSessionProcess(processRoot, status) {
+function isSystemProcessSupervisor(processRoot, status) {
   const isSsh = comm => /^(?:sshd|sshd-session)\n?$/.test(comm);
   try {
-    if (!isSsh(readFileSync(join(processRoot, 'comm'), 'utf8'))) return false;
+    const comm = readFileSync(join(processRoot, 'comm'), 'utf8');
+    const isUserManager = /^systemd\n?$/.test(comm)
+      && readFileSync(join(processRoot, 'cmdline'), 'utf8').split('\0')[1] === '--user';
+    if (!isSsh(comm) && !isUserManager) return false;
     const parentPid = /^PPid:[ \t]+([1-9]\d*)[ \t]*$/m.exec(status)?.[1];
-    if (!parentPid) return false;
+    if (!parentPid || (isUserManager && parentPid !== '1')) return false;
     const parent = join(dirname(processRoot), parentPid);
     return /^Uid:[ \t]+0[ \t]/m.test(readFileSync(join(parent, 'status'), 'utf8'))
-      && isSsh(readFileSync(join(parent, 'comm'), 'utf8'));
+      && (isUserManager || isSsh(readFileSync(join(parent, 'comm'), 'utf8')));
   } catch { return false; }
 }
 
@@ -119,11 +122,11 @@ function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, pr
       // Exiting tasks can retain /proc entries after losing their address
       // space/descriptors. ESRCH is an exited observation, not unreadable use.
       if (error.code === 'ESRCH' || !existsSync(processRoot)) continue;
-      // The root ssh daemon's dropped-privilege session is nondumpable. Its
+      // Root ssh sessions and systemd user managers can be nondumpable. Their
       // children own command/temp references and are censused independently
-      // (Systemic ruling 2026-12-07); every other unreadable task stays closed.
+      // (Systemic rulings 2026-12-07); every other unreadable task stays closed.
       if (matchingOwnerUid && ['EACCES', 'EPERM'].includes(error.code)
-        && isSshSessionProcess(processRoot, status)) continue;
+        && isSystemProcessSupervisor(processRoot, status)) continue;
       const unavailable = new Error(`live process ${pid} references unavailable (${error.code ?? error.message})`);
       unavailable.canRetryPrivilegedReferences = matchingOwnerUid && ['EACCES', 'EPERM'].includes(error.code);
       throw unavailable;

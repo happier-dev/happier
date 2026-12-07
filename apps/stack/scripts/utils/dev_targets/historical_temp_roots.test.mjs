@@ -158,8 +158,8 @@ test('procfs ESRCH completes custody census while unreadable live processes reta
   }
 });
 
-test('unreadable ssh sessions require a root ssh parent and preserve other processes references', async t => {
-  for (const [comm, parentComm, parentUid, code, skip] of [
+test('unreadable process supervisors require their approved identity and preserve other processes references', async t => {
+  for (const [comm, parentComm, parentUid, code, skip, parentPid = '41', argv = []] of [
     ['sshd', 'sshd', 0, 'EACCES', true],
     ['sshd-session', 'sshd-session', 0, 'EPERM', true],
     ['node', 'sshd', 0, 'EACCES', false],
@@ -167,18 +167,24 @@ test('unreadable ssh sessions require a root ssh parent and preserve other proce
     ['sshd-session', 'node', 0, 'EACCES', false],
     ['sshd-session', 'sshd', 0, 'EIO', false],
     ['sshd-session', null, 0, 'EACCES', false],
+    ['systemd', 'systemd', 0, 'EACCES', true, '1', ['/usr/lib/systemd/systemd', '--user']],
+    ['systemd', 'systemd', 0, 'EACCES', false, '1', ['/usr/lib/systemd/systemd']],
+    ['systemd', 'systemd', process.getuid() || 1000, 'EACCES', false, '1', ['/usr/lib/systemd/systemd', '--user']],
+    ['systemd', 'systemd', 0, 'EACCES', false, '41', ['/usr/lib/systemd/systemd', '--user']],
+    ['systemd', 'systemd', 0, 'EACCES', false, '1', ['/usr/lib/systemd/systemd', '--system', '--user']],
   ]) {
-    await t.test(`${comm}/${parentComm}/${parentUid}/${code}`, async t => {
+    await t.test(`${comm}/${parentComm}/${parentUid}/${code}/${parentPid}/${argv.join(' ')}`, async t => {
       const { root } = await createTempFixture(t, { prefix: 'hstack-ssh-reference-' });
       const temp = join(root, 'tmp'), proc = join(root, 'proc');
       const uidLine = uid => `Uid:\t${Array(4).fill(uid).join('\t')}\n`;
-      for (const pid of ['41', '42', '43']) await mkdir(join(proc, pid, 'fd'), { recursive: true });
-      await writeFile(join(proc, '41', 'status'), uidLine(parentUid));
-      if (parentComm !== null) await writeFile(join(proc, '41', 'comm'), `${parentComm}\n`);
-      await writeFile(join(proc, '42', 'status'), `PPid:\t41\n${uidLine(process.getuid())}`);
+      for (const pid of [parentPid, '42', '43']) await mkdir(join(proc, pid, 'fd'), { recursive: true });
+      await writeFile(join(proc, parentPid, 'status'), uidLine(parentUid));
+      if (parentComm !== null) await writeFile(join(proc, parentPid, 'comm'), `${parentComm}\n`);
+      await writeFile(join(proc, '42', 'status'), `PPid:\t${parentPid}\n${uidLine(process.getuid())}`);
       await writeFile(join(proc, '42', 'comm'), `${comm}\n`);
+      await writeFile(join(proc, '42', 'cmdline'), argv.join('\0') + '\0');
       await writeFile(join(proc, '43', 'status'), uidLine(process.getuid()));
-      for (const pid of ['41', '43']) {
+      for (const pid of [parentPid, '43']) {
         await writeFile(join(proc, pid, 'environ'), '');
         await writeFile(join(proc, pid, 'cmdline'), '');
         await writeFile(join(proc, pid, 'maps'), '');
