@@ -6,6 +6,7 @@ import { createActionExecutorBoundaryFixture, createUiActionExecutorBoundary } f
 import { createManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import type { ManagedMachineFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import * as frontDoor from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { createActionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import '@/components/settings/machines/managed/managedMachineCreation';
 
 const openSessionHandoffPickerMock = vi.hoisted(() => vi.fn());
@@ -195,27 +196,41 @@ describe('runSessionHandoffPickerFlow', () => {
             targetMachineId: 'target', targetPath: '/target/repo',
             workspaceAction: { kind: 'copy_once', contentPolicy },
         });
-        executeSessionHandoffActionMock.mockResolvedValueOnce(completedResult());
-        const operationStore = {
-            subscribe: () => () => {},
-            getSnapshot: () => ({
-                operationsByKey: new Map([['operation', {
-                    serverId: 'server',
-                    snapshot: {
-                        version: 1, operationId: 'operation-1', revision: 3,
-                        actionId: 'session.handoff', state: 'running',
-                        scope: { accountId: 'account', machineId: 'source', sessionId: 'sess_1' },
-                        title: 'Handoff', requestId: 'retained-request-id', createdAt: 1,
-                        startedAt: 2, cancellation: 'supported',
-                    },
-                }]]),
-            }),
+        const operationStore = createActionOperationStore();
+        const previous: ActionOperationSnapshotV1 = {
+            version: 1, operationId: 'operation-1', revision: 3,
+            actionId: 'session.handoff', state: 'running',
+            scope: { accountId: 'account', machineId: 'source', sessionId: 'sess_1' },
+            title: 'Handoff', requestId: 'retained-request-id', createdAt: 1,
+            startedAt: 2, cancellation: 'supported',
         };
+        operationStore.mergeSnapshots({ serverId: 'server', snapshots: [previous] });
+        const readStore = vi.spyOn(operationStore, 'getSnapshot');
+        executeSessionHandoffActionMock.mockImplementationOnce(async () => {
+            readStore.mockClear();
+            for (let revision = 4; revision < 14; revision++) {
+                operationStore.mergeSnapshots({ serverId: 'server', snapshots: [{ ...previous, revision }] });
+            }
+            operationStore.mergeSnapshots({ serverId: 'other-server', snapshots: [{
+                ...previous, requestId: 'new-request-id',
+            }] });
+            operationStore.mergeSnapshots({ serverId: 'server', snapshots: [{
+                ...previous, operationId: 'other-account', requestId: 'new-request-id',
+                scope: { ...previous.scope, accountId: 'other-account' },
+            }] });
+            expect(readStore).toHaveBeenCalledTimes(0);
+            expect(openObservedProgressMock).not.toHaveBeenCalled();
+            operationStore.mergeSnapshots({ serverId: 'server', snapshots: [{
+                ...previous, operationId: 'new-operation', requestId: 'new-request-id',
+            }] });
+            expect(openObservedProgressMock).toHaveBeenCalledOnce();
+            return completedResult();
+        });
         const { runSessionHandoffPickerFlow } = await import('./runSessionHandoffPickerFlow');
 
         await runSessionHandoffPickerFlow({
             execute: vi.fn(), sessionId: 'sess_1', sourceMachineId: 'source', serverId: 'server',
-            placement: 'session_info', operationStore: operationStore as never,
+            placement: 'session_info', operationStore,
         });
 
         expect(randomUUIDMock).toHaveBeenCalledOnce();

@@ -38,7 +38,10 @@ export function subscribeActionOperation(params: OperationSubscription & (
         lastComplete = complete;
         params.onUpdate(operation, complete);
     };
-    const unsubscribe = store.subscribe(read);
+    const accountId = params.accountId?.trim();
+    const unsubscribe = params.requestId !== undefined && accountId
+        ? store.subscribeRequest({ serverId: params.serverId, accountId, requestId: params.requestId.trim() }, read)
+        : store.subscribe(read);
     read();
     return unsubscribe;
 }

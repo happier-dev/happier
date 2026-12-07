@@ -49,7 +49,7 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
     serverId: string | null;
     placement: ActionUiPlacement;
     availability?: SessionHandoffUiAvailability;
-    operationStore?: Pick<ActionOperationStore, 'getSnapshot' | 'subscribe'>;
+    operationStore?: Pick<ActionOperationStore, 'getSnapshot' | 'subscribeRequest'>;
 }>): Promise<ExecuteSessionHandoffActionResult | null> {
     if (args.availability?.available === false) return null;
     let closePicker = () => {};
@@ -134,7 +134,7 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
             ensureProgress();
         }
     };
-    const unsubscribeAdmission = operationStore.subscribe(showAdmittedProgress);
+    const unsubscribeAdmission = operationStore.subscribeRequest({ serverId: args.serverId, accountId, requestId }, showAdmittedProgress);
     showAdmittedProgress();
     actionOperationPresentationCoordinator.register({
         serverId: args.serverId,

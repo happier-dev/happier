@@ -14,6 +14,7 @@ import {
     qualifyActionOperationSnapshot,
     type ActionOperationAddress,
     type ActionOperationMachineAddress,
+    type ActionOperationRequestAddress,
     type QualifiedActionOperation,
 } from './qualifiedActionOperation';
 
@@ -76,6 +77,7 @@ export type ActionOperationStore = Readonly<{
     retainNewSessionContinuation(address: ActionOperationAddress, resume: NonNullable<QualifiedActionOperation['resumeNewSession']>): boolean;
     takeNewSessionContinuation(address: ActionOperationAddress): QualifiedActionOperation['resumeNewSession'] | null;
     subscribe(listener: () => void): () => void;
+    subscribeRequest(address: ActionOperationRequestAddress, listener: () => void): () => void;
     subscribeManagedMachineReceipts(keys: readonly string[], listener: ManagedReceiptListener): () => void;
     readWorkerStatusRevision(scope: ServerAccountScope, machineId: string): number;
     subscribeWorkerStatus(scope: ServerAccountScope, machineIds: readonly string[], listener: () => void): () => void;
@@ -188,6 +190,16 @@ export function createActionOperationStore(): ActionOperationStore {
             : pending;
     };
     const listeners = new Set<() => void>();
+    const requestListeners = new Map<string, Set<() => void>>();
+    const collectRequestListeners = (operation: QualifiedActionOperation | undefined, deliveries: Set<() => void>) => {
+        if (!operation?.snapshot.requestId) return;
+        const key = actionOperationRequestAddressKey({
+            serverId: operation.serverId,
+            accountId: operation.snapshot.scope.accountId,
+            requestId: operation.snapshot.requestId,
+        });
+        for (const listener of requestListeners.get(key) ?? []) deliveries.add(listener);
+    };
     const workerStatusChanges = createWorkerStatusChanges();
     const receiptListeners = new Map<string, Set<ManagedReceiptListener>>();
     const publishReceiptChanges = (changed: ReadonlySet<string>) => {
@@ -224,6 +236,17 @@ export function createActionOperationStore(): ActionOperationStore {
         state = next.managedMachineReceiptIndex === index ? next : Object.freeze({ ...next, managedMachineReceiptIndex: index });
         if (previous.operationsByKey !== next.operationsByKey) workerStatusChanges.publish(previous.operationsByKey, next.operationsByKey, changedOperationKeys);
         publishReceiptChanges(changed);
+        if (requestListeners.size > 0 && previous.operationsByKey !== next.operationsByKey) {
+            const deliveries = new Set<() => void>();
+            for (const key of changedOperationKeys) {
+                const before = previous.operationsByKey.get(key);
+                const after = next.operationsByKey.get(key);
+                if (before?.snapshot === after?.snapshot && before?.snapshotComplete === after?.snapshotComplete) continue;
+                collectRequestListeners(before, deliveries);
+                collectRequestListeners(after, deliveries);
+            }
+            for (const listener of deliveries) listener();
+        }
         for (const listener of listeners) listener();
     };
 
@@ -298,6 +321,16 @@ export function createActionOperationStore(): ActionOperationStore {
         subscribe(listener) {
             listeners.add(listener);
             return () => listeners.delete(listener);
+        },
+        subscribeRequest(address, listener) {
+            const key = actionOperationRequestAddressKey(address);
+            const listeners = requestListeners.get(key) ?? new Set<() => void>();
+            listeners.add(listener);
+            requestListeners.set(key, listeners);
+            return () => {
+                listeners.delete(listener);
+                if (listeners.size === 0 && requestListeners.get(key) === listeners) requestListeners.delete(key);
+            };
         },
         mergeSnapshots(input) {
             const serverId = normalizeActionOperationServerId(input.serverId);

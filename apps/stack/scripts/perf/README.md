@@ -520,6 +520,10 @@ names the row and its best available call site. Unknown coverage or a SQL count
 without matching fingerprints is incomplete and exits with status 2 when no
 unjustified row is already proven. Timing-only runs use their normal marks.
 
+The Session Handoff picker’s operation observation fixture expects zero snapshot
+reads for publishes at unrelated Home, Account, or request addresses. The first
+operation at the pending request address wakes the picker once.
+
 On a dev/QA Home, enable `HAPPIER_SQL_TELEMETRY=1` and
 `HAPPIER_SQL_TELEMETRY_FINGERPRINTS=1` to emit grouped physical statement
 fingerprints on the existing `[sql-telemetry]` request log. The event includes
