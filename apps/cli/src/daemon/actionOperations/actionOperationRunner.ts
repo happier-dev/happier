@@ -1,3 +1,4 @@
+import { isSetupUserServiceRestartAction } from './projectOpenReceiptPersistence';
 import { isMachineSetupCombinedActionIdV1, MACHINE_SETUP_APPLY_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MachineSetupApplyResultV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupOperationV1';
 import { randomUUID } from 'node:crypto';
@@ -306,7 +307,8 @@ export function createActionOperationRunner(deps: Readonly<{
         return action.actionId === 'projects.service.relocate' && progress?.kind === 'phase' && progress.phase === 'stopping';
       };
       let restartUserServices: Parameters<RegisterSetupUserServiceRestart>[0] | undefined;
-      const canRestartUserServices = action.actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1 && request.response === 'admission'
+      let setupRestartJournalAccess: Parameters<RegisterSetupUserServiceRestart>[1];
+      const canRestartUserServices = isSetupUserServiceRestartAction(action.actionId) && request.response === 'admission'
         && deps.store.canRetainSetupRestart;
       const onCancellationRequested: ActionOperationCancellation['onRequest'] = (listener) => {
         cancellationListeners.add(listener);
@@ -377,8 +379,10 @@ export function createActionOperationRunner(deps: Readonly<{
             publishOwnerUpdate,
             onCancellationRequested,
             operationReview,
-            ...(canRestartUserServices ? { restartUserServices: (restart: Parameters<RegisterSetupUserServiceRestart>[0]) => {
+            ...(canRestartUserServices ? { restartUserServices: (restart: Parameters<RegisterSetupUserServiceRestart>[0],
+              journalAccess?: Parameters<RegisterSetupUserServiceRestart>[1]) => {
               restartUserServices = restart;
+              setupRestartJournalAccess = journalAccess;
             } } : {}),
             operationAcceptance: { operationId, actionId: action.actionId,
               originRunId: deps.store.get(request.scope, operationId)?.originRunId,
@@ -427,7 +431,7 @@ export function createActionOperationRunner(deps: Readonly<{
             } : handlerResult;
           if (executionResult.ok && restartUserServices) {
             controller.signal.throwIfAborted();
-            deps.store.retainSetupRestart(operationId, executionResult.result);
+            deps.store.retainSetupRestart(operationId, executionResult.result, setupRestartJournalAccess);
             cancellation = 'unsupported';
             const restartOutcome = await restartUserServices();
             if (restartOutcome === 'not_applied') {

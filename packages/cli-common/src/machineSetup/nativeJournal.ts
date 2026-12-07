@@ -74,3 +74,24 @@ export async function observeNativeJournalReadGroup(stepId: string, group: strin
     facts.systemJournalFiles = files;
     return result('satisfied');
 }
+
+export type NativeJournalAccess = 'readable' | 'denied' | 'unavailable';
+
+/** Prove the calling process can read an entry belonging to an existing system unit. */
+export async function observeEffectiveSystemJournalAccess(run: NativeRun): Promise<NativeJournalAccess> {
+    const read = (args: string[]) => run('journalctl', ['--system', '--no-pager', ...args], { LC_ALL: 'C' });
+    const refused = (result: Awaited<ReturnType<NativeRun>>) => /insufficient permissions|permission denied/iu.test(result.stderr);
+    const units = await read(['--field=_SYSTEMD_UNIT']);
+    if (refused(units)) return 'denied';
+    if (units.code !== 0) return 'unavailable';
+    const unit = units.stdout.split('\n').map(line => line.trim()).find(line => line.endsWith('.service'));
+    if (!unit) return 'unavailable';
+    const entry = await read([`--unit=${unit}`, '--lines=1', '--output=json', '--output-fields=_SYSTEMD_UNIT']);
+    if (refused(entry)) return 'denied';
+    if (entry.code !== 0) return 'unavailable';
+    try {
+        const value: unknown = JSON.parse(entry.stdout);
+        return value !== null && typeof value === 'object' && '_SYSTEMD_UNIT' in value
+            && value._SYSTEMD_UNIT === unit ? 'readable' : 'unavailable';
+    } catch { return 'unavailable'; }
+}

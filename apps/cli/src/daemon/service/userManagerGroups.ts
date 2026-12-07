@@ -2,7 +2,7 @@ export { buildUserManagerGroupRefreshStep } from '@happier-dev/cli-common/system
 
 import { readFile } from 'node:fs/promises';
 import { userInfo } from 'node:os';
-import { buildUserManagerGroupRefreshStep, createMachineSetupNativeBackend, machineSetupStepChangesDaemonGroupsV1,
+import { buildUserManagerGroupRefreshStep, createMachineSetupNativeBackend, machineSetupStepChangesDaemonGroupsV1, observeEffectiveSystemJournalAccess, runMachineSetupNativeCommand,
   type MachineSetupNativeCommand, type MachineSetupNativeCommandResult } from '@happier-dev/cli-common/machineSetup';
 import { planServiceAction } from '@happier-dev/cli-common/service';
 import type { MachineSetupEffectPlanV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
@@ -80,4 +80,20 @@ export function describeMachineSetupSessionRefresh(step: MachineSetupSessionRefr
   const command = [step.command!.executable, ...step.command!.args].join(' ');
   return `Group membership changed. An administrator must run ${command}. ${step.scope === 'userServices'
     ? 'This restarts all services in the user manager, including the daemon.' : 'This restarts the daemon service.'} ${reviewAfterReconnect}`;
+}
+
+/** The receipt records the effect that changed the daemon's group membership. */
+export function readSetupJournalRestartExpectation(plans: readonly MachineSetupEffectPlanV1[], username: string) {
+  for (const plan of plans) {
+    for (const step of plan.steps) {
+      if (step.kind !== 'group' || !machineSetupStepChangesDaemonGroupsV1(step, username)) continue;
+      if (step.state !== 'absent' && step.requiredFacts?.some(fact => fact.kind === 'journalReadGroup')) return 'readable' as const;
+      const ref = plan.basis.kind === 'setup' ? plan.basis.selection.ref : undefined;
+      if (step.state === 'absent' && ref?.pluginId === 'happier.machine.recipes' && ref.recipeId === 'journal-reader') return 'denied' as const;
+    }
+  }
+}
+
+export function readEffectiveSystemJournalAccess(run = runMachineSetupNativeCommand) {
+  return observeEffectiveSystemJournalAccess((executable, args, env) => run({ executable, args, env }));
 }

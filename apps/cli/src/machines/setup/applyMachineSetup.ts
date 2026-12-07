@@ -18,7 +18,7 @@ import { runElevatedEffect, runElevatedMachineSetupIntent, type MachineElevation
 import { resolveMachineSetupNativeEffects } from './machineSetupNativeEffects';
 import { createSetupOperationSnapshot, machineSetupScriptStepId } from './setupOperationSnapshot';
 import { createCloudflaredArchiveEffects } from './cloudflaredArchiveEffects';
-import { readMachineSetupSessionRefreshRequirement, describeMachineSetupSessionRefresh,
+import { readMachineSetupSessionRefreshRequirement, describeMachineSetupSessionRefresh, readSetupJournalRestartExpectation,
   type DaemonGroupRefreshNative } from '@/daemon/service/userManagerGroups';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ProjectSetupOperationContext } from '@/workspaces/projectSetup/projectSetupExecution';
@@ -506,9 +506,9 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
     progress('satisfied');
   }
   if (refreshDaemonGroups) {
-    input.operation.operationProgress.update({ phase: 'setup', label:
-      'Restarting the user services to finish Docker setup.' });
-    input.operation.restartUserServices?.(refreshDaemonGroups);
+    input.operation.operationProgress.update({ phase: 'setup', label: 'Restarting user services to finish Setup.' });
+    const journalAccess = readSetupJournalRestartExpectation(input.plans, input.groupRefreshNative?.user?.username ?? userInfo().username);
+    input.operation.restartUserServices?.(refreshDaemonGroups, ...journalAccess === undefined ? [] : [journalAccess]);
   }
   return { ok: true, result: { operationId, ...(terminalId ? { terminalId } : {}) } };
 }

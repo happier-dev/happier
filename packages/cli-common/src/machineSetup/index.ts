@@ -562,3 +562,5 @@ export async function applyMachineSetupEffectPlans(input: Readonly<{
         }
     }
 }
+
+export { observeEffectiveSystemJournalAccess, type NativeJournalAccess } from './nativeJournal.js';

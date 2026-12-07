@@ -4,13 +4,24 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions';
 
+import { readEffectiveSystemJournalAccess } from '@/daemon/service/userManagerGroups';
 import { createHostActionOperationRuntime } from './createHostActionOperationRuntime';
 import { prepareProjectOpenReceiptPersistence } from './projectOpenReceiptPersistence';
 
 const scope = { accountId: 'account', machineId: 'machine' };
 
 describe('Machine Setup user-service restart', () => {
-  it.each([true, false])('settles the retained receipt at replacement readiness (refreshed groups: %s)', async groupsRefreshed => {
+  it.each([
+    { groupsRefreshed: true, succeeded: true },
+    { groupsRefreshed: false, succeeded: false },
+    { groupsRefreshed: true, journal: 'readable', observedJournal: 'denied', succeeded: false },
+    { groupsRefreshed: true, journal: 'readable', observedJournal: 'readable', succeeded: true },
+    { groupsRefreshed: true, journal: 'denied', observedJournal: 'denied', succeeded: true },
+    { groupsRefreshed: true, journal: 'denied', observedJournal: 'readable', succeeded: false },
+    { groupsRefreshed: true, journal: 'readable', observedJournal: 'unavailable', succeeded: false },
+  ] as const)('settles after replacement observes the retained setup requirement ($journal/$observedJournal)', async ({
+    groupsRefreshed, journal, observedJournal, succeeded,
+  }) => {
     const directory = await mkdtemp(join(tmpdir(), 'setup-user-restart-'));
     try {
       const open = () => prepareProjectOpenReceiptPersistence({ ...scope, directory: join(directory, 'receipts'),
@@ -25,9 +36,9 @@ describe('Machine Setup user-service restart', () => {
       const prepared = Promise.withResolvers<void>();
       const dispatched = Promise.withResolvers<void>();
       const restart = vi.fn(async () => { dispatched.resolve(); return 'applied' as const; });
-      const admission = await departing.observeExecution({ actionId: 'machines.setup.apply', input: {}, response: 'admission',
+      const admission = await departing.observeExecution({ actionId: journal === 'denied' ? 'machines.setup.remove' : 'machines.setup.apply', input: {}, response: 'admission',
         execute: async context => {
-          context.restartUserServices?.(restart);
+          context.restartUserServices?.(restart, journal);
           prepared.resolve();
           return { ok: true, result };
         } });
@@ -46,9 +57,18 @@ describe('Machine Setup user-service restart', () => {
       expect(await replacement.handlers.getV2({ operationId: 'unrelated' })).toEqual({ kind: 'not_found' });
 
       // The replacement's installed receiver has registered on the Home socket.
-      replacement.store.settleRecoveredSetupRestarts(groupsRefreshed);
-      const settled = groupsRefreshed ? { state: 'succeeded', result } : { state: 'failed',
-        error: { errorCode: 'action_outcome_unknown', effectAttempted: true } };
+      const access = observedJournal && await readEffectiveSystemJournalAccess(async command => {
+        expect(command.executable).toBe('journalctl');
+        expect(command.args).toContain('--system');
+        if (observedJournal === 'denied') return { code: 1, stdout: '', stderr: 'No journal files were opened due to insufficient permissions.' };
+        if (observedJournal === 'unavailable') return { code: 0, stdout: '', stderr: '' };
+        if (command.args.includes('--field=_SYSTEMD_UNIT')) return { code: 0, stdout: 'existing.service\n', stderr: '' };
+        expect(command.args).toContain('--unit=existing.service');
+        return { code: 0, stdout: '{"_SYSTEMD_UNIT":"existing.service"}', stderr: '' };
+      });
+      replacement.store.settleRecoveredSetupRestarts(groupsRefreshed, access);
+      const settled = succeeded ? { state: 'succeeded', result } : { state: 'failed',
+        error: { errorCode: groupsRefreshed ? 'journal_access_unconfirmed' : 'action_outcome_unknown', effectAttempted: true } };
       expect(await terminal).toMatchObject({ kind: 'found', operation: { operationId, ...settled } });
       expect(await (await runtime()).handlers.getV2({ operationId })).toMatchObject({ kind: 'found', operation: settled });
       expect(restart).toHaveBeenCalledOnce();

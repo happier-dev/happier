@@ -155,7 +155,7 @@ import { createMachineSkillHostService, resolveMachineSkillInstallTarget } from 
 import { createMachineSkillActionExecutor } from '@/prompts/skills/machineInstall/machineSkillActionExecutor';
 import { createExternalActionMachineRpcExecution, verifyExternalActionExecutionAuthorizationCurrent } from './externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, externalActionTargetsEqualV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { readRefreshedUserServiceGroups } from '@/daemon/service/userManagerGroups';
+import { readEffectiveSystemJournalAccess, readRefreshedUserServiceGroups } from '@/daemon/service/userManagerGroups';
 import { rejectUnavailableSessionInputV1, PendingActivationRequestedEphemeralV1Schema, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1, SessionPendingRequesterBootstrapRequestV1Schema,
     SessionPendingRequesterBootstrapResponseV1Schema, type SessionPendingRequesterBootstrapV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
@@ -1683,13 +1683,15 @@ export class ApiMachineClient {
             const recoveredSetup = this.actionOperationRuntime.store.hasRecoveredSetupRestarts();
             const groupsRefreshed = recoveredSetup && this.rpcHandlerManager.hasHandler(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)
                 ? await readRefreshedUserServiceGroups().catch(() => false) : false;
+            const journalAccess = groupsRefreshed && this.actionOperationRuntime.store.hasRecoveredSetupJournalProof()
+                ? await readEffectiveSystemJournalAccess().catch(() => 'unavailable' as const) : undefined;
             if (
                 this.socket === socket
                 && this.activeTransportGeneration === transportGeneration
                 && socket.connected === true
             ) {
                 if (recoveredSetup) {
-                    try { this.actionOperationRuntime.store.settleRecoveredSetupRestarts(groupsRefreshed); }
+                    try { this.actionOperationRuntime.store.settleRecoveredSetupRestarts(groupsRefreshed, journalAccess); }
                     catch { logger.warn('[API MACHINE] Could not save the recovered Setup operation outcome'); }
                 }
                 this.machineControlRunningGeneration = transportGeneration;

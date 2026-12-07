@@ -33,7 +33,9 @@ export type HostActionOperationExecute = (context: Readonly<{
 }>) => Promise<ActionExecuteResult>;
 
 /** Native Setup registers its last effect. The receipt owner controls its dispatch and settlement. */
-export type RegisterSetupUserServiceRestart = (restart: () => Promise<'applied' | 'not_applied' | 'outcome_unknown'>) => void;
+export type SetupRestartJournalAccess = 'readable' | 'denied';
+export type RegisterSetupUserServiceRestart = (restart: () => Promise<'applied' | 'not_applied' | 'outcome_unknown'>,
+  journalAccess?: SetupRestartJournalAccess) => void;
 
 /** Host-only authority captured from the currently admitted cancellation request. */
 export type ActionOperationCancellationContext = Readonly<Partial<Pick<RpcHandlerContext,

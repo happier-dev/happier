@@ -1,3 +1,4 @@
+import { isSetupUserServiceRestartAction } from './projectOpenReceiptPersistence';
 import type { BackupOutcomeEventV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { canAdvanceActionOperationSnapshotV1, canResumeDeploymentTeardownOperationV1, ActionOperationFailureV1ReadSchema,
   ActionOperationSnapshotV1Schema, projectActionOperationListSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
@@ -12,7 +13,7 @@ import type { ActionOperationListV2Request } from '@happier-dev/protocol/actions
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows';
 
 import type { ActionOperationQueryScope, ActionOperationScope, DeploymentTokenOperationOrigin, ManagedCreationContinuationResult } from './actionOperationTypes';
-import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MachineSetupApplyResultV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupOperationV1';
 import { RequesterWorkAttributionV1Schema, type RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import type { LiveWorkCategoryV1, LiveWorkItemV1, LiveWorkInventoryV1, LiveWorkListenerV1 } from '@/daemon/lifecycle/managedActivity';
@@ -165,7 +166,8 @@ export function createActionOperationStore(options?: Readonly<{
     deploymentTokenOrigin?: DeploymentTokenOperationOrigin; requesterWorkAttributionV1?: RequesterWorkAttributionV1;
     backupInput?: DeploymentBackupOperation['input']; backupTargetKey?: string; retainedTeardown?: RetainedTeardownExecution;
     creationContinuationResult?: ManagedCreationContinuationResult;
-    setupRestartResult?: RetainedProjectOpenReceipt['setupRestartResult']; setupRunId?: string }>>();
+    setupRestartResult?: RetainedProjectOpenReceipt['setupRestartResult'];
+    setupRestartJournalAccess?: RetainedProjectOpenReceipt['setupRestartJournalAccess']; setupRunId?: string }>>();
   const recoveredSetupRestarts = new Set<string>();
   // Derived from this owner's authored invocation input; imported history cannot
   // manufacture backup or restore evidence. No separate persisted receipt ledger.
@@ -281,6 +283,7 @@ export function createActionOperationStore(options?: Readonly<{
         projectOpenReceiptPersistence.save({ version: 1, snapshot, inputIdentity: metadata.inputIdentity,
           ...(metadata.preparedInput !== undefined ? { preparedInput: metadata.preparedInput } : {}),
           ...(metadata.setupRestartResult ? { setupRestartResult: metadata.setupRestartResult } : {}),
+          ...(metadata.setupRestartJournalAccess ? { setupRestartJournalAccess: metadata.setupRestartJournalAccess } : {}),
           ...(metadata.setupRunId !== undefined ? { setupRunId: metadata.setupRunId } : {}),
           ...(metadata.deploymentChildIdentity ? { deploymentChildIdentity: metadata.deploymentChildIdentity } : {}),
           ...(metadata.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: metadata.requesterWorkAttributionV1 } : {}) });
@@ -386,6 +389,7 @@ export function createActionOperationStore(options?: Readonly<{
     snapshots.set(snapshot.operationId, snapshot);
     retainInvocation(snapshot, { inputIdentity: receipt.inputIdentity,
       ...(receipt.setupRestartResult ? { setupRestartResult: receipt.setupRestartResult } : {}),
+      ...(receipt.setupRestartJournalAccess ? { setupRestartJournalAccess: receipt.setupRestartJournalAccess } : {}),
       ...(receipt.setupRunId !== undefined ? { setupRunId: receipt.setupRunId } : {}),
       ...(receipt.preparedInput !== undefined ? { preparedInput: receipt.preparedInput } : {}),
       ...(receipt.deploymentChildIdentity ? { deploymentChildIdentity: receipt.deploymentChildIdentity } : {}),
@@ -432,13 +436,13 @@ export function createActionOperationStore(options?: Readonly<{
     },
 
     canRetainSetupRestart: projectOpenReceiptPersistence != null,
-    retainSetupRestart(operationId: string, result: unknown): void {
+    retainSetupRestart(operationId: string, result: unknown, setupRestartJournalAccess?: RetainedProjectOpenReceipt['setupRestartJournalAccess']): void {
       const current = snapshots.get(operationId);
       const metadata = invocationMetadata.get(operationId);
       const setupRestartResult = MachineSetupApplyResultV1Schema.parse(result);
-      if (!projectOpenReceiptPersistence || current?.state !== 'running' || current.actionId !== MACHINE_SETUP_APPLY_ACTION_ID_V1
+      if (!projectOpenReceiptPersistence || current?.state !== 'running' || !isSetupUserServiceRestartAction(current.actionId)
         || !metadata || setupRestartResult.operationId !== operationId) throw new Error('action_operation_unavailable');
-      invocationMetadata.set(operationId, { ...metadata, setupRestartResult });
+      invocationMetadata.set(operationId, { ...metadata, setupRestartResult, setupRestartJournalAccess });
       try {
         mutate(operationId, snapshot => ({ ...snapshot, revision: snapshot.revision + 1, cancellation: 'unsupported' }));
       } catch (error) {
@@ -448,10 +452,16 @@ export function createActionOperationStore(options?: Readonly<{
     },
     isRecoveringSetupRestart: (operationId: string): boolean => recoveredSetupRestarts.has(operationId),
     hasRecoveredSetupRestarts: (): boolean => recoveredSetupRestarts.size > 0,
-    settleRecoveredSetupRestarts(groupsRefreshed: boolean): void {
+    hasRecoveredSetupJournalProof: (): boolean => [...recoveredSetupRestarts].some(operationId =>
+      invocationMetadata.get(operationId)?.setupRestartJournalAccess !== undefined),
+    settleRecoveredSetupRestarts(groupsRefreshed: boolean, journalAccess?: import('@happier-dev/cli-common/machineSetup').NativeJournalAccess): void {
       for (const operationId of recoveredSetupRestarts) {
-        const result = invocationMetadata.get(operationId)?.setupRestartResult;
-        if (groupsRefreshed && result) store.succeed(operationId, result);
+        const metadata = invocationMetadata.get(operationId);
+        const result = metadata?.setupRestartResult;
+        if (groupsRefreshed && metadata?.setupRestartJournalAccess && metadata.setupRestartJournalAccess !== journalAccess) {
+          store.fail(operationId, { errorCode: 'journal_access_unconfirmed', effectAttempted: true,
+            error: 'The restarted Machine could not confirm the expected system journal access' });
+        } else if (groupsRefreshed && result) store.succeed(operationId, result);
         else store.fail(operationId, { errorCode: 'action_outcome_unknown', effectAttempted: true,
           error: 'The restarted Machine could not confirm refreshed user service credentials' });
         recoveredSetupRestarts.delete(operationId);

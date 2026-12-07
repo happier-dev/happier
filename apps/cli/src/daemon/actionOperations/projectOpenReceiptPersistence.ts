@@ -9,7 +9,7 @@ import { MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protoc
 import { isDeploymentBackupEvidenceActionIdV1, isDeploymentTargetLinkActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { RequesterWorkAttributionV1Schema } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MachineSetupApplyResultV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupOperationV1';
 import { WorkflowRunIdV1Schema } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
@@ -24,6 +24,7 @@ const ReceiptSchema = z.strictObject({
     deploymentChildIdentity: z.optional(z.string()),
     requesterWorkAttributionV1: z.optional(RequesterWorkAttributionV1Schema),
     setupRestartResult: z.optional(MachineSetupApplyResultV1Schema),
+    setupRestartJournalAccess: z.optional(z.enum(['readable', 'denied'])),
     setupRunId: z.optional(WorkflowRunIdV1Schema),
 });
 const ReceiptReadSchema = createStoredReadSchema(ReceiptSchema);
@@ -61,12 +62,16 @@ function entryName(operationId: string, kind: ActionOperationReceiptKind): strin
     return `${kind === 'ordinary' ? '' : `${kind}-`}${createHash('sha256').update(operationId).digest('hex')}.json`;
 }
 
+export function isSetupUserServiceRestartAction(actionId: string | undefined): boolean {
+    return actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1 || actionId === MACHINE_SETUP_REMOVE_ACTION_ID_V1;
+}
+
 export function resolveActionOperationReceiptKind(actionId: string | undefined,
     metadata?: Pick<RetainedProjectOpenReceipt, 'setupRestartResult' | 'setupRunId'>): ActionOperationReceiptKind | undefined {
     if (metadata?.setupRunId !== undefined) {
         return actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1 && !metadata.setupRestartResult ? 'combined-setup' : undefined;
     }
-    if (metadata?.setupRestartResult) return actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1 ? 'setup-restart' : undefined;
+    if (metadata?.setupRestartResult) return isSetupUserServiceRestartAction(actionId) ? 'setup-restart' : undefined;
     return requiresActionOperationReceiptPersistence(actionId) ? 'ordinary' : undefined;
 }
 
