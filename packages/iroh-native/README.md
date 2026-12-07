@@ -26,7 +26,9 @@ The Expo module links the shared `rust/happier-iroh-native` crate. Android build
 produce `arm64-v8a` and `x86_64` JNI libraries through `scripts/build-rust-android.sh`;
 iOS CocoaPods builds produce a static `HappierIrohNativeRust.xcframework` through
 `scripts/build-rust-ios.sh`. The scripts require the matching Rust targets and
-Android NDK/Xcode toolchains on the build host.
+Android NDK/Xcode toolchains on the build host. The iOS pod and its Rust and
+AWS-LC build use the iOS 16.4 minimum declared in this package's
+`package.json`, matching the Expo app.
 
 ## Node/Bun lifecycle addon (server/desktop)
 

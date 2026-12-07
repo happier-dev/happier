@@ -8,6 +8,10 @@ if ! command -v cargo >/dev/null 2>&1 && [[ -f "${RUST_ENV}" ]]; then
 fi
 command -v cargo >/dev/null 2>&1 || { echo "Rust/Cargo is required to build the Iroh iOS carrier" >&2; exit 1; }
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Match the podspec minimum in both Rust and AWS-LC's CMake build.
+ios_deployment_target="$(node -p 'require(process.argv[1]).iosDeploymentTarget' "${ROOT_DIR}/package.json")"
+export IPHONEOS_DEPLOYMENT_TARGET="${ios_deployment_target}"
+export CMAKE_OSX_DEPLOYMENT_TARGET="${ios_deployment_target}"
 CRATE_DIR="${ROOT_DIR}/rust/happier-iroh-native"
 CARGO_TARGET_DIR="${ROOT_DIR}/rust/target"
 OUT_DIR="${ROOT_DIR}/ios/vendor/happier-iroh-native"
