@@ -178,14 +178,19 @@ export function resolveImportedMcpServerFromDetectedV1(params: Readonly<{
     }).binding;
     const target = desiredBinding.target;
     const directory = target.t === 'workspace' ? target.workspaceRoot : '';
-    const coveredBinding = resolveApplicableServerBindingV1({
+    const { binding: coveredBinding, config: coveredConfig } = resolveApplicableServerBindingV1({
         server: existingEntry,
         bindings: existingBindings,
         machineId: params.machineId,
         directory,
-    }).binding;
+    });
+    const isExactTarget = coveredBinding?.target.t === target.t
+        && (coveredBinding.target.t !== 'workspace'
+            || normalizeLiteralFileSystemPath(coveredBinding.target.workspaceRoot) === normalizeLiteralFileSystemPath(directory));
 
-    if (coveredBinding?.enabled === desiredBinding.enabled) {
+    // Keep explicit overrides at the import target. Wider bindings must already serve the detected definition.
+    if (coveredBinding?.enabled === desiredBinding.enabled
+        && (isExactTarget || doesExistingEntryMatchDetected(coveredConfig, params.detected))) {
         return {
             action: 'reused',
             entry: existingEntry,
@@ -194,9 +199,7 @@ export function resolveImportedMcpServerFromDetectedV1(params: Readonly<{
         };
     }
 
-    if (coveredBinding?.target.t === target.t
-        && (coveredBinding.target.t !== 'workspace'
-            || normalizeLiteralFileSystemPath(coveredBinding.target.workspaceRoot) === normalizeLiteralFileSystemPath(directory))) {
+    if (isExactTarget) {
         const nextBindings = existingBindings.map((binding) => {
             if (binding.id !== coveredBinding.id) return binding;
             return { ...binding, enabled: desiredBinding.enabled, updatedAt: params.nowMs };

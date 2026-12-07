@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { DetectedMcpServerV1, McpServersSettingsV1 } from '@happier-dev/protocol';
+import { resolveApplicableServerBindingV1, type DetectedMcpServerV1, type McpServersSettingsV1 } from '@happier-dev/protocol';
 
 import { buildImportedMcpServerFromDetectedV1, resolveImportedMcpServerFromDetectedV1 } from './importDetectedMcpServerV1';
 
@@ -293,6 +293,42 @@ describe('buildImportedMcpServerFromDetectedV1', () => {
         });
         expect(disabled.binding).toMatchObject({ id: imported.binding?.id, enabled: false, target: binding.target });
         expect(disabled.nextSettings.bindings).toEqual([globalBinding, widerBinding, disabled.binding]);
+    });
+
+    it('uses the detected endpoint in the imported workspace while preserving an ancestor override', () => {
+        const detected: DetectedMcpServerV1 = {
+            provider: 'claude',
+            name: 'local-tools',
+            transport: 'http',
+            remote: { url: 'http://localhost:1234/mcp', headers: [] },
+            envKeys: [],
+            enabled: true,
+            source: { kind: 'project', path: '/home/alice/.claude.json', workspaceRoot: '/work/repo' },
+        };
+        let nextId = 0;
+        const params = { machineId: 'machine-123', nowMs: 1, generateId: () => String(++nextId) };
+        const { entry, binding } = buildImportedMcpServerFromDetectedV1({
+            ...params,
+            existingSettings: createEmptySettings(),
+            detected,
+        });
+        const ancestor = {
+            ...binding,
+            target: { t: 'workspace' as const, machineId: params.machineId, workspaceRoot: '/work' },
+            overrides: { remote: { url: 'http://localhost:5678/mcp' } },
+        };
+        const imported = resolveImportedMcpServerFromDetectedV1({
+            ...params,
+            existingSettings: { ...createEmptySettings(), servers: [entry], bindings: [ancestor] },
+            detected,
+        });
+        const resolution = { server: entry, bindings: imported.nextSettings.bindings, machineId: params.machineId };
+
+        expect(imported.nextSettings.servers).toEqual([entry]);
+        expect(resolveApplicableServerBindingV1({ ...resolution, directory: '/work/repo' }).config.remote?.url)
+            .toBe(detected.remote?.url);
+        expect(resolveApplicableServerBindingV1({ ...resolution, directory: '/work/other' }).config.remote?.url)
+            .toBe(ancestor.overrides.remote.url);
     });
 
     it('reuses an existing imported server instead of creating a suffixed duplicate', () => {
