@@ -17,6 +17,7 @@ import { createKeyedState } from './state.js';
 import { readConsoleStatementLayout, selectConsoleStatements, type ConsoleSelection } from './consoleSelection.js';
 import { parameterInput, readConsoleParameter, type ConsoleParameterInput } from './consoleParameters.js';
 import { databaseActionSettlement } from './actionSettlement.js';
+import { normalizeSavedQuerySql, savedQueryRef, type SavedQuery } from './savedQueries.js';
 
 export type ConsoleExecution = Readonly<{
     mode: 'read' | 'write'; running: boolean;
@@ -37,6 +38,8 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string)
     const selection = createKeyedState<ConsoleSelection>(() => ({ start: 0, end: 0 }));
     const execution = createKeyedState<ConsoleExecution>(() => ({ mode: 'read', running: false }));
     const parameterInputs = createKeyedState<readonly (readonly ConsoleParameterInput[])[]>(() => []);
+    // The saved query the Console holds, with its SQL; a page-local leaf, never a setting.
+    const saved = createKeyedState<SavedQuery | null>(() => null);
     let cancellation = new AbortController();
     let closed = false;
     function flushDraft() {
@@ -77,7 +80,13 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string)
                 submitted = statements;
                 submittedSql = sql;
                 execution.set('run', { mode: execution.get('run').mode, running: true });
-                return { input: projectNativeJsonValueForTransport(explainMode
+                const held = saved.get('saved');
+                // An unedited saved revision runs as itself: the Workbench resolves its SQL and connection, P3 admits it.
+                const savedOperand = !explainMode && mode === 'read' && held?.sql !== undefined
+                    && normalizeSavedQuerySql(sql) === held.sql ? held : null;
+                return { input: projectNativeJsonValueForTransport(savedOperand
+                    ? { operation: 'statement.run', mode, savedQuery: savedQueryRef(savedOperand), parameters: values[0] ?? [] }
+                    : explainMode
                     ? { operation: 'statement.explain', target, statement: operands[0]!, mode: explainMode, accessMode: 'read', ...demand }
                     : mode === 'read' ? { operation: 'statement.run', target, mode, statement: operands[0]!, ...demand }
                         : { operation: 'statement.run', target, mode, executionMode: 'transaction', statements: operands }) };
@@ -125,7 +134,18 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string)
     const explain = binding('plan');
     const analyze = binding('analyze');
     return {
-        text, selection, execution, parameterInputs,
+        text, selection, execution, parameterInputs, saved,
+        /** Open a saved revision: its SQL becomes the Console text. */
+        openSaved(query: SavedQuery & { sql: string }) {
+            if (closed) return;
+            saved.set('saved', query);
+            const held = execution.get('run');
+            execution.set('run', { mode: 'read', running: held.running });
+            return text.edit(query.sql).catch(instance.client.presentDeviceStorageError);
+        },
+        /** A save, verify or deprecate answered with this revision of the SQL the Console holds. */
+        adoptSaved(query: SavedQuery, sql: string) { if (!closed) saved.set('saved', { ...query, sql }); },
+        closeSaved() { saved.set('saved', null); },
         setText: (sql: string) => text.edit(sql).catch(instance.client.presentDeviceStorageError),
         setEditorText(sql: string) {
             if (!closed) text.stageDraft(sql);
@@ -146,7 +166,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string)
             cancellation = new AbortController();
             running.abort();
         },
-        close() { closed = true; void flushDraft(); parameterInputs.set('parameters', []); execution.set('run', { mode: 'read', running: false }); },
+        close() { closed = true; void flushDraft(); saved.set('saved', null); parameterInputs.set('parameters', []); execution.set('run', { mode: 'read', running: false }); },
     };
 }
 export type WorkbenchConsole = ReturnType<typeof createConsole>;

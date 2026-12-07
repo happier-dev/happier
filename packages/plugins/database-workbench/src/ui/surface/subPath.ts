@@ -1,6 +1,7 @@
 import { DatabaseTargetV1Schema, type DatabaseDescriptorV1, type DatabaseTargetV1, type DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
 import { decodeBase64, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { normalizePluginUiSubPathV1 } from '@happier-dev/plugin-sdk/ui';
+import type { SavedDatabaseQueryRefV1 } from '@happier-dev/database-protocol/v1';
 import type { WorkbenchLocation } from '../models.js';
 import { workbenchTargetKey } from '../../targetIdentity.js';
 import { databaseOriginName } from './engines.js';
@@ -14,6 +15,9 @@ export const WorkbenchModeSchema = defineProtocolUnion([
 ]);
 
 export type WorkbenchPlace = Pick<WorkbenchLocation, 'mode' | 'relation'>;
+/** A saved query to open in the Console: an intent the page consumes once, never part of its shareable place. */
+export type WorkbenchSavedQueryIntent = SavedDatabaseQueryRefV1;
+const SAVED_QUERY_SEGMENT = 'saved';
 
 const displaySchema = defineProtocolObject({
   engine: defineProtocolString(),
@@ -32,11 +36,15 @@ export function encodeWorkbenchSubPath(
   target?: DatabaseTargetV1,
   display?: WorkbenchTargetDisplay,
   prefix = '',
+  savedQuery?: WorkbenchSavedQueryIntent,
 ): string {
   const relation = location?.relation;
   const parts: string[] = location ? [location.mode] : [];
   // The host drops empty segments, so the optional database rides last instead of as a blank slot.
   if (relation) parts.push(relation.schema, relation.name, ...(relation.database ? [relation.database] : []));
+  else if (savedQuery && location?.mode === 'console') {
+    parts.push(SAVED_QUERY_SEGMENT, savedQuery.ownerAccountId, savedQuery.rowId, String(savedQuery.revision));
+  }
   const place = parts.map(encodeURIComponent).join('/');
   if (!target) return prefix + place;
   const suffix = place ? `/${place}` : '';
@@ -64,6 +72,7 @@ export function encodeWorkbenchPageSubPath(
   /** Omitted: the database's root. */
   location?: WorkbenchPlace,
   scope: 'app' | 'deploymentEnvironment' = 'app',
+  savedQuery?: WorkbenchSavedQueryIntent,
 ): string {
   const descriptor = 'placement' in input ? input : undefined;
   const target = 'placement' in input ? input.target : input;
@@ -78,12 +87,13 @@ export function encodeWorkbenchPageSubPath(
   const display = descriptor
     ? { engine: descriptor.engine, label: descriptor.label, origin: databaseOriginName(descriptor.origin) }
     : undefined;
-  return encodeWorkbenchSubPath(location, target, display, prefix);
+  return encodeWorkbenchSubPath(location, target, display, prefix, savedQuery);
 }
 
 export function decodeWorkbenchSubPath(
   subPath: string | undefined,
-): { target?: DatabaseTargetV1; display?: WorkbenchTargetDisplay; place: WorkbenchPlace; root: boolean } {
+): { target?: DatabaseTargetV1; display?: WorkbenchTargetDisplay; place: WorkbenchPlace; root: boolean;
+  savedQuery?: WorkbenchSavedQueryIntent } {
   const parts = (subPath ?? '').replace(/^\/+/, '').split('/');
   try {
     let target: DatabaseTargetV1 | undefined;
@@ -102,6 +112,11 @@ export function decodeWorkbenchSubPath(
       parts.splice(0, 2);
     }
     const [mode, schema, name, database] = parts.map((part) => decodeURIComponent(part));
+    const revision = Number(parts[4]);
+    if (mode === 'console' && schema === SAVED_QUERY_SEGMENT && name && database && Number.isInteger(revision) && revision > 0) {
+      const savedQuery = { ownerAccountId: name, rowId: database, revision };
+      return { target, ...(display ? { display } : {}), place: { mode: 'console' }, root: false, savedQuery };
+    }
     const parsed = WorkbenchModeSchema.safeParse(mode);
     const known = parsed.success ? parsed.data : 'overview';
     const place: WorkbenchPlace = name && schema

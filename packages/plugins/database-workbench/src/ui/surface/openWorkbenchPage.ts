@@ -1,6 +1,6 @@
 import type { DatabaseDescriptorV1, DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { decodeWorkbenchSubPath, encodeWorkbenchPageSubPath, type WorkbenchPlace } from './subPath.js';
+import { decodeWorkbenchSubPath, encodeWorkbenchPageSubPath, type WorkbenchPlace, type WorkbenchSavedQueryIntent } from './subPath.js';
 import { ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID, WORKBENCH_PAGE_VIEW_ID } from './views.js';
 
 /** Read the Environment address carried by a Workbench route intent. */
@@ -29,9 +29,10 @@ export async function openWorkbenchPage(
     target: DatabaseDescriptorV1 | DatabaseWorktreeTargetV1,
     place?: WorkbenchPlace,
     signal?: AbortSignal,
+    savedQuery?: WorkbenchSavedQueryIntent,
 ): Promise<{ status: 'opened'; subPath: string } | { status: 'unavailable' }> {
     if (signal?.aborted) return { status: 'unavailable' };
-    const subPath = encodeWorkbenchPageSubPath(target, place);
+    const subPath = encodeWorkbenchPageSubPath(target, place, 'app', savedQuery);
     // Machine-qualified App Pages open by location. The destination describes the selected target.
     await ui.openSurface(WORKBENCH_PAGE_VIEW_ID, undefined, { subPath, ...(signal ? { signal } : {}) });
     return { status: 'opened', subPath };

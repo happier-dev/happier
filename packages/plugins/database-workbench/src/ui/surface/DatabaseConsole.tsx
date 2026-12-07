@@ -26,7 +26,8 @@ import {
   type CodeEditorHandle,
 } from '@happier-dev/plugin-ui/components';
 import { isPluginActionConfirmationDeclined, projectPluginActionControlExecutionV1, useHostDatabaseWorkbench, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
-import { useDatabaseAccess, useDatabaseConsole, useDatabaseConsoleEditor, useDatabaseConsoleParameters, useDatabaseMachineDisplayName, useWorkbenchInstance } from '../hooks.js';
+import { useDatabaseAccess, useDatabaseConsole, useDatabaseConsoleEditor, useDatabaseConsoleParameters, useDatabaseMachineDisplayName, useDatabaseSavedQuery, useWorkbenchInstance } from '../hooks.js';
+import { SaveQueryFlow, SavedQueryMenu, ShareSavedQuery, savedQueryBadgeWord } from './SavedQueries.js';
 import type { ConsoleExecution } from '../console.js';
 import { projectColumn } from '../projections.js';
 import { CellText } from './cells.js';
@@ -280,6 +281,16 @@ function DatabaseConsoleParameterFields(props: Readonly<{ targetKey: string; mod
 
 /** SQL against this database: read by default, write only by choice, Explain beside Run. */
 export function DatabaseConsole(props: Readonly<{ targetKey: string }>) {
+  const [flow, setFlow] = React.useState<'save' | 'share' | null>(null);
+  const close = React.useCallback(() => setFlow(null), []);
+  const { saved } = useDatabaseSavedQuery(props.targetKey);
+  // Save and Share are flows over the Console's own pane; Cancel returns to the statement where it was.
+  if (flow === 'save') return <SaveQueryFlow targetKey={props.targetKey} onClose={close} />;
+  if (flow === 'share' && saved) return <ShareSavedQuery query={saved} onDone={close} onCancel={close} />;
+  return <DatabaseConsoleBody targetKey={props.targetKey} onFlow={setFlow} />;
+}
+
+function DatabaseConsoleBody(props: Readonly<{ targetKey: string; onFlow(flow: 'save' | 'share'): void }>) {
   const translate = usePluginTranslation();
   const instance = useWorkbenchInstance();
   const sql = useDatabaseConsole(props.targetKey);
@@ -287,6 +298,7 @@ export function DatabaseConsole(props: Readonly<{ targetKey: string }>) {
   const error = sql.error;
   const nativeErrorCode = sql.result && !sql.result.ok && 'cause' in sql.result ? sql.result.cause?.code : undefined;
   const descriptor = instance.target(props.targetKey);
+  const savedQuery = useDatabaseSavedQuery(props.targetKey);
   const readRecovery = useWorkbenchReadRecovery(descriptor.target, error?.code, () => {
     if (error) sql.dismissError(error);
   });
@@ -354,18 +366,32 @@ export function DatabaseConsole(props: Readonly<{ targetKey: string }>) {
   return (
     <Stack gap="medium" grow>
       <PageHeader
-        title={translate('plugins.database.console.title', 'Console')}
+        // A saved query names the page and says its trust (lab data-views v1); otherwise it is the Console.
+        title={savedQuery.saved?.label ?? translate('plugins.database.console.title', 'Console')}
         // Which database and where it runs: the statement runs on that Machine (lab dbConsole), from the workbench's
         // projected target facts.
         meta={[
           { key: 'database', text: descriptor.label },
           ...(machineLabel ? [{ key: 'machine', text: translate('plugins.database.console.runsOn', 'runs on {machine}', { machine: machineLabel }) }] : []),
+          ...(savedQuery.saved && savedQuery.badge ? [{ key: 'trust', text: savedQuery.badge === 'edited'
+            ? savedQueryBadgeWord(translate, 'edited')
+            : translate('plugins.database.savedQuery.trustLine', '{status} · revision {revision}', {
+              status: savedQueryBadgeWord(translate, savedQuery.badge), revision: String(savedQuery.saved.revision) }),
+            ...(savedQuery.badge === 'verified' ? { icon: 'shield' as const } : {}) }] : []),
         ]}
         actions={
-          <HistoryMenu
-            history={sql.history}
-            onPick={sql.setText}
-          />
+          <Row gap="small" align="center">
+            <HistoryMenu
+              history={sql.history}
+              onPick={sql.setText}
+            />
+            {/* A query is saved against a saved connection; a Dev servers database has none to name. */}
+            {descriptor.target.kind === 'connection' && (!savedQuery.saved || savedQuery.badge === 'edited') ? (
+              <Button variant="secondary" title={translate('plugins.database.savedQuery.save', 'Save query')}
+                onPress={() => props.onFlow('save')} />
+            ) : null}
+            <SavedQueryMenu targetKey={props.targetKey} onShare={() => props.onFlow('share')} onNew={() => sql.setText('')} />
+          </Row>
         }
       />
       {sql.mode === 'write' && engineIsMysql ? (

@@ -16,6 +16,7 @@ import { createDatabaseCompletionSource } from './completions.js';
 import { createWorkbenchPaneState, workbenchPaneKey, type WorkbenchPaneIdentity, type WorkbenchPaneState } from './state.js';
 import { projectConsoleParameterSlots, readConsoleStatementLayout, type ConsoleParameterSlot } from './consoleSelection.js';
 import type { ConsoleExecution } from './console.js';
+import { savedQueryBadge } from './savedQueries.js';
 
 const paneState = createWorkbenchPaneState();
 
@@ -303,6 +304,34 @@ export function useDatabaseConsole(targetKey: string) {
     const execution = useSyncExternalStore(subscribeExecution, getExecution, getExecution);
     return useMemo(() => ({ history, ...execution, setText: controller.setText, setMode: controller.setMode,
         run: controller.run, explain: controller.explain, cancel: controller.cancel, dismissError: controller.dismissError }), [controller, execution, history]);
+}
+
+/** Only the saved query the Console holds, without reading its text (the rail marks the open one). */
+export function useDatabaseSavedQueryRecord(targetKey: string) {
+    const controller = useWorkbenchInstance().console(targetKey);
+    const subscribe = useCallback((listener: () => void) => controller.saved.subscribe('saved', listener), [controller]);
+    const getSaved = useCallback(() => controller.saved.get('saved'), [controller]);
+    return useSyncExternalStore(subscribe, getSaved, getSaved);
+}
+
+/** The saved query the Console holds, and its badge: it changes only when the trust word would. */
+export function useDatabaseSavedQuery(targetKey: string) {
+    const controller = useWorkbenchInstance().console(targetKey);
+    const subscribe = useCallback((listener: () => void) => controller.saved.subscribe('saved', listener), [controller]);
+    const getSaved = useCallback(() => controller.saved.get('saved'), [controller]);
+    const saved = useSyncExternalStore(subscribe, getSaved, getSaved);
+    const getBadge = useCallback(() => {
+        const held = controller.saved.get('saved');
+        return held ? savedQueryBadge(held, controller.text.get().sql) : null;
+    }, [controller]);
+    const subscribeBadge = useCallback((listener: () => void) => {
+        const offText = controller.text.subscribe(listener);
+        const offSaved = controller.saved.subscribe('saved', listener);
+        return () => { offText(); offSaved(); };
+    }, [controller]);
+    const badge = useSyncExternalStore(subscribeBadge, getBadge, getBadge);
+    return useMemo(() => ({ saved, badge, openSaved: controller.openSaved, adoptSaved: controller.adoptSaved,
+        closeSaved: controller.closeSaved }), [saved, badge, controller]);
 }
 
 /** Only the editor and its diagnostics need every draft change. */

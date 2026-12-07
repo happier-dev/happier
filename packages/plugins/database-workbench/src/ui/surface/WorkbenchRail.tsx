@@ -38,6 +38,7 @@ import { databaseWriteAccessReason } from './databaseAccessCopy.js';
 import { databaseFacts } from './engines.js';
 import { CataloguePagination } from './CataloguePagination.js';
 import { NavigationList } from '@happier-dev/plugin-ui/components';
+import { SavedQueriesRailGroup } from './SavedQueries.js';
 
 
 /** What a rail press asks for; the page navigates in place, the Session rail opens a details tab. */
@@ -396,6 +397,8 @@ export function WorkbenchRailList(
     }> | null;
     onOpen: (intent: RailIntent) => void;
     showOverview: boolean;
+    /** The page's saved queries for this database, between its own pages and its schemas (lab data-views v1). */
+    savedQueries?: React.ReactNode;
   }>,
 ) {
   const translate = usePluginTranslation();
@@ -446,6 +449,7 @@ export function WorkbenchRailList(
       }}
     >
       <WorkbenchPlaces mode={mode} onOpen={props.onOpen} showOverview={props.showOverview} />
+      {search ? null : props.savedQueries}
       {search ? (
         search === submittedSearch
           ? <RelationSearchResults targetKey={props.targetKey} search={search} translate={translate}
@@ -505,6 +509,7 @@ export function WorkbenchRail(props: Readonly<{
     },
     [location],
   );
+  const openConsole = React.useCallback(() => open({ mode: 'console' }), [open]);
   const selected = React.useMemo(
     () => ({
       mode: location.mode,
@@ -519,6 +524,9 @@ export function WorkbenchRail(props: Readonly<{
       selected={selected}
       onOpen={open}
       showOverview
+      // Queries are saved against a saved connection; a Dev servers database has none and reads nothing for them.
+      savedQueries={descriptor.target.kind === 'connection' ? <SavedQueriesRailGroup targetKey={props.targetKey}
+        selected={location.mode === 'console'} onOpened={openConsole} /> : null}
     />
   );
 }
