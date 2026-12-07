@@ -129,12 +129,23 @@ const INBOUND_EMAIL_BODY = z.object({
     }),
 });
 
-function readSignedTimestamp(request: SignatureRequest | undefined, header: string): string | null {
+export const STANDARD_WEBHOOKS_TIMESTAMP_WINDOW_SECONDS_V1 = 300;
+
+function readSignedTimestamp(
+    request: SignatureRequest | undefined,
+    header: string,
+    maxClockSkewSeconds = STANDARD_WEBHOOKS_TIMESTAMP_WINDOW_SECONDS_V1,
+): string | null {
     const timestamp = request?.headers[header];
-    // Both Slack and the Resend/Svix signing contract specify five minutes.
+    // Slack, Resend/Svix, and Standard Webhooks specify a five-minute replay window.
     return request && typeof timestamp === 'string' && /^[0-9]+$/u.test(timestamp)
-        && Math.abs(Math.floor(request.now.getTime() / 1_000) - Number(timestamp)) <= 300
+        && Math.abs(Math.floor(request.now.getTime() / 1_000) - Number(timestamp)) <= maxClockSkewSeconds
         ? timestamp : null;
+}
+
+function readUnboundedIntegerTimestamp(request: SignatureRequest | undefined, header: string): string | null {
+    const timestamp = request?.headers[header];
+    return typeof timestamp === 'string' && /^[0-9]+$/u.test(timestamp) ? timestamp : null;
 }
 
 function createSlackVerifier(secret: string, request?: SignatureRequest): PluginWebhookStreamingSignatureVerifierV1 {
@@ -144,18 +155,52 @@ function createSlackVerifier(secret: string, request?: SignatureRequest): Plugin
     return { update: verifier.update, verify: (signature) => timestamp !== null && verifier.verify(signature) };
 }
 
-/** Resend signs the Svix message id, timestamp, and exact raw request bytes. */
-function createInboundEmailVerifier(secret: string, request?: SignatureRequest): PluginWebhookStreamingSignatureVerifierV1 {
-    const timestamp = readSignedTimestamp(request, 'svix-timestamp');
-    const id = request?.headers['svix-id'];
-    const key = readInboundEmailWebhookSigningKeyV1(secret);
+/**
+ * Canonical `whsec_` base64 key decoder shared by Standard Webhooks (`standard_webhooks_v1`),
+ * Resend/Svix (`inbound_email_webhook_v1`), and Polar billing webhooks.
+ */
+export function decodeStandardWebhookSigningKeyV1(
+    secret: string,
+    options?: Readonly<{ requirePrefix?: boolean }>,
+): Buffer | null {
+    const requirePrefix = options?.requirePrefix ?? true;
+    const encodedKey = requirePrefix
+        ? /^whsec_([A-Za-z0-9+/]+={0,2})$/u.exec(secret)?.[1]
+        : /^(?:whsec_)?([A-Za-z0-9+/]+={0,2})$/u.exec(secret)?.[1];
+    if (!encodedKey) return null;
+    const key = Buffer.from(encodedKey, 'base64');
+    return key.length > 0 && key.toString('base64').replace(/=+$/u, '') === encodedKey.replace(/=+$/u, '') ? key : null;
+}
+
+/**
+ * Canonical Standard Webhooks HMAC-SHA256 streaming verifier over
+ * `{id}.{timestamp}.{rawBody}` keyed by a `whsec_` base64 secret, matching any
+ * space-separated `v1,<base64>` signature in constant time.
+ */
+export function createStandardWebhooksHmacVerifierV1(params: Readonly<{
+    secret: string;
+    request?: SignatureRequest;
+    idHeader: string;
+    timestampHeader: string;
+    requirePrefix?: boolean;
+    enforceTimestampWindow?: boolean;
+    maxClockSkewSeconds?: number;
+}>): PluginWebhookStreamingSignatureVerifierV1 {
+    const timestamp = params.enforceTimestampWindow === false
+        ? readUnboundedIntegerTimestamp(params.request, params.timestampHeader)
+        : readSignedTimestamp(params.request, params.timestampHeader, params.maxClockSkewSeconds);
+    const id = params.request?.headers[params.idHeader];
+    const key = decodeStandardWebhookSigningKeyV1(params.secret, { requirePrefix: params.requirePrefix ?? true });
     if (!timestamp || typeof id !== 'string' || id.length === 0 || !key) {
         return { update() {}, verify: () => false };
     }
     const hmac = createHmac('sha256', key).update(`${id}.${timestamp}.`);
     let finalized = false;
     return {
-        update(chunk) { hmac.update(chunk); },
+        update(chunk) {
+            if (finalized) throw new Error('Webhook signature verifier has already been finalized');
+            hmac.update(chunk);
+        },
         verify(signatureHeader) {
             if (finalized) return false;
             finalized = true;
@@ -169,11 +214,18 @@ function createInboundEmailVerifier(secret: string, request?: SignatureRequest):
     };
 }
 
+/** Resend signs the Svix message id, timestamp, and exact raw request bytes. */
+function createInboundEmailVerifier(secret: string, request?: SignatureRequest): PluginWebhookStreamingSignatureVerifierV1 {
+    return createStandardWebhooksHmacVerifierV1({
+        secret,
+        request,
+        idHeader: 'svix-id',
+        timestampHeader: 'svix-timestamp',
+    });
+}
+
 export function readInboundEmailWebhookSigningKeyV1(secret: string): Buffer | null {
-    const encodedKey = /^whsec_([A-Za-z0-9+/]+={0,2})$/u.exec(secret)?.[1];
-    if (!encodedKey) return null;
-    const key = Buffer.from(encodedKey, 'base64');
-    return key.length > 0 && key.toString('base64').replace(/=+$/u, '') === encodedKey.replace(/=+$/u, '') ? key : null;
+    return decodeStandardWebhookSigningKeyV1(secret, { requirePrefix: true });
 }
 
 export function usesProviderWebhookSigningSecretV1(verifierKind: string): boolean {
@@ -283,6 +335,17 @@ const SIGNED_VERIFIERS_V1: Readonly<Record<PluginWebhookSignedVerifierKindV1, Pl
         deliveryIdHeader: 'x-request-uuid',
         eventHeader: 'x-event-key',
         createVerifier: (secret) => createHmacSha256HexSignatureVerifierV1(secret, PREFIXED_SHA256_SIGNATURE_PATTERN),
+    },
+    standard_webhooks_v1: {
+        kind: 'standard_webhooks_v1',
+        signatureHeader: 'webhook-signature',
+        deliveryIdHeader: 'webhook-id',
+        createVerifier: (secret, request) => createStandardWebhooksHmacVerifierV1({
+            secret,
+            request,
+            idHeader: 'webhook-id',
+            timestampHeader: 'webhook-timestamp',
+        }),
     },
 };
 

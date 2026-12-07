@@ -87,6 +87,7 @@ import { V2_SESSION_LIST_SERVER_TIMING_REQUEST_HEADER } from "@/app/session/list
 import { startAutomationReplyHandoffWorker } from "@/app/automations/automationReplyHandoffWorker";
 import { startAutomationScheduleWorker } from "@/app/automations/automationScheduleWorker";
 import { registerExternalActionRoutes } from "./routes/actions/registerExternalActionRoutes";
+import { registerRemoteMcpRoutes } from "./routes/mcp/registerRemoteMcpRoutes";
 import { registerExternalProviderApiRoutes } from "./routes/providers/registerExternalProviderApiRoutes";
 import { registerTeamInvitationRoutes } from "@/app/teams/invitations/registerTeamInvitationRoutes";
 import { registerTeamGroupRoutes } from "@/app/teams/groups/registerTeamGroupRoutes";
@@ -142,6 +143,8 @@ export const API_CORS_ALLOWED_HEADERS = [
     'if-none-match',
     V2_SESSION_LIST_SERVER_TIMING_REQUEST_HEADER,
     SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER,
+    'mcp-protocol-version',
+    'mcp-session-id',
 ];
 export const API_CORS_EXPOSED_HEADERS = [
     ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_HEADER,
@@ -152,6 +155,9 @@ export const API_CORS_EXPOSED_HEADERS = [
     'x-happier-sql-stats',
     'x-happier-sql-n1',
     'etag',
+    'mcp-protocol-version',
+    'mcp-session-id',
+    'www-authenticate',
 ];
 
 export function createApiCorsOptions(env: Record<string, string | undefined>): FastifyCorsOptions {
@@ -311,6 +317,7 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
         onCommittedWake: emitPluginWebhookDeliveryCommittedWakeV1,
     });
     registerExternalActionRoutes(typed);
+    registerRemoteMcpRoutes(typed);
     registerExternalProviderApiRoutes(typed);
     registerReviewCommentRoutes(typed);
     registerReviewReadRoutes(typed);

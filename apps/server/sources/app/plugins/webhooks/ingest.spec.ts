@@ -12,6 +12,69 @@ const BODY = Uint8Array.from(Buffer.from('{"installation":{"id":123}}', "utf8"))
 const signature = (body = BODY) => `sha256=${createHmac("sha256", "secret").update(body).digest("hex")}`;
 
 describe("plugin webhook durable ingress owner", () => {
+    it("authenticates Standard Webhooks (SEP-3415) with whsec_ HMAC, replay window, and webhook-id dedupe", async () => {
+        const now = new Date("2026-12-06T12:00:00.000Z");
+        const rawKey = Buffer.from("standard-webhooks-test-key-32byt", "utf8");
+        const secret = `whsec_${rawKey.toString("base64")}`;
+        const base = accountEndpointDependencies();
+        const committedDigests = new Map<string, string>();
+        const deps: PluginWebhookIngestDependenciesV1 = {
+            ...base,
+            findRoute: vi.fn(async () => ({
+                routeId: "route-std-1",
+                verifierKind: "standard_webhooks_v1" as const,
+                routingKind: "accountEndpoint" as const,
+                policyVersion: 1 as const,
+            })),
+            readCredentials: vi.fn(async () => [{ credentialVersionId: "cred-std-1", secret }]),
+            admitDelivery: vi.fn(async (params) => {
+                const previous = committedDigests.get(params.deliveryIdentityDigest);
+                if (previous) return { kind: "duplicate" as const, deliveryId: previous };
+                committedDigests.set(params.deliveryIdentityDigest, "delivery-std-1");
+                return { kind: "admitted" as const, deliveryId: "delivery-std-1" };
+            }),
+        };
+        const rawBody = Buffer.from(JSON.stringify({
+            eventId: "evt_std_1",
+            name: "issues.opened",
+            timestamp: "2026-12-06T12:00:00.000Z",
+            data: { issueId: "ENG-1" },
+        }));
+        const ts = String(Math.floor(now.getTime() / 1_000));
+        const webhookId = "msg_std_1";
+        const sign = (id: string, timestamp: string, body: Uint8Array) =>
+            `v1,${createHmac("sha256", rawKey).update(`${id}.${timestamp}.`).update(body).digest("base64")}`;
+
+        const validHeaders = {
+            "webhook-id": webhookId,
+            "webhook-timestamp": ts,
+            "webhook-signature": sign(webhookId, ts, rawBody),
+            "content-type": "application/json",
+        };
+        await expect(ingestPluginWebhookV1({ opaqueRouteId: "opaque-std", rawBody, headers: validHeaders, now, dependencies: deps }))
+            .resolves.toMatchObject({ kind: "accepted", deliveryId: "delivery-std-1", duplicate: false });
+        // Replay with same webhook-id is idempotent duplicate
+        await expect(ingestPluginWebhookV1({ opaqueRouteId: "opaque-std", rawBody, headers: validHeaders, now, dependencies: deps }))
+            .resolves.toMatchObject({ kind: "accepted", deliveryId: "delivery-std-1", duplicate: true });
+        // Stale timestamp (>300s) rejected with 401 before admission
+        await expect(ingestPluginWebhookV1({
+            opaqueRouteId: "opaque-std",
+            rawBody,
+            headers: validHeaders,
+            now: new Date(now.getTime() + 301_000),
+            dependencies: deps,
+        })).resolves.toEqual({ kind: "rejected", statusCode: 401, code: "unauthorized" });
+        // Tampered signature rejected with 401 before admission
+        await expect(ingestPluginWebhookV1({
+            opaqueRouteId: "opaque-std",
+            rawBody,
+            headers: { ...validHeaders, "webhook-signature": "v1,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" },
+            now,
+            dependencies: deps,
+        })).resolves.toEqual({ kind: "rejected", statusCode: 401, code: "unauthorized" });
+        expect(deps.admitDelivery).toHaveBeenCalledTimes(2);
+    });
+
     it('admits only a signed Linear delivery from an explicitly allowed user', async () => {
         const now = new Date('2026-12-05T12:00:00.000Z');
         const base = accountEndpointDependencies();

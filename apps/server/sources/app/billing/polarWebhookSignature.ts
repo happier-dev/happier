@@ -1,6 +1,4 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
-
-import * as privacyKit from "privacy-kit";
+import { createStandardWebhooksHmacVerifierV1 } from "@/app/plugins/webhooks/verifiers/catalog";
 
 /**
  * Verifies a Standard Webhooks signature (Polar secrets created on or after 2026-09-08 use the
@@ -18,26 +16,20 @@ export function verifyPolarWebhookSignature(params: Readonly<{
     webhookTimestamp: string | undefined;
     webhookSignature: string | undefined;
 }>): boolean {
-    const { webhookId, webhookTimestamp, webhookSignature } = params;
-    if (!webhookId || !webhookTimestamp || !webhookSignature) return false;
-    let key: Uint8Array;
-    try {
-        key = privacyKit.decodeBase64(params.secret.startsWith("whsec_") ? params.secret.slice("whsec_".length) : params.secret);
-    } catch {
-        return false;
-    }
-    if (key.length === 0) return false;
-    const expected = createHmac("sha256", key).update(`${webhookId}.${webhookTimestamp}.${params.rawBody}`).digest();
-    for (const entry of webhookSignature.split(" ")) {
-        const [version, signature] = entry.split(",", 2);
-        if (version !== "v1" || !signature) continue;
-        let candidate: Uint8Array;
-        try {
-            candidate = privacyKit.decodeBase64(signature);
-        } catch {
-            continue;
-        }
-        if (candidate.length === expected.length && timingSafeEqual(candidate, expected)) return true;
-    }
-    return false;
+    const verifier = createStandardWebhooksHmacVerifierV1({
+        secret: params.secret,
+        request: {
+            headers: {
+                "webhook-id": params.webhookId,
+                "webhook-timestamp": params.webhookTimestamp,
+            },
+            now: new Date(0),
+        },
+        idHeader: "webhook-id",
+        timestampHeader: "webhook-timestamp",
+        requirePrefix: false,
+        enforceTimestampWindow: false,
+    });
+    verifier.update(Buffer.from(params.rawBody, "utf8"));
+    return verifier.verify(params.webhookSignature);
 }

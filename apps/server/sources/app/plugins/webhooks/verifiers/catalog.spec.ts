@@ -90,6 +90,65 @@ describe('plugin webhook signed verifier catalog', () => {
     });
   });
 
+  it('authenticates Standard Webhooks (SEP-3415) with whsec_ key, v1 signature, and 5-minute replay window', () => {
+    const rawKey = Buffer.from('0123456789abcdef0123456789abcdef', 'utf8');
+    const secret = `whsec_${rawKey.toString('base64')}`;
+    const body = Buffer.from(JSON.stringify({
+      eventId: 'evt_123',
+      name: 'issues.opened',
+      timestamp: '2026-12-06T12:00:00.000Z',
+      data: { issueNumber: 42 },
+    }));
+    const now = new Date('2026-12-06T12:00:00.000Z');
+    const webhookId = 'msg_01JSEP3415';
+    const webhookTimestamp = String(Math.floor(now.getTime() / 1_000));
+    const entry = readPluginWebhookSignedVerifierV1('standard_webhooks_v1');
+    expect(entry).toMatchObject({
+      kind: 'standard_webhooks_v1',
+      signatureHeader: 'webhook-signature',
+      deliveryIdHeader: 'webhook-id',
+    });
+    if (!entry) throw new Error('standard_webhooks_v1 verifier missing');
+
+    const sign = (key: Buffer, id: string, ts: string, bytes: Uint8Array) =>
+      `v1,${createHmac('sha256', key).update(`${id}.${ts}.`).update(bytes).digest('base64')}`;
+
+    const verify = (params: {
+      bytes?: Uint8Array;
+      keySecret?: string;
+      id?: string;
+      ts?: string;
+      sig?: unknown;
+      at?: Date;
+    }) => {
+      const verifier = entry.createVerifier(params.keySecret ?? secret, {
+        headers: {
+          ...(params.id !== undefined ? { 'webhook-id': params.id } : { 'webhook-id': webhookId }),
+          ...(params.ts !== undefined ? { 'webhook-timestamp': params.ts } : { 'webhook-timestamp': webhookTimestamp }),
+        },
+        now: params.at ?? now,
+      });
+      verifier.update(params.bytes ?? body);
+      return verifier.verify(params.sig);
+    };
+
+    const validSig = sign(rawKey, webhookId, webhookTimestamp, body);
+    expect(verify({ sig: validSig })).toBe(true);
+    // Rotation header with multiple space-separated signatures
+    const otherKey = Buffer.from('fedcba9876543210fedcba9876543210', 'utf8');
+    expect(verify({ sig: `${sign(otherKey, webhookId, webhookTimestamp, body)} ${validSig}` })).toBe(true);
+    // Boundary of 5-minute replay window (300s passes, 301s fails)
+    expect(verify({ sig: validSig, at: new Date(now.getTime() + 300_000) })).toBe(true);
+    expect(verify({ sig: validSig, at: new Date(now.getTime() + 301_000) })).toBe(false);
+    expect(verify({ sig: validSig, at: new Date(now.getTime() - 301_000) })).toBe(false);
+    // Tampered body, wrong secret, missing id, malformed signature
+    expect(verify({ bytes: Buffer.from('{"tampered":true}'), sig: validSig })).toBe(false);
+    expect(verify({ keySecret: `whsec_${otherKey.toString('base64')}`, sig: validSig })).toBe(false);
+    expect(verify({ id: '', sig: validSig })).toBe(false);
+    expect(verify({ sig: 'v2,invalid' })).toBe(false);
+    expect(verify({ sig: undefined })).toBe(false);
+  });
+
   it('has no signed verifier for capability URLs or unknown kinds', () => {
     expect(readPluginWebhookSignedVerifierV1('capabilityUrl_v1')).toBeNull();
     expect(readPluginWebhookSignedVerifierV1('sentry_hmac_sha1_v0')).toBeNull();
