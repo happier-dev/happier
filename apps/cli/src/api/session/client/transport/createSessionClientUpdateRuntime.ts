@@ -10,6 +10,11 @@ import type { SessionStoredContentCryptoContext } from '@/session/transport/encr
 import { ParticipantExecutionRunRecipientRoutingIdentityV1Schema } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import type { ParticipantExecutionRunRecipientRoutingIdentityV1 } from '@happier-dev/protocol';
 
+// 20× the 200-row catch-up page limit: covers socket/catch-up overlap while bounding 24/7 session memory.
+const MAX_RECEIVED_MESSAGE_IDS = 4_096;
+// Monotonic `pendingVersion` floor lets evicted execution-run entries keep fencing stale replays in O(1) memory.
+const MAX_EXECUTION_RUN_PENDING_WAKE_VERSIONS = 1_024;
+
 export type SessionClientUpdateRuntime = Readonly<{
     handleUpdate: (data: Update, opts: {
         source: 'session-scoped' | 'user-scoped';
@@ -66,6 +71,7 @@ export function createSessionClientUpdateRuntime(
     let lastObservedUserMessageSeq = 0;
     let pendingWakeSeq = 0;
     const latestExecutionRunPendingWakeVersion = new Map<string, number>();
+    let evictedExecutionRunPendingWakeVersionFloor = -1;
 
     return {
         handleUpdate(data, opts) {
@@ -134,6 +140,12 @@ export function createSessionClientUpdateRuntime(
                         });
                     },
                 });
+                if (receivedMessageIds.size > MAX_RECEIVED_MESSAGE_IDS) {
+                    for (const id of receivedMessageIds) {
+                        receivedMessageIds.delete(id);
+                        if (receivedMessageIds.size <= MAX_RECEIVED_MESSAGE_IDS) break;
+                    }
+                }
                 if (newMessageHandlingResult.handled) {
                     lastObservedMessageSeq = newMessageHandlingResult.lastObservedMessageSeq;
                     if (ownAckedSeqsAhead.size > 0) advanceThroughOwnAcks();
@@ -211,8 +223,18 @@ export function createSessionClientUpdateRuntime(
                             ]);
                             for (const runId of runIds) {
                                 const previousVersion = latestExecutionRunPendingWakeVersion.get(runId);
-                                if (previousVersion !== undefined && observedPendingVersion <= previousVersion) continue;
+                                const effectivePreviousVersion = previousVersion ?? evictedExecutionRunPendingWakeVersionFloor;
+                                if (observedPendingVersion <= effectivePreviousVersion) continue;
+                                if (previousVersion !== undefined) latestExecutionRunPendingWakeVersion.delete(runId);
                                 latestExecutionRunPendingWakeVersion.set(runId, observedPendingVersion);
+                                while (latestExecutionRunPendingWakeVersion.size > MAX_EXECUTION_RUN_PENDING_WAKE_VERSIONS) {
+                                    const oldest = latestExecutionRunPendingWakeVersion.entries().next().value;
+                                    if (!oldest) break;
+                                    latestExecutionRunPendingWakeVersion.delete(oldest[0]);
+                                    if (oldest[1] > evictedExecutionRunPendingWakeVersionFloor) {
+                                        evictedExecutionRunPendingWakeVersionFloor = oldest[1];
+                                    }
+                                }
                                 deps.onPendingChangedDrainTrigger?.(
                                     canonicalPendingQueueState,
                                     { kind: 'execution_run', runId },

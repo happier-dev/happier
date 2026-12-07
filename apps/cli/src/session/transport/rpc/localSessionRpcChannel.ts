@@ -479,6 +479,76 @@ async function removeOwnDescriptor(sessionId: string, pid: number, endpointPath?
 
 /** One kept-alive connection pool per host endpoint, so the host proves our peer identity once per connection. */
 const endpointAgents = new Map<string, Agent>();
+const endpointPathBySessionPid = new Map<string, string>();
+const sessionPidsByEndpointPath = new Map<string, Set<string>>();
+const endpointPathsByPid = new Map<number, Set<string>>();
+
+function sessionPidKey(sessionId: string, pid: number): string {
+  return `${sessionId}\0${pid}`;
+}
+
+function trackEndpointUsage(sessionId: string, pid: number, endpointPath: string): void {
+  const key = sessionPidKey(sessionId, pid);
+  const previousPath = endpointPathBySessionPid.get(key);
+  if (previousPath && previousPath !== endpointPath) {
+    const prevKeys = sessionPidsByEndpointPath.get(previousPath);
+    prevKeys?.delete(key);
+    if (prevKeys && prevKeys.size === 0) destroyEndpointAgent(previousPath);
+  }
+  endpointPathBySessionPid.set(key, endpointPath);
+  let keys = sessionPidsByEndpointPath.get(endpointPath);
+  if (!keys) {
+    keys = new Set();
+    sessionPidsByEndpointPath.set(endpointPath, keys);
+  }
+  keys.add(key);
+  let paths = endpointPathsByPid.get(pid);
+  if (!paths) {
+    paths = new Set();
+    endpointPathsByPid.set(pid, paths);
+  }
+  paths.add(endpointPath);
+}
+
+function destroyEndpointAgent(endpointPath: string): void {
+  const agent = endpointAgents.get(endpointPath);
+  if (agent) {
+    endpointAgents.delete(endpointPath);
+    agent.destroy();
+  }
+  const trackedKeys = sessionPidsByEndpointPath.get(endpointPath);
+  if (trackedKeys) {
+    for (const key of trackedKeys) {
+      if (endpointPathBySessionPid.get(key) === endpointPath) endpointPathBySessionPid.delete(key);
+      const sep = key.lastIndexOf('\0');
+      const pid = sep >= 0 ? Number(key.slice(sep + 1)) : NaN;
+      if (Number.isSafeInteger(pid)) {
+        const pidPaths = endpointPathsByPid.get(pid);
+        pidPaths?.delete(endpointPath);
+        if (pidPaths && pidPaths.size === 0) endpointPathsByPid.delete(pid);
+      }
+    }
+    sessionPidsByEndpointPath.delete(endpointPath);
+  }
+}
+
+function releaseEndpointUsage(sessionId: string, pid: number, fallbackEndpointPath?: string): void {
+  const key = sessionPidKey(sessionId, pid);
+  const endpointPath = endpointPathBySessionPid.get(key) ?? fallbackEndpointPath;
+  endpointPathBySessionPid.delete(key);
+  if (!endpointPath) return;
+  const keys = sessionPidsByEndpointPath.get(endpointPath);
+  if (keys) {
+    keys.delete(key);
+    if (keys.size > 0) return;
+    sessionPidsByEndpointPath.delete(endpointPath);
+  }
+  const pidPaths = endpointPathsByPid.get(pid);
+  pidPaths?.delete(endpointPath);
+  if (pidPaths && pidPaths.size === 0) endpointPathsByPid.delete(pid);
+  destroyEndpointAgent(endpointPath);
+}
+
 function keepAliveAgent(endpointPath: string): Agent {
   let agent = endpointAgents.get(endpointPath);
   if (!agent) {
@@ -500,10 +570,7 @@ export async function retireGoneLocalSessionRpcHost(input: Readonly<{ sessionId:
   // Only calls to that host process: a successor already serving the Session keeps its calls.
   for (const call of inFlightLocalCalls.get(input.sessionId) ?? []) if (call.pid === input.pid) call.abort();
   const descriptor = readDescriptor(input.sessionId);
-  if (descriptor?.pid === input.pid) {
-    endpointAgents.get(descriptor.endpoint.path)?.destroy();
-    endpointAgents.delete(descriptor.endpoint.path);
-  }
+  releaseEndpointUsage(input.sessionId, input.pid, descriptor?.pid === input.pid ? descriptor.endpoint.path : undefined);
   await removeOwnDescriptor(input.sessionId, input.pid).catch(() => false);
 }
 
@@ -553,6 +620,7 @@ function postJson(descriptor: LocalSessionRpcDescriptorV1, path: string, body: u
     const calls = inFlightLocalCalls.get(descriptor.sessionId) ?? new Set<Readonly<{ pid: number; abort: () => void }>>();
     inFlightLocalCalls.set(descriptor.sessionId, calls);
     const settle = () => { calls.delete(entry); if (calls.size === 0 && inFlightLocalCalls.get(descriptor.sessionId) === calls) inFlightLocalCalls.delete(descriptor.sessionId); };
+    trackEndpointUsage(descriptor.sessionId, descriptor.pid, descriptor.endpoint.path);
     const outgoing = httpRequest({
       socketPath: descriptor.endpoint.path, path, method: 'POST', agent: keepAliveAgent(descriptor.endpoint.path), signal,
       headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) },
@@ -567,8 +635,12 @@ function postJson(descriptor: LocalSessionRpcDescriptorV1, path: string, body: u
     outgoing.once('error', (error: NodeJS.ErrnoException) => {
       settle();
       // Connect-phase failures: no host is listening, so nothing was dispatched.
-      reject(error.code === 'ENOENT' || error.code === 'ECONNREFUSED'
-        ? new LocalSessionRpcUnavailableError('Local Session host is not listening') : error);
+      if (error.code === 'ENOENT' || error.code === 'ECONNREFUSED') {
+        destroyEndpointAgent(descriptor.endpoint.path);
+        reject(new LocalSessionRpcUnavailableError('Local Session host is not listening'));
+        return;
+      }
+      reject(error);
     });
     outgoing.end(text);
   });
@@ -1078,6 +1150,13 @@ export async function serveLocalSessionHost(admission: LocalSessionHostAdmission
 
 /** The daemon observed host `hostPid` exit: a host that died without retiring leaves its descriptor. */
 export async function removeExitedSessionHostDescriptor(hostPid: number): Promise<void> {
+  const descriptorPath = readHostDescriptor(hostPid)?.endpoint.path;
+  const paths = new Set<string>([
+    ...(descriptorPath ? [descriptorPath] : []),
+    ...(endpointPathsByPid.get(hostPid) ?? []),
+  ]);
+  endpointPathsByPid.delete(hostPid);
+  for (const endpointPath of paths) destroyEndpointAgent(endpointPath);
   await rm(resolveHostDescriptorPath(hostPid), { force: true });
 }
 

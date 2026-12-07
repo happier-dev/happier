@@ -153,13 +153,26 @@ function createHostedSessionHandle(host: RunningHost, trackingKey: string, sessi
 function waitForHostReady(child: ChildProcess): Promise<number | null> {
   return new Promise((resolve) => {
     const ready = new RegExp(`^${SESSION_HOST_READY_LINE} (\\d+)$`);
+    let settled = false;
+    let rl: ReturnType<typeof createInterface> | null = null;
+    const finish = (pid: number | null) => {
+      if (settled) return;
+      settled = true;
+      rl?.close();
+      rl = null;
+      child.off('exit', onExit);
+      if (pid !== null) child.stdout?.resume();
+      resolve(pid);
+    };
+    const onExit = () => finish(null);
     if (child.stdout) {
-      createInterface({ input: child.stdout }).on('line', line => {
+      rl = createInterface({ input: child.stdout });
+      rl.on('line', (line) => {
         const match = ready.exec(line);
-        if (match) resolve(Number(match[1]));
+        if (match) finish(Number(match[1]));
       });
     }
-    child.once('exit', () => resolve(null));
+    child.once('exit', onExit);
   });
 }
 
@@ -182,6 +195,7 @@ export function createDaemonSessionHost(params: Readonly<{
   const homeFeaturesStreams = new WeakMap<RunningHost, ReturnType<typeof publishLocalSessionHostHomeFeatures>>();
   type CurrentnessStream = SessionHostAccountCurrentnessSource & {
     connection: ReturnType<typeof publishLocalSessionHostAccountCurrentness>;
+    activeSessions: number;
   };
   const currentnessStreams = new WeakMap<RunningHost, Map<string, CurrentnessStream>>();
   let standby: RunningHost | null = null;
@@ -322,6 +336,7 @@ export function createDaemonSessionHost(params: Readonly<{
       }
       await stream.admitted;
     }
+    let releaseProtectedCurrentness: (() => void) | null = null;
     const source = protectedSource ?? (request.launch?.account ? params.readAccountCurrentnessSource?.(request.launch.account) : undefined);
     if (source) {
       let streams = currentnessStreams.get(host);
@@ -329,27 +344,52 @@ export function createDaemonSessionHost(params: Readonly<{
         streams = new Map();
         currentnessStreams.set(host, streams);
       }
-      const key = 'requester' in source.scope ? 'session:' + source.scope.requester.sessionId : 'installed';
+      const isPerSessionScope = 'requester' in source.scope;
+      const key = isPerSessionScope ? 'session:' + source.scope.requester.sessionId : 'installed';
       const previous = streams.get(key);
+      let stream: CurrentnessStream;
       if (previous?.subscribe === source.subscribe && JSON.stringify(previous.scope) === JSON.stringify(source.scope)) {
-        await previous.connection.admitted;
+        stream = previous;
+        await stream.connection.admitted;
       } else {
         previous?.connection.release();
-        const opened = { ...source, connection: publishLocalSessionHostAccountCurrentness({ ...source, hostPid: host.pid }) };
+        const opened: CurrentnessStream = {
+          ...source,
+          connection: publishLocalSessionHostAccountCurrentness({ ...source, hostPid: host.pid }),
+          activeSessions: 0,
+        };
         streams.set(key, opened);
         void opened.connection.closed.then(() => {
           if (streams.get(key) === opened) streams.delete(key);
         });
-        await opened.connection.admitted;
+        stream = opened;
+        await stream.connection.admitted;
+      }
+      if (isPerSessionScope) {
+        stream.activeSessions += 1;
+        let released = false;
+        releaseProtectedCurrentness = () => {
+          if (released) return;
+          released = true;
+          stream.activeSessions = Math.max(0, stream.activeSessions - 1);
+          if (stream.activeSessions === 0) {
+            if (streams.get(key) === stream) streams.delete(key);
+            stream.connection.release();
+          }
+        };
       }
     }
     usedHosts.add(host);
     const session = addLocalSessionHostSession({ hostPid: host.pid, request });
     if (await session.admitted) {
       const handle = createHostedSessionHandle(host, request.trackingKey, session);
-      void handle.ended.then(() => hostUseEnded(host));
+      void handle.ended.then(() => {
+        releaseProtectedCurrentness?.();
+        hostUseEnded(host);
+      });
       return { status: 'added' as const, session: handle };
     }
+    releaseProtectedCurrentness?.();
     const { closing, admissionFailure } = await session.ended;
     if (!closing) hostUseEnded(host);
     if (closing) {

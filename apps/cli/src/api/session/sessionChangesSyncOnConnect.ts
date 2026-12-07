@@ -91,10 +91,15 @@ export type AccountWakeConsumer = Readonly<{
  * delivered with the feed pages read for that wake. A session host fans one wake object out to every
  * Session client of the stream (`sharedAccountUpdatesSocket`), so the wake object identifies the wake.
  */
+const CHANGES_PAGE_LIMIT = 200;
+
 /** A pushed page held for one Session client until its next changes sync, with whether it has a consumer there. */
 type HeldPushedChangesPage = Readonly<{ pushed: PushedAccountChangesPageV1; consumed: boolean }>;
+type HeldPushedChangesState =
+    | { kind: 'pages'; pages: HeldPushedChangesPage[] }
+    | { kind: 'overflow'; consumed: boolean };
 type AccountWakeStream = { consumers: Set<AccountWakeConsumer>; wake: object | null; pages: Map<string, Promise<ChangesPage>>;
-    pushed: Map<AccountWakeConsumer, HeldPushedChangesPage[]> };
+    pushed: Map<AccountWakeConsumer, HeldPushedChangesState> };
 const accountWakeStreams = new Map<string, AccountWakeStream>();
 
 /** One Session client consumes its Account stream's wakes in this process until the returned release. */
@@ -131,15 +136,33 @@ export function accountWakeNeedsHostChangesRead(params: Readonly<{ wake: unknown
         if (pushed) {
             for (const consumer of stream.consumers) {
                 if (!consumer.receivesWakes()) continue;
-                const held = stream.pushed.get(consumer) ?? [];
-                held.push({ pushed, consumed: accountWakeNeedsSessionChangesRead({ wake: params.wake,
-                    sessionId: consumer.sessionId, sessionPushesCurrent: consumer.sessionPushesCurrent() }) });
-                stream.pushed.set(consumer, held);
+                const wakeConsumed = accountWakeNeedsSessionChangesRead({ wake: params.wake,
+                    sessionId: consumer.sessionId, sessionPushesCurrent: consumer.sessionPushesCurrent() });
+                const existing = stream.pushed.get(consumer);
+                if (existing?.kind === 'overflow') {
+                    if (wakeConsumed && !existing.consumed) {
+                        stream.pushed.set(consumer, { kind: 'overflow', consumed: true });
+                    }
+                    continue;
+                }
+                const pages = existing ? existing.pages : [];
+                if (pages.length >= CHANGES_PAGE_LIMIT) {
+                    // Holding more than one full feed page provides no advantage over a single HTTP read.
+                    stream.pushed.set(consumer, {
+                        kind: 'overflow',
+                        consumed: wakeConsumed || pages.some(entry => entry.consumed),
+                    });
+                    continue;
+                }
+                pages.push({ pushed, consumed: wakeConsumed });
+                if (!existing) stream.pushed.set(consumer, { kind: 'pages', pages });
             }
         }
     }
     for (const consumer of stream.consumers) {
-        if (consumer.receivesWakes() && (stream.pushed.get(consumer)?.length ?? 0) > 0) return true;
+        if (!consumer.receivesWakes()) continue;
+        const held = stream.pushed.get(consumer);
+        if (held && (held.kind === 'pages' ? held.pages.length > 0 : held.consumed)) return true;
     }
     for (const consumer of stream.consumers) {
         if (consumer.receivesWakes() && accountWakeNeedsSessionChangesRead({ wake: params.wake,
@@ -161,29 +184,48 @@ function takeHeldPushedChangesPage(request: Readonly<{ token: string; sessionId:
     | Readonly<{ current: true }> | null {
     const stream = accountWakeStreams.get(request.token);
     const consumer = stream ? [...stream.consumers].find(entry => entry.sessionId === request.sessionId) : undefined;
-    const held = consumer ? stream!.pushed.get(consumer) : undefined;
-    if (!held || held.length === 0) {
+    const heldState = consumer ? stream!.pushed.get(consumer) : undefined;
+    if (!heldState) {
         // A sync coalesced behind one that already applied the latest wake's rows has nothing to read.
         const latest = stream?.wake ? readWakePushedChangesPage(stream.wake) : undefined;
         return latest && latest.page.nextCursor <= request.after ? { current: true } : null;
     }
+    if (heldState.kind === 'overflow') {
+        stream!.pushed.delete(consumer!);
+        return { gap: true, consumed: heldState.consumed };
+    }
+    const held = heldState.pages;
+    if (held.length === 0) {
+        stream!.pushed.delete(consumer!);
+        const latest = stream?.wake ? readWakePushedChangesPage(stream.wake) : undefined;
+        return latest && latest.page.nextCursor <= request.after ? { current: true } : null;
+    }
     let cursor = request.after;
-    let joined: Readonly<{ changes: ChangesResponse['changes']; full: boolean; consumed: boolean }> | null = null;
+    let joinedChanges: ChangesResponse['changes'][number][] | null = null;
+    let joinedFull = false;
+    let joinedConsumed = false;
     for (;;) {
         const index = held.findIndex(entry => projectPushedChangesPageAt(entry.pushed, cursor) !== null);
-        if (index < 0 || joined?.full) break;
+        if (index < 0 || joinedFull) break;
         const [entry] = held.splice(index, 1) as [HeldPushedChangesPage];
         const projected = projectPushedChangesPageAt(entry.pushed, cursor)!;
-        joined = { changes: [...joined?.changes ?? [], ...projected.page.changes], full: projected.full,
-            consumed: (joined?.consumed ?? false) || entry.consumed };
+        if (joinedChanges === null) joinedChanges = [...projected.page.changes];
+        else joinedChanges.push(...projected.page.changes);
+        joinedFull = projected.full;
+        joinedConsumed = joinedConsumed || entry.consumed;
         cursor = projected.page.nextCursor;
     }
+    if (joinedChanges === null) {
+        // Cursors are monotonic: pages strictly ahead of `request.after` cannot bridge this gap
+        // without a feed read. Drop them so stale gap pages cannot accumulate or re-wake unrelated events.
+        const consumed = held.some(entry => entry.consumed);
+        stream!.pushed.delete(consumer!);
+        return { gap: true, consumed };
+    }
     const remaining = held.filter(entry => entry.pushed.page.nextCursor > cursor);
-    const consumedRemaining = remaining.some(entry => entry.consumed);
     if (remaining.length === 0) stream!.pushed.delete(consumer!);
-    else stream!.pushed.set(consumer!, remaining);
-    if (!joined) return { gap: true, consumed: consumedRemaining || held.some(entry => entry.consumed) };
-    return { page: { changes: joined.changes, nextCursor: cursor, full: joined.full }, full: joined.full, consumed: joined.consumed };
+    else stream!.pushed.set(consumer!, { kind: 'pages', pages: remaining });
+    return { page: { changes: joinedChanges, nextCursor: cursor, full: joinedFull }, full: joinedFull, consumed: joinedConsumed };
 }
 
 /** A connect or reconnect catch-up reads the feed: pages held before it are superseded. */
@@ -258,7 +300,6 @@ export async function runSessionChangesSyncOnConnect(params: {
         }
     };
 
-    const CHANGES_PAGE_LIMIT = 200;
     const after = await params.readChangesCursor(accountId);
     if (params.reason !== 'live') dropHeldPushedChangesPages(params.token, params.sessionId);
     const held = params.reason === 'live'
