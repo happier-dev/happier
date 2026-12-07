@@ -40,7 +40,7 @@ afterEach(() => {
  */
 async function renderPanel(
   fit: 'shrink' | 'shift' | undefined,
-  over: Readonly<{ placement?: 'top' | 'bottom'; anchorTop?: number; flip?: boolean; contentHeight?: number; cap?: number | 'default'; minSpace?: number }> = {},
+  over: Readonly<{ placement?: 'top' | 'bottom' | 'auto-vertical'; anchorTop?: number; flip?: boolean; contentHeight?: number; cap?: number | 'default'; minSpace?: number }> = {},
 ) {
   const { Popover } = await import('./Popover');
   const { OverlayPortalProvider, OverlayPortalHost } =
@@ -150,6 +150,26 @@ describe('Popover: a designed panel keeps its size when neither side of its trig
 
   it('still opens a dropdown above its field when its measured content does not fit below', async () => {
     const { direction } = await renderPanel(undefined, { anchorTop: 500, contentHeight: 300, cap: 'default', minSpace: 320 });
+    expect(direction).toBe('top');
+  });
+
+  it('opens an auto-placed menu below its trigger when its measured content fits there, whatever room a menu usually wants', async () => {
+    // The Restarts field low in the Deploy sheet: 260 below, under the 320 a menu prefers, and more room above. Its two
+    // rows (80) fit below, so it hangs below instead of rising over the field above and its own label.
+    const { panelTop, direction } = await renderPanel(undefined, { placement: 'auto-vertical', anchorTop: 500, contentHeight: 80, cap: 'default', minSpace: 320 });
+    expect(panelTop).toBe(500 + 32 + 8);
+    expect(direction).toBe('bottom');
+  });
+
+  it('keeps an auto-placed menu below its trigger, where it always opened, when the room a menu prefers is free there', async () => {
+    // 800 - 132 - 8 = 660 below: the side heuristic already picks below, and the measured content changes nothing.
+    const { panelTop, direction } = await renderPanel(undefined, { placement: 'auto-vertical', anchorTop: 100, contentHeight: 80, cap: 'default', minSpace: 320 });
+    expect(panelTop).toBe(100 + 32 + 8);
+    expect(direction).toBe('bottom');
+  });
+
+  it('still opens an auto-placed menu above its trigger when its measured content does not fit below', async () => {
+    const { direction } = await renderPanel(undefined, { placement: 'auto-vertical', anchorTop: 500, contentHeight: 300, cap: 'default', minSpace: 320 });
     expect(direction).toBe('top');
   });
 
