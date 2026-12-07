@@ -106,6 +106,50 @@ describe('Checkbox', () => {
     }
   });
 
+  it('carries its hint inside the control, so it presses and turns off with the box', () => {
+    const changes: boolean[] = [];
+    const mount = mountInHost(
+      <>
+        <Checkbox
+          testID="save"
+          checked={false}
+          label="Also save as a preset"
+          hint="next time it is one press"
+          onChange={(next) => {
+            changes.push(next);
+          }}
+        />
+        <Checkbox
+          testID="save-off"
+          checked={false}
+          disabled
+          label="Also save as a preset"
+          hint="next time it is one press"
+          onChange={(next) => {
+            changes.push(next);
+          }}
+        />
+      </>,
+    );
+    try {
+      const hintOf = (id: string) => Array.from(byTestId(mount.container, id)!.querySelectorAll<HTMLElement>('*'))
+        .find((node) => node.children.length === 0 && node.textContent === 'next time it is one press');
+      const hint = hintOf('save');
+      // The disabled control is one element: the hint sits inside what is turned off, not beside it.
+      expect(hintOf('save-off')).toBeDefined();
+      expect(hint).toBeDefined();
+      // The name stays the label; the hint is not read as part of it.
+      expect(byTestId(mount.container, 'save')!.getAttribute('aria-label')).toBe('Also save as a preset');
+      act(() => {
+        hint!.click();
+        hintOf('save-off')!.click();
+      });
+      expect(changes).toEqual([true]);
+    } finally {
+      mount.unmount();
+    }
+  });
+
   it('shows a pending save as a busy box that ignores presses, and a disabled box refuses them', () => {
     const changes: boolean[] = [];
     const mount = mountInHost(

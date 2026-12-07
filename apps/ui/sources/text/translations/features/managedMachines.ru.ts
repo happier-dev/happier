@@ -1055,6 +1055,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         addAccount: ({ service }: { service: string }) => `Добавить аккаунт ${service}…`,
         connectFirst: ({ provider }: { provider: string }) => `Подключите ${provider}, чтобы увидеть, что можно создать`,
         connectFirstHint: ({ provider }: { provider: string }) => `Войдите один раз — все песочницы и пресеты ${provider} будут его использовать.`,
+        connectToStart: ({ provider }: { provider: string }) => `Подключите ${provider}, чтобы запустить`,
         connectProvider: ({ provider }: { provider: string }) => `Подключить ${provider}`,
         billsNote: ({ provider, account }: { provider: string; account: string }) => `${provider} выставляет счёт ${account} напрямую`,
         accountKeyNote: ({ provider, machine }: { provider: string; machine: string }) => `${provider} выставляет счёт вам напрямую. Ключ остаётся на ${machine}; Happier никогда не отправляет его в ваш Home.`,

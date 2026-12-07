@@ -1054,6 +1054,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         addAccount: ({ service }: { service: string }) => `${service} アカウントを追加…`,
         connectFirst: ({ provider }: { provider: string }) => `${provider} を接続すると作成できるものが表示されます`,
         connectFirstHint: ({ provider }: { provider: string }) => `一度サインインすれば、${provider} のすべてのサンドボックスとプリセットで使えます。`,
+        connectToStart: ({ provider }: { provider: string }) => `開始するには ${provider} を接続`,
         connectProvider: ({ provider }: { provider: string }) => `${provider} を接続`,
         billsNote: ({ provider, account }: { provider: string; account: string }) => `${provider} が ${account} に直接請求します`,
         accountKeyNote: ({ provider, machine }: { provider: string; machine: string }) => `${provider} から直接請求されます。キーは ${machine} に保存され、Happier が Home に送ることはありません。`,

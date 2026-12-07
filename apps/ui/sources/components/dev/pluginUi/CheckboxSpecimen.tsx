@@ -74,6 +74,7 @@ export function PluginCheckboxSpecimen() {
   }, []);
   const count = [...viewed.values()].filter((value) => value === true).length;
   const [group, setGroup] = React.useState<boolean | 'mixed'>('mixed');
+  const [hinted, setHinted] = React.useState(false);
   return (
     <Stack gap="large" testID="plugin-checkbox-specimen">
       <List
@@ -146,6 +147,24 @@ export function PluginCheckboxSpecimen() {
           testID="plugin-checkbox-regular"
           checked
           label="Regular"
+          onChange={() => {}}
+        />
+      </Row>
+      {/* A hint is part of the control: it presses with the label and turns off with it. */}
+      <Row gap="large" align="center">
+        <Checkbox
+          testID="plugin-checkbox-hint"
+          checked={hinted}
+          label="Also save as a preset"
+          hint="next time it’s one press"
+          onChange={setHinted}
+        />
+        <Checkbox
+          testID="plugin-checkbox-hint-disabled"
+          checked={false}
+          disabled
+          label="Also save as a preset"
+          hint="next time it’s one press"
           onChange={() => {}}
         />
       </Row>

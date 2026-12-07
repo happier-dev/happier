@@ -412,7 +412,6 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         && requiredCredentialSelections.length === requiredCredentialPurposes.length && credentialsCurrent;
     const credentialStep = credentialsReady ? null
         : requiredCredentialPurposes?.some(({ options }) => options.length === 0) ? 'connectAccount' : 'chooseAccount';
-    const credentialReasonKey = credentialStep === 'connectAccount' ? 'managedMachines.credential.required' : 'managedMachines.credential.choose';
     const credentialInput = React.useMemo(() => Object.fromEntries((credentialPurposes ?? []).map(({ purpose }, index) => {
         const selected = credentialSelections.find(credential => qualifiedPurposeKey(credential.purpose) === qualifiedPurposeKey(purpose));
         return [String(index), selected ? readManagedCredentialSelectionValueV1(selected) : undefined];
@@ -495,6 +494,10 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const receiptMark = presentation.markAt(MANAGED_PROVISIONER_MARK_SIZE.receipt);
     const title = presentation.title ?? '';
     const { flowHeading } = props;
+    // A flow step's Account row already says what connecting shows; its footer says only what Start waits for (lab o-2none).
+    const credentialReason = credentialStep === 'connectAccount'
+        ? flowHeading && !props.presetOnly ? t('managedOneOff.connectToStart', { provider: title }) : t('managedMachines.credential.required')
+        : t('managedMachines.credential.choose');
     const flowTitle = !presentation.kindTitle ? title : t('managedOneOff.startTitle', { provider: title, kind: presentation.kindTitle });
     React.useLayoutEffect(() => { if (flowHeading && title) flowHeading(flowTitle); }, [flowHeading, flowTitle, title]);
     const homeName = resolveHomeDisplayLabel(getServerProfileById(props.serverId), props.serverId);
@@ -805,7 +808,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         : !activeBinding?.isCurrent() ? blockedCreation('homeUnavailable', t('common.unavailable'))
         // Delegated review consumes its saved facts; authoring consumes the current options scope.
         : (!delegatedPreset && !catalogCurrent) || !catalogProvisioner ? blockedCreation('provisionerUnavailable', t('managedMachines.providers.unavailable'))
-        : accountCredentialFirst && credentialStep ? blockedCreation(credentialStep, t(credentialReasonKey))
+        : accountCredentialFirst && credentialStep ? blockedCreation(credentialStep, credentialReason)
         : needsApp ? blockedCreation('needsApp', t('managedMachines.add.status.needsApp'))
         : requiresControllerSelection ? blockedCreation('chooseController', t('managedMachines.add.chooseController'))
         : accountHostUnreadable ? blockedCreation('hostUnavailable', t('common.unavailable'))
@@ -813,7 +816,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         : (!catalogPlacementAvailable || (teamId || preset?.owner.kind === 'team') && !pooledDraft && !catalogController) && !delegatedPreset
             ? blockedCreation('controllerUnavailable', t('managedMachines.controller.requiredUnnamed'))
         : poolUnavailableAtReview ? blockedCreation('poolUnavailable', t('machinePresets.poolNoMachine'))
-        : credentialStep ? blockedCreation(credentialStep, t(credentialReasonKey))
+        : credentialStep ? blockedCreation(credentialStep, credentialReason)
         : !props.presetOnly && accountSettings.settings?.managedMachineCreationEnabled === false
             ? blockedCreation('creationDisabled', t('managedMachines.creation.disabledTitle'))
         : !accountSettings.settings || !props.presetOnly && accountSettings.settings.managedMachineCreationEnabled !== true
@@ -1600,7 +1603,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             selectedId={props.presetId ?? null} disabled={busy} onChange={props.startFrom.onChange} /> : null}
         {draft && credentialPurposes?.length ? <ItemGroup title={t('managedMachines.receipt.account')}
             description={!requiredCredentialPurposes?.length ? t('common.optional') : credentialsReady ? undefined
-                : t(credentialReasonKey)}>
+                : credentialReason}>
             {/* At the rows' inset, as the launch fields are: a field flush with the sheet's edge reads as outside it. */}
             {credentialFields.length ? <SectionContentRow><ActionInputFields fields={credentialFields} input={credentialInput}
                 editable={!!catalogProvisioner && catalogPlacementAvailable && !busy && (!preset || props.presetOnly === true)} busy={busy}
@@ -1934,13 +1937,12 @@ function ManagedFlowNameField(props: Readonly<{ value: string; disabled: boolean
 
 /** "Also save as a preset": a fact the person sets, with what it gives them (lab o-2). */
 function ManagedFlowCheckbox(props: Readonly<{ label: string; hint: string; checked: boolean; disabled: boolean; onChange: (checked: boolean) => void; testID: string }>) {
-    const { theme } = useUnistyles();
     const compact = useViewportClass() === 'compact';
     return <View style={flowStyles.checkbox}>
         <CorePluginUiPresentationScope>
-            <Checkbox testID={props.testID} label={props.label} checked={props.checked} disabled={props.disabled} onChange={props.onChange} />
+            {/* The hint is the control's own: it turns off with the box instead of outweighing it. */}
+            <Checkbox testID={props.testID} label={props.label} hint={compact ? undefined : props.hint} checked={props.checked} disabled={props.disabled} onChange={props.onChange} />
         </CorePluginUiPresentationScope>
-        {compact ? null : <Text variant="meta" numberOfLines={1} style={[flowStyles.hint, { color: theme.colors.text.tertiary }]}>{props.hint}</Text>}
     </View>;
 }
 

@@ -1054,6 +1054,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         addAccount: ({ service }: { service: string }) => `${service}-Konto hinzufügen…`,
         connectFirst: ({ provider }: { provider: string }) => `${provider} verbinden, um zu sehen, was du erstellen kannst`,
         connectFirstHint: ({ provider }: { provider: string }) => `Einmal anmelden; jede ${provider}-Sandbox und Vorlage nutzt es.`,
+        connectToStart: ({ provider }: { provider: string }) => `${provider} verbinden, um zu starten`,
         connectProvider: ({ provider }: { provider: string }) => `${provider} verbinden`,
         billsNote: ({ provider, account }: { provider: string; account: string }) => `${provider} rechnet direkt mit ${account} ab`,
         accountKeyNote: ({ provider, machine }: { provider: string; machine: string }) => `${provider} rechnet direkt mit dir ab. Der Schlüssel bleibt auf ${machine}; Happier sendet ihn nie an dein Home.`,

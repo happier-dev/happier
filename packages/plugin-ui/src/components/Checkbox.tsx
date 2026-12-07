@@ -29,6 +29,12 @@ export type CheckboxProps = Readonly<{
   onChange: (checked: boolean) => void;
   /** Words beside the box ("Viewed"). Without them, `accessibilityLabel` is required to name the box. */
   label?: string;
+  /**
+   * A few quiet words after the label saying what checking it gives ("next time it's one press"). It is
+   * part of the control: it presses with the label and turns off with it, so it never outweighs a
+   * disabled box. One line, shortened to fit; the label beside it does not wrap.
+   */
+  hint?: string;
   /** The accessible name when it should say more than the visible label ("Viewed: confirm.ts"). */
   accessibilityLabel?: string;
   disabled?: boolean;
@@ -126,7 +132,9 @@ export function Checkbox(props: CheckboxProps): ReactElement {
       <View style={{ width: box, height: box, marginHorizontal: -inkInset, alignItems: 'center', justifyContent: 'center' }}>{mark}</View>
       {/* The label reads as the choice it names (lab machine-pick-1204 o-2 "Also save as a preset"): body, in primary ink. */}
       {/* It wraps beside the box rather than cutting off: a consent label must be read whole at phone width. */}
-      {props.label === undefined ? null : <View style={{ flexShrink: 1 }}><Text variant="body" value={props.label} /></View>}
+      {/* Beside a hint the label keeps its line and the hint alone gives way; where the label must wrap, pass no hint. */}
+      {props.label === undefined ? null : <View style={{ flexShrink: props.hint === undefined ? 1 : 0 }}><Text variant="body" value={props.label} /></View>}
+      {props.hint === undefined ? null : <View style={{ flexShrink: 1, minWidth: 0 }}><Text variant="meta" tone="muted" numberOfLines={1} value={props.hint} /></View>}
     </View>
   );
   if (props.checked === null) {
@@ -153,7 +161,8 @@ export function Checkbox(props: CheckboxProps): ReactElement {
         (event as { stopPropagation?: () => void } | undefined)?.stopPropagation?.();
         props.onChange(checked !== true);
       }}
-      style={{ opacity: props.disabled ? 0.4 : 1 }}
+      // With a hint the control gives way in a row, so the hint shortens instead of pushing past the edge.
+      style={{ opacity: props.disabled ? 0.4 : 1, ...(props.hint === undefined ? null : { flexShrink: 1, minWidth: 0 }) }}
     >
       {(pressState) => body(pressState.focused, props.pending
         ? (

@@ -1586,6 +1586,43 @@ describe('mounted managed configurator', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('as a one-off flow step with no account yet, the footer says the next step once, naming the provider (lab machine-pick-1204 o-2none)', async () => {
+    runtimeHost.current = 'native';
+    const { PLUGIN_MANIFEST } = await import('../../../../../../../packages/plugins/machine-agent37/src/manifest');
+    const { ACCOUNT_ID } = await import('../../../../../../../packages/plugins/machine-agent37/src/account');
+    const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+    const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
+    const homeId = 'srv_agent37_flow_no_account';
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://agent37-flow-no-account.example.test',
+      serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
+    const features = createRootLayoutFeaturesResponse({ capabilities: {
+      serverIdentity: { serverIdentityId: homeId },
+      guestCli: { source: 'public-release', line: '0.3', channel: 'stable' },
+    } });
+    harness.answer(serverId, '/v1/features', { body: features });
+    harness.answer(serverId, '/v1/features/authenticated', { body: features });
+    harness.answer(serverId, '/v4/connect/qualified/accounts', {
+      body: { service: { pluginId: manifest.id, localId: ACCOUNT_ID }, accounts: [] },
+    });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, []);
+    await publishPresetEditorDeclaration(serverId, manifest);
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const { t } = await import('@/text');
+    const sheetFooter = vi.fn<(footer: React.ReactNode | null) => void>();
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: 'agent37' })}
+      onUse={vi.fn()} startsSession sheetFooter={sheetFooter} flowHeading={() => undefined} onCancel={vi.fn()} />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.connect:cloud-api')).not.toBeNull());
+      const footerScreen = await renderScreen(<>{sheetFooter.mock.calls.at(-1)?.[0]}</>);
+      try {
+        // The Account row above already says what connecting shows; the footer says only what Start waits for.
+        expect(footerScreen.getTextContent()).toContain(t('managedOneOff.connectToStart', { provider: 'Agent37' }));
+        expect(footerScreen.getTextContent()).not.toContain(t('managedMachines.credential.required'));
+      } finally { await footerScreen.unmount(); }
+    } finally { await screen.unmount(); }
+  });
+
   it('retains the selected controller for browser-blocked Account options after the runtime host settles', async () => {
     const host = createDeferred<'browser' | 'native'>();
     runtimeHost.current = host.promise;
