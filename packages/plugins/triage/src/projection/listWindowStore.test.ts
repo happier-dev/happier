@@ -711,6 +711,72 @@ describe('the mounted PRs & Issues window store', () => {
         } finally { store.dispose(); }
     });
 
+    it('does not rescan already-available task sources when deferred machine admission drops non-task placeholders', async () => {
+        const harness = createHarness();
+        harness.state.sourceAContributionAvailable = false;
+        let dropSourceAFromTaskRoster = false;
+        const readEntries: typeof harness.readEntries = async (input, options) => {
+            const result = await harness.readEntries(input, options);
+            if (!dropSourceAFromTaskRoster) return result;
+            return {
+                ...result,
+                configuredSources: result.configuredSources.filter(
+                    (summary) => summary.source.pluginId !== SOURCE_A.pluginId,
+                ),
+            };
+        };
+        const store = createTriageListWindowStore({ readEntries, nowMs: () => harness.clock.nowMs });
+        try {
+            store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, tasks: { completedSinceMs: 123 } });
+            store.setSourceMachineReadiness({ pending: true, ready: false });
+            await store.refresh('view');
+            expect(store.getSnapshot().sourceAdmissionPending).toBe(true);
+            const passesBefore = store.getSnapshot().passes;
+            expect(harness.scanCalls.count).toBe(1);
+
+            // Machine admission settles: SOURCE_A's descriptor arrives with no task kinds,
+            // so the task-scoped roster drops SOURCE_A while SOURCE_B is unchanged.
+            dropSourceAFromTaskRoster = true;
+            store.setSourceMachineReadiness({ pending: false, ready: true });
+            await vi.waitFor(() => expect(store.getSnapshot().pending).toBe('idle'));
+            await Promise.resolve();
+            expect(store.getSnapshot().sourceAdmissionPending).toBeUndefined();
+            expect(store.getSnapshot().configuredSources.map((s) => s.source.pluginId)).toEqual([SOURCE_B.pluginId]);
+            expect(harness.scanCalls.count).toBe(1);
+            expect(store.getSnapshot().passes).toBe(passesBefore);
+        } finally { store.dispose(); }
+    });
+
+    it('still rescans a previously-available source if its configurationRevision changed during deferred machine recovery', async () => {
+        const harness = createHarness();
+        harness.state.sourceAContributionAvailable = false;
+        let bumpSourceBRevision = false;
+        const readEntries: typeof harness.readEntries = async (input, options) => {
+            const result = await harness.readEntries(input, options);
+            if (!bumpSourceBRevision) return result;
+            return {
+                ...result,
+                configuredSources: result.configuredSources
+                    .filter((summary) => summary.source.pluginId !== SOURCE_A.pluginId)
+                    .map((summary) => summary.source.pluginId === SOURCE_B.pluginId
+                        ? { ...summary, configurationRevision: (summary.configurationRevision ?? 1) + 1 }
+                        : summary),
+            };
+        };
+        const store = createTriageListWindowStore({ readEntries, nowMs: () => harness.clock.nowMs });
+        try {
+            store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, tasks: { completedSinceMs: 123 } });
+            store.setSourceMachineReadiness({ pending: true, ready: false });
+            await store.refresh('view');
+            expect(harness.scanCalls.count).toBe(1);
+
+            bumpSourceBRevision = true;
+            store.setSourceMachineReadiness({ pending: false, ready: true });
+            await vi.waitFor(() => expect(store.getSnapshot().pending).toBe('idle'));
+            expect(harness.scanCalls.count).toBe(2);
+        } finally { store.dispose(); }
+    });
+
     it('publishes an exact observation into retained truth and only its keyed reader, preserving shape until the lens changes', async () => {
         const harness = createHarness();
         const store = createTriageListWindowStore({ readEntries: harness.readEntries, nowMs: () => harness.clock.nowMs });

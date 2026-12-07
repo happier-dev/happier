@@ -1436,6 +1436,7 @@ export function createTriageListWindowStore(deps: Readonly<{
         const taskScope = censusLens.tasks !== undefined;
         const isCurrentRoster = () => isCurrent() && taskScope === (lens.tasks !== undefined);
         let previouslyAvailableForDeferredRecovery: ReadonlySet<string> | undefined;
+        let previousConfiguredSourcesById: ReadonlyMap<string, TriageListEntriesResultV1['configuredSources'][number]> | undefined;
         try {
             // Enumerating configured instances is a Collection read; it reaches no
             // provider, which is what lets a cold mount and the Composer picker
@@ -1448,6 +1449,9 @@ export function createTriageListWindowStore(deps: Readonly<{
                         configuredSources
                             .filter((summary) => summary.available)
                             .map((summary) => summary.sourceInstanceId),
+                    );
+                    previousConfiguredSourcesById = new Map(
+                        configuredSources.map((summary) => [summary.sourceInstanceId, summary]),
                     );
                 }
                 const omitDeferredRecoveryScope = isDeferredMachineRecovery && censusLens.sort === undefined;
@@ -1465,12 +1469,31 @@ export function createTriageListWindowStore(deps: Readonly<{
                     omitDeferredRecoveryScope,
                 );
                 if (configuredSourceChange.acquisitionChanged && window !== null) {
-                    // The first post-change invocation must start without an old frontier.
-                    resetPagingGeneration({ replacesGeneration: true });
-                    cycleWasAppend = false;
-                    activeCycleIsAppend = false;
-                    activeCycleReplacesGeneration = true;
-                    previouslyAvailableForDeferredRecovery = undefined;
+                    // During deferred machine recovery (e.g. a task-scoped mount dropping
+                    // unavailable non-task placeholders once their descriptors load), keep
+                    // already-scanned available sources intact if none of them changed.
+                    const preservedPreviouslyAvailable = isDeferredMachineRecovery
+                        && censusLens.sort === undefined
+                        && previouslyAvailableForDeferredRecovery !== undefined
+                        && previousConfiguredSourcesById !== undefined
+                        && [...previouslyAvailableForDeferredRecovery].every((sourceInstanceId) => {
+                            const previous = previousConfiguredSourcesById!.get(sourceInstanceId);
+                            const next = configuredSources.find((summary) => summary.sourceInstanceId === sourceInstanceId);
+                            if (previous === undefined || next === undefined || !next.available) return false;
+                            if (!sameTriageSourceIdentity(previous.source, next.source)
+                                || previous.configurationRowId !== next.configurationRowId) return false;
+                            return previous.configurationRevision === undefined
+                                || next.configurationRevision === undefined
+                                || previous.configurationRevision === next.configurationRevision;
+                        });
+                    if (!preservedPreviouslyAvailable) {
+                        // The first post-change invocation must start without an old frontier.
+                        resetPagingGeneration({ replacesGeneration: true });
+                        cycleWasAppend = false;
+                        activeCycleIsAppend = false;
+                        activeCycleReplacesGeneration = true;
+                        previouslyAvailableForDeferredRecovery = undefined;
+                    }
                 }
                 // An Account roster may settle after the Machine edge that
                 // would have woken its deferred sources.
@@ -1513,6 +1536,7 @@ export function createTriageListWindowStore(deps: Readonly<{
         if (previouslyAvailableForDeferredRecovery !== undefined && availableSourceInstanceIds.length === 0) {
             // Deferred machine recovery found no newly-available sources; keep already-scanned sources untouched.
             pending = 'idle';
+            if (window !== null) rebuild();
             publish();
             return;
         }
