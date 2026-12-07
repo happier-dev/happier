@@ -593,6 +593,24 @@ describe('Team credential Provider broker admission', () => {
                 await db.teamCredentialResource.update({ where: { id: hidden.id }, data: {
                     quotaVisible: false, sourceBindingJson: resource.sourceBindingJson,
                 } });
+                const otherTeam = await db.team.create({ data: {
+                    name: 'Team without the quota requester',
+                    memberships: { create: { accountId: fixture.custodian.id, role: 'owner' } },
+                } });
+                const nonMemberShare = await db.teamCredentialResource.create({
+                    data: {
+                        teamId: otherTeam.id,
+                        custodianAccountId: fixture.custodian.id,
+                        displayName: 'Other Team quota',
+                        enabled: true,
+                        quotaVisible: true,
+                        disclosureCeiling: 'brokered_only',
+                        allMembersDeliveryMode: 'brokered',
+                        sessionUsePolicy: 'personal_allowed',
+                        sourceBindingJson: resource.sourceBindingJson,
+                        brokerMachineId: fixture.broker.id,
+                    },
+                });
                 const issued = await app.inject({
                     method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('usage.query'),
                     headers: { authorization: `Bearer ${token}` },
@@ -605,7 +623,7 @@ describe('Team credential Provider broker admission', () => {
                 const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
                 const path = PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH;
                 const effectActionId = 'connectedServices.quota.get';
-                const payload = { queries: [resource.id, hidden.id].map(resourceId => ({ teamQuota: {
+                const payload = { queries: [resource.id, hidden.id, nonMemberShare.id].map(resourceId => ({ teamQuota: {
                         v: 4, resourceId, initiatorMachineId: fixture.worker.id, consumer: { kind: 'quota_read' },
                 } })) };
                 const batch = await app.inject({
@@ -623,8 +641,9 @@ describe('Team credential Provider broker admission', () => {
                 expect(batch.statusCode, batch.body).toBe(200);
                 expect(batchRequests).toBe(1);
                 const frames = batch.body.trim().split('\n').map(line => ProviderAccountUsageDaySummaryBatchFrameV1Schema.parse(JSON.parse(line)));
-                expect(frames).toHaveLength(2);
+                expect(frames).toHaveLength(3);
                 expect(frames).toContainEqual({ index: 1, kind: 'team_quota', value: { ok: false, reasonCode: 'quota_hidden' } });
+                expect(frames).toContainEqual({ index: 2, kind: 'team_quota', value: { ok: false, reasonCode: 'access_removed' } });
                 if (encrypted) {
                     expect(frames).toContainEqual({ index: 0, kind: 'team_quota', value: {
                         ok: true, plainWindows: [], routes: [expect.objectContaining({ authority: expect.objectContaining({
