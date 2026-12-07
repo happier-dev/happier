@@ -385,7 +385,7 @@ function resolveProviderResetAtMs(input: Readonly<{
   return Math.max(resetAtMs, input.existingResetAtMs);
 }
 
-function resolveFailureCooldownRetryAtMs(input: Readonly<{
+function resolveAuthFailureRetryAtMs(input: Readonly<{
   policy: ConnectedServiceAuthGroupPolicyV1;
   retryAtMs: number | null;
   observedAtMs: number;
@@ -476,7 +476,7 @@ export function buildObservedFailureMemberRuntimeState(input: Readonly<{
   switch (input.reason) {
     case 'usage_limit': {
       const quotaExhaustedUntilMs = resolveLimiterRetryAtMs(
-        resolveFailureCooldownRetryAtMs(input),
+        input.retryAtMs,
         numberOrNull(existing.quotaExhaustedUntilMs),
       );
       const providerResetsAtMs = resolveProviderResetAtMs({ resetAtMs: input.providerResetsAtMs, existingResetAtMs: numberOrNull(existing.providerResetsAtMs) });
@@ -488,7 +488,7 @@ export function buildObservedFailureMemberRuntimeState(input: Readonly<{
     }
     case 'rate_limit': {
       const rateLimitedUntilMs = resolveLimiterRetryAtMs(
-        resolveFailureCooldownRetryAtMs(input),
+        input.retryAtMs,
         numberOrNull(existing.rateLimitedUntilMs),
       );
       const providerResetsAtMs = resolveProviderResetAtMs({ resetAtMs: input.providerResetsAtMs, existingResetAtMs: numberOrNull(existing.providerResetsAtMs) });
@@ -507,7 +507,7 @@ export function buildObservedFailureMemberRuntimeState(input: Readonly<{
       return {
         ...state,
         credentialHealthStatus: 'needs_reauth',
-        authInvalidUntilMs: resolveFailureCooldownRetryAtMs({
+        authInvalidUntilMs: resolveAuthFailureRetryAtMs({
           policy: input.policy,
           retryAtMs: input.retryAtMs,
           observedAtMs: input.observedAtMs,

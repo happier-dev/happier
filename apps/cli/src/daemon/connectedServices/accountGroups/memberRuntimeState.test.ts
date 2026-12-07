@@ -133,7 +133,7 @@ it.each(['plan', 'permission_denied'])('preserves the newer account-wide plan de
 });
 
 describe('buildObservedFailureMemberRuntimeState', () => {
-  it('restores a usage cooldown from the original failure time when the provider supplied no reset', () => {
+  it('keeps the newer observation when replaying a usage failure without provider timing', () => {
     const failure = {
       policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V1, cooldownMs: 60_000 },
       reason: 'usage_limit',
@@ -141,14 +141,8 @@ describe('buildObservedFailureMemberRuntimeState', () => {
       observedAtMs: 1_000,
       planType: null,
     };
-    const merged = buildObservedFailureMemberRuntimeState({ ...failure, existing: {
-      lastFailureKind: 'rate_limit', lastObservedAtMs: 2_000, rateLimitedUntilMs: 3_000,
-    } });
-    expect(merged).toMatchObject({
-      lastFailureKind: 'rate_limit', lastObservedAtMs: 2_000, rateLimitedUntilMs: 3_000,
-      quotaExhaustedUntilMs: 61_000,
-    });
-    expect(buildObservedFailureMemberRuntimeState({ ...failure, existing: merged })).toEqual(merged);
+    const existing = { lastFailureKind: 'rate_limit', lastObservedAtMs: 2_000, rateLimitedUntilMs: 3_000 };
+    expect(buildObservedFailureMemberRuntimeState({ ...failure, existing })).toEqual(existing);
   });
 
   it('keeps the failing usage window with its blocker', () => {
