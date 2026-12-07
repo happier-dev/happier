@@ -7,13 +7,36 @@ import { ScmHostingProviderRefSchema } from '@happier-dev/protocol/scm/pullReque
 import type { HostingProviderResolvedRegistry } from '@happier-dev/plugin-sdk/scm/hosting';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { createHostScmHostingProviderRuntimeServices } from './runtimeServices';
-import type { ResolvedScmHostingProviderRegistry } from './registry';
+
+export type ScmHostingAddressRegistry = Pick<HostingProviderResolvedRegistry, 'detectRemote' | 'getRepositoryClone'>;
+
+/** Acquire the authoritative hosting-provider registry once across a batch of remote resolutions. */
+export async function withScmHostingProviderRegistry<T>(
+    input: Readonly<{
+        registry?: ScmHostingAddressRegistry;
+        signal?: AbortSignal;
+    }>,
+    run: (registry: ScmHostingAddressRegistry) => Promise<T>,
+): Promise<T> {
+    input.signal?.throwIfAborted();
+    if (input.registry) return await run(input.registry);
+    const lease = await acquireAuthoritativePluginRuntimeRegistryLease({});
+    try {
+        // Only hosting routing is demanded, rather than every SCM backend.
+        await lease.registry.activateContributionsOnDemand((lease.registry.contributes.scmHostingProviders ?? []).flatMap(entry =>
+            entry.pluginId ? [{ pluginId: entry.pluginId, family: 'scmHostingProviders' as const, localId: entry.definition.id }] : []));
+        input.signal?.throwIfAborted();
+        const services = createHostScmHostingProviderRuntimeServices(lease.registry);
+        const registry = await services.resolveScmHostingProviderRegistry!();
+        return await run(registry);
+    } finally { await lease.release(); }
+}
 
 /** Resolve the locator through hosting routing. An interactive address read can also request the provider's default branch. */
 export async function resolveScmHostingRepositoryAddress(input: Readonly<{
     address: string;
     includeDefaultBranch?: true;
-    registry?: ResolvedScmHostingProviderRegistry;
+    registry?: ScmHostingAddressRegistry;
     signal?: AbortSignal;
 }>): Promise<ScmHostingRepositoryResolveAddressResponseV1> {
     input.signal?.throwIfAborted();
@@ -55,15 +78,5 @@ export async function resolveScmHostingRepositoryAddress(input: Readonly<{
             ? { ...selector.data, repository: { ...selector.data.repository, defaultBranch } }
             : selector.data };
     };
-    if (input.registry) return resolve(input.registry);
-    const lease = await acquireAuthoritativePluginRuntimeRegistryLease({});
-    try {
-        // Only hosting routing is demanded, rather than every SCM backend.
-        await lease.registry.activateContributionsOnDemand((lease.registry.contributes.scmHostingProviders ?? []).flatMap(entry =>
-            entry.pluginId ? [{ pluginId: entry.pluginId, family: 'scmHostingProviders' as const, localId: entry.definition.id }] : []));
-        input.signal?.throwIfAborted();
-        const services = createHostScmHostingProviderRuntimeServices(lease.registry);
-        const registry = await services.resolveScmHostingProviderRegistry!();
-        return await resolve(registry);
-    } finally { await lease.release(); }
+    return await withScmHostingProviderRegistry({ registry: input.registry, signal: input.signal }, resolve);
 }

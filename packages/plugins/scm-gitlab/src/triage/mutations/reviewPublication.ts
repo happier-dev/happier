@@ -97,11 +97,65 @@ type RawCollectionRead =
   | Readonly<{ ok: true; rows: readonly RawCollectionRow[]; allIds: readonly string[] }>
   | Readonly<{ ok: false; failure: TriageSourceFailureV1 }>;
 
+const CANONICAL_PUBLICATION_MARKER_PREFIX = '<!-- happier-review-comment:';
+const CANONICAL_PUBLICATION_MARKER_REGEX = /<!-- happier-review-comment:[^\r\n>]+ -->/g;
+
+type MarkerMatchResult = ReturnType<typeof matchReviewCommentPublicationMarkerV1>;
+
+const rawCollectionMarkerIndexCache = new WeakMap<
+  readonly RawCollectionRow[],
+  ReadonlyMap<string, MarkerMatchResult>
+>();
+
+function indexRawCollectionMarkers(rows: readonly RawCollectionRow[]): ReadonlyMap<string, MarkerMatchResult> {
+  const cached = rawCollectionMarkerIndexCache.get(rows);
+  if (cached !== undefined) return cached;
+  const index = new Map<string, MarkerMatchResult>();
+  for (const row of rows) {
+    const body = row.body;
+    if (!body.includes(CANONICAL_PUBLICATION_MARKER_PREFIX)) continue;
+    CANONICAL_PUBLICATION_MARKER_REGEX.lastIndex = 0;
+    let seenInRow: Set<string> | null = null;
+    let match: RegExpExecArray | null;
+    while ((match = CANONICAL_PUBLICATION_MARKER_REGEX.exec(body)) !== null) {
+      const marker = match[0];
+      if (seenInRow !== null && seenInRow.has(marker)) continue;
+      if (seenInRow === null) seenInRow = new Set([marker]);
+      else seenInRow.add(marker);
+      const existing = index.get(marker);
+      if (existing === undefined) {
+        index.set(marker, { kind: 'unique', externalRef: row.id });
+      } else if (existing.kind === 'unique') {
+        index.set(marker, { kind: 'duplicate' });
+      }
+    }
+  }
+  rawCollectionMarkerIndexCache.set(rows, index);
+  return index;
+}
+
+/** O(M) single-pass marker matcher over one settled raw collection read, cached per collection array. */
+export function createRawCollectionMarkerMatcher(
+  rows: readonly RawCollectionRow[],
+): (exactMarker: string) => MarkerMatchResult {
+  const index = indexRawCollectionMarkers(rows);
+  return (exactMarker: string) => {
+    if (
+      exactMarker.startsWith(CANONICAL_PUBLICATION_MARKER_PREFIX)
+      && exactMarker.endsWith(' -->')
+      && !/[\r\n>]/.test(exactMarker.slice(CANONICAL_PUBLICATION_MARKER_PREFIX.length, -4))
+    ) {
+      return index.get(exactMarker) ?? { kind: 'absent' };
+    }
+    return matchReviewCommentPublicationMarkerV1(
+      rows.map((row) => ({ externalRef: row.id, body: row.body })),
+      exactMarker,
+    );
+  };
+}
+
 function matchRawCollectionMarker(rows: readonly RawCollectionRow[], exactMarker: string) {
-  return matchReviewCommentPublicationMarkerV1(
-    rows.map((row) => ({ externalRef: row.id, body: row.body })),
-    exactMarker,
-  );
+  return createRawCollectionMarkerMatcher(rows)(exactMarker);
 }
 
 async function readRawCollection(

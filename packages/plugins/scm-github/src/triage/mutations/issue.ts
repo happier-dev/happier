@@ -39,6 +39,7 @@ import {
   type GithubPublicationSettlementV1,
 } from './publicationSettlement.js';
 import {
+  publicationRestResponseRecord,
   type GithubMutationDependenciesV1,
   type GithubPullRequestReviewPublicationOutcomeV1,
 } from './pullRequest.js';
@@ -325,7 +326,15 @@ export async function publishGithubIssueComment(
   dependencies: GithubMutationDependenciesV1,
 ): Promise<GithubPullRequestReviewPublicationOutcomeV1> {
   const repositories = openResolver(dependencies);
-  const current = reduce(await readGithubIssue(input.localRef, input.route, repositories, dependencies));
+  const [currentRead, capability] = await Promise.all([
+    readGithubIssue(input.localRef, input.route, repositories, dependencies),
+    preflightGithubPublicationCapability({
+      localRef: input.localRef,
+      route: input.route,
+      operation: 'issueComment',
+    }, dependencies),
+  ]);
+  const current = reduce(currentRead);
   if (!current.ok) {
     return Object.freeze({ kind: 'rejected' as const, reason: 'admission_failed' as const, failure: current.failure });
   }
@@ -341,11 +350,6 @@ export async function publishGithubIssueComment(
       observation: current.observation,
     });
   }
-  const capability = await preflightGithubPublicationCapability({
-    localRef: input.localRef,
-    route: input.route,
-    operation: 'issueComment',
-  }, dependencies);
   if (!capability.ok) {
     return Object.freeze({
       kind: 'rejected' as const,
@@ -376,12 +380,15 @@ export async function publishGithubIssueComment(
   const marker = formatReviewCommentPublicationMarkerV1('entry', correlation.publicationCorrelationId);
   const reconcile = async (
     dispatchFailure?: TriageSourceFailureV1,
+    responseComment?: Readonly<{ providerId: string; body: string }>,
   ): Promise<GithubPullRequestReviewPublicationOutcomeV1> => {
-    const comments = await readGithubIssueCommentPublicationRecords({
-      route: input.route,
-      number: input.localRef.entryId,
-      repositoryId: readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope),
-    }, dependencies);
+    const comments = responseComment !== undefined
+      ? Object.freeze({ comments: [responseComment], failure: null, incomplete: false })
+      : await readGithubIssueCommentPublicationRecords({
+        route: input.route,
+        number: input.localRef.entryId,
+        repositoryId: readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope),
+      }, dependencies);
     const matched = comments.failure === null && !comments.incomplete
       ? matchReviewCommentPublicationMarkerV1(
         comments.comments.map((comment) => ({ externalRef: comment.providerId, body: comment.body })),
@@ -408,12 +415,14 @@ export async function publishGithubIssueComment(
         verdict: { kind: 'notRequested' },
       },
     );
-    const settlementFailure = await recordGithubPublicationSettlement(
-      input.settlePublicationDispatch,
-      claim,
-      publication,
-    );
-    const confirmed = await confirm(input.localRef, input.route, repositories, dependencies);
+    const [settlementFailure, confirmed] = await Promise.all([
+      recordGithubPublicationSettlement(
+        input.settlePublicationDispatch,
+        claim,
+        publication,
+      ),
+      confirm(input.localRef, input.route, repositories, dependencies),
+    ]);
     return Object.freeze({
       kind: 'settled' as const,
       publication,
@@ -463,10 +472,11 @@ export async function publishGithubIssueComment(
     body: { body: `${entry.body}\n\n${marker}` },
   });
   if (!written.ok) return await reconcile(written.failure);
-  const failure = !isGithubSuccessStatus(written.response.status)
-    ? toTriageFailure(classifyGithubResponseFailure(written.response, dependencies.now()))
-    : undefined;
-  if (failure !== undefined && !isGithubWriteResponseAmbiguous(written.response)) {
+  if (isGithubSuccessStatus(written.response.status)) {
+    return await reconcile(undefined, publicationRestResponseRecord(written.response, marker));
+  }
+  const failure = toTriageFailure(classifyGithubResponseFailure(written.response, dependencies.now()));
+  if (!isGithubWriteResponseAmbiguous(written.response)) {
     return await rejectedPublication(failure);
   }
   return await reconcile(failure);

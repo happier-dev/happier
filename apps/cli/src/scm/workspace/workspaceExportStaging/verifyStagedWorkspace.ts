@@ -6,6 +6,7 @@ import { z } from 'zod/mini';
 
 import type { WorkspaceManifest } from '@happier-dev/protocol';
 import type { ScmBackendRegistry } from '@/scm/registry';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 
 import { compareWorkspaceManifests, type WorkspaceManifestComparison } from '../workspaceExportPackaging/compareWorkspaceManifests';
 import { hashWorkspaceFile } from '../workspaceExportPackaging/hashWorkspaceFile';
@@ -93,11 +94,13 @@ export async function verifyStagedWorkspace(params: Readonly<{
         previousManifest: params.expectedManifest,
         nextManifest: actualManifest,
     });
-    const blobFailureCandidates = await Promise.all(
-        [...new Set(params.expectedBlobDigests)].map(async (digest) => await verifyStagedBlobDigest({
+    const blobFailureCandidates = await mapWithConcurrency(
+        [...new Set(params.expectedBlobDigests)],
+        16,
+        async (digest) => await verifyStagedBlobDigest({
             blobsDirectory: params.blobsDirectory,
             digest: workspaceManifestDigestSchema.parse(digest),
-        })),
+        }),
     );
     const blobFailures = blobFailureCandidates.filter((failure): failure is StagedWorkspaceBlobFailure => failure !== null);
 

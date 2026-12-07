@@ -357,7 +357,38 @@ function publicationResponseRecord(body: unknown, marker: string | null): Readon
   return matched.kind === 'unique' ? { providerId: id, body: row.body } : undefined;
 }
 
-function publicationRestResponseRecord(response: GithubApiResponseV1, marker: string | null) {
+const GITHUB_PUBLICATION_MARKER_PATTERN = /<!-- happier-review-(?:comment|verdict):v1:[A-Za-z0-9_-]{43} -->/gu;
+
+/** Single-pass O(M) marker index for batch review publication reconciliation (replaces O(E * M) rescans). */
+export function createGithubPublicationMarkerMatcher(
+  records: readonly Readonly<{ providerId: string; body: string }>[],
+): (marker: string) => Readonly<{ kind: 'absent' } | { kind: 'unique'; externalRef: string } | { kind: 'duplicate' }> {
+  const index = new Map<string, { externalRef: string; count: number; lastRowIndex: number }>();
+  for (let rowIndex = 0; rowIndex < records.length; rowIndex += 1) {
+    const record = records[rowIndex]!;
+    const body = record.body;
+    if (!body.includes('<!-- happier-review-')) continue;
+    GITHUB_PUBLICATION_MARKER_PATTERN.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = GITHUB_PUBLICATION_MARKER_PATTERN.exec(body)) !== null) {
+      const marker = match[0];
+      const existing = index.get(marker);
+      if (existing === undefined) {
+        index.set(marker, { externalRef: record.providerId, count: 1, lastRowIndex: rowIndex });
+      } else if (existing.lastRowIndex !== rowIndex) {
+        existing.count += 1;
+        existing.lastRowIndex = rowIndex;
+      }
+    }
+  }
+  return (marker: string) => {
+    const entry = index.get(marker);
+    if (entry === undefined) return { kind: 'absent' };
+    return entry.count === 1 ? { kind: 'unique', externalRef: entry.externalRef } : { kind: 'duplicate' };
+  };
+}
+
+export function publicationRestResponseRecord(response: GithubApiResponseV1, marker: string | null) {
   try {
     return publicationResponseRecord(decodeGithubJsonResponse(response), marker);
   } catch {
@@ -523,6 +554,7 @@ export async function publishGithubPullRequestReview(
         || (instruction === 'held' && claim.priorResult?.entries[index] === undefined),
     );
     const canUseResponseShortcut = responseReview !== undefined && !hasUnconfirmedPriorEntries;
+    const repositoryId = readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope);
     const [reviewRead, confirmedComments] = await Promise.all([
       canUseResponseShortcut ? { reviews: [responseReview], failure: null, incomplete: false }
       : verdictMarker === null && summaryEntries.length === 0
@@ -530,16 +562,22 @@ export async function publishGithubPullRequestReview(
       : readGithubPullRequestReviewPublicationRecords({
         route: input.route,
         number: input.localRef.entryId,
-        repositoryId: readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope),
+        repositoryId,
       }, dependencies),
       (canUseResponseShortcut ? comments.length === 0 : entryMarkers.length === 0)
       ? Object.freeze({ comments: [], failure: null, incomplete: false })
       : readGithubPullRequestReviewCommentRecords({
         route: input.route,
         number: input.localRef.entryId,
-        repositoryId: readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope),
+        repositoryId,
       }, dependencies),
     ]);
+    const matchComment = confirmedComments.failure === null && !confirmedComments.incomplete
+      ? createGithubPublicationMarkerMatcher(confirmedComments.comments)
+      : null;
+    const matchReview = reviewRead.failure === null && !reviewRead.incomplete
+      ? createGithubPublicationMarkerMatcher(reviewRead.reviews)
+      : null;
     const publication = validateReviewCommentPublicationResultAgainstPlanV1(
       input.publicationPlan,
       claim,
@@ -553,23 +591,11 @@ export async function publishGithubPullRequestReview(
             return prior;
           }
           const marker = entryMarkers[index]!.marker;
-          const comment = confirmedComments.failure === null && !confirmedComments.incomplete
-            ? matchReviewCommentPublicationMarkerV1(
-              confirmedComments.comments.map((candidate) => ({
-                externalRef: candidate.providerId,
-                body: candidate.body,
-              })),
-              marker,
-            )
+          const comment = matchComment !== null
+            ? matchComment(marker)
             : { kind: 'absent' as const };
-          const review = reviewRead.failure === null && !reviewRead.incomplete
-            ? matchReviewCommentPublicationMarkerV1(
-              reviewRead.reviews.map((candidate) => ({
-                externalRef: candidate.providerId,
-                body: candidate.body,
-              })),
-              marker,
-            )
+          const review = matchReview !== null
+            ? matchReview(marker)
             : { kind: 'absent' as const };
           const refs = [comment, review].flatMap((match) => match.kind === 'unique'
             ? [match.externalRef]
@@ -595,14 +621,8 @@ export async function publishGithubPullRequestReview(
             if ((instruction === 'confirmed' || instruction === 'held') && prior !== null) {
               return prior;
             }
-            const review = reviewRead.failure === null && !reviewRead.incomplete
-              ? matchReviewCommentPublicationMarkerV1(
-                reviewRead.reviews.map((candidate) => ({
-                  externalRef: candidate.providerId,
-                  body: candidate.body,
-                })),
-                verdictMarker!,
-              )
+            const review = matchReview !== null
+              ? matchReview(verdictMarker!)
               : { kind: 'absent' as const };
             return Object.freeze({
               publicationCorrelationId: claim.verdict.publicationCorrelationId,

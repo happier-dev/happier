@@ -1,13 +1,20 @@
+import { join, resolve } from 'node:path';
 import { compareTurnChangeSetChronology } from '@happier-dev/protocol/sessions/changes/mergeTurnChangeSets';
 import { extractCanonicalDiffFiles, readTurnChangeToolMetadata } from '@happier-dev/protocol/sessions/messages/canonicalTurnDiffTool';
 import { TurnChangeSetSchema } from '@happier-dev/protocol/sessions/changes/schemas';
+import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { TurnChangeSet } from '@happier-dev/protocol';
 import { decodeTranscriptBody } from '@/session/services/transcript/transcriptBodyDecoder';
-import { parseRepositoryCheckpointRef } from './refs';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
+import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
+import { encodeRepositoryCheckpointScope, parseRepositoryCheckpointRef } from './refs';
 import { runGitCheckpointCommand } from './gitCheckpointCommands';
-import { readRepositoryCheckpointInitialEvidence, readRepositoryCheckpointTurnEvidence,
+import { readRepositoryCheckpointInitialEvidence,
     retainRepositoryCheckpointInitialEvidence, retainRepositoryCheckpointTurnEvidence } from './sessionEvidence';
 import type { ReadRepositoryCheckpointTranscriptPage, RepositoryCheckpointTranscriptPage, RepositoryCheckpointTranscriptEvidence } from './readRepositoryCheckpointTranscriptPage';
+
+const StoredTurnChangeSetSchema = createStoredReadSchema(TurnChangeSetSchema);
+const RECOVERY_TURN_CONCURRENCY = 16;
 
 /** Keep transcript parsing at its owner before evidence crosses into a folder member's process. */
 export function projectRepositoryCheckpointTranscriptPage(input: Readonly<{
@@ -87,15 +94,30 @@ export async function recoverRepositoryCheckpointEvidence(input: Readonly<{
         afterSeq = page.nextAfterSeq;
     }
     const ordered = [...turns.values()].sort(compareTurnChangeSetChronology);
-    for (const turn of ordered) {
-        const existing = await readRepositoryCheckpointTurnEvidence({ cwd: input.cwd, scopeId: input.scopeId, turnId: turn.turnId });
+    // Resolve the repository's checkpoint-evidence directory once instead of spawning
+    // `git rev-parse --git-path` 2*N + 1 times across every turn read/write and initial read.
+    const evidenceRootResult = await runGitCheckpointCommand({ cwd: input.cwd, args: ['rev-parse', '--git-path', 'happier/checkpoint-evidence'] });
+    if (!evidenceRootResult.success || !evidenceRootResult.stdout.trim()) {
+        throw new Error(evidenceRootResult.stderr || 'Checkpoint evidence directory is unavailable');
+    }
+    const evidenceRoot = resolve(input.cwd, evidenceRootResult.stdout.trim());
+    const turnsDirectory = join(evidenceRoot, encodeRepositoryCheckpointScope(input.scopeId), 'turns');
+    const source = currentWorkspaceSource();
+    await mapWithConcurrency(ordered, RECOVERY_TURN_CONCURRENCY, async (turn) => {
+        let existing: TurnChangeSet | null = null;
+        try {
+            const bytes = await source.readFile(join(turnsDirectory, `${encodeRepositoryCheckpointScope(turn.turnId)}.json`));
+            existing = StoredTurnChangeSetSchema.parse(JSON.parse(bytes.toString('utf8')));
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
         const checkpointFiles = existing?.files.filter((file) => file.source === 'scm_checkpoint') ?? [];
-        await retainRepositoryCheckpointTurnEvidence({ cwd: input.cwd, scopeId: input.scopeId,
+        await retainRepositoryCheckpointTurnEvidence({ cwd: input.cwd, scopeId: input.scopeId, evidenceRoot,
             turnChangeSet: { ...turn, files: [...(checkpointFiles.length ? checkpointFiles : turn.files.filter((file) => file.source === 'scm_checkpoint')),
                 ...turn.files.filter((file) => file.source !== 'scm_checkpoint')],
                 ...(existing?.repositoryCheckpoint ? { repositoryCheckpoint: existing.repositoryCheckpoint } : {}) } });
-    }
-    const initial = await readRepositoryCheckpointInitialEvidence(input);
+    });
+    const initial = await readRepositoryCheckpointInitialEvidence({ ...input, evidenceRoot });
     if (initial && !(initial.state === 'unavailable' && initial.recoverable)) return;
     const first = ordered[0];
     const receipt = first?.repositoryCheckpoint?.receipts.find((item) => item.id === 'checkpoint.captured' && item.phase === 'message-start' && item.ref && item.commitSha && item.treeSha);
@@ -103,9 +125,11 @@ export async function recoverRepositoryCheckpointEvidence(input: Readonly<{
     const checkpointRef = parseRepositoryCheckpointRef({ scopeId: input.scopeId, ref: receipt.ref });
     if (!checkpointRef || checkpointRef.phase !== 'message-start'
         || !earliestUserPrompt?.localId || checkpointRef.checkpointId !== earliestUserPrompt.localId) return;
-    const commit = await runGitCheckpointCommand({ cwd: input.cwd, args: ['rev-parse', '--verify', `${receipt.ref}^{commit}`] });
-    const tree = await runGitCheckpointCommand({ cwd: input.cwd, args: ['rev-parse', '--verify', `${receipt.ref}^{tree}`] });
+    const [commit, tree] = await Promise.all([
+        runGitCheckpointCommand({ cwd: input.cwd, args: ['rev-parse', '--verify', `${receipt.ref}^{commit}`] }),
+        runGitCheckpointCommand({ cwd: input.cwd, args: ['rev-parse', '--verify', `${receipt.ref}^{tree}`] }),
+    ]);
     if (!commit.success || !tree.success || commit.stdout.trim() !== receipt.commitSha || tree.stdout.trim() !== receipt.treeSha) return;
-    await retainRepositoryCheckpointInitialEvidence({ ...input, checkpointRef, recovered: true,
+    await retainRepositoryCheckpointInitialEvidence({ ...input, evidenceRoot, checkpointRef, recovered: true,
         captured: { success: true, checkpointRef, commitSha: receipt.commitSha, treeSha: receipt.treeSha, receipts: [] } });
 }

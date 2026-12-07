@@ -33,7 +33,7 @@ import { artifactResourceRoute } from '@/utils/url/resourceRoute';
 import { useReviewGroupSiblings } from '@/components/sessions/reviews/findings/useReviewGroupSiblings';
 import { useReviewRunsComments } from '@/components/sessions/reviews/findings/useReviewRunComments';
 import { resolveEffectiveReviewFindings } from '@/components/sessions/reviews/messages/resolveEffectiveReviewFindings';
-import { findCommentForFinding } from '@/components/sessions/reviews/findings/reviewFindingComment';
+import { parseHappierMetaEnvelope } from '@/components/sessions/transcript/structured/happierMetaEnvelope';
 import { REVIEW_SEVERITY_COLUMN_WIDTH_PX, ReviewSeveritySummary } from '@/components/sessions/reviews/findings/ReviewSeverity';
 import { ReviewWalkMeThroughButton, ReviewWalkthroughEntryHint } from '@/components/sessions/reviews/walkthrough/ReviewWalkthroughEntry';
 import {
@@ -126,9 +126,20 @@ export function ReviewFindingsMessageCard(props: ReviewFindingsMessageCardProps)
     return source ? <TranscriptReviewFindingsCard {...props} source={source} /> : <PageReviewFindingsCard {...props} />;
 }
 
+function retainNonReviewFollowUpMessage(previous: Message, next: Message): boolean {
+    if (previous.meta === next.meta) return true;
+    return parseHappierMetaEnvelope(previous.meta)?.kind !== 'review_follow_up.v1'
+        && parseHappierMetaEnvelope(next.meta)?.kind !== 'review_follow_up.v1';
+}
+
+const REVIEW_FINDINGS_TRANSCRIPT_MESSAGES_OPTIONS = Object.freeze({
+    retain: retainNonReviewFollowUpMessage,
+});
+
 function TranscriptReviewFindingsCard(props: ReviewFindingsMessageCardProps & Readonly<{ source: SessionTranscriptSource }>) {
     const ids = props.source.useMessageIdsOldestFirst();
-    const sourceMessages = props.source.useMessagesByIds(ids);
+    // Finding state reads structured review_follow_up.v1 meta, never streamed agent text.
+    const sourceMessages = props.source.useMessagesByIds(ids, REVIEW_FINDINGS_TRANSCRIPT_MESSAGES_OPTIONS);
     const sessionMessages = React.useMemo(() => sourceMessages.filter((message): message is Message => message !== null), [sourceMessages]);
     const { viewerScope } = props.source.useAuthorship();
     const { binding } = useServerCredentialAccountScopeBinding(viewerScope?.serverId);
@@ -187,34 +198,47 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
     const commentSnapshots = useReviewRunsComments({ scope, sessionId, runIds: memberRunIds, reviewIdsByRunId, commentIdsByRunId, enabled: hasFindings, refresh: isPage });
     const allComments = React.useMemo(() => commentSnapshots.flatMap((snapshot) => snapshot.comments), [commentSnapshots]);
     const allPending = React.useMemo(() => Object.assign({}, ...commentSnapshots.map((snapshot) => snapshot.pending)) as Readonly<Record<string, ReviewTriageStatus>>, [commentSnapshots]);
-    const members = React.useMemo<readonly CardMember[]>(() => resultMembers.map((member) => {
-        const effective = resolveEffectiveReviewFindings({
-            runRef: member.runRef,
-            initialFindings: member.findings,
-            initialQuestions: member.questions,
-            messages: sessionMessages,
-        });
-        const commentByFindingId = new Map<string, ReviewCommentV1>();
-        for (const finding of effective.findings) {
-            const comment = findCommentForFinding(allComments, finding, member.runRef.runId);
-            if (comment) commentByFindingId.set(finding.id, comment);
+    const members = React.useMemo<readonly CardMember[]>(() => {
+        const commentsById = new Map<string, ReviewCommentV1>();
+        const topLevelByRunAndFinding = new Map<string, ReviewCommentV1>();
+        for (const comment of allComments) {
+            if (!commentsById.has(comment.id)) commentsById.set(comment.id, comment);
+            if (!comment.parentCommentId && comment.runId && comment.findingId) {
+                const key = `${comment.runId}\0${comment.findingId}`;
+                if (!topLevelByRunAndFinding.has(key)) topLevelByRunAndFinding.set(key, comment);
+            }
         }
-        return {
-            runId: member.runRef.runId,
-            backendId: member.runRef.backendId,
-            reviewerLabel: resolveExecutionRunBackendLabel(member.runRef.backendTarget ?? { kind: 'backend', backendId: member.runRef.backendId }) ?? member.runRef.backendId,
-            findings: effective.findings,
-            commentByFindingId,
-            originalByFindingId: effective.originalByFindingId,
-            threadsByFindingId: effective.threadsByFindingId,
-            threadRefsByFindingId: effective.threadRefsByFindingId,
-            sessionId,
-            questions: effective.questions,
-            assumptions: member.assumptions,
-            normalized: member,
-            followUp: resolveReviewFollowUpAvailability(member.runRef),
-        };
-    }), [allComments, resultMembers, sessionId, sessionMessages]);
+        return resultMembers.map((member) => {
+            const effective = resolveEffectiveReviewFindings({
+                runRef: member.runRef,
+                initialFindings: member.findings,
+                initialQuestions: member.questions,
+                messages: sessionMessages,
+            });
+            const commentByFindingId = new Map<string, ReviewCommentV1>();
+            for (const finding of effective.findings) {
+                const comment = (finding.comment ? commentsById.get(finding.comment.id) : undefined)
+                    ?? topLevelByRunAndFinding.get(`${member.runRef.runId}\0${finding.id}`)
+                    ?? null;
+                if (comment) commentByFindingId.set(finding.id, comment);
+            }
+            return {
+                runId: member.runRef.runId,
+                backendId: member.runRef.backendId,
+                reviewerLabel: resolveExecutionRunBackendLabel(member.runRef.backendTarget ?? { kind: 'backend', backendId: member.runRef.backendId }) ?? member.runRef.backendId,
+                findings: effective.findings,
+                commentByFindingId,
+                originalByFindingId: effective.originalByFindingId,
+                threadsByFindingId: effective.threadsByFindingId,
+                threadRefsByFindingId: effective.threadRefsByFindingId,
+                sessionId,
+                questions: effective.questions,
+                assumptions: member.assumptions,
+                normalized: member,
+                followUp: resolveReviewFollowUpAvailability(member.runRef),
+            };
+        });
+    }, [allComments, resultMembers, sessionId, sessionMessages]);
     const reviewerCount = members.length + waitingSiblings.length;
     const multiReviewer = reviewerCount > 1;
     const onDecideComment = React.useCallback((source: ReviewFindingDecisionTarget, decision: ReviewFindingDecision) => {

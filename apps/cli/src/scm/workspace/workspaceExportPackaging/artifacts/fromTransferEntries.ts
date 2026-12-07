@@ -1,3 +1,4 @@
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 
 import type { WorkspaceManifest } from '@happier-dev/protocol';
@@ -124,11 +125,16 @@ export async function buildWorkspaceExportArtifactsWithSourcePathBlobProviderFro
     const blobSourceDisposersByDigest = new Map<string, () => Promise<void> | void>();
     const disposedDigests = new Set<string>();
 
-    for (const entry of params.entries) {
-        const manifestEntryWithSourcePath = await buildWorkspaceExportManifestEntryWithSourcePath({
+    const builtEntries = await mapWithConcurrency(
+        params.entries,
+        16,
+        async (entry) => await buildWorkspaceExportManifestEntryWithSourcePath({
             entry,
             shouldIgnoreAccessError: params.shouldIgnoreAccessError,
-        });
+        }),
+    );
+
+    for (const manifestEntryWithSourcePath of builtEntries) {
         if (!manifestEntryWithSourcePath) {
             continue;
         }
