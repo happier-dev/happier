@@ -34,6 +34,18 @@ describe('DeepSec native Provider constraints', () => {
     expect(launch.environment).toMatchObject({ ANTHROPIC_AUTH_TOKEN: 'host-token', OPENAI_API_KEY: '', CLAUDE_CONFIG_DIR: '/host/claude' });
   });
 
+  it('hands DeepSec only the admitted Claude origin and key when the ambient environment names another origin and key', () => {
+    const launch = readDeepSecProviderLaunch({ connectionId: 'selected', model: { id: 'selected', name: 'Selected' },
+      upstream: { protocol: 'anthropic', normalizedUrl: 'http://127.0.0.1:18701', credential: 'apiKey' },
+      materialization: { v: 1, kind: 'spawnEnv' },
+    }, { values: { ANTHROPIC_AUTH_TOKEN: 'admitted-dummy-key', ANTHROPIC_BASE_URL: 'http://127.0.0.1:18702',
+      ANTHROPIC_CUSTOM_HEADERS: '', OPENAI_API_KEY: 'user-dummy-key', OPENAI_BASE_URL: 'http://127.0.0.1:18702/v1',
+      AI_GATEWAY_API_KEY: 'user-dummy-key' }, unset: [] });
+    expect(launch.environment).toMatchObject({ ANTHROPIC_AUTH_TOKEN: 'admitted-dummy-key', ANTHROPIC_BASE_URL: 'http://127.0.0.1:18701',
+      OPENAI_API_KEY: '', OPENAI_BASE_URL: '', AI_GATEWAY_API_KEY: '' });
+    expect(JSON.stringify(launch.environment)).not.toMatch(/user-dummy-key|18702/u);
+  });
+
   it.each([
     undefined,
     { AI_GATEWAY_API_KEY: 'fixture-gateway' },

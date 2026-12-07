@@ -418,6 +418,32 @@ describe('Codex provider-binding adapter V1', () => {
     }
   });
 
+  it('selects only the admitted origin and key when the user environment names another origin and key', async () => {
+    const input = materializeInput();
+    const admittedUrl = 'http://127.0.0.1:18701/v1';
+    const userUrl = 'http://127.0.0.1:18702/v1';
+    const output = await CODEX_PROVIDER_BINDING_ADAPTER_V1.materialize({ ...input,
+      binding: { ...input.binding, endpoint: { ...input.binding.endpoint, normalizedUrl: admittedUrl },
+        runtimeCredentialTransport: bearerTransport },
+      credential: { kind: 'apiKey', transport: bearerTransport, value: 'admitted-dummy-key' },
+    });
+    if (output.kind !== 'engineConfig') throw new Error('Expected engine config');
+    const userEnv: Record<string, string> = { OPENAI_API_KEY: 'user-dummy-key', CODEX_API_KEY: 'user-dummy-key',
+      OPENAI_BASE_URL: userUrl };
+    for (const row of output.env) {
+      if (row.value === null) delete userEnv[row.name]; else userEnv[row.name] = row.value;
+    }
+    userEnv[CODEX_NATIVE_UPSTREAM_CONFIG_ENV] = JSON.stringify(output.engineConfig);
+    // Native -c overrides sit above the user's config.toml, so the argv is the whole route.
+    const overrides = codexNativeUpstreamConfigOverrides(userEnv).join('\n');
+    expect(overrides).toContain(`base_url=${JSON.stringify(admittedUrl)}`);
+    expect(overrides).toContain(`model_provider="${output.engineConfig.modelProvider}"`);
+    expect(overrides).not.toContain(userUrl);
+    expect(userEnv.HAPPIER_CODEX_PROVIDER_API_KEY).toBe('admitted-dummy-key');
+    expect(userEnv.OPENAI_API_KEY).toBeUndefined();
+    expect(userEnv.CODEX_API_KEY).toBeUndefined();
+  });
+
   it('keeps caller-controlled OpenAI-auth and WebSocket fields unrepresentable', async () => {
     expect(CODEX_PROVIDER_BINDING_ENGINE_CONFIG_FIELDS_V1).toEqual([
       'name',

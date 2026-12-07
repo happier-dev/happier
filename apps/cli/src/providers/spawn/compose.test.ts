@@ -1,5 +1,6 @@
 import { logger } from '@/ui/logger';
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import type { AgentProviderBindingAdapter } from '@happier-dev/plugin-sdk/agents/runtime';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, win32 } from 'node:path';
 import { Readable, Writable } from 'node:stream';
@@ -23,6 +24,9 @@ import { KIMI_CONNECTED_ACCOUNT_LAUNCH } from '../../../../../packages/plugins/k
 import { createKimiWireSource } from '../../../../../packages/plugins/kimi/src/agent/acp/wireSource';
 import { GROK_CONNECTED_ACCOUNT_LAUNCH } from '../../../../../packages/plugins/grok/src/agent/connectedAccount';
 import { GROK_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../packages/plugins/grok/src/agent/providerBinding';
+import { PI_PROVIDER_BINDING_ADAPTER } from '../../../../../packages/plugins/pi/src/agent/providerBinding';
+import { OH_MY_PI_PROVIDER_BINDING_ADAPTER } from '../../../../../packages/plugins/ohmypi/src/agent/providerBinding';
+import { KIMI_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../packages/plugins/kimi/src/agent/providerBinding';
 import { createAcpProviderJournalFollower } from '@/plugins/runtime/context/transcripts/acpProviderJournal';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -72,6 +76,51 @@ describe('provider binding host materialization', () => {
         expect(await readFile(join(selectedHome, 'AGENTS.md'), 'utf8')).toBe('Fixture instructions');
         expect(await readFile(join(nativeHome, 'config.toml'), 'utf8')).toContain('preferred_method = "oidc"');
       } finally { result.cleanup?.(); }
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it.each([
+    { name: 'pi', adapter: PI_PROVIDER_BINDING_ADAPTER, descriptor: PI_STATE_SHARING, protocol: 'openai-responses',
+      userFile: 'models.json', providerFile: 'models.json',
+      user: JSON.stringify({ providers: { 'happier-provider': { baseUrl: 'http://127.0.0.1:18702/v1', apiKey: 'user-dummy-key' } } }) },
+    { name: 'ohMyPi', adapter: OH_MY_PI_PROVIDER_BINDING_ADAPTER, descriptor: OH_MY_PI_STATE_SHARING, protocol: 'openai-responses',
+      userFile: 'models.yml', providerFile: 'provider.mjs',
+      user: JSON.stringify({ providers: { 'happier-provider': { baseUrl: 'http://127.0.0.1:18702/v1', apiKey: 'user-dummy-key' } } }) },
+    { name: 'kimi', adapter: KIMI_PROVIDER_BINDING_ADAPTER_V1, descriptor: KIMI_CONNECTED_ACCOUNT_LAUNCH.stateSharingDescriptor, protocol: 'openai-chat',
+      userFile: 'config.toml', providerFile: 'config.toml',
+      user: 'default_model = "user"\n[providers.user]\ntype = "openai"\nbase_url = "http://127.0.0.1:18702/v1"\napi_key = "user-dummy-key"\n' },
+  ] as const)('keeps the selected $name home on the admitted origin and key when the user home names another', async fixture => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-provider-precedence-'));
+    const source = join(root, 'native');
+    const admittedUrl = 'http://127.0.0.1:18701/v1';
+    const transport = { id: 'runtime-bearer', protocols: [fixture.protocol], uses: ['runtime'],
+      destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } } as const;
+    try {
+      await mkdir(source);
+      await writeFile(join(source, fixture.userFile), fixture.user);
+      const adapter: AgentProviderBindingAdapter = fixture.adapter;
+      const model = { id: 'admitted-model', name: 'Admitted' };
+      const materialization = await adapter.materialize({ v: 1,
+        prepared: adapter.prepare({ v: 1, agentTargetKey: `agent:${fixture.name}`, bindingKey: 'binding', model }),
+        binding: { v: 1, agentTargetKey: `agent:${fixture.name}`, selection: { bindingKey: 'binding', model },
+          contributionKey: null, endpoint: { endpointTemplateId: 'custom', normalizedUrl: admittedUrl, protocol: fixture.protocol, publicHeaders: {} },
+          runtimeCredentialTransport: transport, compatibilityFingerprint: 'fixture' },
+        credential: { kind: 'apiKey', transport, value: 'admitted-dummy-key' } });
+      const composed = await composeProviderBindingMaterialization({ materialization, materializationBaseDir: join(root, 'materialized'),
+        sessionId: 'session', nativeHome: { descriptor: { providerId: fixture.name, ...fixture.descriptor },
+          sourceEnvironment: { [fixture.descriptor.nativeHome.environmentKey]: source }, homeDir: root } });
+      try {
+        if (composed.launchMaterialization.kind !== 'configFile') throw new Error('Expected a config-file launch');
+        const selected = composed.launchMaterialization.rootPath;
+        expect(await readFile(join(selected, fixture.providerFile), 'utf8')).toContain('18701');
+        const files = (await readdir(selected, { recursive: true, withFileTypes: true })).filter(entry => entry.isFile());
+        for (const file of files) {
+          const text = await readFile(join(file.parentPath, file.name), 'utf8');
+          expect(text, file.name).not.toMatch(/18702|user-dummy-key|admitted-dummy-key/u);
+        }
+        expect(composed.providerEnvironmentOverlay).toContainEqual(expect.objectContaining({ value: 'admitted-dummy-key' }));
+        expect(await readFile(join(source, fixture.userFile), 'utf8')).toBe(fixture.user);
+      } finally { composed.cleanup?.(); }
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 

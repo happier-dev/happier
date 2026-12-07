@@ -13,6 +13,7 @@ import type {
 import { PLUGIN_MANIFEST } from '../../manifest.js';
 import { OPENCODE_CONFIG_CONTENT_ENV_KEY, OPENCODE_PROVIDER_BINDING_ADAPTER_V1, OPENCODE_PROVIDER_OWNED_ENV_KEYS } from './adapter.js';
 import { OPEN_CODE_CONNECTED_ACCOUNT_SERVICE_IDS } from '../auth/services/purposes.js';
+import { buildOpenCodeManagedLaunchEnvironment } from '../runtime/server/spawnSpec.js';
 
 const connectionId = ProviderConnectionIdSchema.parse('pc_openrouter_work');
 
@@ -359,6 +360,35 @@ describe('OpenCode provider-binding adapter V1', () => {
         },
       },
     });
+  });
+
+  it('launches only the admitted origin and key when the user environment names another origin and key', async () => {
+    const base = materializeInput();
+    const admittedUrl = 'http://127.0.0.1:18701/v1';
+    const output = await OPENCODE_PROVIDER_BINDING_ADAPTER_V1.materialize(materializeInput({
+      binding: { ...base.binding, endpoint: { ...base.binding.endpoint, normalizedUrl: admittedUrl },
+        runtimeCredentialTransport: bearerTransport },
+      credential: { kind: 'apiKey', transport: bearerTransport, value: 'admitted-dummy-key' },
+    }));
+    if (output.kind !== 'spawnEnv') throw new Error('Expected OpenCode environment materialization');
+    // The ambient user environment carries a competing key, config file and data root.
+    const userEnv: Record<string, string> = { OPENAI_API_KEY: 'user-dummy-key', OPENCODE_CONFIG: '/user/other-opencode.json',
+      OPENCODE_CONFIG_DIR: '/user/other-config', OPENAI_BASE_URL: 'http://127.0.0.1:18702/v1' };
+    for (const row of output.env) {
+      if (row.value === null) delete userEnv[row.name]; else userEnv[row.name] = row.value;
+    }
+    const launch = buildOpenCodeManagedLaunchEnvironment(userEnv, 'default');
+    const bindingKey = base.prepared.adapterBindingKey!;
+    const config = JSON.parse(launch.OPENCODE_CONFIG_CONTENT!) as { enabled_providers: string[]; model: string;
+      provider: Record<string, { options: { baseURL: string; apiKey: string } }> };
+    // Inline config is the highest user-reachable layer; it enables and selects only the admitted route.
+    expect(config.enabled_providers).toEqual([bindingKey]);
+    expect(config.model).toBe(`${bindingKey}/vendor/model`);
+    expect(Object.keys(config.provider)).toEqual([bindingKey]);
+    expect(config.provider[bindingKey]!.options).toMatchObject({ baseURL: admittedUrl,
+      apiKey: '{env:HAPPIER_OPENCODE_PROVIDER_API_KEY}' });
+    expect(launch.HAPPIER_OPENCODE_PROVIDER_API_KEY).toBe('admitted-dummy-key');
+    expect(JSON.stringify(launch)).not.toMatch(/user-dummy-key|18702|other-opencode|other-config/u);
   });
 
   it.each(['raw', 'bearer'] as const)('refuses a custom %s Responses auth header before the native driver adds unwanted Authorization', async format => {

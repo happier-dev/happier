@@ -49,6 +49,35 @@ function materializeInput(adapter: AgentProviderBindingAdapter, protocol: 'opena
 }
 
 describe('registered Kilo Provider binding', () => {
+  it('selects only the admitted origin and key when the user environment names another origin and key', async () => {
+    const { activation, adapter } = await registeredAgent();
+    try {
+      const base = materializeInput(adapter);
+      const admittedUrl = 'http://127.0.0.1:18701/v1';
+      const result = await adapter.materialize({ ...base, binding: { ...base.binding,
+        endpoint: { ...base.binding.endpoint, normalizedUrl: admittedUrl, publicHeaders: {} } } });
+      if (result.kind !== 'spawnEnv') throw new Error('Expected Kilo environment materialization');
+      // The user's ambient environment carries competing keys, a saved auth store and a user config.
+      const launch: Record<string, string> = { OPENAI_API_KEY: 'user-dummy-key', ANTHROPIC_API_KEY: 'user-dummy-key',
+        CLAUDE_CODE_OAUTH_TOKEN: 'user-dummy-key', KILO_AUTH_CONTENT: JSON.stringify({ user: { key: 'user-dummy-key' } }),
+        KILO_CONFIG_CONTENT: JSON.stringify({ provider: { user: { options: { baseURL: 'http://127.0.0.1:18702/v1' } } }, model: 'user/x' }) };
+      for (const row of result.env) {
+        if (row.value === null) delete launch[row.name]; else launch[row.name] = row.value;
+      }
+      const key = base.prepared.adapterBindingKey!;
+      // Inline config is the highest user-reachable layer; it enables and selects only the admitted route.
+      const config = JSON.parse(launch.KILO_CONFIG_CONTENT!) as { enabled_providers: string[]; model: string;
+        provider: Record<string, { options: { baseURL: string; apiKey: string } }> };
+      expect(config.enabled_providers).toEqual([key]);
+      expect(config.model).toBe(`${key}/vendor/model`);
+      expect(Object.keys(config.provider)).toEqual([key]);
+      expect(config.provider[key]!.options).toMatchObject({ baseURL: admittedUrl, apiKey: '{env:HAPPIER_KILO_PROVIDER_API_KEY}' });
+      expect(launch.HAPPIER_KILO_PROVIDER_API_KEY).toBe('selected-secret');
+      expect(launch.KILO_AUTH_CONTENT).toBe('{}');
+      expect(JSON.stringify(launch)).not.toMatch(/user-dummy-key|18702/u);
+    } finally { await activation.dispose(); }
+  });
+
   it.each([
     ['openai-chat', '@ai-sdk/openai-compatible'],
     ['openai-responses', '@ai-sdk/openai'],

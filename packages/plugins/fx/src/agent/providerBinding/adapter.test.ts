@@ -1,5 +1,5 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { mkdtemp } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -167,6 +167,33 @@ describe('registered FX Provider binding', () => {
         transport: { destination: transport.destination, uses: transport.uses, protocols: transport.protocols, id: transport.id },
       } })).toEqual(result);
     } finally { vi.unstubAllEnvs(); await activation.dispose(); }
+  });
+
+  it('keeps the Gateway selection and key admitted when the user FX home names another connection and key', async () => {
+    const activation = await createPluginTestkit({ manifest: FX_PLUGIN.manifest, module: { activate: FX_PLUGIN.activate } });
+    const source = await mkdtemp(join(tmpdir(), 'happier-fx-gateway-precedence-'));
+    let cleanup: (() => void) | null = null;
+    try {
+      const agent = activation.registration('agents', 'fx');
+      if (!agent?.providerBinding || !agent.connectedAccountLaunch?.stateSharingDescriptor) throw new Error('FX Provider binding missing');
+      const userSettings = { theme: 'dark', provider: 'userconn', models: { userconn: 'user-model' }, credential_source: 'user_key',
+        providers: { userconn: { protocol: 'openai-chat-completions', base_url: 'http://127.0.0.1:18702/v1',
+          auth: { type: 'bearer', env: 'USER_DUMMY_KEY' } } } };
+      await mkdir(join(source, '.fx'));
+      await writeFile(join(source, '.fx/settings.json'), JSON.stringify(userSettings));
+      const materialization = await agent.providerBinding.materialize(input(agent.providerBinding));
+      const composed = await composeProviderBindingMaterialization({ materialization, materializationBaseDir: join(source, 'materialized'),
+        nativeHome: { descriptor: { ...agent.connectedAccountLaunch.stateSharingDescriptor, providerId: 'fx' }, sourceEnvironment: { HOME: source }, homeDir: source } });
+      cleanup = composed.cleanup;
+      if (composed.launchMaterialization.kind !== 'configFile') throw new Error('Expected FX settings file');
+      // The user's connection stays defined but unselected: the Gateway driver, model and key source are admitted.
+      const merged = JSON.parse(await readFile(join(composed.launchMaterialization.rootPath, '.fx/settings.json'), 'utf8'));
+      expect(merged).toMatchObject({ theme: 'dark', provider: 'gateway', models: { gateway: 'anthropic/claude-sonnet-4.6' },
+        credential_source: 'ai_gateway_api_key' });
+      expect(merged.models).not.toHaveProperty('userconn');
+      const env = Object.fromEntries(composed.providerEnvironmentOverlay.map(row => [row.name, row.value]));
+      expect(env).toMatchObject({ AI_GATEWAY_API_KEY: 'selected-fixture-key', FX_PROVIDER: 'gateway', FX_GATEWAY_BASE_URL: null });
+    } finally { cleanup?.(); await rm(source, { recursive: true, force: true }); await activation.dispose(); }
   });
 
   it('refuses unsupported Provider endpoints and credentials instead of silently using Gateway', async () => {

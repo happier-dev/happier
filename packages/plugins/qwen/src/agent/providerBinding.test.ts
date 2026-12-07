@@ -3,6 +3,7 @@ import type { AgentProviderBindingAdapter, AgentProviderBindingMaterializeInput 
 import { describe, expect, it } from 'vitest';
 
 import { PLUGIN_MANIFEST, activate } from '../manifest.js';
+import { QWEN_PROVIDER_SECRET_ENV_KEY, qwenProviderLaunchArgs } from './providerBinding.js';
 
 function input(adapter: AgentProviderBindingAdapter, protocol: 'openai-chat' | 'openai-responses' = 'openai-chat'): AgentProviderBindingMaterializeInput {
   const transport = { id: 'qwen-runtime-key', protocols: [protocol], uses: ['runtime'],
@@ -32,6 +33,32 @@ describe('registered Qwen Provider binding', () => {
           ...(wireApi ? { wireApi } : {}), generationConfig: { customHeaders: { 'X-Project': 'Happier' } } }] },
         security: { auth: { selectedType: 'openai' } }, model: { name: 'qwen-custom', baseUrl: 'https://provider.example/v1' } });
       expect(Object.fromEntries(result.env.map(row => [row.name, row.value]))).toEqual({ HAPPIER_QWEN_PROVIDER_API_KEY: 'fixture-selected-secret', QWEN_CODE_SYSTEM_SETTINGS_PATH: null });
+    } finally { await activation.dispose(); }
+  });
+
+  it('selects only the admitted origin and key even when the user environment names another origin and key', async () => {
+    const activation = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    try {
+      const adapter = activation.registration('agents', 'qwen')?.providerBinding;
+      if (!adapter) throw new Error('Qwen must register its Provider binding adapter');
+      const base = input(adapter);
+      const admittedUrl = 'http://127.0.0.1:18701/v1';
+      const result = await adapter.materialize({ ...base, binding: { ...base.binding,
+        endpoint: { ...base.binding.endpoint, normalizedUrl: admittedUrl, publicHeaders: {} } } });
+      if (result.kind !== 'configFile') throw new Error('Expected Qwen settings file');
+      const settings = JSON.parse(result.files[0]!.utf8);
+      // Qwen reads this file as its system settings layer; user settings and OPENAI_* env sit below it.
+      expect(settings.modelProviders.openai).toEqual([expect.objectContaining({ baseUrl: admittedUrl, envKey: QWEN_PROVIDER_SECRET_ENV_KEY })]);
+      expect(settings.model.baseUrl).toBe(admittedUrl);
+      expect(settings.security.auth.selectedType).toBe('openai');
+      expect(JSON.stringify(settings)).not.toMatch(/OPENAI_|18702|user-dummy-key/u);
+      const userEnv: Record<string, string> = { OPENAI_API_KEY: 'user-dummy-key', OPENAI_BASE_URL: 'http://127.0.0.1:18702/v1' };
+      for (const row of result.env) if (row.value !== null) userEnv[row.name] = row.value;
+      expect(userEnv[QWEN_PROVIDER_SECRET_ENV_KEY]).toBe('fixture-selected-secret');
+      expect(qwenProviderLaunchArgs({ connectionId: 'pc_qwen', model: base.binding.selection.model,
+        upstream: { protocol: 'openai-chat', normalizedUrl: admittedUrl, credential: 'apiKey' },
+        materialization: { v: 1, kind: 'configFile', rootPath: '/private/provider', relativePaths: ['settings.json'] } }))
+        .toEqual(['--auth-type', 'openai', '--model', 'qwen-custom']);
     } finally { await activation.dispose(); }
   });
 
