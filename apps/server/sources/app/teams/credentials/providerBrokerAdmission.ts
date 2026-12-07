@@ -305,27 +305,12 @@ async function authorizeTeamCredentialProviderModelCatalogUnreported(
         authenticatedBrokerAccountId: string;
         authority: SignedProviderBrokerModelRouteGrantV1;
         verifyAuthority: (authority: SignedProviderBrokerModelRouteGrantV1) => boolean;
-        resolveExecutionRunCurrentness?: TeamCredentialExecutionRunCurrentnessResolver;
     }> & (Readonly<{ expectedResourceRevision: number }> | Readonly<{ includeRequestPolicy: true }>),
 ): Promise<ModelCatalogAuthorization | Failure> {
     const authority = SignedProviderBrokerModelRouteGrantV1Schema.safeParse(input.authority);
     if (!authority.success || !input.verifyAuthority(authority.data)) return failure('invalid_request');
-    let executionRun: CurrentExecutionRun | undefined;
-    if (authority.data.payload.consumer.kind === 'execution_run') {
-        if (!input.resolveExecutionRunCurrentness) return failure('execution_run_authority_unavailable');
-        const current = await input.resolveExecutionRunCurrentness({
-            executionRunId: authority.data.payload.consumer.executionRunId,
-            requestingAccountId: authority.data.payload.initiator.accountId,
-            workerMachineId: authority.data.payload.initiator.machineId,
-            expectedOccurrenceId: authority.data.payload.executionRunOccurrenceId ?? null,
-        });
-        if (!current.ok) return current;
-        if (!authority.data.payload.executionRunOccurrenceId
-            || current.occurrenceId !== authority.data.payload.executionRunOccurrenceId) {
-            return closedFailure('operation_not_current', 'execution_run_occurrence_mismatch');
-        }
-        executionRun = current;
-    }
+    // A catalog read is metadata for an admitted job. The signed open already
+    // bound the Run occurrence; the Run owner is not asked again here.
     return await inReadSnapshot(async tx => {
         const grant = authority.data.payload;
         if (grant.target.custodianAccountId !== input.authenticatedBrokerAccountId) {
@@ -337,7 +322,7 @@ async function authorizeTeamCredentialProviderModelCatalogUnreported(
                 ? { expectedResourceRevision: input.expectedResourceRevision }
                 : { includeRequestPolicy: input.includeRequestPolicy }),
             generation: false,
-            executionRun: executionRun ?? null,
+            executionRun: null,
         });
         return job.ok ? { ok: true, ...(job.requestPolicySnapshot
             ? { requestPolicySnapshot: job.requestPolicySnapshot } : {}) } : job;
@@ -642,7 +627,6 @@ async function prepareBrokerOpenPlacement(
     tx: Tx,
     input: Pick<TeamCredentialProviderBrokerPreparedInput, 'initiatorPresence' | 'brokerPresence'>,
     authorized: BrokerOpenDurableAuthorization,
-    selectedPoolMachineId: string | null,
     poolEligibleMachineIds: ReadonlySet<string> | null,
 ): Promise<BrokerOpenPreparationResult> {
     const { request: parsedRequest, resource, pinnedMachineId } = authorized;
@@ -667,7 +651,6 @@ async function prepareBrokerOpenPlacement(
         pinnedMachineId,
         poolInitiator: { machineId: parsedRequest.initiatorMachineId, endpointId: initiatorEndpoint.endpointId },
         ...(poolEligibleMachineIds === null ? {} : { poolEligibleMachineIds }),
-        ...(selectedPoolMachineId === null ? {} : { expectedPoolMachineId: selectedPoolMachineId }),
     });
     if (!placement.ok) {
         return placement.error === 'broker_unavailable'
@@ -966,7 +949,7 @@ async function openTeamCredentialProviderBrokerWithPrincipal(
     } catch {
         return brokerUnavailable('presence_read_failed');
     }
-    const initial = await prepareBrokerOpenPlacement(db, initialPresence, preauthorized.authorization, null, null);
+    const initial = await prepareBrokerOpenPlacement(db, initialPresence, preauthorized.authorization, null);
     if (isFailure(initial)) return initial;
 
     let selectedPoolMachineId: string | null = initial.broker?.machineId ?? null;
@@ -995,7 +978,7 @@ async function openTeamCredentialProviderBrokerWithPrincipal(
         if (!eligibility) return brokerUnavailable('eligibility_read_failed');
         poolEligibleMachineIds = eligibility.eligibleMachineIds;
         const selected = await prepareBrokerOpenPlacement(
-            db, initialPresence, preauthorized.authorization, null, poolEligibleMachineIds,
+            db, initialPresence, preauthorized.authorization, poolEligibleMachineIds,
         );
         if (isFailure(selected)) return selected;
         const changed = preparationChangeFailure(initial, selected);
@@ -1019,22 +1002,11 @@ async function openTeamCredentialProviderBrokerWithPrincipal(
         return unavailableBrokerOpen('provider_catalog_unavailable');
     }
 
-    const [finalRun, currentPresence] = await Promise.all([
-        resolveOpenExecutionRunCurrentness(input, parsed.data),
-        input.readCurrentPresence({
-            initiatorAccountId: preProjection.initiatorEndpoint.custodianAccountId,
-            initiatorMachineId: parsed.data.initiatorMachineId,
-            brokerAccountId: preProjection.resource.custodianAccountId,
-            brokerMachineIds: [selectedPoolMachineId],
-        }).catch(() => null),
-    ]);
-    if (finalRun !== null && !finalRun.ok) return finalRun;
-    if (finalRun !== null && (finalRun.occurrenceId !== preProjection.executionRunOccurrenceId
-        || finalRun.parentSessionId !== preProjection.sessionId)) {
-        return closedFailure('operation_not_current', 'execution_run_occurrence_mismatch');
-    }
-    if (!currentPresence) return brokerUnavailable('presence_read_failed');
+    // The open was admitted once (preauthorization, including the Run owner's
+    // answer) and placed once above; placement is not decided again here.
     return await inTx(async tx => {
+        // A foreign custodian's withdrawal or erasure cannot interleave with
+        // the final reads (d3be34a6746).
         const audience = await readSessionAccountCursorAudienceInTx(tx,
             preProjection.sessionId ? [preProjection.sessionId] : [],
             [input.actorAccountId, preProjection.resource.custodianAccountId],
@@ -1050,21 +1022,14 @@ async function openTeamCredentialProviderBrokerWithPrincipal(
             accountId: input.actorAccountId, machineId: parsed.data.initiatorMachineId, sessionId: preProjection.sessionId,
         });
         if (!initiatorEndpoint) return brokerUnavailable('initiator_endpoint_missing');
-        const current = await prepareBrokerOpenPlacement(
-            tx, currentPresence, { ...preauthorized.authorization, initiatorEndpoint },
-            selectedPoolMachineId, poolEligibleMachineIds,
-        );
-        if (isFailure(current)) return current;
-        const changed = preparationChangeFailure(preProjection, current);
-        if (changed) return changed;
-        const opened = finalizePreparedBrokerOpen(input, current, projectionResponse);
+        const opened = finalizePreparedBrokerOpen(input, preProjection, projectionResponse);
         if (!opened.ok) return opened;
         // The signed candidate is returned only if its admitted job survived
         // projection. This read checks liveness without traversing authority,
         // entitlement, binding, and qualification again.
         const job = await readActiveBrokerJobInTx(tx, {
-            grant: opened.authority.payload, expectedResourceRevision: current.resource.revision,
-            generation: false, executionRun: finalRun,
+            grant: opened.authority.payload, expectedResourceRevision: preProjection.resource.revision,
+            generation: false, executionRun: preauthorized.executionRun,
         });
         if (!job.ok) return job.refusalReason === 'broker_job_resource_moved'
             ? resourceChanged('prepared_resource_revision_changed') : job;
@@ -1187,10 +1152,14 @@ async function readActiveBrokerJobInTx(
 ): Promise<ActiveBrokerJob | Failure> {
     const { grant } = input;
     let sessionId: string | null;
-    if (grant.consumer.kind === 'execution_run') {
+    const run = input.executionRun;
+    if (grant.consumer.kind === 'execution_run' && run === null) {
+        // Metadata reads consume the signed occurrence; only model requests
+        // carry the Run owner's live turn witness.
+        if (input.generation) return failure('execution_run_authority_unavailable');
+        sessionId = null;
+    } else if (grant.consumer.kind === 'execution_run' && run !== null) {
         // The Run owner's own currentness, resolved before this transaction.
-        const run = input.executionRun;
-        if (run === null) return failure('execution_run_authority_unavailable');
         if (!grant.executionRunOccurrenceId || run.occurrenceId !== grant.executionRunOccurrenceId) {
             return closedFailure('operation_not_current', 'execution_run_occurrence_mismatch');
         }

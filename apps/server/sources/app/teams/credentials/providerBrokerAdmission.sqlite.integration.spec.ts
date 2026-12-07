@@ -402,16 +402,12 @@ async function createBrokerFixture(
         catalog: async (input: Readonly<{
             authority: SignedProviderBrokerModelRouteGrantV1;
             resource: FixtureResource;
-            resolveExecutionRunCurrentness?: OpenInput['resolveExecutionRunCurrentness'];
         }>) =>
             await authorizeTeamCredentialProviderModelCatalog({
                 authenticatedBrokerAccountId: custodian.id,
                 authority: input.authority,
                 expectedResourceRevision: input.resource.revision,
                 verifyAuthority: candidate => candidate.payload.grantId === input.authority.payload.grantId,
-                ...(input.resolveExecutionRunCurrentness
-                    ? { resolveExecutionRunCurrentness: input.resolveExecutionRunCurrentness }
-                    : {}),
             }),
     };
 }
@@ -990,7 +986,7 @@ describe('Team credential Provider broker admission', () => {
         // request does not re-read that source's health.
         expect(await fixture.catalog({ resource, authority: opened.authority }))
             .toEqual({ ok: true });
-        expect(await fixture.catalog({ resource, authority: runOpened.authority, resolveExecutionRunCurrentness: resolveRun }))
+        expect(await fixture.catalog({ resource, authority: runOpened.authority }))
             .toEqual({ ok: true });
         expect(await fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION }))
             .toMatchObject({ ok: false, reasonCode: 'connected_service_credential_reconnect_required' });
@@ -1323,6 +1319,48 @@ describe('Team credential Provider broker admission', () => {
         } } } });
         expect(await inTx(tx => readSessionTeamCredentialBindingInTx(tx, { sessionId: session.id,
             slot: { kind: 'provider_model' }, deliveryMode: 'brokered' }))).toMatchObject({ resourceRevision: resource.revision });
+    });
+
+    it('asks the Run owner once at open and never for catalog reads, and still ends the Run job when the share is withdrawn', async () => {
+        const fixture = await createBrokerFixture('run-single-owner-read');
+        const resource = await fixture.createResource('run-single-owner-read-connection');
+        const session = await fixture.createSession();
+        await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
+        const resolveRun = vi.fn<NonNullable<OpenInput['resolveExecutionRunCurrentness']>>(async () => ({
+            ok: true, parentSessionId: session.id, occurrenceId: 'single-read-occurrence',
+            intent: 'agent', runtimeState: 'active_turn', activeTurnId: 'single-read-turn',
+            teamCredentialProviderModel: { resourceId: resource.id, deliveryMode: 'brokered' },
+        }));
+        const runOpen = await fixture.open({ resource, consumer: { kind: 'execution_run', executionRunId: 'single-read-run' },
+            authentication: TEST_AUTHENTICATION, resolveExecutionRunCurrentness: resolveRun });
+        if (!runOpen.ok) throw new Error(runOpen.reasonCode);
+        // One Run-owner read admits the open.
+        expect(resolveRun).toHaveBeenCalledTimes(1);
+        // Catalog reads consume the signed job and never ask the Run owner again.
+        for (let index = 0; index < 3; index += 1) {
+            await expect(fixture.catalog({ authority: runOpen.authority, resource })).resolves.toEqual({ ok: true });
+        }
+        expect(resolveRun).toHaveBeenCalledTimes(1);
+        // A model request still reads the Run's live turn for per-turn accounting.
+        await expect(fixture.admit({ authority: runOpen.authority, resource, requestId: 'single-read-request', generation: true,
+            resolveExecutionRunCurrentness: resolveRun })).resolves.toMatchObject({ ok: true });
+        expect(resolveRun).toHaveBeenCalledTimes(2);
+
+        // Cross-person negative: the custodian withdraws the share from this member.
+        await expect(inTx(tx => setTeamCredentialAudienceInTx(tx, {
+            actorAccountId: fixture.custodian.id,
+            input: { resourceId: resource.id, expectedRevision: resource.revision, allMembersAllowedRoutes: null, groupGrants: [],
+                memberGrants: [] },
+            authentication: { authenticationAuthority: 'present_user', authenticationEvidence: [] },
+        }))).resolves.toMatchObject({ ok: true });
+        const withdrawn = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } });
+        await expect(fixture.catalog({ authority: runOpen.authority, resource: withdrawn }))
+            .resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+        await expect(fixture.admit({ authority: runOpen.authority, resource: withdrawn, requestId: 'after-withdrawal',
+            resolveExecutionRunCurrentness: resolveRun })).resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+        await expect(fixture.open({ resource: withdrawn, consumer: { kind: 'execution_run', executionRunId: 'single-read-run' },
+            authentication: TEST_AUTHENTICATION, resolveExecutionRunCurrentness: resolveRun }))
+            .resolves.toMatchObject({ ok: false, reasonCode: 'resource_forbidden' });
     });
 
     it('opens a child Run after a non-revoking resource edit and refuses it after access is revoked', async () => {
@@ -1909,9 +1947,8 @@ describe('Team credential Provider broker admission', () => {
         try {
             const response = await open();
             expect({ status: response.statusCode, body: response.json(), presenceRooms }).toMatchObject({
+                // Presence is read once, for the one placement decision.
                 status: 200, body: { ok: true }, presenceRooms: [
-                    getMachineSocketRoom(fixture.custodian.id, fixture.worker.id),
-                    getMachineSocketRoom(fixture.custodian.id, fixture.broker.id),
                     getMachineSocketRoom(fixture.custodian.id, fixture.worker.id),
                     getMachineSocketRoom(fixture.custodian.id, fixture.broker.id),
                 ],
@@ -2319,8 +2356,8 @@ describe('Team credential Provider broker admission', () => {
                 refreshAuthority: sessionOpen.authority })).resolves.toMatchObject({ ok: true });
             await expect(fixture.admit({ authority: runOpen.authority, resource, requestId: 'same-placement-run',
                 resolveExecutionRunCurrentness: resolveRun })).resolves.toMatchObject({ ok: true });
-            await expect(fixture.catalog({ authority: runOpen.authority, resource,
-                resolveExecutionRunCurrentness: resolveRun })).resolves.toMatchObject({ ok: true });
+            await expect(fixture.catalog({ authority: runOpen.authority, resource }))
+                .resolves.toMatchObject({ ok: true });
             await expect(fixture.open({ resource, consumer: runOpen.authority.payload.consumer,
                 authentication: TEST_AUTHENTICATION, refreshAuthority: runOpen.authority,
                 resolveExecutionRunCurrentness: resolveRun })).resolves.toMatchObject({ ok: true });
@@ -2337,8 +2374,8 @@ describe('Team credential Provider broker admission', () => {
                 resolveExecutionRunCurrentness: resolveRun })).resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
             await expect(fixture.catalog({ authority: sessionOpen.authority, resource }))
                 .resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
-            await expect(fixture.catalog({ authority: runOpen.authority, resource,
-                resolveExecutionRunCurrentness: resolveRun })).resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+            await expect(fixture.catalog({ authority: runOpen.authority, resource }))
+                .resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
             expect(await db.usageEvent.count({ where: { teamCredentialResourceId: resource.id } })).toBe(usageBefore);
             // The relocated job is over; its next refresh is decided by the open
             // admission at the current placement, never renewed in place.
@@ -2592,20 +2629,26 @@ describe('Team credential Provider broker admission', () => {
         expect(inactiveProjectionReads).toBe(0);
 
         await db.session.update({ where: { id: session.id }, data: { active: true } });
+        // Placement is decided once. A broker that drops after it was placed
+        // fails the tunnel dial visibly; the next open places again.
         let brokerConnectedAtFinalObservation = true;
+        let presenceReads = 0;
         await expect(openTeamCredentialProviderBroker({
             actorAccountId: requester.id,
             authentication: TEST_AUTHENTICATION,
             request: openRequest,
             initiatorPresence: { state: 'known', machineIds: new Set([worker.id]) },
             brokerPresence: { state: 'known', machineIds: new Set([broker.id]) },
-            readCurrentPresence: async () => ({
-                initiatorPresence: { state: 'known', machineIds: new Set([worker.id]) },
-                brokerPresence: {
-                    state: 'known',
-                    machineIds: new Set(brokerConnectedAtFinalObservation ? [broker.id] : []),
-                },
-            }),
+            readCurrentPresence: async () => {
+                presenceReads += 1;
+                return {
+                    initiatorPresence: { state: 'known', machineIds: new Set([worker.id]) },
+                    brokerPresence: {
+                        state: 'known',
+                        machineIds: new Set(brokerConnectedAtFinalObservation ? [broker.id] : []),
+                    },
+                };
+            },
             nowMs: 1,
             grantId: crypto.randomUUID(),
             signingKey: { keyId: 'currentness-home', secretKey: currentnessSigningKey.secretKey },
@@ -2613,7 +2656,8 @@ describe('Team credential Provider broker admission', () => {
                 brokerConnectedAtFinalObservation = false;
                 return projection();
             },
-        })).resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
+        })).resolves.toMatchObject({ ok: true, target: { brokerMachineId: broker.id } });
+        expect(presenceReads).toBe(1);
 
         const detachedSigningKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(30));
         await db.session.update({ where: { id: session.id }, data: { active: false } });
@@ -2658,14 +2702,12 @@ describe('Team credential Provider broker admission', () => {
             authority: detachedOpen.authority,
             expectedResourceRevision: resource.revision,
             verifyAuthority: candidate => candidate.payload.grantId === detachedOpen.authority.payload.grantId,
-            resolveExecutionRunCurrentness: resolveDetachedRun,
         })).resolves.toEqual({ ok: true });
         const authorizeDetachedCatalog = () => authorizeTeamCredentialProviderModelCatalog({
             authenticatedBrokerAccountId: custodian.id,
             authority: detachedOpen.authority,
             expectedResourceRevision: resource.revision,
             verifyAuthority: candidate => candidate.payload.grantId === detachedOpen.authority.payload.grantId,
-            resolveExecutionRunCurrentness: resolveDetachedRun,
         });
         await db.machine.update({ where: { id: worker.id }, data: { revokedAt: new Date(1) } });
         await expect(authorizeDetachedCatalog()).resolves.toEqual({ ok: true });
@@ -2842,9 +2884,6 @@ describe('Team credential Provider broker admission', () => {
             authority: runOpen.authority,
             expectedResourceRevision: resource.revision,
             verifyAuthority: candidate => candidate.payload.grantId === runOpen.authority.payload.grantId,
-            resolveExecutionRunCurrentness: async ({ expectedOccurrenceId }) => expectedOccurrenceId === 'occurrence-current'
-                ? { ok: true, parentSessionId: session.id, occurrenceId: expectedOccurrenceId, intent: 'agent', runtimeState: 'idle', teamCredentialProviderModel: { resourceId: resource.id, deliveryMode: 'brokered' as const } }
-                : { ok: false, reasonCode: 'operation_not_current' },
         })).resolves.toEqual({ ok: true });
         const runRequest: ProviderBrokerRequestAdmissionV1 = {
             v: 1,
@@ -3853,7 +3892,7 @@ describe('Team credential Provider broker admission', () => {
             expect(slowOpen.target.brokerMachineId).toBe(slowExpectedMachineId);
             expect(slowOpen.authority.payload.executionRunOccurrenceId).toBe(`slow-occurrence-${slowExecutionRunId}`);
             expect({ slowCurrentnessCalls, slowEligibilityCalls, slowProjectionCalls }).toEqual({
-                slowCurrentnessCalls: 2,
+                slowCurrentnessCalls: 1,
                 slowEligibilityCalls: 1,
                 slowProjectionCalls: 1,
             });
@@ -3915,7 +3954,10 @@ describe('Team credential Provider broker admission', () => {
                 projectionRacePresence.delete(fallback.id);
                 return projection;
             },
-        })).resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
+        // Placement is decided once, before projection. A selected member that
+        // drops during projection fails the tunnel dial visibly; the next open
+        // places again.
+        })).resolves.toMatchObject({ ok: true, target: { brokerMachineId: fallback.id } });
 
         let announceEndpointProjection!: () => void;
         let releaseEndpointProjection!: () => void;
@@ -3949,7 +3991,10 @@ describe('Team credential Provider broker admission', () => {
             },
         });
         releaseEndpointProjection();
-        await expect(endpointRotationRace).resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
+        // The grant names the endpoint placement chose; a rotation during
+        // projection is seen at the dial and the next open.
+        await expect(endpointRotationRace).resolves.toMatchObject({ ok: true,
+            target: { brokerMachineId: fallback.id, endpointId: fallbackEndpointId } });
         await db.machine.update({
             where: { id: fallback.id },
             data: {
@@ -5077,7 +5122,6 @@ describe('Team credential Provider broker admission', () => {
         await expect(fixture.catalog({
             authority: opened.authority,
             resource: await db.teamCredentialResource.findUniqueOrThrow({ where: { id: runResource.id } }),
-            resolveExecutionRunCurrentness: resolveRun,
         })).resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
         await expect(fixture.open({
             resource: await db.teamCredentialResource.findUniqueOrThrow({ where: { id: runResource.id } }),

@@ -167,7 +167,6 @@ export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, persona
                 signingCapability: signing.capability,
                 nowMs: Date.now(),
             }),
-            resolveExecutionRunCurrentness,
         });
         return reply.send(admitResponse(ProviderBrokerModelCatalogAuthorizationResponseV1Schema, result));
     });
