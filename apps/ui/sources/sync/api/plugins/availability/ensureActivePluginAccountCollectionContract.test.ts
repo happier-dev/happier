@@ -40,8 +40,12 @@ describe('bundled Account Collection contract bootstrap', () => {
                 claimed = true;
                 return response({ intent: { pluginId, desiredVersion: null, enabled: true, offlineUiHosting: 'disabled', writableCollections: [ref], revision: '1' } });
             }
-            if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+            const route = path.split('?', 1)[0];
+            if (route === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
                 return response({ availabilityCursor: 1, snapshots: [], inventoryComplete: true, releases: [] });
+            }
+            if (route !== PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
+                throw new Error(`Unexpected Availability request: ${path}`);
             }
             const intentRead = { availabilityCursor: 1, hostingCapability: { enabled: false },
                     intent: { pluginId, desiredVersion: null, enabled: true, offlineUiHosting: 'disabled', writableCollections: [ref], revision: '1' },
@@ -75,6 +79,8 @@ describe('bundled Account Collection contract bootstrap', () => {
         // One page census, then one exact read shared by the concurrent Collection readers.
         expect({ listCount, exactCount }).toEqual({ listCount: 1, exactCount: 1 });
         expect(store.bind(scope).readCurrentCollectionContract({ pluginId, collectionId, ref })).toMatchObject({ kind: 'available' });
+        expect(await ensure(input)).toBe(true);
+        expect({ claimCount, listCount, exactCount }).toEqual({ claimCount: 1, listCount: 1, exactCount: 1 });
         store.clear();
         store.replace({ scope, snapshot: { availabilityCursor: 2, intentReads: [], materializations: [], snapshots: [] } });
         const gate = createDeferred<void>();
