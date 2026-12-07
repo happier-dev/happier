@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 
 import { CONTROLLER_DISK_FLOOR_BYTES } from './commitGateDiskFloor.mjs';
@@ -43,9 +43,11 @@ test('lane creator records its detached worktree and reports pressure before sta
   });
   const first = await run('create', 'LANE-ONE');
   assert.equal(first.base, before);
+  assert.equal(first.path, join(dirname(repo.repo), '.lane-one'));
   assert.equal(await readFile(join(first.path, 'source.txt'), 'utf8'), 'base\n');
 
   assert.deepEqual((await run('list')).map(({ lane }) => lane), ['LANE-ONE']);
+  await assert.rejects(run('create', 'lane-one'), /already exists/u);
   await run('create', 'LANE-TWO');
   assert.ok(log.some(message => /1 registered lane worktree.*4096 bytes/u.test(message)), log.join('\n'));
   assert.ok(log.some(message => /64424509440 bytes/u.test(message)), log.join('\n'));
@@ -152,4 +154,19 @@ test('a real descriptor keeps a released worktree until its holder closes it', {
     await descriptor.close();
   }
   assert.equal((await run('remove', item.path)).lane, item.lane);
+});
+
+test('a nested worktree from the previous release remains registered for closeout', async (t) => {
+  const repo = await fixture(t);
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {}, isInUse: async () => false });
+  const path = join(repo.repo, '.worktrees', 'p03-lanes', 'LANE-LEGACY');
+  await mkdir(dirname(path), { recursive: true });
+  repo.git('worktree', 'add', '--detach', '--', path);
+  const record = { lane: 'LANE-LEGACY', path, base: repo.git('rev-parse', 'HEAD'), createdAt: new Date().toISOString() };
+  await writeFile(join(repo.repo, '.git', 'p03-lane-worktrees.json'), JSON.stringify([record]));
+  assert.deepEqual(await run('list'), [record]);
+  await assert.rejects(run('create', 'lane-legacy'), /already exists/u);
+  assert.equal((await run('remove', path)).path, path);
+  await assert.rejects(readFile(join(path, 'source.txt')), { code: 'ENOENT' });
+  assert.equal((await run('create', 'LANE-LEGACY')).path, join(dirname(repo.repo), '.lane-legacy'));
 });

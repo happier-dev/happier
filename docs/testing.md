@@ -162,9 +162,12 @@ checks run in the rolling post-commit report.
 
 Create private P03 lane checkouts with `node scripts/workspaces/laneWorktree.mjs
 create <lane> [--sparse=<repo-directory>]` from the controller repository. The
-command records the detached checkout under `.worktrees/p03-lanes/` and shows
-existing allocation and disk pressure. Use `list` to see registration and
-release state.
+command creates a detached sibling of the controller checkout. It prints the
+absolute path, using the lower-case lane name with a leading dot. Use `list` to
+see registration and release state. From the controller checkout, route a check
+with `./apps/stack/bin/hstack-exec --repo="$lane_path" --target=nl3 -- <command>`
+using that absolute path. Existing nested checkouts can still be closed out by
+the owner. Create a sibling checkout for new routed work.
 
 After the lane relinquishes the checkout and all users have exited, run
 `remove <path>` from outside it for immediate closeout or `release <path>` to

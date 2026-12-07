@@ -15,6 +15,8 @@ const exec = promisify(execFile);
 const advisoryBytes = 2 * CONTROLLER_DISK_FLOOR_BYTES;
 const registryName = 'p03-lane-worktrees.json';
 const lanePattern = /^[a-z0-9][a-z0-9_-]*$/iu;
+const siblingLanePath = (main, lane) => join(dirname(main), `.${lane.toLowerCase()}`);
+const legacyLaneRoot = main => join(main, '.worktrees', 'p03-lanes');
 const scratchPrefix = ['.project', 'tmp', ''].join(sep);
 const protectedConfig = /(?:^|\/)(?:\.env(?:rc)?(?:$|[./_-])|\.(?:codex|claude|netrc|npmrc|pypirc)(?:$|\/))/iu;
 const protectedData = /\.(?:log|jsonl|sqlite[0-9]?|db|pem|key|p12|pfx)(?:$|[-/])/iu;
@@ -47,7 +49,7 @@ async function measureBytes(path) {
   return value;
 }
 
-async function loadRegistry(path, root) {
+async function loadRegistry(path, main) {
   let records;
   try { records = JSON.parse(await readFile(path, 'utf8')); }
   catch (error) {
@@ -55,7 +57,9 @@ async function loadRegistry(path, root) {
     throw error;
   }
   if (!Array.isArray(records) || records.some(record => !record || typeof record.lane !== 'string'
-    || !lanePattern.test(record.lane) || record.path !== join(root, record.lane)
+    || !lanePattern.test(record.lane)
+    || (record.path !== siblingLanePath(main, record.lane)
+      && record.path !== join(legacyLaneRoot(main), record.lane))
     || !/^[0-9a-f]{40,64}$/u.test(record.base) || !Number.isFinite(Date.parse(record.createdAt))
     || (record.releasedAt !== undefined && !Number.isFinite(Date.parse(record.releasedAt))))) {
     throw new Error(`invalid lane worktree registry ${path}`);
@@ -134,9 +138,12 @@ async function archiveScratch(source, destination) {
   }
 }
 
-async function closeReleasedWorktree({ record, git, gitBytes, main, common, root, isInUse, measure, assertOwned }) {
+async function closeReleasedWorktree({ record, git, gitBytes, main, common, isInUse, measure, assertOwned }) {
   const { path } = record;
-  if (!(await observeDirectory(dirname(root)))?.isDirectory() || !(await observeDirectory(root))?.isDirectory()
+  const parent = dirname(path);
+  const legacyParent = parent === legacyLaneRoot(main);
+  if ((legacyParent && !(await observeDirectory(dirname(parent)))?.isDirectory())
+    || !(await observeDirectory(parent))?.isDirectory()
     || !(await observeDirectory(path))?.isDirectory() || !(await observeDirectory(join(path, '.git')))?.isFile()) {
     throw new Error('registered lane worktree location is unavailable');
   }
@@ -244,10 +251,9 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
   const main = first.slice('worktree '.length);
   if (!first.startsWith('worktree ') || !isAbsolute(main)) throw new Error('main worktree not found');
   const common = (await git(['rev-parse', '--path-format=absolute', '--git-common-dir'])).trim();
-  const privateParent = join(main, '.worktrees');
-  const root = join(privateParent, 'p03-lanes');
+  const root = dirname(main);
   const registry = join(common, registryName);
-  const existing = await loadRegistry(registry, root);
+  const existing = await loadRegistry(registry, main);
   if (operation === 'list') return existing;
   const inventory = operation === 'create' || (operation === 'sweep' && includeInventory)
     ? await reportPressure({ existing, root, observe, measure, write, now }) : [];
@@ -256,7 +262,7 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
   }
 
   return await withWorkspaceBundleLock(async ({ assertOwned }) => {
-    const current = await loadRegistry(registry, root);
+    const current = await loadRegistry(registry, main);
     if (operation !== 'create') {
       const selected = operation === 'sweep' ? current.filter(record => record.releasedAt)
         : current.filter(record => record.path === normalize(lane) || record.lane === lane);
@@ -275,7 +281,7 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
         assertOwned();
         let result;
         try {
-          result = await closeReleasedWorktree({ record, git, gitBytes, main, common, root, isInUse, measure, assertOwned });
+          result = await closeReleasedWorktree({ record, git, gitBytes, main, common, isInUse, measure, assertOwned });
         } catch (error) {
           if (operation === 'remove') throw error;
           held.push({ lane: record.lane, path: record.path, reason: error.message });
@@ -288,12 +294,10 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
       }
       return operation === 'remove' ? removed[0] : { inventory, removed, held };
     }
-    const path = join(root, lane);
-    if (current.some(record => record.lane === lane) || await observeDirectory(path)) {
+    const path = siblingLanePath(main, lane);
+    if (current.some(record => siblingLanePath(main, record.lane) === path) || await observeDirectory(path)) {
       throw new Error(`lane worktree already exists for ${lane}`);
     }
-    await ensureLocalDirectory(privateParent);
-    await ensureLocalDirectory(root);
     const record = {
       lane,
       path,
