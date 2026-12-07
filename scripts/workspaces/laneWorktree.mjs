@@ -205,21 +205,61 @@ async function postWorktreeSweep({ main, candidates }) {
   }
 }
 
+async function observeOpenHandles(args) {
+  const invocation = ['lsof', '-nP', '+w', '-F0pfDin', ...args];
+  const [command, ...argv] = process.geteuid() === 0 ? invocation : ['sudo', '-n', '--', ...invocation];
+  let output;
+  try { output = await exec(command, argv, { timeout: 20_000 }); }
+  catch (error) {
+    // lsof may return 1 for a selection that includes unmatched files or PIDs.
+    if (error.code !== 1 || error.signal) throw new Error('handle observation unavailable');
+    output = error;
+  }
+  if (output.stderr.trim()) throw new Error('handle observation unavailable');
+  const handles = [];
+  let pid;
+  let handle;
+  for (const token of output.stdout.split('\0')) {
+    const entry = token.replace(/^\n/u, '');
+    const field = entry[0];
+    const value = entry.slice(1);
+    if (field === 'p') {
+      pid = value;
+      handle = undefined;
+    } else if (field === 'f') {
+      handle = { pid, descriptor: value };
+      handles.push(handle);
+    } else if (field === 'D' && handle) handle.device = value;
+    else if (field === 'i' && handle) handle.inode = value;
+    else if (field === 'n' && handle) handle.path = value.replace(/ \(deleted\)$/u, '');
+  }
+  return handles;
+}
+
+const handleIdentity = ({ pid, descriptor, device, inode }) => `${pid}:${descriptor}:${device}:${inode}`;
+
 async function hasOpenHandles(path) {
   if (process.platform !== 'linux') throw new Error('system-wide handle observation requires Linux');
-  const args = ['-nP', '-t', '+w', '+D', path];
-  const [command, ...argv] = process.geteuid() === 0 ? ['lsof', ...args] : ['sudo', '-n', '--', 'lsof', ...args];
-  const foundPid = output => /^\d+$/mu.test(output ?? '');
-  try {
-    const { stdout, stderr } = await exec(command, argv, { timeout: 20_000 });
-    if (foundPid(stdout)) return true;
-    if (!stderr.trim() && !stdout.trim()) return false;
-  } catch (error) {
-    // +D may find a holder for only some directory entries and still exit 1.
-    if (foundPid(error.stdout)) return true;
-    if (error.code === 1 && !error.signal && !error.stdout?.trim() && !error.stderr?.trim()) return false;
+  const selected = await observeOpenHandles(['+D', path]);
+  if (!selected.length) return false;
+  // +D selects by device and inode. Hard links in node_modules can make its
+  // selected path the lane's link even when the process opened another link.
+  const prefix = `${path}${sep}`;
+  if (selected.some(handle => !/^\d+$/u.test(handle.pid ?? '') || !handle.device || !handle.inode
+    || !handle.path?.startsWith(prefix) || !installedDependency.test(handle.path.slice(prefix.length)))) return true;
+  const pids = [...new Set(selected.map(handle => handle.pid))];
+  const observed = await observeOpenHandles(['-p', pids.join(',')]);
+  const pathsByHandle = new Map();
+  for (const handle of observed) {
+    if (!pathsByHandle.has(handleIdentity(handle))) pathsByHandle.set(handleIdentity(handle), []);
+    pathsByHandle.get(handleIdentity(handle)).push(handle.path);
   }
-  throw new Error('handle observation unavailable');
+  for (const handle of selected) {
+    const paths = pathsByHandle.get(handleIdentity(handle));
+    if (!paths && !await observeDirectory(`/proc/${handle.pid}`)) continue;
+    if (!paths || paths.some(opened => !opened || !isAbsolute(opened) || within(path, opened))) return true;
+  }
+  return false;
 }
 
 const within = (ancestor, path) => path === ancestor || path.startsWith(ancestor + sep);

@@ -289,6 +289,31 @@ test('a real descriptor keeps a released worktree until its holder closes it', {
   assert.equal((await run('remove', item.path)).lane, item.lane);
 });
 
+test('a hard-linked dependency used outside a released worktree does not hold it open',
+  { skip: process.platform !== 'linux' }, async (t) => {
+    const repo = await fixture(t);
+    await writeFile(join(repo.repo, '.gitignore'), 'node_modules/\n');
+    repo.git('add', '.gitignore');
+    repo.git('-c', 'user.name=Lane Fixture', '-c', 'user.email=lane-fixture@example.invalid', 'commit', '-qm', 'ignored dependencies');
+    const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {} });
+    const item = await run('create', 'LANE-DEPENDENCIES');
+    const dependency = join(repo.repo, 'node_modules', 'package', 'script.js');
+    await mkdir(dirname(dependency), { recursive: true });
+    await writeFile(dependency, 'module.exports = true;\n');
+    const linked = join(item.path, 'node_modules', 'package', 'script.js');
+    await mkdir(dirname(linked), { recursive: true });
+    await link(dependency, linked);
+    const descriptor = await open(dependency);
+    try {
+      await run('release', item.path);
+      const laneDescriptor = await open(linked);
+      try { await assert.rejects(run('remove', item.path), /registered lane worktree is in use/u); }
+      finally { await laneDescriptor.close(); }
+      assert.equal((await run('remove', item.path)).lane, item.lane);
+      assert.equal(await descriptor.readFile('utf8'), 'module.exports = true;\n');
+    } finally { await descriptor.close(); }
+  });
+
 test('a nested worktree from the previous release remains registered for closeout', async (t) => {
   const repo = await fixture(t);
   const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {}, isInUse: async () => false });
