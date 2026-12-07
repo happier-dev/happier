@@ -19,10 +19,9 @@
 // Rolling packages include direct changes to independently typecheckable plugins.
 //
 // The rolling HEAD typecheck also follows apps/server, apps/cli and apps/ui, one scope each (own recorded
-// HEAD, own admission identity via --projects, so the broker sizes each from its own recorded peak). An
-// app scope compiles only when the range since its last check touches the app or a package it depends
-// on, once per range (never per commit). Apps carry thousands of known errors, so their baseline is
-// by remapped source occurrence, and any additions are bisected to the introducing commit.
+// HEAD and admission identity via --projects). A parallel app round judges one immutable HEAD
+// on separate warm workers. Its absolute verdict accompanies the existing per-app baselines,
+// where newly introduced diagnostics are compared by remapped source occurrence and bisected.
 //
 // The commit gate (commitGateTypecheck, entry commitGateTypecheck.mjs; P03-GATE-TC 2026-11-18) reuses this owner per
 // packet: the packages/* and packages/plugins/* workspaces the packet itself touches (no dependents), its tree against
@@ -60,6 +59,10 @@ const TYPECHECK_INCOMPLETE_EXIT = 2;
 const TYPECHECK_ATTRIBUTION_DEFERRED_EXIT = 3;
 const ATTRIBUTION_LANE = 'attribution';
 const ROLLING_VERDICT_SCOPES = ['apps/ui', 'apps/cli', 'apps/server', 'packages'];
+const ROLLING_WORKERS = Object.freeze({
+  'apps/ui': 'nl1', 'apps/cli': 'mac3-linux', 'apps/server': 'nl3', packages: 'mac-host',
+});
+const ROLLING_INFO_AGE_MS = 30 * 60 * 1000;
 const ROLLING_STALE_MS = 2 * 60 * 60 * 1000;
 const rollingHeadSuperseded = Symbol('rolling HEAD superseded');
 const attributionDeferred = Symbol('rolling attribution needs another compiler turn');
@@ -310,9 +313,12 @@ function compilePackage(worktree, dir, env) {
 }
 
 /** Use the compiler owner's per-partition files before the capture directory retires. */
-function appCompilerFailure(reportsDir, { stdout, stderr }, env) {
-  const reports = readdirSync(reportsDir).filter(name => name.endsWith('.json')).sort().map(name =>
+function readAppCompilerReports(reportsDir) {
+  return readdirSync(reportsDir).filter(name => name.endsWith('.json')).sort().map(name =>
     JSON.parse(readFileSync(join(reportsDir, name), 'utf8')));
+}
+
+function appCompilerFailure(reports, { stdout, stderr }, env) {
   const preparation = stderr.split(/\r?\n/u).filter(line =>
     /^\[typecheck-(?:declaration-failure|failure(?:-detail)?)\] /u.test(line));
   const partitions = reports.filter(report => report.status !== 0 || report.signal || report.error);
@@ -327,10 +333,11 @@ function appCompilerFailure(reportsDir, { stdout, stderr }, env) {
     output.project,
     ...['stderr', 'stdout'].filter(stream => output[stream].trim()).map(stream => `${stream}:\n${output[stream].trimEnd()}`),
   ].join('\n')).join('\n');
-  const sample = outputs.filter(output => output.stdout.trim() || output.stderr.trim()).slice(0, 3).map(output => {
-    const lines = `${output.stdout}\n${output.stderr}`.split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
-    return `${output.project}: ${lines.slice(0, 2).join(' | ')}`;
-  });
+  const sample = outputs.flatMap(output => {
+    const lines = `${output.stdout}\n${output.stderr}`.split(/\r?\n/u).map(line => line.trim())
+      .filter(line => line && !/error TS6305:/u.test(line));
+    return lines.length ? [`${output.project}: ${lines.slice(0, 2).join(' | ')}`] : [];
+  }).slice(0, 3);
   return {
     detail: redactFailureDiagnostic([...preparation.slice(0, 3), ...sample].join('\n'), env),
     output: redactFailureDiagnostic(full, env),
@@ -368,10 +375,12 @@ function compileApp(worktree, dir, env) {
     const stderr = readFileSync(join(output, 'stderr'), 'utf8');
     const failureCode = /^\[typecheck-failure\] ([a-z][a-z0-9-]*(?::[A-Za-z0-9_]+)?)(?:\s|$)/mu.exec(stderr)?.[1];
     const rows = packageTypecheckRows({ ...result, stdout, stderr }, cwd, worktree);
+    const partitions = result.status !== 0 || !rows ? readAppCompilerReports(reports) : [];
+    if (rows?.length) annotateDeclarationDiagnostics(rows, partitions, cwd, worktree);
     const phaseTimings = stderr.split("\n").filter(line => line.startsWith('[typecheck-timing] '));
     return { rows, ms: Date.now() - started, generatedInputMs: started - generatedInputStarted, phaseTimings,
       failureCode, failure: `exit=${result.status ?? 'none'} signal=${result.signal ?? 'none'}${result.error ? ` error=${result.error.code}` : ''}`,
-      ...(rows ? {} : appCompilerFailure(reports, { stdout, stderr }, env)) };
+      ...(rows ? {} : appCompilerFailure(partitions, { stdout, stderr }, env)) };
   });
 }
 const compileScope = (worktree, dir, env) => (isAppScope(dir) ? compileApp : compilePackage)(worktree, dir, env);
@@ -739,6 +748,59 @@ async function survivingRollingDiagnostics({ repo, state, scope, rangeHead, rang
     if (!unchecked.size) break;
   }
   return items.filter(({ row }) => !absent.has(row));
+}
+
+const declarationCascade = ({ code }) => code === 6305;
+const diagnosticLocation = ({ file, line, column, code, text }) => JSON.stringify([file, line, column, code, text]);
+
+function annotateDeclarationDiagnostics(rows, partitions, cwd, worktree) {
+  const outputPath = path => relative(worktree, resolve(cwd, path)).replaceAll('\\', '/');
+  const outputsByDiagnostic = new Map();
+  for (const partition of partitions) {
+    if (!partition.declarationOutput) continue;
+    const first = packageTypecheckRows(partition, cwd, worktree)?.find(row => !declarationCascade(row));
+    if (!first) continue;
+    const key = diagnosticLocation(first);
+    const outputs = outputsByDiagnostic.get(key) ?? [];
+    outputs.push(outputPath(partition.declarationOutput));
+    outputsByDiagnostic.set(key, outputs);
+  }
+  for (const row of rows) {
+    if (declarationCascade(row)) {
+      const missing = /^Output file '([^']+)' has not been built from source file /u.exec(row.text)?.[1];
+      if (missing) row.missingDeclaration = outputPath(missing);
+      continue;
+    }
+    if (!outputsByDiagnostic.size) continue;
+    const outputs = outputsByDiagnostic.get(diagnosticLocation(row));
+    if (outputs) row.declarationOutputs = outputs;
+  }
+}
+
+/** Downstream missing declarations are symptoms. Keep raw rows for the verdict and attribution. */
+function rollingBoardDiagnostics(diagnostics) {
+  const roots = new Map();
+  const unique = new Map();
+  for (const row of diagnostics) {
+    if (declarationCascade(row)) continue;
+    const key = diagnosticLocation(row);
+    unique.set(key, row);
+    for (const output of row.declarationOutputs ?? []) roots.set(output, key);
+  }
+  const first = new Set();
+  let cascades = 0;
+  let unmatched = 0;
+  for (const row of diagnostics) {
+    if (!declarationCascade(row)) continue;
+    cascades++;
+    const owner = [...roots.keys()].filter(output => row.missingDeclaration?.startsWith(`${output}/`))
+      .reduce((nearest, output) => output.length > nearest.length ? output : nearest, '');
+    if (owner) first.add(roots.get(owner));
+    else unmatched++;
+  }
+  const rows = [...first].map(key => unique.get(key));
+  for (const [key, row] of unique) if (!first.has(key)) rows.push(row);
+  return { rows, cascades, unmatched };
 }
 
 function formatRollingDiagnostic(row) {
@@ -1187,11 +1249,15 @@ const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 
 const inlineCode = value => `\`${value.replaceAll('`', '\\`')}\``;
 
-function urgentEntry({ commit, subject, author, lane, check = 'Rolling typecheck', rows, base, head, how }) {
+function rollingVerdictIsOld(git, head) {
+  return Date.now() - Number(git(['show', '-s', '--format=%ct', head]).trim()) * 1000 > ROLLING_INFO_AGE_MS;
+}
+
+function urgentEntry({ commit, subject, author, lane, check = 'Rolling typecheck', rows, base, head, how, priority = 'URGENT' }) {
   const stamp = new Date().toISOString().replace('T', ' ').slice(0, 16);
   const addressees = lane ?? 'P03 ORCH';
   return [
-    `### ${stamp} UTC — P03-COMMIT-CHECKS → ${addressees} — URGENT — new type errors from ${commit.slice(0, 11)}`,
+    `### ${stamp} UTC — P03-COMMIT-CHECKS → ${addressees} — ${priority} — new type errors from ${commit.slice(0, 11)}`,
     `- ${lane ? `${lane}: fix forward` : `P03 ORCH: route to ${author ?? 'the author'} for a fix forward`}: ${how ? `${how} ${rows.length} new error(s) in \`${commit.slice(0, 11)}\` ("${subject}") against its parent ${base.slice(0, 11)}.`
       : `the rolling HEAD typecheck attributes ${rows.length} new error(s) to \`${commit.slice(0, 11)}\` ("${subject}") by bisecting ${base.slice(0, 11)}..${head.slice(0, 11)}.`}`,
     `- ${check} failed at ${rows[0].file === '<global>' ? 'an unreported path' : inlineCode(rows[0].file)}.`,
@@ -1480,7 +1546,7 @@ function isUnjudgedAppCheckpoint(state, scope, commit) {
  */
 export async function rollingHeadTypecheckPass({ repo, env = process.env, log = message => process.stderr.write(`${message}\n`),
   compile, bootstrap, remote, post = entry => postBoardEntry(repo, entry), scope = 'packages',
-  attribute = true, pending = null, oneProbe = false, revision, signal, assertCurrent = () => {} }) {
+  attribute = true, pending = null, oneProbe = false, revision, signal, assertCurrent = () => {}, exactApp = false }) {
   const started = Date.now();
   const git = gitAt(repo);
   const state = commitPackageTypecheckStateDir(repo, env);
@@ -1491,7 +1557,7 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
   const result = { scope, base: recorded, head, attributions: [], incomplete: [], unavailable: [], packages: [], failures: [] };
   const invalidatedBaseline = !pending && isUnjudgedAppCheckpoint(state, scope, recorded) ? recorded : '';
   const needsBaseline = !recorded || !!invalidatedBaseline;
-  if (recorded === head && !needsBaseline) return result;
+  if (recorded === head && !needsBaseline && !exactApp) return result;
   const base = pending ? pending.base : rollingBase(repo, recorded, head);
   result.base = base;
   const greenPackages = [];
@@ -1519,7 +1585,7 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
   const packageLedger = packagePass ? readLedger() : null;
   const packageHistory = packagePass ? firstParentRevisions(git, head) : null;
   const partial = packagePass ? partialPackagesCoverage(packageLedger, base, packageHistory) : null;
-  let packages = pending?.packages ?? rollingScopeDirs({ repo, base, head, scope, baseline: needsBaseline });
+  let packages = exactApp ? [scope] : pending?.packages ?? rollingScopeDirs({ repo, base, head, scope, baseline: needsBaseline });
   if (partial) {
     const required = new Set(packages);
     packages = [...new Set([
@@ -1569,11 +1635,17 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
     return rows;
   };
   const headTree = treeOf(head);
+  if (exactApp && !readBlobs(repo, [`${headTree}:${scope}/package.json`])[0]) {
+    result.failures.push({ side: 'head', dir: scope, code: 'missing-app-manifest' });
+    record('INCOMPLETE');
+    return result;
+  }
   const headRows = await readSide(headTree, 'head');
   const judged = [...headRows.values()].filter(Array.isArray);
   if (judged.length) {
     result.headTree = headTree;
     result.diagnostics = judged.reduce((total, rows) => total + rows.length, 0);
+    if (exactApp) result.reportRows = headRows.get(scope);
   }
   if (isAppScope(scope) && recorded && !headRows.get(scope)) {
     // A historical compiler cannot recover missing HEAD rows. Keep the last checked checkpoint.
@@ -1581,6 +1653,7 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
     record('INCOMPLETE');
     return result;
   }
+  if (exactApp && recorded === head && !needsBaseline) return result;
   // A new baseline needs one exact compile. Log any legacy gap rather than
   // treating a false green as a checked base.
   if (needsBaseline) {
@@ -1660,7 +1733,7 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
         result.attributions.push(...judged.attributions);
         result.failures.push(...judged.failures);
       }
-    } else if (selected.length) {
+    } else if (selected.length && post) {
       const current = await survivingRollingDiagnostics({
         repo, state, scope, rangeHead: head, rangeTree: headTree, items: novel, rangeRows: headRows, rowsAtMany, log,
       });
@@ -1668,14 +1741,16 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
       const currentDirs = new Set(current.map(({ dir }) => dir));
       if (current.length) try {
         const stamp = new Date().toISOString().replace('T', ' ').slice(0, 16);
+        const priority = rollingVerdictIsOld(git, head) ? 'INFO' : 'URGENT';
         post([
-          `### ${stamp} UTC — P03-COMMIT-CHECKS → P03 ORCH — URGENT — ${scope} type errors at ${head.slice(0, 11)}, attribution pending`,
+          `### ${stamp} UTC — P03-COMMIT-CHECKS → P03 ORCH — ${priority} — ${scope} type errors at ${head.slice(0, 11)}, attribution pending`,
           '',
           ...selected.flatMap(range => {
             const dirs = range.packages.filter(dir => currentDirs.has(dir));
             return dirs.length ? [`- \`${pendingKey(range)}\` — ${dirs.join(', ')}`] : [];
           }),
-          ...current.slice(0, 8).map(({ dir, row }) => `- ${inlineCode(dir)} — ${formatRollingDiagnostic(row)}`),
+          ...rollingBoardDiagnostics(current.map(({ dir, row }) => ({ ...row, package: dir }))).rows.slice(0, 8)
+            .map(row => `- ${inlineCode(row.package)} — ${formatRollingDiagnostic(row)}`),
           '',
         ].join('\n'));
       } catch (error) {
@@ -1740,10 +1815,12 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
   })).map(({ dir, row }) => JSON.stringify([dir, row.file, row.line, row.column, row.code, row.text])));
   for (const entry of result.attributions) {
     for (const row of entry.rows) log(`[rolling-head-typecheck] ${scope} attributed commit=${entry.commit} ${row.package} ${formatRollingDiagnostic(row)}`);
-    const rows = entry.rows.filter(row => current.has(JSON.stringify([row.package, row.file, row.line, row.column, row.code, row.text])));
+    const rows = rollingBoardDiagnostics(entry.rows.filter(row =>
+      current.has(JSON.stringify([row.package, row.file, row.line, row.column, row.code, row.text])))).rows;
     if (!rows.length) continue;
     const [subject, author] = git(['log', '-1', '--format=%s%n%an', entry.commit]).trim().split('\n');
-    try { post(urgentEntry({ ...entry, rows, subject, author, lane: commitLane(git, entry.commit), base, head })); }
+    try { post(urgentEntry({ ...entry, rows, subject, author, lane: commitLane(git, entry.commit), base, head,
+      priority: rollingVerdictIsOld(git, head) ? 'INFO' : 'URGENT' })); }
     catch (error) { log(`[rolling-head-typecheck] board post failed for ${entry.commit.slice(0, 11)}: ${error?.message ?? error}`); }
   }
   record('ATTRIBUTED');
@@ -1849,7 +1926,7 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
 }
 
 /** Ship exact trees through the executor's Git-object transport to the worker's warm worktree. */
-function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, transport, resourceClass, workerOffset = 0, publicationScope = '' }) {
+function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, transport, resourceClass, workerOffset = 0, publicationScope = '', rollingWorker }) {
   const slug = basename(state);
   const remoteRepo = `${WORKER_STATE}/${slug}/repo.git`;
   if (!/^[A-Za-z0-9._-]+$/u.test(slug) || slug === '.' || slug === '..') throw new Error('Invalid commit typecheck state name');
@@ -1880,7 +1957,12 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
     const candidates = transport ? filterExecutionWorkers(workers ?? [], env)
       : workers ? workers.filter(worker => connections.has(worker)) : [...connections.keys()];
     const offset = workerOffset % (candidates.length || 1);
-    const ordered = [...candidates.slice(offset), ...candidates.slice(0, offset)];
+    const configured = workers ?? candidates;
+    const dedicated = rollingWorker && (Object.values(ROLLING_WORKERS).every(worker => configured.includes(worker))
+      || (!workers && !env.HAPPIER_COMMIT_TYPECHECK_WORKERS
+        && configured.some(worker => worker === ROLLING_WORKERS.packages || worker === ROLLING_WORKERS['apps/cli'])));
+    const ordered = dedicated ? candidates.filter(worker => worker === rollingWorker)
+      : [...candidates.slice(offset), ...candidates.slice(0, offset)];
     let lastFailure = unavailable('worker-unavailable');
     for (const worker of ordered) {
       signal?.throwIfAborted();
@@ -1939,6 +2021,7 @@ export function workerTreeRows({ repo, state, env = process.env, log = message =
   const dispatch = gitTreeWorker({ repo, state, env, log, workers, lane, entry, transport,
     resourceClass: lane === GATE_LANE ? GATE_PACKAGE_CHECK_CLASS : 'compilation',
     workerOffset: lane || workers ? 0 : Math.max(0, ROLLING_VERDICT_SCOPES.indexOf(scope)),
+    rollingWorker: lane ? undefined : ROLLING_WORKERS[scope],
     publicationScope: isAppScope(scope) ? scope.slice('apps/'.length) : '' });
   // `(treeId, dirs, side)` -> Map dir -> rows; `([treeIds], dirs, [sides])` -> Map treeId -> (Map dir -> rows), all trees in
   // one push and one worker request.
@@ -2942,7 +3025,7 @@ async function followRollingRef(repo, head, revision, run) {
   }
 }
 
-async function rollingScope(repo, scope, state) {
+async function rollingScope(repo, scope, state, onTurn) {
   const { head, recorded } = rollingRevisions(repo, state);
   let started = false;
   for (;;) {
@@ -2980,6 +3063,7 @@ async function rollingScope(repo, scope, state) {
         onStalled: ({ head: current, status }) =>
           notify('STALLED', current, ` status=${status}`, rollingStallDetail(state, scope, current, status)),
         run: async (_scope, before, current) => {
+          onTurn?.();
           checkFreshness();
           try {
             const base = rollingBase(repo, before, current);
@@ -3014,6 +3098,66 @@ async function rollingScope(repo, scope, state) {
   }
 }
 
+export async function rollingAppTypecheckRound({ repo, env = process.env, revision,
+  post = entry => postBoardEntry(repo, entry), log = console.error, remoteForScope }) {
+  const started = Date.now();
+  const git = gitAt(repo);
+  const state = commitPackageTypecheckStateDir(repo, env);
+  log(`[rolling-head-typecheck] apps round starting at ${revision}`);
+  const outcomes = await Promise.all(ROLLING_APP_SCOPES.map(async scope => {
+    const started = Date.now();
+    const result = await rollingHeadTypecheckPass({ repo, env, scope, revision, exactApp: true, attribute: false,
+      remote: remoteForScope?.(scope), post: null, log });
+    const status = !result.headTree || result.failures.length ? 'INCOMPLETE' : result.diagnostics ? 'RED' : 'CLEAN';
+    return { ...result, status, ms: Date.now() - started };
+  }));
+  const status = outcomes.some(outcome => outcome.status === 'INCOMPLETE') ? 'INCOMPLETE'
+    : outcomes.some(outcome => outcome.status === 'RED') ? 'RED' : 'CLEAN';
+  const elapsed = ms => `${(ms / 1000).toFixed(1)}s`;
+  const duration = elapsed(Date.now() - started);
+  const timing = outcomes.map(result => `${result.scope}=${result.status}/${elapsed(result.ms)}`).join(' ');
+  const verdict = `ROLLING-APP-ROUND head=${revision} status=${status} ${timing} elapsed=${duration}`;
+  const now = new Date();
+  const priority = rollingVerdictIsOld(git, revision) ? 'INFO' : status === 'CLEAN' ? 'CLAIM' : 'URGENT';
+  const stamp = now.toISOString().replace('T', ' ').slice(0, 16);
+  const { rows, cascades, unmatched } = rollingBoardDiagnostics(outcomes.flatMap(result => result.reportRows ?? []));
+  const latest = git(['rev-parse', 'HEAD']).trim();
+  try {
+    post([
+      `### ${stamp} UTC — P03-COMMIT-CHECKS → P03 ORCH, Systemic — ${priority} — Rolling app checks ${status} at ${revision.slice(0, 11)}`,
+      '',
+      `- Judged \`${revision}\` in ${duration}.`,
+      ...outcomes.map(result => `- ${result.scope}: ${result.status} in ${elapsed(result.ms)}`
+        + (result.status === 'INCOMPLETE' ? ` (${result.failures.map(({ code }) => code).join(', ') || 'missing compiler evidence'})`
+          : ` (${result.diagnostics} compiler diagnostics)`)),
+      ...rows.slice(0, 8).map(row => `- ${formatRollingDiagnostic(row)}`),
+      ...(cascades ? [`- ${cascades} declaration cascade row(s) omitted. ${unmatched} had no captured upstream diagnostic.`] : []),
+      ...(latest === revision ? [] : [`- Next app round starts at the newest HEAD; current HEAD is \`${latest}\`.`]),
+      '',
+    ].join('\n'));
+  } catch (error) {
+    log(`[rolling-head-typecheck] app round board post failed for ${revision}: ${error.message}`);
+    return false;
+  }
+  appendFileSync(join(state, 'verdicts.log'), `${now.toISOString()} ${verdict}\n`);
+  log(`[rolling-head-typecheck] ${verdict}`);
+  return true;
+}
+
+async function rollingAppRounds(repo, state, head) {
+  const path = join(state, 'verdicts.log');
+  let judged = existsSync(path) ? / ROLLING-APP-ROUND head=([a-f0-9]+) /u.exec(readFileSync(path, 'utf8').split('\n')
+    .findLast(line => line.includes(' ROLLING-APP-ROUND ')) ?? '')?.[1] : undefined;
+  for (let revision = head(); revision !== judged; revision = head()) {
+    if (!await rollingAppTypecheckRound({ repo, revision })) return TYPECHECK_INCOMPLETE_EXIT;
+    const modes = ['--rolling-prune-reports'];
+    if (ROLLING_APP_SCOPES.some(scope => existsSync(rollingPendingPath(state, scope)))) modes.push('--rolling-attribution');
+    spawnRollingModes(repo, process.env, state, modes);
+    judged = revision;
+  }
+  return 0;
+}
+
 async function rolling(repo) {
   const state = commitPackageTypecheckStateDir(repo);
   const { head } = rollingRevisions(repo, state);
@@ -3027,10 +3171,21 @@ async function rolling(repo) {
       }
       do {
         target = head();
-        const results = await Promise.allSettled(ROLLING_VERDICT_SCOPES.map(scope => rollingScope(repo, scope, state)));
-        const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
+        let apps;
+        let runningApps = false;
+        const startApps = () => {
+          if (runningApps) return;
+          runningApps = true;
+          apps = Promise.allSettled([rollingAppRounds(repo, state, head)]).finally(() => { runningApps = false; });
+        };
+        startApps();
+        // Package turns observe ref moves through custody, including moves
+        // after the app follower caught up while this package pass was active.
+        const [packages] = await Promise.allSettled([rollingScope(repo, 'packages', state, startApps)]);
+        const [appRound] = await apps;
+        const failures = [packages, appRound].flatMap(result => result.status === 'rejected' ? [result.reason] : []);
         if (failures.length) throw new AggregateError(failures, 'Rolling verdict scope failed');
-        if (results.every(result => result.value === COMMIT_GATE_EXIT.unavailable)) return COMMIT_GATE_EXIT.unavailable;
+        if (appRound.value) return appRound.value;
         // A scope that finished before HEAD moved may now need another pass.
       } while (head() !== target);
       return 0;

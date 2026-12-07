@@ -131,14 +131,19 @@ async function runCompiler(invocation, project, isCancelled, captureDiagnostics 
         : result.signal ? 'compiler-signal' : checkFailure?.kind ?? 'compiler-exit';
       process.stderr.write(`[typecheck-failure] compiler: exit=${result.status ?? 'unavailable'} signal=${result.signal ?? 'none'} reason=${reason} project=${projectName}\n`);
     }
-    if (diagnosticReportDir) await writeJsonAtomic(resolve(diagnosticReportDir, `${randomUUID()}.json`), {
-      cwd: process.cwd(), project: projectName,
-      compiler: invocation.compilerPath,
-      status: result.status, signal: result.signal,
-      ...(checkFailure ? { checkFailure } : {}),
-      ...(result.error ? { error: { message: result.error.message, code: result.error.code } } : {}),
-      stdout: result.stdout ?? '', stderr: result.stderr ?? '',
-    });
+    if (diagnosticReportDir) {
+      const options = result.status !== 0 ? typecheckCompilerOptions(project.args, process.cwd()) : undefined;
+      const declarationOutput = options?.emitDeclarationOnly && (options.declarationDir ?? options.outDir);
+      await writeJsonAtomic(resolve(diagnosticReportDir, `${randomUUID()}.json`), {
+        cwd: process.cwd(), project: projectName,
+        compiler: invocation.compilerPath,
+        status: result.status, signal: result.signal,
+        ...(declarationOutput ? { declarationOutput } : {}),
+        ...(checkFailure ? { checkFailure } : {}),
+        ...(result.error ? { error: { message: result.error.message, code: result.error.code } } : {}),
+        stdout: result.stdout ?? '', stderr: result.stderr ?? '',
+      });
+    }
     return checkFailure ? { ...result, checkFailure } : result;
   };
   if (process.platform !== 'linux' || process.env.CI !== 'true' || process.env.HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS !== '1') {

@@ -256,10 +256,14 @@ function validateEntry(entry) {
   // History is deliberately not validated or rewritten.
   const headings = entry.toString('utf8').match(/^### [^\r\n]*/gm) ?? [];
   for (const heading of headings) {
-    const match = /^### \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC — .+? → (.+?) — (CLAIM|ASK|URGENT|RULING|HOLD) — .+$/.exec(heading);
+    const match = /^### \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC — (.+?) → (.+?) — (CLAIM|ASK|URGENT|RULING|HOLD|INFO) — .+$/.exec(heading);
     if (!match) throw new Error('Use a board heading: ### YYYY-MM-DD HH:MM UTC — SENDER → ADDRESSEE — CLAIM|ASK|URGENT|RULING|HOLD — subject');
-    const allLeads = match[1].split(',').some((name) => name.trim().toLowerCase() === 'all leads');
-    if (allLeads && !['RULING', 'URGENT', 'HOLD'].includes(match[2])) {
+    const [, sender, addressees, type] = match;
+    if (type === 'INFO' && (sender !== 'P03-COMMIT-CHECKS' || /\(act\)/iu.test(addressees))) {
+      throw new Error('INFO is reserved for rolling check verdicts without action addressees.');
+    }
+    const allLeads = addressees.split(',').some((name) => name.trim().toLowerCase() === 'all leads');
+    if (allLeads && !['RULING', 'URGENT', 'HOLD'].includes(type)) {
       throw new Error('Address ALL leads only with RULING, URGENT or HOLD; name the intended lane for other posts.');
     }
     // P03 ruling 2026-11-20 09:30Z: watchers sleep through broadcasts about hosts and resources they do not use.

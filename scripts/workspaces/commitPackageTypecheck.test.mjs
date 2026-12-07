@@ -1647,6 +1647,76 @@ exit 10
   assert.equal(readFileSync(join(state, 'rolling-head-broad'), 'utf8'), head);
 });
 
+test('rolling scopes on the production pool keep separate warm workers when one refuses', async t => {
+  const { repo, commit } = await workspace(t);
+  const state = await mkdtemp(join(tmpdir(), 'happier-rolling-placement-'));
+  t.after(() => rm(state, { recursive: true, force: true }));
+  await commit('apps/cli/src/index.ts', 'export const value = 2;');
+  const tree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: repo, encoding: 'utf8' }).trim();
+  const workers = ['mac-host', 'nl1', 'nl3', 'mac3-linux'];
+  const dispatched = [];
+  const transport = {
+    ssh: worker => ({ alias: worker, config: '/dev/null' }),
+    push: () => ({ status: 0 }),
+    listRefs: () => '',
+    dispatch: (worker, args) => {
+      const scope = args.find(arg => arg.startsWith('--scope=')).slice(8);
+      const dir = args.find(arg => arg.startsWith('--packages=')).slice(11);
+      dispatched.push([scope, worker]);
+      if (worker === 'mac3-linux') return { status: 75, stdout: '' };
+      return { status: 0, stdout: `HAPPIER_ROLLING_ROWS ${JSON.stringify({ [tree]: { [dir]: [] } })}\n` };
+    },
+  };
+  const expected = new Map([
+    ['apps/ui', 'nl1'], ['apps/cli', 'mac3-linux'], ['apps/server', 'nl3'], ['packages', 'mac-host'],
+  ]);
+  for (const [scope] of expected) {
+    const dir = scope === 'packages' ? 'packages/protocol' : scope;
+    const remote = workerTreeRows({ repo, state, scope, workers, transport, log: () => {} });
+    const rows = await remote(tree, [dir], 'head');
+    assert.deepEqual(rows.get(dir), scope === 'apps/cli' ? undefined : []);
+  }
+  assert.deepEqual(dispatched, [...expected]);
+});
+
+test('a replaced app HEAD does not page on an old verdict and the next turn judges the latest HEAD', async t => {
+  const { repo, commit } = await workspace(t);
+  const state = await mkdtemp(join(tmpdir(), 'happier-rolling-age-'));
+  t.after(() => rm(state, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const scope = 'apps/cli';
+  const checkpoint = join(state, 'rolling-head-apps__cli');
+  const posts = [];
+  const attempts = [];
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
+  const compile = async (_tree, _dirs, _side) => new Map([[scope, []]]);
+  await commit('apps/cli/src/index.ts', 'export const value = 0;');
+  await rollingHeadTypecheckPass({ repo, env, scope, remote: compile, attribute: false });
+  await commit('apps/cli/src/index.ts', 'export const value = 2;');
+  const date = new Date(Date.now() - 31 * 60 * 1000).toISOString();
+  execFileSync('git', ['commit', '--amend', '--no-edit', '--quiet'], {
+    cwd: repo, env: { ...process.env, GIT_COMMITTER_DATE: date },
+  });
+  const old = git('rev-parse', 'HEAD');
+  const oldTree = git('rev-parse', 'HEAD^{tree}');
+  const remote = async tree => {
+    if (tree !== oldTree) return new Map([[scope, []]]);
+    await commit('apps/cli/src/index.ts', 'export const value = 3;');
+    return new Map([[scope, [{ file: 'apps/cli/src/index.ts', line: 1, column: 14, code: 2322, text: 'fixture red' }]]]);
+  };
+  await runRollingVerdictRound({
+    scopes: [scope], head: () => git('rev-parse', 'HEAD'), recorded: () => readFileSync(checkpoint, 'utf8').trim(),
+    log: () => {}, run: async (_scope, _base, revision) => {
+      attempts.push(revision);
+      await rollingHeadTypecheckPass({ repo, env, scope, remote, revision, attribute: false, post: text => posts.push(text), log: () => {} });
+      return 0;
+    },
+  });
+  assert.deepEqual(attempts, [old, git('rev-parse', 'HEAD')]);
+  assert.match(posts[0], /— INFO — apps\/cli type errors/u);
+  assert.doesNotMatch(posts[0], /— URGENT —/u);
+});
+
 for (const [failure, refused] of [
   ['SIGPIPE drops the row envelope', { status: 141, signal: null, stdout: '' }],
   ['the warm compiler worktree wait stalls', { status: 0, stdout: '',
@@ -1801,7 +1871,15 @@ if (project !== 'tsconfig.json') {
 }
 
 test('a live rolling follower releases superseded SSH work and judges the latest HEAD', { skip: process.platform === 'win32' }, async t => {
-  const { repo, state, bin, sha, treeId, write, git } = await exactTreeWorkerFixture(t, { verifyCompiler: false });
+  const { repo, state, bin, write, git } = await exactTreeWorkerFixture(t, { verifyCompiler: false });
+  for (const app of ['ui', 'server']) {
+    await write(`apps/${app}/package.json`, JSON.stringify({ name: `@x/${app}`, scripts: { typecheck: 'tsc' } }), 0o644);
+  }
+  git('add', '--', 'apps/ui/package.json', 'apps/server/package.json');
+  git('commit', '--quiet', '-m', 'fixture app workspaces');
+  const sha = git('rev-parse', 'HEAD');
+  const treeId = git('rev-parse', 'HEAD^{tree}');
+  await write(BOARD_PATH, '# Rolling test board\n\n', 0o644);
   const ready = join(repo, '.git/old-worker-ready');
   const scratch = join(repo, '.git/scratch');
   await mkdir(scratch);
@@ -1820,7 +1898,7 @@ if (!command.includes('--worker-rows') || !tree) {
 const dirs = /--packages=([a-z0-9/,.-]+)/.exec(command)[1].split(',');
 const rows = { [tree]: Object.fromEntries(dirs.map(dir => [dir, []])) };
 const reply = () => console.log('HAPPIER_ROLLING_ROWS ' + JSON.stringify(rows));
-if (tree !== ${JSON.stringify(treeId)}) reply();
+if (tree !== ${JSON.stringify(treeId)} || !command.includes('--scope=packages')) reply();
 else {
   writeFileSync(${JSON.stringify(ready)}, '');
   const fallback = setTimeout(() => {
@@ -1839,7 +1917,7 @@ else {
   for (const scope of ['apps__server', 'apps__cli', 'apps__ui']) {
     await writeFile(join(state, `rolling-head-${scope}`), sha + '\n');
   }
-  const watched = watch(dirname(ready), { signal: AbortSignal.timeout(8000) });
+  const watched = watch(dirname(ready), { signal: AbortSignal.timeout(20000) });
   const oldWorkerReady = (async () => {
     for await (const event of watched) if (event.filename === 'old-worker-ready') return;
   })();
@@ -1865,6 +1943,11 @@ else {
     assert.equal((await readFile(outcome, 'utf8')), 'released', stderr);
     const ledger = await readFile(join(state, 'verdicts.log'), 'utf8');
     assert.doesNotMatch(ledger, new RegExp(`ROLLING-BASELINE scope=packages .*head=${sha}\\b`, 'u'));
+    const rounds = ledger.split('\n').filter(line => line.includes(' ROLLING-APP-ROUND '));
+    const judged = rounds.map(line => /head=(\w+) status=CLEAN/u.exec(line)?.[1]);
+    assert.equal(judged[0], sha, stderr);
+    assert.equal(judged.at(-1), latest, stderr);
+    assert.ok(judged.every(Boolean) && new Set(judged).size === judged.length, stderr);
     for (const suffix of ['', '-apps__server', '-apps__cli', '-apps__ui']) {
       assert.equal((await readFile(join(state, `rolling-head${suffix}`), 'utf8')).trim(), latest);
     }
@@ -2858,4 +2941,46 @@ test('kick recognizes a live rolling follower after its other scopes finish', as
     spawned.mock.restore();
     syncBuiltinESMExports();
   }
+});
+
+test('a rolling app round pins all app verdicts and reports their combined diagnostics once', async t => {
+  const { rollingAppTypecheckRound } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const state = await mkdtemp(join(tmpdir(), 'happier-rolling-app-round-'));
+  t.after(() => rm(state, { recursive: true, force: true }));
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  await commit('apps/ui/package.json', '{"name":"@x/ui","scripts":{"typecheck":"tsc"}}');
+  await commit('apps/server/package.json', '{"name":"@x/server","scripts":{"typecheck":"tsc"}}');
+  const revision = git('rev-parse', 'HEAD');
+  const pinnedTree = git('rev-parse', 'HEAD^{tree}');
+  const calls = [];
+  const posts = [];
+  const root = { file: 'apps/ui/src/index.ts', line: 2, column: 7, code: 2322, text: 'upstream type mismatch',
+    declarationOutputs: ['ui-core'] };
+  const cascade = { file: 'apps/cli/src/index.ts', line: 1, column: 7, code: 6305, missingDeclaration: 'ui-core/index.d.ts',
+    text: "Output file '/work/ui-core/index.d.ts' has not been built from source file '/work/apps/ui/src/index.ts'." };
+  let moveHead;
+  const moved = new Promise(resolve => { moveHead = resolve; });
+
+  await rollingAppTypecheckRound({
+    repo, env, revision, post: text => posts.push(text), log: () => {},
+    remoteForScope: scope => async (tree, dirs) => {
+      calls.push([scope, tree]);
+      if (scope === 'apps/ui') {
+        await commit('apps/cli/src/index.ts', 'export const value = 2;');
+        moveHead();
+      }
+      await moved;
+      return new Map([[dirs[0], scope === 'apps/server' ? [] : [root, cascade, { ...cascade, line: 2 }]]]);
+    },
+  });
+  assert.notEqual(git('rev-parse', 'HEAD'), revision);
+  assert.deepEqual(calls.map(([, tree]) => tree), [pinnedTree, pinnedTree, pinnedTree]);
+  assert.deepEqual(calls.map(([scope]) => scope).sort(), ['apps/cli', 'apps/server', 'apps/ui']);
+  assert.equal(posts.length, 1);
+  assert.match(posts[0], new RegExp(revision));
+  assert.match(posts[0], /RED/u);
+  assert.equal(posts[0].match(/TS2322/g)?.length, 1);
+  assert.doesNotMatch(posts[0], /TS6305/u);
 });

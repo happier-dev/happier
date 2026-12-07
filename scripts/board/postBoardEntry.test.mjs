@@ -1,3 +1,4 @@
+// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -18,7 +19,7 @@ const newPost = '### 2026-10-31 12:00 UTC — recent\r\nRecent body.\r\n';
 test('rejects forbidden NEW heading types and broadcasts without changing historical entries', async (t) => {
   const { board, entryFile } = await fixture(t);
   const before = await fs.readFile(board);
-  for (const [addressee, type] of [['Coordination', 'FYI'], ['Coordination', 'ACK'], ['LANE-A', 'RESULT'], ['ALL leads', 'RESULT'], ['Coordination, ALL leads', 'ASK']]) {
+  for (const [addressee, type] of [['Coordination', 'FYI'], ['Coordination', 'INFO'], ['Coordination', 'ACK'], ['LANE-A', 'RESULT'], ['ALL leads', 'RESULT'], ['Coordination, ALL leads', 'ASK']]) {
     await fs.writeFile(entryFile, `### 2026-11-02 12:00 UTC — Writer → ${addressee} — ${type} — subject\nBody\n`);
     await assert.rejects(run(process.execPath, [writer, board, entryFile]), (error) => {
       assert.equal(error.code, 1);
@@ -39,6 +40,15 @@ test('accepts every allowed type, unrestricted body length, and duplicate posts'
     await postBoardEntry(board, entryFile);
     assert.equal((await fs.readFile(board, 'utf8')).split(entry).length - 1, 2);
   }
+});
+
+test('accepts a directed informational rolling verdict without an action addressee', async t => {
+  const { board, entryFile } = await fixture(t);
+  const entry = '### 2026-11-02 12:00 UTC — P03-COMMIT-CHECKS → P03 ORCH, Systemic — INFO — Rolling app checks at abcdef12345\n'
+    + '\n- Exact app round completed.\n';
+  await fs.writeFile(entryFile, entry);
+  await postBoardEntry(board, entryFile);
+  assert.ok((await fs.readFile(board, 'utf8')).includes(entry));
 });
 
 async function fixture(t, contents = header + newPost + oldPost) {

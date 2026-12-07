@@ -899,15 +899,20 @@ candidate Git tree. It renders the selected assets from authored declarations
 and refuses publication when their tracked bytes differ. The shared Action help
 and aggregate catalogs stay in the broader report.
 
-The rolling verifier checks the newest committed tree independently for packages
-and for each app. One detached follower owns all scopes and a kick respects
-that process's live lock. A moving ref releases the superseded worker through
-its SSH custody pipe and the follower checks the latest HEAD. It checks HEAD
-again before advancing the freshness checkpoint. An incomplete HEAD run retains
-the last judged checkpoint.
-A partial package verdict keeps judging changed inputs and retries the remaining
-workspaces. If the worker stalls without returning rows, the verifier tries
-the next eligible worker.
+The rolling verifier keeps one controller follower. Each app round pins the same
+commit for UI, CLI, and server and publishes one combined verdict with the exact
+SHA and elapsed times. On the P03 worker pool, UI uses nl1, CLI uses mac3-linux,
+server uses nl3's existing worktree, and the independent packages backlog uses
+mac-host. If a pinned worker cannot judge that tree, its scope is incomplete.
+A newer HEAD starts the next app round. App and package verdict alerts about a
+commit older than 30 minutes are informational. The compiler row count stays
+exact, and the board collapses downstream TS6305 rows into the captured
+producer diagnostic where available.
+
+The packages follower releases superseded work through the SSH custody pipe and
+starts at the latest HEAD. An incomplete attempt retains the last judged
+checkpoint. A partial package verdict keeps judging changed inputs and retries
+the remaining workspaces.
 Green compiler evidence covers older exact reports for that workspace. A RED
 verdict queues attribution from the latest judged-green revision in a separate,
 lower-priority worker.
