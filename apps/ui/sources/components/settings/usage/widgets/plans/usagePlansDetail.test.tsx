@@ -5,7 +5,7 @@ import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { collectNodeText, renderScreen as renderScreenAtHost, standardCleanup } from '@/dev/testkit';
 import { serveProviderUsageCoverage } from '@/dev/testkit/harness/providerUsageCoverageHttpBoundary';
-import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
+import { flattenTestStyle, withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { OverlayPortalProvider, OverlayPortalHost } from '@/components/ui/popover/OverlayPortal';
 import { installRealActionExecutorModuleLoader, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -1965,22 +1965,18 @@ it('gives each Limits pool its own exhausted tone and distinguishes low and heal
     spentPool('unknown', 'waiting', 'unread'),
   ] }]);
   const { UsageCapacityWidget } = await import('../UsageCapacityWidget');
-  const { HappierProgress } = await import('@happier-dev/plugin-ui/presentation');
   const { lightTheme } = await import('@/theme');
   const screen = await renderScreen(wrap(<UsageCapacityWidget {...props} id="usage_capacity" testID="cap" />));
-  // A cell that needs nothing wears its Agent's colour (lab p2pool A1, review 77B V16); a state that needs the viewer
-  // keeps the meter's tint.
-  const { createUsageAgentSeriesColor } = await import('../../usageAccent');
-  const { resolveBundledAgentIdFromPluginId } = await import('@/agents/catalog/resolveBundledAgentIdFromContributionIdentity');
-  const agentColour = createUsageAgentSeriesColor(lightTheme, [])(resolveBundledAgentIdFromPluginId(service.pluginId)!);
-  for (const [id, tone] of [
-    ['spent-a', 'warning'], ['spent-b', 'warning'], ['skipped', 'neutral'], ['low', 'warning'],
-    ['healthy', 'neutral'], ['waiting', 'neutral'],
+  // The value carries the low-quota and exhausted-route warning at every meter tint.
+  for (const [id, percent, warning] of [
+    ['spent-a', 0, true], ['spent-b', 0, true], ['skipped', 0, false], ['low', 5, true],
+    ['healthy', 80, false], ['waiting', 0, false],
   ] as const) {
     const cell = screen.findHostByTestId(`cap.cell.${id}`);
-    // A paced window draws its current and projected remainders in the same colour (82C lab d2top-A).
-    expect.soft([...new Set(cell?.findAllByType(HappierProgress).map(bar => bar.props.fillColor))], id)
-      .toEqual([tone === 'neutral' ? agentColour : lightTheme.colors.state[tone].foreground]);
+    const reading = t('usage.board.plans.cellLeft', { percent: `${percent}%` });
+    const value = cell?.findAllByType('Text').find(node => collectNodeText(node).join('') === reading);
+    expect.soft(value, id).toBeDefined();
+    expect.soft(flattenTestStyle(value?.props.style).color === lightTheme.colors.state.warning.textForeground, id).toBe(warning);
   }
   const spentHead = screen.findHostByTestId('cap.usedFirst.spent');
   const routedHead = screen.findHostByTestId('cap.usedFirst.routed');
